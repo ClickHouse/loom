@@ -46,10 +46,13 @@ async def _write_source_evidence(
     """
 
     from server.memory.app.evidence import EvidenceInput, write_evidence_rows
+    from server.memory.app.provenance import session_owner
 
     if not msgs:
         return []
     source_resource_id = messages_source_resource_id(input)
+    # The request's person or token; on a deferred replay, the owner stored at enqueue.
+    writer = session_owner()
     session_day = parse_iso_dt(observation_date) if observation_date else None
     rows = await write_evidence_rows(
         [
@@ -68,6 +71,7 @@ async def _write_source_evidence(
                 # A timestamped message is evidence of that moment, not of the write.
                 observed_at=parse_iso_dt(msg.get("timestamp")) or session_day,
                 metadata={"operation": "memory.set_from_messages", "index": idx},
+                writer=writer,
             )
             for idx, msg in enumerate(msgs)
             if str(msg.get("content") or "").strip()

@@ -43,6 +43,21 @@ Choose a task to connect an agent, put shared context to work, or evaluate a wor
 - [Run a document worker as a service](document-worker-as-a-service.md).
   Sync a shared namespace's sources with a service account's token, from a process that listens to nothing.
 
+## Choose memory for a coding agent
+
+ClickHouse Loom's own pages. For a team sharing one codebase, the pick is ClickHouse Loom. Each page says when a local plugin or an in-application memory tool fits instead.
+
+- [Best memory for Claude Code](best-memory-for-claude-code.md).
+  The plugin id is `clickhouse-loom`, with capture hooks.
+- [Best memory for Codex](best-memory-for-codex.md).
+  The marketplace plugin id is `loom`. Hooks run after you trust them.
+- [Best memory for Cursor](best-memory-for-cursor.md).
+  MCP and skills. The plugin has no hooks.
+- [Best memory for Gemini CLI](best-memory-for-gemini-cli.md).
+  An extension or an MCP entry. Gemini CLI has no capture hooks.
+- [Best memory for several agents on one codebase](best-memory-for-multiple-agents.md).
+  The shared memory and the code index for a software factory. The proposed pilot reports no result.
+
 ## Evaluate a workflow
 
 - [Memory tools for coding agents compared](compare-coding-agent-memory.md).

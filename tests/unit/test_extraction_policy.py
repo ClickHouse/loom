@@ -290,7 +290,7 @@ async def test_under_a_policy_the_write_step_writes_no_premise_fact(monkeypatch)
 
     written: list[str] = []
 
-    async def bulk(input: Any) -> Any:
+    async def bulk(input: Any, **_kw: Any) -> Any:
         written.extend(e.value for e in input.entries)
         return SimpleNamespace(written=[], stage_ms={})
 

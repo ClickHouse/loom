@@ -14,7 +14,7 @@ import pytest
 
 from server.memory.api.models_context import ContextPackInput
 from server.memory.app.context_pack import handle_context_pack
-from server.memory.domain import code_change
+from server.memory.domain import code_change, served_label
 from tests.unit.checked_pack_fakes import install_pack_target
 
 _FACT = NS(
@@ -254,7 +254,7 @@ def test_a_decision_whose_reasoning_is_its_outcome_gives_no_because(
     assert f"→ decided: {ban}" in dec and "because" not in dec
 
 
-def test_a_proposed_decision_renders_as_proposed(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_proposed_decision_renders_as_undecided(monkeypatch: pytest.MonkeyPatch) -> None:
     _dead_other_sections(monkeypatch)
     monkeypatch.setattr("server.memory.app.search.handle_memory_search", _search_stub([_DECISION]))
 
@@ -267,7 +267,13 @@ def test_a_proposed_decision_renders_as_proposed(monkeypatch: pytest.MonkeyPatch
         handle_context_pack(ContextPackInput(org="o", namespace="ns", agent="a", query="store"))
     )
     dec = out.sections["decisions"]
-    assert "→ proposed: Postgres" in dec and "decided" not in dec
+    # The hit's tags were not read, so the line takes its record's stage.
+    line = dec.splitlines()[-1]
+    assert line == "- [ns/d1 by=unknown] (undecided) pick a store → Postgres"
+    assert dec.splitlines()[0] == (
+        "undecided: put forward, never decided; "
+        "lines marked undecided are not rules: ask the user before acting on one."
+    )
 
 
 def test_a_line_whose_code_changed_says_so_with_the_commit(
@@ -478,3 +484,78 @@ def test_guided_decision_uses_the_served_statement(
     (item,) = out.use_guidance
     assert item.citation == "decision:ns/d1"
     assert item.use_guidance == guidance
+
+
+# --- undecided hits ------------------------------------------------------------
+
+_IDEA = "Move CI caching to a Redis sidecar — floated by the assistant; the user said maybe later"
+_LEGEND = served_label.legend(["(undecided, said=assistant)"], writer_shown=True)
+
+
+def _undecided(base: Any, **over: Any) -> Any:
+    return NS(**{**vars(base), "stage": "undecided", "said_by": "assistant", **over})
+
+
+def test_undecided_hits_are_labelled_and_the_reply_explains_each_label_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _dead_other_sections(monkeypatch)
+    idea = _undecided(_DECISION, memory_key="ci_cache_redis_sidecar", content_excerpt=_IDEA)
+    pref = _undecided(
+        _FACT,
+        memory_key="test_run_before_commit",
+        memory_type="preference",
+        content_excerpt="Run the unit suite with pytest -x -q before each commit",
+        temporal_anchor="2026-12-09",
+    )
+    monkeypatch.setattr("server.memory.app.search.handle_memory_search", _search_stub([pref, idea]))
+
+    async def _records(ch: Any, org: str, ns: str, keys: list[str]) -> dict[str, Any]:
+        return {}
+
+    monkeypatch.setattr("server.memory.app.decision._decision_records", _records)
+    out = asyncio.run(
+        handle_context_pack(ContextPackInput(org="o", namespace="ns", agent="a", query="ci"))
+    )
+    # every line here names its writer (no author was read), so the said part says whose
+    assert out.sections["memories"].splitlines() == [
+        _LEGEND,
+        "- [memory:ns/test_run_before_commit by=unknown date=2026-12-09] "
+        "(undecided, said=assistant) Run the unit suite with pytest -x -q before each commit",
+    ]
+    assert out.sections["decisions"].splitlines() == [
+        _LEGEND,
+        f"- [ns/ci_cache_redis_sidecar by=unknown] (undecided, said=assistant) {_IDEA}",
+    ]
+    # the raw reply prints each legend part once; each section keeps its own
+    assert out.rendered.count(served_label.SAID_PART) == 1
+    assert "<decisions>\n- [ns/ci_cache_redis_sidecar" in out.rendered
+
+
+def test_startup_leaves_undecided_hits_out_and_asks_for_more(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.memory.app.context_pack import STARTUP_UNDECIDED_SLACK
+
+    _dead_other_sections(monkeypatch)
+    idea = _undecided(_FACT, memory_key="idea", content_excerpt="an idea")
+    rules = [NS(**{**vars(_FACT), "memory_key": f"r{i}", "stage": "decided"}) for i in range(3)]
+    asked: list[int] = []
+
+    async def _search(inp: Any, *a: Any, **k: Any) -> Any:
+        asked.append(inp.top_k)
+        return await _search_stub([idea, *rules])()
+
+    monkeypatch.setattr("server.memory.app.search.handle_memory_search", _search)
+    out = asyncio.run(
+        handle_context_pack(
+            ContextPackInput(org="o", namespace="ns", agent="a", query="q", mode="startup", top_k=2)
+        )
+    )
+    assert asked == [2 + STARTUP_UNDECIDED_SLACK]
+    memories = out.sections["memories"]
+    assert "an idea" not in memories and "undecided" not in memories
+    assert [line.split("]")[0] for line in memories.splitlines()] == [
+        "- [memory:ns/r0 by=unknown",
+        "- [memory:ns/r1 by=unknown",
+    ]

@@ -59,6 +59,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.secrets_at_rest import seal, unseal
+from server.identity.app.request_scope import request_narrowed
 from server.knowledge.api.models_sources import (
     KnowledgeSourceAccessRule,
     KnowledgeSourceAddInput,
@@ -487,7 +488,16 @@ def _answered_include(src: KnowledgeSource) -> list[str]:
 
 
 def _sync(src: KnowledgeSource, state: dict[str, str] | None) -> KnowledgeSourceSync:
-    return KnowledgeSourceSync(**domain.sync_shown(src, (state or {}).get("detail", "")))
+    """The sync state the namespace's readers are shown. A token narrowed below the
+    namespace reads the held files' addresses, suites and hashes, never a state or a
+    count, as in the refusal of a write a suite holds."""
+    shown = domain.sync_shown(src, (state or {}).get("detail", ""))
+    if shown.get("checks_held") and request_narrowed():
+        withheld = {"state", "passed", "failed", "unavailable"}
+        shown["checks_held"] = [
+            {k: v for k, v in entry.items() if k not in withheld} for entry in shown["checks_held"]
+        ]
+    return KnowledgeSourceSync(**shown)
 
 
 def _access_rule(

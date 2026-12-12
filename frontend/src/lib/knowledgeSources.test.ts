@@ -318,6 +318,23 @@ describe("syncCounts", () => {
       "file type not readable: 2; http_404: 1; over the size limit: 1",
     );
   });
+
+  it("the counts name the files a suite holds", () => {
+    const turn = { status: "ok", documents_seen: 40, changed: 3, unconverted: 2 };
+    expect(syncCounts(sync({ ...turn, checks_held_total: 2 }))).toBe(
+      "40 documents listed · 3 written · 2 not converted · 2 held by a suite",
+    );
+    // None held, and a server that sends no such field: the counts as they were.
+    const plain = "40 documents listed · 3 written · 2 not converted";
+    expect(syncCounts(sync({ ...turn, checks_held: [], checks_held_total: 0 }))).toBe(plain);
+    expect(syncCounts(sync(turn))).toBe(plain);
+  });
+
+  it("a suite's refusal has words in the not-converted detail", () => {
+    expect(unconvertedDetail({ "write_refused:CHECKS_REQUIRED": 2, "write_refused:LOCKED": 1 })).toBe(
+      "held by a required suite: 2; write_refused:LOCKED: 1",
+    );
+  });
 });
 
 describe("the add form", () => {

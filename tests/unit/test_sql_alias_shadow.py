@@ -16,11 +16,26 @@ at the same SELECT level and UNION side; a leading WITH counts on every unbracke
 side, as ClickHouse applies it to each. Aliases that merely rename an aggregate over the
 same column (`sum(x) AS x`) are exempt: the aggregate's inner identifier
 resolves to the column and the alias is never a filter operand.
+
+The same resolution applies inside the select list:
+
+    SELECT toString(value_json) AS value, value AS value_text FROM loom.memory
+
+reads the alias for `value_text`, not the column. The filter lint reads WHERE and
+PREWHERE only, and it reads an f-string without its placeholders, so it sees neither a
+select item that reads an alias nor an alias whose expression is a placeholder.
+`select_list_shadows` reads the select list: it fails when an alias named as a column of
+the statement's table, whose expression is not that bare column, is read under its bare
+name by another item of the same list. It runs over the constants as written and over the
+module constants of the store packages as rendered, where a statement built from
+fragments is whole.
 """
 
 from __future__ import annotations
 
 import ast
+import importlib
+import pkgutil
 import re
 from pathlib import Path
 
@@ -365,6 +380,218 @@ def test_detector_accepts_the_renamed_alias_and_aggregates() -> None:
         )
         == []
     )
+
+
+_TABLE_DDL = re.compile(r"CREATE TABLE IF NOT EXISTS \w+\.(\w+)\n\((.*?)\n\)\n", re.DOTALL)
+_ITEM_ALIAS = re.compile(r"^(.*?)\bAS\s+([A-Za-z_][A-Za-z0-9_]*)\s*$", re.DOTALL | re.IGNORECASE)
+
+
+def _table_columns() -> dict[str, set[str]]:
+    """The columns of each table of `schemas/schema.sql`, by table name."""
+    schema = (ROOT / "schemas" / "schema.sql").read_text(encoding="utf-8")
+    return {
+        m.group(1): set(re.findall(r"^\s+`(\w+)`", m.group(2), re.MULTILINE))
+        for m in _TABLE_DDL.finditer(schema)
+    }
+
+
+_COLUMNS = _table_columns()
+
+
+def _outside_brackets(text: str, word: str) -> int:
+    """Where the first `word` outside any bracket of `text` starts; -1 for none."""
+    depth = 0
+    for m in re.finditer(rf"[()]|\b{word}\b", text, re.IGNORECASE):
+        if m.group(0) == "(":
+            depth += 1
+        elif m.group(0) == ")":
+            depth -= 1
+        elif depth == 0:
+            return m.start()
+    return -1
+
+
+def _select_items(select_list: str) -> list[str]:
+    """The items of a select list: its text cut at the commas outside any bracket."""
+    items: list[str] = []
+    depth = start = 0
+    for i, c in enumerate(select_list):
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+        elif c == "," and depth == 0:
+            items.append(select_list[start:i])
+            start = i + 1
+    return [*items, select_list[start:]]
+
+
+def _read_by_another_item(alias: str, own: str, others: list[str]) -> bool:
+    """Whether an item of `others` reads the bare name `alias`, whose own expression is
+    `own`. An alias that is `toString` of its column may be read through `toString`:
+    the text of a text is the same text."""
+    if re.fullmatch(rf"toString\(\s*{alias}\s*\)", own):
+        others = [re.sub(rf"toString\(\s*{alias}\s*\)", " ", item) for item in others]
+    read = re.compile(rf"(?<![A-Za-z0-9_.]){alias}(?![A-Za-z0-9_(])")
+    return any(read.search(item) for item in others)
+
+
+def select_list_shadows(sql: str) -> list[str]:
+    """Aliases in `sql` named as a column of the statement's table that another item of
+    the same select list reads under the bare name. A column named by its table
+    (`memory.value`) is no such read."""
+    hits: list[str] = []
+    for stmt in _statements(sql):
+        if not _SQL_HINT.search(stmt):
+            continue
+        for level in _split_subqueries(stmt):
+            for side in _union_sides(level):
+                masked = _blank(side, literals=True)
+                begin = _outside_brackets(masked, "SELECT")
+                end = _outside_brackets(masked, "FROM")
+                table = re.match(r"FROM\s+(?:\w+\.)?(\w+)", masked[end:], re.IGNORECASE)
+                columns = _COLUMNS.get(table.group(1), set()) if table else set()
+                if begin < 0 or end < begin or not columns:
+                    continue
+                parsed = [
+                    (_ITEM_ALIAS.match(item), item)
+                    for item in _select_items(masked[begin + len("SELECT") : end])
+                ]
+                # What each item reads: its expression, without the alias it defines.
+                bodies = [m.group(1) if m else item for m, item in parsed]
+                for i, (m, _) in enumerate(parsed):
+                    if m is None:
+                        continue
+                    own, alias = m.group(1).strip(), m.group(2)
+                    if alias not in columns or re.fullmatch(rf"(?:\w+\.)?{alias}", own):
+                        continue
+                    if _read_by_another_item(alias, own, bodies[:i] + bodies[i + 1 :]):
+                        hits.append(alias)
+    return hits
+
+
+def _rendered_store_constants() -> list[tuple[str, str]]:
+    """Every module-level string of the store packages that looks like SQL, as
+    `(module.NAME, text)`: a statement assembled from fragments, whole."""
+    import server
+
+    out: list[tuple[str, str]] = []
+    for info in pkgutil.walk_packages(server.__path__, "server."):
+        if ".store" not in info.name:
+            continue
+        for name, value in vars(importlib.import_module(info.name)).items():
+            if isinstance(value, str) and _SQL_HINT.search(value):
+                out.append((f"{info.name}.{name}", value))
+    return out
+
+
+# A rendered constant whose item reads an alias and means it, with the reason.
+_MEANS_THE_ALIAS = {
+    ("server.memory.store.past_time._VERSIONS_NAMED_TEXT_SQL", "value_json"): (
+        "the served value reads the text of the JSON column, which the alias is for a "
+        "version the caller names; any other version is served empty, as its alias is"
+    ),
+}
+
+
+def test_no_select_item_reads_an_alias_named_as_a_column() -> None:
+    offenders: set[str] = set()
+    for path in sorted(SERVER.rglob("*.py")):
+        for lineno, sql in _sql_constants(path):
+            for alias in select_list_shadows(sql):
+                offenders.add(f"{path.relative_to(ROOT)}:{lineno}: alias `{alias}`")
+    meant: set[tuple[str, str]] = set()
+    for constant, sql in _rendered_store_constants():
+        for alias in select_list_shadows(sql):
+            if (constant, alias) in _MEANS_THE_ALIAS:
+                meant.add((constant, alias))
+            else:
+                offenders.add(f"{constant}: alias `{alias}`")
+    assert meant == set(_MEANS_THE_ALIAS), "an entry of _MEANS_THE_ALIAS names no such read"
+    assert not offenders, (
+        "A select item reads the bare name of a column that another item of the same "
+        "list defines as an alias; ClickHouse reads the alias there. Name the column by "
+        "its table (`memory.value`).\n" + "\n".join(sorted(offenders))
+    )
+
+
+@pytest.mark.parametrize(
+    ("sql", "shadowed"),
+    [
+        pytest.param(
+            "SELECT memory_key, toString(value_json) AS value, value AS value_text "
+            "FROM loom.memory FINAL",
+            ["value"],
+            id="the-stored-text-beside-the-served-value",
+        ),
+        pytest.param(
+            "SELECT if(version = 7, lower(value), '') AS value, "
+            "if(version = 7, value, '') AS value_text FROM loom.memory_versions FINAL",
+            ["value"],
+            id="read-inside-a-function",
+        ),
+        pytest.param(
+            "SELECT value AS value_text, lower(value) AS value FROM loom.memory",
+            ["value"],
+            id="read-before-the-alias",
+        ),
+        pytest.param(
+            "SELECT argMax(provenance, last_seen) AS provenance, max(last_seen) AS last_seen "
+            "FROM loom.entity_triples GROUP BY subject",
+            ["last_seen"],
+            id="an-aggregate-read-inside-another",
+        ),
+        pytest.param(
+            "SELECT toString(value_json) AS value, memory.value AS value_text FROM loom.memory",
+            [],
+            id="the-column-named-by-its-table",
+        ),
+        pytest.param(
+            "SELECT lower(value) AS value, memory_key FROM loom.memory WHERE value != ''",
+            [],
+            id="read-by-no-other-item",
+        ),
+        # The alias is the text of its column, and the other item reads that text.
+        pytest.param(
+            "SELECT toString(value_json) AS value_json, "
+            "length(toString(value_json)) AS size FROM loom.memory",
+            [],
+            id="the-text-of-a-text",
+        ),
+        pytest.param(
+            "SELECT toString(value_json) AS value_json, value_json.day AS day FROM loom.memory",
+            ["value_json"],
+            id="the-text-read-as-the-column",
+        ),
+        # No column of the table has the alias's name: the read means the alias.
+        pytest.param(
+            "SELECT count() AS n, n / 2 AS half FROM loom.memory",
+            [],
+            id="an-alias-that-is-no-column",
+        ),
+        pytest.param(
+            "SELECT lower(value) AS value, value AS value_text FROM (SELECT value FROM loom.memory)",
+            [],
+            id="a-subquery-has-no-known-columns",
+        ),
+    ],
+)
+def test_select_list_detector_shapes(sql: str, shadowed: list[str]) -> None:
+    assert select_list_shadows(sql) == shadowed
+
+
+def test_select_list_detector_catches_the_projections_without_the_table_name() -> None:
+    """Fails when the scan no longer flags the FINAL projection or the past-time read
+    of named versions once their stored text is read under the bare name `value`."""
+    from server.memory.store import past_time, sql
+
+    named = past_time._VERSIONS_NAMED_TEXT_SQL
+    assert select_list_shadows(sql._MEMORY_FINAL_PROJECTION) == []
+    assert "value" not in select_list_shadows(named)
+    assert select_list_shadows(sql._MEMORY_FINAL_PROJECTION.replace("memory.value", "value")) == [
+        "value"
+    ]
+    assert "value" in select_list_shadows(named.replace("memory_versions.value", "value"))
 
 
 # `FROM t FINAL AS x` is a syntax error on ClickHouse 26.x ("failed at position

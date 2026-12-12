@@ -875,7 +875,7 @@ async def _resolve_pending(
     waiting: list[PendingLink] = []
     dropped: list[PendingLink] = []
     for r in rows:
-        (dropped if r["expired"] or links.is_observation(r) else waiting).append(r)
+        (dropped if r["expired"] or link_pass.is_observation(r) else waiting).append(r)
     await store.insert(store.tombstones(dropped))
     rows = waiting
     if not head or not rows:

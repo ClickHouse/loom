@@ -100,6 +100,11 @@ revision is served only after its own publication. `run --stage required-suite` 
 `knowledge_factory_fixture/stage-required-suite/`: a required regression suite holds the
 acceptance of a proposal while its text has no results, a failed result or a passing
 result for other text, and admits it once the exact text has a passing result.
+`run --stage review-policy` runs `knowledge_factory_stage_review_policy.py` with the two
+notes and the text of `knowledge_factory_fixture/stage-review-policy/`: the reviewer
+turns the team namespace's review policy on, and the server then stores the curator's
+new note as a proposal, refuses its write over the published definition and stores the
+reviewer's note as before. The stage needs a deployment that requires sign-in.
 
 ## software_factory_memory.py
 

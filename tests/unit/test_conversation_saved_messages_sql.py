@@ -11,6 +11,7 @@ from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.knowledge.app.bm25 import tokenize
 from server.knowledge.store.conversations import lexical_saved_messages
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
+from tests.unit.session_reach_fakes import everyone
 
 pytestmark = pytest.mark.skipif(not CLICKHOUSE, reason="clickhouse binary not installed")
 
@@ -31,7 +32,15 @@ class _SqlClient:
 
 async def _search(ch: Any, query: str, *, limit: int = 20) -> list[dict[str, Any]]:
     return await lexical_saved_messages(
-        "o", "n", "a", tokenize(query), scope=WHOLE_NAMESPACE, user_id="u", limit=limit, ch=ch
+        "o",
+        "n",
+        "a",
+        tokenize(query),
+        scope=WHOLE_NAMESPACE,
+        user_id="u",
+        limit=limit,
+        reach=everyone("n"),
+        ch=ch,
     )
 
 

@@ -1155,6 +1155,7 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `session_id` | `str` | The session or conversation the row belongs to; `'-'` for none. |
 | `status` | `str \| None` | Lifecycle state from loom.memory.status. |
 | `code` | `list[CodeLink]` | The code this memory is linked to: each link's path, symbol, lines, state (`fresh`, `moved`, `changed`, `unresolved` or `missing`), the `revise` policy's suggestion, and the path and symbol it was written against when the code has since… |
+| `instruction_refs` | `list[InstructionRef]` | The repositories whose instruction files carry this memory, or whose review declined or kept its line: each ref's repository, file, commit, state and whether it is at the memory's current version. |
 | `superseded_by` | `str` | For a `status='superseded'` row, the memory_id of the row that replaced it ('' otherwise) — the bundle turns it into a `supersedes` edge on the newer row. |
 | `duplicate_of` | `str` | The row this one duplicates (status='duplicate'), and the verdict the row shows on read, derived from `status` (active → clear, conflicted → conflict, duplicate, superseded). |
 | `conflict_verdict` | `str` | clear \| conflict \| duplicate \| superseded, as described above. |
@@ -1171,6 +1172,9 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `verified_by` | `str` | Attestation (memory.verify). |
 | `verified_at` | `datetime \| None` | When the attestation in `verified_by` was made; None = never attested, or revoked. |
 | `verification` | `str` | human \| process: attested and unchanged since; stale: the content changed after the attestation; none. |
+| `said_by` | `Literal['', 'user', 'assistant', 'mixed']` | Who said it, from the row's `source_role:user` and `source_role:assistant` tags (memory_stage.said_by_of); "" for a row with neither. |
+| `stage` | `Literal['', 'decided', 'undecided']` | decided \| undecided \| "" (memory_stage.stage_of): undecided is an idea put forward and never decided, which session start leaves out; "" for a row outside coding captures and decisions. |
+| `kept_tags` | `list[str]` | The tags to write in place of `tags` when a person decides this row, which reads undecided by its tags (memory_stage.adopted_tags(tags, ("user",))). [] for any other row. |
 | `lock_mode` | `str` | Lock in force (memory.lock). '' = unlocked or lapsed. |
 | `lock_reason` | `str` | Why the lock was set, as the locker gave it; '' when unlocked. |
 | `lock_until` | `datetime \| None` | When the lock lapses; None = open-ended, or no lock. |
@@ -1236,6 +1240,7 @@ Fetch a memory by its UUID (not memory_key).
 | `locked_by` | `str` | Who set the lock (`human:<subject>` / `process:<subject>` under auth); '' when unlocked. |
 | `on_expire` | `str` | What the expiry sweep does when `expires_at` passes: tombstone \| demote \| anonymize; '' = tombstone. |
 | `expire_reason` | `str` | Why the expiry was set, as the writer gave it; '' when none. |
+| `instruction_refs` | `list[InstructionRef]` | The repositories whose instruction files carry this memory, or whose review declined or kept its line, as on memory.get. |
 
 ## `memory.health`
 
@@ -1395,6 +1400,39 @@ Inspect one user, agent or session of a namespace, read-only.
 | `settings` | `InspectSettings` | The guide, categories and extraction policy that create the subject's memories. |
 | `skipped` | `list[str]` | Sections that could not be read, as "section: reason". |
 
+## `memory.instructions_sync`
+
+Record which memories a repository's instruction files carry at one default-branch commit, and the lines a reviewer declined or kept.
+
+`POST /v1/memory.instructions_sync` · MCP `loom_memory_instructions_sync` · role `viewer` · idempotent · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `repo` | `str` | required | The repository: its "repo:<10 hex>" tag, or a remote URL the tag is computed from. |
+| `repo_name` | `str` | `''` | The repository's "owner/name", shown beside a memory's refs; '' keeps the stored one. |
+| `commit` | `str` | `''` | The default-branch commit the markers were read at; '' when `markers` is empty. |
+| `committed_at` | `int` | `0` | The commit's time, in epoch seconds; with `commit`. |
+| `markers` | `list[InstructionMarker]` | *(computed)* | Every marker in a loaded file on the default branch at `commit`. |
+| `declined` | `list[InstructionMarker]` | *(computed)* | Markers a review refused (a removed line, a closed rules PR, "decline N"). |
+| `kept` | `list[InstructionMarker]` | *(computed)* | Markers of lines a reviewer kept where a Loom PR proposed removing them. |
+| `undeclined` | `list[str]` | *(computed)* | Declines to undo, each the 12 hex digits of a memory id; one with no stored ref is unmatched. |
+| `namespaces` | `list[str]` | *(computed)* | The namespaces to record in, each needing writer access. |
+| `optional_namespaces` | `list[str]` | *(computed)* | Namespaces recorded in when the token may write them and skipped otherwise. |
+| `include_taken_up` | `bool` | `False` | Also record in the memory namespaces the caller took up, when the token may write them. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `applied` | `bool` | True when at least one namespace's watermark was older than `committed_at`. |
+| `present` | `int` | Refs this call wrote as present. |
+| `declined` | `int` | Refs this call wrote as declined, or whose rewrite it declined. |
+| `kept` | `int` | Refs this call wrote as kept. |
+| `undeclined` | `int` | Declines this call undid. |
+| `unmatched` | `int` | Entries that resolved to no memory, to several, or sat outside a loaded file. |
+| `reason` | `Literal['', 'no_namespace', 'not_writable', 'too_many_namespaces']` | Why nothing was recorded: no_namespace (no namespace to write), not_writable (every named namespace refuses writes; `refused_namespace` names one the token reads), or too_many_namespaces (send `namespaces`). '' when the call ran. |
+| `refused_namespace` | `str` | With not_writable: the first named namespace the token reads but cannot write. |
+| `unwritable_namespaces` | `list[str]` | Namespaces the call tried that the token reads but cannot write and that hold a memory of an entry left unmatched; for a `markers` entry only while that namespace's watermark is older than `committed_at`. |
+
 ## `memory.keys`
 
 Every live row's identity and key in one read: a set an exporter can check its paged listing against, since a row that moves while pages are read can be skipped.
@@ -1512,7 +1550,8 @@ List memory keys under this identity, optionally filtered.
 | `contains` | `str \| None` | `None` | Only rows whose value or key holds this text, any case (a high row by its key only) — the keyword filter of a browse page's search box, which must find every row that names a word (a ranked search returns its top k and misses the rest). |
 | `pinned_only` | `bool` | `False` | Only pinned rows. |
 | `conflicted_only` | `bool` | `False` | Only rows whose status is `conflicted`, each listed as its own row (another agent's or user's row under the same key is not). |
-| `fields` | `list[str]` | *(computed)* | Whitelist of entry field names; every entry carries only those plus `memory_key` and `sensitivity`. |
+| `undecided_only` | `bool` | `False` | Only rows that read undecided (memory_stage.UNDECIDED_SQL): an idea put forward and never decided, or a coding capture's preference, decision or constraint said by the assistant alone. |
+| `fields` | `list[str]` | *(computed)* | Whitelist of entry field names; every entry carries only those plus `memory_key`, `sensitivity`, `said_by` and `stage`. |
 | `known_version` | `int \| str \| None` | `None` | The `namespace_version` a previous answer carried. |
 
 | Output field | Type | Meaning |

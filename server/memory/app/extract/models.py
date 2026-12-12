@@ -26,6 +26,9 @@ class ExtractedFact:
     value: str
     tags: list[str] = field(default_factory=list)
     entities: list[str] = field(default_factory=list)
+    # Canonical entity of `entities` -> the type the model gave it, lowercased; the
+    # write keeps only the namespace's accepted types.
+    entity_types: dict[str, str] = field(default_factory=dict)
     # Existing-memory keys this fact updates or refines (provenance chain).
     linked_keys: list[str] = field(default_factory=list)
     # Zero-based indices into current_messages that support this fact, so

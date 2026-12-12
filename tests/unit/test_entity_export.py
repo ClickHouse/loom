@@ -14,9 +14,11 @@ from server.memory.app.entity_export import (
     EntityGraph,
     Triple,
     export_entity_graph,
+    fetch_graph,
     to_graphml,
     to_jsonld,
 )
+from tests.unit import clickhouse_local as local
 
 
 def _graph() -> EntityGraph:
@@ -122,3 +124,40 @@ async def test_export_dispatches_and_rejects_unknown_format() -> None:
     assert any(it.get("label") == "Grace" for it in js["@graph"])
     with pytest.raises(ValueError, match="unknown format"):
         await export_entity_graph(ch, org="o", namespace="n", fmt="dot")
+
+
+@pytest.mark.skipif(local.CLICKHOUSE is None, reason="needs the clickhouse binary")
+async def test_the_live_graph_is_read_from_the_columns_its_statements_alias() -> None:
+    """Fails when a statement of the export reads its own aggregate alias where it means
+    the column: `valid_to` in the WHERE of the edges, or `last_seen` inside `argMax` of
+    the triples. ClickHouse refuses both, so the export of a live graph fails."""
+    ch = local.LocalCH(
+        local.ddl("entity_edges"),
+        local.ddl("entity_triples"),
+        "INSERT INTO loom.entity_edges (org, namespace, entity_a, entity_b, co_occur, valid_to) "
+        "VALUES ('o', 'n', 'Ada', 'Grace', 2, NULL), "
+        "('o', 'n', 'Ada', 'Grace', 3, now() + INTERVAL 1 DAY), "
+        "('o', 'n', 'Ada', 'Grace', 7, '2000-01-01 00:00:00')",
+        "INSERT INTO loom.entity_triples (org, namespace, subject, relation, object, co_occur, "
+        "confidence, provenance, last_seen, valid_to) VALUES "
+        "('o', 'n', 'Grace', 'wrote', 'the compiler', 1, 0.5, 'inferred', "
+        "'2030-01-01 00:00:00', NULL), "
+        "('o', 'n', 'Grace', 'wrote', 'the compiler', 2, 0.9, 'extracted', "
+        "'2030-01-02 00:00:00', NULL), "
+        "('o', 'n', 'Grace', 'wrote', 'the compiler', 7, 1.0, 'ended', "
+        "'2030-01-03 00:00:00', '2000-01-01 00:00:00')",
+    )
+    graph = await fetch_graph(ch, org="o", namespace="n")
+    # The row whose period ended is in neither sum.
+    assert [(e.a, e.b, e.co_occur) for e in graph.co_edges] == [("Ada", "Grace", 5)]
+    assert graph.triples == [
+        Triple(
+            subject="Grace",
+            relation="wrote",
+            object="the compiler",
+            co_occur=3,
+            confidence=pytest.approx(0.9),
+            provenance="extracted",
+            last_seen="2030-01-02 00:00:00",
+        )
+    ]

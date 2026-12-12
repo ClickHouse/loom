@@ -478,9 +478,9 @@ async def _gc_run(
 
 def _cmd_erasure_re_verify(args: argparse.Namespace) -> int:
     """Re-verify the sagas the ledger holds as `failed`, or with `--completed-since`
-    instead the `completed` ones verified since then: the orphan row links and the rows
-    of the history of shared copies a rollout left (rules 14 and 158 of
-    docs/architecture/rolling-upgrades.md) and the read receipts that landed after their
+    instead the `completed` ones verified since then: the orphan row links, the event
+    refs and the rows of the history of shared copies a rollout left (rules 14, 158 and
+    202 of docs/architecture/rolling-upgrades.md) and the read receipts that landed after their
     census (docs/architecture/read-receipts.md).
 
     Read-only by default: for every such saga, print the last step-named
@@ -1000,12 +1000,13 @@ def _add_namespace_hygiene_parsers(sub: Any) -> None:
         help="Re-verify the completed sagas whose census ran at or after this time, not "
         "the failed ones (UTC unless it names an offset): after a rollout, the erasures "
         "the previous build ran, and any erasure whose census a read receipt landed after. "
-        "Three things are counted: their orphan row links (entity_triple_rows and "
-        "entity_edge_rows rows whose memory has no live row and no row written since the "
-        "census), the read receipts that landed after the census (a namespace's stamped "
-        "before the second the census finished in, a user's stamped up to the second the "
-        "erasure was recorded in) and the shared_versions rows of the scope stamped before "
-        "that second, which a build without the table left; --resume deletes them",
+        "Three things are counted: their orphan row links (entity_triple_rows, "
+        "entity_edge_rows, entity_type_rows and memory_event_refs rows whose memory has no "
+        "live row and no row written since the census), the read receipts that landed after "
+        "the census (a namespace's stamped before the second the census finished in, a "
+        "user's stamped up to the second the erasure was recorded in) and the "
+        "shared_versions rows of the scope stamped before that second, which a build "
+        "without the table left; --resume deletes them",
     )
     p_erv.add_argument(
         "--orphan-graph",

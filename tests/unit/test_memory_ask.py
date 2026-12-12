@@ -1066,3 +1066,22 @@ async def test_bridge_ask_uses_the_read_namespace_for_governed_conflicts(
     assert "Conflicting private" not in str(result.model_dump())
     assert len(ask_env.llm.calls) == int(synthesize)
     assert "Conflicting private" not in str(ask_env.llm.calls)
+
+
+def test_undecided_row_marked_in_window() -> None:
+    from server.memory.app.ask import rendering
+
+    def line(**kw: Any) -> str:
+        hit = SimpleNamespace(
+            memory_key="ci_cache",
+            memory_type="decision",
+            content_excerpt="Move CI caching to a Redis sidecar — floated by the assistant",
+            created_at="2026-12-09",
+            **kw,
+        )
+        return rendering._memory_line(hit, nonce="n")
+
+    undecided = line(stage="undecided")
+    assert "(decision; undecided, not a rule)" in undecided and "floated by" in undecided
+    decided = line(stage="decided")
+    assert "(decision)" in decided and "floated by" not in decided

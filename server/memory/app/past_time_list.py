@@ -41,7 +41,7 @@ from server.memory.app import past_time
 from server.memory.app.get_output import item_fields
 from server.memory.app.past_time import KeyAnswer, ReadRule
 from server.memory.app.served_superseded import served_flags
-from server.memory.domain import trust
+from server.memory.domain import memory_stage, trust
 from server.memory.domain.entity_sentinels import public_entities
 from server.memory.domain.past_time import list_served_statuses
 from server.memory.store.past_time import HeadFilters, KeyId, ScopeQuery
@@ -59,8 +59,10 @@ def _sent(at: Any) -> str:
 
 def _cursor_scope(input: MemoryListInput) -> list[str]:
     """What a cursor of this request is bound to: the op, the scope listed, the time
-    fields as sent and a digest of the filters. A cursor reads back only under them."""
-    filters = {
+    fields as sent and a digest of the filters. A cursor reads back only under them. A
+    filter added later is in the digest only when set, so a request without it digests
+    as on a build without it, and its cursor reads back on either build."""
+    filters: dict[str, Any] = {
         "prefix": input.prefix or "",
         "memory_type": input.memory_type or "",
         "tags": list(input.tags),
@@ -73,6 +75,8 @@ def _cursor_scope(input: MemoryListInput) -> list[str]:
         "include_proposed": bool(input.include_proposed),
         "stated_dates_only": bool(input.stated_dates_only),
     }
+    if input.undecided_only:
+        filters["undecided_only"] = True
     digest = hashlib.sha256(
         json.dumps(filters, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
@@ -152,6 +156,8 @@ def _matches(input: MemoryListInput, tag_filter: TagFilter | None, row: MemoryRo
     if input.pinned_only and not row.pinned:
         return False
     if input.conflicted_only and row.status != "conflicted":
+        return False
+    if input.undecided_only and memory_stage.row_stage(row) != "undecided":
         return False
     return tag_filter is None or tags_match(tag_filter, row.tags or [])
 

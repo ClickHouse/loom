@@ -1066,7 +1066,7 @@ async def test_a_bulk_making_hundreds_of_rows_high_drops_every_mined_link(
     execute = type(ch).execute
 
     async def counted(self: Any, sql: str, *args: Any, **kwargs: Any) -> Any:
-        if "DELETE FROM loom.entity_edge_rows" in sql:
+        if "ALTER TABLE loom.entity_edge_rows DELETE" in sql:
             deletes.append(sql)
         return await execute(self, sql, *args, **kwargs)
 

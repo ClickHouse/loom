@@ -4,9 +4,11 @@ problem-report text, against the server they talk to.
 The plugin holds two of the server's constants on its side, to save a request
 the server would refuse or store empty; its `loom-memory` skill tells an agent
 how to read a `memory.set` receipt and how to report a fact that is not its to
-change; and its `loom-memory` and `loom-mentor` skills say who settles a
-conflict and through which call. The server is the reference for each: a test
-reads the plugin's file and the server's model, setting or MCP routing.
+change; its `loom-memory` and `loom-mentor` skills say who settles a
+conflict and through which call; its prompt-recall hook keeps the server's
+label legend by the label words it knows; and its README repeats the docs'
+paragraph on undecided memories. The server is the reference for each: a test
+reads the plugin's file and the server's model, setting, MCP routing or page.
 """
 
 from __future__ import annotations
@@ -59,6 +61,10 @@ _READ_FIELDS = {
 _WORD = re.compile(r"[a-z_]+")
 _OP_NAME = re.compile(r"[a-z_]+(?:\.[a-z_]+)+")
 _FIELD_VALUE = re.compile(r'([a-z_]+): "([^"]*)"')
+# Where the paragraph on why a memory no longer appears at session start opens and
+# closes: the same text on the extraction page and in the plugin README.
+WHY_UNDECIDED_START = "A memory a coding session stored"
+WHY_UNDECIDED_END = "`memory.list undecided_only` lists them."
 
 
 def test_the_plugin_skip_list_is_the_servers_default() -> None:
@@ -336,3 +342,37 @@ def test_the_team_rule_sentence_agrees_with_the_member_rule() -> None:
     assert "not open to you" in sentences[0] and "`writer`" in sentences[0]
     assert REPORT_OP not in CODE_MEMBER_WRITE_OPS
     assert OPERATIONS_BY_NAME[REPORT_OP].required_role >= Role.WRITER
+
+
+def _why_undecided(path: Path) -> str:
+    """The paragraph on why a memory no longer appears at session start, in `path`, on
+    one line."""
+    text = " ".join(path.read_text(encoding="utf-8").split())
+    start = text.find(WHY_UNDECIDED_START)
+    end = text.find(WHY_UNDECIDED_END, start)
+    assert start >= 0 and end >= 0, f"{path.relative_to(ROOT)}: no paragraph on undecided memories"
+    return text[start : end + len(WHY_UNDECIDED_END)]
+
+
+def test_why_undecided_paragraph_is_one_text() -> None:
+    """Fails when the paragraph that tells people why a memory no longer appears at
+    session start reads differently on the extraction page and in the plugin README: a
+    way to decide a memory added to one copy only."""
+    page = _why_undecided(ROOT / "docs" / "features" / "memory" / "extraction.md")
+
+    assert _why_undecided(PLUGIN / "README.md") == page
+
+
+def test_every_legend_part_names_a_label_prompt_recall_keeps_it_for() -> None:
+    """Fails when a sentence of the label legend the server prints names no label word
+    that the prompt-recall hook knows (`EXPLAINED_WORDS`): the hook keeps a part with no
+    such word whatever lines it kept, so the recall would explain a label it does not
+    show."""
+    from server.memory.domain import served_label
+
+    source = (PLUGIN / "lib" / "prompt-recall.mjs").read_text(encoding="utf-8")
+    words = re.search(r"const EXPLAINED_WORDS = /(.+)/g;", source)
+    assert words, "lib/prompt-recall.mjs no longer defines EXPLAINED_WORDS"
+    sentences = [part[1] for part in served_label.LEGEND_PARTS]  # (marker, sentence)
+
+    assert [s for s in sentences if not re.search(words.group(1), s)] == []

@@ -900,10 +900,13 @@ in.
   repository its request names), for a record no longer than the line, or
   against a server that sends no `code_places`. A decision or a procedure
   is always added whole. A sentence that
-  explains a label (`unlinked`, `code_state`, `changed_in`) stays only while
-  a line that carries the label does, and of a sentence on two labels each
-  part stays by its own: with only `code_state=unlinked` lines left, the
-  prompt is not told what a link's state was compared with.
+  explains a label (`unlinked`, `code_state`, `changed_in`, and the
+  `(undecided)` or `(undecided, said=assistant)` label that opens a record's
+  text) stays only while a line that carries the label does, and of a
+  sentence on two labels each part stays by its own: with only
+  `code_state=unlinked` lines left, the prompt is not told what a link's
+  state was compared with. Each plane's block opens with its own sentences,
+  so each part is printed once per prompt, in the first plane that keeps it.
 - **loom-prompt-pack.** `LOOM_PROMPT_PACK`, else the install option
   `prompt_pack`, says `auto` (the default), `on` or `off`, and
   `LOOM_PROMPT_CONTEXT=off` (the option `prompt_context`) keeps it off

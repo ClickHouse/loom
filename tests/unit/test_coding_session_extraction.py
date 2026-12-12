@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -72,7 +73,7 @@ def test_the_coding_session_prompt_ends_with_a_schema_the_parser_reads() -> None
     assert fact.source_message_indices == [0]
     assert len(fact.entities) == 4 and fact.tags == ["code", "pitfall"]
     # The schema is the last section, so a sweep's prompt takes it without the rules.
-    slim = slim_sweep_system_prompt(prompt)
+    slim = slim_sweep_system_prompt(prompt, "")
     assert "source_message_indices" in slim and "DO NOT EXTRACT" not in slim
 
 
@@ -286,7 +287,7 @@ async def test_a_coding_capture_fact_is_not_stored_as_a_constraint(
     conversation's fact keeps the tag, and so does a capture whose caller sent it."""
     stored: list[list[str]] = []
 
-    async def bulk(input: MemoryBulkSetInput) -> object:
+    async def bulk(input: MemoryBulkSetInput, **_kw: Any) -> object:
         stored.extend(list(e.tags) for e in input.entries)
         return SimpleNamespace(written=[], stage_ms={})
 

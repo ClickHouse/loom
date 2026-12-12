@@ -11,6 +11,17 @@ from fastapi import HTTPException
 from server.memory.api.models_temporal import MemoryRecallInput
 from server.memory.app import recall as h
 from server.memory.domain import recall as svc
+from tests.unit.session_reach_fakes import everyone, no_directory_rows
+
+REACH = everyone("ns")
+
+
+@pytest.fixture(autouse=True)
+def _no_namespace_directory(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Session reach reads the namespace directory; these tests have none."""
+    from server.knowledge.store import conversations as conversation_repo
+
+    monkeypatch.setattr(conversation_repo, "session_reach_rows", no_directory_rows)
 
 
 def test_query_tokens_drop_stop_words_dedupe_and_cap() -> None:
@@ -30,7 +41,7 @@ def test_resolve_order_auto_follows_the_query() -> None:
 
 def test_recall_sql_indexed_all_tokens_keyset_and_settings() -> None:
     sql, params = svc.build_recall_sql(
-        svc.RecallFilter(tokens=["six", "flags"], match="all", agent="*"),
+        svc.RecallFilter(reach=REACH, tokens=["six", "flags"], match="all", agent="*"),
         order="recent",
         cursor=(datetime(2024, 1, 24, 10, 0), "0f0e0d0c-0000-0000-0000-000000000001"),
         limit=20,
@@ -49,6 +60,7 @@ def test_recall_sql_indexed_all_tokens_keyset_and_settings() -> None:
 def test_recall_sql_any_tokens_relevance_offset() -> None:
     sql, params = svc.build_recall_sql(
         svc.RecallFilter(
+            reach=REACH,
             tokens=["six"],
             match="any",
             agent="bot",
@@ -78,7 +90,9 @@ def test_recall_sql_any_tokens_relevance_offset() -> None:
 
 
 def test_count_sql_shares_the_filter() -> None:
-    sql, params = svc.build_count_sql(svc.RecallFilter(tokens=["six"], role="assistant"))
+    sql, params = svc.build_count_sql(
+        svc.RecallFilter(reach=REACH, tokens=["six"], role="assistant")
+    )
     assert sql.strip().startswith("SELECT count() AS n")
     assert "role = {role:String}" in sql and params["role"] == "assistant"
     assert "hasAllTokens(content_lc" in sql

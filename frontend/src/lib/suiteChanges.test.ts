@@ -241,10 +241,8 @@ describe("suiteChanges", () => {
     expect(documentProblem({ memory_keys: [], memory_key_prefixes: [], cases: [] }, SELECTING)).toBe(
       "A suite that covers a key or a document holds at least one case.",
     );
-    const required = "A required suite cannot select documents: turn the requirement off or remove the documents.";
-    expect(documentProblem({ ...sent, required: true }, SELECTING)).toBe(required);
-    expect(documentProblem(sent, { ...SELECTING, required: true })).toBe(required);
-    expect(documentProblem({ ...sent, required: false }, { ...SELECTING, required: true })).toBeNull();
+    // A required suite selects documents: the server holds a document write for it.
+    expect(documentProblem({ ...sent, required: true }, SELECTING)).toBeNull();
     expect(documentProblem({ ...one, source_uri_prefixes: [], required: true })).toBeNull();
     const names = (n: number) => Array.from({ length: n }, (_, i) => `https://docs.example.com/${i}`);
     expect(documentProblem({ ...BASE, source_uris: names(200), source_uri_prefixes: names(50) })).toBeNull();

@@ -29,6 +29,7 @@ does for that need and where to start.
 | Investigate duplicate issues and candidate regression PRs                        | [Runs and PR history](runs-and-pr-history.md)                                       |
 | Self-hosted agent memory on ClickHouse, with Docker or Kubernetes                | [Self-hosted on ClickHouse](self-hosted-clickhouse.md)                              |
 | Compare memory tools for coding agents, and when another tool fits               | [Comparison](../guides/compare-coding-agent-memory.md)                              |
+| Memory for several coding agents on one codebase                                 | [Several agents, one codebase](../guides/best-memory-for-multiple-agents.md)        |
 
 [When Loom does not fit](../getting-started/overview.md#when-it-does-not-fit) lists the
 needs another tool serves better.

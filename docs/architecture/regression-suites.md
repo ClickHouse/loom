@@ -104,9 +104,7 @@ In order:
 7. The document equal to the current revision answers `written=false`. A document made
    from an older revision answers `conflict=true` with the current revision. Neither
    writes.
-8. A suite that would be required and select a document is refused with 422: no write
-   of a document is held for a required suite, so no such requirement is stored. A
-   selection that overlaps another suite's, or a new suite in a namespace that holds
+8. A selection that overlaps another suite's, or a new suite in a namespace that holds
    200, is refused with 409.
 9. When the publish turns the requirement on or lowers it, the audit row
    `knowledge.suites.requirement` ([a required suite](#a-required-suite)). A row that
@@ -645,12 +643,99 @@ A rollback is a Revise of each reinstated key and a Contract of each removed one
 restore is an Expand or a Revise of each row. Only the Expand and the Revise of new
 served text are held.
 
-A requirement is lowered by turning it off, or by removing a key, a prefix or a case
-from a required suite. Each of those, and turning it on, writes
-`knowledge.suites.requirement` with `audit.emit_strict` under the publish's claim and
-before the insert: the suite, the revision before and after, the requirement before and
-after, the keys and prefixes removed and the number of cases removed. The row is not
-fail-open, since a requirement that can be lowered without a record holds nothing.
+A requirement is lowered by turning it off, or by removing a key, a prefix, a document
+address, an address prefix or a case from a required suite. Each of those, and turning
+it on, writes `knowledge.suites.requirement` with `audit.emit_strict` under the
+publish's claim and before the insert: the suite, the revision before and after, the
+requirement before and after, the keys, prefixes, addresses and address prefixes
+removed and the number of cases removed. The row is not fail-open, since a requirement
+that can be lowered without a record holds nothing.
+
+### Every write of a document
+
+A required suite that selects documents holds new text under an address it covers, on
+every route that stores a document row. A document's hash is the `content_sha256` its
+row stores: the hash of its title and text. A write passes when no required suite
+covers its address, when the suite's state for that hash is `satisfied` at its current
+revision, or when the address's live head already holds that hash. The last case is a
+write that stores no new text: a permission, tag or description change, a re-chunk, a
+re-embedding. A deletion, a retirement and a tombstone store no text and are never
+held.
+
+- **One admission, read before anything is stored.** `document_gate.admit`
+  (`server/knowledge/app/document_gate.py`) reads the suites once for the texts a
+  request would store and answers a `DocumentAdmission`: the `(address, hash)` pairs
+  that may be written and the held ones. Each route calls it where it checks that its
+  row is storable: before the original's bytes are stored, before the embedding call
+  and before any chunk row.
+- **The store demands it.** `documents.insert_one` and `documents.insert_many` take
+  the admission as a required argument and refuse, with 503, a live row whose
+  `(org, namespace, source_uri, content_sha256)` the admission does not name. A row
+  with `superseded_at` set needs none. A route that asked the suites about another
+  text, another namespace or nothing therefore stores no row, and
+  `tests/unit/test_document_suite_gate.py` fails when a call of either function passes
+  no admission.
+- **The read is sequential and never cached.** It runs inside sequential reads, so it
+  sees the publishes its replica has taken. A per-process copy of "this namespace has
+  no required suite" would let a replica that did not serve the publish write
+  unchecked. A read that fails refuses the write with 503.
+- **The cost.** A write adds one statement, the selections read. An address a required
+  suite covers adds the counts of its result sets and, unless they are satisfied, the
+  read of its live head.
+- **The refusal.** 409 `CHECKS_REQUIRED`, whose `detail.held` lists each held document
+  with its address, the suite, the revision, the state, the cases by outcome and
+  `content_sha256`: the hash results are recorded under with
+  `knowledge.suites.submit_results` and `source_uri`. A token narrowed below the
+  namespace is served no state and no counts. The sentence an ingest job stores names
+  no state either: `knowledge.ingest_status` serves it to every reader of the job. A
+  refused revision stores nothing: no original, no artifact, no chunk and no document
+  row.
+
+| Route                                      | Where it reads the suites                                          | A held text                                                                   |
+| ------------------------------------------ | ------------------------------------------------------------------ | ----------------------------------------------------------------------------- |
+| `knowledge.upsert`, `knowledge.add`        | After the check that the row is storable                           | 409                                                                           |
+| `knowledge.update_metadata`                | When a field changes, on the hash of the new title and stored text | 409; a description or tag edit keeps the hash and passes                      |
+| `knowledge.restore`                        | After the storable check, before the source's claim                | 409; the document stays deleted                                               |
+| `knowledge.bulk_add`                       | Once, for the entries it would write                               | The entry is left out and listed in `skipped_checks_required`; the rest lands |
+| `knowledge.move`                           | Once, against the namespace the documents go to, before any claim  | 409 for the whole request; no document moves                                  |
+| `knowledge.ingest`                         | In the job, once the text is extracted and before it is chunked    | The job fails with `checks_required` and the refusal's sentence               |
+| A source's sync turn                       | In the write of each file                                          | The file is recorded as held ([below](#a-held-file-of-a-synced-source))       |
+| `knowledge.source.worker.put`              | In the upload's write                                              | 409; the worker counts the document `failed` and its turn goes on             |
+| `loom instance import`                     | In each document's write                                           | Counted `documents_checks_required`; the import goes on                       |
+| A learning candidate promoted to knowledge | In the write                                                       | 409 from `learnings.review`; the candidate stays pending                      |
+
+Why one admission that the store demands: many writers in several modules reach the two
+insert functions, and a check placed in each writer would be missing from the next
+writer added. A required argument turns a missing check into a refusal instead of an
+unchecked row.
+
+#### A held file of a synced source
+
+A sync turn that gets the refusal for a file records it in the source's sync state: the
+file's revision, the address and hash of the text, the suite and what it said. The file
+is counted unconverted under `write_refused:CHECKS_REQUIRED`. It is neither a failure
+nor given up, so the turn does not fail and the stamp moves.
+
+- A later turn that lists the file at the recorded revision skips it with no download,
+  no conversion and no embedding call.
+- Each turn of a source that holds a record reads the suites once for the recorded
+  texts. A text that reads `satisfied`, or that no required suite covers any more, is
+  released, and a turn with a release lists every file, since an incremental listing
+  names only the files changed since the stamp. A read that fails releases nothing.
+- A turn that reaches a released file drops its record, written or not, unless the
+  file is held again, waits on a failed fetch, or its format's extractor cannot be
+  read: a file the turn cannot write does not make every later turn a full listing.
+- A file that changes upstream drops its record and is fetched as any changed file.
+- The record holds 500 files. One past that is counted, and a listing that names it
+  fetches it again.
+- `knowledge.source.list` and `knowledge.source.inspect` serve the first 20 as
+  `sync.checks_held`, each with its hash, and the number of all of them as
+  `sync.checks_held_total`. A token narrowed below the namespace reads no state and no
+  counts. A mirrored source serves neither field.
+
+Why a record and not the given-up list: a given-up file is tried again only when it
+changes upstream, and a held file must be written once results exist for the text it
+already has.
 
 ## Who reads a suite
 
@@ -682,6 +767,10 @@ read it, and must not record how they did on it:
   the deployment's signing secret because the audit log is read by every reader of the
   namespace and outlives the suite: a plain hash would let a reader confirm a guessed
   case.
+- The audit row of a requirement change names what a publish removed from a required
+  suite: the keys and key prefixes, and the document addresses and address prefixes. It
+  is the one suite row that names an address, so that a reader of the audit log sees
+  which documents stopped being held.
 - The audit row of a submit holds the suite's name, the revision, the memory key or the
   document's address (`source_uri`), the content hash, the number of cases by outcome and
   the names of the `config` pairs. It holds no case id and no `config` value.
@@ -770,6 +859,16 @@ cannot be read; a set about a memory key is held only by the results gate, and
 `knowledge.suites.results` is not held. After a rollback the older build reads a
 document's sets only when asked for a memory key whose text equals the address
 ([rule 192](rolling-upgrades.md#the-rules)).
+
+A build without the document admission answers 422 to a publish of a required suite
+that selects documents, and writes a covered document unchecked while a replica with it
+refuses the same write. The selection's gate above keeps every document selection
+unpublished while a replica without the document columns serves, so the two builds
+differ only where the selection was already served. The requirement over documents is
+whole once every replica runs the admission. A source worker built without it ends its
+turn with `internal` at the first held document, so the workers are upgraded before a
+suite is required over a source's documents
+([rule 202](rolling-upgrades.md#the-rules)).
 
 ## Limits
 

@@ -74,6 +74,7 @@ def _parse_fact_list(
         else:
             entities = []
         topics = _parse_topics(raw.get("topics", []), entities)
+        entity_types = _parse_entity_types(raw.get("entity_types"), entities)
         raw_linked = raw.get("linked_keys", [])
         # The prompt instructs the LLM to link by integer index; the caller
         # resolves "__idx:N" against existing_memories post-parse. A digit may
@@ -195,6 +196,7 @@ def _parse_fact_list(
                 value=value,
                 tags=tags,
                 entities=entities,
+                entity_types=entity_types,
                 linked_keys=linked_keys,
                 source_message_indices=source_message_indices,
                 relations=relations,
@@ -220,6 +222,26 @@ def _parse_about(raw_about: object) -> str:
     itself) or "user" for anything else."""
     about = str(raw_about or "").strip().lower()
     return about if about in ("other", "agent") else "user"
+
+
+_MAX_TYPE_CHARS = 200  # not a setting: the longest name `namespace.register_ontology` takes
+
+
+def _parse_entity_types(raw_types: object, entities: list[str]) -> dict[str, str]:
+    """The extractor's `entity_types`: each key that names one of the fact's
+    `entities` (compared canonical), to its type lowercased. The write keeps only the
+    namespace's accepted types."""
+    if not isinstance(raw_types, dict):
+        return {}
+    from server.memory.domain.graph_quality import canonical_entity_text
+
+    named = {canonical_entity_text(e) for e in entities}
+    out: dict[str, str] = {}
+    for raw_entity, raw_type in raw_types.items():
+        entity = canonical_entity_text(str(raw_entity))
+        if entity in named and isinstance(raw_type, str) and raw_type.strip():
+            out[entity] = raw_type.strip().lower()[:_MAX_TYPE_CHARS]
+    return out
 
 
 _MAX_TOPICS = 3

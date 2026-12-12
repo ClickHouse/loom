@@ -167,13 +167,13 @@ def test_slim_sweep_prompt_keeps_the_live_schema_and_drops_the_examples() -> Non
     )
     from server.memory.domain.extraction_prompts import _EXTRACTION_SYSTEM_PROMPT as full
 
-    slim = slim_sweep_system_prompt(full)
+    slim = slim_sweep_system_prompt(full, "")
     assert "OUTPUT SCHEMA" in slim and '"facts"' in slim and "source_message_indices" in slim
     assert "EXAMPLE 37" not in slim and "Input messages:" not in slim
     assert slim.endswith(_COVERAGE_SWEEP_ADDENDUM)
     assert len(slim) < 0.3 * len(full), (len(slim), len(full))
     # No schema header: the full prompt stands.
-    assert slim_sweep_system_prompt("plain prompt") == "plain prompt" + _COVERAGE_SWEEP_ADDENDUM
+    assert slim_sweep_system_prompt("plain prompt", "") == "plain prompt" + _COVERAGE_SWEEP_ADDENDUM
 
 
 def test_uncovered_statement_count_and_gate_reason() -> None:

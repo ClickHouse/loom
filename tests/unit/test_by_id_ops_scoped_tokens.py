@@ -44,6 +44,7 @@ _ROW_SCOPED = [
     "extraction_policy.get",
     "knowledge.source.worker.claim",
     "memory.get_by_id",
+    "memory.instructions_sync",
     "memory.redact",
     "memory.update_by_id",
 ]
@@ -147,12 +148,15 @@ def test_every_row_scoped_handler_authorizes_the_rows_namespace() -> None:
     # (`_worker_subject`).
     # `reads_rules` is the org admin's check, else `row_in_scope` at admin on the
     # namespace the scope names.
+    # An instructions sync names its namespaces in a list; `_sync_namespaces` keeps only
+    # those `row_reach` admits at writer.
     gates = (
         "row_in_scope",
         "_authorize_status_read",
         "namespace_for_id",
         "_worker_subject",
         "reads_rules",
+        "_sync_namespaces",
     )
     for name in _ROW_SCOPED:
         src = inspect.getsource(_op(name).handler)

@@ -319,6 +319,7 @@ Toggle whether this namespace records conversation transcripts.
 | --- | --- | --- |
 | `namespace` | `str` | The namespace the op reads or writes. |
 | `enabled` | `bool` | The logging switch as it now stands. |
+| `set_at` | `int` | When this call changed the switch, in epoch milliseconds (`namespace.get`'s `conversation_logging_set_at`). |
 
 ## `conversation.threads`
 

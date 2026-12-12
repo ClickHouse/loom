@@ -573,6 +573,150 @@ test("a sentence on two labels keeps the part whose label a kept line carries", 
   assert.ok(!linked.includes(unlinked));
 });
 
+// The label legend a section opens with (the server's served_label.legend), with the said
+// part's writer clause where a labelled line names its writer.
+const UNDECIDED_PART = "undecided: put forward, never decided";
+const SAID_PART = "said=assistant: said by the assistant, adopted by no user turn";
+const SAID_WRITER = `${SAID_PART} (by names whose session saved it, not who said it)`;
+const RULE_PART = "lines marked undecided are not rules: ask the user before acting on one";
+const legend = (...parts) => `${parts.join("; ")}.`;
+const LEGEND = legend(UNDECIDED_PART, SAID_PART, RULE_PART);
+const LEGEND_WRITER = legend(UNDECIDED_PART, SAID_WRITER, RULE_PART);
+// An idea a coding session stored, and a preference only the assistant stated.
+const IDEA = "Move CI caching to a Redis sidecar — floated by the assistant; the user said maybe later";
+const RUN = "Run the unit suite with pytest -x -q before each commit";
+
+test("the label legend stays only while a line that carries its label is kept", () => {
+  const by = "by=human:alice@example.com";
+  const idea = (text) => `- [memory:app/idea ${by}] (undecided, said=assistant) ${JSON.stringify(text)}`;
+  const plain = `- [memory:app/plain ${by}] Deploys are Tue/Thu.`;
+  const pack = (text) =>
+    memories([
+      ["", LEGEND_WRITER],
+      ["memory:app/idea", idea(text)],
+      ["memory:app/plain", plain],
+    ]);
+  assert.deepEqual(recalled(renderRecall(pack(IDEA), []).text), [LEGEND_WRITER, idea(IDEA), plain]);
+  // The labelled line was shown before: the plain one comes without the legend.
+  assert.deepEqual(recalled(renderRecall(pack(IDEA), ["memory:app/idea"]).text), [plain]);
+  // The labelled line does not fit and is left out, and its legend with it.
+  assert.deepEqual(recalled(renderRecall(pack(`${IDEA} ${"x".repeat(2000)}`), []).text), [plain]);
+});
+
+test("the said part goes when no kept line was said by the assistant alone", () => {
+  const assistant = `- [memory:app/idea] (undecided, said=assistant) ${JSON.stringify(IDEA)}`;
+  const squash = "Squash-merge every pull request — floated by the user";
+  const user = `- [memory:app/squash] (undecided) ${JSON.stringify(squash)}`;
+  const pack = memories([
+    ["", LEGEND],
+    ["memory:app/idea", assistant],
+    ["memory:app/squash", user],
+  ]);
+  assert.deepEqual(recalled(renderRecall(pack, []).text), [OWN, LEGEND, assistant, user]);
+  assert.deepEqual(recalled(renderRecall(pack, ["memory:app/idea"]).text), [
+    OWN,
+    legend(UNDECIDED_PART, RULE_PART),
+    user,
+  ]);
+});
+
+test("each part of the label legend is printed once per reply, in the first plane that keeps it", () => {
+  const memory = `- [memory:app/test_run_before_commit date=2026-12-09] (undecided, said=assistant) ${JSON.stringify(RUN)}`;
+  const decision =
+    "- [app/ci_cache_redis_sidecar by=human:alice@example.com] (undecided, said=assistant) " +
+    `${JSON.stringify(IDEA)} (#ci_cache_redis_sidecar)`;
+  const memoriesBlock = {
+    section: "memories",
+    label: "recall.memories",
+    rendered: `${LEGEND}\n${memory}`,
+    citations: ["memory:app/test_run_before_commit"],
+  };
+  const decisionsBlock = {
+    section: "decisions",
+    label: "governance.decisions",
+    rendered: `${LEGEND_WRITER}\n${decision}`,
+    citations: ["decision:app/ci_cache_redis_sidecar"],
+  };
+  const pack = (blocks) => ({ section_meta: { memories: { retrieval_confidence: 0.8 } }, blocks });
+  // The decisions keep only the said part with its writer clause, which the memories did not print.
+  assert.deepEqual(recalled(renderRecall(pack([memoriesBlock, decisionsBlock]), []).text), [
+    "<recall.memories>",
+    OWN,
+    LEGEND,
+    memory,
+    "</recall.memories>",
+    "<governance.decisions>",
+    `${SAID_WRITER}.`,
+    decision,
+    "</governance.decisions>",
+  ]);
+  // The memory was shown before: the decisions print their whole legend.
+  assert.deepEqual(recalled(renderRecall(pack([memoriesBlock, decisionsBlock]), [memoriesBlock.citations[0]]).text), [
+    "<governance.decisions>",
+    LEGEND_WRITER,
+    decision,
+    "</governance.decisions>",
+  ]);
+  // In the other order the memories still say what a line with no writer is.
+  assert.deepEqual(recalled(renderRecall(pack([decisionsBlock, memoriesBlock]), []).text), [
+    "<governance.decisions>",
+    LEGEND_WRITER,
+    decision,
+    "</governance.decisions>",
+    "<recall.memories>",
+    OWN,
+    `${SAID_PART}.`,
+    memory,
+    "</recall.memories>",
+  ]);
+});
+
+test("a sentence two planes open with is printed once per reply", () => {
+  const indexed = "code_state and rev describe the repository as indexed, not your checkout.";
+  const memory =
+    "- [memory:ns/linked by=human:alice@example.com code_state=changed@abcdefabcdef] `load` reads 512 rows.";
+  const decision =
+    "- [ns/d1 by=human:alice@example.com] 2026-01-02 (code_state=changed rev=abcdefabcdef) Batches of 512 rows";
+  const pack = {
+    section_meta: { memories: { retrieval_confidence: 0.8 } },
+    blocks: [
+      {
+        section: "memories",
+        label: "recall.memories",
+        rendered: `${indexed}\n${memory}`,
+        citations: ["memory:ns/linked"],
+      },
+      {
+        section: "decisions",
+        label: "governance.decisions",
+        rendered: `${indexed}\n${decision}`,
+        citations: ["decision:ns/d1"],
+      },
+    ],
+  };
+  assert.deepEqual(recalled(renderRecall(pack, []).text), [
+    "<recall.memories>",
+    indexed,
+    memory,
+    "</recall.memories>",
+    "<governance.decisions>",
+    decision,
+    "</governance.decisions>",
+  ]);
+});
+
+test("a labelled record's line holds its stored text to the end: the label is no part of it", () => {
+  const squash = "Squash-merge every pull request — floated by the user";
+  const pack = memories([
+    ["", LEGEND],
+    ["memory:app/idea", `- [memory:app/idea] (undecided, said=assistant) ${JSON.stringify(IDEA)} (#idea)`],
+    ["memory:app/squash", `- [memory:app/squash] (undecided) ${JSON.stringify(squash)}`],
+    // The server cut the stored text at its excerpt's length: the string does not close.
+    ["memory:app/long", `- [memory:app/long] (undecided) ${JSON.stringify(squash).slice(0, -9)}`],
+  ]);
+  assert.deepEqual(renderRecall(pack, [], { maxChars: 4000 }).whole, ["memory:app/idea", "memory:app/squash"]);
+});
+
 test("heldCommits asks git about commit ids only, and no checkout holds none", async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "loom-held-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

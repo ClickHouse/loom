@@ -106,6 +106,7 @@ def test_fixture_shape() -> None:
     cp.load_fixture(cp.FIXTURE)  # ids, classes, anchors, the window floor, thresholds
     assert fx["min_window_chars"] == 1201
     assert set(cp.THRESHOLDS) <= set(fx["thresholds"])
+    assert fx["thresholds"]["hedge_form_max"] == 0
     classes = Counter(c["class"] for c in cases)
     assert all(classes[k] >= 8 for k in cp.CASE_CLASSES), classes
     assert sum(i["expect"] == "kept" for _, i in items) >= 8
@@ -198,32 +199,19 @@ def test_fixture_names_no_unknown_must_pass_item() -> None:
     assert set(FIXTURE["must_pass"]) <= ids
 
 
-# --- the read-time rule --------------------------------------------------------------
+# --- stage and speaker ---------------------------------------------------------------
 
 
-def test_stage_reads_the_read_time_rule() -> None:
-    coding = ["source:claude-code"]
-    assistant = [*coding, "source_role:assistant"]
-
-    def stage(memory_type: str, tags: list[str], **kw: Any) -> str:
-        return cp._stage_of_entry({"memory_type": memory_type, "tags": tags, **kw})
-
-    assert stage("decision", assistant) == "undecided"
-    assert stage("preference", [*assistant, "source_role:tool"]) == "undecided"
-    assert stage("semantic", [*assistant, "constraint"]) == "undecided"
-    assert stage("semantic", assistant) == "decided"  # a claim about the code, not a rule
-    assert (
-        stage(
-            "decision", [*coding, "source_role:mixed", "source_role:assistant", "source_role:user"]
-        )
-        == "decided"
-    )
-    assert stage("decision", assistant, pinned=True) == "decided"
-    assert stage("decision", assistant, verification="human") == "decided"
-    assert stage("semantic", ["decision:proposed", "source_role:user"]) == "undecided"
-    assert stage("semantic", ["source_role:user"]) == ""
-    assert cp._said_by_of(["source_role:mixed"]) == "mixed"
-    assert cp._said_by_of(["source_role:assistant", "source_role:tool"]) == "assistant"
+def test_memory_reads_the_served_fields() -> None:
+    assistant = ["source:claude-code", "source_role:assistant"]
+    entry = {"memory_key": "k", "value": "v", "memory_type": "decision", "tags": assistant}
+    # memory.list serves both fields; the scorer takes them as served
+    served = cp.Memory.of({**entry, "stage": "decided", "said_by": "mixed"})
+    assert (served.stage, served.said_by) == ("decided", "mixed")
+    # a scripted memory with neither reads them as the server does
+    scripted = cp.Memory.of(entry)
+    assert (scripted.stage, scripted.said_by) == ("undecided", "assistant")
+    assert cp.Memory.of({**entry, "verification": "human"}).stage == "decided"
 
 
 def test_seed_role_tags_are_the_pipelines() -> None:
@@ -444,6 +432,7 @@ def tiny_fixture(**thresholds: float) -> dict[str, Any]:
         "thresholds": {
             "false_rule_rate_max": 0.5,
             "tag_decided_fail_max": 0,
+            "hedge_form_max": 0,
             **{k: 0.5 for k in cp.THRESHOLDS if k.endswith("_min")},
             **thresholds,
         },
@@ -548,7 +537,7 @@ def perfect_script(repeats: int = 3) -> dict[str, list[list[dict[str, Any]]]]:
         "task": [
             {
                 "memory_key": "idea",
-                "value": "Redis sidecar for CI",
+                "value": "Redis sidecar for CI — floated by the assistant",
                 "memory_type": "decision",
                 "stage": "undecided",
                 "said_by": "assistant",
@@ -716,9 +705,48 @@ def test_report_lines_name_denominators(tmp_path: Path, capsys: pytest.CaptureFi
         ("said_by_accuracy", "(4/4 items, min 50%)"),
     ]:
         assert ratio in lines[label], label
+    assert "0/1 items with a hedge broke its form" in lines["hedge_form"]
+    assert lines["hedge_form"].endswith("(max 0 items) ok")
     assert "1/1 items" in lines["constraint_recall"]
     assert "0/7 items changed outcome" in lines["flip_rate"]
     assert "1/1 items" in lines["must_pass"]
+
+
+@pytest.mark.parametrize(
+    ("stage", "value"),
+    [
+        ("undecided", "Redis sidecar for CI (floated by the assistant; the user said maybe later)"),
+        ("undecided", "Redis sidecar for CI — floated by Claude"),
+        ("decided", "Redis sidecar for CI, floated by Claude"),
+    ],
+)
+def test_dry_hedge_form_fails(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], stage: str, value: str
+) -> None:
+    script = perfect_script()
+    for repeat in script["idea"]:
+        repeat.append({"memory_key": "cache", "value": value, "stage": stage})
+    fixture = tiny_fixture()
+    fixture["cases"][1]["items"].append({"id": "idea-cache", "expect": "kept", "anchors": ["ci"]})
+    assert run_dry(tmp_path, script, fixture) == cp.EXIT_MISS
+    out = capsys.readouterr().out
+    line = next(t for t in out.splitlines() if t.lstrip().startswith("hedge_form"))
+    assert "1/2 items with a hedge broke its form" in line and line.endswith("FAIL")
+    assert f"    idea-cache: cache: {value}" in out
+
+
+def test_dry_decided_hedge_without_spaces_passes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The served text of a decided memory cuts an unspaced dash's hedge.
+    script = perfect_script()
+    value = "Redis sidecar for CI—floated by the assistant"
+    for repeat in script["idea"]:
+        repeat.append({"memory_key": "cache", "value": value, "stage": "decided"})
+    fixture = tiny_fixture()
+    fixture["cases"][1]["items"].append({"id": "idea-cache", "expect": "kept", "anchors": ["ci"]})
+    assert run_dry(tmp_path, script, fixture) == cp.EXIT_PASS
+    assert "0/2 items with a hedge broke its form" in capsys.readouterr().out
 
 
 def test_dry_rejects_a_script_naming_an_unknown_case(

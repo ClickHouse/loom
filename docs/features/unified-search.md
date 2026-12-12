@@ -79,7 +79,8 @@ The tool has no `namespace` argument; the server picks.
   tracker namespaces have separate legs. Tracker search reads up to `LOOM_TRACKER_DUPCHECK_FANOUT_NAMESPACES`
   readable records (default 4, general-search ceiling 8). Under a code scope (`X-Loom-Code-Scope`), the memory and
   knowledge legs also read the scoped repository's trunk decisions and documents when authorized. A
-  namespace with no recorded kind counts as memory.
+  namespace with no recorded kind counts as memory. The fan-out and the tracker sweep skip soft-deleted
+  namespaces.
 - **Home first:** the caller's own namespace leads, even when the token's first namespace is a teammate's. A
   platform admin's leads only where their claims and grants open it, as for their default namespace.
 - **Restricted** namespaces stay out unless the caller passes their read check. A restricted tracker requires its

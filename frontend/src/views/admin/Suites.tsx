@@ -655,8 +655,9 @@ function SuitePage({ name }: { name: string }) {
   );
 }
 
-/** The switch that makes a suite's checks a condition of every write of new text under its keys. */
-const REQUIRE_LABEL = "Require passing results for new text under these keys";
+/** The switch that makes a suite's checks a condition of every write of new text under its keys
+ *  and its documents. */
+const REQUIRE_LABEL = "Require passing results for new text under these keys and documents";
 
 /** What Publish is about to send, by kind of change, before it sends it. */
 function PublishDialog({
@@ -702,7 +703,7 @@ function PublishDialog({
       open
       onOpenChange={(open) => !open && !busy && onCancel()}
       title={`Publish ${name}?`}
-      description={`These changes are published together, as the suite's next revision. Results recorded for revision ${fmtInt(revision)} stop counting${required ? `; every write of new text under these keys is refused until results are recorded for revision ${fmtInt(revision + 1)}` : ""}.`}
+      description={`These changes are published together, as the suite's next revision. Results recorded for revision ${fmtInt(revision)} stop counting${required ? `; every write of new text under these keys and documents is refused until results are recorded for revision ${fmtInt(revision + 1)}` : ""}.`}
       className="w-full max-w-[520px]"
     >
       <div className="space-y-3">
@@ -853,8 +854,9 @@ function SuiteBody({
             aria-describedby={`${panels}required`}
           />
           <p id={`${panels}required`} className={`${MUTED_LINE} mt-1`}>
-            Every write of new text under these keys is refused until passing results are recorded for that text: a
-            direct write, an update, a restore, a copy, an accepted proposal and a promotion to shared memory.
+            Every write of new text under these keys and documents is refused until passing results are recorded for
+            that text: a direct write, an update, a restore, a copy, an accepted proposal and a promotion to shared
+            memory, and a document upload, edit, restore, move or sync.
           </p>
         </div>
       </section>

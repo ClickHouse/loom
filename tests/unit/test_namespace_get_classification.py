@@ -100,7 +100,14 @@ async def test_a_missing_namespace_says_nothing_about_classification(
     out = await _get(monkeypatch, None)
     assert out.found is False
     assert out.classification is None
-    assert out.model_dump(exclude_none=True) == {"found": False, "namespace": "n"}
+    assert out.model_dump(exclude_none=True) == {
+        "found": False,
+        "namespace": "n",
+        "conversation_logging_set_at": 0,
+        "logging_never_set": False,
+        "own": False,
+        "own_with_personal_token": False,
+    }
 
 
 async def test_budget_policy_round_trips_in_namespace_get(monkeypatch: pytest.MonkeyPatch) -> None:

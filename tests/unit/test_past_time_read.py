@@ -3080,7 +3080,7 @@ async def test_named_versions_are_read_whole_in_the_one_read_of_their_keys() -> 
     named = "IN {named:Array(Tuple(String, String, String, String, UInt64))}"
     only = f"if((agent, user_id, session_id, memory_key, version) {named}, "
     assert f"{only}{SERVED_VALUE}, '') AS value," in sql
-    assert f"{only}value, '') AS value_text" in sql
+    assert f"{only}memory_versions.value, '') AS value_text" in sql
     assert f"{only}toString(value_json), '') AS value_json" in sql
     assert sql.count(named) == 3
     assert "version <= {k:UInt64}" in sql

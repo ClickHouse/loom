@@ -1,6 +1,8 @@
-import { cleanup, render, screen } from "../test/rtl";
+import { cleanup, render, screen, within } from "../test/rtl";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AccessRule, KnowledgeSourceDetail } from "../lib/knowledgeSources";
+import type { AccessRule, HeldDocument, KnowledgeSourceDetail } from "../lib/knowledgeSources";
+import { axeViolations } from "../test/axe";
 import * as api from "../api/knowledgeSources";
 import { SourceDetailsDialog } from "./SourceDetailsDialog";
 
@@ -633,5 +635,82 @@ describe("SourceDetailsDialog", () => {
     collection();
     await screen.findByText("Runbook");
     expect(screen.getByText("Connected by").nextElementSibling).toHaveTextContent("alice");
+  });
+});
+
+describe("the files a required suite holds", () => {
+  const SHA_A = "51".repeat(32);
+  const SHA_B = "a7".repeat(32);
+  const file = (source_uri: string, content_sha256: string, state = "failed"): HeldDocument => ({
+    source_uri,
+    suite: "finance",
+    revision: 3,
+    state,
+    passed: 4,
+    failed: state === "failed" ? 2 : 0,
+    unavailable: 0,
+    content_sha256,
+  });
+  const HEADING = "Held by a required regression suite";
+  const open = () =>
+    render(<SourceDetailsDialog org="acme" namespace="docs" name="design-docs" noun="namespace" onClose={() => {}} />);
+  const answer = (sync: Partial<KnowledgeSourceDetail["sync"]>) =>
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
+      ...DETAIL,
+      sync: { ...DETAIL.sync, status: "ok", error: "", ...sync },
+    });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("the details list each held file and copy its hash", async () => {
+    const copied = vi.fn(async (_text: string) => {});
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText: copied } });
+    // A token narrowed below the namespace is served the second file with no state.
+    const narrowed = { ...file("drive/tax.md", SHA_B, ""), passed: null, failed: null, unavailable: null };
+    answer({ checks_held: [file("drive/refunds.md", SHA_A), narrowed], checks_held_total: 2 });
+    const { baseElement } = open();
+    const section = (await screen.findByRole("heading", { name: new RegExp(HEADING) })).closest("section")!;
+    expect(section).toHaveTextContent(
+      "These files changed at the source and wait for passing results. The stored revision of each stays served.",
+    );
+    const [first, second] = within(section).getAllByRole("listitem");
+    expect(first).toHaveTextContent("drive/refunds.md");
+    expect(first).toHaveTextContent("Suite finance, revision 3");
+    // The state reads as the Proposals list words it.
+    expect(first).toHaveTextContent("2 failed");
+    expect(first).toHaveTextContent(SHA_A);
+    expect(second).toHaveTextContent("drive/tax.md");
+    expect(second).toHaveTextContent(`Suite finance, revision 3${SHA_B}`);
+    await userEvent.click(within(second).getByRole("button", { name: "Copy hash of drive/tax.md" }));
+    expect(copied).toHaveBeenCalledWith(SHA_B);
+    await userEvent.click(within(first).getByRole("button", { name: "Copy hash of drive/refunds.md" }));
+    expect(copied).toHaveBeenLastCalledWith(SHA_A);
+    expect(section).not.toHaveTextContent("more");
+    expect(section).toHaveTextContent(
+      "An administrator of the namespace records passing results for a hash with knowledge.suites.submit_results; the next sync writes the file.",
+    );
+    expect(await axeViolations(baseElement)).toEqual([]);
+  });
+
+  it("more held files than listed are counted", async () => {
+    answer({ checks_held: [file("drive/refunds.md", SHA_A)], checks_held_total: 23 });
+    open();
+    const section = (await screen.findByRole("heading", { name: new RegExp(HEADING) })).closest("section")!;
+    expect(within(section).getAllByRole("listitem")).toHaveLength(1);
+    expect(section).toHaveTextContent("and 22 more");
+  });
+
+  it("a mirrored source shows no held list", async () => {
+    // The server answers a source whose copies are in a mirror no held file.
+    answer({ checks_held: [], checks_held_total: 0 });
+    open();
+    await screen.findByText("Runbook");
+    expect(screen.queryByText(HEADING)).toBeNull();
+    cleanup();
+    // A server a release behind sends neither field.
+    answer({});
+    open();
+    await screen.findByText("Runbook");
+    expect(screen.queryByText(HEADING)).toBeNull();
+    expect(screen.queryByRole("button", { name: /Copy hash/ })).toBeNull();
   });
 });

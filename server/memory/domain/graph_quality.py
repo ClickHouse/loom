@@ -616,7 +616,7 @@ def canonical_relation(
 _SINGLE_VALUED_LEMMAS: set[str] | None = None
 
 
-def _lemma_relation(raw: str) -> str:
+def lemma_relation(raw: str) -> str:
     """The relation exactly as the triple WRITE path stores it:
     canonicalize_verb (head-word lemma) then canonical_relation.
     Lazy import — search_text imports this module."""
@@ -641,7 +641,7 @@ def declared_cardinality(entries: Iterable[tuple[str, str]]) -> dict[str, str]:
         c = str(card or "").strip().lower()
         if c not in (CARDINALITY_ONE, CARDINALITY_MANY):
             continue
-        out[_lemma_relation(str(name))] = c
+        out[lemma_relation(str(name))] = c
     return out
 
 
@@ -660,8 +660,8 @@ def is_single_valued_relation(raw: str, declared: Mapping[str, str] | None = Non
     """
     global _SINGLE_VALUED_LEMMAS
     if _SINGLE_VALUED_LEMMAS is None:
-        _SINGLE_VALUED_LEMMAS = {_lemma_relation(v) for v in _SINGLE_VALUED_RELATIONS}
-    relation = _lemma_relation(raw)
+        _SINGLE_VALUED_LEMMAS = {lemma_relation(v) for v in _SINGLE_VALUED_RELATIONS}
+    relation = lemma_relation(raw)
     if declared:
         card = declared.get(relation)
         if card == CARDINALITY_ONE:

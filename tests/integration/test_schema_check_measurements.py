@@ -30,6 +30,7 @@ from tests.unit.principals import acting_as, principal
 
 pytestmark = [
     pytest.mark.slow,
+    pytest.mark.oldest_clickhouse,
     pytest.mark.lite_differs(
         "signs in as another ClickHouse account; chDB runs every statement as one user"
     ),

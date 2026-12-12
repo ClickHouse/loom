@@ -32,6 +32,7 @@ CLIENT_CALL = (
     "called by a client program (a plugin hook, a bot, a CI job, an import or sync script), "
     "not by a person"
 )
+NEEDS_CHECKOUT = "needs a working tree and the repository's git history"
 
 
 def _named_once(*groups: dict[str, str]) -> dict[str, str]:
@@ -215,6 +216,8 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "a chat client calls it for the message its user picks, and the user finds saved "
         "messages there",
     ),
+    # ---- a repository's instruction files, read from a checkout
+    dict.fromkeys(("memory.instructions_sync",), NEEDS_CHECKOUT),
     # ---- the dashboard does this through another op
     {
         "grants.share_agent": (

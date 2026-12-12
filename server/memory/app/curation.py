@@ -436,8 +436,8 @@ def _history_row(r: HistoryVersion, guard: HistoryGuard) -> _MemoryHistoryRow:
     withheld = guard.withholds(r)
     valid_from, valid_basis = world_start(r)
     written_at = _version_time(r.version)
-    # The reason is a reviewer's own text and can quote the value, and a redaction
-    # rewrites the value and leaves the stored reason: it is served only with the text.
+    # The reason is a reviewer's own text and can quote the value: it is served only with
+    # the text. A redaction clears it; a build one release behind redacts and leaves it.
     text_served = not withheld and r.redacted_at is None
     return _MemoryHistoryRow(
         memory_id=r.memory_id,

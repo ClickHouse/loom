@@ -96,7 +96,7 @@ codes keep on the deployment's own data
 | Code result enrichment    | `LOOM_CODE_ENRICH_TIMEOUT_S` (0.5 s, live)                                                                                                                                          | Bound of each read behind a code answer's enrichments, and of its lesson reads together; a cut leaves the block out. A `code.grep` that reads lessons holds it back from its `lead` budget, so keep it well under that budget (1 s, scaled by `LOOM_LATENCY_BUDGET_MULTIPLIER` and overrides) ([across a WAN](#tracker-and-enrichment-reads-across-a-wan)).                                                                                |
 
 Web capacity is `LOOM_WEB_WORKERS` per container times containers; the rate limiter divides
-its caps by the live replicas it counts in `loom.instances`, never fewer than
+its rates by the live replicas it counts in `loom.instances`, never fewer than
 `LOOM_REPLICA_COUNT` ([replicas](../operations/replicas.md#rate-limits)).
 
 ### Tracker and enrichment reads across a WAN

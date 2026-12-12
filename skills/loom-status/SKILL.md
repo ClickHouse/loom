@@ -46,4 +46,5 @@ on the machine unless the user agrees to the one fix it names.
 One cause — the first failing step — and one next action, from the
 step that failed. Do not guess at causes no check reported. If
 everything passes, ask what the user expected to find: the memory may never
-have been written.
+have been written. Or `memory.get` shows it reads `stage=undecided`: an idea
+nobody decided, left out of session start. The user decides it by pinning it.

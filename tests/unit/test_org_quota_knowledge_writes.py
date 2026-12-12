@@ -17,8 +17,10 @@ from server.core.errors import QuotaExceededError, ValidationError
 from server.knowledge.app import ingest_run, restore
 from server.knowledge.app import source_sync as sync
 from server.knowledge.domain import access_list
+from server.knowledge.domain.document_gate import NO_NEW_TEXT
 from server.knowledge.store import documents as documents_repo
 from server.settings import settings
+from tests.unit.document_admission import admitting
 from tests.unit.test_bulk_add_replace import _entry, _load, _Store
 from tests.unit.test_knowledge_source_sync import DOCS, _file, _source
 
@@ -32,7 +34,9 @@ def store(monkeypatch: pytest.MonkeyPatch) -> _Store:
     store = _Store(monkeypatch)  # the ClickHouse authority
 
     async def publish(rows: list[Any], *, retire_older: Any = frozenset(), ch: Any = None) -> None:
-        await store.insert_many(rows, over={}, sources_added=0, retire_older=retire_older)
+        await store.insert_many(
+            rows, admission=NO_NEW_TEXT, over={}, sources_added=0, retire_older=retire_older
+        )
 
     # The real insert, its statement into the in-memory store.
     monkeypatch.setattr(documents_repo, "insert_many", real_insert_many)
@@ -88,6 +92,7 @@ def _row(uri: str, *, deleted: bool = False) -> documents_repo.DocumentInsertRow
         "source_uri": uri,
         "version": 2,
         "superseded_at": datetime(2026, 1, 1) if deleted else None,
+        "content_sha256": f"sha-{uri}",
     }
     return row  # type: ignore[return-value]
 
@@ -102,32 +107,35 @@ def funnel(monkeypatch: pytest.MonkeyPatch) -> _CH:
     org_quota.reset()
 
 
+async def _insert(funnel: Any, row: Any, **kw: Any) -> None:
+    """The real insert of one row the suites hold nothing against."""
+    await documents_repo.insert_many([row], admission=admitting(row), ch=funnel, **kw)
+
+
 @pytest.mark.asyncio
 async def test_the_insert_refuses_a_new_source_past_the_limit_before_its_statement(
     funnel: _CH,
 ) -> None:
-    await documents_repo.insert_many([_row("a")], over={}, sources_added=1, ch=funnel)
+    await _insert(funnel, _row("a"), over={}, sources_added=1)
     with pytest.raises(QuotaExceededError):
-        await documents_repo.insert_many([_row("b")], over={}, sources_added=1, ch=funnel)
+        await _insert(funnel, _row("b"), over={}, sources_added=1)
     assert [r["source_uri"] for r in funnel.inserted] == ["a"]
     # A new version of a live source adds none.
-    await documents_repo.insert_many([_row("a")], over={"a": 1}, sources_added=0, ch=funnel)
+    await _insert(funnel, _row("a"), over={"a": 1}, sources_added=0)
 
 
 @pytest.mark.asyncio
 async def test_a_delete_makes_room_and_a_tombstone_over_a_deleted_row_does_not(
     funnel: _CH,
 ) -> None:
-    await documents_repo.insert_many([_row("a")], over={}, sources_added=1, ch=funnel)
+    await _insert(funnel, _row("a"), over={}, sources_added=1)
     # A deleted row written again deleted (a restore taking back a row that never
     # landed): no live source goes.
-    await documents_repo.insert_many([_row("b", deleted=True)], over={}, sources_added=0, ch=funnel)
+    await _insert(funnel, _row("b", deleted=True), over={}, sources_added=0)
     assert org_quota.usage("o", org_quota.DOCUMENTS) == 1
-    await documents_repo.insert_many(
-        [_row("a", deleted=True)], over={}, sources_added=-1, ch=funnel
-    )
+    await _insert(funnel, _row("a", deleted=True), over={}, sources_added=-1)
     assert org_quota.usage("o", org_quota.DOCUMENTS) == 0
-    await documents_repo.insert_many([_row("c")], over={}, sources_added=1, ch=funnel)
+    await _insert(funnel, _row("c"), over={}, sources_added=1)
 
 
 def _doc(*, deleted: bool, version: int = 3) -> documents_repo.DocumentRow:
@@ -291,7 +299,8 @@ async def test_an_ingest_whose_insert_meets_the_limit_fails_without_a_retry(
     monkeypatch.setattr(documents_repo, "_default_client", lambda: funnel)
     org_quota.record("o", org_quota.DOCUMENTS, 1)  # another write took the last room
     with pytest.raises(ingest_run.JobFailed) as e:
-        await ingest_run._insert_document(_row("b"), None)
+        row = _row("b")
+        await ingest_run._insert_document(row, None, admitting(row))
     assert e.value.code == "quota_exceeded" and funnel.inserted == []
 
 

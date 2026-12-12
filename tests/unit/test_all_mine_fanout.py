@@ -265,6 +265,7 @@ def test_the_conversation_fallback_reads_the_same_namespaces(
     from server.knowledge.app import conversations
     from server.knowledge.store import conversations as conversation_repo
     from server.knowledge.store.conversations import MessageRow
+    from tests.unit.session_reach_fakes import no_directory_rows
 
     class _NoEmbedder:
         model_name = "fake"
@@ -298,6 +299,7 @@ def test_the_conversation_fallback_reads_the_same_namespaces(
     monkeypatch.setattr(conversations, "get_embedder", lambda: _NoEmbedder())
     monkeypatch.setattr(fanout_mod, "resolve_fanout", _fanout)
     monkeypatch.setattr(conversation_repo, "search_substring", _substring)
+    monkeypatch.setattr(conversation_repo, "session_reach_rows", no_directory_rows)
     search = ConversationSearchInput(org=ORG, namespace="local", agent="a", query="in")
     out = asyncio.run(conversations.handle_conversation_search(search))
     assert read == [["local", "work"]], "every namespace in one statement"

@@ -44,6 +44,7 @@ EXEMPT: dict[str, str] = {
     "loom.namespace_write_marks": _DERIVED,
     "loom.memory_code_links": _DERIVED,
     "loom.memory_code_link_queue": _DERIVED,
+    "loom.memory_event_refs": _DERIVED,
     "loom.blob_uploads": "records who uploaded which original; no content",
     "loom.namespace_snapshots": "counts and the source name of a snapshot; its payload is never stored",
     "loom.llm_response_cache": _DERIVED,

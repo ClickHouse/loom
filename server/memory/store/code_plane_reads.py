@@ -9,6 +9,7 @@ from typing import Any
 
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_and
+from server.memory.domain.memory_stage import UNDECIDED_SQL
 from server.memory.store.code_links import LinkedMemory
 from server.memory.store.sql import FILE_LISTING_VISIBLE, PROCEDURE_GUIDANCE_FIELDS
 
@@ -23,7 +24,8 @@ async def served_excerpts(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The best `limit` served rows of `namespaces` among `memories` (live, unexpired,
-    not `high`), each read by its identity, the table's sort key, and kept only while
+    not `high`, not undecided: a lesson shown on a symbol is standing guidance), each read
+    by its identity, the table's sort key, and kept only while
     that identity still holds its memory_id; with the complete value as text (a JSON
     string value decoded) and when it was first written, for a code read's lessons. Best
     is a memory not in `changed` (its code still matches), then pinned, then the most
@@ -47,6 +49,7 @@ async def served_excerpts(
           AND (namespace, agent, user_id, session_id, memory_key, memory_id)
               IN {{memories:Array(Tuple(String, String, String, String, String, UUID))}}
           AND ({FILE_LISTING_VISIBLE}) AND status IN ('active', 'conflicted')
+          AND NOT {UNDECIDED_SQL}
         ORDER BY memory_id IN {{changed:Array(UUID)}}, pinned DESC, confidence DESC
         LIMIT {{limit:UInt32}}
         """,

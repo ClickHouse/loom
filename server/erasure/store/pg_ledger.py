@@ -36,12 +36,14 @@ _COLUMNS = (
     "mirror_marked",
 )
 # ClickHouse's ledger rows in this ledger's shape: a terminal state only when it is one.
+# `abandoned_at` names the column by its table: a bare `completed_at` there reads the
+# alias before it, which is NULL for a failed row.
 _CH_ROWS = (
     "SELECT org, id, scope_type, scope_value, purge, requester, toString(urgency) AS urgency, "
     "requested_at, mirror_marked, "
     "if(status = 'completed', completed_at, NULL) AS completed_at, "
-    "if(status = 'failed' AND startsWith(failure_reason, {abandoned:String}), completed_at, "
-    "NULL) AS abandoned_at FROM loom.erasure_requests FINAL "
+    "if(status = 'failed' AND startsWith(failure_reason, {abandoned:String}), "
+    "erasure_requests.completed_at, NULL) AS abandoned_at FROM loom.erasure_requests FINAL "
 )
 # A row still open here this long is checked against ClickHouse's ledger by `backfill`:
 # a terminal state this ledger failed to record.

@@ -56,7 +56,7 @@ class _BulkCapture:
     def __init__(self) -> None:
         self.inputs: list = []
 
-    async def __call__(self, bulk_input):
+    async def __call__(self, bulk_input, **_kw: Any):
         self.inputs.append(bulk_input)
 
         class _Out:

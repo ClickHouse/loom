@@ -1474,8 +1474,11 @@ restatement of the same value is a copy too) or its live head is reached: they a
 scrubbed with it (`redaction_lineage`), and a restore of a key so deleted answers
 `redacted: true` and writes nothing. Text written anew later is reached by redacting
 that later version. The named version takes the latest redaction's time and reason; a
-copy keeps its first. A retry names every copy again, so it reaches a store a failed
-call left, and `memory.redacted` is announced again for each. The copy writers (a lock,
+copy keeps its first, unless it is redacted and still stores a rejection reason: that
+copy is scrubbed again and takes the latest
+([rolling upgrades](rolling-upgrades.md#the-rules)). A retry names every copy again, so
+it reaches a store a failed call left, and `memory.redacted` is announced again for
+each. The copy writers (a lock,
 a touch, an unpin, a verify, a move, an expiry, a delete's tombstone, a status mark, a
 supersession, a cascade tombstone, a label or demote by `memory.apply`, a proposal's
 decision, an entity or crystallize tag, a restore) are built from the head the authority

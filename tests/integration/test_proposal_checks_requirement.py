@@ -381,6 +381,8 @@ def test_turning_it_off_and_dropping_a_key_or_a_case_are_audited(queue: _Queue) 
             "required": now,
             "keys_removed": [],
             "prefixes_removed": [],
+            "addresses_removed": [],
+            "address_prefixes_removed": [],
             "cases_removed": 0,
             **removed,
         }

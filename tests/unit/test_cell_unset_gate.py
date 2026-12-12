@@ -14,6 +14,7 @@ from server import boot
 from server.core import cell, instances, readiness
 from server.settings import settings
 from server.workers import leader
+from tests.unit.lifespan_calls import lifespan_calls
 from tests.unit.test_supervisor_lease import _auto, _Lock
 
 _OWN = {"v": 1, "fields": {}}
@@ -216,22 +217,6 @@ def test_token_state_starts_no_cell_refresh(monkeypatch: pytest.MonkeyPatch) -> 
 
 
 def test_the_lifespan_reads_the_state_before_its_heartbeat_and_lease() -> None:
-    """The calls the lifespan makes, in the order it makes them (its syntax tree: a
-    comment or a renamed variable changes nothing here)."""
-    import ast
-    from pathlib import Path
-
-    tree = ast.parse((Path(boot.__file__).parent / "main.py").read_text())
-    lifespan = next(
-        n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef) and n.name == "lifespan"
-    )
-    calls = [
-        ast.unparse(n.func)
-        for n in sorted(
-            ast.walk(lifespan), key=lambda n: (getattr(n, "lineno", 0), getattr(n, "col_offset", 0))
-        )
-        if isinstance(n, ast.Call)
-    ]
     wanted = [
         "boot.require_storage_authority",
         "boot.start_cell_gate",
@@ -239,7 +224,7 @@ def test_the_lifespan_reads_the_state_before_its_heartbeat_and_lease() -> None:
         "boot.ensure_default_namespace",
         "_leader.decide_supervisor",
     ]
-    assert [c for c in calls if c in wanted] == wanted
+    assert [c for c in lifespan_calls() if c in wanted] == wanted
 
 
 def test_keep_lease_starts_and_stops_an_unset_on_process_workers_with_the_state(

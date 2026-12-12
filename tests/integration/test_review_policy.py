@@ -1887,11 +1887,11 @@ async def _dedup(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
 
 async def _orphans(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
     _canonical, duplicate = await asyncio.to_thread(_duplicate, space)
-    # A person deletes the fact: its duplicate has nothing live to defer to.
-    deleted = space.post("memory.delete", {"agent": AGENT, "memory_key": "facts/train"}, "alice")
-    assert deleted.status_code == 200, deleted.text[:400]
+    # Retired as an expiry does, so its duplicate has nothing live to defer to: a
+    # `memory.delete` also refuses the duplicate's text, which holds the fact's.
+    await _retire(space.org, "facts/train")
     await asyncio.to_thread(
-        wait_until, lambda: not space.get("facts/train")["found"], description="the delete"
+        wait_until, lambda: not space.get("facts/train")["found"], description="the retirement"
     )
 
     def _scanned() -> bool:
@@ -2315,7 +2315,7 @@ async def test_a_service_accounts_review_promotion_is_refused_and_the_candidate_
     _review_required(_bot(space, "learnings.review", promote))
     assert await _candidate_status(space, promoted) == "pending"
     await asyncio.to_thread(space.landed)
-    assert _stored_keys(ch_client, space.org) == {"notes/private"}
+    await asyncio.to_thread(_holds, ch_client, space.org, {"notes/private"})
     assert _shared_rows(ch_client, space.org) == {}
 
     reject = _bot(space, "learnings.review", {"candidate_id": rejected, "decision": "reject"})
@@ -2357,7 +2357,7 @@ def test_a_snapshot_restore_by_a_service_account_into_a_namespace_with_the_rule_
     space.turn("independent")
     _review_required(_bot(space, "namespace.restore", {"target_namespace": NS, "payload": payload}))
     space.landed()
-    assert _stored_keys(ch_client, space.org) == {"notes/elsewhere", "notes/private"}
+    _holds(ch_client, space.org, {"notes/elsewhere", "notes/private"})
     assert space.get("notes/elsewhere")["found"] is False
 
     fresh = _bot(space, "namespace.restore", {"target_namespace": "fresh", "payload": payload})
@@ -2424,7 +2424,7 @@ async def test_a_consolidation_by_a_service_account_is_refused_before_any_model_
 
     await asyncio.to_thread(space.landed)
     kept = {"facts/freeze-0", "facts/freeze-1", "notes/private"}
-    assert _stored_keys(ch_client, space.org) == kept
+    await asyncio.to_thread(_holds, ch_client, space.org, kept)
     runs = ch_client.query(
         "SELECT count() FROM loom.consolidation_runs WHERE org = {org:String}",
         parameters={"org": space.org},

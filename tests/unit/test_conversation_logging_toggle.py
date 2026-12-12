@@ -172,6 +172,8 @@ async def test_set_logging_persists_without_an_existing_row(monkeypatch, row_pre
     assert rows[0]["namespace"] == "ns"
     assert rows[0]["conversation_logging_enabled"] is True
     assert "updated_at" in rows[0]
+    # The change time is stamped beside the switch, in epoch milliseconds, and answered.
+    assert rows[0]["conversation_logging_set_at"] == out.set_at > 0
     if row_present:
         assert rows[0]["owner_email"] == "a@b"  # carried forward, not reset
 

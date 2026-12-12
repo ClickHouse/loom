@@ -2439,6 +2439,7 @@ def _scrubbed(row: MemoryRow, journal: Mapping[str, Any]) -> MemoryRow:
             "value_text": REDACTED_VALUE,
             "value_json": "{}",
             "evidence": "",
+            "rejection_reason": "",
             "entities": [],
             "concepts": [],
             "redacted_at": datetime.fromisoformat(journal["redacted_at"]),
@@ -2935,15 +2936,20 @@ def _redacted_in(*, journal: bool, scrubbed_too: bool = False) -> str:
     text (`$9`, `redaction_lineage.later_copies`), and the user's profile versions folded
     from the memory: the rows `redaction._REDACTED_ROWS` chooses, in the heads or in the
     journal (`journal`). The named version takes the latest call's time and reason; a copy
-    or a profile version already redacted keeps its first, and is left out unless
-    `scrubbed_too` (a retry waits out its publishers all the same)."""
+    or a profile version already scrubbed keeps its first, and is left out unless
+    `scrubbed_too` (a retry waits out its publishers all the same). One redacted with its
+    rejection reason left, as a build one release behind leaves it, is not scrubbed yet
+    (`redaction._UNSCRUBBED`)."""
     f = _JOURNAL_FIELDS if journal else _HEAD_FIELDS
     p = _PROFILE_JOURNAL_FIELDS if journal else _HEAD_FIELDS
     key = (
         f"user_id = $3 AND {f['agent']} = $5 AND {f['session_id']} = $6 AND {f['memory_key']} = $7"
     )
-    unscrubbed = "" if scrubbed_too else f" AND {f['redacted_at']} IS NULL"
-    profile_unscrubbed = "" if scrubbed_too else f" AND {p['redacted_at']} IS NULL"
+    reason_left = "row->>'rejection_reason' <> ''"
+    unscrubbed = "" if scrubbed_too else f" AND ({f['redacted_at']} IS NULL OR {reason_left})"
+    profile_unscrubbed = (
+        "" if scrubbed_too else f" AND ({p['redacted_at']} IS NULL OR {reason_left})"
+    )
     return (
         f"org = $1 AND namespace = $2 AND (({key} AND memory_id = $4::uuid AND (version = $8 "
         f"OR (version = ANY($9::bigint[]){unscrubbed}))) "
@@ -2959,6 +2965,7 @@ _SCRUB_VALUES = {
     "value": f"'{REDACTED_VALUE}'",
     "value_json": "'{}'",
     "evidence": "''",
+    "rejection_reason": "''",
     "entities": "'[]'::jsonb",
     "concepts": "'[]'::jsonb",
 }

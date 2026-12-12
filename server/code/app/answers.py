@@ -53,6 +53,7 @@ from server.core.errors import error_kind
 from server.embedding.embedder import served_model_label
 from server.llm import customer
 from server.llm.traits import is_complete_stop
+from server.memory.domain import served_label
 from server.observability import degradations
 from server.observability.genai import staged
 from server.settings import settings
@@ -599,17 +600,24 @@ async def _inject_memory_context(question: str, asking_org: str) -> MemoryContex
     if getattr(out, "abstain", False):
         return MemoryContext()
     # a hit names its namespace only on a cross-namespace search; one from another
-    # namespace is dropped all the same
+    # namespace is dropped all the same. An undecided memory is no reason the code is as
+    # it is, so it is left out.
     hits = [
         r
         for r in getattr(out, "results", None) or []
         if (getattr(r, "namespace", "") or mem_ns) == mem_ns
+        and getattr(r, "stage", "") != "undecided"
     ]
     # a fact whose tags the search could not read reads as [], like an untagged one
     tags_read = not (getattr(out, "retrieval_work", None) or {}).get("tags_unread")
     items: list[MemoryExcerpt] = []
     for r in one_per_key(hits, mem_ns, shown):
-        text = (getattr(r, "content_excerpt", "") or "").strip()[:400]
+        excerpt = getattr(r, "content_excerpt", "") or ""
+        stage = getattr(r, "stage", "") or ""
+        text = served_label.text(
+            excerpt, stage, getattr(r, "memory_type", "") or "", json_text=True
+        )
+        text = text.strip()[:400]
         if text:
             label = str(getattr(r, "memory_key", "") or "")
             items.append(MemoryExcerpt(label, text, _erasure_key(r, tags_read=tags_read)))

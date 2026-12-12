@@ -431,8 +431,15 @@ const EXPLAINED = {
   unlinked: /code_state=unlinked\b/,
   code_state: /code_state=(?!unlinked\b)/,
   changed_in: /changed_in=/,
+  // The served label (`(undecided, said=assistant)`) is no bracket label: it opens
+  // the record's text, so a part of the legend is kept while a kept line carries it
+  // anywhere.
+  undecided: /\(undecided\b/,
+  "said=assistant": /\bsaid=assistant\)/,
 };
-const EXPLAINED_WORDS = /\b(?:unlinked|changed_in|code_state)\b/g;
+// The words above whose label is looked for in the whole line, not in its brackets.
+const WHOLE_LINE_WORDS = new Set(["undecided", "said=assistant"]);
+const EXPLAINED_WORDS = /\b(?:unlinked|changed_in|code_state|undecided|said=assistant)\b/g;
 // A line's labels: its brackets and, on a decision, the day and the code state
 // after them (`- [ns/key by=x] 2026-01-02 (code_state=changed rev=…)`). The
 // server escapes `=` and brackets in a key or a name, so the record's own text
@@ -441,21 +448,26 @@ const LABELS = /^- \[[^\]]*\](?: \d{4}-\d\d-\d\d)?(?: \(code_state=[^)]*\))?/;
 
 /** The opening sentences of a block that still apply to the `lines` kept: what
  *  explains a label stays only while a kept line carries that label among its
- *  labels. The pack joins what it says of two labels into one sentence with
- *  "; ", and each part is kept by its own label. The word in a record's text
- *  (an unlinked node) is no label. */
-function leadFor(lead, lines) {
+ *  labels (or anywhere in it, for a label that opens the record's text). The
+ *  pack joins what it says of several labels into one sentence with "; ", and
+ *  each part is kept by its own label. The word in a record's text (an unlinked
+ *  node) is no label. Every block that prints a label opens with its own legend,
+ *  so a part already in `printed` (the parts the reply's earlier blocks printed)
+ *  is left out, and the parts kept here are added to it. */
+function leadFor(lead, lines, printed) {
   const labels = lines.map((line) => (line.match(LABELS) || [""])[0]);
+  const carries = (w) => (WHOLE_LINE_WORDS.has(w) ? lines : labels).some((text) => EXPLAINED[w].test(text));
   const applies = (part) => {
     const words = part.match(EXPLAINED_WORDS);
-    return !words || words.some((w) => labels.some((label) => EXPLAINED[w].test(label)));
+    return !words || words.some(carries);
   };
   return lead.flatMap((sentence) => {
     const end = sentence.endsWith(".") ? "." : "";
     const kept = sentence
       .slice(0, sentence.length - end.length)
       .split("; ")
-      .filter(applies);
+      .filter((part) => !printed.has(part) && applies(part));
+    for (const part of kept) printed.add(part);
     return kept.length ? [`${kept.join("; ")}${end}`] : [];
   });
 }
@@ -474,14 +486,18 @@ const namesNoWriter = (line) => /^- \[(?![^\]]* by=)[^\]]*\]/.test(line);
 /** The planes' records as the block holds them, each plane's inside its tag. Memories
  *  that answer alone are their lines alone: a memory's citation names its plane
  *  (`memory:`), which a decision's and a procedure's does not. A part that shows the
- *  reader's own write (`own`) opens with what its missing label means (OWN_WRITE). */
-const partText = (parts) =>
-  parts
+ *  reader's own write (`own`) opens with what its missing label means (OWN_WRITE).
+ *  Each part of an opening sentence is printed once in the reply, in the first
+ *  plane that keeps it (leadFor). */
+const partText = (parts) => {
+  const printed = new Set();
+  return parts
     .map((p) => {
-      const lines = [...(p.own ? [OWN_WRITE] : []), ...leadFor(p.lead, p.lines), ...p.lines].join("\n");
+      const lines = [...(p.own ? [OWN_WRITE] : []), ...leadFor(p.lead, p.lines, printed), ...p.lines].join("\n");
       return parts.length > 1 || !p.memories ? `<${p.tag}>\n${lines}\n</${p.tag}>` : lines;
     })
     .join("\n");
+};
 
 // Where a sentence, a procedure's step or a line of a record's text ends.
 const SENTENCE_END = /[.!?;](?=\s|$)|(?=\n)/g;
@@ -536,14 +552,19 @@ function cutRecord(text, max, key) {
   return `${line.slice(0, labels)}${kept}${mark}`;
 }
 
+// The label the server prints before a record's text, `(undecided, said=assistant) `
+// or `(out of date: …) `: no part of the stored text.
+const LABEL_LEAD = /^\((?:undecided|out of date:)[^()]*\) /;
+
 /** Whether a record's line holds its stored text to the end: what follows its
- *  labels, without the key a line ends with (a key its label escapes, and
- *  every key from a server that repeats it), reads as one JSON string.
+ *  labels and the label that opens its text, without the key a line ends with
+ *  (a key its label escapes, and every key from a server that repeats it),
+ *  reads as one JSON string.
  *  The server cuts a longer value without a mark (build_excerpt), and a value
  *  that is no string, or one behind a note, is not read here. */
 function givenToEnd({ text, cite }) {
   const key = ` (#${cite.slice(cite.indexOf("/") + 1)})`;
-  const body = text.slice(text.indexOf("] ") + 2);
+  const body = text.slice(text.indexOf("] ") + 2).replace(LABEL_LEAD, "");
   try {
     return typeof JSON.parse(body.endsWith(key) ? body.slice(0, -key.length) : body) === "string";
   } catch {

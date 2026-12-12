@@ -9,7 +9,15 @@ it here removes the "sign in with a different token" dead end for the
 maintainers and approved readers of a restricted repository without
 widening anything a revoked grant would still have to close. Standard
 namespaces are not added: they authorize through the grant already, and a
-name on a 365-day token would outlive the grant."""
+name on a 365-day token would outlive the grant.
+
+A soft-deleted restricted namespace is named only to its admins (a live direct
+admin grant), who decide whether it comes back: every op that brings one back asks
+the gate at admin, which still needs the token's own role there. The name follows
+the grant alone, as for an active one: a token minted later with re-read roles
+(an OAuth refresh) keeps its names, as a role change alone never changes them. No
+fan-out, default or dashboard listing takes in a soft-deleted namespace
+(`namespace_kinds.deleted`), so the name serves only calls that address it."""
 
 from __future__ import annotations
 
@@ -258,7 +266,8 @@ async def _org_admin(subject: str, org: str) -> bool:
 async def widen_with_restricted_grants(subject: str, org: str, namespaces: list[str]) -> list[str]:
     """`namespaces` (the person's own, first — their order is
     the read priority) followed by every restricted namespace in `org` the
-    subject holds an active, unrevoked direct grant on, sorted, deduplicated.
+    subject holds a live direct grant on: a live namespace at any role, a soft-deleted
+    one at admin; sorted, deduplicated.
     Only restricted rows are added — see the module docstring. A failed read
     leaves the set as it was: a login must never fail on this lookup, and
     the owned namespaces alone are the safe fallback."""
@@ -281,7 +290,7 @@ async def widen_with_restricted_grants(subject: str, org: str, namespaces: list[
               AND lower(g.subject) IN {subs:Array(String)}
               AND {live}
               AND toString(n.classification) = 'restricted'
-              AND ifNull(n.active, true) = true
+              AND (ifNull(n.active, true) = true OR g.role = 'admin')
             ORDER BY g.namespace
             """.replace("{live}", LIVE_GRANT),
             params={"org": org, "subs": subjects},

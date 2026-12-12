@@ -5,12 +5,14 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import gc
 import os
 import signal
 import subprocess
 import sys
 import threading
 import time
+from collections.abc import Awaitable, Callable
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -376,30 +378,72 @@ def test_the_child_runs_its_own_entry_point_not_the_serving_app() -> None:
     subprocess.run([sys.executable, "-c", code], check=True, timeout=120)
 
 
+class _Ch:
+    """The child's ClickHouse client, with no server behind it."""
+
+    connected = False
+
+    async def connect(self) -> None:
+        return None
+
+    async def disconnect(self) -> None:
+        return None
+
+
+class _Sup:
+    """The child's supervisor: `on_start` runs as its workers start, and their stop is an
+    event."""
+
+    def __init__(self, events: list[str], on_start: Callable[[], object] = lambda: None) -> None:
+        self.events = events
+        self.on_start = on_start
+        self.started = False
+
+    def start_all(self) -> None:
+        self.on_start()
+        self.started = True
+
+    async def stop_all(self, drain_timeout_s: float) -> None:
+        self.events.append("workers stopped")
+
+
+async def _start_and_stop_child(
+    monkeypatch: pytest.MonkeyPatch,
+    start_services: Callable[[object], Awaitable[list[asyncio.Task[None]]]],
+    supervisor: _Sup,
+) -> None:
+    """Run the child's `_serve` without stores, enrolment or signal handlers, and close its
+    lease pipe once its workers start. The test patches the retirement and the drain."""
+    from server import worker_main
+    from server.core import ch as ch_mod
+    from server.insights.app import provider_barrier
+
+    monkeypatch.setattr(asyncio.get_running_loop(), "add_signal_handler", lambda *_a: None)
+    monkeypatch.setattr(ch_mod, "get_client", lambda: _Ch())
+    monkeypatch.setattr(worker_main, "_start_services", start_services)
+    monkeypatch.setattr(provider_barrier, "register_process", AsyncMock())
+    monkeypatch.setattr(worker_main, "get_supervisor", lambda: supervisor)
+    monkeypatch.setattr(child, "exit_past_deadline", lambda lease, grace_s: None)
+    monkeypatch.setattr(child.leader, "_CURRENT", None)  # _serve sets the child's lease
+    lease_r, lease_w = os.pipe()
+    alive_r, alive_w = os.pipe()
+    serve = asyncio.create_task(worker_main._serve(lease_r, alive_w))
+    try:
+        await _until(lambda: supervisor.started or serve.done())
+    finally:
+        os.close(lease_w)  # the parent went: the child stops
+        await asyncio.wait_for(serve, timeout=10)
+        os.close(alive_r)
+        os.close(alive_w)
+
+
 @pytest.mark.asyncio
 async def test_the_child_stops_its_loops_before_its_writes_drain(monkeypatch) -> None:
     from server import worker_main
-    from server.core import ch as ch_mod
     from server.insights.app import provider_barrier
     from server.memory.app import embedder_calibration
 
     events: list[str] = []
-
-    class _Ch:
-        connected = False
-
-        async def connect(self) -> None:
-            return None
-
-        async def disconnect(self) -> None:
-            return None
-
-    class _Sup:
-        def start_all(self) -> None:
-            return None
-
-        async def stop_all(self, drain_timeout_s: float) -> None:
-            events.append("workers stopped")
 
     async def _service() -> None:
         try:
@@ -418,25 +462,53 @@ async def test_the_child_stops_its_loops_before_its_writes_drain(monkeypatch) ->
         assert isinstance(ch, _Ch) and end > time.monotonic()
         return None
 
-    monkeypatch.setattr(ch_mod, "get_client", lambda: _Ch())
-    monkeypatch.setattr(worker_main, "_start_services", _start_services)
-    monkeypatch.setattr(provider_barrier, "register_process", AsyncMock())
-    monkeypatch.setattr(worker_main, "get_supervisor", lambda: _Sup())
     monkeypatch.setattr(worker_main, "_drain", _drain)
     monkeypatch.setattr(provider_barrier, "retire_process", _retire)
     monkeypatch.setattr(
         embedder_calibration, "stop_refresh_loop", lambda: events.append("calibration stopped")
     )
-    monkeypatch.setattr(child, "exit_past_deadline", lambda lease, grace_s: None)
-    monkeypatch.setattr(child.leader, "_CURRENT", None)  # _serve sets the child's lease
-    lease_r, lease_w = os.pipe()
-    alive_r, alive_w = os.pipe()
-    serve = asyncio.create_task(worker_main._serve(lease_r, alive_w))
-    await asyncio.sleep(0.1)
-    os.close(lease_w)  # the parent went: the child stops
-    await asyncio.wait_for(serve, timeout=10)
-    os.close(alive_r)
+    await _start_and_stop_child(monkeypatch, _start_services, _Sup(events))
     assert events == ["calibration stopped", "service ended", "workers stopped", "drain"]
+
+
+@pytest.mark.asyncio
+async def test_the_child_freezes_its_heap_once_its_workers_are_built_and_before_they_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server import boot, worker_main
+    from server.insights.app import provider_barrier
+
+    # A full collection moves the interpreter's immortal objects to the permanent
+    # generation: the count a freeze adds to. The freeze takes this process's whole heap,
+    # far above the bound.
+    gc.collect()
+    bound = gc.get_freeze_count() + 1000
+    counts: dict[str, int] = {}
+    passes: list[asyncio.Task[None]] = []
+
+    async def _start_services(_ch: object) -> list[asyncio.Task[None]]:
+        counts["services started"] = gc.get_freeze_count()
+        return []
+
+    def _build_embedder() -> None:
+        counts["embedder built"] = gc.get_freeze_count()
+
+    async def _first_pass() -> None:
+        counts["first pass"] = gc.get_freeze_count()
+
+    def _build_workers() -> None:
+        counts["workers built"] = gc.get_freeze_count()
+        passes.append(asyncio.create_task(_first_pass()))
+
+    monkeypatch.setattr(boot, "build_embedder", _build_embedder)
+    monkeypatch.setattr(worker_main, "_drain", AsyncMock())
+    monkeypatch.setattr(provider_barrier, "retire_process", AsyncMock())
+    await _start_and_stop_child(monkeypatch, _start_services, _Sup([], on_start=_build_workers))
+    await asyncio.gather(*passes)
+    assert counts["services started"] < bound
+    assert counts["embedder built"] < bound
+    assert counts["workers built"] < bound
+    assert counts["first pass"] >= bound
 
 
 @pytest.fixture

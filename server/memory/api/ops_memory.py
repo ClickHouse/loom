@@ -1,7 +1,8 @@
 """The memory.* operations: one ``OPERATIONS`` list, the name the registry
 imports, over the declarations in the ops_<group> modules (crud, search,
 bulk, import, lifecycle, graph, temporal, admin, evidence_transfer, for_file,
-move, proposals). Their wire models live in the matching models_<group> modules.
+instructions, move, proposals). Their wire models live in the matching
+models_<group> modules.
 
 The SDK exposes `.share()` as an alias over `.promote()` — same wire
 op; there's no separate `memory.share` op.
@@ -66,6 +67,7 @@ from server.memory.api.ops_graph import (
 )
 from server.memory.api.ops_import import memory_import
 from server.memory.api.ops_inspect import memory_inspect
+from server.memory.api.ops_instructions import memory_instructions_sync
 from server.memory.api.ops_lifecycle import (
     memory_copy_to,
     memory_cross_promote,
@@ -119,6 +121,7 @@ OPERATIONS: list[Operation] = [
     memory_list,
     memory_related,
     memory_for_file,
+    memory_instructions_sync,
     memory_search,
     memory_search_trace,
     memory_search_trace_log,

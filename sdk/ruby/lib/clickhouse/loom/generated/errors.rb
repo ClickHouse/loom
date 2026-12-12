@@ -260,7 +260,7 @@ module ClickHouse
       CODE = "CHAR_LIMIT_EXCEEDED"
     end
 
-    # `CHECKS_REQUIRED`: HTTP 409. 409 — a write holds new served text under a memory key a required regression suite covers, and the suite holds no satisfied checks for that exact text at its current revision.
+    # `CHECKS_REQUIRED`: HTTP 409. 409 — a write holds new served text under a memory key or a document address a required regression suite covers, and the suite holds no satisfied checks for that exact text at its current revision.
     class ChecksRequired < Error
       CODE = "CHECKS_REQUIRED"
     end

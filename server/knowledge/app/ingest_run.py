@@ -56,14 +56,16 @@ from server.core.error_summary import error_summary
 from server.core.errors import (
     BACKEND_NOT_NOW,
     BackendUnavailableError,
+    ChecksRequiredError,
     EmbedTimeoutError,
     QuotaExceededError,
     ValidationError,
 )
+from server.core.hashing import sha256_document_text
 from server.core.leases import LeaseLost
 from server.core.pg import PostgresUnavailableError
 from server.core.pg_lease import PublicationPending
-from server.knowledge.app import chunk_writes, datasets, ingest_jobs
+from server.knowledge.app import chunk_writes, datasets, document_gate, ingest_jobs
 from server.knowledge.app.extractors import (
     ExtractionFailed,
     ExtractorUnavailable,
@@ -71,6 +73,7 @@ from server.knowledge.app.extractors import (
     extract,
 )
 from server.knowledge.domain.chunking import chunk_context, embedding_text
+from server.knowledge.domain.document_gate import DocumentAdmission
 from server.knowledge.domain.extract.artifact import Artifact
 from server.knowledge.domain.extract.structural import StructuralChunk, chunk_artifact
 from server.knowledge.domain.ingest_states import OPEN_STATES
@@ -156,6 +159,8 @@ class Parsed:
     artifact_sha256: str
     chunks: list[StructuralChunk]
     original_size: int  # the stored original's bytes, for the document row
+    # What the required regression suites said of the extracted text (`_admitted`).
+    admission: DocumentAdmission
 
 
 def claim_source(
@@ -336,6 +341,7 @@ async def _parse(job: dict[str, Any]) -> Parsed:
             f"{artifact.coverage.extracted} of {artifact.coverage.total} {artifact.coverage.unit}"
             " extracted; ingest with allow_partial to publish it anyway",
         )
+    admission = await _admitted(job, artifact)
     size = settings.knowledge_chunk_size
     chunks = chunk_artifact(artifact, size=size, stride=min(settings.knowledge_chunk_stride, size))
     if not chunks:
@@ -350,7 +356,23 @@ async def _parse(job: dict[str, Any]) -> Parsed:
     sha = await blobs.put(
         job["org"], job["namespace"], artifact.to_json(), uploader=str(job["user_id"])
     )
-    return Parsed(artifact, sha, chunks, len(data))
+    return Parsed(artifact, sha, chunks, len(data), admission)
+
+
+async def _admitted(job: dict[str, Any], artifact: Artifact) -> DocumentAdmission:
+    """The admission of the text the job would publish, read once the text exists and
+    before it is chunked, its artifact stored or anything embedded.
+    JobFailed("checks_required"), with the refusal's sentence, when a required
+    regression suite holds it: the op answered its job before the text existed, so the
+    job's status carries the refusal. The sentence stored is the narrowed one, with no
+    state of the suite: the status op serves it to every reader of the job."""
+    digest = sha256_document_text(f"{job['title']}\n{render_text(artifact)}")
+    try:
+        return await document_gate.require(job["org"], job["namespace"], job["source_uri"], digest)
+    except ChecksRequiredError as e:
+        raise JobFailed(
+            "checks_required", ChecksRequiredError(e.held, narrowed=True).message
+        ) from e
 
 
 async def _vectors(job: dict[str, Any], inputs: list[str]) -> tuple[list[list[float]], int]:
@@ -534,7 +556,7 @@ async def _publish(
             await _current(job)  # an erased job writes no document row
             in_flight = True
             try:
-                await _insert_document(row, prior)
+                await _insert_document(row, prior, parsed.admission)
             except OlderNotRetired:  # the row is in: the publish stands
                 in_flight, published = False, True
                 raise
@@ -593,7 +615,9 @@ def _may_have_landed(e: Exception) -> bool:
     return True
 
 
-async def _insert_document(row: DocumentInsertRow, prior: DocumentRow | None) -> None:
+async def _insert_document(
+    row: DocumentInsertRow, prior: DocumentRow | None, admission: DocumentAdmission
+) -> None:
     """The document row, then the older versions' chunks retired (`retire_older`).
     OlderNotRetired when only the retirement failed, the row in; JobFailed when a write
     of the source committed since `prior` was read, or the source is new and its org at
@@ -601,6 +625,7 @@ async def _insert_document(row: DocumentInsertRow, prior: DocumentRow | None) ->
     try:
         await documents_repo.insert_one(
             row,
+            admission=admission,
             over=documents_repo.version_of(prior),
             sources_added=documents_repo.new_source(prior),
             retire_older=True,

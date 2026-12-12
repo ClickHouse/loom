@@ -21,8 +21,8 @@ def _main_leg_threads_sql(settings_obj: Any) -> str:
 
 
 async def _fact_distance_expr(q: SearchQuery, ch: _CHClient, settings_obj: Any) -> str:
-    """Phase 6's vector fragment: the `distance` expression. Resolves the key axis for this
-    read."""
+    """Phase 6's vector fragment: the `distance` expression over the statement's
+    `value_distance`. Resolves the key axis for this read."""
     # Key-embedding axis. Referencing `memory_key_embedding`
     # at all makes ClickHouse read the whole bf16 column for every candidate
     # row — the eager IF cannot skip it, and lazy materialization does not
@@ -30,15 +30,12 @@ async def _fact_distance_expr(q: SearchQuery, ch: _CHClient, settings_obj: Any) 
     # is the bare value distance and the column is never named in the query.
     key_axis_on = await resolve_key_axis(q, ch=ch, settings_obj=settings_obj)
     if not key_axis_on:
-        return "cosineDistance(e.embedding, {q:Array(Float32)})"
+        return "value_distance"
     return (
-        "least("
-        "cosineDistance(e.embedding, {q:Array(Float32)}), "
-        "cosineDistance("
-        "if(e.memory_key_embedding_dim = length({q:Array(Float32)})"
-        " AND length(e.memory_key_embedding) = length({q:Array(Float32)}),"
-        " e.memory_key_embedding, e.embedding), {q:Array(Float32)})"
-        ")"
+        "least(value_distance, cosineDistance("
+        "if(e.memory_key_embedding_dim = length(query_vector)"
+        " AND length(e.memory_key_embedding) = length(query_vector),"
+        " e.memory_key_embedding, e.embedding), query_vector))"
     )
 
 
@@ -60,10 +57,8 @@ async def _fact_leg_sql(
     # 4× over-fetch partially covers the key-embedding gap. Lexical keeps
     # composite ordering (token WHERE filter).
     if q.search_mode in ("semantic", "hybrid", "bm25_hybrid", "rrf"):
-        value_distance_select = "cosineDistance(e.embedding, {q:Array(Float32)}) AS value_distance,"
         order_clause = "ORDER BY value_distance ASC"
     else:  # lexical — token-match WHERE filter
-        value_distance_select = ""
         order_clause = "ORDER BY rank_score DESC, distance ASC, e.memory_key ASC"
 
     # PREWHERE only the identity tuple (stable across versions). PREWHERE runs
@@ -99,12 +94,13 @@ async def _fact_leg_sql(
             e.version          AS version,
             -- The content hash, for the read receipt of a hit this leg ranks.
             e.content_sha256   AS content_sha256,
+            -- ClickHouse copies the vector for every placeholder: bind it once.
+            cosineDistance(e.embedding, {{q:Array(Float32)}} AS query_vector) AS value_distance,
             -- Multi-vector axis: min(value_dist, key_dist). CH's IF is eager,
             -- so we can't gate cosineDistance on key-dim; the inner IF falls
             -- back to the value embedding on dim mismatch, making `least` a
             -- no-op for rows without a key embedding.
             {distance_expr} AS distance,
-            {value_distance_select}
             ({t.entity_boost_expr}) AS entity_boost_sql,
             ({t.lexical_score_expr}) AS lexical_sql,
             -- Decomposition of the user-derived terms, so a

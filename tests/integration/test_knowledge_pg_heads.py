@@ -21,6 +21,7 @@ import httpx
 import pytest
 
 from tests.integration._resources import unique_org
+from tests.unit.document_admission import admitting
 
 pytestmark = pytest.mark.asyncio
 
@@ -189,7 +190,7 @@ async def test_the_head_lists_answer_each_live_head_s_permission_list(
     row = documents.build_document_row(
         doc, version=documents.version_past(doc.version), access_json=listed
     )
-    await documents.insert_one(row, over=doc.version, sources_added=0)
+    await documents.insert_one(row, admission=admitting(row), over=doc.version, sources_added=0)
     uris = ["docs/kept.md", "docs/listed.md", "docs/gone.md", "docs/none.md"]
     lists = await pg_documents.head_lists(org, ns, uris)
     assert lists == {"docs/kept.md": "", "docs/listed.md": listed}
@@ -279,7 +280,7 @@ async def test_owed_heads_names_only_the_sources_own_heads(
         at = await pg_documents.owed_heads_at(org, ns, asked, sync)
         assert at == sorted([p + "x", q + "p"])
 
-        # One range of the deliveries' primary key.
+        # One range of the deliveries' primary key, then each delivery's head by its key.
         sent: list[Any] = []
         fetch = pg.fetch
 
@@ -290,21 +291,65 @@ async def test_owed_heads_names_only_the_sources_own_heads(
         monkeypatch.setattr(pg, "fetch", record)
         await owed(p)
         ((sql, args),) = sent
-        async with pg_conn.transaction():
-            await pg_conn.execute("SET LOCAL enable_seqscan = off")
-            plan = await pg_conn.fetchval(f"EXPLAIN (FORMAT JSON) {sql}", *args)
+        # Beside a third source's owed copies, under statistics taken with them: with ones
+        # taken while nothing was owed the planner reads the owed queue's index and every
+        # head of the namespace. The rollback removes the rows and the column statistics.
+        third = assigned_prefix(str(uuid.uuid4()))
+        beside = pg_conn.transaction()
+        await beside.start()
+        try:
+            await pg_conn.execute(
+                "INSERT INTO loom.knowledge_heads "
+                "(org, namespace, source_uri, version, revision, deleted, user_id, row) "
+                "SELECT $1, $2, $3::text || n::text, 1, 1, false, '-', "
+                "jsonb_build_object('actor', $4::text, 'content', 'text') "
+                "FROM generate_series(1, 2000) n",
+                org,
+                ns,
+                third,
+                sync,
+            )
+            await pg_conn.execute(
+                "INSERT INTO loom.knowledge_deliveries (org, namespace, source_uri, version, "
+                "user_id, row, targets, lease_until) "
+                "SELECT $1, $2, $3::text || n::text, 1, '-', '{}'::jsonb, 1, "
+                "now() + interval '1 day' FROM generate_series(1, 2000) n",
+                org,
+                ns,
+                third,
+            )
+            await pg_conn.execute("ANALYZE loom.knowledge_heads, loom.knowledge_deliveries")
+            plan = await pg_conn.fetchval(
+                f"EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) {sql}", *args
+            )
+        finally:
+            await beside.rollback()
         if isinstance(plan, str):
             plan = json.loads(plan)
 
         def nodes(node: dict[str, Any]) -> list[dict[str, Any]]:
             return [node] + [n for child in node.get("Plans", []) for n in nodes(child)]
 
+        def by_key(node: dict[str, Any], index: str, *conditions: str) -> bool:
+            return (
+                node["Node Type"] == "Index Scan"
+                and node.get("Index Name") == index
+                and all(c in node.get("Index Cond", "") for c in conditions)
+            )
+
         walked = nodes(plan[0]["Plan"])
-        scans = ("Index Scan", "Index Only Scan", "Bitmap Index Scan")
-        assert any(
-            n["Node Type"] in scans and n.get("Index Name") == "knowledge_deliveries_pkey"
-            for n in walked
-        ), walked
+        read = [n for n in walked if "Relation Name" in n]
+        assert sorted(n["Relation Name"] for n in read) == [
+            "knowledge_deliveries",
+            "knowledge_heads",
+        ], walked
+        deliveries, heads = sorted(read, key=lambda n: n["Relation Name"])
+        bounds = ("source_uri >= ", "source_uri < ")
+        assert by_key(deliveries, "knowledge_deliveries_pkey", *bounds), walked
+        # The source's own five (x, y twice, z, v), read once: none of the third source's.
+        assert deliveries["Actual Loops"] == 1, walked
+        assert deliveries["Actual Rows"] + deliveries.get("Rows Removed by Filter", 0) == 5, walked
+        assert by_key(heads, "knowledge_heads_pkey", "source_uri = d.source_uri"), walked
 
         await pg_conn.execute(
             "UPDATE loom.knowledge_deliveries SET settled = true "
@@ -373,7 +418,9 @@ async def test_a_commit_over_a_version_its_writer_did_not_read_is_refused(
 
     stale = documents_repo.build_document_row(live, version=head["version"] + 1, title="stale")
     with pytest.raises(pg_documents.HeadMoved):
-        await documents_repo.insert_one(stale, over=head["version"] - 1, sources_added=0)
+        await documents_repo.insert_one(
+            stale, admission=admitting(stale), over=head["version"] - 1, sources_added=0
+        )
     after = await _head(pg_conn, org, ns, uri)
     assert after["version"] == head["version"] and await _owed(pg_conn, org, ns) == 0
 
@@ -805,7 +852,9 @@ async def test_a_write_built_from_a_document_read_before_its_erasure_is_refused(
 
     late = documents_repo.build_document_row(read, version=time.time_ns(), title="edited")
     with pytest.raises(pg_documents.DocumentErased):
-        await documents_repo.insert_one(late, over=read.version, sources_added=0)
+        await documents_repo.insert_one(
+            late, admission=admitting(late), over=read.version, sources_added=0
+        )
     assert await _head(pg_conn, org, ns, uri) is None and await _owed(pg_conn, org, ns) == 0
     ch_row = await _ch_document(org, ns, uri)  # the erasure's own tombstone, at most
     assert ch_row is None or (int(ch_row["version"]), ch_row["superseded_at"] is not None) == (
@@ -901,7 +950,7 @@ async def test_a_user_erasure_removes_that_users_documents_only(
             version=time.time_ns(),
         )
         # Committed and published, as a request does.
-        await documents_repo.insert_one(row, over=0, sources_added=1)
+        await documents_repo.insert_one(row, admission=admitting(row), over=0, sources_added=1)
     out = await call(
         "erasure.request", {"scope_type": "user_id", "scope_value": "alice", "requester": "t"}
     )
@@ -942,7 +991,11 @@ async def test_an_upsert_built_from_a_live_read_before_its_erasure_is_refused(
     )
     with pytest.raises(pg_documents.DocumentErased):
         await documents_repo.insert_one(
-            fresh, over=read.version, sources_added=0, built_from=read.doc_id
+            fresh,
+            admission=admitting(fresh),
+            over=read.version,
+            sources_added=0,
+            built_from=read.doc_id,
         )
     assert await _head(pg_conn, org, ns, uri) is None
 
@@ -964,7 +1017,7 @@ async def test_a_head_an_older_builds_user_purge_deleted_is_not_served_over_an_o
         user_id="bob",
         version=time.time_ns(),
     )
-    await documents_repo.insert_one(first, over=0, sources_added=1)
+    await documents_repo.insert_one(first, admission=admitting(first), over=0, sources_added=1)
     second = documents_repo.build_document_row(
         org=org,
         namespace=ns,
@@ -973,7 +1026,9 @@ async def test_a_head_an_older_builds_user_purge_deleted_is_not_served_over_an_o
         user_id="alice",
         version=documents_repo.version_past(first["version"]),
     )
-    await documents_repo.insert_one(second, over=first["version"], sources_added=0)
+    await documents_repo.insert_one(
+        second, admission=admitting(second), over=first["version"], sources_added=0
+    )
     head = await _head(pg_conn, org, ns, uri)
     assert head["version"] == second["version"] and await _owed(pg_conn, org, ns) == 0
 
@@ -1055,7 +1110,7 @@ async def test_a_user_erasure_waits_for_that_users_publication_another_write_rep
         user_id="bob",
         version=documents_repo.version_past(first),
     )
-    await documents_repo.insert_one(bobs, over=first, sources_added=0)
+    await documents_repo.insert_one(bobs, admission=admitting(bobs), over=first, sources_added=0)
     removed, leases = await steps_pg._erase_knowledge_once(org, None, "alice")
     assert removed == 1 and len(leases) == 1 and -5 < leases[0] <= 0
     assert (await _head(pg_conn, org, ns, uri))["version"] == bobs["version"]
@@ -1154,7 +1209,7 @@ async def test_a_write_built_from_a_read_older_than_the_erased_head_is_refused(
         version=time.time_ns(),
         ingested_at=earlier,
     )
-    await documents_repo.insert_one(v1, over=0, sources_added=1)
+    await documents_repo.insert_one(v1, admission=admitting(v1), over=0, sources_added=1)
     first = await documents_repo.get_one(org, ns, uri)
     assert first is not None and first.version == v1["version"]
     await call("knowledge.upsert", {"source_uri": uri, "content": "Second."})
@@ -1166,7 +1221,9 @@ async def test_a_write_built_from_a_read_older_than_the_erased_head_is_refused(
         first, version=documents_repo.version_past(first.version), superseded_at=first.ingested_at
     )
     with pytest.raises(pg_documents.DocumentErased):
-        await documents_repo.insert_one(stale, over=first.version, sources_added=-1)
+        await documents_repo.insert_one(
+            stale, admission=admitting(stale), over=first.version, sources_added=-1
+        )
     assert await _head(pg_conn, org, ns, uri) is None
 
     await call("knowledge.upsert", {"source_uri": uri, "content": "After the erasure."})

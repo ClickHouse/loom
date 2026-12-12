@@ -101,3 +101,18 @@ def test_a_source_to_recheck_decides_before_review(source: str) -> None:
     assert result.freshness.source == source
     assert (result.next_step, result.reasons[0]) == ("recheck_source", "source_recheck_needed")
     assert "source_unchanged" not in result.reasons and "freshness_unknown" not in result.reasons
+
+
+def test_stage_undecided_appended() -> None:
+    from server.memory.domain.use_guidance import at_code_state, with_dispute
+
+    opts: dict[str, Any] = dict(source_state="unchanged", code_state="fresh", dispute="none")
+    plain = guidance_for_row(ROW, **opts)
+    undecided = guidance_for_row(ROW, stage="undecided", **opts)
+    # the reason follows the rules' reasons; the step is the one the other facts decide
+    assert undecided.reasons[1] == "stage_undecided"
+    assert [r for r in undecided.reasons if r != "stage_undecided"] == plain.reasons
+    assert undecided.next_step == plain.next_step
+    assert "stage_undecided" not in guidance_for_row(ROW, stage="decided", **opts).reasons
+    assert "stage_undecided" in at_code_state(undecided, "changed").reasons
+    assert "stage_undecided" in with_dispute(undecided, "unresolved", None).reasons

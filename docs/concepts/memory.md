@@ -169,6 +169,12 @@ text: such a row holds ClickHouse's spelling in its text as well, and every read
 in that spelling until `memory.set` stores its value again. Loom parses a value it stores
 with the inference off ([rolling upgrades](../architecture/rolling-upgrades.md)).
 
+A version written without a new value (a lock or an unlock, a verification, a touch, a
+delete, a restore) carries the row's text byte for byte: the spacing and key order its
+writer stored, a whole float as `1.0`, a null member. A row whose text was written by a
+build that copies the served value holds the object as ClickHouse renders it, and keeps
+that text until `memory.set` stores the key's value again.
+
 The full column list is in the [schema reference](../reference/schema.md). A searchable
 memory also has a row in `loom.memory_embeddings`: vectors for the value and the key,
 lowercased, stemmed and lemmatised copies of the excerpt for lexical matching, and the

@@ -1,12 +1,13 @@
-"""The lifespan's boot and shutdown steps: the fenced boot migration, the
-leader's tracker namespace rows, the one-shot boot tasks, the revocation
-snapshot and signing keyring, the supervisor lease loop, the provider report, the vector
-capability probes, the similarity-gate calibration and the write drain before
-the ClickHouse client closes. `server.main.lifespan` runs them in order."""
+"""The lifespan's boot and shutdown steps: the fenced boot migration, the leader's tracker
+namespace rows, the one-shot boot tasks, the revocation snapshot and signing keyring, the
+embedder build and the startup heap freeze, the supervisor lease loop, the provider report,
+the vector capability probes, the similarity-gate calibration and the write drain before the
+ClickHouse client closes. `server.main.lifespan` runs them in order."""
 
 from __future__ import annotations
 
 import asyncio
+import gc
 import logging
 import time
 from collections.abc import AsyncIterator, Callable, Coroutine
@@ -1147,3 +1148,24 @@ def install_drain_on_sigterm() -> bool:
 
     signal.signal(signal.SIGTERM, _handler)
     return True
+
+
+def build_embedder() -> None:
+    """Build the process's embedder before the startup heap freeze: it lives until exit, and
+    the local one imports its inference runtime as it is built. On a failure its next use
+    builds it again and raises."""
+    from server.embedding.embedder import get_embedder
+
+    try:
+        get_embedder()
+    except Exception:  # noqa: BLE001 — its next use raises it again; boot goes on
+        pass
+
+
+def freeze_startup_heap() -> None:
+    """Collect, then freeze what is left: startup's objects live until exit, so later full
+    collections need not walk them. Collecting first keeps startup's garbage out of the
+    frozen set, where nothing would free it. Called once the workers are built (their
+    modules live until exit too) and before any has run, so no pass's state is frozen."""
+    gc.collect()
+    gc.freeze()

@@ -649,6 +649,7 @@ function Ontology({ registerReason }: { registerReason: Reason }) {
                 </Button>
               </Unavailable>
             )}
+            {e.description && <span className="basis-full text-xs text-text-muted break-words">{e.description}</span>}
           </li>
         ))}
       </ul>

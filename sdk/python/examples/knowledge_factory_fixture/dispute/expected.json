@@ -320,6 +320,12 @@
         "gates_qualified": false,
         "needs": "--case two-source"
       },
+      "review_policy": {
+        "kind": "criterion",
+        "exercised": false,
+        "gates_qualified": false,
+        "needs": "--case correction"
+      },
       "skills": {
         "kind": "extension",
         "exercised": false,

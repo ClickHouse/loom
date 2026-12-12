@@ -1293,6 +1293,44 @@ def test_the_sync_command_opens_the_source_worker_directory(monkeypatch, capsys)
     )
 
 
+def test_sync_prints_the_held_count(monkeypatch, capsys) -> None:
+    """Fails when the summary of a pass that left files held by a required suite does
+    not count them, when the line naming the command that lists them does not follow,
+    or when a pass that held none prints anything but its one summary line."""
+    import argparse
+    from contextlib import asynccontextmanager
+
+    from server.cli import knowledge as cli
+    from server.knowledge.app import mcp_worker_runtime
+
+    result = source_sync.PassResult(sources=2, synced=2, changed=3, skipped=1)
+
+    @asynccontextmanager
+    async def runtime(path: str):
+        yield
+
+    async def run_sync(**_kw: Any) -> Any:
+        return result
+
+    monkeypatch.setattr(mcp_worker_runtime, "source_worker_runtime", runtime)
+    monkeypatch.setattr(source_sync, "run_sync", run_sync)
+    monkeypatch.setattr(cli, "_record", AsyncMock())
+    monkeypatch.setattr(cli, "run_connected", lambda run, **_kw: asyncio.run(run(None)))
+    args = argparse.Namespace(org="org", namespace="team docs", source="", full=False)
+    assert cli._cmd_sync(args) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "team docs: 2 of 2 source(s) synced, 3 written, 0 retired, 0 unconverted, "
+        "1 skipped, 0 mined for decisions"
+    ]
+    result.checks_held = 4
+    assert cli._cmd_sync(args) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "team docs: 2 of 2 source(s) synced, 3 written, 0 retired, 0 unconverted, "
+        "1 skipped, 4 held by a required suite, 0 mined for decisions",
+        "held files: loom knowledge source list --namespace 'team docs'",
+    ]
+
+
 @pytest.mark.asyncio
 async def test_a_worker_denial_without_the_upstream_reason_retires_nothing(world) -> None:
     # A grant the worker could not verify (a rotated key, a skewed clock) answers a plain

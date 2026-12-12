@@ -18,8 +18,15 @@ from server.knowledge.store import conversations as conversation_repo
 from server.memory.api.models_temporal import MemoryDigestsInput
 from server.tasks.api.models_run import RunGradeInput, RunListInput
 from server.tasks.store import runs as runs_store
+from tests.unit.session_reach_fakes import no_directory_rows
 
 _ID = {"org": "o", "namespace": "ns"}
+
+
+@pytest.fixture(autouse=True)
+def _no_namespace_directory(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Session reach reads the namespace directory; these tests have none."""
+    monkeypatch.setattr(conversation_repo, "session_reach_rows", no_directory_rows)
 
 
 @pytest.mark.parametrize(

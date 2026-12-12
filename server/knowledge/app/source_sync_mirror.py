@@ -37,7 +37,7 @@ from server.clients._checked_access import Credential
 from server.code.app.index.pass_budget import PassBudget
 from server.core.ch import sequential_reads
 from server.core.pg_lease import PublicationPending
-from server.knowledge.app import mirrors, private_sync
+from server.knowledge.app import document_gate, mirrors, private_sync
 from server.knowledge.app import source_gdrive_items as gdrive_items
 from server.knowledge.app import source_sync as sync
 from server.knowledge.domain import access_list
@@ -356,11 +356,18 @@ async def _write_lists(src: KnowledgeSource, lists: dict[str, access_list.Access
             )
             for d in docs
         ]
+        # Each row holds its head's title and text, so the read admits every one.
+        admission = await document_gate.admit(
+            src.org, src.mirror, [(str(r["source_uri"]), str(r["content_sha256"])) for r in rows]
+        )
         async with sync.publication_guard(src):
             with contextlib.suppress(PublicationPending):  # committed; the worker publishes it
                 # Stored documents' rows over themselves: no source is added.
                 await documents.insert_many(
-                    rows, over={d.source_uri: d.version for d in docs}, sources_added=0
+                    rows,
+                    admission=admission,
+                    over={d.source_uri: d.version for d in docs},
+                    sources_added=0,
                 )
     return len(docs) == len(found)
 

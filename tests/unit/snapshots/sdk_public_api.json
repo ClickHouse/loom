@@ -1494,6 +1494,10 @@
               "body",
               "options"
             ],
+            "instructions_sync": [
+              "body",
+              "options"
+            ],
             "keys": [
               "body",
               "options"

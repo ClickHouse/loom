@@ -244,7 +244,7 @@ def _calibration_block(fake_embedding: bool) -> dict[str, object]:
 
 def _ratelimit_block() -> dict[str, Any]:
     """Which backend holds the rate buckets: "shared" means the web workers of
-    this server draw from one table; "per-process" means the cap is divided by
+    this server draw from one table; "per-process" means the rate is divided by
     replicas × workers and a keep-alive client sees 1/N."""
     try:
         from server.core.ratelimit import get_limiter

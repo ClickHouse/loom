@@ -1,6 +1,7 @@
 """Knowledge gaps: the query normalisation, the merge of near-identical groups, the
 recording gate (the switch, the invoked op, an asker from the token, a namespace-wide
-read), each search op's miss rule, and the worker's build with its erasure fence."""
+read), each search op's miss rule, the order a pass takes namespaces in, and the
+worker's build with its erasure fence."""
 
 from __future__ import annotations
 
@@ -18,6 +19,7 @@ from server.knowledge.domain.gaps import Group, gap_id, merge_groups, normalize_
 from server.knowledge.store import gaps as gaps_store
 from server.knowledge.workers import knowledge_gaps as worker
 from server.settings import settings
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
 T0 = datetime(2026, 1, 1, 12, 0, 0)
 T1 = datetime(2026, 1, 2, 12, 0, 0)
@@ -893,9 +895,11 @@ async def test_a_pass_reads_its_window_bounds_and_cadence_from_settings(
 ) -> None:
     seen: dict[str, Any] = {}
 
-    async def namespaces_to_build(days: int, limit: int, **_: Any) -> list[tuple[str, str]]:
+    async def namespaces_to_build(
+        days: int, limit: int, **_: Any
+    ) -> tuple[list[tuple[str, str]], int]:
         seen.update(days=days, limit=limit)
-        return [("o", "ns")]
+        return [("o", "ns")], 1
 
     monkeypatch.setattr(gaps_store, "namespaces_to_build", namespaces_to_build)
     monkeypatch.setattr(gaps_app, "every_replica_erases_gaps", lambda: True)
@@ -1104,27 +1108,39 @@ async def test_the_embed_is_a_call_made_for_the_org(monkeypatch: pytest.MonkeyPa
     assert emitted[0]["operation"] == "worker.knowledge_gaps"
 
 
-async def test_an_org_with_model_calls_off_keeps_its_last_build(
+async def test_an_org_with_model_calls_off_comes_last_and_keeps_its_last_build(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # Taken last, not left out: under the cap the pass still reaches it for the steps that
+    # call no model, and past the cap it holds no slot ahead of the rest.
     from server.llm import customer
+    from tests.unit.switch_state import switch_off
+
+    seen: dict[str, Any] = {}
 
     async def held(org: str, namespace: str) -> int:
         raise customer.ModelCallsDisabled("model calls are off")
 
-    async def namespaces_to_build(days: int, limit: int, **_: Any) -> list[tuple[str, str]]:
-        return [("o", "ns")]
+    async def namespaces_to_build(
+        days: int, limit: int, **kw: Any
+    ) -> tuple[list[tuple[str, str]], int]:
+        seen.update(kw)
+        return [("o", "ns")], 1
 
     monkeypatch.setattr(gaps_app, "every_replica_erases_gaps", lambda: True)
     monkeypatch.setattr(gaps_store, "namespaces_to_build", namespaces_to_build)
     monkeypatch.setattr(worker, "build_namespace", held)
+    switch_off("o")
     result = await worker.run_pass()
+    assert seen == {"refused": [], "last": ["o"]}
     assert (result.namespaces, result.gaps, result.kept) == (0, 0, 1)
 
 
 async def test_a_restart_runs_no_pass_right_after_a_build(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def namespaces_to_build(days: int, limit: int, **_: Any) -> list[tuple[str, str]]:
-        return [("o", "ns")]
+    async def namespaces_to_build(
+        days: int, limit: int, **_: Any
+    ) -> tuple[list[tuple[str, str]], int]:
+        return [("o", "ns")], 1
 
     ages: list[int | None] = [60, None, settings.knowledge_gaps_interval_seconds]
 
@@ -1134,6 +1150,76 @@ async def test_a_restart_runs_no_pass_right_after_a_build(monkeypatch: pytest.Mo
     monkeypatch.setattr(gaps_store, "namespaces_to_build", namespaces_to_build)
     monkeypatch.setattr(gaps_store, "seconds_since_last_build", seconds_since_last_build)
     assert [await worker.first_pass_due() for _ in range(3)] == [False, True, True]
+
+
+async def test_a_pass_counts_the_namespaces_past_the_cap_as_waiting(
+    build: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def namespaces_to_build(
+        days: int, limit: int, **_: Any
+    ) -> tuple[list[tuple[str, str]], int]:
+        return [("o", "ns")], 3
+
+    monkeypatch.setattr(gaps_app, "every_replica_erases_gaps", lambda: True)
+    monkeypatch.setattr(gaps_store, "namespaces_to_build", namespaces_to_build)
+    result = await worker.run_pass()
+    assert (result.namespaces, result.waiting) == (1, 2)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_pass_takes_the_namespaces_built_longest_ago_first() -> None:
+    # 501 namespaces with three misses each and yesterday's build fill the cap of 500 on
+    # misses alone. One built three days ago and two never built have fewer misses, and one
+    # with no miss left in the window still holds a gap from a build four days ago. A
+    # namespace of an org with model calls off, never built and asked more than those two,
+    # comes after all of them.
+    insert_miss = "INSERT INTO loom.search_misses (org, namespace, miss_id, asker, normalized)"
+    insert_build = "INSERT INTO loom.knowledge_gaps (org, namespace, build, gap_id, built_at)"
+    ch = LocalCH(
+        ddl("search_misses"),
+        ddl("knowledge_gaps"),
+        f"{insert_miss} SELECT 'o', concat('busy', toString(number % 501)), toString(number),"
+        " 'a', 'q' FROM numbers(1503)",
+        f"{insert_miss} VALUES ('o', 'stale', 's', 'a', 'q'), ('o', 'new', 'n', 'a', 'q'),"
+        " ('o', 'asked', 'a1', 'a', 'q'), ('o', 'asked', 'a2', 'a', 'q'),"
+        " ('off', 'never', 'x1', 'a', 'q'), ('off', 'never', 'x2', 'a', 'q'),"
+        " ('off', 'never', 'x3', 'a', 'q')",
+        f"{insert_build} SELECT 'o', concat('busy', toString(number)), 3, '',"
+        " now() - INTERVAL 1 DAY FROM numbers(501)",
+        f"{insert_build} VALUES ('o', 'stale', 2, '', now() - INTERVAL 3 DAY)",
+        f"{insert_build} VALUES ('o', 'quiet', 1, 'g', now() - INTERVAL 4 DAY),"
+        " ('o', 'quiet', 1, '', now() - INTERVAL 4 DAY)",
+    )
+    pairs, total = await gaps_store.namespaces_to_build(
+        gaps_store.MISS_DAYS, 500, refused=(), last=["off"], ch=ch
+    )
+    assert (len(pairs), total) == (500, 506)
+    # Never built first, the more asked of those first, then the oldest build.
+    assert pairs[:4] == [("o", "asked"), ("o", "new"), ("o", "quiet"), ("o", "stale")]
+    # Under the cap the org with model calls off is still taken, after the rest.
+    pairs, _ = await gaps_store.namespaces_to_build(
+        gaps_store.MISS_DAYS, 1_000, refused=(), last=["off"], ch=ch
+    )
+    assert (len(pairs), pairs[-1]) == (506, ("off", "never"))
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_with_no_org_last_the_oldest_build_comes_first_whatever_its_org() -> None:
+    # The oldest build is in the middle org, so a pick that sorted on org first, in either
+    # direction, would take a newer build.
+    insert_miss = "INSERT INTO loom.search_misses (org, namespace, miss_id, asker, normalized)"
+    insert_build = "INSERT INTO loom.knowledge_gaps (org, namespace, build, gap_id, built_at)"
+    ch = LocalCH(
+        ddl("search_misses"),
+        ddl("knowledge_gaps"),
+        f"{insert_miss} VALUES ('a', 'new', 'm1', 'a', 'q'), ('b', 'old', 'm2', 'a', 'q'),"
+        " ('c', 'new', 'm3', 'a', 'q')",
+        f"{insert_build} VALUES ('a', 'new', 2, '', now() - INTERVAL 1 DAY),"
+        " ('b', 'old', 1, '', now() - INTERVAL 3 DAY),"
+        " ('c', 'new', 2, '', now() - INTERVAL 1 DAY)",
+    )
+    pairs, total = await gaps_store.namespaces_to_build(gaps_store.MISS_DAYS, 1, refused=(), ch=ch)
+    assert (pairs, total) == ([("b", "old")], 3)
 
 
 def test_namespace_defaults_and_soft_tags_still_record_a_memory_miss(
