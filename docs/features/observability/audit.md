@@ -222,10 +222,18 @@ caller.
 | `org`        | required                                                             |
 | `namespace`  | one namespace the caller can read (else an empty page); omit for all |
 | `event_type` | exact match                                                          |
+| `actor`      | 1 to 20 exact actors; a row of any of them matches                   |
 | `since`      | rows with `ts >= since`                                              |
 | `limit`      | 1–500, default 50                                                    |
 | `cursor`     | `next_cursor` from the previous page; pass the filters again with it |
 | `fields`     | project the output rows to these fields                              |
+
+`actor` narrows the rows the caller already reads and widens nothing: with it, naming a
+namespace you cannot read still returns an empty page. A principal has two spellings
+in the log, the token's subject on the row of an audited op and `human:<subject>` or
+`process:<subject>` on a memory write's own row, so a read of everything one principal
+did names both. A server that does not know the field serves the page unfiltered and
+names `actor` in `ignored_args`.
 
 The op needs `viewer` and scopes itself. A named namespace passes the same gate as a read of
 it; naming one you cannot read returns an empty page, not a 403. With no `namespace`, an org

@@ -1497,7 +1497,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "audit.list": (
         "Query the audit log (tamper-evident per-row hashes). Use when "
         'the user asks "what happened in namespace X recently" or for '
-        "forensic investigation of changes."
+        "forensic investigation of changes. `actor` keeps the rows of up to "
+        "20 exact actors: a subject, or `human:<subject>` or "
+        "`process:<subject>` on a memory write's row."
     ),
     # ---- Code intelligence (per-merge-fresh shared index of the repo) ----
     "code.verify": (

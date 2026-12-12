@@ -51,7 +51,7 @@ from server.memory.store.rows import (
     row_field,
     version_over,
 )
-from server.memory.store.sql import _SEQUENTIAL
+from server.memory.store.sql import _MEMORY_FINAL_PROJECTION, _SEQUENTIAL
 from server.observability import degradations
 from server.observability.budget_shape import current_budget_shape, note_budget_shape
 from server.settings import settings
@@ -1034,8 +1034,10 @@ async def _tombstone_ch_heads(
                 "{after:Tuple(String,String,String,String)}"
             )
         )
+        # The full projection, as the read under the fence: `value_json` is JSON text, which
+        # the tombstone's insert parses.
         page = await ch.query_all(
-            f"SELECT * FROM loom.memory FINAL WHERE {where} "
+            f"{_MEMORY_FINAL_PROJECTION} WHERE {where} "
             f"AND version < {{clear_version:UInt64}} {cursor} "
             "ORDER BY agent, user_id, session_id, memory_key LIMIT {clear_limit:UInt32}",
             params={**params, "after": after, "clear_limit": CLEAR_PAGE_ROWS},
