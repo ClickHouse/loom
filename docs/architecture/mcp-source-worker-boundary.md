@@ -678,8 +678,10 @@ the owner's standing holds; `require_current` reads the registration and that au
 again after the reply. When a check does not hold no call is made, and the turn decides
 what the loss means where it reads the authority for its own requests. The call takes one
 slot of the channel's sync share, the one a turn's copies and checks use, under the
-channel's deadline. A selection of more than 240 ids, or whose JSON array is past 524,288
-bytes, sends no call.
+channel's deadline. Its grant expires two seconds before that deadline (after 8 seconds
+at the default), so the worker, whose own deadline is the grant's expiry at the latest,
+answers `timeout` for a slow server while Loom still waits. A selection of more than 240
+ids, or whose JSON array is past 524,288 bytes, sends no call.
 
 **The lease.** Twice `LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS`, at most 3,600
 seconds, so the worker is still watching when the next pass asks. With an interval of
@@ -701,9 +703,12 @@ refusal of the call, `watching: false` and an answer that names nothing leave th
 to its intervals. After a call the worker gave no answer, because the channel's deadline
 passed or the connection failed, the pass sends that worker no other watch call, so a
 worker that hangs costs a pass one deadline and not one a source. A `timeout` or
-`unavailable` the worker answers names one account's server and ends nothing: the pass
-still asks the worker for its other sources, and a server that hangs costs one deadline
-for each source read through it, as each read of it does.
+`unavailable` the worker answers most often names one account's server and ends nothing:
+the pass still asks the worker for its other sources, and a server too slow for the call
+costs one deadline for each source read through it, as each read of it does. A request
+the server leaves unanswered runs to the profile's `request_seconds`, past the channel's
+deadline at its default: that call reads as no answer, and the pass sends the worker no
+other watch call.
 
 **Replicas of Loom.** Loom keeps nothing of a watch between passes. The set of workers
 that gave a pass no answer lives in that pass, in one process. A notice heard by one

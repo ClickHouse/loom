@@ -2531,9 +2531,9 @@ async def test_a_worker_that_timed_out_is_asked_once_a_pass(world, reason) -> No
 async def test_one_accounts_unreachable_server_leaves_the_pass_asking_the_worker(
     world, reason
 ) -> None:
-    """Fails when a `timeout` or `unavailable` the worker answered, which names one
-    account's server and not the worker, stops the pass asking that worker for a later
-    source: the other registration's notice would then wait for its interval."""
+    """Fails when a `timeout` or `unavailable` the worker answered, which most often names
+    one account's server and not the worker, stops the pass asking that worker for a
+    later source: the other registration's notice would then wait for its interval."""
     world.src = _refreshed()
     other = dataclasses.replace(world.src, name="runbook", source_id=str(_OTHER))
     world.also["runbook"] = other

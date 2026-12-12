@@ -48,8 +48,8 @@ and records no listing; only the read's own answer does what a read's answer doe
 refusal, a worker that does not watch and an answer that names nothing leave the turn
 to its intervals. A worker that gave a watch call no answer, by the channel's deadline
 or for a failed connection, is sent no other in the pass (`Pass.unwatched`); a `timeout`
-or `unavailable` the worker answered names one account's server and stops no other
-source's call. With a pass interval of the worker's longest lease or more no lease
+or `unavailable` the worker answered most often names one account's server and stops no
+other source's call. With a pass interval of the worker's longest lease or more no lease
 outlasts the interval, so no call is sent.
 
 A registration's selection changes only through a replacement its owner registered, which

@@ -107,8 +107,8 @@ class WorkerReadRefused(Exception):
         # other `denied`, the worker's refusal of the grant or Loom's own, says nothing of it.
         self.upstream_access = upstream_access
         # The worker gave the request no answer: the channel's deadline passed or the
-        # connection failed. A `timeout` or `unavailable` the worker answered (its 504 or
-        # 5xx) names the one account's server instead, and says nothing of the worker.
+        # connection failed. A `timeout` or `unavailable` it answered (its 504 or 5xx)
+        # shows the worker serving: what failed is most often one account's server.
         self.unanswered = unanswered
 
 
@@ -742,7 +742,11 @@ class WorkerReadChannel:
                 body=body,
                 issuer=self._issuer,
                 signing_key=self._key,
-                lifetime_seconds=self._seconds,
+                # The worker ends the call at this grant's expiry on its own clock, which
+                # may be `_CLOCK_SKEW_S` behind Loom's. The grant ends that and one second
+                # more before the channel's deadline, so the worker's `timeout` for a
+                # slow server arrives as an answer.
+                lifetime_seconds=self._seconds - 1 - _CLOCK_SKEW_S,
             )
 
         async def unchanged() -> bool:

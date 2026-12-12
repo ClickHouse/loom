@@ -115,6 +115,7 @@ class TestWorkerReadChannel(unittest.IsolatedAsyncioTestCase):
         max_inflight: int = 8,
         max_response_bytes: int = 8192,
         copy_slots: int = 1,
+        grant_seconds: int = 5,
         tls: ssl.SSLContext | None = None,
     ) -> WorkerReadChannel:
         if transport is None:
@@ -124,7 +125,7 @@ class TestWorkerReadChannel(unittest.IsolatedAsyncioTestCase):
             origin="https://source-worker.example.test",
             issuer="loom",
             signing_key=self.key,
-            grant_seconds=5,
+            grant_seconds=grant_seconds,
             max_response_bytes=max_response_bytes,
             max_inflight=max_inflight,
             copy_slots=copy_slots,
@@ -1326,10 +1327,28 @@ class TestWorkerReadChannel(unittest.IsolatedAsyncioTestCase):
                     await self._watch(channel, ids)
         self.assertEqual(len(seen), 1)
 
+    async def test_a_watch_grant_ends_before_the_channel_stops_waiting(self) -> None:
+        """Fails when a watch grant lives as long as the channel waits. The worker ends
+        the call at the grant's expiry on its own clock, so its `timeout` for a slow
+        server would then leave as the channel's deadline passed and read as no answer."""
+        seen: list = []
+        grant_seconds = 10  # the channel's deadline at the default live read timeout
+        channel = self._channel(self._watch_worker(seen), grant_seconds=grant_seconds)
+        await self._watch(channel)
+        [(request, _)] = seen
+        claims = jwt.decode(
+            request.headers["authorization"].removeprefix("Bearer "),
+            options={"verify_signature": False},
+        )
+        self.assertEqual(claims["exp"] - claims["iat"], grant_seconds - 1 - _CLOCK_SKEW_S)
+        # The channel starts waiting no earlier than the grant's stamp. On a worker clock
+        # `_CLOCK_SKEW_S` behind Loom's, the call still ends a second before it stops.
+        self.assertLessEqual(claims["exp"] + _CLOCK_SKEW_S, claims["iat"] + grant_seconds - 1)
+
     async def test_only_a_call_the_worker_did_not_answer_is_unanswered(self) -> None:
         """Fails when a `timeout` or `unavailable` the worker answered (its 504 and 5xx,
-        which name one account's server) reads as the worker giving no answer, or when
-        the channel's deadline or a failed connection reads as an answer."""
+        which most often name one account's server) reads as the worker giving no answer,
+        or when the channel's deadline or a failed connection reads as an answer."""
         for status, reason in ((504, "timeout"), (503, "unavailable"), (500, "unavailable")):
             with self.subTest(status=status):
                 transport = httpx.MockTransport(lambda request, s=status: httpx.Response(s))
