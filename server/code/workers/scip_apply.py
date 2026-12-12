@@ -21,7 +21,7 @@ import pydantic
 from server.code.app.index.compiler_tier import CLOCK_MARGIN
 from server.core import org_registry
 from server.core.datetimes import naive_utc_now, naive_utc_now_seconds
-from server.core.errors import ValidationError, caller_text
+from server.core.errors import BackendUnavailableError, ValidationError, caller_text
 from server.core.lease_writes import FenceUnavailableError
 from server.core.leases import LeaseUnavailable
 from server.workers import pass_context
@@ -170,44 +170,51 @@ async def _publish(repo: CodeRepo, batch: PendingScipBatch, delta: ScipDelta, *,
     rows stamped since it first took the fence, which the first read may not have seen,
     and stamps the watermark `CLOCK_MARGIN` before the second it took the fence in: a Go
     row the fast tier inserts after that is stamped after it (`insert_rows`). False, the
-    batch left pending, when it cannot take the fence: each pass applies its delta again
-    until one takes it."""
+    batch left pending, when it cannot take the fence or its work in the fence runs past
+    the fence's deadline: each pass applies its delta again until one publishes it."""
     from server.code.store.index.base import go_rows_fence
 
     org, ns, batch_id = str(batch["org"]), str(batch["namespace"]), str(batch["batch_id"])
     commit, producer = _fixed_str(batch.get("commit_sha")), str(batch.get("producer") or "")
     holds_to = None
-    async with contextlib.AsyncExitStack() as stack:
-        if tier == "go":
-            try:
-                async with go_rows_fence([(org, ns)]):
-                    settled = naive_utc_now_seconds() - CLOCK_MARGIN
-                await _mark_unlisted(repo, org, ns, delta)
-                await stack.enter_async_context(go_rows_fence([(org, ns)]))
-            except (FenceUnavailableError, LeaseUnavailable) as e:
-                logger.warning("code_scip_apply: batch %s waits for its fence: %s", batch_id, e)
-                return False
-            holds_to = naive_utc_now_seconds() - CLOCK_MARGIN
-            # a Go row the first read missed was inserted after the fence was first
-            # released, and so stamped at `settled` or later
-            await _mark_unlisted(repo, org, ns, delta, since=settled)
-        await repo.upsert_scip_batch(
-            org,
-            ns,
-            batch_id,
-            commit_sha=commit,
-            base_sha=_fixed_str(batch.get("base_sha")),
-            total_parts=int(batch.get("total_parts") or 0),
-            status="applied",
-            producer=producer,
-            applied_at=naive_utc_now(),
-            created_at=batch.get("created_at"),
-        )
-        # Each producer moves its own tier's watermark: a shared key would let one tier's
-        # batch at an older commit move another's back.
-        await repo.set_state(
-            org, ns, watermark_key_for(producer), commit, detail=batch_id, updated_at=holds_to
-        )
+    try:
+        async with contextlib.AsyncExitStack() as stack:
+            if tier == "go":
+                try:
+                    async with go_rows_fence([(org, ns)]):
+                        settled = naive_utc_now_seconds() - CLOCK_MARGIN
+                    await _mark_unlisted(repo, org, ns, delta)
+                    await stack.enter_async_context(go_rows_fence([(org, ns)]))
+                except (FenceUnavailableError, LeaseUnavailable) as e:
+                    logger.warning("code_scip_apply: batch %s waits for its fence: %s", batch_id, e)
+                    return False
+                holds_to = naive_utc_now_seconds() - CLOCK_MARGIN
+                # a Go row the first read missed was inserted after the fence was first
+                # released, and so stamped at `settled` or later
+                await _mark_unlisted(repo, org, ns, delta, since=settled)
+            await repo.upsert_scip_batch(
+                org,
+                ns,
+                batch_id,
+                commit_sha=commit,
+                base_sha=_fixed_str(batch.get("base_sha")),
+                total_parts=int(batch.get("total_parts") or 0),
+                status="applied",
+                producer=producer,
+                applied_at=naive_utc_now(),
+                created_at=batch.get("created_at"),
+            )
+            # Each producer moves its own tier's watermark: a shared key would let one
+            # tier's batch at an older commit move another's back.
+            await repo.set_state(
+                org, ns, watermark_key_for(producer), commit, detail=batch_id, updated_at=holds_to
+            )
+    except BackendUnavailableError as e:
+        if e.extra.get("operation") != "leased_write":
+            raise
+        # the fence cut its work, most likely the `FINAL` read of the files to mark
+        logger.warning("code_scip_apply: batch %s ran past its fence's deadline: %s", batch_id, e)
+        return False
     return True
 
 

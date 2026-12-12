@@ -168,6 +168,7 @@ async def _heal_owing(
     clears it. A run killed between a heal and its step, or whose step fails, leaves the
     record, and the next run, or the next reconcile, runs the step from it. The batch
     bounds the record's size."""
+    from server.code.app.index.holds import INGEST_HOLDS
     from server.code.app.index.pass_budget import CodeIngestResult
     from server.code.app.index.reconcile import heal, owe_dependents, resolve_owed_dependents
     from server.settings import settings
@@ -182,7 +183,13 @@ async def _heal_owing(
         batch = todo[start : start + size]
         await owe_dependents(repo, cfg, owed, batch)
         if batch:
-            res = await heal(repo, cfg, head, batch, embedder=embedder)
+            try:
+                res = await heal(repo, cfg, head, batch, embedder=embedder)
+            except INGEST_HOLDS as e:
+                # a held model call or Go-row write, as `loom code backfill` stops on one
+                print(f"heal stopped at {start}/{len(todo)}: {e}", file=sys.stderr)
+                stopped = True
+                break  # its record stays for the next run
             healed = {k: n + int(getattr(res, k)) for k, n in healed.items()}
         # A step that ran and failed on some paths queued them and cleared the record;
         # only a step that failed outright stops the run.

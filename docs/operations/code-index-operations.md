@@ -1689,24 +1689,24 @@ agree within a second. ClickHouse still scans every file row of the namespace fo
 read in the fence, as no index prunes by `created_at` or suffix.
 
 The fence admits one holder at a time, so the fast tier's own Go-row inserts of a
-namespace take turns too, such as those of the workers of `loom code backfill
---workers`. A batch that cannot take the fence within 30 seconds stays pending, with the
-namespace's later Go batches, and the next pass applies them again (`batches_held` in
-the pass's outcome). An insert that failed while the server had not answered it leaves
-the fence to expire (`lease_writes: fences left to expire` in the log), and for that
-lifetime the namespace's Go batches wait; one that landed on the client's retry releases
-it.
+namespace take turns too, such as those of the workers of `loom code backfill --workers`.
+A batch that cannot take the fence within 30 seconds, or whose work in it runs past the
+fence's deadline, stays pending, with the namespace's later Go batches, and the next pass
+applies them again (`batches_held` in the pass's outcome). An insert that failed while the
+server had not answered it leaves the fence to expire (`lease_writes: fences left to
+expire` in the log), and for that lifetime the namespace's Go batches wait; one that
+landed on the client's retry releases it.
 
 The fast tier holds the entry for the pass, as it does for a held model call, with its
-watermark unmoved and no tier failure (`loom code backfill` stops at the batch, its
-cursor kept), when its Go-row insert cannot take the fence within 30 seconds (it logs
-`code_files: the Go-rows fence of <org>/<namespace> is held`), or when an insert the
-fence admitted fails as a later one may not: past the fence's or the statement's
-deadline, with no answer from ClickHouse (a dropped connection, the client giving up on
-one after its reconnect, or a proxy's own status counts only while ClickHouse does not
-answer a probe), or on a server state that clears
-by itself (it logs `code_files: the Go-row insert of <org>/<namespace> is held`). The
-round writes nothing more (the rows of an insert ClickHouse did not answer may still
+watermark unmoved and no tier failure (`loom code backfill` stops at the batch, its cursor
+kept, and `loom code reconcile --heal` at its batch, its record kept), when its Go-row
+insert cannot take the fence within 30 seconds (it logs `code_files: the Go-rows fence of
+<org>/<namespace> is held`), or when an insert the fence admitted fails as a later one may
+not: past the fence's or the statement's deadline, with no answer from ClickHouse (a
+dropped connection, the client giving up on one after its reconnect, or a proxy's own
+status counts only while ClickHouse does not answer a probe), or on a server state that
+clears by itself (it logs `code_files: the Go-row insert of <org>/<namespace> is held`).
+The round writes nothing more (the rows of an insert ClickHouse did not answer may still
 land), and a bootstrap slice keeps its cursor and indexes the slice again. ClickHouse
 refusing the rows fails the files.
 

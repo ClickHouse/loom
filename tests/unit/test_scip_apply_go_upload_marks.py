@@ -19,6 +19,7 @@ from server.code.domain.index.compiler_tiers import SUFFIXES
 from server.code.store.index import base as store_base
 from server.code.workers import scip_apply
 from server.core.ch import sequential_reads_active
+from server.core.errors import BackendUnavailableError
 from server.core.lease_writes import FenceUnavailableError
 from server.core.leases import LeaseUnavailable
 
@@ -296,6 +297,38 @@ async def test_a_go_batch_that_cannot_take_its_fence_stays_pending_and_holds_bac
     assert not result.errors
     assert (result.batches_applied, result.batches_failed, result.batches_held) == (0, 0, 1)
     assert repo.statuses == []
+    assert ("scip_commit_go", C) not in repo.writes
+
+
+_OVERRUN = BackendUnavailableError(
+    "the fenced write exceeded its deadline; retry shortly", operation="leased_write"
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error", "held"),
+    [(_OVERRUN, True), (BackendUnavailableError("ClickHouse is unavailable"), False)],
+    ids=["fence-deadline", "clickhouse"],
+)
+async def test_a_go_batch_whose_work_overruns_its_fence_stays_pending(
+    monkeypatch: pytest.MonkeyPatch, error: Exception, held: bool
+) -> None:
+    """At its deadline the fence cuts the work it admitted, here the read of the rows
+    stamped since the batch first took it, and raises. The batch stays pending, as for a
+    busy fence, and the next pass applies it again; another failure fails it."""
+    repo = _Uploads([_module_b()], rows={"a/x.go"})
+    read = repo.paths_written_after
+
+    async def cut(*a: Any, since: datetime | None = None, **kw: Any) -> list[str]:
+        if since is not None:
+            raise error
+        return await read(*a, since=since, **kw)
+
+    repo.paths_written_after = cut  # type: ignore[method-assign]
+    result = await _run(monkeypatch, repo)
+    assert (result.batches_held, result.batches_failed) == ((1, 0) if held else (0, 1))
+    assert repo.statuses == ([] if held else ["b0 failed"])
     assert ("scip_commit_go", C) not in repo.writes
 
 
