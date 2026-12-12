@@ -271,11 +271,13 @@ describe("AssignedSourceEditDialog", () => {
     expect(sent(ASSIGN)).toEqual([]);
   });
 
+  // Fails when a review of no change counts documents as added or removed.
   it("nothing would change keeps save disabled", async () => {
     serve({ preview: () => previewed({ changed: false }) });
     open();
     await review();
     expect(screen.getByRole("status")).toHaveTextContent("Nothing would change.");
+    expect(screen.getByRole("status")).toHaveTextContent("2 documents named: 0 added, 0 removed, 2 kept.");
     expect(button("Save")).toBeDisabled();
   });
 

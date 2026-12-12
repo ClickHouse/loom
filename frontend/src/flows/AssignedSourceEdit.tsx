@@ -161,7 +161,8 @@ function shownOf(held: SourceAssignment, body: SourceAssignment, out: Assignment
       out.includes_later_matches
         ? "Documents that appear in the container later are imported too."
         : "Only the documents named here are imported.",
-      countWords(held, body, out.item_count),
+      // No change means the stored list is the reviewed one, not the one the dialog read.
+      countWords(out.changed ? held : body, body, out.item_count),
       out.changed ? "" : "Nothing would change.",
     ].filter(Boolean),
     savable: out.changed,

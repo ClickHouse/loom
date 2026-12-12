@@ -259,7 +259,7 @@ error as it came back. A shared credential is typed into a password field, sent 
 request and never shown again; changing the kind or the account clears it, so it only
 goes to the store it was typed for.
 
-A worker source's row menu holds up to five items, by the source's kind and the caller.
+A worker source's row menu holds up to six items, by the source's kind and the caller.
 The server authorizes each call, and a refusal is shown as it came back:
 
 | Worker source                         | Caller                                               | Items                                                                                                                                |
@@ -927,9 +927,9 @@ assignment makes a source that is not there and takes no condition that it is, s
 source removed between the review and the save is assigned again under a new id, and
 the dialog says so. The worker
 subject, reader, connection, generation, profile, selection and pause go back as they
-were read and are not edited there. Where the dialog cannot read the whole assignment,
-and on a server that knows no preview, it changes nothing and names
-`loom knowledge source assign`.
+were read and are not edited there. Where the dialog cannot read the whole assignment
+it changes nothing and names `loom knowledge source assign`. On a server that knows no
+preview it says so, offers no save and changes nothing.
 
 The other source operations, and `update` with any other change, refuse the source with
 `SOURCE_WORKER_OWNED`. The design is in
