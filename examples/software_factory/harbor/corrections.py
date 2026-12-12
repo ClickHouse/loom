@@ -27,6 +27,8 @@ from datetime import datetime
 from functools import partial
 from pathlib import Path
 
+from examples.software_factory.factory.model import digest
+
 from .arms import SERIES_REPEATS, SERIES_TASKS, STUDY_ARMS, series_id, validate_series_schedule
 from .billing import ExtractionRowsMissing, audit_provider_costs, extraction_row, load_ledger
 from .cache_start import observed_cache_ttl_s
@@ -38,6 +40,7 @@ from .conventions import (
     active,
     added_lines,
     conventions_path,
+    exercised,
     leaks,
     qualification_plan,
     replacement_pairs,
@@ -167,8 +170,75 @@ def round_up_10(amount: float) -> int:
     return int(math.ceil(amount / 10) * 10)
 
 
+def dataset_url(lock: dict) -> str:
+    """Where the suite lock's pinned public dataset is downloaded from."""
+    dataset = lock["dataset"]
+    return (
+        f"https://huggingface.co/datasets/{dataset['repository']}/resolve/"
+        f"{dataset['revision']}/{dataset['file']}"
+    )
+
+
+def dataset_rows(path: Path) -> list[dict]:
+    """The records of a Parquet dataset file. pyarrow is in the repository venv the plan
+    runs under; the controller never reads the dataset this way."""
+    import pyarrow.parquet as parquet
+
+    return parquet.read_table(path).to_pylist()
+
+
+def gold_patches(root: Path, evaluation: str, dataset: Path) -> dict[int, dict[str, list[str]]]:
+    """Each series task's reference patch as {path: [added lines]}, keyed by its
+    position in the series. The records come from the suite lock's pinned dataset and
+    its supplemental records, and each must match the lock's record hash."""
+    profile = Path(root) / "examples/software_factory/evals" / evaluation
+    lock = read(profile / "suite.lock.json")
+    if hashlib.sha256(Path(dataset).read_bytes()).hexdigest() != lock["dataset"]["sha256"]:
+        raise Refused(
+            f"corrections plan: {dataset} is not the dataset evals/{evaluation} pins "
+            f"({dataset_url(lock)})"
+        )
+    records = {row["instance_id"]: row for row in dataset_rows(dataset)}
+    for supplemental in lock.get("supplemental_records", []):
+        row = read(profile / supplemental["file"])
+        records[row["instance_id"]] = row
+    gold = {}
+    for position, task in enumerate(lock["tasks"], start=1):
+        row = records.get(task["task_id"])
+        if row is None or digest(row) != task["record_sha256"]:
+            raise Refused(
+                f"corrections plan: the record of {task['task_id']} differs from the suite lock"
+            )
+        gold[position] = added_lines(row["patch"])
+    return gold
+
+
+def pairs_line(label: str, pairs) -> str:
+    """`<label>: 2 (ERR-1→ERR-2, VER-1→VER-2)`, or `<label>: 0`."""
+    names = ", ".join(f"{old}→{new}" for old, new in pairs)
+    return f"{label}: {len(pairs)}" + (f" ({names})" if pairs else "")
+
+
+def applicability_lines(conventions, gold: dict[int, dict[str, list[str]]]) -> list[str]:
+    """One line per convention: the tasks it is active on and those whose reference
+    patch exercises it, the first of which qualification runs on."""
+    lines = []
+    for c in conventions:
+        last = min(c.until_task, SERIES_TASKS)
+        applicable = [t for t in sorted(gold) if c.from_task <= t <= last and exercised(c, gold[t])]
+        span = f"task {c.from_task}" if c.from_task == last else f"tasks {c.from_task}–{last}"
+        replaces = f", replaces {c.replaces}" if c.replaces else ""
+        tasks = ", ".join(map(str, applicable)) or "none"
+        first = applicable[0] if applicable else "none"
+        lines.append(
+            f"  {c.id} ({span}{replaces}): applicable on {tasks}; first applicable task {first}"
+        )
+    return lines
+
+
 def plan_lines(root: Path, args) -> list[str]:
-    """What `corrections plan` prints: the attempts and the spend at the high figure."""
+    """What `corrections plan` prints: the attempts and the spend at the high figure.
+    With `--dataset`, each convention's applicable tasks from the reference patches."""
     conventions = load_conventions(require_conventions(root, args.eval, "corrections plan"))
     tasks = series_tasks(root, args.eval, "corrections plan")
     slots = plan_series(
@@ -177,8 +247,15 @@ def plan_lines(root: Path, args) -> list[str]:
     lines = [
         f"corrections plan: {args.eval} | repeats {args.repeats_from}–{args.repeats - 1} | "
         f"{len(STUDY_ARMS)} arms × {SERIES_TASKS} tasks | {len(slots)} series attempts | "
-        f"solver {SOLVER_MODEL}"
+        f"solver {SOLVER_MODEL}",
+        pairs_line("replacement pairs", replacement_pairs(conventions)),
     ]
+    qualifying = None
+    if args.dataset:
+        gold = gold_patches(root, args.eval, Path(args.dataset))
+        # Refuses a replacement pair the reference patches cannot test.
+        qualifying = qualification_plan(conventions, gold)
+        lines += applicability_lines(conventions, gold)
     qualification = 0
     if args.qualified_from:
         earlier = earlier_launch(Path(args.qualified_from), args.repeats_from)
@@ -186,14 +263,22 @@ def plan_lines(root: Path, args) -> list[str]:
             f"qualification: taken from {args.qualified_from}; it spent "
             f"${earlier['observed_spend_usd'] or 0:.2f}"
         )
+    elif qualifying is not None:
+        qualification = sum(count for _, _, count in qualifying)
+        on_tasks = ", ".join(str(task) for task, arm, _ in qualifying if arm == "no-loom")
+        lines.append(
+            f"qualification: {qualification} single-process attempts (No Loom × 5 and the "
+            f"oracle × 3 on tasks {on_tasks})"
+        )
     else:
-        # The gold patches are not read offline: each convention's first applicable task
-        # is at most one task, so this is an upper bound.
+        # Without the reference patches each convention's first applicable task is at
+        # most one task, so this is an upper bound.
         first_tasks = min(len(conventions), SERIES_TASKS)
         qualification = first_tasks * QUALIFY_ATTEMPTS_PER_TASK
         lines.append(
             f"qualification: at most {qualification} single-process attempts (No Loom × 5 and "
-            f"the oracle × 3 on each convention's first applicable task)"
+            f"the oracle × 3 on each convention's first applicable task); --dataset reads "
+            f"the first applicable tasks from the suite lock's pinned dataset"
         )
     series_usd = len(slots) * PER_ATTEMPT_HIGH_USD
     qualification_usd = qualification * PER_ATTEMPT_HIGH_USD
@@ -1759,8 +1844,23 @@ async def qualify(protocol_path: Path, *, meter, run_trial=None) -> Path:
         leaked=leaks(conventions, log_text, repo_text),
     )
     write(target, record)
+    # Printed before the write that refuses when nothing qualified, so a refused launch
+    # still shows why each convention dropped.
+    for line in qualification_lines(record):
+        print(line, flush=True)
     write_qualified_conventions(protocol)
     return target
+
+
+def qualification_lines(record: dict) -> list[str]:
+    """What the qualify phase prints: each dropped convention with its reason and the
+    replacement pairs that survived, which the stale-rule row needs."""
+    lines = [f"qualification: dropped {cid} ({why})" for cid, why in record["dropped"].items()]
+    pairs = record["replacement_pairs_qualified"]
+    lines.append(pairs_line("replacement pairs qualified", pairs))
+    if not pairs:
+        lines.append('stale-rule corrections will read "not measured"')
+    return lines
 
 
 # Command line
@@ -1777,6 +1877,9 @@ def main(argv=None) -> int:
     plan.add_argument("--repeats-from", type=int, default=0)
     plan.add_argument("--qualified-from")
     plan.add_argument("--max-spend-usd", required=True)
+    plan.add_argument(
+        "--dataset", help="the suite lock's pinned dataset file; prints each convention's tasks"
+    )
     report = sub.add_parser("report", help="print the study's report over launch outputs")
     report.add_argument("outputs", nargs="+")
     args = parser.parse_args(argv)

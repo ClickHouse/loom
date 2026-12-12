@@ -1,0 +1,203 @@
+---
+description: Turn the rules a person stated in coding sessions into lines of a repository's AGENTS.md or CLAUDE.md, as a reviewed edit the client applies.
+seo:
+  title: Write memory rules into AGENTS.md and CLAUDE.md
+---
+
+# Repository instruction files
+
+`memory.instructions_plan` turns the rules a person stated in coding sessions into lines of
+the repository's instruction file (`AGENTS.md`, `AGENTS.override.md` or `CLAUDE.md`). It
+answers with an edit: lines to add, lines Loom wrote earlier to rewrite or remove, and lines
+that already state a rule to mark. The op writes nothing. The client applies the edit to its
+own copy of the file, and a person reviews it like any other change.
+
+A rule in the file reaches every agent and every person who opens the repository, with or
+without Loom. A memory reaches only the sessions that recall it. Once the default branch
+holds a rule, a request that names the repository and its client (`X-Loom-Repo`,
+`X-Loom-Client`) no longer receives that memory: the session already reads it from the file.
+
+## Which memories become rules
+
+The plan reads the memories tagged for the repository (`repo:<10 hex>`, the tag the plugins
+write) in up to four namespaces: the ones the request names, then `optional_namespaces` the
+token may read, then the namespaces the caller took up from a team. A memory becomes a rule
+when all of these hold:
+
+| Check                                                                                                  | Refusal                                                  |
+| ------------------------------------------------------------------------------------------------------ | -------------------------------------------------------- |
+| Active: not deleted, waiting for review, conflicted, rejected or replaced                              | `not_active`                                             |
+| Not expired (`expires_at`, `valid_to`, `invalid_at`)                                                   | `expired`                                                |
+| Tagged for this repository                                                                             | `not_tagged_for_repo`                                    |
+| Said by a person (`source_role:user`); a memory with no role tag only when the request names it        | `said_by_assistant`                                      |
+| Not an undecided idea (a pinned idea counts as decided)                                                | `undecided`                                              |
+| Not a procedure: a procedure belongs in a skill, and the refusal carries the `loom skill save` command | `procedural`                                             |
+| No contact or secret details, in the memory or in the line it would write                              | `sensitive`                                              |
+| Filed under no user, or under the request's `user_id`                                                  | `another_user`                                           |
+| One line of text, at most 400 characters, with no HTML comment                                         | `not_text`, `multi_line`, `too_long`, `has_html_comment` |
+| Not declined in review at its current text                                                             | `declined`                                               |
+| The first 12 hex digits of its id name no other memory the plan reads                                  | `id_prefix_collision`                                    |
+
+The plan ranks the rules by the days they were served in the last two weeks, then by
+reinforcement, then by recency, and adds at most `limit` of them (5 by default, 20 at most).
+`memory_ids` names memories to add whatever their rank and `limit`, by full id or by the
+first 12 hex digits of the id; a named memory that fails a check is listed in `refused` with
+its reason.
+
+## The marker
+
+Every line Loom writes ends with a marker:
+
+```markdown
+- Run make check before a push. <!-- loom:3f2a9c1e7b4d.9e1c22ab -->
+```
+
+The marker holds the first 12 hex digits of the memory's id and the first 8 of its content
+hash. `memory.instructions_sync` reads the markers of the default branch and records which
+memories the repository's files carry (`memory.get` shows them as `instruction_refs`). A
+line keeps its marker when a person rewords it: the file wins on wording. To find where a
+rule came from, paste its marker into the search on the dashboard's Memories page.
+
+Added lines go in a learned section at the end of the file, before a trailing Loom setup
+block:
+
+```text
+<!-- loom:learned -->
+## Rules learned in Loom sessions
+
+- Run make check before a push. <!-- loom:3f2a9c1e7b4d.9e1c22ab -->
+```
+
+The plan never edits a setup block (`<!-- loom:start` to `<!-- loom:end -->`), a code fence
+or an HTML comment block (a line that starts with `<!--` through the line that closes it).
+Claude Code strips a comment block, so a line inside one states no rule and its marker
+counts for nothing. Untouched lines keep their bytes, line ends and byte-order mark.
+
+## What counts as already stated
+
+The files the client loads at session start decide what is stated: the target, and for
+clients other than Codex `CLAUDE.md`, `.claude/CLAUDE.md` and the `AGENTS.md` one of them
+imports with `@AGENTS.md` (or every sent `AGENTS.md` when no `CLAUDE.md` holds text). For
+Codex, the target alone.
+
+- **Marked.** A loaded file holds the rule's marker: nothing to do.
+- **Recorded elsewhere.** The last sync found the marker in another file the client loads,
+  such as a file under `.claude/rules/` or a nested `AGENTS.md`: listed in `already_stated`
+  with `line` 0, and never added again.
+- **Same words.** A line says the rule in the same words, ignoring case, punctuation and a
+  few filler words ("always", "please", "in this repo"): listed in `already_stated`, and
+  the line in the target gets the rule's marker. A line with any other word around the rule
+  ("never", "no longer", "only") does not count: those words can change what it says.
+- **Close in meaning.** The rule's embedding is at or past the namespace's conflict gate
+  against a loaded line: listed in `close`, not added. An embedding cannot tell a reworded
+  rule from one that says the opposite, so a person decides. A rule named in `memory_ids` is
+  never checked.
+
+A rule that only another file holds, such as `GEMINI.md`, is still added, and `also_in`
+names that line.
+
+## Lines Loom wrote earlier
+
+For each line of a loaded file whose marker names one memory the caller may read, the plan
+looks at that memory:
+
+| The memory                                                                             | Edit, `reason`                                    |
+| -------------------------------------------------------------------------------------- | ------------------------------------------------- |
+| Deleted, or another memory now under its key                                           | remove, `deleted in Loom`                         |
+| Rejected                                                                               | remove, `rejected in Loom`                        |
+| Superseded or marked a duplicate                                                       | remove, `replaced by a newer memory`              |
+| Expired                                                                                | remove, `expired in Loom`                         |
+| Holds contact or secret details                                                        | remove, `holds contact or secret details`         |
+| A procedure                                                                            | remove, `is a procedure now; save it as a skill`  |
+| Now said by the assistant alone                                                        | remove, `no longer a rule a person stated`        |
+| Now undecided                                                                          | remove, `no longer a decided rule`                |
+| No longer one line of text                                                             | remove, `no longer one line of text`              |
+| Changed since the line was written, and active (not waiting for review or in conflict) | rewrite, `that memory changed since it was added` |
+| Otherwise                                                                              | leave the line                                    |
+
+A reviewer who keeps a line Loom proposed to remove, or declines a rewrite, records it with
+`memory.instructions_sync` (`kept`, `declined`), and the next plan does not propose it
+again. Only lines of the target are edited; a line in another loaded file is listed with
+`applied` false. A line filed under another user's memory, or whose marker names no memory
+the caller reads, is never touched.
+
+## Which file
+
+`target_path` names the file to edit. Without it the plan picks the file the client loads:
+for Codex, `AGENTS.override.md` when sent, else `AGENTS.md`; for others, the first
+`CLAUDE.md` that holds text, or the `AGENTS.md` it imports; with none, a sent `AGENTS.md`;
+in a repository with no instruction file, `AGENTS.md`, the one file both clients read. A
+target that was not sent is created.
+
+## Example
+
+`memory.instructions_plan` is experimental, so the MCP listing leaves it out; call it over
+HTTP, through the SDKs or with `loom_op`.
+
+```bash
+curl -s -X POST "$LOOM_BASE_URL/v1/memory.instructions_plan" \
+  -H "Authorization: Bearer $LOOM_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"org":"dev","namespaces":["local"],"repo":"https://github.com/acme/app.git",
+       "client":"claude-code",
+       "files":[{"path":"AGENTS.md","text":"# App\n\nUse the Makefile.\n"}]}'
+```
+
+The answer carries `edits` (line edits of the file as sent, in the order to apply),
+`new_text` and `diff` (absent when nothing changes), `base_sha256` (the hash of the file as
+sent: apply the edits only while the file still hashes to it), the entries `added`,
+`updated`, `removed`, `already_stated` and `close`, and `scanned`, which counts what the plan
+looked at. A client that redacted the file before sending it applies `edits` to the real
+text, not `new_text`.
+
+## Empty answers
+
+An answer that adds nothing says why in `reason`:
+
+| `reason`                  | Meaning                                                                                                   |
+| ------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `no_namespace`            | No namespace to read: the request named none the token reads (`namespaces` or `optional_namespaces`)      |
+| `not_readable`            | The token cannot read `refused_namespace`, a namespace the request named                                  |
+| `no_repo_tagged_memories` | No memory is tagged for the repository and no line names one                                              |
+| `none_eligible`           | Memories are tagged, but none passes the checks; `scanned` counts each reason, none when the scan was cut |
+| `no_room`                 | For Codex, no rule fits within the 32 KiB it reads                                                        |
+| `only_close`              | Every rule left is close in meaning to a loaded line                                                      |
+| `all_stated`              | Every rule is already in a file the client loads                                                          |
+
+`updated` and `removed` can hold entries under any reason: the edits carry them.
+`unavailable` names a check the plan could not run, as `unavailable: <check> — <cause>;
+<fix>` or `partial: …`: the close-match check without an embedder, with the embedder down,
+or past 400 rule lines, and the repository scan when a namespace holds too many memories
+for it (then only memories named by full id are added: **Copy id** on a memory's panel in
+the Memories page copies it).
+
+## Limits
+
+| Limit                          | Value                                                                  |
+| ------------------------------ | ---------------------------------------------------------------------- |
+| Namespaces read                | 4, the named ones first                                                |
+| Files sent                     | 8 instruction files, 256 KiB each in UTF-8                             |
+| Named memories                 | 20                                                                     |
+| Rules added                    | `limit`, 5 by default, 20 at most, and every named memory              |
+| Memories read in full per plan | the 200 best ranked; `scanned.truncated` says when more were tagged    |
+| File lines compared            | the first 400 rule lines of the sent files, loaded files first         |
+| Codex                          | no rule added past 32 KiB, where Codex stops reading (`cut_at_32_kib`) |
+
+The plan adds the note `over_200_lines` when the file would pass 200 lines, and
+`over_32_kib` when an `AGENTS.md` for another client would pass 32 KiB.
+
+## Privacy
+
+The plan reads the instruction files the client sends and keeps nothing: their text is
+never logged or stored. Up to 400 file lines and the candidate rules go to the deployment's
+embedding provider for the close-match check, as memory text does on a write. The plan reads
+a namespace only at the caller's viewer role, and a token narrowed to one user plans from
+that user's memories alone.
+
+## Related
+
+- [Instruction-file refs](../../architecture/memory-architecture.md#instruction-file-refs):
+  how the refs are stored, synced and used to hide memories.
+- [Agent instruction files](../integrations/agent-instructions.md): the Loom setup block.
+- [Dashboard](../dashboard.md#the-pages): the Memories page's instruction-file badges, its
+  marker search and **Copy id**.
+- [Write and revise memory](writing.md)

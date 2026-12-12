@@ -65,6 +65,13 @@ test("lastAssistantText picks the final non-sidechain text block", () => {
     },
   ];
   assert.equal(lastAssistantText(objs), "last\nline2");
+  // The client's report of a failed request is not the model's reply.
+  const failed = {
+    type: "assistant",
+    isApiErrorMessage: true,
+    message: { content: [{ type: "text", text: "API Error: 529" }] },
+  };
+  assert.equal(lastAssistantText([...objs, failed]), "last\nline2");
   assert.equal(lastAssistantText([]), "");
   assert.equal(lastAssistantText([{ type: "assistant", message: { content: "plain string" } }]), "plain string");
 });

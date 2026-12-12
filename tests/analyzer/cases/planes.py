@@ -539,6 +539,50 @@ def _memory_ops_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
 # --------------------------------------------------------------------------- repos
 
 
+async def _session_search(ch: RecordingCH, reach: Any, scope: Any, f: bool) -> None:
+    """Session search's statements: the word statistics, the words ranking scored and
+    unscored, the partition count, the turn numbers and the titles."""
+    from server.knowledge.app import bm25 as kb
+    from server.knowledge.store import session_lexical as L
+
+    kb.reset_cache()  # a cached answer would leave the statistics read out
+    await kb.session_stats(
+        ch,
+        org=ORG,
+        namespaces=[NS],
+        corpora=("conversation",),
+        floor_months={NS: 202606} if f else {},
+        tokens=["deploy", "window"],
+    )
+    turns = L.TurnFilter(
+        org=ORG,
+        namespaces=[NS],
+        reach=reach,
+        mine=f,
+        narrow="any" if f else "all",
+        narrow_tokens=["deploy", "window"],
+        phrase_tokens=["connection", "reset"] if f else [],
+        phrase_re=r"\bconnection\s+reset\b" if f else "",
+        since=_DT if f else None,
+        until=_DT if f else None,
+        agent=AGENT if f else None,
+        thread_id="t1" if f else None,
+        role="user" if f else None,
+        run_id="r1" if f else None,
+        user_id="u1" if f else None,
+        saved_only=f,
+        scope=scope,
+        partition_floor="202606" if f else "",
+        named_session=True,
+    )
+    scoring = L.Scoring(tokens=["deploy", "window"], idfs=[1.2, 0.7], avgdl=12.0)
+    await L.rank_conversations(turns, scoring, window=22, order="relevance", ch=ch)
+    await L.rank_conversations(turns, None, window=22, order="recent", ch=ch)
+    await L.candidate_partitions(turns, ch=ch)
+    await L.conversation_turn_numbers(ORG, [(NS, "t1", "m1"), (NS, "t2", "m1")], ch=ch)
+    await L.thread_titles(ORG, [(NS, "t1")], ch=ch)
+
+
 async def _conversations(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
     from server.knowledge.domain.session_reach import NamespaceReach, Reach
@@ -563,24 +607,10 @@ async def _conversations(ch: RecordingCH, c: dict[str, Any]) -> None:
         reach=reach,
         ch=ch,
     )
-    await R.search_substring(
-        ORG,
-        [NS],
-        AGENT,
-        "deploy",
-        scope=WHOLE_NAMESPACE,
-        thread_id="t1" if f else None,
-        role="user" if f else None,
-        run_id="r1" if f else None,
-        reach=reach,
-        ch=ch,
-    )
     await R.count_thread_msgs(ORG, NS, AGENT, "t1", reach=reach, ch=ch)
     # Saved-message search under a token pinned to one user.
     pinned = ReadFilters(scope="own_user", user_id="u1", session_id=None)
-    await R.search_substring(
-        ORG, NS, AGENT, "deploy", scope=pinned, user_id="u1", saved_only=f, reach=reach, ch=ch
-    )
+    await _session_search(ch, reach, pinned if f else WHOLE_NAMESPACE, f)
     await R.message_exists(ORG, NS, AGENT, "t1", "m1", live_only=f, ch=ch)
     await R.message_state(ORG, NS, AGENT, "t1", "m1", user_id="u1", ch=ch)
     await R.embedding_state(
@@ -596,18 +626,6 @@ async def _conversations(ch: RecordingCH, c: dict[str, Any]) -> None:
         ch=ch,
     )
     await R.saved_message_owner(ORG, NS, AGENT, "t1", "m1", ch=ch)
-    await R.lexical_saved_messages(
-        ORG,
-        NS,
-        AGENT if f else "*",
-        ["deploy", "window"],
-        scope=pinned,
-        user_id="u1",
-        conversation_id="t1" if f else None,
-        role="user" if f else None,
-        reach=reach,
-        ch=ch,
-    )
     await R.saved_message_ids(
         ORG, NS, AGENT if f else "*", "t1", ["m1", "m2"], scope=pinned, user_id="u1", ch=ch
     )
@@ -1273,6 +1291,48 @@ async def _conversation_threads(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
 
 
+# memory.instructions_plan: one memory the locate finds, so the served-days read and the head
+# read by identity key render after the locate and the refs read.
+_INSTRUCTIONS_ROWS = rows_by_substring(
+    {
+        "AS last_updated": [
+            {
+                "namespace": NS,
+                "agent": AGENT,
+                "user_id": "-",
+                "session_id": "-",
+                "memory_key": "k1",
+                "head_id": _UUID,
+                "head_tags": ["repo:0123456789", "source:claude-code", "source_role:user"],
+                "head_status": "active",
+                "head_live": 1,
+                "head_reinforcement": 1,
+                "last_updated": _DT,
+            }
+        ],
+    }
+)
+
+
+async def _instructions_plan(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """memory.instructions_plan through its input model; a named id the locate did not
+    find adds the head read by id."""
+    from server.memory.api.models_instructions import InstructionFile, InstructionsPlanInput
+    from server.memory.app.instructions_plan import handle_instructions_plan
+
+    named = ["00000000-0000-0000-0000-000000000002"] if c["named"] else []
+    await handle_instructions_plan(
+        InstructionsPlanInput(
+            org=ORG,
+            namespaces=[NS],
+            repo="repo:0123456789",
+            client="claude-code",
+            files=[InstructionFile(path="AGENTS.md", text="# App\n\n- Run make check.\n")],
+            memory_ids=named,
+        )
+    )
+
+
 async def _category_guard(ch: RecordingCH, _v: dict[str, Any]) -> None:
     """namespace.register_category with a precondition: the read of the live category,
     which a register without one never makes."""
@@ -1851,6 +1911,15 @@ async def _live_triple_holders(ch: RecordingCH, c: dict[str, Any]) -> None:
     await graph_holders.live_holders(ORG, NS, [("alice", "know", "bob")], ch=ch, rows=[_UUID])
 
 
+async def _single_valued_settle_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The reads of a settle after a row stops holding its facts: the facts the rows
+    link, by the link table's sort key, and every observation of their relations."""
+    from server.memory.store import graph_settle
+
+    await graph_settle.linked_facts(ORG, NS, [_UUID], ch=ch)
+    await graph_settle.relation_rows(ORG, NS, [("alice", "lives_in")], ch=ch)
+
+
 async def _restored_pair_link_rows(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The rows a drop of pair links reads after its DELETE, with the sort key the
     links it writes back name each row by."""
@@ -2357,6 +2426,15 @@ def cases() -> list[Case]:
     ]
     out.append(
         Case(
+            "handlers.instructions_plan",
+            "server.memory.app.instructions_plan",
+            _instructions_plan,
+            {"named": (False, True)},
+            rows=_INSTRUCTIONS_ROWS,
+        )
+    )
+    out.append(
+        Case(
             "handlers.conversation_threads",
             "server.knowledge.app.conversations",
             _conversation_threads,
@@ -2525,6 +2603,12 @@ def cases() -> list[Case]:
                 "live_triple_holders",
                 "server.memory.app.graph_holders",
                 _live_triple_holders,
+                {},
+            ),
+            Case(
+                "single_valued_settle_reads",
+                "server.memory.store.graph_settle",
+                _single_valued_settle_reads,
                 {},
             ),
             Case(

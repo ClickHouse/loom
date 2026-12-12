@@ -572,8 +572,9 @@ curl -sX POST http://localhost:7777/v1/memory.ask \
 
 ## `memory.timeline` and `memory.related`
 
-`memory.timeline` returns rows in time order by `coalesce(valid_at, created_at)`, newest
-first unless `order="asc"`. It needs one of `entity`, `tags` or `memory_key_prefix`;
+`memory.timeline` returns rows in time order by `coalesce(valid_at, created_at)`, or by
+`valid_to` for a row with no `valid_at` that ended before it was written, newest first
+unless `order="asc"`. It needs one of `entity`, `tags` or `memory_key_prefix`;
 `since`, `until` and `top_k` (default 50) window it, and `total_matching` says whether
 there is more.
 

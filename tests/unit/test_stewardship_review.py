@@ -282,8 +282,8 @@ async def test_a_failed_review_insert_leaves_the_attestation_for_the_retry(
     world: _World, memory: _Memory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The review row fails after the attestation landed: the item still reads as not
-    reviewed, and the retry finds the attestation in place, writes the memory no second
-    time and appends the review."""
+    reviewed, and the retry attests again, dated now as every confirm is, and appends
+    the review."""
     await _assign()
     recorded = store.insert_event
 
@@ -296,7 +296,7 @@ async def test_a_failed_review_insert_leaves_the_attestation_for_the_retry(
     assert memory.log == ["assign", "attest"] and _reviews(world) == []
     monkeypatch.setattr(store, "insert_event", recorded)
     assert (await _review(memory.sha)).state == "current"
-    assert memory.log == ["assign", "attest", "review"]
+    assert memory.log == ["assign", "attest", "attest", "review"]
 
 
 @pytest.mark.usefixtures("as_ana")

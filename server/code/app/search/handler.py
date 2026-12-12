@@ -41,6 +41,7 @@ from server.code.domain.units import remaining_token_budget
 from server.code.store.index import CodeRepo
 from server.core.ch import caller_shaped
 from server.core.llm_free import reads_llm_free
+from server.core.ttl_cache import TtlCache
 from server.identity.domain.read_scope import ReadFilters
 from server.llm import customer
 from server.memory.domain.rerank_names import BUILTIN_PICK
@@ -925,9 +926,9 @@ async def _user_recent_dirs(org: str, user_id: str) -> list[str]:
         logger.debug("code.search: caller namespaces unavailable: %s", e)
         return []
     key = (org, user_id, namespaces, scope)
-    now = time.monotonic()
     cached = _RECENT_DIR_CACHE.get(key)
-    if cached is None or now - cached[0] >= 300:
+    if cached is None:
+        started = time.monotonic()
         dirs: list[str] = []
         failure = ""
         try:
@@ -937,15 +938,14 @@ async def _user_recent_dirs(org: str, user_id: str) -> list[str]:
         except Exception as e:  # noqa: BLE001 — personalization is best-effort
             logger.debug("code.search: recent-dirs lookup failed: %s", e)
             failure = caller_text(e)
-        if len(_RECENT_DIR_CACHE) > 2000:
-            _RECENT_DIR_CACHE.clear()
-        cached = _RECENT_DIR_CACHE[key] = (now, dirs[:50], failure)
-    if cached[2]:
-        degradations.partial("code_index", "personalization_dropped", cached[2])
-    return cached[1]
+        cached = (dirs[:50], failure)
+        _RECENT_DIR_CACHE.put(key, cached, started=started)
+    if cached[1]:
+        degradations.partial("code_index", "personalization_dropped", cached[1])
+    return cached[0]
 
 
-# key -> (read_at, dirs, failed read's text or "")
-_RECENT_DIR_CACHE: dict[
-    tuple[str, str, tuple[str, ...] | None, ReadFilters], tuple[float, list[str], str]
-] = {}
+# key -> (dirs, failed read's text or ""), kept five minutes from the read's start
+_RECENT_DIR_CACHE: TtlCache[
+    tuple[str, str, tuple[str, ...] | None, ReadFilters], tuple[list[str], str]
+] = TtlCache(300.0, name="code.recent_dirs", maxsize=2000)

@@ -487,6 +487,12 @@
         "gates_qualified": false,
         "needs": "--stage review-policy"
       },
+      "revoked_access": {
+        "kind": "criterion",
+        "exercised": false,
+        "gates_qualified": false,
+        "needs": "--case two-source --stage revoked-access"
+      },
       "skills": {
         "kind": "extension",
         "exercised": false,
@@ -899,7 +905,7 @@
         "name": "curator_proposal_decide_refused",
         "stage": "review",
         "passed": true,
-        "detail": "403 AUTH_INSUFFICIENT",
+        "detail": "decided nothing",
         "request_id": "<request_id>"
       },
       {

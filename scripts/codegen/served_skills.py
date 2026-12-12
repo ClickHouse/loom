@@ -83,6 +83,11 @@ SERVED: dict[str, dict[str, Served]] = {
                     "The primer's `<namespace_guide>` is",
                     "`context.pack`'s `<namespace_guide>` is",
                 ),
+                (  # no capture runs for an MCP client: only a pin decides
+                    "The user decides it\n  by saying so, which the session's capture adopts, or"
+                    " by pinning it.",
+                    "The user decides it\n  by pinning it.",
+                ),
             ),
         ),
         "reference.md": Served(

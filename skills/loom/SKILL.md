@@ -195,7 +195,7 @@ naming it. That covers namespace-wide reads (`namespace.validate`,
 key or id (`memory.update`, `memory.move`, `memory.link`, `memory.verify`),
 writes to tables with no user column (`memory.record.write`,
 `decision.record`†, `procedure.record_run`†, `context.offload`†),
-the conversation log (`conversation.append`, `conversation.search`†‡) and
+the conversation log (`conversation.append`, `conversation.search`†) and
 the entity graph; skip that step or ask the owner. An end user's token
 also reaches no op outside a namespace except `collection.create`†,
 `collection.list`†, `namespace.list_mine`, `grants.pending_for_me`† and

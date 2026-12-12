@@ -5,6 +5,7 @@ import { LONG_CALL_MS, post } from "../api";
 import type { Identity, RequestOpts } from "../api";
 import type {
   AccessRule,
+  CapabilityKey,
   KnowledgeSourceAddResult,
   KnowledgeSourceCheckResult,
   KnowledgeSourceDetail,
@@ -334,6 +335,38 @@ export function disconnectWorkerAccount(
   return post(
     "/v1/knowledge.source.worker_disconnect",
     { org, namespace, worker_id: workerId, profile_digest: profileDigest },
+    opts.signal,
+  );
+}
+
+/** What the server behind a worker account supports. With `ok`, a word for each key:
+ *  `supported`, `unsupported` or `unknown`; any other status carries none. */
+export type WorkerCapabilities = { status: string } & Partial<Record<CapabilityKey, string | null>>;
+
+/** One worker account: its worker, its profile and the caller's own connection on it. */
+export interface WorkerAccountIds {
+  workerId: string;
+  profileDigest: string;
+  connectionId: string;
+}
+
+/** Ask the worker what the server behind the caller's own account supports. The answer is
+ *  returned as sent and kept nowhere: each call asks the worker again. */
+export function workerCapabilities(
+  org: string,
+  namespace: string,
+  account: WorkerAccountIds,
+  opts: RequestOpts = {},
+): Promise<WorkerCapabilities> {
+  return post(
+    "/v1/knowledge.source.worker_capabilities",
+    {
+      org,
+      namespace,
+      worker_id: account.workerId,
+      profile_digest: account.profileDigest,
+      connection_id: account.connectionId,
+    },
     opts.signal,
   );
 }

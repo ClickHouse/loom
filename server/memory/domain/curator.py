@@ -297,15 +297,18 @@ OPINION_FAILURES_STOP = 3  # not a setting: the rule of the `unavailable` code
 # ---- the question walk of an `assist` pass (`server/memory/app/curator_questions.py`) --
 
 # What the walk found of one repeated question. `draftable` is what is left when no
-# other holds; of the others the first that holds, in this order. The first three end
+# other holds; of the others the first that holds, in this order. The first two end
 # the walk, and every question is counted under the one that did.
 QUESTION_DRAFTABLE = "draftable"
 QUESTION_GAPS_OFF = "gaps_off"
 QUESTION_CAPTURE_OFF = "capture_off"
-QUESTION_MIRRORED_SOURCE = "mirrored_source"
 # The gap is no longer one a draft may rest on, as `knowledge.gaps.draft` decides it,
 # or an erasure reached the namespace's questions after they were grouped.
 QUESTION_GAP_INELIGIBLE = "gap_ineligible"
+# In a namespace with a mirrored source: enough people asked the question, and too few
+# of them through a search recorded under the mirror rule. A later pass decides it once
+# enough marked askers exist.
+QUESTION_OLDER_MISSES = "older_misses"
 QUESTION_ERASURE = "erasure"
 QUESTION_DEFINITION_DRAFT_EXISTS = "definition_draft_exists"
 QUESTION_ALREADY_DRAFTED = "already_drafted"
@@ -331,7 +334,8 @@ QUESTION_PINNED_CONFLICT = "pinned_conflict"
 QUESTION_WRITE_REFUSED = "write_refused"
 # A code of the second group says why the step did not finish with the question in this
 # pass. No hash is kept with one, so the next pass takes the question up again.
-# `erasure` and `gap_ineligible` are of this group when the draft step records them.
+# `erasure`, `gap_ineligible` and `older_misses` are of this group when the draft step
+# records them.
 QUESTION_MODEL_ERROR = "model_error"
 QUESTION_TIMEOUT = "timeout"
 QUESTION_OVER_CAP = "over_cap"
@@ -343,8 +347,10 @@ QUESTION_TITLES: dict[str, str] = {
     QUESTION_DRAFTABLE: "A shared document could answer it",
     QUESTION_GAPS_OFF: "Knowledge gaps are off for this deployment",
     QUESTION_CAPTURE_OFF: "The namespace keeps no query text",
-    QUESTION_MIRRORED_SOURCE: "The namespace mirrors a document source",
     QUESTION_GAP_INELIGIBLE: "No longer asked by enough people",
+    QUESTION_OLDER_MISSES: (
+        "Asked by enough people only through searches recorded before the mirror rule"
+    ),
     QUESTION_ERASURE: "An erasure reached the questions after they were grouped",
     QUESTION_DEFINITION_DRAFT_EXISTS: "A definition draft answers it",
     QUESTION_ALREADY_DRAFTED: "Drafted before",
@@ -398,6 +404,14 @@ PASSAGES_A_QUESTION = 4
 # A gap's draft key: this prefix, then a keyed hash of the gap's id
 # (`curator_questions.draft_key`).
 DRAFT_KEY_PREFIX = "curator/gap/"
+# What `curator.status` says of a namespace with a mirrored source: which searches the
+# walk counts there. Served in the answer, so every surface prints the same words. The
+# dashboard prints them as a sentence, so they name no operation.
+MIRRORED_SOURCE_NOTE = (
+    "Questions asked through the MCP search tool, a document search or the assistant "
+    "read the mirrored source and are not counted. Drafts come from memory searches "
+    "made over HTTP, an SDK or the CLI."
+)
 
 
 # ---- the draft step of an `assist` pass (`server/memory/app/curator_drafts.py`) --------
@@ -724,12 +738,6 @@ SETUP: tuple[Prerequisite, ...] = (
     Prerequisite(
         "shared_documents",
         "The namespace holds a document written for no one user",
-        NEEDED_DRAFTS,
-        BY_NAMESPACE_ADMIN,
-    ),
-    Prerequisite(
-        "no_mirrored_source",
-        "The namespace mirrors no document source",
         NEEDED_DRAFTS,
         BY_NAMESPACE_ADMIN,
     ),

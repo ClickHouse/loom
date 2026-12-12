@@ -759,11 +759,13 @@ class _MemorySearchHit(BaseModel):
     recorded_at: datetime | None = None
     # Who wrote the version served.
     actor: str | None = None
-    # When the version's content starts to hold, and when it ends (null = open).
+    # When the version's content starts to hold (null when it held from an unknown time
+    # until its end), and when it ends (null = open).
     valid_from: datetime | None = None
     valid_to: datetime | None = None
     # Where `valid_from` came from: `stated` by the writer, the time the text is
-    # `anchor`ed to, or the key's `first_write`.
+    # `anchor`ed to, or the key's `first_write`; with a null `valid_from`, where it would
+    # have come from.
     valid_basis: StartBasis | None = None
     # `current` when the key's newest version has this content and status, else
     # `changed`. On a shared copy (agent `_shared`): `current` when the copy is still the

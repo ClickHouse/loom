@@ -244,8 +244,11 @@ export function ThreadReplayDialog({
 
   const highlightedTurn = useMemo(() => {
     if (!highlight || !threadDetail) return null;
-    const start = highlight.excerpt.replace(/…$/, "");
-    const m = threadDetail.messages.find((t) => t.msg_id === highlight.msgId && t.content.startsWith(start));
+    // The excerpt is a window of the turn with its whitespace collapsed, "…" at a cut end.
+    const shown = highlight.excerpt.replace(/^…|…$/g, "");
+    const m = threadDetail.messages.find(
+      (t) => t.msg_id === highlight.msgId && t.content.replace(/\s+/g, " ").includes(shown),
+    );
     return m ? turnId(m) : null;
   }, [highlight, threadDetail]);
 

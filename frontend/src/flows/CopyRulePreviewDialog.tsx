@@ -35,8 +35,9 @@ import { ApiError } from "../lib/errors";
 import { fmtInt } from "../lib/format";
 import { isModifiedClick } from "../lib/graphLink";
 import { useAbortableEffect } from "../lib/hooks";
+import { useNamespaceRoleRead } from "../lib/namespaceRole";
+import { hasAdminClaim } from "../lib/role";
 import { navigationHref, useIdentity, useStore } from "../lib/state";
-import { useOpReason } from "../lib/useOpReason";
 
 // Its chunk loads on the first open, as on the Memories page.
 const MembersDialog = lazy(() => import("./MembersDialog").then((m) => ({ default: m.MembersDialog })));
@@ -128,8 +129,11 @@ export function CopyRulePreviewDialog({
   const identity = useIdentity();
   const subject = useStore((s) => s.whoami?.subject ?? "");
   const navigate = useStore((s) => s.navigate);
-  // Whoever may decide a proposal here is shown the way to the queue after a run.
-  const decides = useOpReason("memory.proposal_decide", identity.namespace) === null;
+  const whoami = useStore((s) => s.whoami);
+  const roleRead = useNamespaceRoleRead(identity.namespace);
+  // An administrator, who decides the copies a run proposes, is shown the way to the queue
+  // after a run; a writer decides only the session memories it wrote.
+  const decides = hasAdminClaim(whoami) || roleRead.role === "admin";
   const [attempt, setAttempt] = useState(0);
   const [read, setRead] = useState<PreviewRead | null>(null);
   // The answer of a run that wrote: it takes the preview's place.

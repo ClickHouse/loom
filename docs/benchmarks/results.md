@@ -1343,22 +1343,32 @@ carry somewhat more per row, from parts with few rows. The "Per key" column is t
 | Postgres   | `memory_current`    | 1,594 to 1,623 per head                         |   1,623 |
 | Postgres   | `memory_revisions`  | 2,149 to 2,150 per revision                     |   5,136 |
 
-**Cost per million memories**, at list prices ([ClickHouse Cloud
-pricing](https://clickhouse.com/pricing), AWS us-east-1). Storage: 13.6 GB in ClickHouse
-is $0.34 a month at $25.30 per TB-month; the 6.8 GB in Postgres is on the instance's own
-disk, which ClickHouse Managed Postgres prices per instance rather than per GB. Compute:
-ClickHouse CPU per call sent, refused calls' statements included, measured on 20,000 keys
-in one namespace with ClickHouse capped at 4 GiB and 256 MB of Postgres `shared_buffers`
-(`clickhouse_cpu_ms_per_call`, each statement's `OSCPUVirtualTimeMicroseconds`), priced at
-$0.29846 per unit-hour of 2 vCPU. It is a floor: it prices CPU as if the service ran fully
-used, and leaves out merges and the time a service sits idle:
+**Cost per million memories**, at list prices (AWS us-east-1: [ClickHouse
+Cloud](https://clickhouse.com/pricing)'s Scale tier and its Managed Postgres, and AWS
+on-demand rates for Loom's own nodes and volumes). `bench/cost_per_million.py` prints the
+two tables below, and the sentences that state their inputs, from this artifact and the
+prices file [`bench/results/cost_prices.json`](../../bench/results/cost_prices.json), and
+`tests/unit/test_cost_per_million.py` fails when a table or sentence here is not what it
+prints for the committed files:
 
-| Op                            | CPU per call (ms) | Per million calls |
-| ----------------------------- | ----------------: | ----------------: |
-| `memory.get`                  |           5 to 16 |    $0.22 to $0.68 |
-| `memory.set`                  |               215 |              $8.9 |
-| `memory.search`               |        108 to 182 |      $4.5 to $7.6 |
-| `memory.bulk_set`, 20 entries |             1,761 |               $73 |
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/cost_per_million.py
+```
+
+Each op's ClickHouse CPU per call sent, refused calls' statements included, measured on
+20,000 keys in one namespace with ClickHouse capped at 4 GiB and 256 MB of Postgres
+`shared_buffers` (the `cost_20k_*` runs' `clickhouse_cpu_ms_per_call`, each statement's
+`OSCPUVirtualTimeMicroseconds`). The busy price is a floor: it prices CPU as if the service
+ran fully used, and leaves out merges and the time a service sits idle. A ClickHouse
+unit-hour of 2 vCPU costs $0.29846. Fixed for peak provisions the CPU for a peak of 3 times
+the average rate at 50% busy, 6 times the busy price.
+
+| Op                            | ClickHouse CPU a call (ms) | A million calls, busy | A million calls, fixed for peak |
+| ----------------------------- | -------------------------: | --------------------: | ------------------------------: |
+| `memory.get`                  |                    5 to 16 |        $0.22 to $0.68 |                    $1.3 to $4.1 |
+| `memory.set`                  |                        215 |                  $8.9 |                             $53 |
+| `memory.search`               |                 108 to 182 |          $4.5 to $7.6 |                      $27 to $45 |
+| `memory.bulk_set`, 20 entries |                      1,761 |                   $73 |                            $440 |
 
 The read ranges span the two authorities' runs. The write rows are the ClickHouse
 authority's: under Postgres a write's ClickHouse inserts are sent by the publication
@@ -1370,6 +1380,54 @@ Postgres run ClickHouse stalled, inserts past their deadline and reads timing ou
 6 passed the harness's 120 s client timeout; 32 of 200 `search` calls were 503
 `PROJECTION_BEHIND`; and all 20 `bulk_set` calls were refused (13 `PUBLICATION_PENDING`, 7
 `PROJECTION_BEHIND`).
+
+The bill, in dollars a million memories a month, holds every line of a Postgres-mode cell,
+each provisioned for the peak. The cell holds 250 million memories at 1.2 sets, 2.4
+searches and 2.4 gets a memory a month, 49 million requests a day. Its ClickHouse runs at
+50% busy at 3 times the average rate, resized to each cell's own peak. The low end prices
+cells at 100% fill, the high end at 80%.
+
+- **Fill**: the lines a cell pays whatever its traffic (Postgres, Loom's nodes and
+  volumes, the publication passes and the scan headroom) cost more a memory in a cell
+  closed below full; the other lines grow with the memories or the traffic.
+- **The ends**: the low end takes the cheaper search, the fewer web processes,
+  general-purpose worker nodes and the lighter compaction; the high end the dearer of each.
+- **Scan headroom**: the scan threads may run above the cell's peak up to a higher busy
+  share than the peak's own, so the room the peak's provisioning leaves under that share
+  counts against them, down to no headroom at all.
+- **Measured here**: gets and a set's reads take the Postgres run's CPU above; storage
+  takes the bytes a key of the table above.
+- **Stated in the prices file**: the cell and every input no run here measures. The runs'
+  searches read 20,000 rows of the fake embedder's vectors, so the bill prices a search at
+  a read set of 25,000 fact and chunk rows of real 3072-dimension vectors at full
+  precision. The other inputs are the publication and entity re-emit CPU a set, Loom's
+  processes, nodes and volumes, the erasure compaction pass and its backups, and the
+  headroom for the threads a cell's scan slots can run.
+- **Models**: tokens at the server's price table, for the models
+  [`bench/results/models.json`](../../bench/results/models.json) names.
+- **Not a line**: Postgres storage, on the instances' own disk and priced with them; the
+  conflict resolver, off in the priced cell (`LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED=false`);
+  event tables and egress, not priced.
+
+| Line                                           | Basis                                                                              |        Low |       High |
+| ---------------------------------------------- | ---------------------------------------------------------------------------------- | ---------: | ---------: |
+| ClickHouse, searches                           | 2.4 a memory a month at 394 to 536 ms                                              |     235.19 |     319.95 |
+| ClickHouse, gets                               | 2.4 a memory a month at 5.37 ms                                                    |       3.21 |       3.21 |
+| ClickHouse, a set's reads                      | 1.2 a memory a month at 131.17 ms                                                  |      39.15 |      39.15 |
+| ClickHouse, publication                        | 3.19 ms a set                                                                      |       0.95 |       0.95 |
+| ClickHouse, entity re-emit                     | 2.08 ms a set                                                                      |       0.62 |       0.62 |
+| ClickHouse, publication passes                 | 16 passes a second a cell beyond those in the per-set figure, 0.074 vCPU each      |       1.03 |       1.29 |
+| ClickHouse, erasure compaction                 | 1.7 to 1.9 vCPU a cell                                                             |       1.48 |       1.66 |
+| ClickHouse, headroom for scan slots            | 120 threads above the cell's peak at 54% busy                                      |      76.16 |      94.09 |
+| ClickHouse storage and backups                 | 13.6 GB a million memories, 2 backups                                              |       1.03 |       1.03 |
+| ClickHouse storage, backups of compacted parts | 30 TB a cell                                                                       |       3.04 |       3.04 |
+| Postgres                                       | 3 i8g instances of 128 GiB of memory a cell                                        |      20.44 |      25.55 |
+| Embeddings                                     | 88.3 tokens a set; 18.2 a query, 2 query embeds a search; `text-embedding-3-large` |      25.13 |      25.13 |
+| Entity extraction                              | 99.2 input and 10.6 output tokens a set; `gpt-6-luna`                              |      18.26 |      18.26 |
+| Loom web                                       | 354 to 421 one-vCPU processes a cell                                               |      42.17 |      50.16 |
+| Loom workers                                   | 32 vCPU of nodes a cell, general-purpose to memory-optimized                       |       3.81 |       6.25 |
+| Loom volumes                                   | 2,198 GiB a cell                                                                   |       0.76 |       0.94 |
+| **Total**                                      |                                                                                    | **472.43** | **591.28** |
 
 **Ops**, p50 / p99 in ms at concurrency 5, 400 calls each (40 for `memory.bulk_set`, 20
 entries a call), with the calls refused:

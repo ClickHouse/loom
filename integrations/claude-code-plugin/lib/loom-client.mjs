@@ -1208,7 +1208,7 @@ export function redactSecrets(text, token = resolveToken()) {
 
 // Room past a cut for the longest bounded pattern (a JWT is under 10 KB), so
 // a secret that straddles the cut is still matched whole.
-const REDACT_MARGIN = 16 * 1024;
+export const REDACT_MARGIN = 16 * 1024;
 
 /** `redactSecrets` over the head of `text` its caller keeps (`max` chars, plus
  *  a margin): a multi-megabyte tool output is not scanned only to be cut. */

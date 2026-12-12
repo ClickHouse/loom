@@ -291,43 +291,72 @@ function ProposalsCard({ proposals }: { proposals: CuratorProposals }) {
   );
 }
 
+/** For a namespace in `assist` mode with a mirrored source: the server's note on which
+ *  searches count there, and how many questions of the newest pass wait for searches
+ *  recorded before that rule to expire. Null in another mode, without a mirrored source and
+ *  from a server that sends no note. */
+function mirroredSource(status: CuratorStatus): { note: string; waiting: number } | null {
+  const note = status.mirrored_source_note;
+  if (status.mode !== "assist" || !status.mirrored_source || !note) return null;
+  const waiting = (status.last_pass?.questions ?? [])
+    .filter((q) => q.code === "older_misses")
+    .reduce((n, q) => n + q.count, 0);
+  return { note, waiting };
+}
+
 /** The curator's drafted answers that wait for review, against the most that may, each
- *  with the way to its review in the Learnings tab. */
-function DraftedAnswersCard({ drafts }: { drafts: CuratorDrafts }) {
+ *  with the way to its review in the Learnings tab. `mirrored` adds its two lines at the
+ *  foot. */
+function DraftedAnswersCard({
+  drafts,
+  mirrored,
+}: {
+  drafts: CuratorDrafts;
+  mirrored: ReturnType<typeof mirroredSource>;
+}) {
   const navigate = useStore((s) => s.navigate);
   return (
     <Card title="Drafted answers">
-      {drafts.unavailable ? (
-        <Line>The drafted answers could not be read just now.</Line>
-      ) : drafts.open === 0 && drafts.items.length === 0 ? (
-        <Line>No drafts waiting</Line>
-      ) : (
-        <div className="space-y-2">
+      <div className="space-y-2">
+        {drafts.unavailable ? (
+          <Line>The drafted answers could not be read just now.</Line>
+        ) : drafts.open === 0 && drafts.items.length === 0 ? (
+          <Line>No drafts waiting</Line>
+        ) : (
+          <div className="space-y-2">
+            <Line>
+              {fmtInt(drafts.open)} of {fmtInt(drafts.cap)} waiting for review. The curator drafts no further answer
+              while {fmtInt(drafts.cap)} wait.
+            </Line>
+            <ul className="m-0 list-none space-y-1 p-0">
+              {drafts.items.map((draft) => (
+                <li key={draft.candidate_id} className="min-w-0">
+                  <Link
+                    component="button"
+                    type="button"
+                    size="sm"
+                    weight="mono"
+                    className="min-w-0 max-w-full break-all text-left"
+                    aria-label={`Review the draft ${draft.memory_key}`}
+                    onClick={() =>
+                      navigate("admin:review_queue", { query: { tab: "learnings", candidate: draft.candidate_id } })
+                    }
+                  >
+                    {draft.memory_key}
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+        {mirrored && <Line>{mirrored.note}</Line>}
+        {mirrored && mirrored.waiting > 0 && (
           <Line>
-            {fmtInt(drafts.open)} of {fmtInt(drafts.cap)} waiting for review. The curator drafts no further answer while{" "}
-            {fmtInt(drafts.cap)} wait.
+            Waiting for {fmtInt(mirrored.waiting)} {mirrored.waiting === 1 ? "question" : "questions"} recorded before
+            this rule to expire.
           </Line>
-          <ul className="m-0 list-none space-y-1 p-0">
-            {drafts.items.map((draft) => (
-              <li key={draft.candidate_id} className="min-w-0">
-                <Link
-                  component="button"
-                  type="button"
-                  size="sm"
-                  weight="mono"
-                  className="min-w-0 max-w-full break-all text-left"
-                  aria-label={`Review the draft ${draft.memory_key}`}
-                  onClick={() =>
-                    navigate("admin:review_queue", { query: { tab: "learnings", candidate: draft.candidate_id } })
-                  }
-                >
-                  {draft.memory_key}
-                </Link>
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
+        )}
+      </div>
     </Card>
   );
 }
@@ -851,7 +880,7 @@ export function CuratorPanel() {
     <div ref={nav} className="space-y-4">
       <ScheduledPass status={status} />
       {status.proposals && <ProposalsCard proposals={status.proposals} />}
-      {status.drafts && <DraftedAnswersCard drafts={status.drafts} />}
+      {status.drafts && <DraftedAnswersCard drafts={status.drafts} mirrored={mirroredSource(status)} />}
       {status.stewardship && <StewardshipCard section={status.stewardship} />}
       <FindingsCard
         title="Needs a second look"

@@ -422,7 +422,7 @@ def test_begin_failure_is_swallowed_and_not_retried_every_call(ledger: _Ledger) 
 
 
 def test_failed_begins_are_capped_like_the_runs(ledger: _Ledger, monkeypatch) -> None:
-    monkeypatch.setattr(mcp_runs._BEGIN_FAILED_AT, "maxsize", 2)
+    monkeypatch.setattr(mcp_runs._BEGIN_FAILED_AT, "_maxsize", 2)
 
     async def _run() -> None:
         ledger.fail_begin = True
@@ -457,7 +457,7 @@ def test_close_session_completes_with_outcome_none(ledger: _Ledger) -> None:
 def test_the_cap_forgets_the_idlest_run_without_closing_it(ledger: _Ledger, monkeypatch) -> None:
     """A cap, not a sign the session ended: the evicted session's next call joins
     its run, which only the idle sweep or a DELETE closes."""
-    monkeypatch.setattr(mcp_runs._RUNS, "maxsize", 2)
+    monkeypatch.setattr(mcp_runs._RUNS, "_maxsize", 2)
 
     async def _run() -> None:
         await mcp_runs.ensure("a", DEFAULTS, CALLER, now=0.0)

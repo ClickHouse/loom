@@ -102,7 +102,7 @@ const noMemories: MemoryListResponse = { entries: [], truncated: false, total: 0
 const hit = (thread_id: string, content_excerpt: string): ConversationHit => ({
   thread_id,
   msg_id: `${thread_id}-m1`,
-  role: "user",
+  said: "user",
   content_excerpt,
   ts: new Date().toISOString(),
 });
@@ -621,7 +621,7 @@ describe("Conversations: answers follow the current thread and namespace", () =>
     getNamespace.mockResolvedValue({ conversation_logging_enabled: true });
     const now = new Date().toISOString();
     searchConversations.mockResolvedValueOnce({
-      hits: [{ thread_id: "thread-s", msg_id: "1", role: "user", content_excerpt: "ship the fix", ts: now }],
+      hits: [{ thread_id: "thread-s", msg_id: "1", said: "user", content_excerpt: "ship the fix", ts: now }],
     });
     getConversationThread.mockResolvedValue({
       ...detail("thread-s", "Title S"),

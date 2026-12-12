@@ -93,8 +93,16 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
    snapshots. The storage commit checks the locked current head before activating it or
    clearing that bit. Only `memory.proposal_decide` can grant a permit for the exact
    source and destination revisions, after an independent authenticated human
-   administrator supplies the hash of the content reviewed. Linked subjects count as
+   administrator supplies the hash of the content reviewed, or, in a namespace that is
+   the caller's own, after the writer of a session memory (an `extracted` proposal of
+   one of its sessions) supplies the hash of its own text. Linked subjects count as
    the same reviewer. Unknown proposer identity and failed alias reads refuse approval.
+   The writer's keep attests nothing (no `verified_by`): it is the writer adopting what
+   its own session said, where no second person is served from the namespace, so a
+   second reviewer would add no check; a read that keeps only verified memories still
+   leaves the row out. A writer decides no other row, and in a namespace that is not
+   its own it decides nothing; an own read that fails is not own
+   ([who decides a proposal](security.md#who-decides-a-proposal)).
    Automatic grading can reject or mark a proposal ready, but never accepts one.
    The storage commit admits its rows through one function
    (`server/memory/domain/admission.py::admit`), in a fixed order: the pending-content
@@ -189,6 +197,21 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
     write retires it under `newest_wins` (a templated substitution or the same key) or
     the value-update pass retires it behind a later-dated row. A pinned row is decided.
 
+    A capture's adoption of an idea its writer floated
+    ([adoption](../features/memory/extraction.md#a-users-decision-adopts-a-stored-idea))
+    is a Revise of that row through `memory.update_by_id`'s write
+    (`update.revise_as_pipeline`, from `pipeline._adopt_one`), planned on the hash and
+    `files` of the head it read, with `memory_stage.adopted_tags` as the row's new tags.
+    It takes one rule of its own, `owed_ok`: a `clear` verdict that owes the conflict
+    resolver a judgement is written, with the resolver's mark on its vector row, where
+    a pipeline's other revisions are refused. The user asked for this write by stating
+    the decision, so it is judged as any decided write is. Refusing it beside every
+    decided peer in the resolver band would leave most decisions as a second row next to
+    an idea that stays labelled, and the resolver judges the new version as any owed row,
+    by the same mark build N-1 reads. A duplicate, a merge, a refinement, a `conflict` or
+    a pinned contradiction still refuses it, and the capture writes the decision as a new
+    fact.
+
 11. **Dry run** returns the verdict with version 0 and writes nothing, not even an audit
     row.
 12. **Dual write** (`_set_dual_write`). The `memory` row commits before its
@@ -247,12 +270,13 @@ admits such a fill only while the head holds the stub's content. A filled row th
 other text keeps it until its key is written again or `memory.reindex` runs with `force`;
 one with no key-axis vector is also given it by `loom reembed --key-only`. A row that keeps
 failing accrues `embed_attempts` and is marked `embed_failed_at` so it cannot stall the
-batch. A key the provider refuses (a 401 outside the bearer mode, or Gemini's 400
-`API_KEY_INVALID`) is no row's failure: after one call, the identity's rows (the org's,
-with no identity header set) are held for `LOOM_INFERENCE_REFUSAL_COOLDOWN_SECONDS` with
-no attempt spent, and the pass records a failed leg naming the org, with the status and
-error code, never the provider's message, which can quote part of the key. A 403 stays each row's
-failure, stored the same short way. Every vector leg filters `embedding_dim > 0`.
+batch; `memory.reindex` re-embeds it from its stored value. A key the provider refuses (a
+401 outside the bearer mode, or Gemini's 400 `API_KEY_INVALID`) is no row's failure: after
+one call, the identity's rows (the org's, with no identity header set) are held for
+`LOOM_INFERENCE_REFUSAL_COOLDOWN_SECONDS` with no attempt spent, and the pass records a
+failed leg naming the org, with the status and error code, never the provider's message,
+which can quote part of the key. A 403 stays each row's failure, stored the same short
+way. Every vector leg filters `embedding_dim > 0`.
 
 ### Repair walks
 
@@ -1143,6 +1167,38 @@ London undone over Paris and then revised or retired away leaves Paris current f
 on, and its earlier interval stays as history. A value that ended on its own stays
 ended.
 
+A value is current only while a live row holds it. A delete and a rejection close none
+of the row's facts, so the value stays open and counts for nothing: the relation is
+read as having no value, and the newest value a live row still holds is stated again as
+above. The interval repair of those markers leaves out the open values no live row
+holds, which are newer and would close them as they start, so it ends nothing of the
+retired row's. An insert into `loom.memory` that carries a deleted, rejected or `high`
+row schedules this beside the response, for the single-valued relations the row links
+(read by `memory_id`, the link table's sort key: a row with no link costs that one
+read). It runs in the process that writes the row to ClickHouse under either memory
+authority, one at a time a namespace, each for every row retired since the one before
+began. A superseded row is left to the follow. A write that makes a row `high` through
+`memory.set`, `memory.update`, `memory.bulk_set` or the sensitivity sweep also closes
+the facts no other live row holds and keeps one value current itself. A row that
+expired by time is settled by the expiry sweep's write. The settle has no record and no
+repair pass: a process that dies before it runs leaves the relation empty, never the
+retired value, until the next write that touches the relation
+([failure and recovery](failure-and-recovery.md#consistency-boundaries)).
+
+A write that may make a row a holder again and states nothing (a restore, a rollback
+page, an accepted proposal, an expiry pass, a touch or a write that keeps the value of a
+row that was expired, ended or `high`) runs the interval repair for the open values of
+the single-valued relations the row links that a live row holds: the value stated again
+while the row held none is the older, and ends when the row's value starts. One value
+stays current. Such a write can land while a retirement's settle runs, so each looks
+after it wrote: the settle reads again, once its markers are in, which of the values it
+left out a live row holds by then, and one that is held takes part in the repair and
+ends the markers; the write's repair is scheduled once its row is in ClickHouse, which
+under the Postgres authority is after its publication and not at its commit, and reads
+the markers that landed before it. A publication its lease leaves to the delivery
+worker is not waited for: both values stay current until the next write of the
+relation.
+
 ### Undo
 
 A retirement writes no operator edge: its lineage is the row's `superseded_by` and its
@@ -1268,7 +1324,10 @@ when the newer starts. Every triple row is placed by one key,
 `(start day, seen_at, object)`: its start is its `valid_from`, or, undated, its
 `seen_at`, the arrival of the write that stored it to the microsecond, plus one
 microsecond per triple stated before it in that write (`last_seen`, `invalid_at`,
-`valid_from` and `valid_to` stay whole seconds, the arrival's for the first two).
+`valid_from` and `valid_to` stay whole seconds, the arrival's for the first two). A new
+undated triple whose `valid_to` had passed when it arrived starts a second before that
+end instead (`conflict_date`), so a fact said to have ended never closes a value that
+began on a later day than that second, such as the value that replaced it.
 
 Values on different days order by day: Rome from July, imported after London was stated
 undated in October, closes when London was seen, and London undated on Oct 5 closes when
@@ -1678,8 +1737,17 @@ A memory such as "auth refactor in progress, waiting on PR #4127" stops being tr
 that PR merges, and nothing writes the memory then. The `memory_code_links` worker keeps
 the PRs and issues each memory's text names in `loom.memory_event_refs`, one row per
 (memory, code namespace, ref), and a read joins the cued refs to the PR-history mirror
-(`loom.code_gh_items`, `loom.code_pr_history`) when it serves them. No read serves the
-refs.
+(`loom.code_gh_items`, `loom.code_pr_history`) when it serves them
+(`server/memory/app/event_ref_reads.py`). `memory.get` serves the refs of the memory's
+current text as `events`, each with its item's state and whether it marks the memory,
+and leaves the field out when there is none; `memory.health` counts a namespace's marked
+memories under `staleness.event_flagged`, with samples and the coverage of the
+repositories they name; `namespace.validate` lists them as `event_stale`. Where no ref
+can mark (no repository indexed, PR history or the link worker off), validate names the
+check in `skipped` with the coverage cause and keeps the report complete, since the
+check does not apply there; a failed read of the cause is a skipped rule and makes the
+report incomplete. Each read keeps only the refs of repositories the caller may read,
+before any item is read.
 
 The refs leg (`server/memory/app/event_refs.py`) runs on every memory `link_memories`
 hands the linker, so it rides the link queue and its backfill. For each head it reads the
@@ -1719,7 +1787,9 @@ duplicate) after `written_at`, and was opened before it; the head is served; and
 attestation of the current text is dated at or after the event. The mirror is the one
 place an item's state lives, so a ref stored before its item is mirrored needs no retry,
 a reopen unmarks at the next read, and a memory is never written by the mark: a person
-keeps it with `memory.verify` or rewrites it.
+keeps it with `memory.verify` or rewrites it. Every attestation writes a version dated
+now, a repeat by the same actor too, so a keep after a reopen and a second close clears
+the mark again.
 
 Coverage says whether those checks run for a repository, and if not why and who fixes it
 (`server/code/domain/event_coverage.py`). The causes are checked in a fixed order, so the
@@ -2013,9 +2083,11 @@ nothing written.
   head's own `actor` and `source_class`. The head is re-emitted because the newest
   version of a key is its head in `loom.memory` and for every read with no time field:
   without the copy the correction would become the current text. When the span ends
-  after the head's world start, the copy states `valid_at` at the span's end, and the
-  search document, which copies `valid_at`, is re-emitted at the copy's version with no
-  embedding call.
+  after the head's world start, or the head has none, the copy states `valid_at` at the
+  span's end, and the search document, which copies `valid_at`, is re-emitted at the
+  copy's version with no embedding call. A read of the past starts the version above a
+  correction no earlier than the span's end, whatever start the build that wrote it gave
+  it.
 
 Both stamps are drawn in one microsecond (`rows.amend_versions`), the unit a record
 time is asked in, so no `known_as_of` holds the correction without the copy; the stamp
@@ -2447,6 +2519,20 @@ through `guidance_heads`, which reads Postgres heads there.
   the old answer for at most a minute. A failed read serves every memory and notes a
   partial answer. The dashboard, the SDKs and a plain MCP client send no header and see
   every memory.
+- **Planning an edit.** `memory.instructions_plan` (`server/memory/app/instructions_plan.py`,
+  [repository instruction files](../features/memory/repo-instructions.md)) reads the refs and
+  writes nothing: it returns line edits of the instruction file the client sent, which the
+  client applies and a person reviews. It locates the repository's keys in one statement with
+  no `FINAL` (the `tags` bloom filter skips granules) under the request's read scope, ranks
+  them in Python, and reads the current version of at most 200 of them, plus the memories
+  the file's markers name, in one read by identity key (Postgres heads under that
+  authority). Removals and rewrites rest only on facts about the memory, never on who asks;
+  a memory filed under another user, or outside the read scope, is never located and its
+  line is left alone. The text match that marks a stated rule is one way and admits only a
+  few filler words around the rule's words; an embedding match lists the pair as close and
+  never adds or marks, since a cosine cannot tell a paraphrase from a contradiction. The
+  pure line logic (parse, restatement, edits, diff) is
+  `server/memory/domain/instruction_lines.py`; file text is never logged or stored.
 - **Rolling upgrade.** The migration is additive. N-1 answers the op with the unknown-op
   error and serves `memory.get` without `instruction_refs`. N-1 ignores `X-Loom-Repo` and
   `X-Loom-Client`, so a session it serves receives a memory beside the file's line that

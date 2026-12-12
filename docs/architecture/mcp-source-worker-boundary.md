@@ -539,7 +539,9 @@ digest and the connection. Each word is `supported`, `unsupported` or `unknown`:
 
 `complete_enumeration` is `unknown` for a server that lists: its pages can each read
 `complete` and still be no proof of everything the account holds. Every key is null
-unless `status` is `ok`.
+unless `status` is `ok`. The dashboard shows the eight words on a connected account in
+the Worker accounts dialog and in the row menu of a registration its owner looks at,
+asking each time the panel opens.
 
 **Who may call.** A viewer of the collection under their own sign-in, in a session that
 declared protection, with mirrored sources on, for their own account only. The checks,
@@ -808,9 +810,9 @@ profile that is not provisioned read alike.
   Library of the answered collection, its Sources section open, where the result is
   said once; `expired`, an answer with no collection and a failed request end on the
   page. The values go with the page: a person whose sign-in loads the dashboard again
-  starts the connection again. The dashboard's own scripts and styles are requested
-  before any script runs, so the referrer of those requests carries the address, as the
-  authorization server sent it, to the dashboard's own origin.
+  starts the connection again. The page at that address answers
+  `Referrer-Policy: no-referrer`, so no request the page causes, its own scripts and
+  styles included, carries the address as its referrer.
 
 `POST /v1/worker-connect/finish` takes the caller's bearer token, the cookie and
 `{state, code}`, or `{state, error}` for a declined consent. Any other body answers 400
