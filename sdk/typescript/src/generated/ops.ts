@@ -8146,7 +8146,7 @@ export interface MemoryAskOutput {
   abstain?: boolean;
   abstain_reason?: string;
   memory_keys?: string[];
-  recheck_due?: string[];
+  recheck_due_keys?: string[];
   results?: MemorySearchHit[];
   cited_sessions?: string[];
   next?: string;

@@ -521,7 +521,7 @@ A week later the row is due. `memory.get` and `memory.get_by_id` answer
 carries `recheck_due: true` and `use_guidance.next_step` `recheck_source` with the reason
 `recheck_date_passed`; a dispute or a retired row still decides first. `memory.for_file`
 marks the row's line `(recheck due)`, `context.pack` marks it `recheck_due=true`, and
-`memory.ask` names the due keys it cited under `recheck_due`. The row is listed under the
+`memory.ask` names the due keys it cited under `recheck_due_keys`. The row is listed under the
 kind `recheck_due` in [the worklist](../namespaces-and-sharing.md#the-worklist).
 
 The agent or a person checks the limit at its source. If it still holds, they confirm it:

@@ -8945,7 +8945,7 @@ type MemoryAskOutput struct {
 	Abstain                *bool              `json:"abstain,omitempty"`
 	AbstainReason          *string            `json:"abstain_reason,omitempty"`
 	MemoryKeys             *[]string          `json:"memory_keys,omitempty"`
-	RecheckDue             *[]string          `json:"recheck_due,omitempty"`
+	RecheckDueKeys         *[]string          `json:"recheck_due_keys,omitempty"`
 	Results                *[]MemorySearchHit `json:"results,omitempty"`
 	CitedSessions          *[]string          `json:"cited_sessions,omitempty"`
 	Next                   *string            `json:"next,omitempty"`

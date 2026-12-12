@@ -42354,8 +42354,8 @@ pub struct MemoryAskOutput {
     pub abstain_reason: String,
     #[serde(default = "default_memory_ask_output_memory_keys")]
     pub memory_keys: Vec<String>,
-    #[serde(default = "default_memory_ask_output_recheck_due")]
-    pub recheck_due: Vec<String>,
+    #[serde(default = "default_memory_ask_output_recheck_due_keys")]
+    pub recheck_due_keys: Vec<String>,
     #[serde(default = "default_memory_ask_output_results")]
     pub results: Vec<MemorySearchHit>,
     #[serde(default = "default_memory_ask_output_cited_sessions")]
@@ -86687,7 +86687,7 @@ fn default_memory_ask_output_abstain_reason() -> String {
 fn default_memory_ask_output_memory_keys() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_memory_ask_output_recheck_due() -> Vec<String> {
+fn default_memory_ask_output_recheck_due_keys() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_memory_ask_output_results() -> Vec<MemorySearchHit> {

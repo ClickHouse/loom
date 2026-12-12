@@ -120,7 +120,7 @@ def _drops_stage(payload: dict[str, Any]) -> bool:
 
 def lean(payload: Any, *, top: bool = False) -> Any:
     """The trimmed copy of `payload`: diagnostic keys removed at every depth, a
-    KEEP_WHEN_SET key dropped when false, empty values dropped (except the KEEP_EMPTY
+    KEEP_WHEN_SET flag kept only when true, empty values dropped (except the KEEP_EMPTY
     collections), order kept.
     At the `top` level an empty list survives whatever its key: `inbox.list`
     with no inboxes must not answer `{}`, or the model cannot tell "none" from
@@ -133,7 +133,7 @@ def lean(payload: Any, *, top: bool = False) -> Any:
             if (
                 k in DIAGNOSTIC_KEYS
                 or (k == "degraded" and not (top and v))
-                or (k in KEEP_WHEN_SET and v is False)
+                or (k in KEEP_WHEN_SET and v is not True)
                 or (drop_stage and k in _STAGE_KEYS)
             ):
                 continue

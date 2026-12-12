@@ -33,13 +33,23 @@ from server.memory.domain.precedents import (
     validity,
     window_identity,
 )
+from server.memory.domain.search_types import is_shared_row
 
 log = logging.getLogger(__name__)
 
 
 def _has_recheck_time(m: Any) -> bool:
-    """Whether a window row's head carries a recheck time, as its search or the ask read it."""
-    return getattr(m, "_recheck_at", None) is not None
+    """Whether a window row can fall due with no write, which a stored answer cannot see:
+    its head carries a recheck time, or it is a fact row of `loom.memory` whose head no
+    read settled (a shared copy holds no recheck time)."""
+    if getattr(m, "_recheck_at", None) is not None:
+        return True
+    return (
+        getattr(m, "source", "") in ("fact", "anchor")
+        and getattr(m, "_row_identity", None) is not None
+        and not is_shared_row(m)
+        and not getattr(m, "_recheck_read", True)
+    )
 
 
 # ---------------------------------------------------------------------------

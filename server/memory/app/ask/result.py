@@ -152,7 +152,7 @@ class MemoryAskResult:
     # the list said N, the model said something else.
     count_recomputed: bool = False
     # Of `memory_keys`, those whose row the reader read past its recheck time.
-    recheck_due: list[str] = dc_field(default_factory=list)
+    recheck_due_keys: list[str] = dc_field(default_factory=list)
 
 
 def _by_keys(memories: list[Any], keys: list[str]) -> list[Any]:
@@ -197,13 +197,13 @@ def due_keys(memories: list[Any], keys: list[str]) -> list[str]:
 
 class CitedRows(TypedDict):
     memory_keys: list[str]
-    recheck_due: list[str]
+    recheck_due_keys: list[str]
 
 
 def cited_rows(memories: list[Any]) -> CitedRows:
-    """`memory_keys` and `recheck_due` of an answer that cites every row of `memories`."""
+    """`memory_keys` and `recheck_due_keys` of an answer that cites every row of `memories`."""
     keys = _keys_of(memories)
-    return {"memory_keys": keys, "recheck_due": due_keys(memories, keys)}
+    return {"memory_keys": keys, "recheck_due_keys": due_keys(memories, keys)}
 
 
 _CITE_MARKER_RE = re.compile(r"\[([^\[\]]+)\]")

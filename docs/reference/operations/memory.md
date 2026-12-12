@@ -230,7 +230,7 @@ Ask a question and get a grounded answer synthesized from the caller's recalled 
 | `abstain` | `bool` | True when retrieval abstained and no record answered: `answer` is empty. |
 | `abstain_reason` | `str` | Carries the retrieval abstain reason, or "budget_capped" when synthesis was skipped because the namespace is over its cost cap. |
 | `memory_keys` | `list[str]` | Citations: the memory_keys the answer drew on (all recalled keys in retrieval_only mode). |
-| `recheck_due` | `list[str]` | Of `memory_keys`, those past the recheck time their writer set: the answer rests on a fact that may be out of date, so check it at its source. |
+| `recheck_due_keys` | `list[str]` | Of `memory_keys`, those past the recheck time their writer set: the answer rests on a fact that may be out of date, so check it at its source. |
 | `results` | `list[_MemorySearchHit]` | The raw retrieved memories, so callers still see the sources. |
 | `cited_sessions` | `list[str]` | The sessions the cited memories were written under: the `session_id` of every hit in `results` whose key is in `memory_keys`, first-cited order, no repeats, "" skipped. |
 | `next` | `str` | Protocol nudge, set only when the call carried a run_id (see MemorySearchOutput.next). |

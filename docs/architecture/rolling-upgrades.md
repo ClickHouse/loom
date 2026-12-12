@@ -4185,7 +4185,8 @@ full stop covers it.
      `recheck_after_seconds` on `loom.memory` and `loom.memory_versions`; the fields
      `recheck_at`, `recheck_after_seconds` and `clear_recheck` on `memory.set`,
      `memory.pin`, `memory.update` and `memory.update_by_id`; `recheck_due` on the reads,
-     the guidance reason `recheck_date_passed` and the worklist kind `recheck_due`).
+     `recheck_due_keys` on `memory.ask`, the guidance reason `recheck_date_passed` and the
+     worklist kind `recheck_due`).
      N-1 has none of the three fields: a write it serves names them in `ignored_args`
      and sets no recheck time. Its version of a row N gave one keeps both columns
      (rule 2) and moves neither, so a restatement, a new value or a `memory.verify` N-1

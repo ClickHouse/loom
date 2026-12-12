@@ -18132,7 +18132,7 @@ class MemoryAskOutput(TypedDict, total=False):
     abstain: NotRequired[bool]
     abstain_reason: NotRequired[str]
     memory_keys: NotRequired[list[str]]
-    recheck_due: NotRequired[list[str]]
+    recheck_due_keys: NotRequired[list[str]]
     results: NotRequired[list["MemorySearchHit"]]
     cited_sessions: NotRequired[list[str]]
     next: NotRequired[str]

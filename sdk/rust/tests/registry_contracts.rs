@@ -1119,9 +1119,9 @@ fn memory_ask() {
         "memory.ask:memory_keys"
     );
     assert_eq!(
-        encoded["recheck_due"],
+        encoded["recheck_due_keys"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
-        "memory.ask:recheck_due"
+        "memory.ask:recheck_due_keys"
     );
     assert_eq!(
         encoded["results"],

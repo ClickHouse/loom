@@ -58,7 +58,7 @@ from server.memory.app.ask.supersession import (
     superseded_rows_for_pool,
 )
 from server.memory.app.ask.synthesis import _publish_window_keys
-from server.memory.domain.search_types import governed_after_computed
+from server.memory.domain.search_types import governed_after_computed, is_shared_row
 from server.observability import degradations
 
 logger = logging.getLogger(__name__)
@@ -852,7 +852,13 @@ async def _mark_recheck(run: _AskRun) -> None:
     org, home = str(run.search_input.org), str(run.search_input.namespace)
     unread: dict[IdentityKey, list[_MemorySearchHit]] = {}
     for h in run.ranked:
-        if not isinstance(h, _MemorySearchHit) or h._recheck_read or h._row_identity is None:
+        if (
+            not isinstance(h, _MemorySearchHit)
+            or h._recheck_read
+            or h._row_identity is None
+            or h.source not in ("fact", "anchor")
+            or is_shared_row(h)  # a shared copy holds no recheck time
+        ):
             continue
         agent, user_id, session_id = h._row_identity
         key = (org, h.namespace or home, agent, user_id, session_id, h.memory_key)

@@ -1148,7 +1148,6 @@ async def _write_revision(
     `owed_ok`, its `clear` revision that owes the resolver a judgement keeps the owed mark."""
     import server.memory.store as memory_repo
 
-    # A read_only lock refuses every revision, one that sets a recheck time included.
     _lock.assert_unlocked(existing, "value", op=op)
     _refuse_blind_revival(input, existing)
     check_update_precondition(input, existing)

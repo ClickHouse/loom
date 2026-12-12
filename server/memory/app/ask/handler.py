@@ -354,7 +354,7 @@ async def _handle_prepared_ask(
         abstain=res.abstain,
         abstain_reason=res.abstain_reason,
         memory_keys=res.memory_keys,
-        recheck_due=res.recheck_due,
+        recheck_due_keys=res.recheck_due_keys,
         results=res.results,
         next=run_next_hint(rid) if res.memory_keys else "",
         synth_model=res.synth_model,

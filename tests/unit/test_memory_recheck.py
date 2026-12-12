@@ -39,6 +39,7 @@ from server.memory.app.consolidate import _consolidation_canonical_row
 from server.memory.domain import recheck
 from server.memory.domain.evidence_pack import EvidenceItem, _line
 from server.memory.domain.recheck import MAX_RECHECK_SECONDS, next_columns, state
+from server.memory.domain.search_types import SHARED_AGENT
 from server.memory.domain.use_guidance import (
     at_code_state,
     guidance_for_row,
@@ -449,7 +450,7 @@ def test_an_ask_names_the_due_rows_it_cites() -> None:
     # A retrieval-only answer cites every row it recalled.
     assert cited_rows(rows) == {
         "memory_keys": ["vendor/rate_limit", "other", "late"],
-        "recheck_due": ["vendor/rate_limit", "late"],
+        "recheck_due_keys": ["vendor/rate_limit", "late"],
     }
 
 
@@ -529,19 +530,19 @@ def test_a_merged_row_is_due_when_its_first_source_is_at_the_shortest_cadence() 
 
 
 def test_an_mcp_answer_keeps_a_due_flag_and_the_due_keys_and_drops_a_false_flag() -> None:
-    answer = {
-        "answer": "600 a minute",
-        "memory_keys": ["vendor/rate_limit", "other"],
-        "recheck_due": ["vendor/rate_limit"],
-        "results": [
-            {"memory_key": "vendor/rate_limit", "recheck_due": True},
-            {"memory_key": "other", "recheck_due": False},
-        ],
-    }
+    from server.memory.api.models_ask import MemoryAskOutput
+
+    answer = MemoryAskOutput(
+        answer="600 a minute",
+        memory_keys=["vendor/rate_limit", "other"],
+        recheck_due_keys=["vendor/rate_limit"],
+        results=[_hit(recheck_due=True), _hit(memory_key="other")],
+    ).model_dump(mode="json")
     leaned = lean(answer, top=True)
-    assert leaned["recheck_due"] == ["vendor/rate_limit"]
+    assert leaned["recheck_due_keys"] == ["vendor/rate_limit"]
     assert [h.get("recheck_due") for h in leaned["results"]] == [True, None]
-    assert "recheck_due" not in lean({"recheck_due": []}, top=False)
+    # An answer that cites no due row says nothing of it.
+    assert "recheck_due_keys" not in lean(MemoryAskOutput().model_dump(mode="json"), top=True)
 
 
 def _set_row(input: MemorySetInput, head: MemoryRow) -> dict[str, Any]:
@@ -631,7 +632,7 @@ def test_an_answer_over_a_row_with_a_recheck_time_is_not_kept_as_a_precedent(
         version=3,
         use_guidance=guidance_for_row(row, code_state="not_applicable"),
     )
-    hit._recheck_at = recheck_at
+    hit._recheck_at, hit._recheck_read = recheck_at, True
     hit._row_identity = ("a", "-", "-")
     hit._row_content_sha256 = "c" * 64
     precedents.schedule_store(
@@ -675,8 +676,8 @@ def test_the_answers_leave_off_a_cadence_of_none_and_an_empty_due_list() -> None
         assert (
             model(found=True, recheck_after_seconds=60).model_dump()["recheck_after_seconds"] == 60
         )
-    assert "recheck_due" not in MemoryAskOutput().model_dump()
-    assert MemoryAskOutput(recheck_due=["k"]).model_dump()["recheck_due"] == ["k"]
+    assert "recheck_due_keys" not in MemoryAskOutput().model_dump()
+    assert MemoryAskOutput(recheck_due_keys=["k"]).model_dump()["recheck_due_keys"] == ["k"]
 
 
 def test_the_python_sdk_sends_the_recheck_fields_it_is_given() -> None:
@@ -857,3 +858,43 @@ async def test_an_ask_whose_head_read_fails_answers_with_its_rows_unmarked(
         noted = degradations.current()
     assert not injected.recheck_due and injected._recheck_at is None
     assert any("recheck_state_unread" in n for n in noted)
+
+
+def test_a_fact_row_whose_recheck_state_no_read_settled_keeps_an_answer_out_of_the_store(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.memory.app import after_write, precedents
+
+    scheduled: list[str] = []
+
+    def schedule(coro: Any, *, name: str) -> None:
+        coro.close()
+        scheduled.append(name)
+
+    monkeypatch.setattr(after_write, "schedule", schedule)
+
+    def store(hit: _MemorySearchHit) -> int:
+        scheduled.clear()
+        hit._row_identity, hit._row_content_sha256 = ("a", "-", "-"), "c" * 64
+        precedents.schedule_store(
+            "k",
+            org="o",
+            namespace="ns",
+            question="How many requests a minute?",
+            shape_sha256="s",
+            answer="600",
+            cited_keys=[hit.memory_key],
+            window=[hit],
+        )
+        return len(scheduled)
+
+    read = _hit(version=3)
+    read._recheck_read = True
+    assert store(read) == 1
+    # The head read failed or timed out: the row may hold a time nobody saw.
+    assert store(_hit(version=3)) == 0
+    # A chunk is no fact row and a shared copy holds no recheck time: neither has one to miss.
+    assert store(_hit(version=3, memory_key="chunk:s:1", source="chunk")) == 1
+    shared = _hit(version=3)
+    shared._row_identity = (SHARED_AGENT, "-", "-")
+    assert not precedents._has_recheck_time(shared)

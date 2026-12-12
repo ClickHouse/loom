@@ -1079,7 +1079,7 @@ or not it still holds. Use a recheck time for a fact that may change without not
 as a price, an owner or another system's setting: past `recheck_at` the row is still the
 best answer the store has, and every read says so. `memory.get` and search hits carry
 `recheck_due: true`, the hit's `use_guidance` reads `recheck_source` with the reason
-`recheck_date_passed`, `memory.ask` lists the due facts it cited under `recheck_due`, and
+`recheck_date_passed`, `memory.ask` lists the due facts it cited under `recheck_due_keys`, and
 `namespace.worklist` lists the row under the kind `recheck_due`. A restatement, a new value
 or a `memory.verify` confirms the fact: it moves a cadence forward from that moment and
 clears a one-off date that has passed. A touch, a lock or a status change keeps both

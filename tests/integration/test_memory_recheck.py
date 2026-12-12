@@ -264,7 +264,7 @@ async def test_the_worklist_and_an_ask_name_the_due_row(ns: _Ns) -> None:
         return out if DUE in out["memory_keys"] else None
 
     out = await eventually(asked, description="the due row recalled")
-    assert out["recheck_due"] == [DUE]
+    assert out["recheck_due_keys"] == [DUE]
 
 
 @pytest.mark.asyncio
