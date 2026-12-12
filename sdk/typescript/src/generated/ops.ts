@@ -421,6 +421,81 @@ export interface CodeBlameRangeOutput {
   trace_run_id?: string;
 }
 
+export interface CodeBranchDiffInput {
+  org?: string;
+  namespace?: string;
+  agent?: string;
+  user_id?: string;
+  consumer?: string;
+  /** The namespace to compare `namespace` against, usually the trunk's. */
+  against: string;
+  /** Compare only the paths under this prefix; '' compares every indexed path. */
+  path_prefix?: string;
+  /** Also name the other readable namespaces of this repository that change the same definitions against the same base. */
+  overlaps?: boolean;
+  /** At most this many rows in each list of the answer (1..500). */
+  limit?: number;
+}
+
+export interface BranchDiffSide {
+  namespace: string;
+  git_branch?: string;
+  git_head: string;
+}
+
+export interface BranchDiffDivergence {
+  state?: string;
+  merge_base?: string;
+  ahead?: number;
+  behind?: number;
+  reason?: string;
+}
+
+export interface BranchDiffDefinition {
+  path: string;
+  qualified_name: string;
+  kind: string;
+  change: string;
+  reasons?: string[];
+  start_line?: number;
+  end_line?: number;
+  signature?: string;
+  base_start_line?: number;
+  base_end_line?: number;
+  base_signature?: string;
+}
+
+export interface BranchDiffOverlap {
+  namespace: string;
+  git_branch?: string;
+  git_head: string;
+  definitions?: Array<Record<string, unknown>>;
+  definitions_total?: number;
+}
+
+export interface CodeBranchDiffOutput {
+  compares?: string;
+  head?: BranchDiffSide | null;
+  base?: BranchDiffSide | null;
+  divergence?: BranchDiffDivergence | null;
+  heads_stable?: boolean;
+  files_added?: string[];
+  files_removed?: string[];
+  files_changed?: string[];
+  files_added_total?: number;
+  files_removed_total?: number;
+  files_changed_total?: number;
+  definitions?: BranchDiffDefinition[];
+  definitions_total?: number;
+  definitions_moved?: number;
+  definitions_complete?: boolean;
+  truncated?: boolean;
+  overlaps?: BranchDiffOverlap[];
+  overlaps_skipped?: Array<Record<string, string>>;
+  as_of?: Record<string, unknown>;
+  against_as_of?: Record<string, unknown>;
+}
+
 export interface CodeCalibrateInput {
   org?: string;
   namespace?: string;
@@ -15224,6 +15299,7 @@ export type OpName =
   | "code.backport_gaps"
   | "code.bisect_candidates"
   | "code.blame_range"
+  | "code.branch.diff"
   | "code.calibrate"
   | "code.callees"
   | "code.callers"
@@ -15703,6 +15779,7 @@ export interface OpMap {
   "code.backport_gaps": { input: CodeBackportGapsInput; output: CodeBackportGapsOutput };
   "code.bisect_candidates": { input: CodeBisectCandidatesInput; output: CodeBisectCandidatesOutput };
   "code.blame_range": { input: CodeBlameRangeInput; output: CodeBlameRangeOutput };
+  "code.branch.diff": { input: CodeBranchDiffInput; output: CodeBranchDiffOutput };
   "code.calibrate": { input: CodeCalibrateInput; output: CodeCalibrateOutput };
   "code.callees": { input: CodeCallersInput; output: CodeCallersOutput };
   "code.callers": { input: CodeCallersInput; output: CodeCallersOutput };
@@ -16182,6 +16259,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "code.backport_gaps", group: "code", method: "backportGaps", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true },
   { name: "code.bisect_candidates", group: "code", method: "bisectCandidates", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true },
   { name: "code.blame_range", group: "code", method: "blameRange", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 6000, audit: false, readOnly: true },
+  { name: "code.branch.diff", group: "code", method: "branchDiff", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: true },
   { name: "code.calibrate", group: "code", method: "calibrate", idempotent: false, role: "admin", maturity: "stable", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "code.callees", group: "code", method: "callees", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true },
   { name: "code.callers", group: "code", method: "callers", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 400, audit: false, readOnly: true },

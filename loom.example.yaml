@@ -1285,6 +1285,25 @@ settings:
   # many `src/<dir>` directories (rule wide_callers_untested). [restart]
   # code_conventions_wide_caller_dirs: 5
 
+  # --- code.branch.diff ---
+
+  # Files one side's manifest may hold under the path prefix before the call asks for a
+  # narrower `path_prefix` (the largest indexed repository holds about 40 thousand).
+  # [restart]
+  # code_branch_diff_max_manifest_files: 200000
+
+  # Differing paths whose definitions are read; the rest are counted and the answer says
+  # `definitions_complete: false`. [restart]
+  # code_branch_diff_max_definition_paths: 2000
+
+  # Readable sibling namespaces `overlaps` compares; the rest are named `over_cap`.
+  # [restart]
+  # code_branch_diff_max_overlap_namespaces: 16
+
+  # Seconds each git read of `divergence` (the merge-base and the ahead/behind count)
+  # may take before the answer is `unknown`. [restart]
+  # code_branch_diff_divergence_timeout_s: 2.0
+
   # --- multi-repo and self-service ---
 
   # Repositories added from the Repositories page (loom.code_repos) merge with the

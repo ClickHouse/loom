@@ -19,6 +19,7 @@ import re
 import signal
 import struct
 import tempfile
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -861,18 +862,98 @@ async def ref_tips(git_dir: str, *refs: str) -> dict[str, str]:
     return {ref: tips[ref] for ref in refs if ref in tips}
 
 
-async def merge_base(git_dir: str, a: str, b: str) -> str:
+def _scope_dir(paths: set[str]) -> str:
+    """The narrowest directory that holds every path asked about: a listing scoped to it
+    holds every path of `paths` and nothing the caller did not ask for. One directory is
+    that directory; several narrow to the part of the tree they share, cut back to a whole
+    name so that a partial one (`src/pkg1` beside `src/pkg10`) never excludes a path. ''
+    is the repository root, where nothing is shared."""
+    dirs = {p.rpartition("/")[0] for p in paths}
+    if len(dirs) == 1:
+        return dirs.pop()
+    split = [d.split("/") if d else [] for d in dirs]
+    shared = os.path.commonprefix(split)
+    return "/".join(shared)
+
+
+# Past this many paths a lookup is scoped to the directory they share instead of naming each
+# one, which keeps the command line short however large a manifest is.
+# not a setting: a bound on the length of the git command line, not a rate or a budget
+TREE_PATHSPEC_MAX = 256
+
+
+async def tree_blobs_at(
+    git_dir: str, rev: str, paths: Sequence[str], *, timeout_s: float | None = None
+) -> dict[str, str]:
+    """Path -> blob id at `rev` for exactly `paths`, in one `git ls-tree -z` bounded by
+    `timeout_s`. Up to `TREE_PATHSPEC_MAX` paths are named as literal pathspecs, so git reads
+    those entries and nothing else, a file at the repository root included. More are listed
+    with `-r` scoped to the directory they share, and the records of paths not asked about are
+    dropped as they are read, so what is held is one entry per path asked. A rev the mirror
+    does not hold is a GitError, never an empty map. A path the rev does not hold is absent."""
+    if not _is_rev(rev):
+        raise GitError(f"not a revision: {rev[:12]!r}")
+    wanted = {p for p in paths if p}
+    if not wanted:
+        return {}
+    if len(wanted) <= TREE_PATHSPEC_MAX:
+        listing = ["ls-tree", "-z", "--end-of-options", _rev(rev), "--"]
+        # `:(literal)` so a name with a glob character is that file
+        listing += [f":(literal){p}" for p in sorted(wanted)]
+    else:
+        scope = _scope_dir(wanted)
+        listing = ["ls-tree", "-r", "-z", "--end-of-options", _rev(rev)]
+        if scope:
+            listing += ["--", f":(literal){scope}"]
+    out = await _git(git_dir, *listing, timeout_s=timeout_s)
+    blobs: dict[str, str] = {}
+    for record in nul_fields(out):
+        meta, _, path = record.partition("\t")
+        if path not in wanted:
+            continue
+        fields = meta.split()
+        if len(fields) == 3 and fields[1] != "tree":
+            blobs[path] = fields[2]
+    return blobs
+
+
+async def merge_base(git_dir: str, a: str, b: str, *, timeout_s: float | None = None) -> str:
     """`git merge-base a b`; '' when the histories are unrelated (a quiet exit 1) or a value
-    is no revision. A failed read raises GitError, an exit that names a commit git could
-    not read included (exit 1 with stderr on older git)."""
+    is no revision. A failed read raises GitError, an exit that names a commit git could not
+    read included (exit 1 with stderr on older git), and so does a read that ran past the
+    `timeout_s` a caller set: a failure is never read as no merge-base, and a caller that
+    set a bound tells a timeout from a failure by type."""
     if not (_is_rev(a) and _is_rev(b)):
         return ""
     try:
-        return (await _git(git_dir, "merge-base", a, b)).strip()
+        return (
+            await _git(git_dir, "merge-base", "--end-of-options", a, b, timeout_s=timeout_s)
+        ).strip()
     except GitError as e:
         if e.returncode == 1 and not e.stderr.strip():
             return ""
         raise
+
+
+async def ahead_behind(
+    git_dir: str, a: str, b: str, *, timeout_s: float | None = None
+) -> tuple[int, int]:
+    """How many commits `a` has that `b` lacks, and the reverse (`rev-list --left-right
+    --count a...b`). GitError when git fails or answers anything else."""
+    out = await _git(
+        git_dir,
+        "rev-list",
+        "--left-right",
+        "--count",
+        "--end-of-options",
+        f"{_rev(a)}...{_rev(b)}",
+        timeout_s=timeout_s,
+    )
+    try:
+        ahead, behind = (int(n) for n in out.split())
+    except ValueError:
+        raise GitError(f"unreadable rev-list count: {out[:80]!r}") from None
+    return ahead, behind
 
 
 async def diff_name_only(
@@ -892,16 +973,43 @@ async def diff_name_only(
     return nul_fields(out)[:limit]
 
 
-async def missing_commits(git_dir: str, shas: list[str]) -> list[str]:
+async def missing_commits(
+    git_dir: str, shas: list[str], *, timeout_s: float | None = None
+) -> list[str]:
     """The shas among `shas` the clone does not hold — one `cat-file
-    --batch-check`, read-only, in input order."""
+    --batch-check`, read-only, in input order, bounded by `timeout_s` (default
+    `code_git_timeout_s`)."""
     wanted = [x for x in dict.fromkeys(s.strip().lower() for s in shas) if _SHA40.fullmatch(x)]
     if not wanted:
         return []
     payload = ("\n".join(wanted) + "\n").encode()
-    out = await _git(git_dir, "cat-file", "--batch-check", stdin=payload)
+    out = await _git(git_dir, "cat-file", "--batch-check", stdin=payload, timeout_s=timeout_s)
     lines = out.splitlines()
     return [x for i, x in enumerate(wanted) if i >= len(lines) or " missing" in lines[i]]
+
+
+async def commits_outside(
+    git_dir: str, head: str, commits: Sequence[str], *, timeout_s: float | None = None
+) -> set[str]:
+    """The `commits` the mirror holds that `head` does not contain: rows of a commit the
+    head does not name yet. One `rev-list` of them against `head` lists what is reachable
+    from them and not from the head, and the commits asked about among that are the answer;
+    a settled namespace lists nothing and costs a few ms. `timeout_s` is one deadline for the
+    whole check. A commit the mirror does not hold is left out: the fence has no evidence
+    either way there, and a clone that pruned history is not a publish. When git cannot say
+    (a head the mirror lacks, a timeout) this raises GitError: ancestry that cannot be read
+    is unknown, never proof that a commit is outside."""
+    wanted = sorted({c for c in commits if _SHA40.fullmatch(c)})
+    if not wanted or not _is_rev(head):
+        return set()
+    started = time.monotonic()
+    missing = set(await missing_commits(git_dir, wanted, timeout_s=timeout_s))
+    present = [c for c in wanted if c not in missing]
+    if not present:
+        return set()
+    left = None if timeout_s is None else max(timeout_s - (time.monotonic() - started), 0.001)
+    listed = await _git(git_dir, "rev-list", *present, "--not", _rev(head), timeout_s=left)
+    return set(present) & set(listed.split())
 
 
 async def branch_tip(git_dir: str, branch: str) -> str:

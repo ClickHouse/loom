@@ -4101,6 +4101,26 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/unit/test_org_suspension.py` checks the wait, and the mixed-version gate does
      not check this rule.
 
+212. **A commit an N-1 ingest worker is publishing** (`code.branch.diff`'s `heads_stable`):
+     N sets a slice cursor before the first row and clears it after `git_head` moves.
+     N-1 may omit that cursor for a one-round commit and clear it before publishing the
+     head. The reader repeats the definition reads to detect changes during the call.
+     For a deletion already in progress, a live file row that records chunks and has
+     only tombstones under the served model shows a retirement. This check is scoped
+     to the paths whose definitions were read and, for an overlap sibling, every path
+     the diff names, because a sibling's file row can still match `against` while its
+     chunks are retired. It counts all live chunks, including
+     untagged chunks such as those of a file reduced to a constant. It uses no writer
+     clock or commit ancestry. The git legs check recorded commits against the pinned
+     head's history and compare live and deleted file rows against its tree.
+     `heads_stable=true` reports agreement of the available checks. An older write
+     without a cursor or observable evidence can escape the fence. Examples include
+     a partial replacement before either read, a legacy file row without a chunk
+     count and, without a usable mirror, a deletion that has already retired the
+     file row. `tests/integration/test_code_branch_diff.py` pauses a slower writer
+     before its symbols and file row with and without a mirror. The mixed-version
+     gate does not run this scenario.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

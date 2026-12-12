@@ -355,6 +355,46 @@ type BlacklistSweepOutput struct {
 	Error       *string            `json:"error,omitempty"`
 }
 
+// BranchDiffDefinition is a model used by Loom operations.
+type BranchDiffDefinition struct {
+	Path          string    `json:"path"`
+	QualifiedName string    `json:"qualified_name"`
+	Kind          string    `json:"kind"`
+	Change        string    `json:"change"`
+	Reasons       *[]string `json:"reasons,omitempty"`
+	StartLine     *int64    `json:"start_line,omitempty"`
+	EndLine       *int64    `json:"end_line,omitempty"`
+	Signature     *string   `json:"signature,omitempty"`
+	BaseStartLine *int64    `json:"base_start_line,omitempty"`
+	BaseEndLine   *int64    `json:"base_end_line,omitempty"`
+	BaseSignature *string   `json:"base_signature,omitempty"`
+}
+
+// BranchDiffDivergence is a model used by Loom operations.
+type BranchDiffDivergence struct {
+	State     *string `json:"state,omitempty"`
+	MergeBase *string `json:"merge_base,omitempty"`
+	Ahead     *int64  `json:"ahead,omitempty"`
+	Behind    *int64  `json:"behind,omitempty"`
+	Reason    *string `json:"reason,omitempty"`
+}
+
+// BranchDiffOverlap is a model used by Loom operations.
+type BranchDiffOverlap struct {
+	Namespace        string                        `json:"namespace"`
+	GitBranch        *string                       `json:"git_branch,omitempty"`
+	GitHead          string                        `json:"git_head"`
+	Definitions      *[]map[string]json.RawMessage `json:"definitions,omitempty"`
+	DefinitionsTotal *int64                        `json:"definitions_total,omitempty"`
+}
+
+// BranchDiffSide is a model used by Loom operations.
+type BranchDiffSide struct {
+	Namespace string  `json:"namespace"`
+	GitBranch *string `json:"git_branch,omitempty"`
+	GitHead   string  `json:"git_head"`
+}
+
 // BriefCheckout is a model used by Loom operations.
 type BriefCheckout struct {
 	Dirty            Optional[bool] `json:"dirty,omitempty"`
@@ -945,6 +985,47 @@ type CodeBlameRangeOutput struct {
 	TrackerNamespace   *string                       `json:"tracker_namespace,omitempty"`
 	TrackerUnavailable *bool                         `json:"tracker_unavailable,omitempty"`
 	TraceRunID         *string                       `json:"trace_run_id,omitempty"`
+}
+
+// CodeBranchDiffInput is the request to code.branch.diff.
+type CodeBranchDiffInput struct {
+	Org        *string `json:"org,omitempty"`
+	Namespace  *string `json:"namespace,omitempty"`
+	Agent      *string `json:"agent,omitempty"`
+	UserID     *string `json:"user_id,omitempty"`
+	Consumer   *string `json:"consumer,omitempty"`
+	Against    string  `json:"against"`
+	PathPrefix *string `json:"path_prefix,omitempty"`
+	Overlaps   *bool   `json:"overlaps,omitempty"`
+	Limit      *int64  `json:"limit,omitempty"`
+}
+
+// CodeBranchDiffOutput is the response from code.branch.diff.
+type CodeBranchDiffOutput struct {
+	IgnoredArgs         *[]string                      `json:"ignored_args,omitempty"`
+	DidYouMean          *map[string]string             `json:"did_you_mean,omitempty"`
+	Mirrored            *bool                          `json:"mirrored,omitempty"`
+	Degraded            *[]string                      `json:"degraded,omitempty"`
+	Compares            *string                        `json:"compares,omitempty"`
+	Head                Optional[BranchDiffSide]       `json:"head,omitempty"`
+	Base                Optional[BranchDiffSide]       `json:"base,omitempty"`
+	Divergence          Optional[BranchDiffDivergence] `json:"divergence,omitempty"`
+	HeadsStable         *bool                          `json:"heads_stable,omitempty"`
+	FilesAdded          *[]string                      `json:"files_added,omitempty"`
+	FilesRemoved        *[]string                      `json:"files_removed,omitempty"`
+	FilesChanged        *[]string                      `json:"files_changed,omitempty"`
+	FilesAddedTotal     *int64                         `json:"files_added_total,omitempty"`
+	FilesRemovedTotal   *int64                         `json:"files_removed_total,omitempty"`
+	FilesChangedTotal   *int64                         `json:"files_changed_total,omitempty"`
+	Definitions         *[]BranchDiffDefinition        `json:"definitions,omitempty"`
+	DefinitionsTotal    *int64                         `json:"definitions_total,omitempty"`
+	DefinitionsMoved    *int64                         `json:"definitions_moved,omitempty"`
+	DefinitionsComplete *bool                          `json:"definitions_complete,omitempty"`
+	Truncated           *bool                          `json:"truncated,omitempty"`
+	Overlaps            *[]BranchDiffOverlap           `json:"overlaps,omitempty"`
+	OverlapsSkipped     *[]map[string]string           `json:"overlaps_skipped,omitempty"`
+	AsOf                *map[string]json.RawMessage    `json:"as_of,omitempty"`
+	AgainstAsOf         *map[string]json.RawMessage    `json:"against_as_of,omitempty"`
 }
 
 // CodeCalibrateInput is the request to code.calibrate.

@@ -354,6 +354,7 @@ NARROW_SAFE_OPS: dict[str, str] = {
     "code.backport_gaps": _CODE_INDEX,
     "code.bisect_candidates": _CODE_INDEX,
     "code.blame_range": _CODE_INDEX,
+    "code.branch.diff": _CODE_INDEX,
     "code.calibrate": _CODE_INDEX,
     "code.callees": _CODE_LESSONS,
     "code.callers": _CODE_LESSONS,

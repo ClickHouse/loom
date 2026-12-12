@@ -238,6 +238,47 @@ Which merged PRs last touched these lines, between release A and B?
 | `tracker_unavailable` | `bool` | True when a tracker is bound but its read failed; the candidates stand without `has_test` / `caused_by` / `fixes`. |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |
 
+## `code.branch.diff`
+
+The files, then the definitions, that `namespace` has and `against` lacks or holds differently: both branches' indexed heads compared tip to tip, files by blob.
+
+`POST /v1/code.branch.diff` · MCP `loom_code_branch_diff` · role `viewer` · read · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | `''` | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | `''` | The namespace the op reads or writes. |
+| `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
+| `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
+| `consumer` | `str` | `''` | trace attribution: which integration is calling (clickgap\|claude-code\|…) |
+| `against` | `str` | required | The namespace to compare `namespace` against, usually the trunk's. |
+| `path_prefix` | `str` | `''` | Compare only the paths under this prefix; '' compares every indexed path. |
+| `overlaps` | `bool` | `False` | Also name the other readable namespaces of this repository that change the same definitions against the same base. |
+| `limit` | `int` | `100` | At most this many rows in each list of the answer (1..500). |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `compares` | `str` | What the answer compares, in words: the two indexed heads, tip to tip. |
+| `head` | `BranchDiffSide \| None` | `namespace`'s side, then `against`'s: each head is the commit pinned for every row below. |
+| `base` | `BranchDiffSide \| None` |  |
+| `divergence` | `BranchDiffDivergence \| None` | The two heads' merge-base and how far each is from it, so a removal can be read as this branch removing a path or the trunk adding it after the fork. |
+| `heads_stable` | `bool` | False when a head moves, the reads disagree, or a checked row shows an unfinished publish. |
+| `files_added` | `list[str]` | Paths `namespace` has and `against` lacks, removed paths the other way round, and paths both have with a different blob; each list is sorted and cut at `limit`. |
+| `files_removed` | `list[str]` |  |
+| `files_changed` | `list[str]` |  |
+| `files_added_total` | `int` |  |
+| `files_removed_total` | `int` |  |
+| `files_changed_total` | `int` |  |
+| `definitions` | `list[BranchDiffDefinition]` | The definitions (tree-sitter tier) on the added, removed and changed paths that one side has and the other lacks or holds with another signature, span length or text, by path then name, cut at `limit`. |
+| `definitions_total` | `int` |  |
+| `definitions_moved` | `int` | Definitions whose only difference is their start line. |
+| `definitions_complete` | `bool` | False when more paths differ than the definition read covers; the definitions listed are those of the first paths in order. |
+| `truncated` | `bool` | True when any list above was cut at `limit`. |
+| `overlaps` | `list[BranchDiffOverlap]` | With `overlaps`: the other readable namespaces of the repository that change a definition `namespace` changes, against the same `against`. |
+| `overlaps_skipped` | `list[dict[str, str]]` | Namespaces the overlap read left out, each {namespace, reason}: `not_readable`, `not_indexed` or `over_cap`. |
+| `as_of` | `dict[str, Any]` | Provenance and freshness of `namespace`'s index (branch, commit, lag_commits, stale). |
+| `against_as_of` | `dict[str, Any]` | The same for `against`'s index. |
+
 ## `code.calibrate`
 
 Derive this namespace's calibration from the authored probe corpus and persist it: the code-specific abstention thresholds and the confident-hit cosine at the top of the `retrieval_confidence` scale.
