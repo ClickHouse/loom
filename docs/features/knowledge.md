@@ -1709,6 +1709,13 @@ it asks for the source's turn, writes no content, and chooses nothing the turn r
 The pass every sync interval stays behind every source and serves a notification that
 was missed ([design](../architecture/source-push.md)).
 
+A source read through a source worker in `selected_refresh` mode refreshes a resource
+early when its server says the resource changed: each sync pass asks the source worker
+which selected resources the server named, and reads those in that pass instead of at
+their interval. It needs no setup and none of the settings below, and the notice is a
+hint: it retires no copy and confirms no access
+([change notices](../architecture/mcp-source-worker-boundary.md#change-notices)).
+
 An operator turns notifications on with two switches and a public address:
 
 | Setting                                   | What it does                                                                                                                                                                                 |

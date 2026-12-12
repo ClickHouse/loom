@@ -113,6 +113,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import Enum, StrEnum
 from typing import TYPE_CHECKING, Any, TypeGuard
+from uuid import UUID
 
 from server.clients import gdrive
 from server.clients._checked_access import CheckedAccess, Credential
@@ -141,7 +142,7 @@ from server.knowledge.app import sources as source_ops
 from server.knowledge.app.in_flight import InFlight
 from server.knowledge.domain import access_list, convert, source_fields, transcripts
 from server.knowledge.domain.document_gate import SATISFIED, held_record
-from server.knowledge.domain.mcp_worker_source import worker_copied
+from server.knowledge.domain.mcp_worker_source import HINTED_AT, worker_copied
 from server.knowledge.domain.source_exclusions import UNREADABLE as EXCLUSIONS_UNREADABLE
 from server.knowledge.domain.source_exclusions import ExclusionsUnreadable
 from server.knowledge.domain.sources import (
@@ -492,13 +493,17 @@ class PassResult:
 
 @dataclass
 class Pass:
-    """What every turn of one pass shares: the time and document budget, and per
+    """What every turn of one pass shares: the time and document budget, per
     uploaded format whether an extractor serves it (None: its service could not be
-    read this pass)."""
+    read this pass), and the source workers a watch call found unreachable."""
 
     budget: PassBudget
     left: int
     formats: dict[str, bool | None] = field(default_factory=dict)
+    # The source workers whose watch call timed out or found no connection in this
+    # pass: no later turn of the pass sends them one, so a worker that hangs costs the
+    # pass one deadline and not one a source.
+    unwatched: set[UUID] = field(default_factory=set)
 
     def cut_by(self) -> str:
         """Which of the pass's bounds is reached: the document bound before the time
@@ -2057,12 +2062,17 @@ async def _write_mirrored_state(
     """`_write_state` for a mirrored source: codes in the namespace row, the rest under
     the mirror. A turn that failed before it knew its mirror, or that raised (its
     result is then a fresh one), writes the codes only: the mirror row keeps what the
-    last turn that returned recorded."""
+    last turn that returned recorded. The namespace row also keeps when a turn last
+    read a resource early on a change notice (`HINTED_AT`), a time and nothing else,
+    until a turn records a later one."""
     now = _now_iso()
     stored = json_object(current.get("detail", ""))
-    shown: dict[str, Any] = {k: stored[k] for k in ("requested_at", "full") if k in stored}
+    kept = ("requested_at", "full", HINTED_AT)
+    shown: dict[str, Any] = {k: stored[k] for k in kept if k in stored}
     asked = json_object(read.get("detail", "")).get("requested_at")
     shown.update(last_synced_at=now, status=turn.status)
+    if HINTED_AT in turn.kind_state:
+        shown[HINTED_AT] = turn.kind_state[HINTED_AT]
     if turn.complete and shown.get("requested_at") == asked:
         shown.pop("requested_at", None)
         shown.pop("full", None)

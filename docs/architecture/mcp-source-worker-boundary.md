@@ -668,8 +668,60 @@ between two upstream requests or before its answer, keeps what it subscribed and
 its source remembers, and the source's next call subscribes the rest. The watch statuses
 are those of a [live read](#live-read-statuses).
 
+**What Loom asks.** At each turn of a `selected_refresh` registration, before it decides
+which copies are due, the sync pass sends one watch call: the registration's source id,
+its selection generation and its selected ids in stored order. A `snapshot` is read
+once and a `live` registration keeps no copy, so neither asks, and a paused registration
+takes no turn. The call is sent only while the authority a read needs holds, read as the
+turn reads it: the collection's approval and the owner's worker account are current and
+the owner's standing holds; `require_current` reads the registration and that authority
+again after the reply. When a check does not hold no call is made, and the turn decides
+what the loss means where it reads the authority for its own requests. The call takes one
+slot of the channel's sync share, the one a turn's copies and checks use, under the
+channel's deadline. A selection of more than 240 ids, or whose JSON array is past 524,288
+bytes, sends no call.
+
+**The lease.** Twice `LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS`, at most 3,600
+seconds, so the worker is still watching when the next pass asks. With an interval above
+1,800 seconds the lease is an hour and the worker's session ends between two passes:
+each turn then starts a new watch, hears only what arrives while it is open, and the
+interval refresh still reads every resource.
+
+**What a notice does.** A selected id the answer names is due for a read of its text in
+that turn, whatever its interval or its wait, after the resources without a copy and
+before the other stored copies. That read is a refresh like any other: it spends the
+pass's document bound, an unchanged digest writes nothing, and a denial, a timeout or an
+`unsupported` answer is handled as a refresh's is. A read the bound holds back waits for
+its interval, and the hint is gone. The notice itself never retires a copy, never moves a
+copy's confirmation time and never records a listing: only the read's own answer does
+what a read's answer does. An id outside the selection is ignored. `list_changed` is
+read for its type and changes nothing, since a registration's selection is fixed. A
+refusal of the call, `watching: false` and an answer that names nothing leave the turn
+to its intervals. After a `timeout` or `unavailable` answer the pass sends that worker
+no other watch call, so a worker that hangs costs a pass one deadline and not one a
+source.
+
+**Replicas of Loom.** Loom keeps nothing of a watch between passes. The set of workers a
+pass found unreachable lives in that pass, in one process. A notice heard by one worker
+replica is answered only by that replica, so a hint can arrive a pass late or be lost
+with a worker restart, and the interval refresh reads the resource either way.
+
+**What is shown.** A turn that read at least one named resource records the time it
+asked for the notices as `hinted_at`, in the source's sync state rows of
+`loom.code_index_state`: the namespace's row beside its status and times, and the row
+under the source's mirror. The value is a time and nothing else. The namespace's row
+keeps it until a later turn records a newer one.
+`knowledge.source.list` and `knowledge.source.inspect` answer it as `worker.hinted_at`
+to the registration's owner with the writer role and to a namespace administrator, in a
+request that serves a private source: `""` when no turn read early, and `null` to
+everyone else.
+
 **Rolling upgrade.** A worker build or a proxy configuration without the route answers
-`404`, and no stored value changes meaning.
+`404`, which Loom reads as `denied`: no notice is heard and the turn goes on by its
+intervals. A Loom build without the call sends none, so the worker's lease passes and
+its session ends; it rewrites the namespace's state row without `hinted_at`, so the time
+is answered empty until a notice next makes a turn read early. No stored value changes
+meaning.
 
 ## Account enrollment
 

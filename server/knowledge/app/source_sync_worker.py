@@ -39,6 +39,16 @@ a refusal ended, so a turn the bound cuts keeps the request and the next one rea
 resources not yet stamped; the first complete turn clears it. The reads spend the pass's
 document bound and time bound as scheduled reads do.
 
+Before its due list is built, a `selected_refresh` turn asks the source worker which
+selected resources the upstream server named as changed since the registration's last
+answered call (`WorkerReadChannel.watch`), while the authority a read needs holds. A
+named resource is due for a read of its text in this turn, ahead of the other stored
+copies. The notice is a hint and nothing else: it retires no copy, confirms no access
+and records no listing; only the read's own answer does what a read's answer does. A
+refusal, a worker that does not watch and an answer that names nothing leave the turn
+to its intervals, and a worker whose watch call timed out or found no connection is
+sent no other in the pass (`Pass.unwatched`).
+
 A registration's selection changes only through a replacement its owner registered, which
 keeps the source ID and advances the selection generation. The first turn after one
 retires every copy under the source's tag whose resource the selection no longer holds,
@@ -77,6 +87,7 @@ from server.knowledge.app.mcp_worker_authority import (
 from server.knowledge.app.mcp_worker_protected import LiveSourceDirectory
 from server.knowledge.app.mcp_worker_read import (
     WorkerAccess,
+    WorkerAccountScope,
     WorkerReading,
     WorkerReadRefused,
 )
@@ -84,7 +95,9 @@ from server.knowledge.app.mcp_worker_runtime import current_directory, current_r
 from server.knowledge.domain import access_list
 from server.knowledge.domain.mcp_identity import ResourceIdentity, resource_digest, resource_uri
 from server.knowledge.domain.mcp_worker_source import (
+    HINTED_AT,
     WORKER_COPIES,
+    WorkerSourceConfig,
     WorkerSourceRefused,
     decode_worker_source,
     worker_copied,
@@ -118,6 +131,8 @@ _REFUSED_AT = "refused_at"
 _REFRESHED_FOR = "refreshed_for"
 # The mirror sync state key for the selection generation whose sweep reached the end.
 _SWEPT = "worker_selection_swept"
+# not a setting: the longest lease the source worker takes for a watch
+_MAX_WATCH_LEASE_S = 3600
 
 
 async def registered(src: KnowledgeSource) -> KnowledgeSource | None:
@@ -224,8 +239,13 @@ class _Copy:
     entry: dict[str, Any]
     # Whether the stored row's metadata names the host's document (`source_document_id`).
     named: bool = False
+    # Whether the upstream server named the resource as changed since the last answered
+    # watch call: its text is read in this turn, whatever its interval or its wait.
+    hinted: bool = False
 
     def copy_due(self, interval: int | None, now: datetime) -> bool:
+        if self.hinted:
+            return True
         if not self.stored:
             retry = _at(self.entry.get("retry_at"))
             return retry is None or now >= retry
@@ -296,6 +316,7 @@ class _Turn:
         run: sync.Pass,
         result: sync.TurnResult,
         requested: str = "",
+        noticed_at: str = "",
     ) -> None:
         self.src = src
         self.directory = directory
@@ -303,6 +324,8 @@ class _Turn:
         self.result = result
         # The stamp of the refresh request that waited when the turn started, or ''.
         self.requested = requested
+        # When the turn asked the source worker which resources had changed.
+        self.noticed_at = noticed_at
         self.config, _ = decode_worker_source(src)
         # Stored copies whose resource answered `unsupported` as their confirmation was
         # about to lapse.
@@ -434,6 +457,9 @@ class _Turn:
             self._refreshed(copy, content=content and self.result.status == "ok")
             return
         if isinstance(answer, WorkerReading):
+            if copy.hinted:
+                # The time is recorded for a read the worker answered, not for the notice.
+                self.result.kind_state[HINTED_AT] = self.noticed_at
             if await self._write(copy, answer):
                 copy.entry["copied_at"] = asked.isoformat()
                 # The stored text is the worker's now.
@@ -606,6 +632,76 @@ async def _sweep(
     result.kind_state[_SWEPT] = generation
 
 
+def _account(src: KnowledgeSource, config: WorkerSourceConfig) -> WorkerAccountScope:
+    """The owner's account a registration reads through, as its row names it."""
+    return WorkerAccountScope(
+        worker_id=config.worker_id,
+        org=src.org,
+        namespace=src.namespace,
+        requester=src.owner_subject,
+        connection_id=config.owner_connection_id,
+        connection_generation=config.owner_connection_generation,
+        profile_digest=config.profile_digest,
+        approval_generation=config.approval_generation,
+    )
+
+
+async def _noticed(
+    src: KnowledgeSource,
+    config: WorkerSourceConfig,
+    selected: tuple[ResourceIdentity, ...],
+    run: sync.Pass,
+) -> frozenset[str]:
+    """The ids the upstream server named as changed since this registration's last
+    answered watch call; empty for a registration that is not `selected_refresh`, when a
+    check a read needs does not hold (no call is made, and the turn decides what that
+    means where it reads the authority itself), after any refusal, and from a worker that
+    does not watch. The answer says whether the server's resource list changed too: a
+    registration's selection is fixed, so that is read for its type and dropped."""
+    if config.mode != "selected_refresh" or config.worker_id in run.unwatched:
+        return frozenset()
+    directory = current_directory()
+    if directory is None or not await _watchable(src, directory):
+        return frozenset()
+    channel = directory.worker(config.worker_id)
+    if channel is None:
+        return frozenset()
+
+    async def current() -> WorkerAccountScope:
+        with sequential_reads():
+            fresh = await registered(src)
+        if fresh is None or not await _watchable(fresh, directory):
+            raise WorkerReadRefused("denied")
+        return _account(fresh, decode_worker_source(fresh)[0])
+
+    # Twice the pass interval, so the worker is still watching at the next turn. Past the
+    # worker's longest lease its session ends between turns: each turn then opens a new
+    # one and hears only what arrives while it is open.
+    lease = min(2 * settings.knowledge_source_sync_interval_seconds, _MAX_WATCH_LEASE_S)
+    try:
+        answer = await channel.watch(
+            _account(src, config),
+            source_id=UUID(src.source_id),
+            selection_generation=config.selection_generation,
+            ids=tuple(item.id for item in selected),
+            lease_seconds=lease,
+            require_current=current,
+        )
+    except WorkerReadRefused as refusal:
+        if refusal.reason in ("timeout", "unavailable"):
+            run.unwatched.add(config.worker_id)
+        return frozenset()
+    return frozenset(answer.changed)
+
+
+async def _watchable(src: KnowledgeSource, directory: LiveSourceDirectory) -> bool:
+    """Whether the authority a read of `src` needs holds: the collection's approval and
+    the owner's worker account are current, and the owner's standing holds."""
+    return await authority(
+        src, directory
+    ) == "current" and await connected_accounts.worker_owner_standing(src)
+
+
 async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> sync.TurnResult:
     """Copy or check the resources that are due, then vouch for the stored copies."""
     await require_current(src)
@@ -638,6 +734,11 @@ async def _sync_copies(
     listed = str(detail.get(_LISTED) or "")
     result.kind_state[_LISTED] = listed
     _keep(result, copies)
+    noticed_at = sync._now_iso()
+    noticed = await _noticed(src, config, selected, run)
+    for copy in copies:
+        # An id outside the selection names no copy and is ignored.
+        copy.hinted = copy.item.id in noticed
     now = datetime.now(UTC)
     due = [
         c
@@ -666,7 +767,7 @@ async def _sync_copies(
     if result.owner_revoked or not await connected_accounts.worker_owner_standing(src):
         result.fail("owner_unavailable", "owner_unavailable")
         return
-    work = _Turn(src, directory, run, result, requested)
+    work = _Turn(src, directory, run, result, requested, noticed_at)
     await _visit_due(work, due, now)
     await work.retire_lapsing(copies)
     _keep(result, copies)
@@ -683,9 +784,12 @@ async def _visit_due(work: _Turn, due: list[_Copy], now: datetime) -> None:
 
 
 async def _start_due(work: _Turn, due: list[_Copy], now: datetime, visits: InFlight) -> None:
-    # Every resource without a copy first, then the stored copies by oldest confirmation,
-    # so a turn the bound cuts leaves the newest confirmations for later.
-    due.sort(key=lambda c: (c.stored, str(c.entry.get("verified_at") or "")))
+    # Every resource without a copy first, then the stored copies the server named as
+    # changed, then the other stored copies by oldest confirmation, so a turn the bound
+    # cuts reads the named ones first and leaves the newest confirmations for later.
+    due.sort(
+        key=lambda c: (c.stored, c.stored and not c.hinted, str(c.entry.get("verified_at") or ""))
+    )
     result = work.result
     for copy in due:
         await visits.room()

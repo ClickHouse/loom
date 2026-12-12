@@ -33,6 +33,9 @@ WORKER_REGISTRATION = "worker_registration"
 # The key of a copied worker source's mirror sync state that holds, per resource digest,
 # its copy's digest and times (`source_sync_worker`).
 WORKER_COPIES = "worker_copies"
+# The key of a copied worker source's sync state that holds when a turn last read a
+# resource early because its server said it had changed: a time and nothing else.
+HINTED_AT = "hinted_at"
 _MAX_CONFIG_BYTES = 16_384  # not a setting: bounds a stored worker source registration
 _MAX_SELECTION_BYTES = 131_072  # not a setting: bounds a stored worker source selection
 _Generation = Annotated[int, Field(ge=1, le=2**63 - 1)]

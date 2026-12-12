@@ -49,7 +49,8 @@ KINDS = (
     Kind("recording", 2, 150, 0.0, False, SHARED_QUOTA),  # its client keeps no pace
     Kind("crawl", 15, 5, gdrive.PAGE_PACE_S, True, SHARED_QUOTA),
     Kind("snapshot", 2, 75, 0.0, True, CONNECTED_QUOTA),  # the worker channel keeps no pace
-    Kind("selected_refresh", 2, 75, 0.0, True, CONNECTED_QUOTA),
+    # Its two refreshes, and the one call that asks which resources the server named.
+    Kind("selected_refresh", 3, 50, 0.0, True, CONNECTED_QUOTA),
 )
 
 # A source assigned to a worker subject is polled by no pass: its worker runs its turns.

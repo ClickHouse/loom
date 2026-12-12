@@ -8028,6 +8028,7 @@ type KnowledgeSourceWorker struct {
 	Status               Optional[string]   `json:"status,omitempty"`
 	LastSyncedAt         Optional[string]   `json:"last_synced_at,omitempty"`
 	RequestedAt          Optional[string]   `json:"requested_at,omitempty"`
+	HintedAt             Optional[string]   `json:"hinted_at,omitempty"`
 	Resources            Optional[[]string] `json:"resources,omitempty"`
 	SourceID             Optional[string]   `json:"source_id,omitempty"`
 	TeamAccess           Optional[bool]     `json:"team_access,omitempty"`

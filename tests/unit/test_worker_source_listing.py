@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import json
 from typing import Any
 from unittest.mock import AsyncMock
 from uuid import UUID
@@ -96,8 +97,10 @@ def _assigned() -> KnowledgeSource:
 
 
 class _Store:
-    def __init__(self, rows: list[KnowledgeSource]) -> None:
+    def __init__(self, rows: list[KnowledgeSource], states: dict[str, dict] | None = None) -> None:
         self.rows = {row.name: row for row in rows}
+        # Each source's namespace sync state `detail`, by name.
+        self.states = states or {}
 
     async def list_sources(self, org: str, namespace: str) -> list[KnowledgeSource]:
         return sorted(self.rows.values(), key=lambda row: row.name)
@@ -106,7 +109,9 @@ class _Store:
         return self.rows.get(name)
 
     async def read_states(self, org: str, namespace: str, names: list[str]) -> dict[str, Any]:
-        return {}
+        return {
+            name: {"detail": json.dumps(self.states[name])} for name in names if name in self.states
+        }
 
     async def directory_row(self, org: str, namespace: str) -> Any:
         from server.knowledge.store.sources import DirectoryRow
@@ -144,11 +149,13 @@ def _seen(
     rows: list[KnowledgeSource],
     caller: _Caller,
     mirrors: list[dict[str, Any]] | None = None,
+    states: dict[str, dict] | None = None,
 ) -> list[_Seen]:
     """Each row as list and inspect answer it to `caller`, each call in its own request.
     The inspect's mirror plan finds `mirrors` as the namespace's active mirrored sources;
-    with none, only the worker entry can mark a request."""
-    monkeypatch.setattr(source_ops, "store", _Store(rows))
+    with none, only the worker entry can mark a request. `states` is each source's
+    namespace sync state by name."""
+    monkeypatch.setattr(source_ops, "store", _Store(rows, states))
 
     async def active_sources(*_: Any, **__: Any) -> list[dict[str, Any]]:
         return list(mirrors or [])
@@ -200,6 +207,7 @@ _OPERATOR = _PUBLIC.model_copy(
         "status": "",
         "last_synced_at": "",
         "requested_at": "",
+        "hinted_at": "",
     }
 )
 # The owner alone reads the account and what a replacement of the selection sends: the
@@ -265,6 +273,40 @@ def test_a_registration_shows_its_binding_to_its_operators_and_its_account_to_it
     assert "urn:page" not in dumped and "approval" not in dumped
     # The grant reads decide only what the listing shows.
     assert all(hides is False for _, hides in caller.grants)
+
+
+_HINTED = "2026-01-01T00:05:00+00:00"
+
+
+@pytest.mark.parametrize(
+    ("caller", "shown"),
+    [
+        (_Caller(subject=OWNER), _HINTED),
+        (_Caller(admin=True, subject="admin@example.com"), _HINTED),
+        (_Caller(), None),
+        (_Caller(subject="writer@example.com"), None),
+        (_Caller(subject=OWNER, writer=False), None),
+    ],
+    ids=["owner", "namespace-admin", "reader", "another-writer", "owner-without-writer"],
+)
+def test_the_time_of_an_early_refresh_is_answered_to_the_registrations_operators_alone(
+    monkeypatch: pytest.MonkeyPatch, caller: _Caller, shown: str | None
+) -> None:
+    """Fails when list or inspect answers `hinted_at` to a caller who is neither the
+    registration's owner with the writer role nor a namespace administrator, when it
+    reaches the `sync` block every reader of the namespace is shown, or when a stored
+    value that is no time text is answered as it is."""
+    caller = dataclasses.replace(caller, grants=[], own=AsyncMock())
+    state = {"status": "ok", "last_synced_at": "2026-01-01T00:10:00+00:00", "hinted_at": _HINTED}
+    [seen] = _seen(monkeypatch, [_registration()], caller, states={"wiki": state})
+    for answer in (seen.listed, seen.inspected):
+        assert answer.worker.hinted_at == shown
+        assert answer.worker.status == (None if shown is None else "ok")
+        assert "hinted_at" not in answer.sync.model_dump()
+        assert _HINTED not in answer.sync.model_dump_json()
+    if shown is not None:
+        [again] = _seen(monkeypatch, [_registration()], caller, states={"wiki": {"hinted_at": 7}})
+        assert (again.listed.worker.hinted_at, again.inspected.worker.hinted_at) == ("", "")
 
 
 @pytest.mark.parametrize(

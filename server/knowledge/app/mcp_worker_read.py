@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import math
 import ssl
 import time
@@ -40,6 +41,11 @@ AccountOperation = Literal["list", "search", "capabilities"]
 _LIST_PATH = "/v1/list"
 _CAPABILITIES_PATH = "/v1/capabilities"
 _CAPABILITIES_BYTES = 4096  # not a setting: eight closed words and a request id
+_WATCH_PATH = "/v1/watch"
+# What the source worker takes for one source's watch: the ids it names, and the bytes of
+# the request body that carries them.
+_MAX_WATCH_IDS = 240  # not a setting: the source worker's own bound
+_MAX_WATCH_BODY = 524_288  # not a setting: the source worker's own bound
 _ENROLLMENT_PATH = "/v1/enroll"
 # not a setting: bounds the signed enrollment response and its JSON envelope
 _MAX_ENROLLMENT_BODY = 8192 + 64
@@ -55,9 +61,9 @@ _AUTHORIZATION: dict[AuthorizationOperation, tuple[str, int]] = {
 # not a setting: enrollment is a rare setup step; two in flight per worker bound its pool share
 _ENROLLMENT_CAPACITY = 2
 # Access checks have slots apart from live reads, so neither refuses the other here: one
-# selection proof reserves its share for its whole run. The sync share holds every copy and
-# check of the sync turns running at once (`copy_slots`: the copy concurrency times the turn
-# concurrency) and never takes a live read's.
+# selection proof reserves its share for its whole run. The sync share holds every copy,
+# check and watch call of the sync turns running at once (`copy_slots`: the copy concurrency
+# times the turn concurrency) and never takes a live read's.
 _PROOF_SLOTS = SELECTION_PARALLELISM  # not a setting: the checks one proof runs at once
 _ACCOUNT_SLOTS = 4  # not a setting: a person's setup reads; they never take a live read's slot
 # The request slots each share holds on one channel.
@@ -214,14 +220,14 @@ def _issue_account(
     """A grant for one call on `account`: the query is empty for `list` and for
     `capabilities`, which carries no cursor either. A signed grant past the source
     worker's byte bound is `unsupported` and never sent."""
-    binding = asdict(account)
-    # Loom rechecks the approval generation itself after the reply.
-    del binding["approval_generation"]
-    for field in ("worker_id", "connection_id"):
-        binding[field] = str(binding[field])
     issued = _sign(
         account.worker_id,
-        {"operation": operation, "binding": binding, "query": query, "cursor": cursor},
+        {
+            "operation": operation,
+            "binding": _account_binding(account),
+            "query": query,
+            "cursor": cursor,
+        },
         issuer=issuer,
         signing_key=signing_key,
         lifetime_seconds=lifetime_seconds,
@@ -229,6 +235,44 @@ def _issue_account(
     if len(issued.token) > _MAX_GRANT_BYTES:
         raise WorkerReadRefused("unsupported")
     return issued
+
+
+def _account_binding(account: WorkerAccountScope) -> dict[str, Any]:
+    binding = asdict(account)
+    # Loom rechecks the approval generation itself after the reply.
+    del binding["approval_generation"]
+    for field in ("worker_id", "connection_id"):
+        binding[field] = str(binding[field])
+    return binding
+
+
+def _issue_watch(
+    account: WorkerAccountScope,
+    *,
+    source_id: UUID,
+    selection_generation: int,
+    lease_seconds: int,
+    body: bytes,
+    issuer: str,
+    signing_key: Ed25519PrivateKey,
+    lifetime_seconds: int,
+) -> _Issued:
+    """A grant to watch one registration's selection on `account` for `lease_seconds`.
+    The ids travel as the request's `body`, whose digest the grant signs."""
+    return _sign(
+        account.worker_id,
+        {
+            "operation": "watch",
+            "binding": _account_binding(account),
+            "source_id": str(source_id),
+            "selection_generation": selection_generation,
+            "lease_seconds": lease_seconds,
+            "ids_sha256": hashlib.sha256(body).hexdigest(),
+        },
+        issuer=issuer,
+        signing_key=signing_key,
+        lifetime_seconds=lifetime_seconds,
+    )
 
 
 class WorkerDocument(BaseModel):
@@ -335,6 +379,31 @@ class WorkerCapabilities(BaseModel):
     capabilities: WorkerCapabilityWords
 
 
+class WorkerWatch(BaseModel):
+    """What the source worker heard for one registration since its last answered call:
+    the selected ids the server named, and whether it said its resource list changed.
+    A hint to read early: it confirms no access and proves no change or removal. A
+    worker that does not watch names nothing; a reply that does is `unsupported`."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True, hide_input_in_errors=True)
+
+    status: Literal["ok"]
+    request_id: UUID
+    watching: bool
+    # Whether the worker process was already watching the registration before the call.
+    resumed: bool
+    changed: Annotated[
+        list[Annotated[str, AfterValidator(_selectable)]], Field(max_length=_MAX_WATCH_IDS)
+    ] = Field(repr=False)
+    list_changed: bool
+
+    @model_validator(mode="after")
+    def _names_nothing_unless_watching(self) -> Self:
+        if not self.watching and (self.resumed or self.changed or self.list_changed):
+            raise ValueError("a worker that does not watch names nothing")
+        return self
+
+
 class ProofCheck(Protocol):
     """A selection proof's access check, as `WorkerReadChannel.selection_proof` yields it."""
 
@@ -370,13 +439,14 @@ def _answers(reading: WorkerReading | WorkerAccess, issued: _Issued) -> None:
         raise WorkerReadRefused("denied")
 
 
-def _account_reply[Reply: (WorkerListing, WorkerCapabilities)](
+def _account_reply[Reply: (WorkerListing, WorkerCapabilities, WorkerWatch)](
     model: type[Reply], payload: bytearray, issued: _Issued
 ) -> Reply:
     """An account call's reply that Loom can show whole. A page with a row a selection
     cannot name or a text field, a capability report with a word its key can never hold,
-    and any unknown or missing field are `unsupported`, so nothing is dropped unseen and
-    no part is answered. A reply bound to another request is `denied`."""
+    a watch answer that names a change while not watching, and any unknown or missing
+    field are `unsupported`, so nothing is dropped unseen and no part is answered. A
+    reply bound to another request is `denied`."""
     try:
         reply = model.model_validate_json(payload)
     except ValidationError:
@@ -471,12 +541,12 @@ class WorkerReadChannel:
         await self._client.aclose()
 
     async def _post(
-        self, path: str, token: str, *, maximum: int, json_object: bool = False
+        self, path: str, token: str, *, maximum: int, body: bytes | None = None
     ) -> bytearray:
+        """Send `token` to `path`, with `body` as JSON when the route takes one."""
         url = self._origin.copy_with(path=path)
         headers = {"Authorization": f"Bearer {token}", "Accept-Encoding": "identity"}
-        body = b"{}" if json_object else None
-        if json_object:
+        if body is not None:
             headers["Content-Type"] = "application/json"
         data = bytearray()
         async with self._client.stream("POST", url, headers=headers, content=body) as response:
@@ -498,7 +568,7 @@ class WorkerReadChannel:
         return data
 
     async def _setup_post(
-        self, worker_id: UUID, token: str, path: str, *, maximum: int, json_object: bool = False
+        self, worker_id: UUID, token: str, path: str, *, maximum: int, body: bytes | None = None
     ) -> bytearray:
         """Send a setup grant in the enrollment share, under the channel's time bound."""
         if worker_id != self._worker_id or not token.isascii() or not 1 <= len(token) <= 8192:
@@ -506,7 +576,7 @@ class WorkerReadChannel:
         try:
             with self._slot("enroll"), private_work():
                 async with asyncio.timeout(self._seconds):
-                    return await self._post(path, token, maximum=maximum, json_object=json_object)
+                    return await self._post(path, token, maximum=maximum, body=body)
         except (TimeoutError, httpx.TimeoutException):
             raise WorkerReadRefused("timeout") from None
         except httpx.HTTPError:
@@ -515,7 +585,7 @@ class WorkerReadChannel:
     async def request_enrollment(self, worker_id: UUID, token: str) -> bytearray:
         """Send an enrollment grant; its own small pool share keeps live reads unblocked."""
         return await self._setup_post(
-            worker_id, token, _ENROLLMENT_PATH, maximum=_MAX_ENROLLMENT_BODY, json_object=True
+            worker_id, token, _ENROLLMENT_PATH, maximum=_MAX_ENROLLMENT_BODY, body=b"{}"
         )
 
     async def request_authorization(
@@ -634,6 +704,55 @@ class WorkerReadChannel:
             maximum=_CAPABILITIES_BYTES,
         )
 
+    async def watch(
+        self,
+        account: WorkerAccountScope,
+        *,
+        source_id: UUID,
+        selection_generation: int,
+        ids: tuple[str, ...],
+        lease_seconds: int,
+        require_current: Callable[[], Awaitable[WorkerAccountScope]],
+    ) -> WorkerWatch:
+        """Ask which of `ids`, one registration's selection, the server behind `account`
+        named as changed since the registration's last answered call, and have the
+        source worker watch them for `lease_seconds`. The ids are the request's body,
+        one JSON array, whose digest the grant signs. The call takes one of the sync
+        share's slots, as a turn's copies and checks do, so a pass never has more
+        requests in flight at a worker than its copies may. A selection the source
+        worker would refuse for its count or its bytes is `unsupported` and never sent.
+        The caller resolved `account` just before this call; `require_current` checks
+        it again after the worker's reply."""
+        body = json.dumps(list(ids), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        if not 1 <= len(ids) <= _MAX_WATCH_IDS or len(body) > _MAX_WATCH_BODY:
+            raise WorkerReadRefused("unsupported")
+
+        def issue() -> _Issued:
+            return _issue_watch(
+                account,
+                source_id=source_id,
+                selection_generation=selection_generation,
+                lease_seconds=lease_seconds,
+                body=body,
+                issuer=self._issuer,
+                signing_key=self._key,
+                lifetime_seconds=self._seconds,
+            )
+
+        async def unchanged() -> bool:
+            return await require_current() == account
+
+        return await self._granted(
+            "sync",
+            account.worker_id,
+            issue,
+            _WATCH_PATH,
+            self._maximum,
+            partial(_account_reply, WorkerWatch),
+            unchanged,
+            body=body,
+        )
+
     async def _account_exchange[T](
         self,
         account: WorkerAccountScope,
@@ -719,17 +838,19 @@ class WorkerReadChannel:
         unchanged: Callable[[], Awaitable[bool]],
         *,
         check_first: bool = False,
+        body: bytes | None = None,
     ) -> T:
-        """One grant sent in one of `share`'s slots under the channel's deadline: the
-        reply is validated, then `unchanged` must still find the authority the grant was
-        issued for (before the request too, with `check_first`), inside the grant's life."""
+        """One grant sent in one of `share`'s slots under the channel's deadline, with
+        `body` when its route takes one: the reply is validated, then `unchanged` must
+        still find the authority the grant was issued for (before the request too, with
+        `check_first`), inside the grant's life."""
         try:
             with self._slot(share), private_work():
                 async with asyncio.timeout(self._seconds):
                     if worker_id != self._worker_id or (check_first and not await unchanged()):
                         raise WorkerReadRefused("denied")
                     issued = issue()
-                    payload = await self._post(path, issued.token, maximum=maximum)
+                    payload = await self._post(path, issued.token, maximum=maximum, body=body)
                     reading = validate(payload, issued)
                     if not await unchanged():
                         raise WorkerReadRefused("denied")

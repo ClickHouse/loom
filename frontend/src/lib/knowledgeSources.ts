@@ -161,6 +161,9 @@ export interface KnowledgeSource {
     status?: string | null;
     last_synced_at?: string | null;
     requested_at?: string | null;
+    /** When a turn last read a resource early because its server said it had changed:
+     *  answered as the state above is, "" when no turn did; absent from an older server. */
+    hinted_at?: string | null;
     /** The registration's id, which a replacement of its selection names, and whether
      *  other members read it through their own accounts: answered to its owner with the
      *  writer role alone, by a server that replaces selections. */
