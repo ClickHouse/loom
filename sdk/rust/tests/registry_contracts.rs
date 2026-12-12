@@ -6739,6 +6739,11 @@ fn learnings_review() {
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "learnings.review:knowledge_source_uri"
     );
+    assert_eq!(
+        encoded["report_id"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "learnings.review:report_id"
+    );
 }
 #[test]
 fn learnings_quality() {

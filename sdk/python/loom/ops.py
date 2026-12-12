@@ -17661,6 +17661,7 @@ class LearningsReviewOutput(TypedDict, total=False):
     promoted_to_knowledge: NotRequired[bool]
     knowledge_source_uri: NotRequired[str]
     decided_at: Required[str]  # date-time as ISO-8601 text
+    report_id: NotRequired[str]
 
 
 class MemoryAgentsListInput(TypedDict, total=False):

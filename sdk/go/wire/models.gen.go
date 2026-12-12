@@ -8701,6 +8701,7 @@ type LearningsReviewOutput struct {
 	PromotedToKnowledge *bool              `json:"promoted_to_knowledge,omitempty"`
 	KnowledgeSourceURI  *string            `json:"knowledge_source_uri,omitempty"`
 	DecidedAt           string             `json:"decided_at"`
+	ReportID            *string            `json:"report_id,omitempty"`
 }
 
 // LineageAuditEvent is a model used by Loom operations.

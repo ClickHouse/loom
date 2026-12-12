@@ -18,8 +18,10 @@ import { invalidateShared } from "../../lib/sharedReads";
 import { axeViolations } from "../../test/axe";
 import { must } from "../../test/must";
 import { ReviewQueue } from "./ReviewQueue";
+import { useFactResolves } from "./CuratorDraftReview";
 import { ApiError } from "../../lib/errors";
 import { SENSITIVE_READ_BY_KEY } from "../../lib/format";
+import { resolveFailureWords } from "../../lib/reportReasons";
 
 // The review queue is keyed to the namespace in the header: a reload after a decision
 // must not paint the previous namespace's rows, and switching namespace must not leave
@@ -82,6 +84,7 @@ vi.mock("../../api/schemaChecks", async (importOriginal) => ({
 vi.mock("../../api/reports", () => ({
   listReports: vi.fn(async () => ({ reports: [] })),
   getReport: vi.fn(async () => ({ found: false })),
+  updateReport: vi.fn(),
 }));
 // The Definitions tab's reads, which no other tab makes.
 vi.mock("../../api/definitions", () => ({
@@ -103,15 +106,17 @@ vi.mock("../../components/ConfirmDialog", () => ({ confirmAction }));
 // A proposal's review reads its suite checks: no suite covers the key.
 vi.mock("../../api/suiteResults", () => ({ readSuiteResults: vi.fn(async () => ({ covered: false })) }));
 const toast = vi.hoisted(() => vi.fn());
+const toastError = vi.hoisted(() => vi.fn());
 vi.mock("../../components/Toast", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../components/Toast")>()),
   toast,
+  toastError,
 }));
 import { hasAutoResolved } from "../../api/audit";
 import { countSkillDrafts } from "../../api/skillDrafts";
 import { listStewardship } from "../../api/stewardship";
 import { listSchemaChecks } from "../../api/schemaChecks";
-import { getReport, listReports, type ReportDetail } from "../../api/reports";
+import { getReport, listReports, updateReport, type ReportDetail } from "../../api/reports";
 import { curatorStatus, type CuratorDraft } from "../../api/curator";
 import { allowBoth, listDefinitionDisputes, listDefinitions } from "../../api/definitions";
 // Loaded here, so the tab's lazy import of its panel resolves from the module cache.
@@ -3378,7 +3383,12 @@ describe("ReviewQueue: a curator draft in Learnings", () => {
     // A person, as a server that states it answers `whoami`.
     act(() => useStore.setState({ whoami: { ...person, is_service_account: false } }));
     const user = userEvent.setup();
-    const view = render(<ReviewQueue />);
+    // In <main>, as App draws the page: a button that leaves hands the focus to its h1 there.
+    const view = render(
+      <main id="main">
+        <ReviewQueue />
+      </main>,
+    );
     await user.click(await screen.findByRole("tab", { name: /Learnings/ }, WAIT));
     return { user, ...view };
   }
@@ -3401,6 +3411,9 @@ describe("ReviewQueue: a curator draft in Learnings", () => {
     vi.mocked(curatorStatus).mockResolvedValue({});
     vi.mocked(getReport).mockReset();
     vi.mocked(getReport).mockResolvedValue({ found: false });
+    vi.mocked(updateReport).mockReset();
+    toast.mockClear();
+    toastError.mockClear();
   }, 20_000);
 
   // Fails when the draft is drawn as an ordinary candidate, when its key opens nothing,
@@ -3751,5 +3764,395 @@ describe("ReviewQueue: a curator draft in Learnings", () => {
       () => expect(screen.getByRole("button", { name: "Accept" })).not.toHaveAttribute("aria-disabled"),
       WAIT,
     );
+  }, 30_000);
+
+  // Accepting a draft that answers a report offers to resolve the report with the accepted
+  // fact: a second call, sent by the page once the review is written.
+  const TICK = "Resolve the report with this fact";
+  const RESOLVED_LINE = "The draft is accepted and the report is resolved.";
+  const STILL_OPEN = "The draft is accepted. The report is still open:";
+  const SCOPE = { org: ORG, namespace: "ns-a" };
+  // The draft as `learnings.list` serves it: under the curator's agent.
+  const served = () => entry({ source_resource_id: `report:${REPORT_ID}`, agent: "loom-curator" });
+  const written = (version: number) => ({ report_id: REPORT_ID, state: "resolved" as const, version });
+  /** The resolve a draft's acceptance sends for the report read at `version`. */
+  const reference = (version: number) => [
+    SCOPE,
+    REPORT_ID,
+    {
+      action: "resolve",
+      resolution_kind: "memory",
+      resolution_key: "curator/gap/3f9a1c20b7d4",
+      resolution_agent: "loom-curator",
+      expected_version: version,
+    },
+  ];
+  const refusal = (status: number, code: string, message: string, detail: Record<string, unknown> = {}) =>
+    new ApiError({ status, code, message, detail: { code, message, ...detail } });
+  const conflict409 = () => refusal(409, "PRECONDITION_FAILED", "the report is at another version");
+
+  /** The review of a draft that answers a report read as `report`, with Accept ready. The
+   *  list read after a decision holds no pending draft. */
+  async function reviewing(report: Partial<ReportDetail> = { state: "open", version: 4 }) {
+    vi.mocked(getReport).mockReset();
+    vi.mocked(getReport).mockResolvedValue(filed(report));
+    const view = await open(reportDraft(), served());
+    await view.user.click(await opener());
+    await screen.findByText(PROBLEM, {}, WAIT);
+    await waitFor(
+      () => expect(screen.getByRole("button", { name: "Accept" })).not.toHaveAttribute("aria-disabled"),
+      WAIT,
+    );
+    vi.mocked(listLearnings).mockResolvedValue({ rows: [] });
+    return view;
+  }
+  const accept = () => screen.getByRole("button", { name: "Accept" });
+  const notice = () => screen.findByRole("alert", {}, WAIT);
+
+  // Fails when the reference is not the draft's key and agent, when `expected_version` is not
+  // the version the review read, when a `resolution_revision` is sent, when the resolve goes
+  // before the review, or when a review that fails still sends one.
+  it("resolves the report after it accepts the draft", async () => {
+    vi.mocked(updateReport).mockResolvedValue(written(5));
+    const { user, container } = await reviewing();
+    vi.mocked(reviewLearning).mockResolvedValue({
+      candidate_id: "candidate-1",
+      new_status: "promoted",
+      promoted_to_shared: true,
+      decided_at: "2026-09-20T00:00:00Z",
+      report_id: REPORT_ID,
+    });
+    expect(screen.getByRole("checkbox", { name: TICK })).toBeChecked();
+    expect(await axeViolations(container)).toEqual([]);
+
+    await user.click(accept());
+    await waitFor(() => expect(updateReport).toHaveBeenCalledTimes(1), WAIT);
+    expect(vi.mocked(reviewLearning).mock.calls).toEqual([[SCOPE, "candidate-1", "promote", "", SHA]]);
+    // The whole body: the reference, the version read and no revision.
+    expect(vi.mocked(updateReport).mock.calls[0]).toEqual(reference(4));
+    expect(vi.mocked(reviewLearning).mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(updateReport).mock.invocationCallOrder[0],
+    );
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(RESOLVED_LINE, "ok"), WAIT);
+    expect(toast).not.toHaveBeenCalledWith("Promoted", "ok");
+    // The list is read again and the review closes with it.
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Accept" })).toBeNull(), WAIT);
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    // A review that fails is shown as failed, and nothing else is sent.
+    cleanup();
+    vi.mocked(updateReport).mockClear();
+    toast.mockClear();
+    const again = await reviewing();
+    vi.mocked(reviewLearning).mockReset();
+    vi.mocked(reviewLearning).mockRejectedValue(conflict409());
+    await again.user.click(accept());
+    await waitFor(() => expect(toastError).toHaveBeenCalledTimes(1), WAIT);
+    expect(toastError.mock.calls[0][0]).toBe("Failed");
+    expect(updateReport).not.toHaveBeenCalled();
+    // The draft is not decided: Accept takes another press.
+    await waitFor(() => expect(accept()).not.toHaveAttribute("aria-disabled"), WAIT);
+    expect(toast).not.toHaveBeenCalled();
+    expect(screen.queryByRole("alert")).toBeNull();
+  }, 30_000);
+
+  // Fails when a second call is sent with the tick off.
+  it("accepts without resolving when the tick is off", async () => {
+    const { user } = await reviewing({ state: "taken", version: 2 });
+    const tick = screen.getByRole("checkbox", { name: TICK });
+    await user.click(tick);
+    expect(tick).not.toBeChecked();
+    await user.click(accept());
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Promoted", "ok"), WAIT);
+    expect(reviewLearning).toHaveBeenCalledTimes(1);
+    expect(updateReport).not.toHaveBeenCalled();
+    expect(screen.queryByRole("alert")).toBeNull();
+  }, 30_000);
+
+  // Fails when a report its maintainer asked about, a closed report or one that is gone gets
+  // the tick, or when accepting beside such a report sends a resolve.
+  it("offers no tick for a report that is not open", async () => {
+    for (const state of ["needs_evidence", "resolved"] as const) {
+      const { user } = await reviewing({ state, version: 3 });
+      expect(screen.queryByRole("checkbox", { name: TICK })).toBeNull();
+      await user.click(accept());
+      await waitFor(() => expect(toast).toHaveBeenCalledWith("Promoted", "ok"), WAIT);
+      expect(updateReport).not.toHaveBeenCalled();
+      cleanup();
+      toast.mockClear();
+    }
+
+    vi.mocked(getReport).mockReset();
+    vi.mocked(getReport).mockResolvedValue({ found: false });
+    const { user } = await open(reportDraft(), served());
+    await user.click(await opener());
+    const block = must((await screen.findByText("Answers a report", {}, WAIT)).parentElement, "the report's block");
+    await within(block).findByText("The report is gone", {}, WAIT);
+    expect(screen.queryByRole("checkbox", { name: TICK })).toBeNull();
+  }, 40_000);
+
+  // The answer of a server one release behind names no report. Fails when the second call
+  // is skipped, or names another report than the one the reviewed draft names.
+  it("resolves when the review's answer names no report", async () => {
+    vi.mocked(updateReport).mockResolvedValue(written(5));
+    const { user } = await reviewing();
+    // `open` answers the review with no `report_id`.
+    await user.click(accept());
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(RESOLVED_LINE, "ok"), WAIT);
+    expect(vi.mocked(updateReport).mock.calls).toEqual([reference(4)]);
+  }, 30_000);
+
+  // Fails when a try after a version conflict sends the version the review read, when it
+  // sends anything for a report that is no longer open, when a resolved try leaves the
+  // notice of the failure, or when a "Try again" that leaves drops the focus to the page.
+  it("reads the report again before it tries again", async () => {
+    vi.mocked(updateReport).mockRejectedValueOnce(conflict409()).mockResolvedValue(written(7));
+    const { user } = await reviewing();
+    await user.click(accept());
+    const alert = await notice();
+    expect(alert).toHaveTextContent(`${STILL_OPEN} The report changed since it was read.`);
+    expect(vi.mocked(updateReport).mock.calls).toEqual([reference(4)]);
+    // The review reads its report again and closes with the list: the next read is the try's.
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Accept" })).toBeNull(), WAIT);
+
+    // Another maintainer took the report since: the try names the version it reads now.
+    vi.mocked(getReport).mockClear();
+    vi.mocked(getReport).mockResolvedValue(filed({ state: "taken", version: 6 }));
+    await user.click(within(alert).getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(updateReport).toHaveBeenCalledTimes(2), WAIT);
+    expect(vi.mocked(getReport).mock.calls.map((call) => call.slice(0, 2))).toEqual([[SCOPE, REPORT_ID]]);
+    expect(vi.mocked(updateReport).mock.calls[1]).toEqual(reference(6));
+    expect(await screen.findByText(RESOLVED_LINE, {}, WAIT)).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    // The button pressed left with the notice of the failure: the page's heading has the focus.
+    expect(screen.getByRole("heading", { level: 1 })).toHaveFocus();
+
+    // The report was closed since: the try sends nothing and the notice says the state.
+    cleanup();
+    vi.mocked(updateReport).mockReset();
+    vi.mocked(updateReport).mockRejectedValue(conflict409());
+    const closed = await reviewing();
+    await closed.user.click(accept());
+    const stale = await notice();
+    vi.mocked(getReport).mockResolvedValue(filed({ state: "dismissed", version: 9 }));
+    await closed.user.click(within(stale).getByRole("button", { name: "Try again" }));
+    await waitFor(
+      () => expect(stale).toHaveTextContent("The draft is accepted. The report's state is Dismissed."),
+      WAIT,
+    );
+    expect(updateReport).toHaveBeenCalledTimes(1);
+    expect(within(stale).queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(within(stale).getByRole("link", { name: "Open the report" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1 })).toHaveFocus();
+  }, 40_000);
+
+  // Fails when the notice of a resolve that failed leaves with the Learnings tab: its own
+  // link opens Reports, and back on Learnings there would be no "Try again".
+  it("keeps the notice while another tab is open", async () => {
+    vi.mocked(updateReport).mockRejectedValue(conflict409());
+    const { user } = await reviewing();
+    await user.click(accept());
+    const alert = await notice();
+    // The Reports tab opens no report over its list.
+    vi.mocked(getReport).mockResolvedValue({ found: false });
+    await user.click(within(alert).getByRole("link", { name: "Open the report" }));
+    await waitFor(() => selected(/Reports/), WAIT);
+    expect(new URLSearchParams(window.location.search).get("report")).toBe(REPORT_ID);
+    expect(screen.queryByText(STILL_OPEN, { exact: false })).toBeNull();
+
+    await user.click(screen.getByRole("tab", { name: /Learnings/ }));
+    const back = await screen.findByText(STILL_OPEN, { exact: false }, WAIT);
+    expect(back).toHaveTextContent(`${STILL_OPEN} The report changed since it was read.`);
+    // The try the notice offers still resolves the report, at the version it reads.
+    vi.mocked(getReport).mockResolvedValue(filed({ state: "open", version: 4 }));
+    vi.mocked(updateReport).mockResolvedValue(written(5));
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText(RESOLVED_LINE, {}, WAIT)).toBeInTheDocument();
+    expect(vi.mocked(updateReport).mock.calls).toEqual([reference(4), reference(4)]);
+
+    // A resolve that fails while another tab is open leaves its notice too.
+    cleanup();
+    let refuse: (why: unknown) => void = () => {};
+    vi.mocked(updateReport).mockReset();
+    vi.mocked(updateReport).mockReturnValue(new Promise((_done, fail) => (refuse = fail)));
+    const away = await reviewing();
+    await away.user.click(accept());
+    await waitFor(() => expect(updateReport).toHaveBeenCalledTimes(1), WAIT);
+    await away.user.click(screen.getByRole("tab", { name: /Conflicts/ }));
+    await act(async () => refuse(conflict409()));
+    await away.user.click(screen.getByRole("tab", { name: /Learnings/ }));
+    expect(await notice()).toHaveTextContent(`${STILL_OPEN} The report changed since it was read.`);
+    expect(toastError).not.toHaveBeenCalled();
+  }, 40_000);
+
+  // Fails when a notice that changes moves under the notices filed after it.
+  it("keeps each notice in its place while a try runs", async () => {
+    vi.mocked(updateReport).mockRejectedValue(conflict409());
+    let send: ReturnType<typeof useFactResolves>["send"] = async () => false;
+    function Notices() {
+      const resolves = useFactResolves(ORG, "ns-a");
+      send = resolves.send;
+      return <div>{resolves.notices}</div>;
+    }
+    render(<Notices />);
+    for (const reportId of ["rep-1", "rep-2"])
+      await act(async () => void (await send({ reportId, version: 1, key: "k", agent: "loom-curator" })));
+    const order = () =>
+      screen
+        .getAllByRole("link", { name: "Open the report" })
+        .map((link) => new URLSearchParams(link.getAttribute("href")?.split("?")[1]).get("report"));
+    expect(order()).toEqual(["rep-1", "rep-2"]);
+
+    // The read of the try stays out: the first notice is busy, in its place.
+    let read: (value: Awaited<ReturnType<typeof getReport>>) => void = () => {};
+    vi.mocked(getReport).mockReset();
+    vi.mocked(getReport).mockReturnValue(new Promise((done) => (read = done)));
+    const tries = () =>
+      screen.getAllByRole("button", { name: "Try again" }).map((button) => button.getAttribute("aria-disabled"));
+    await userEvent.click(screen.getAllByRole("button", { name: "Try again" })[0]);
+    await waitFor(() => expect(tries()).toContain("true"), WAIT);
+    expect(order()).toEqual(["rep-1", "rep-2"]);
+    expect(tries()).toEqual(["true", null]);
+    // And once the try has ended.
+    await act(async () => read({ found: false }));
+    await screen.findByText("The report is gone.", { exact: false }, WAIT);
+    expect(order()).toEqual(["rep-1", "rep-2"]);
+  }, 30_000);
+
+  // Chaos: the server refuses the resolve. Fails when the acceptance is shown as failed, when
+  // the refusal is hidden, when the reason is not the words of the server's reason code,
+  // when a refusal with no known code hides the server's message, or when "Try again" does
+  // not repeat the call.
+  it("says the report is still open when the resolve is refused", async () => {
+    vi.mocked(updateReport)
+      .mockRejectedValueOnce(
+        refusal(422, "VALIDATION_FAILED", "the newest revision is not accepted", { reason: "not_accepted" }),
+      )
+      .mockRejectedValueOnce(
+        refusal(422, "VALIDATION_FAILED", "the fact is held by a review", { reason: "a_later_rule" }),
+      )
+      .mockResolvedValue(written(5));
+    const { user, container } = await reviewing();
+    const reads = vi.mocked(listLearnings).mock.calls.length;
+    await user.click(accept());
+    const alert = await notice();
+    expect(alert).toHaveTextContent(`${STILL_OPEN} The newest revision is not accepted yet.`);
+    // The acceptance stands: no failure is said of it, and the list is read again.
+    expect(toastError).not.toHaveBeenCalled();
+    expect(toast).not.toHaveBeenCalled();
+    await waitFor(() => expect(vi.mocked(listLearnings).mock.calls.length).toBeGreaterThan(reads), WAIT);
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Accept" })).toBeNull(), WAIT);
+    expect(within(alert).getByRole("link", { name: "Open the report" })).toHaveAttribute(
+      "href",
+      expect.stringContaining(`tab=reports&report=${REPORT_ID}`),
+    );
+    expect(await axeViolations(container)).toEqual([]);
+
+    // A code this build has no words for reads as the server's message.
+    vi.mocked(getReport).mockResolvedValue(filed({ state: "open", version: 4 }));
+    await user.click(within(alert).getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(alert).toHaveTextContent(`${STILL_OPEN} the fact is held by a review.`), WAIT);
+    expect(updateReport).toHaveBeenCalledTimes(2);
+    // A try that leaves its button in the notice leaves the focus on it.
+    expect(within(alert).getByRole("button", { name: "Try again" })).toHaveFocus();
+
+    await user.click(within(alert).getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText(RESOLVED_LINE, {}, WAIT)).toBeInTheDocument();
+    expect(vi.mocked(updateReport).mock.calls).toEqual([reference(4), reference(4), reference(4)]);
+    // The notice leaves when it is dismissed.
+    await user.click(screen.getByRole("button", { name: /dismiss|close/i }));
+    expect(screen.queryByText(RESOLVED_LINE)).toBeNull();
+  }, 40_000);
+
+  // Chaos: the server says to retry later. Fails when the acceptance is shown as failed, when
+  // the notice drops the server's retry line or offers no "Try again", or when a report that
+  // is gone at the next try still offers one.
+  it("says the report is still open on a retry-later answer", async () => {
+    const busy = refusal(503, "OVERLOADED", "not every replica stores a report's reference; retry after the rollout", {
+      category: "capacity",
+      retryable: true,
+      retry_after_s: 30,
+    });
+    vi.mocked(updateReport).mockRejectedValue(busy);
+    const { user } = await reviewing();
+    await user.click(accept());
+    const alert = await notice();
+    // The words the resolve dialog shows for the same answer.
+    expect(alert).toHaveTextContent(`${STILL_OPEN} ${resolveFailureWords(busy, "reference")}`);
+    expect(alert).toHaveTextContent("retry after the rollout");
+    expect(toastError).not.toHaveBeenCalled();
+    expect(within(alert).getByRole("button", { name: "Try again" })).toBeInTheDocument();
+
+    vi.mocked(getReport).mockResolvedValue({ found: false });
+    await user.click(within(alert).getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(alert).toHaveTextContent(`${STILL_OPEN} The report is gone.`), WAIT);
+    expect(within(alert).queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(updateReport).toHaveBeenCalledTimes(1);
+  }, 30_000);
+
+  // Stress: Accept is pressed again while each call is on its way. Fails when a press sends a
+  // second review or a second resolve, or when Accept is available before both have ended.
+  it("sends one review and one resolve when Accept is pressed twice", async () => {
+    type Reviewed = Awaited<ReturnType<typeof reviewLearning>>;
+    let reviewed: (value: Reviewed) => void = () => {};
+    let resolved: (value: ReturnType<typeof written>) => void = () => {};
+    vi.mocked(updateReport).mockReturnValue(new Promise((done) => (resolved = done)));
+    const { user } = await reviewing();
+    vi.mocked(reviewLearning).mockReset();
+    vi.mocked(reviewLearning).mockReturnValue(new Promise((done) => (reviewed = done)));
+
+    await user.dblClick(accept());
+    await waitFor(() => expect(accept()).toHaveAttribute("aria-disabled", "true"), WAIT);
+    expect(accept()).toHaveAccessibleDescription("Wait for the change that is being made.");
+    await user.click(accept());
+    expect(reviewLearning).toHaveBeenCalledTimes(1);
+    expect(updateReport).not.toHaveBeenCalled();
+
+    await act(async () => reviewed({ candidate_id: "candidate-1", new_status: "promoted" } as Reviewed));
+    await waitFor(() => expect(updateReport).toHaveBeenCalledTimes(1), WAIT);
+    // The review is written and the resolve is on its way: Accept still sends nothing.
+    expect(accept()).toHaveAttribute("aria-disabled", "true");
+    await user.dblClick(accept());
+    await act(async () => resolved(written(5)));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(RESOLVED_LINE, "ok"), WAIT);
+    expect(reviewLearning).toHaveBeenCalledTimes(1);
+    expect(updateReport).toHaveBeenCalledTimes(1);
+  }, 30_000);
+
+  // Both calls have ended and the accepted draft is still listed, while the list is read
+  // again. Fails when a press there sends a second review or a second resolve, whose version
+  // is the one read before the first and would read as a report that is still open; fails
+  // when a list read that still holds the draft leaves its decisions unavailable, or offers
+  // to resolve again the report the first resolve closed.
+  it("sends nothing more until the list is read again", async () => {
+    vi.mocked(updateReport).mockResolvedValue(written(5));
+    const { user } = await reviewing();
+    let listed: (value: { rows: LearningEntry[] }) => void = () => {};
+    vi.mocked(listLearnings).mockReturnValue(new Promise((done) => (listed = done)));
+    // What the report reads as once the resolve is written.
+    vi.mocked(getReport).mockResolvedValue(filed({ state: "resolved", version: 5 }));
+
+    await user.click(accept());
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(RESOLVED_LINE, "ok"), WAIT);
+    expect(accept()).toHaveAttribute("aria-disabled", "true");
+    // The review reads its report again, then waits for the list.
+    expect(await screen.findByText("Resolved", {}, WAIT)).toBeInTheDocument();
+    expect(accept()).toHaveAccessibleDescription("Wait for the change that is being made.");
+    await user.click(accept());
+    expect(reviewLearning).toHaveBeenCalledTimes(1);
+    expect(updateReport).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    // A read behind the write still lists the draft: its review takes a decision again,
+    // beside the report as it is now. A resolved report gets no tick and no second resolve.
+    await act(async () => listed({ rows: [served()] }));
+    await waitFor(() => expect(accept()).not.toHaveAttribute("aria-disabled"), WAIT);
+    expect(screen.queryByRole("checkbox", { name: TICK })).toBeNull();
+    await user.click(accept());
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Promoted", "ok"), WAIT);
+    expect(reviewLearning).toHaveBeenCalledTimes(2);
+    expect(updateReport).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("alert")).toBeNull();
   }, 30_000);
 });

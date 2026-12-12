@@ -67,5 +67,6 @@ Approve or reject a pending learning.
 | `promoted_to_knowledge` | `bool` | True when this call upserted the candidate as a knowledge document. |
 | `knowledge_source_uri` | `str` | source_uri the knowledge doc was upserted under (for later knowledge.delete). |
 | `decided_at` | `datetime` | When this call ran (UTC), also on a repeat that changed nothing. |
+| `report_id` | `str` | For an accepted `curator_draft` whose source is a problem report: the report's id. |
 
 <!-- prettier-ignore-end -->
