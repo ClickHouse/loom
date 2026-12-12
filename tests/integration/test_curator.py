@@ -483,8 +483,6 @@ async def test_a_changed_document_is_reported_as_superseded(
     assert await evidence() == {**unchecked, "reason": "missing"}
 
 
-# ---------------------------------------------------------------- a cited document
-
 # ---- a rewrite: the reviewer's own text in place of the draft's ----------------------
 
 REWRITE = "Annual plans are refunded in full for thirty days after the day of purchase."
@@ -912,6 +910,8 @@ async def test_accept_and_rewrite_at_once_leave_one_fact(
         assert len(_versions(ch_client, org, team, entry["memory_key"])) == 1
     assert winners, winners
 
+
+# ---------------------------------------------------------------- a cited document
 
 _HEAD = (
     "SELECT revision, content_sha256, version, title FROM loom.documents FINAL "

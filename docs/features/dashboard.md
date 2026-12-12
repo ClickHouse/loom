@@ -2234,10 +2234,20 @@ check compares words; whether they support the answer is the reviewer's call. Th
 review can be done
 [without the dashboard](../guides/without-the-dashboard.md#what-a-namespace-needs-from-a-person).
 
+**Rewrite** opens the field **Your text**, filled with the drafted answer. **Save
+rewrite** stores that text as the reviewer's own fact, citing the draft's document, and
+closes the draft, whose wording is not served. It is unavailable, with the reason,
+wherever **Accept** is, and while the text is blank, is the draft's own or is longer
+than 2,000 characters. A refusal is shown in the server's words and keeps the text. The
+filter **Rejected or rewritten** lists a rewritten draft as "Rewritten", with its time
+and who decided it, and **Open the fact**; a fact that can no longer be opened reads
+"The fact is no longer stored."
+
 While the report a draft answers is open or taken, the review shows the tick **Resolve
-the report with this fact**, on at first. With it on, **Accept** writes the fact and then
-resolves the report with it, and says "The draft is accepted and the report is
-resolved." When the resolve does not go through, the draft stays accepted and a notice
+the report with this fact**, on at first. With it on, **Accept** or **Save rewrite**
+writes the fact and then resolves the report with it, and says "The draft is accepted
+and the report is resolved." or "The draft is rewritten and the report is resolved."
+When the resolve does not go through, the draft stays accepted or rewritten and a notice
 at the top of the tab says why the report is still open, with **Open the report** and
 **Try again**, which reads the report again first
 ([the review in the dashboard](../architecture/curator.md#the-review-in-the-dashboard)).
