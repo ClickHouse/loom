@@ -38,10 +38,12 @@ export function workerAccountStatusWords(status: string): string {
 }
 
 // What a read of what a server supports answered instead of `ok`: a refusal is about the
-// account asked for, and `unsupported` is an answer the worker could not read.
+// account asked for, `unsupported` is an answer the worker could not read, and only the
+// person asks a busy worker again.
 const CAPABILITY_STATUS_WORDS = new Map([
   ["denied", "Not available for this account"],
   ["unsupported", "This server's answer could not be read."],
+  ["overloaded", "The source worker is busy: try again."],
 ]);
 
 /** The sentence for that read's status; any other word as `workerStatusWords` words it. */

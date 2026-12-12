@@ -127,12 +127,13 @@ describe("the panel of what a server supports", () => {
     expect(within(dialog).queryByRole("button", { name: "Try again" })).toBeNull();
   });
 
-  // Fails when a status loses its shared sentence, shows a row, offers a retry that cannot
-  // help, or offers none where the status says the call may be repeated.
+  // Fails when a status loses its sentence, shows a row, offers a retry that cannot help,
+  // offers none where the status says the call may be repeated, or says a busy worker is
+  // tried again when only the button asks again.
   it.each([
     ["reconnect", "Needs reconnecting: disconnect, then connect your account again.", false],
     ["unavailable", "The source worker is unavailable", false],
-    ["overloaded", "The source worker is busy: it is tried again", true],
+    ["overloaded", "The source worker is busy: try again.", true],
     ["timeout", "The source worker did not answer in time", true],
     // A status a later server sends reads as sent, never as an answer.
     ["quarantined", "quarantined", false],
