@@ -17,8 +17,9 @@ import pytest
 
 from server.code.app.index import denylist as dl
 from server.code.app.index import dependents, gitrepo, ingest, pass_commit, reconcile
-from server.code.app.index.gitrepo import BlobTooLarge, blob_sha, show_file
+from server.code.app.index.gitrepo import BlobTooLarge, show_file
 from server.code.app.index.pass_budget import CodeIngestResult
+from server.code.domain.git_blob import blob_sha
 from server.settings import settings
 from tests.unit.code_fixtures import repo_config
 from tests.unit.test_code_ingest_errors import _StubRepo
