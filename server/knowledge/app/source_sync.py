@@ -153,6 +153,7 @@ from server.knowledge.domain.sources import (
     GDRIVE_MIME_TYPES,
     SYNC_WORKER_ACTOR,
     KnowledgeSource,
+    checks_held_in,
     home,
     include_in,
     is_worker_source,
@@ -357,6 +358,9 @@ class TurnResult:
     checks_released: set[str] = field(default_factory=set)
     # Held files past the record's bound: counted, not recorded.
     checks_held_over: int = 0
+    # The files the source's state holds once the turn is recorded, as its status
+    # counts them (`checks_held_in`): what the pass's result adds up.
+    checks_held_total: int = 0
     # The files `sync_item` handled, so a full and complete turn drops the records of
     # the files it did not see.
     checks_seen: set[str] = field(default_factory=set)
@@ -456,7 +460,8 @@ class PassResult:
     # Sources whose turn ended with a status other than ok or failed outright, plus one
     # for each document's failed extraction try.
     failed: int = 0
-    # Files the turns left recorded as held by a required regression suite.
+    # Files a required regression suite holds in the synced sources once their turns are
+    # recorded: the sum of what each source's status counts.
     checks_held: int = 0
     # Per leg, what it handled and failed: sync turns that ran to an end (mirrored ones
     # included), the documents mining tried, and retirement. Each notes at most one
@@ -853,7 +858,7 @@ def _tally(src: KnowledgeSource, turn: TurnResult, result: PassResult) -> None:
     result.removed += turn.removed
     result.unconverted += turn.unconverted
     result.skipped += turn.skipped
-    result.checks_held += len(turn.checks_held)
+    result.checks_held += turn.checks_held_total
     if turn.cut:
         result.cut_on(turn.pass_bound)
     failed = turn.status != "ok" and not (
@@ -2010,7 +2015,8 @@ def _settle_request(detail: dict[str, Any], turn: TurnResult, now: str, *, again
 
 
 def _record_turn(detail: dict[str, Any], turn: TurnResult, now: str) -> None:
-    """What a turn did, into the sync state `detail` it is written with."""
+    """What a turn did, into the sync state `detail` it is written with; the turn takes
+    back how many files that state holds for a required regression suite."""
     detail.update(
         last_synced_at=now,
         status=turn.status,
@@ -2041,6 +2047,7 @@ def _record_turn(detail: dict[str, Any], turn: TurnResult, now: str) -> None:
             if turn.checks_held_over:
                 detail["checks_held_over"] = turn.checks_held_over
     detail.pop("checks_released", None)  # a turn's own, never stored
+    turn.checks_held_total = checks_held_in(detail)[1]
 
 
 async def mirror_state(src: KnowledgeSource, mirror: str) -> dict[str, str]:

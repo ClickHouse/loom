@@ -36,7 +36,7 @@ async def _write(
     written: dict[str, str] = {}
     deleted: list[str] = []
 
-    async def _bulk(inp: Any) -> Any:
+    async def _bulk(inp: Any, **_kw: Any) -> Any:
         for e in inp.entries:
             written[e.memory_key] = e.value
         return type("O", (), {"written": [], "skipped_blacklisted": [], "stage_ms": {}})()

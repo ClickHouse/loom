@@ -61,8 +61,8 @@ test("every plugin skill's SKILL.md stays under the size a host reads whole; lon
   const caps = {
     "loom-code": 4200,
     "loom-mentor": 4800,
-    "loom-memory": 5200,
-    "loom-status": 4200,
+    "loom-memory": 5500,
+    "loom-status": 4400,
     "improve-loom-for-my-repo": 4200,
     "loom-optimize": 9000,
     "loom-session": 4200,

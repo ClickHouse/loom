@@ -4,9 +4,11 @@ A memory write lands its memory row first; its projections are the rows
 derived from it afterwards — verbatim conversation chunks
 (loom.memory_chunks, written by server/memory/app/chunk_projection.py),
 entity edges, entity triples (with their interval repairs and supersession
-closes) and entity vectors. They are best-effort:
+closes), entity vectors and entity types. They are best-effort:
 a projection that fails is logged to loom.memory_projection_failures and retried
-from server.memory.app.projection_failures, which calls these same writers.
+from server.memory.app.projection_failures, which calls these same writers. Entity
+types are the exception: `write_entity_types` records no replay, since a failure loses
+that write's votes only and an entity keeps its type while another live row gives it.
 """
 
 from __future__ import annotations
@@ -38,6 +40,7 @@ from server.memory.domain.graph_quality import (
 from server.memory.domain.memory_types import is_definition
 from server.memory.domain.temporal_sql import EDGE_HOLDER_SQL, GRAPH_HOLDER_SQL
 from server.memory.domain.triples_follow_rows import SortKey
+from server.memory.store import entity_type_rows
 
 log = logging.getLogger(__name__)
 
@@ -310,6 +313,51 @@ def _row_key(input: Any, result: Any) -> SortKey:
     return SortKey(
         str(input.agent), str(input.user_id), str(input.session_id), str(result.memory_key)
     )
+
+
+async def write_entity_types(
+    input: MemoryBulkSetInput,
+    results: list[_BulkSetResult],
+    types: Mapping[str, Mapping[str, str]],
+    *,
+    ch: Any,
+    entity_map: dict[str, str],
+) -> None:
+    """The `entity_type_rows` of the entries `types` names (memory key -> {entity: an
+    accepted type}): one per entity the entry's row names, as resolved there, with the
+    value the row holds and the row's identity, which the type read checks it by. Mentions
+    that resolve to one entity give it the type of the first by name, so each row a write
+    stores gives each entity one vote."""
+    from server.memory.app.entity_resolution import apply_entity_resolution
+
+    rows: list[dict[str, Any]] = []
+    for entry, result in zip(input.entries, results, strict=True):
+        given = types.get(entry.memory_key)
+        if not given or not result.memory_id:
+            continue
+        named = set(resolved_entity_list(list(entry.entities or []), entity_map))
+        typed: dict[str, str] = {}
+        for entity, entity_type in sorted(given.items()):
+            typed.setdefault(apply_entity_resolution(entity, entity_map), entity_type)
+        key = _row_key(input, result)
+        for resolved, entity_type in typed.items():
+            if resolved in named:
+                rows.append(
+                    {
+                        "org": input.org,
+                        "namespace": input.namespace,
+                        "entity": resolved,
+                        "entity_type": entity_type,
+                        "memory_id": result.memory_id,
+                        "user_id": key.user_id,
+                        "content_sha256": value_sha256(entry),
+                        "agent": key.agent,
+                        "session_id": key.session_id,
+                        "memory_key": key.memory_key,
+                    }
+                )
+    if rows:
+        await entity_type_rows.insert_rows(ch, rows)
 
 
 def edge_row_link(

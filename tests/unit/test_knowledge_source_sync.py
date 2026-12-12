@@ -3956,6 +3956,26 @@ def test_past_500_a_held_file_is_counted_and_not_recorded(
     assert _detail(world)["checks_held_over"] == 1 and len(suite["reads"]) == 1
 
 
+def test_the_pass_counts_the_held_files_the_status_counts(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(source_sync, "CHECKS_HELD_RECORDED", 2)
+    _suite_holds(world, monkeypatch, _uri("doc1"), _uri("doc2"), _uri("doc3"))
+    world.files = [
+        _file("doc1", DOCS, "2026-01-01T00:00:00.000Z"),
+        _file("doc2", DOCS, "2026-01-02T00:00:00.000Z"),
+        _file("doc3", DOCS, "2026-01-03T00:00:00.000Z"),
+    ]
+    # The file past the record's bound is held like the recorded two.
+    assert asyncio.run(source_sync.run_sync()).checks_held == 3
+    # A turn whose listing names no file leaves the three held, and the pass says so.
+    world.requests.clear()
+    result = asyncio.run(source_sync.run_sync())
+    assert [len(_fetches(world, f)) for f in ("doc1", "doc2", "doc3")] == [0, 0, 0]
+    assert sync_of(world.states["decks"]["detail"])["checks_held_total"] == 3
+    assert result.checks_held == 3
+
+
 def test_every_sync_kind_holds_a_checks_refusal() -> None:
     """Fails when a sync kind writes a document where a `CHECKS_REQUIRED` refusal would
     leave its `try` unhandled: the turn would fail on a file an administrator must

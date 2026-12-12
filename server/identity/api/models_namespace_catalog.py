@@ -204,7 +204,8 @@ class NamespaceRegisterOntologyInput(BaseModel):
     kind: _OntologyKind
     # The name the extractor should prefer; registering it again replaces the entry.
     name: str = Field(min_length=1, max_length=200)
-    # Free text on what the name means.
+    # Free text on what the name means; the extraction prompt shows an accepted entity
+    # type's first 160 characters.
     description: str = ""
     # `accepted` names are read by the extractor; `pending` ones are on file only;
     # `tombstoned` retires a name.

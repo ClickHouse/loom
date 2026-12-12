@@ -16,6 +16,7 @@ from bench.bench_namespaces import (
     erase_on_exit,
     erase_on_exit_sync,
     erasure_bodies,
+    forget_bench_namespace,
     gc_command,
     register_bench_namespace,
     register_body,
@@ -242,3 +243,23 @@ def test_register_sync_posts_the_bench_body_and_never_raises() -> None:
         raise RuntimeError("503")
 
     assert not register_bench_namespace_sync(_boom, org="dev", namespace="q", description="d")
+
+
+@pytest.mark.asyncio
+async def test_forget_drops_name_from_exit_erasure() -> None:
+    """A namespace erased on its own is forgotten; the exit block erases only the rest,
+    even when the forgotten name was remembered before the block's other names."""
+    calls: list[dict[str, Any]] = []
+
+    async def _post(path: str, body: dict[str, Any]) -> dict[str, Any]:
+        calls.append(body)
+        return {}
+
+    remember_bench_namespace("dev", "lme-earlier")
+    forget_bench_namespace("dev", "lme-earlier")
+    async with erase_on_exit(_post, org="dev"):
+        remember_bench_namespace("dev", "lme-done")
+        remember_bench_namespace("dev", "lme-left")
+        forget_bench_namespace("dev", "lme-done")
+        forget_bench_namespace("dev", "lme-never-remembered")  # a no-op
+    assert [json.loads(c["scope_value"])["namespaces"] for c in calls] == [["lme-left"]]
