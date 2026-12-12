@@ -384,9 +384,9 @@ def conflict_date(valid_at: datetime | None, valid_to: datetime | None) -> datet
 def later_valid_peers(
     peers: list[ConflictPeer], new_valid_at: datetime | None
 ) -> list[ConflictPeer]:
-    """The contradicted peers whose fact is dated AFTER the new row's.
-    Both dates must be known; a peer or a new row without a `valid_at` falls back to
-    arrival order and is never in this list."""
+    """The contradicted peers whose fact is dated AFTER the new row's (`conflict_date`).
+    Both dates must be known; a peer without a `valid_at`, or a new row with no date,
+    falls back to arrival order and is never in this list."""
     if new_valid_at is None:
         return []
     ref = _as_datetime(new_valid_at)

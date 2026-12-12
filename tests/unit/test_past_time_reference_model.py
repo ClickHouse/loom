@@ -218,25 +218,21 @@ def _model(
     head: Row | None = None
     said: tuple[str, Row] | None = None  # what the key says about `asked` so far
     last_delete: int | None = None
-    below: list[Row] = []  # the versions since the last delete, oldest first
+    older = False  # a version since the last delete came before this one
     for row in seen:
         if row.tombstoned_at is not None:
-            head, said, last_delete, below = None, None, row.version, []
+            head, said, last_delete, older = None, None, row.version, False
             continue
         head = row
         if asked is None:
             continue
         start = start_of(row)[0]
+        unread_below = truncated and last_delete is None
         if start == datetime.min and not row.source_trace.startswith("amend:"):
-            # Unknown: back to a correction's end, else to an older start before the end.
-            for older in reversed(below):
-                if older.source_trace.startswith("amend:"):
-                    start = older.valid_to or datetime.min
-                    break
-                if datetime.min < start_of(older)[0] < (row.valid_to or datetime.max):
-                    start = start_of(older)[0]
-                    break
-        below.append(row)
+            # Unknown: any date before the end for the key's first version, else the end.
+            if older or unread_below:
+                start = row.valid_to or start
+        older = True
         if row.source_trace.startswith("amend:"):
             if row.valid_to is not None and start <= asked < row.valid_to:
                 said = ("holds", row)

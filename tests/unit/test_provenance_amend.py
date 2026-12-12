@@ -130,11 +130,11 @@ async def test_a_correction_keeps_capture_origin_only_for_unchanged_content(
     assert row["capture_origin"] == expected_origin
 
 
-def test_a_copy_of_a_head_that_ended_with_no_known_start_takes_the_spans_end() -> None:
-    """A head that ended with no start known held from an unknown time, so every span
-    ends after its start: the copy above the correction states the span's end as its
-    start. Fails when the copy keeps the head's unknown start, which answers for every
-    date before the head's end and hides the correction."""
+def test_a_copy_of_a_head_that_ended_with_no_known_start_keeps_it() -> None:
+    """A head that ended with no start known held from an unknown time: the copy above
+    the correction keeps that unknown start, which a read of the past starts at the
+    copy's end. Fails when the copy states the span's end as its start, which answers
+    for dates outside the span that the head did not."""
     fact_end = (_START + timedelta(days=20)).replace(tzinfo=None)
     head = MemoryRow(
         memory_id="11111111-1111-1111-1111-111111111111",
@@ -157,5 +157,5 @@ def test_a_copy_of_a_head_that_ended_with_no_known_start_takes_the_spans_end() -
     )
     span_end = _START + timedelta(days=10)
     row, moved = amend._head_copy(head, version=7, end=span_end)
-    assert moved
-    assert row["valid_at"] == span_end
+    assert not moved
+    assert row["valid_at"] is None
