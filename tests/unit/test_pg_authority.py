@@ -284,7 +284,7 @@ def test_a_moves_set_gap_clears_a_commit_to_the_key_it_renames() -> None:
 
     with conflicts.renaming("old"):
         of_the_move = gap_check()
-    # The commit calls it: the keys are the ones of the write that built it.
+    # The keys are read when the check is built.
     assert of_the_move([old])
     assert not gap_check()([old])
 

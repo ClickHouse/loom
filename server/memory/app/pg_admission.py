@@ -219,7 +219,6 @@ def set_gap_check(
     process's copy."""
     from server.memory.app.conflicts import _own_keys, could_be_peer
 
-    # Read here, in the write's own task: the commit calls `check`.
     own = set(_own_keys(memory_key).values())
 
     def check(rows: list[dict[str, Any]]) -> bool:
