@@ -10861,6 +10861,7 @@ type MemoryProposal struct {
 	SameTextKeys   *[]string                       `json:"same_text_keys,omitempty"`
 	SameTextTotal  *int64                          `json:"same_text_total,omitempty"`
 	KeptTags       *[]string                       `json:"kept_tags,omitempty"`
+	Expiring       *bool                           `json:"expiring,omitempty"`
 }
 
 // MemoryProposalDecideInput is the request to memory.proposal_decide.
@@ -10896,29 +10897,34 @@ type MemoryProposalDecision struct {
 
 // MemoryProposalsInput is the request to memory.proposals.
 type MemoryProposalsInput struct {
-	Org        string    `json:"org"`
-	Namespace  string    `json:"namespace"`
-	Prefix     *string   `json:"prefix,omitempty"`
-	Tags       *[]string `json:"tags,omitempty"`
-	MemoryKeys *[]string `json:"memory_keys,omitempty"`
-	Only       *string   `json:"only,omitempty"`
-	Limit      *int64    `json:"limit,omitempty"`
-	Order      *string   `json:"order,omitempty"`
-	Cursor     *string   `json:"cursor,omitempty"`
-	CountOnly  *bool     `json:"count_only,omitempty"`
-	Mine       *bool     `json:"mine,omitempty"`
+	Org           string           `json:"org"`
+	Namespace     string           `json:"namespace"`
+	Prefix        *string          `json:"prefix,omitempty"`
+	Tags          *[]string        `json:"tags,omitempty"`
+	MemoryKeys    *[]string        `json:"memory_keys,omitempty"`
+	Only          *string          `json:"only,omitempty"`
+	Limit         *int64           `json:"limit,omitempty"`
+	Order         *string          `json:"order,omitempty"`
+	Cursor        *string          `json:"cursor,omitempty"`
+	CountOnly     *bool            `json:"count_only,omitempty"`
+	Mine          *bool            `json:"mine,omitempty"`
+	OfferedBefore Optional[string] `json:"offered_before,omitempty"`
+	Corrected     *bool            `json:"corrected,omitempty"`
 }
 
 // MemoryProposalsOutput is the response from memory.proposals.
 type MemoryProposalsOutput struct {
-	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored    *bool              `json:"mirrored,omitempty"`
-	Degraded    *[]string          `json:"degraded,omitempty"`
-	Proposals   *[]MemoryProposal  `json:"proposals,omitempty"`
-	Total       *int64             `json:"total,omitempty"`
-	NextCursor  *string            `json:"next_cursor,omitempty"`
-	Policy      *ProposalPolicy    `json:"policy,omitempty"`
+	IgnoredArgs    *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean     *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored       *bool              `json:"mirrored,omitempty"`
+	Degraded       *[]string          `json:"degraded,omitempty"`
+	Proposals      *[]MemoryProposal  `json:"proposals,omitempty"`
+	Total          *int64             `json:"total,omitempty"`
+	NextCursor     *string            `json:"next_cursor,omitempty"`
+	Policy         *ProposalPolicy    `json:"policy,omitempty"`
+	Expiring3D     *int64             `json:"expiring_3d,omitempty"`
+	Corrected7D    *int64             `json:"corrected_7d,omitempty"`
+	CaptureTTLDays *int64             `json:"capture_ttl_days,omitempty"`
 }
 
 // MemoryProvenanceInput is the request to memory.provenance.
@@ -11692,6 +11698,7 @@ type MemorySetFromMessagesInput struct {
 	CoverageSweep          Optional[bool]                       `json:"coverage_sweep,omitempty"`
 	AgentLearnings         Optional[bool]                       `json:"agent_learnings,omitempty"`
 	Proposed               *bool                                `json:"proposed,omitempty"`
+	ExpireOfferedBefore    Optional[string]                     `json:"expire_offered_before,omitempty"`
 	PipelineSteps          *[]map[string]json.RawMessage        `json:"pipeline_steps,omitempty"`
 	ValidAt                Optional[string]                     `json:"valid_at,omitempty"`
 	Defer                  *bool                                `json:"defer,omitempty"`

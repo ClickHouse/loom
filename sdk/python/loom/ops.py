@@ -21494,6 +21494,8 @@ class MemoryProposalsInput(TypedDict, total=False):
     cursor: NotRequired[str]
     count_only: NotRequired[bool]
     mine: NotRequired[bool]
+    offered_before: NotRequired[Optional[str]]
+    corrected: NotRequired[bool]
 
 
 class MemoryProposalsBody(TypedDict, total=False):
@@ -21508,6 +21510,8 @@ class MemoryProposalsBody(TypedDict, total=False):
     cursor: NotRequired[str]
     count_only: NotRequired[bool]
     mine: NotRequired[bool]
+    offered_before: NotRequired[Optional[str]]
+    corrected: NotRequired[bool]
 
 
 class MemoryProposalsOutput(TypedDict, total=False):
@@ -21515,6 +21519,9 @@ class MemoryProposalsOutput(TypedDict, total=False):
     total: NotRequired[int]
     next_cursor: NotRequired[str]
     policy: NotRequired["ProposalPolicy"]
+    expiring_3d: NotRequired[int]
+    corrected_7d: NotRequired[int]
+    capture_ttl_days: NotRequired[int]
 
 
 class MemoryProposal(TypedDict, total=False):
@@ -21547,6 +21554,7 @@ class MemoryProposal(TypedDict, total=False):
     same_text_keys: NotRequired[list[str]]
     same_text_total: NotRequired[int]
     kept_tags: NotRequired[list[str]]
+    expiring: NotRequired[bool]
 
 
 class ProposalAdviceReason(TypedDict, total=False):
@@ -22574,6 +22582,7 @@ class MemorySetFromMessagesInput(TypedDict, total=False):
     coverage_sweep: NotRequired[Optional[bool]]
     agent_learnings: NotRequired[Optional[bool]]
     proposed: NotRequired[bool]
+    expire_offered_before: NotRequired[Optional[str]]
     pipeline_steps: NotRequired[list[dict[str, Any]]]
     valid_at: NotRequired[Optional[str]]
     defer: NotRequired[bool]
@@ -22617,6 +22626,7 @@ class MemorySetFromMessagesBody(TypedDict, total=False):
     coverage_sweep: NotRequired[Optional[bool]]
     agent_learnings: NotRequired[Optional[bool]]
     proposed: NotRequired[bool]
+    expire_offered_before: NotRequired[Optional[str]]
     pipeline_steps: NotRequired[list[dict[str, Any]]]
     valid_at: NotRequired[Optional[str]]
     defer: NotRequired[bool]

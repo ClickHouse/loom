@@ -10441,6 +10441,8 @@ export interface MemoryProposalsInput {
   cursor?: string;
   count_only?: boolean;
   mine?: boolean;
+  offered_before?: string | null;
+  corrected?: boolean;
 }
 
 export interface MemoryProposal {
@@ -10473,6 +10475,7 @@ export interface MemoryProposal {
   same_text_keys?: string[];
   same_text_total?: number;
   kept_tags?: string[];
+  expiring?: boolean;
 }
 
 export interface ProposalAdviceReason {
@@ -10509,6 +10512,9 @@ export interface MemoryProposalsOutput {
   total?: number;
   next_cursor?: string;
   policy?: ProposalPolicy;
+  expiring_3d?: number;
+  corrected_7d?: number;
+  capture_ttl_days?: number;
 }
 
 export interface MemoryProvenanceInput {
@@ -11129,6 +11135,7 @@ export interface MemorySetFromMessagesInput {
   coverage_sweep?: boolean | null;
   agent_learnings?: boolean | null;
   proposed?: boolean;
+  expire_offered_before?: string | null;
   pipeline_steps?: Array<Record<string, unknown>>;
   valid_at?: string | null;
   defer?: boolean;

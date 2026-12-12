@@ -4929,6 +4929,20 @@
           "type": "number",
           "description": "Seconds a namespace's calibration row is cached, so a row written on another replica serves here within it."
         },
+        "memory_capture_proposal_cap": {
+          "default": 30,
+          "maximum": 1000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Offered session memories one writer keeps waiting in a namespace: past it the oldest are rejected as `backlog` at the next capture, and past three times it the oldest of all waiting ones. A deployment setting, not a namespace one."
+        },
+        "memory_capture_proposal_ttl_days": {
+          "default": 14,
+          "maximum": 365,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Days a session memory waiting for its writer's review (capture review) is kept once it has been offered to them; older offered ones are rejected as `expired` at the writer's next capture. A deployment setting, not a namespace one."
+        },
         "memory_capture_structured_answers": {
           "default": true,
           "type": "boolean",

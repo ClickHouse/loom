@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -35,6 +36,7 @@ from server.memory.app import capture_review, proposal_citations, proposal_sourc
 from server.memory.app.conflicts_ops import forget_review_counts
 from server.memory.app.provenance import deciding_actor
 from server.memory.domain import memory_stage, proposal_advice
+from server.memory.domain.capture_review import DAY_SECONDS, epoch_seconds, expiring_before
 from server.memory.domain.delete_marks import copy_rule_of
 from server.memory.domain.proposal_policy import ProposalPolicy
 from server.memory.domain.trust import hash_is_set
@@ -143,14 +145,89 @@ async def _captures(input: MemoryProposalsInput, me: str) -> str | None:
     return await capture_review.captures_of(input.org, input.namespace, me)
 
 
-async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposalsOutput:
+def _expiring_cutoff(input: MemoryProposalsInput) -> int:
+    """For a `mine` listing, the epoch second before which a waiting capture last written
+    is dropped by the expiry rule within 3 days (`capture_review.expiring_before`); 0, so
+    none is expiring, for any other listing or with no `offered_before`."""
+    if not input.mine:
+        return 0
+    return expiring_before(
+        epoch_seconds(input.offered_before),
+        now=epoch_seconds(_now()),
+        ttl_days=settings.memory_capture_proposal_ttl_days,
+    )
+
+
+async def _count(
+    ch: Any,
+    input: MemoryProposalsInput,
+    asked_keys: list[str],
+    scope: ReadFilters,
+    me: str,
+    visible_to: str | None,
+) -> MemoryProposalsOutput:
+    """The `count_only` answer. Of a listing of every proposal: the pending ones the caller
+    sees. Of a `mine` listing: the captures it holds (`total`), those the expiry rule drops
+    within 3 days (`expiring_3d`), and with `corrected` those deleted in the last 7 days
+    (`corrected_7d`), read beside the first."""
     from server.memory.app import proposals as _p
 
-    # Checked here, after the namespace grant, so a caller outside it is refused first.
+    if not input.mine:
+        return MemoryProposalsOutput(
+            total=await proposals_repo.count_pending(
+                ch,
+                input.org,
+                input.namespace,
+                prefix=input.prefix,
+                tags=input.tags,
+                keys=asked_keys,
+                scope=scope,
+                visible_to=visible_to,
+            ),
+            policy=await _p.policy_for(input.org, input.namespace, ch=ch),
+        )
+    captures_of = await capture_review.captures_of(input.org, input.namespace, me)
+    waiting = proposals_repo.count_captures(
+        ch,
+        input.org,
+        input.namespace,
+        prefix=input.prefix,
+        tags=input.tags,
+        keys=asked_keys,
+        scope=scope,
+        captures_of=captures_of,
+        expiring_before=_expiring_cutoff(input),
+    )
+    if input.corrected:
+        since = epoch_seconds(_now()) - 7 * DAY_SECONDS
+        deleted = proposals_repo.count_deleted_captures(
+            ch, input.org, input.namespace, scope=scope, captures_of=captures_of, since=since
+        )
+        (total, expiring), corrected = await asyncio.gather(waiting, deleted)
+    else:
+        (total, expiring), corrected = await waiting, 0
+    return MemoryProposalsOutput(
+        total=total,
+        expiring_3d=expiring,
+        corrected_7d=corrected,
+        capture_ttl_days=settings.memory_capture_proposal_ttl_days,
+        policy=await _p.policy_for(input.org, input.namespace, ch=ch),
+    )
+
+
+def _refuse_a_paged_count(input: MemoryProposalsInput) -> None:
+    """A count counts every pending proposal: it takes no `only` and no cursor."""
     if input.count_only and input.only:
         raise ValidationError("count_only counts every pending proposal; leave `only` empty")
     if input.count_only and input.cursor:
         raise ValidationError("count_only counts every pending proposal; send no cursor")
+
+
+async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposalsOutput:
+    from server.memory.app import proposals as _p
+
+    # Checked here, after the namespace grant, so a caller outside it is refused first.
+    _refuse_a_paged_count(input)
     # The keys travel as one bound parameter, which ClickHouse refuses past its field limit.
     asked_keys = _asked_keys(input)
     if not ch_params.fits(asked_keys):
@@ -165,20 +242,7 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
     # the namespace is the caller's own.
     visible_to = await capture_review.visible_to(input.org, input.namespace)
     if input.count_only:
-        return MemoryProposalsOutput(
-            total=await proposals_repo.count_pending(
-                ch,
-                input.org,
-                input.namespace,
-                prefix=input.prefix,
-                tags=input.tags,
-                keys=asked_keys,
-                scope=scope,
-                captures_of=await _captures(input, me),
-                visible_to=visible_to,
-            ),
-            policy=await _p.policy_for(input.org, input.namespace, ch=ch),
-        )
+        return await _count(ch, input, asked_keys, scope, me, visible_to)
     # Before any read of proposals: a cursor that does not verify reads no page.
     bound = _cursor_scope(input, scope, asked_keys, me)
     after = decode_bound_cursor(input.cursor, bound) if input.cursor else None
@@ -200,6 +264,7 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
     policy = await _p.policy_for(input.org, input.namespace, ch=ch)
     rows, counts, left_over = await _page_rows(ch, input, located, policy, scope)
     usage = await _usage_counts(ch, input.org, input.namespace, [str(r["mid"]) for r in rows])
+    expiring_cut = _expiring_cutoff(input)
     # Each proposal beside the version its row was located at.
     kept: list[tuple[MemoryProposal, int]] = []
     # Each row's stored hash by memory id: the checks of a high row are read with the
@@ -244,6 +309,8 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
                 if input.mine
                 else []
             ),
+            # Last written before the cutoff: the expiry rule drops it within 3 days.
+            expiring=int(r.get("updated") or 0) < expiring_cut,
         )
         kept.append((proposal, int(r["version"])))
     # The text is read for the rows this answer returns; a high value is readable by key
@@ -294,6 +361,7 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
         total=len(located),
         policy=policy,
         next_cursor=_next_cursor(bound, located, rows, left_over=left_over, cap=cap),
+        capture_ttl_days=settings.memory_capture_proposal_ttl_days if input.mine else 0,
     )
 
 
