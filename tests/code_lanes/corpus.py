@@ -194,8 +194,8 @@ LANES: tuple[Lane, ...] = (
         "whatever their case; a `use` resolves by guessing PSR-4's path, without the "
         "autoload map, so a class from a package the repository does not hold resolves to "
         "nothing, unless a file named after the end of its name is in the importing file's "
-        "directory or an ancestor; the Laravel route registrations and Symfony route attributes derive "
-        "no facet",
+        "directory or an ancestor; the Laravel route registrations and Symfony route "
+        "attributes derive no facet",
     ),
     Lane("prisma/", "prisma", "models, relations, an enum and attributes of the vendored schema"),
     Lane("proto/", "proto", "a package, an import, messages, an enum, a service and its RPCs"),

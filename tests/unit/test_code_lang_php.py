@@ -377,6 +377,20 @@ def test_use_function_and_const_drop_the_last_segment() -> None:
     ]
 
 
+def test_a_use_name_is_kept_while_it_stays_under_256_characters() -> None:
+    fits, over = "A" * 250, "B" * 251
+    src = f"<?php\nuse {fits}\\{{Cccc}};\nuse {over}\\{{Cccc}};\nuse {'D' * 255}, {'E' * 256};\n"
+    assert parse_php("a.php", src.encode()).includes == [f"{fits}\\Cccc", "D" * 255]
+
+
+def test_a_name_of_more_than_16_segments_names_no_file() -> None:
+    path = "/".join(["A"] * 16) + ".php"
+    deep = "\\".join(["A"] * 16)
+    assert resolve_imports("x.php", [deep], {path}) == [path]
+    # the 17-segment name's second rung is the same path, but the name is refused whole
+    assert resolve_imports("x.php", [f"{deep}\\A"], {path}) == []
+
+
 def test_require_once_beside_the_file_resolves() -> None:
     src = (
         b"<?php\nrequire_once __DIR__ . '/../lib/helpers.php';\n"

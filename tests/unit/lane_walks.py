@@ -226,6 +226,12 @@ def _rust_parse(text: str) -> object:
     return parse_rust("src/lib.rs", text.encode()).includes
 
 
+def _php_parse(text: str) -> object:
+    from server.code.domain.extract.lang_php import parse_php
+
+    return parse_php("a.php", text.encode()).includes
+
+
 def _edges(
     path: str, table_size: int = 0, context: dict[str, object] | None = None, own: bool = False
 ) -> Callable[[str], object]:
@@ -333,6 +339,10 @@ def _wanted(lane: str) -> Callable[[str], object]:
             return lang_rust.wanted_paths("src/a/b.rs", specs)
         if lane == "go":
             return lang_go.go_wanted_paths(specs, [("m", "")])
+        if lane == "php":
+            from server.code.domain.extract import lang_php
+
+            return lang_php.wanted_paths("a/b/c.php", specs)
         if lane == "thrift":
             from server.code.domain.extract import lang_thrift
 
@@ -442,6 +452,12 @@ WALKS: list[tuple[str, Callable[[str], object], Callable[[int], str]]] = [
     ("typescript-imports", _wanted("typescript"), _numbered("./m{}\n")),
     ("rust-uses", _wanted("rust"), _numbered("crate::m{}\n")),
     ("rust-long-use", _wanted("rust"), _run("", "a::")),
+    ("php-long-use", _wanted("php"), _run("", "A\\")),
+    (
+        "php-long-use-prefix",
+        _php_parse,
+        lambda n: "<?php use " + "A\\" * (n // 6) + "A\\{" + _numbered("B{},")(n // 2) + "C};\n",
+    ),
     ("go-imports", _wanted("go"), _numbered("m/p{}\n")),
     ("proto-imports", _wanted("proto"), _numbered("p{}.proto\n")),
     ("thrift-includes", _wanted("thrift"), _numbered("t{}.thrift\n")),

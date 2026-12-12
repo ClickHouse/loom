@@ -86,6 +86,13 @@ _RECEIVER_NOISE: frozenset[str] = frozenset(
 _OWN_CLASS = frozenset({"static", "self", "parent"})
 # a path joined to one of these is relative to the file's own directory
 _FILE_DIRS = frozenset({"__DIR__", "dirname(__FILE__)"})
+# a group's prefix repeats in every name it holds: a long prefix times many names is a copy
+# each
+# not a setting: it bounds what a crafted file costs, and changing it changes the stored rows
+_MAX_USE_CHARS = 256
+# the PSR-4 guess tries a rung per segment under every base; no namespace runs this deep
+# not a setting, for the same reason as `_MAX_USE_CHARS`
+_MAX_NAME_SEGMENTS = 16
 
 _TYPE_KINDS: dict[str, str] = {
     "class_declaration": KIND_CLASS,
@@ -220,12 +227,15 @@ class _PhpWalk(LaneWalk):
     def _use(self, node: Any) -> None:
         """One specifier per imported name, its namespace prefix joined in a group
         (`use App\\Models\\{Order, Line}`); a function or a constant's file is its
-        namespace's, the name minus its last segment."""
+        namespace's, the name minus its last segment. A joined name of `_MAX_USE_CHARS` or
+        more is dropped."""
         group = node.child_by_field_name("body")
         prefix = ""
         if group is not None:
             ns = next((c for c in node.named_children if c.type == "namespace_name"), None)
             prefix = f"{self.text(ns)}\\" if ns is not None else ""
+            if len(prefix) >= _MAX_USE_CHARS:
+                return
             clauses = group.named_children
         else:
             clauses = node.named_children
@@ -233,7 +243,10 @@ class _PhpWalk(LaneWalk):
         for clause in clauses:
             if clause.type != "namespace_use_clause" or not clause.named_children:
                 continue
-            fqn = (prefix + self.text(clause.named_children[0])).lstrip("\\")
+            name = self.text(clause.named_children[0])
+            if len(prefix) + len(name) >= _MAX_USE_CHARS:
+                continue
+            fqn = (prefix + name).lstrip("\\")
             if whole is not None or clause.child_by_field_name("type") is not None:
                 fqn = fqn.rpartition("\\")[0]
             if fqn:
@@ -293,13 +306,16 @@ def _candidates(from_path: str, spec: str) -> list[str]:
     (`app/Models/Order.php`), then the same with 1, 2 … leading segments dropped
     (`Models/Order.php`, `models/Order.php`, `Order.php`), each under the file's directory,
     each ancestor and the root. The most segments kept come first: the longer the path
-    that matches, the more of the name it confirms. A name holds neither `/` nor `.`."""
+    that matches, the more of the name it confirms. A name holds neither `/` nor `.`; one
+    of more than `_MAX_NAME_SEGMENTS` segments names nothing."""
     if "/" in spec or "." in spec:
         if spec.startswith(("./", "../")):
             rel = posixpath.normpath(posixpath.join(posixpath.dirname(from_path), spec))
             return [] if rel.startswith("..") else [rel]
         return [] if spec.startswith("/") else ancestor_candidates(from_path, spec)
     parts = [p for p in spec.split("\\") if p]
+    if len(parts) > _MAX_NAME_SEGMENTS:
+        return []
     bases = (*ancestor_dirs(from_path), "")
     out: dict[str, None] = {}
     for k in range(len(parts)):
