@@ -23,6 +23,7 @@ from server.knowledge.domain.sources import REPO_DOCUMENTS_ACTOR, SYNC_WORKER_AC
 from server.knowledge.store import chunks as knowledge_repo
 from server.knowledge.store import documents as documents_repo
 from server.memory.domain.provenance import pipeline_actor
+from tests.unit.source_claims_fake import FakeLeases
 from tests.unit.test_document_row_builder import _capture_inserts, _doc, _FakeEmbedder
 
 # The single-document writes, each with its input model.
@@ -36,6 +37,12 @@ RESAVES = pytest.mark.parametrize(
 )
 
 WORKER_DOC = {"actor": SYNC_WORKER_ACTOR, "tags": ["source:decks", "team:db"], "blob_path": ""}
+
+
+@pytest.fixture(autouse=True)
+def claims(monkeypatch: pytest.MonkeyPatch) -> FakeLeases:
+    """Source claims in memory: every document write takes its sources'."""
+    return FakeLeases.install(monkeypatch)
 
 
 def _prior(monkeypatch: pytest.MonkeyPatch, **over: Any) -> None:

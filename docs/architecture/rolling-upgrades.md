@@ -4634,6 +4634,20 @@ full stop covers it.
      N's side, and the mixed-version gate does not check this rule
      ([scoped memories](memory-architecture.md#scoped-memories)).
 
+235. **Knowledge writes take their source's claim** (no migration): N's
+     `knowledge.add`, `upsert`, `bulk_add`, `delete`, `bulk_delete`, `update_metadata`
+     and `dedup_resolve`, a source worker's row-only rewrite of a copy and a mirror's
+     rewrite of its permission lists hold `knowledge-source:{org}:{namespace}:{source_uri}`
+     from their read of the source to their last insert. N-1's ingests, restores, moves,
+     dataset approvals and metadata edits of ingested documents take the same key, so N
+     and N-1 exclude each other there. N-1's other writes take none: while it serves, one
+     can land between an N write's read and its insert, and under the ClickHouse
+     authority two writes can number one revision; once no N-1 replica writes, neither
+     happens. N keeps the checks that cover such a write: a write's look for a newer
+     delete once its row is in, and a delete's second look at its address's chunks. N's
+     answers of these ops carry `outcome`, `revision`, `written` and `conflict`
+     (`outcomes` on `bulk_add`), which N-1's lack.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

@@ -6759,6 +6759,10 @@ type KnowledgeAddOutput struct {
 	DidYouMean     *map[string]string `json:"did_you_mean,omitempty"`
 	Mirrored       *bool              `json:"mirrored,omitempty"`
 	Degraded       *[]string          `json:"degraded,omitempty"`
+	Outcome        string             `json:"outcome"`
+	Revision       int64              `json:"revision"`
+	Written        bool               `json:"written"`
+	Conflict       *bool              `json:"conflict,omitempty"`
 	DocID          string             `json:"doc_id"`
 	ChunksCreated  int64              `json:"chunks_created"`
 	EmbeddingModel string             `json:"embedding_model"`
@@ -6780,15 +6784,16 @@ type KnowledgeBulkAddInput struct {
 
 // KnowledgeBulkAddOutput is the response from knowledge.bulk_add.
 type KnowledgeBulkAddOutput struct {
-	IgnoredArgs           *[]string                  `json:"ignored_args,omitempty"`
-	DidYouMean            *map[string]string         `json:"did_you_mean,omitempty"`
-	Mirrored              *bool                      `json:"mirrored,omitempty"`
-	Degraded              *[]string                  `json:"degraded,omitempty"`
-	Written               []KnowledgeBulkEntryResult `json:"written"`
-	Unchanged             *[]string                  `json:"unchanged,omitempty"`
-	SkippedChecksRequired *[]DocumentChecksHeld      `json:"skipped_checks_required,omitempty"`
-	EmbeddingModel        string                     `json:"embedding_model"`
-	EmbeddingDim          int64                      `json:"embedding_dim"`
+	IgnoredArgs           *[]string                   `json:"ignored_args,omitempty"`
+	DidYouMean            *map[string]string          `json:"did_you_mean,omitempty"`
+	Mirrored              *bool                       `json:"mirrored,omitempty"`
+	Degraded              *[]string                   `json:"degraded,omitempty"`
+	Written               []KnowledgeBulkEntryResult  `json:"written"`
+	Unchanged             *[]string                   `json:"unchanged,omitempty"`
+	SkippedChecksRequired *[]DocumentChecksHeld       `json:"skipped_checks_required,omitempty"`
+	Outcomes              []KnowledgeBulkEntryOutcome `json:"outcomes"`
+	EmbeddingModel        string                      `json:"embedding_model"`
+	EmbeddingDim          int64                       `json:"embedding_dim"`
 }
 
 // KnowledgeBulkDeleteInput is the request to knowledge.bulk_delete.
@@ -6824,6 +6829,16 @@ type KnowledgeBulkEntry struct {
 	Metadata         *map[string]json.RawMessage `json:"metadata,omitempty"`
 	SourceLink       Optional[string]            `json:"source_link,omitempty"`
 	SourceModifiedAt Optional[string]            `json:"source_modified_at,omitempty"`
+}
+
+// KnowledgeBulkEntryOutcome is a model used by Loom operations.
+type KnowledgeBulkEntryOutcome struct {
+	SourceURI string                          `json:"source_uri"`
+	Outcome   string                          `json:"outcome"`
+	Revision  int64                           `json:"revision"`
+	Written   bool                            `json:"written"`
+	Conflict  *bool                           `json:"conflict,omitempty"`
+	Refused   Optional[KnowledgeEntryRefusal] `json:"refused,omitempty"`
 }
 
 // KnowledgeBulkEntryResult is a model used by Loom operations.
@@ -7093,6 +7108,10 @@ type KnowledgeDeleteOutput struct {
 	DidYouMean       *map[string]string `json:"did_you_mean,omitempty"`
 	Mirrored         *bool              `json:"mirrored,omitempty"`
 	Degraded         *[]string          `json:"degraded,omitempty"`
+	Outcome          string             `json:"outcome"`
+	Revision         int64              `json:"revision"`
+	Written          bool               `json:"written"`
+	Conflict         *bool              `json:"conflict,omitempty"`
 	Deleted          bool               `json:"deleted"`
 	ChunksTombstoned int64              `json:"chunks_tombstoned"`
 }
@@ -7102,6 +7121,12 @@ type KnowledgeDocCluster struct {
 	ContentSHA256 string                        `json:"content_sha256"`
 	DocCount      int64                         `json:"doc_count"`
 	Docs          *[]map[string]json.RawMessage `json:"docs,omitempty"`
+}
+
+// KnowledgeEntryRefusal is a model used by Loom operations.
+type KnowledgeEntryRefusal struct {
+	Code   string  `json:"code"`
+	Reason *string `json:"reason,omitempty"`
 }
 
 // KnowledgeFormat is a model used by Loom operations.
@@ -8796,6 +8821,10 @@ type KnowledgeUpdateMetadataOutput struct {
 	DidYouMean      *map[string]string `json:"did_you_mean,omitempty"`
 	Mirrored        *bool              `json:"mirrored,omitempty"`
 	Degraded        *[]string          `json:"degraded,omitempty"`
+	Outcome         string             `json:"outcome"`
+	Revision        int64              `json:"revision"`
+	Written         bool               `json:"written"`
+	Conflict        *bool              `json:"conflict,omitempty"`
 	Updated         bool               `json:"updated"`
 	Title           *string            `json:"title,omitempty"`
 	Description     *string            `json:"description,omitempty"`
@@ -8829,6 +8858,10 @@ type KnowledgeUpsertOutput struct {
 	DidYouMean          *map[string]string `json:"did_you_mean,omitempty"`
 	Mirrored            *bool              `json:"mirrored,omitempty"`
 	Degraded            *[]string          `json:"degraded,omitempty"`
+	Outcome             string             `json:"outcome"`
+	Revision            int64              `json:"revision"`
+	Written             bool               `json:"written"`
+	Conflict            *bool              `json:"conflict,omitempty"`
 	DocID               string             `json:"doc_id"`
 	ChunksCreated       int64              `json:"chunks_created"`
 	ChunksSuperseded    int64              `json:"chunks_superseded"`

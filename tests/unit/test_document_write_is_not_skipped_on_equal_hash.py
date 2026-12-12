@@ -27,6 +27,7 @@ from server.knowledge.app import writes as kh
 from server.knowledge.store import chunks as knowledge_repo
 from tests.unit import test_knowledge_ingest as ingest_case
 from tests.unit import test_source_worker_ops as worker_case
+from tests.unit.source_claims_fake import FakeLeases
 from tests.unit.test_document_row_builder import _doc
 from tests.unit.test_knowledge_ingest import world as ingest_world  # noqa: F401 — a fixture
 from tests.unit.test_knowledge_writes import _Store
@@ -37,6 +38,12 @@ STORED = "body text"
 # The same words: only the spacing and the line breaks differ.
 RESPACED = "  body\t  text\r\n"
 PRIOR_REVISION = 3
+
+
+@pytest.fixture(autouse=True)
+def claims(monkeypatch: pytest.MonkeyPatch) -> FakeLeases:
+    """Source claims in memory: every document write takes its sources'."""
+    return FakeLeases.install(monkeypatch)
 
 
 def _prior() -> Any:

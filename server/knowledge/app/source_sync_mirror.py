@@ -37,7 +37,7 @@ from server.clients._checked_access import Credential
 from server.code.app.index.pass_budget import PassBudget
 from server.core.ch import sequential_reads
 from server.core.pg_lease import PublicationPending
-from server.knowledge.app import document_gate, mirrors, private_sync
+from server.knowledge.app import document_gate, mirrors, private_sync, source_claims
 from server.knowledge.app import source_gdrive_items as gdrive_items
 from server.knowledge.app import source_sync as sync
 from server.knowledge.domain import access_list
@@ -329,9 +329,11 @@ async def _file_access(
 
 async def _write_lists(src: KnowledgeSource, lists: dict[str, access_list.AccessList]) -> bool:
     """Write each stored document's new list as a new row with everything else as it
-    was: its chunks are kept, so nothing is embedded again. False when a document is
-    no longer this source's (a guard: this turn is its addresses' only writer), so its
-    list stays as it was."""
+    was: its chunks are kept, so nothing is embedded again. The rows are read and
+    written under the documents' claims, held together. False when a document is no
+    longer this source's (a guard: this turn is its addresses' only writer), or when
+    another write holds a document's claim, so the lists stay as they were for the
+    next turn to write."""
     if not lists:
         return True
     if len(lists) > _REWRITE_BATCH:
@@ -343,29 +345,41 @@ async def _write_lists(src: KnowledgeSource, lists: dict[str, access_list.Access
             )
         return complete
     pass_context.check_stop()
-    with sequential_reads():  # a replica behind the last write would carry old content
-        found = await documents.get_many_by_uris(src.org, src.mirror, list(lists))
-    docs = [d for d in found if sync.ours(src, d)]
-    if docs:
-        await sync.require_current(src)
-        rows = [
-            documents.build_document_row(
-                d,
-                version=documents.version_past(d.version),
-                access_json=access_list.to_json(lists[d.source_uri]),
-            )
-            for d in docs
-        ]
-        # Each row holds its head's title and text, so the read admits every one.
-        admission = await document_gate.admit(
-            src.org, src.mirror, [(str(r["source_uri"]), str(r["content_sha256"])) for r in rows]
-        )
-        async with sync.publication_guard(src):
-            with contextlib.suppress(PublicationPending):  # committed; the worker publishes it
-                await documents.insert_many(
-                    rows, admission=admission, over={d.source_uri: d.version for d in docs}
-                )
+    async with source_claims.claim_sources(src.org, src.mirror, list(lists)) as held:
+        if not held:
+            return False
+        with sequential_reads():  # a replica behind the last write would carry old content
+            found = await documents.get_many_by_uris(src.org, src.mirror, list(lists))
+        docs = [d for d in found if sync.ours(src, d)]
+        if docs:
+            await _rewrite_lists(src, docs, lists)
     return len(docs) == len(found)
+
+
+async def _rewrite_lists(
+    src: KnowledgeSource,
+    docs: list[documents.DocumentRow],
+    lists: dict[str, access_list.AccessList],
+) -> None:
+    """Each of `docs` again with its new list, over itself, in one commit."""
+    await sync.require_current(src)
+    rows = [
+        documents.build_document_row(
+            d,
+            version=documents.version_past(d.version),
+            access_json=access_list.to_json(lists[d.source_uri]),
+        )
+        for d in docs
+    ]
+    # Each row holds its head's title and text, so the read admits every one.
+    admission = await document_gate.admit(
+        src.org, src.mirror, [(str(r["source_uri"]), str(r["content_sha256"])) for r in rows]
+    )
+    async with sync.publication_guard(src):
+        with contextlib.suppress(PublicationPending):  # committed; the worker publishes it
+            await documents.insert_many(
+                rows, admission=admission, over={d.source_uri: d.version for d in docs}
+            )
 
 
 __all__ = ["PERMISSIONS_PACE_S", "turn"]

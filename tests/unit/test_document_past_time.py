@@ -37,11 +37,18 @@ from server.knowledge.store import documents as documents_store
 from server.knowledge.store import past_time as past_store
 from server.knowledge.store.documents import DocumentRow, RevisionHead
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit.source_claims_fake import FakeLeases
 from tests.unit.withheld_copies import withhold
 
 ORG, NS, URI = "acme", "team", "notes/plan.md"
 TODAYS, EARLIER = "model-now", "model-before"
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+
+
+@pytest.fixture(autouse=True)
+def claims(monkeypatch: pytest.MonkeyPatch) -> FakeLeases:
+    """Source claims in memory: every document write takes its sources'."""
+    return FakeLeases.install(monkeypatch)
 
 
 @pytest.fixture

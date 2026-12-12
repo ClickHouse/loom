@@ -36,7 +36,7 @@ from server.knowledge.api.models_knowledge import (
     MoveReason,
     _KnowledgeMoveResult,
 )
-from server.knowledge.app import chunk_writes, document_gate, ingest_jobs, ingest_run, writes
+from server.knowledge.app import chunk_writes, document_gate, ingest_jobs, source_claims, writes
 from server.knowledge.domain.document_gate import NO_NEW_TEXT, DocumentAdmission
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.knowledge.store import blobs
@@ -223,9 +223,9 @@ async def _move(
             return "erased"
         originals = await _store_originals(doc, dst) if copying else {}
         first, second = sorted((src, dst))
-        async with ingest_run.claim_source(org, first, uri, wait_s=_CLAIM_WAIT_S) as held_first:
+        async with source_claims.claim_source(org, first, uri, wait_s=_CLAIM_WAIT_S) as held_first:
             if held_first:
-                async with ingest_run.claim_source(
+                async with source_claims.claim_source(
                     org, second, uri, wait_s=_CLAIM_WAIT_S
                 ) as held_second:
                     if held_second:

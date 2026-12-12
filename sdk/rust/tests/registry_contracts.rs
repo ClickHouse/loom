@@ -3889,9 +3889,14 @@ fn knowledge_add() {
     let value: clickhouse_loom::KnowledgeAddInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"source_uri\":\"sample\",\"content\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
-    let value: clickhouse_loom::KnowledgeAddOutput = serde_json::from_str("{\"doc_id\":\"sample\",\"chunks_created\":1,\"embedding_model\":\"sample\",\"embedding_dim\":1}").unwrap();
+    let value: clickhouse_loom::KnowledgeAddOutput = serde_json::from_str("{\"outcome\":\"published\",\"revision\":1,\"written\":false,\"doc_id\":\"sample\",\"chunks_created\":1,\"embedding_model\":\"sample\",\"embedding_dim\":1}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["conflict"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "knowledge.add:conflict"
+    );
     assert_eq!(
         encoded["namespace"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
@@ -3924,9 +3929,14 @@ fn knowledge_upsert() {
     let value: clickhouse_loom::KnowledgeUpsertInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"source_uri\":\"sample\",\"content\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
-    let value: clickhouse_loom::KnowledgeUpsertOutput = serde_json::from_str("{\"doc_id\":\"sample\",\"chunks_created\":1,\"chunks_superseded\":1,\"embedding_model\":\"sample\",\"embedding_dim\":1}").unwrap();
+    let value: clickhouse_loom::KnowledgeUpsertOutput = serde_json::from_str("{\"outcome\":\"published\",\"revision\":1,\"written\":false,\"doc_id\":\"sample\",\"chunks_created\":1,\"chunks_superseded\":1,\"embedding_model\":\"sample\",\"embedding_dim\":1}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["conflict"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "knowledge.upsert:conflict"
+    );
     assert_eq!(
         encoded["duplicate_of_uri"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
@@ -4008,10 +4018,14 @@ fn knowledge_delete() {
     .unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
-    let value: clickhouse_loom::KnowledgeDeleteOutput =
-        serde_json::from_str("{\"deleted\":false,\"chunks_tombstoned\":1}").unwrap();
+    let value: clickhouse_loom::KnowledgeDeleteOutput = serde_json::from_str("{\"outcome\":\"published\",\"revision\":1,\"written\":false,\"deleted\":false,\"chunks_tombstoned\":1}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["conflict"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "knowledge.delete:conflict"
+    );
 }
 #[test]
 fn knowledge_restore() {
@@ -4079,10 +4093,17 @@ fn knowledge_update_metadata() {
     .unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
-    let value: clickhouse_loom::KnowledgeUpdateMetadataOutput =
-        serde_json::from_str("{\"updated\":false}").unwrap();
+    let value: clickhouse_loom::KnowledgeUpdateMetadataOutput = serde_json::from_str(
+        "{\"outcome\":\"published\",\"revision\":1,\"written\":false,\"updated\":false}",
+    )
+    .unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["conflict"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "knowledge.update_metadata:conflict"
+    );
     assert_eq!(
         encoded["title"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
@@ -4389,9 +4410,10 @@ fn knowledge_bulk_add() {
             .unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
-    let value: clickhouse_loom::KnowledgeBulkAddOutput =
-        serde_json::from_str("{\"written\":[],\"embedding_model\":\"sample\",\"embedding_dim\":1}")
-            .unwrap();
+    let value: clickhouse_loom::KnowledgeBulkAddOutput = serde_json::from_str(
+        "{\"written\":[],\"outcomes\":[],\"embedding_model\":\"sample\",\"embedding_dim\":1}",
+    )
+    .unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(

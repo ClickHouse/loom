@@ -8,7 +8,6 @@ import ast
 import asyncio
 import re
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -27,12 +26,19 @@ from server.knowledge.domain.document_gate import (
 )
 from server.knowledge.store import documents as documents_repo
 from tests.unit.document_admission import admitting
+from tests.unit.source_claims_fake import FakeLeases
 from tests.unit.test_document_row_builder import _capture_inserts, _doc
 from tests.unit.test_documents_repo import StubCH, _doc_row
 
 ROOT = Path(__file__).resolve().parents[2]
 URI = "kb://policy.md"
 NEW, LIVE = "a" * 64, "b" * 64
+
+
+@pytest.fixture(autouse=True)
+def claims(monkeypatch: pytest.MonkeyPatch) -> FakeLeases:
+    """Source claims in memory: every document write takes its sources'."""
+    return FakeLeases.install(monkeypatch)
 
 
 def _check(state: str = "missing", **over: Any) -> suite_checks.Checks:
@@ -50,10 +56,14 @@ def _check(state: str = "missing", **over: Any) -> suite_checks.Checks:
 
 
 def _suites(
-    monkeypatch: pytest.MonkeyPatch, covered: dict[str, suite_checks.Checks], live: dict[str, str]
+    monkeypatch: pytest.MonkeyPatch,
+    covered: dict[str, suite_checks.Checks],
+    live: dict[str, str],
+    versions: dict[str, int] | None = None,
 ) -> dict[str, list[Any]]:
     """The required suites cover the addresses of `covered`, each with one answer for
-    every text; `live` is the hash of each address's live head. Returns what was read."""
+    every text; `live` is the hash of each address's live head, and `versions` its
+    version (0 when not given). Returns what was read."""
     read: dict[str, list[Any]] = {"suites": [], "heads": []}
 
     async def for_documents(org: str, namespace: str, contents: Any, **kw: Any) -> dict[Any, Any]:
@@ -63,7 +73,11 @@ def _suites(
 
     async def heads(org: str, namespace: str, uris: list[str], **kw: Any) -> dict[str, Any]:
         read["heads"].append(list(uris))
-        return {u: SimpleNamespace(content_sha256=live[u]) for u in uris if u in live}
+        return {
+            u: documents_repo.DocumentHead((versions or {}).get(u, 0), live[u], "-", 0)
+            for u in uris
+            if u in live
+        }
 
     monkeypatch.setattr(suite_checks, "for_documents", for_documents)
     monkeypatch.setattr(documents_repo, "document_heads", heads)
@@ -119,7 +133,9 @@ def test_a_title_change_under_a_covered_address_is_held(monkeypatch: pytest.Monk
         return doc
 
     monkeypatch.setattr(documents_repo, "get_one", get_one)
-    read = _suites(monkeypatch, {"doc-a": _check()}, {"doc-a": doc.content_sha256})
+    read = _suites(
+        monkeypatch, {"doc-a": _check()}, {"doc-a": doc.content_sha256}, {"doc-a": doc.version}
+    )
 
     with pytest.raises(ChecksRequiredError) as refused:
         asyncio.run(_edit(title="New title"))

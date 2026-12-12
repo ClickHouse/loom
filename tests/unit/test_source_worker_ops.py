@@ -72,6 +72,7 @@ from server.observability.budget_shape import current_budget_shape
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from tests.unit.principals import acting_as, principal
+from tests.unit.source_claims_fake import FakeLeases
 
 ORG = "acme"
 WORKER = "sa:fleet:scout"
@@ -85,6 +86,12 @@ DIGEST = "ab" * 32
 START = datetime(2026, 3, 1, 12, 0, tzinfo=UTC)
 BOUND = 600
 INTERVAL = 900
+
+
+@pytest.fixture(autouse=True)
+def claims(monkeypatch: pytest.MonkeyPatch) -> FakeLeases:
+    """Source claims in memory: every document write takes its sources'."""
+    return FakeLeases.install(monkeypatch)
 
 
 class _World:

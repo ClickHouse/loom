@@ -19,8 +19,15 @@ from server.knowledge.api.models_knowledge import (
 from server.knowledge.app import writes as kh
 from server.knowledge.store import chunks as chunks_repo
 from server.knowledge.store import documents as documents_repo
+from tests.unit.source_claims_fake import FakeLeases
 
 DOC = "# Deploy\n\nRoll forward first.\n\n## Rollback\n\nRevert the image tag."
+
+
+@pytest.fixture(autouse=True)
+def claims(monkeypatch: pytest.MonkeyPatch) -> FakeLeases:
+    """Source claims in memory: every document write takes its sources'."""
+    return FakeLeases.install(monkeypatch)
 
 
 class _Embedder:

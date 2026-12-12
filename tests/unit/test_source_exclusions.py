@@ -39,6 +39,7 @@ from tests.unit import test_source_worker_ops as ops
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.conftest import ExclusionRows
 from tests.unit.principals import acting_as, principal
+from tests.unit.source_claims_fake import FakeLeases
 from tests.unit.test_assigned_source import registry as registry  # the fixture
 from tests.unit.test_source_worker_ops import library as library  # the fixture
 from tests.unit.test_source_worker_ops import world as world  # the fixture
@@ -46,6 +47,12 @@ from tests.unit.test_source_worker_ops import world as world  # the fixture
 ORG, HOME, HOST = ops.ORG, ops.HOME, ops.HOST
 # The real store functions: the suite's fixture answers the module's own from memory.
 _READ, _WRITE = exclusion_store.read, exclusion_store.write
+
+
+@pytest.fixture(autouse=True)
+def claims(monkeypatch: pytest.MonkeyPatch) -> FakeLeases:
+    """Source claims in memory: every document write takes its sources'."""
+    return FakeLeases.install(monkeypatch)
 
 
 @pytest.fixture

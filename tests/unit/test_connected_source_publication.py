@@ -27,12 +27,19 @@ from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, home, mirror_uri
 from server.knowledge.store import blobs, chunks, documents
 from server.memory.domain.provenance import pipeline_actor
 from tests.unit.principals import acting_as
+from tests.unit.source_claims_fake import FakeLeases
 from tests.unit.test_connected_source_authority import _World as _AuthorityWorld
 
 _ORIGINAL = b"the original connected document"
 _CONTENT = "# Connected document\n\nThe owner publishes this revision."
 _MIRROR = "acl-" + "a" * 24
 _PERMISSIONS = AccessList(owner="person", emails=("reader@example.com",))
+
+
+@pytest.fixture(autouse=True)
+def claims(monkeypatch: pytest.MonkeyPatch) -> FakeLeases:
+    """Source claims in memory: every document write takes its sources'."""
+    return FakeLeases.install(monkeypatch)
 
 
 class _World(_AuthorityWorld):

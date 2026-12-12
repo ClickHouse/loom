@@ -24,11 +24,18 @@ from server.knowledge.domain.sources import MIRRORED_ACCESS, home, mirror_uri
 from server.knowledge.store import documents
 from server.knowledge.store import mirrors as mirror_store
 from server.settings import settings
+from tests.unit.source_claims_fake import FakeLeases
 from tests.unit.test_knowledge_source_sync import DOCS, FOLDER, KEY, PDF, _detail, _file, _source
 from tests.unit.test_knowledge_source_sync import world as world  # the fixture
 
 MIRROR = "acl-" + "a" * 24
 READERS = [{"type": "user", "role": "reader", "emailAddress": "Ann@example.com"}]
+
+
+@pytest.fixture(autouse=True)
+def claims(monkeypatch: pytest.MonkeyPatch) -> FakeLeases:
+    """Source claims in memory: every document write takes its sources'."""
+    return FakeLeases.install(monkeypatch)
 
 
 def _mirrored(**kw: Any) -> Any:

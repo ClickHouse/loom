@@ -2880,7 +2880,7 @@ OPS: dict[str, OpSpec] = {
         True,
         "writer",
         "stable",
-        50,
+        115,
         False,
         False,
     ),
@@ -3060,7 +3060,7 @@ OPS: dict[str, OpSpec] = {
         True,
         "writer",
         "experimental",
-        100,
+        165,
         True,
         False,
     ),
@@ -3880,7 +3880,7 @@ OPS: dict[str, OpSpec] = {
         True,
         "writer",
         "experimental",
-        100,
+        165,
         False,
         False,
     ),
@@ -13818,6 +13818,10 @@ class KnowledgeAddBody(TypedDict, total=False):
 
 
 class KnowledgeAddOutput(TypedDict, total=False):
+    outcome: Required[Literal["published", "unchanged", "deleted", "updated"]]
+    revision: Required[int]
+    written: Required[bool]
+    conflict: NotRequired[bool]
     doc_id: Required[str]
     chunks_created: Required[int]
     embedding_model: Required[str]
@@ -13865,6 +13869,7 @@ class KnowledgeBulkAddOutput(TypedDict, total=False):
     written: Required[list["KnowledgeBulkEntryResult"]]
     unchanged: NotRequired[list[str]]
     skipped_checks_required: NotRequired[list["DocumentChecksHeld"]]
+    outcomes: Required[list["KnowledgeBulkEntryOutcome"]]
     embedding_model: Required[str]
     embedding_dim: Required[int]
 
@@ -13886,6 +13891,20 @@ class DocumentChecksHeld(TypedDict, total=False):
     failed: NotRequired[Optional[int]]
     unavailable: NotRequired[Optional[int]]
     content_sha256: NotRequired[str]
+
+
+class KnowledgeBulkEntryOutcome(TypedDict, total=False):
+    source_uri: Required[str]
+    outcome: Required[Literal["published", "unchanged", "refused"]]
+    revision: Required[int]
+    written: Required[bool]
+    conflict: NotRequired[bool]
+    refused: NotRequired[Optional["KnowledgeEntryRefusal"]]
+
+
+class KnowledgeEntryRefusal(TypedDict, total=False):
+    code: Required[str]
+    reason: NotRequired[str]
 
 
 class KnowledgeBulkDeleteInput(TypedDict, total=False):
@@ -14596,6 +14615,10 @@ class KnowledgeDeleteBody(TypedDict, total=False):
 
 
 class KnowledgeDeleteOutput(TypedDict, total=False):
+    outcome: Required[Literal["published", "unchanged", "deleted", "updated"]]
+    revision: Required[int]
+    written: Required[bool]
+    conflict: NotRequired[bool]
     deleted: Required[bool]
     chunks_tombstoned: Required[int]
 
@@ -17818,6 +17841,10 @@ class KnowledgeUpdateMetadataBody(TypedDict, total=False):
 
 
 class KnowledgeUpdateMetadataOutput(TypedDict, total=False):
+    outcome: Required[Literal["published", "unchanged", "deleted", "updated"]]
+    revision: Required[int]
+    written: Required[bool]
+    conflict: NotRequired[bool]
     updated: Required[bool]
     title: NotRequired[str]
     description: NotRequired[str]
@@ -17868,6 +17895,10 @@ class KnowledgeUpsertBody(TypedDict, total=False):
 
 
 class KnowledgeUpsertOutput(TypedDict, total=False):
+    outcome: Required[Literal["published", "unchanged", "deleted", "updated"]]
+    revision: Required[int]
+    written: Required[bool]
+    conflict: NotRequired[bool]
     doc_id: Required[str]
     chunks_created: Required[int]
     chunks_superseded: Required[int]

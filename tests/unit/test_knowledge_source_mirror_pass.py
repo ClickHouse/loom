@@ -18,10 +18,17 @@ from server.knowledge.app import source_sync, source_sync_mirror
 from server.knowledge.store import mirrors as mirror_store
 from server.llm import customer
 from server.settings import settings
+from tests.unit.source_claims_fake import FakeLeases
 from tests.unit.test_knowledge_source_sync import DOCS, _detail, _file, _source
 from tests.unit.test_knowledge_source_sync import world as world  # the fixture
 from tests.unit.test_knowledge_source_sync_mirror import MIRROR, READERS, _mirrored, _own
 from tests.unit.test_knowledge_source_sync_mirror import mirror as mirror  # the fixture
+
+
+@pytest.fixture(autouse=True)
+def claims(monkeypatch: pytest.MonkeyPatch) -> FakeLeases:
+    """Source claims in memory: every document write takes its sources'."""
+    return FakeLeases.install(monkeypatch)
 
 
 def _pass(world: Any, *sources: Any) -> Any:

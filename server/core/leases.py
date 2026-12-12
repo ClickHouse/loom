@@ -30,11 +30,13 @@ import asyncio
 import logging
 import math
 import os
+import random
 import socket
 import time
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from typing import Any
 
 from server.core.background import TaskSet
@@ -124,6 +126,12 @@ def key_exists(e: BaseException) -> bool:
 
 def lost_race(e: BaseException) -> bool:
     return "Bad version" in str(e) or "KEEPER_EXCEPTION" in str(e)
+
+
+def _pause(seconds: float, jitter: bool) -> float:
+    """`seconds`, or with `jitter` a uniform draw from its upper half: contenders that
+    started together stop polling in step."""
+    return seconds * random.uniform(0.5, 1.0) if jitter else seconds
 
 
 def _client(ch: Any) -> Any:
@@ -346,11 +354,14 @@ async def take(
     expect_free: bool = False,
     raise_busy: bool = False,
     on_wait: Callable[[str], None] | None = None,
+    jitter: bool = False,
 ) -> Lease | None:
     """The lease on `name`, or None while another holder keeps it past `wait_s`
     (`raise_busy`: LeaseBusy naming the holder the last attempt read). `renew` keeps it
     renewed until `release`. `on_wait` hears each new holder an attempt finds, once;
-    it must not raise. Raises LeaseUnavailable when the store cannot answer."""
+    it must not raise. Each pause between attempts grows from `poll_s` by half up to
+    `poll_max_s`; `jitter` draws it from its upper half. Raises LeaseUnavailable when
+    the store cannot answer."""
     until = time.monotonic() + wait_s
     lease: Lease | None = None
     announced: str | None = None
@@ -371,7 +382,7 @@ async def take(
                 on_wait(announced)
             if (left := until - time.monotonic()) <= 0:
                 break
-            await asyncio.sleep(min(poll_s, left))
+            await asyncio.sleep(_pause(min(poll_s, left), jitter))
             if time.monotonic() >= until:
                 break
             poll_s = min(poll_s * 1.5, poll_max_s)
@@ -545,30 +556,172 @@ async def holding(
     wait_s: float = 0.0,
     ch: Any = None,
     settle_writes: bool = False,
+    poll_s: float = 0.1,
+    poll_max_s: float = 2.0,
+    jitter: bool = False,
 ) -> AsyncIterator[bool]:
-    """Claim `name` for the block, waiting up to `wait_s`: yields True when this
-    caller has it, False when another holder keeps it. LeaseUnavailable when the
-    store cannot answer, ClaimExpired when a held block runs past `_WORK_SHARE` of
-    the TTL.
+    """Claim `name` for the block, waiting up to `wait_s` (polling as `take` does):
+    yields True when this caller has it, False when another holder keeps it.
+    LeaseUnavailable when the store cannot answer, ClaimExpired when a held block runs
+    past `_WORK_SHARE` of the TTL.
 
     With `settle_writes`, every INSERT must end before the claim's server-side TTL, and
     an unanswered fenced write keeps the key until safe expiry: a client cancellation or
     lost reply cannot release it early, so the next holder cannot scrub raw history
     before an older send has ended.
     """
-    from server.core import rmt_carry
-    from server.core.ch import statement_timeout
-
-    lease = await take(name, ttl_s=ttl_s, wait_s=wait_s, ch=ch)
+    lease = await take(
+        name,
+        ttl_s=ttl_s,
+        wait_s=wait_s,
+        ch=ch,
+        poll_s=poll_s,
+        poll_max_s=poll_max_s,
+        jitter=jitter,
+    )
     if lease is None:
         yield False
         return
+    async with _claim_block([lease], name, ttl_s=ttl_s, settle_writes=settle_writes):
+        yield True
+
+
+@asynccontextmanager
+async def holding_all(
+    names: Sequence[str],
+    *,
+    ttl_s: float,
+    wait_s: float = 0.0,
+    ch: Any = None,
+    settle_writes: bool = False,
+    poll_s: float = 0.1,
+    poll_max_s: float = 2.0,
+    jitter: bool = False,
+    wave_max: int = 100,
+) -> AsyncIterator[bool]:
+    """`holding` for several names: every name (sorted, each once) is held for the
+    block, or none is and the block sees False. The names are taken in sorted order in
+    waves of `wave_max`, each wave in one strict insert (`take_free`); a wave another
+    holder keeps is tried again with growing, optionally jittered pauses until
+    `wait_s`, and a wave with a stale key (or whose insert raced) is taken key by key in
+    order, which takes a stale key over. Waves already held stay held while a later one
+    waits: every taker goes in the same order, so no two wait on each other.
+    LeaseUnavailable when the store cannot answer; the block is bounded as `holding`'s."""
+    ordered = sorted(set(names))
+    if not ordered:
+        yield True
+        return
+    waiting = _Waiting(time.monotonic() + wait_s, poll_s, poll_max_s, jitter)
+    held: list[Lease] = []
+    try:
+        for start in range(0, len(ordered), wave_max):
+            got = await _take_wave(ordered[start : start + wave_max], ttl_s, ch, waiting)
+            if got is None:  # busy past the wait
+                break
+            held += got
+    except BaseException:
+        await finish_cleanup(_release_held(held), name="leases.holding_all.release")
+        raise
+    if len(held) < len(ordered):
+        await _release_held(held)
+        yield False
+        return
+    async with _claim_block(held, ordered[0], ttl_s=ttl_s, settle_writes=settle_writes):
+        yield True
+
+
+@dataclass(frozen=True)
+class _Waiting:
+    """How long the takes of one claim of several names wait, and their pauses."""
+
+    until: float
+    poll_s: float
+    poll_max_s: float
+    jitter: bool
+
+    def left(self) -> float:
+        return max(0.0, self.until - time.monotonic())
+
+    async def take(self, name: str, ttl_s: float, ch: Any) -> Lease | None:
+        return await take(
+            name,
+            ttl_s=ttl_s,
+            wait_s=self.left(),
+            ch=ch,
+            poll_s=self.poll_s,
+            poll_max_s=self.poll_max_s,
+            jitter=self.jitter,
+        )
+
+
+async def _take_wave(
+    wave: list[str], ttl_s: float, ch: Any, waiting: _Waiting
+) -> list[Lease] | None:
+    """The leases on `wave`, or None when another holder keeps one past the wait."""
+    if len(wave) == 1:
+        lease = await waiting.take(wave[0], ttl_s, ch)
+        return None if lease is None else [lease]
+    pause = waiting.poll_s
+    while True:
+        try:
+            together = await take_free(wave, ttl_s=ttl_s, ch=ch)
+        except LeaseBusy:
+            pass
+        else:
+            if together is not None:
+                return together
+            return await _take_one_by_one(wave, ttl_s, ch, waiting)
+        if waiting.left() <= 0:
+            return None
+        await asyncio.sleep(_pause(min(pause, waiting.left()), waiting.jitter))
+        pause = min(pause * 1.5, waiting.poll_max_s)
+
+
+async def _take_one_by_one(
+    wave: list[str], ttl_s: float, ch: Any, waiting: _Waiting
+) -> list[Lease] | None:
+    """The leases on `wave` taken in order, for a wave with a stale key (taken over) or
+    whose insert raced; None, with the taken ones released, when one stays busy."""
+    taken: list[Lease] = []
+    try:
+        for name in wave:
+            lease = await waiting.take(name, ttl_s, ch)
+            if lease is None:
+                await _release_held(taken)
+                return None
+            taken.append(lease)
+    except BaseException:
+        await finish_cleanup(_release_held(taken), name="leases.take_one_by_one.release")
+        raise
+    return taken
+
+
+async def _release_held(held: list[Lease]) -> None:
+    """Release every lease of `held`: a wave's first release sends the delete for all of
+    it (`Lease.release`), and the others find nothing sent."""
+    await asyncio.gather(*(release_shielded(lease) for lease in held))
+
+
+@asynccontextmanager
+async def _claim_block(
+    held: list[Lease], name: str, *, ttl_s: float, settle_writes: bool
+) -> AsyncIterator[None]:
+    """The block one claim covers, for one lease or several taken for it: it ends
+    `_WORK_SHARE` of the TTL after the earliest winning attempt was sent (with
+    `settle_writes`, early enough that every insert ends before the TTL), each statement
+    within `_STATEMENT_SHARE`; ClaimExpired past that, LeaseUnavailable when a send is
+    unanswered at the end, whose keys are then left to expire. Releases every lease, to
+    its end even when cancelled."""
+    from server.core import rmt_carry
+    from server.core.ch import statement_timeout
+
     # From when the winning attempt was sent, not when its reply came: a reply held
     # up past the TTL must not open the block beside the claim's next holder.
-    end = time.monotonic() + work_left(lease, ttl_s)
+    renewed = min(lease.renewed_at for lease in held)
+    end = renewed + ttl_s * _WORK_SHARE
     if settle_writes:
         with statement_timeout(statement_bound(ttl_s)):
-            end = min(end, lease.renewed_at + ttl_s - rmt_carry.send_bound_s())
+            end = min(end, renewed + ttl_s - rmt_carry.send_bound_s())
     pending: set[str] = set()
     try:
         left = end - time.monotonic()
@@ -578,19 +731,20 @@ async def holding(
             with statement_timeout(statement_bound(ttl_s)):
                 if settle_writes:
                     with rmt_carry.claim_writes(end) as pending:
-                        yield True
+                        yield
                     if pending:
                         raise LeaseUnavailable("claim has unanswered writes", operation=name)
                 else:
-                    yield True
+                    yield
     except TimeoutError as e:
         raise ClaimExpired(
             f"the work under claim {name} did not finish in time", operation=name
         ) from e
     finally:
         if pending:
-            lease.let_expire()
-        await release_shielded(lease)
+            for lease in held:
+                lease.let_expire()
+        await _release_held(held)
 
 
 # KeeperMap keys their writer deletes, unless it died first: per table, the delete of
@@ -630,6 +784,7 @@ __all__ = [
     "has_live_holder",
     "held_by",
     "holding",
+    "holding_all",
     "key_exists",
     "lost_race",
     "sweep_dead_keys",
