@@ -47,6 +47,31 @@ _GENERIC_CATEGORY_TOKENS: frozenset[str] = frozenset(
 )
 
 
+def _add_object_filter(
+    where: list[str],
+    params: dict[str, Any],
+    object_like: str | None,
+    expanded: list[str] | None,
+) -> None:
+    """Keep substring matching when expansion only adds spellings of the object."""
+    from server.memory.domain.graph_quality import entity_spellings
+
+    if expanded and len(expanded) > 1:
+        params["objects_expanded"] = expanded
+        own = set(entity_spellings(object_like)) if object_like else set()
+        if set(expanded) <= own:
+            where.append(
+                "(positionCaseInsensitive(object, {obj:String}) > 0"
+                " OR object IN {objects_expanded:Array(String)})"
+            )
+            params["obj"] = object_like
+        else:
+            where.append("object IN {objects_expanded:Array(String)}")
+    elif object_like:
+        where.append("positionCaseInsensitive(object, {obj:String}) > 0")
+        params["obj"] = object_like
+
+
 async def fetch_derived_aggregate(
     ch: Any,
     *,
@@ -106,7 +131,7 @@ async def fetch_derived_aggregate(
     open on any error, the liveness test's included: a count that may include
     deleted memories is never served.
     """
-    from server.memory.domain.graph_quality import canonical_entity_text, entity_spellings
+    from server.memory.domain.graph_quality import canonical_entity_text
     from server.memory.domain.search_text import canonicalize_verb
 
     where = ["org = {org:String}", "namespace = {ns:String}"]
@@ -159,22 +184,7 @@ async def fetch_derived_aggregate(
             _cat_clauses.append("hasAny(splitByChar(' ', category), {cat_tokens:Array(String)})")
             params["cat_tokens"] = _cat_tokens
         where.append("(" + " OR ".join(_cat_clauses) + ")")
-    # Another spelling of the object term itself ("repo" for "repos") is no alias: it
-    # joins the substring match instead of replacing it with an exact one.
-    if object_canonical_expanded and len(object_canonical_expanded) > 1:
-        params["objects_expanded"] = object_canonical_expanded
-        own = set(entity_spellings(object_like)) if object_like else set()
-        if set(object_canonical_expanded) <= own:
-            where.append(
-                "(positionCaseInsensitive(object, {obj:String}) > 0"
-                " OR object IN {objects_expanded:Array(String)})"
-            )
-            params["obj"] = object_like
-        else:
-            where.append("object IN {objects_expanded:Array(String)}")
-    elif object_like:
-        where.append("positionCaseInsensitive(object, {obj:String}) > 0")
-        params["obj"] = object_like
+    _add_object_filter(where, params, object_like, object_canonical_expanded)
     if since is not None:
         where.append("occurred_at IS NOT NULL AND occurred_at >= {since:DateTime}")
         params["since"] = since
