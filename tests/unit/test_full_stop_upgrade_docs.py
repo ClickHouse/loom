@@ -1,33 +1,100 @@
 """The Helm steps of the full stop from 1.4 (docs/operations/upgrades.md) name objects
-and labels the chart renders."""
+and labels the chart they act on renders: step 3 stops a 1.4 release, rollback step 2
+stops the release after it, and step 6 resumes that release's analytics export."""
 
 from __future__ import annotations
 
+import io
+import re
 import shutil
+import subprocess
+import tarfile
+from pathlib import Path
+from typing import Any
 
 import pytest
 
 from scripts.gates.helm_metadata_egress import EVERYTHING, sets
 from scripts.gates.helm_workers import objects, render
 
+ROOT = Path(__file__).resolve().parents[2]
+# What every 1.4 chart renders with EVERYTHING on, by the component label of each pod
+# template step 3 stops. CI checks out no tags, so it is pinned here.
+ON_1_4 = {
+    "Deployment/loom": "web",
+    "Deployment/loom-workers": "workers",
+    "CronJob/loom-analytics-export": "analytics-export",
+}
+KINDS = {"deploy": "Deployment", "statefulset": "StatefulSet", "cronjob": "CronJob"}
+
+
+def commands(start: str, end: str) -> str:
+    """The shell blocks of the full stop's text from `start` to `end`."""
+    text = (ROOT / "docs/operations/upgrades.md").read_text()
+    section = text.split("\n## The full stop from 1.4\n", 1)[1].split("\n## ", 1)[0]
+    assert start in section, start
+    part = section.split(start, 1)[1].split(end, 1)[0]
+    return "\n".join(re.findall(r"```bash\n(.*?)```", part, re.DOTALL))
+
+
+def named(block: str) -> tuple[set[str], set[str]]:
+    """The objects and the pod components the kubectl commands name."""
+    found = {
+        f"{KINDS[k]}/{n}"
+        for k, n in re.findall(r"\b(deploy|statefulset|cronjob)[/ ]([\w-]+)", block)
+    }
+    components = set(re.findall(r"component=([\w-]+)", block))
+    for group in re.findall(r"component in \(([^)]*)\)", block):
+        components |= set(group.split(","))
+    return found, components
+
+
+def pod_components(docs: list[dict[str, Any]]) -> dict[str, str]:
+    """Each object whose pods carry the release's labels, by their component."""
+    out = {}
+    for doc in docs:
+        spec = doc.get("spec", {})
+        pod = spec.get("template") or spec.get("jobTemplate", {}).get("spec", {}).get("template")
+        labels = (pod or {}).get("metadata", {}).get("labels", {})
+        if labels.get("app.kubernetes.io/instance") == "loom":
+            out[f"{doc['kind']}/{doc['metadata']['name']}"] = labels["app.kubernetes.io/component"]
+    return out
+
+
+def test_step_3_stops_what_a_1_4_release_runs() -> None:
+    found, components = named(commands("\n3. Stop every process of the old build", "\n4. "))
+    assert found == set(ON_1_4)
+    assert components == set(ON_1_4.values())
+
 
 @pytest.mark.skipif(not shutil.which("helm"), reason="needs helm (the CI helm job runs it)")
-def test_the_full_stop_names_what_the_chart_renders() -> None:
+@pytest.mark.parametrize("tag", ["v1.4.0", "v1.4.1", "v1.4.2"])
+def test_the_pin_is_what_each_1_4_chart_renders(tag: str, tmp_path: Path) -> None:
+    archive = subprocess.run(
+        ["git", "-C", str(ROOT), "archive", tag, "deploy/helm/loom"], capture_output=True
+    )
+    if archive.returncode:
+        pytest.skip(f"no {tag} in this checkout")
+    with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as tar:
+        tar.extractall(tmp_path, filter="data")
+    pods = pod_components(render(*sets(*EVERYTHING), chart=tmp_path / "deploy/helm/loom"))
+    assert {k: v for k, v in pods.items() if v in ON_1_4.values()} == ON_1_4
+
+
+@pytest.mark.skipif(not shutil.which("helm"), reason="needs helm (the CI helm job runs it)")
+def test_the_rollback_stops_and_step_6_resumes_what_the_chart_renders() -> None:
     rendered = objects(render(*sets(*EVERYTHING)))
-    web = rendered["Deployment/loom"]["spec"]
+    pods = pod_components(list(rendered.values()))
+    found, components = named(commands("\n2. Pause the jobs and keep the new image", "\n3. "))
+    assert found == {"Deployment/loom", "StatefulSet/loom-workers"}
+    assert components == {pods["StatefulSet/loom-workers"]}
+    assert pods["Deployment/loom"] == "web"
+    # A scale-down would delete the workers' claims, so rollback step 2 orphans the StatefulSet.
     workers = rendered["StatefulSet/loom-workers"]["spec"]
-    cronjob = rendered["CronJob/loom-analytics-export"]["spec"]
-    export = cronjob["jobTemplate"]["spec"]
-    for spec, component in ((web, "web"), (workers, "workers"), (export, "analytics-export")):
-        labels = spec["template"]["metadata"]["labels"]
-        assert labels["app.kubernetes.io/instance"] == "loom", component
-        assert labels["app.kubernetes.io/component"] == component
-    # The rollback's server Job, made from the web pod's spec, is reached on this port.
-    container = web["template"]["spec"]["containers"][0]
-    assert 7777 in {port["containerPort"] for port in container["ports"]}
-    # A scale-down would delete the workers' claims, so the steps orphan the StatefulSet.
     assert workers["persistentVolumeClaimRetentionPolicy"]["whenScaled"] == "Delete"
-    # The steps resume the export by hand, since an upgrade or rollback leaves `suspend` as
-    # it is, and export again the days a stop past this deadline skipped.
+    # Step 6 resumes the export by hand, since an upgrade leaves `suspend` as it is, and
+    # exports again the days a stop past this deadline skipped.
+    cronjob = rendered["CronJob/loom-analytics-export"]["spec"]
+    assert pods["CronJob/loom-analytics-export"] == "analytics-export"
     assert "suspend" not in cronjob
     assert cronjob["startingDeadlineSeconds"] == 3600
