@@ -99,10 +99,10 @@ function generatedAt(text) {
   return header && text.includes(SYNC_END, header.index + header[0].length) ? header.index : -1;
 }
 
-/** `text` holding `block`: in place of the block it has, else above a block
- *  `loom instructions sync` generated, which stays last, else after its last
- *  line. The block takes the line ending the file uses. A byte order mark
- *  stays first, and the rules read the text after it. */
+/** `text` holding `block`: in place of the block it has, else directly above
+ *  a block `loom instructions sync` generated, so setup writes nothing below
+ *  it, else after its last line. The block takes the line ending the file
+ *  uses. A byte order mark stays first, and the rules read the text after it. */
 export function withBlock(text, block) {
   if (text.startsWith(BOM)) return BOM + withBlock(text.slice(1), block);
   const eol = text.includes("\r\n") ? "\r\n" : "\n";

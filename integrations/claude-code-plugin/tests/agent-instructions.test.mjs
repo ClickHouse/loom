@@ -152,7 +152,7 @@ test("withoutBlock undoes withBlock", () => {
   assert.equal(withoutBlock(`\uFEFF${BLOCK}\n\n## After\n`), "\uFEFF## After\n", "a byte order mark is no text above");
 });
 
-/** A block `loom instructions sync` generated: it stays the file's last. */
+/** A block `loom instructions sync` generated: setup writes nothing below it. */
 const SYNC = [
   "<!-- loom-sync: generated from AGENTS.md (sha256:3f2a9c1e7b4d); edit AGENTS.md, then run loom instructions sync -->",
   "# Repository rules",
