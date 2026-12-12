@@ -182,9 +182,11 @@ language: [adding language support](../../development/adding-language-support.md
 A C# `using` names a namespace and a Swift `import` names a module, not a file, so
 neither lane records import edges. A C# partial class is one symbol per file that
 declares it, and each holds only the members its own file declares. A Swift extension is
-a symbol of its own under the name of the type it extends: its members read as the
-type's, and its protocol conformances inherit from it. An extension in another file
-holds only the members that file declares.
+a symbol of its own, of kind `type_extension`, under the name of the type it extends: its
+members read as the type's, and its protocol conformances inherit from it. An extension in
+another file holds only the members that file declares. A construction or a conformance
+never binds to an extension, so `Date()` in a repository that extends `Date` names no
+repository symbol.
 
 A Kotlin `import` names a file under the importing file's source root (`src/main/kotlin`)
 or under the Java or Kotlin root beside it (`src/main/java`), so Kotlin code that imports

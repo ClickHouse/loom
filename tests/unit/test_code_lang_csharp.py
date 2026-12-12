@@ -14,12 +14,12 @@ from server.code.app.index.ingest_chunks import _chunks_for
 from server.code.app.index.ingest_edges import _lane_site_edges
 from server.code.app.index.ingest_parse import parse_for_ingest
 from server.code.domain.extract import lang_csharp
-from server.code.domain.extract.edges_treesitter import Edge, extract_edges_and_misses
-from server.code.domain.extract.lane_units import bind_lane_sites
+from server.code.domain.extract.edges_treesitter import extract_edges_and_misses
 from server.code.domain.extract.lang_csharp import parse_csharp, reference_sites
 from server.code.domain.extract.lang_detect import detect_by_extension
-from server.code.domain.extract.name_scope import gate_name_table, qualified_name_class
+from server.code.domain.extract.name_scope import qualified_name_class
 from server.code.domain.extract.treesitter import ParsedFile, file_symbol_id
+from tests.unit.lane_walks import NameRepo, edge_rows, lane_edges, name_table
 
 INVOICE = b"""using System;
 namespace Acme.Billing;
@@ -60,37 +60,6 @@ def _parse(path: str, source: bytes) -> ParsedFile:
 
 def _symbols(pf: ParsedFile) -> dict[str, Any]:
     return {s.qualified_name: s for s in pf.symbols}
-
-
-def _table(*files: ParsedFile) -> dict[str, list[tuple[str, str, str]]]:
-    table: dict[str, list[tuple[str, str, str]]] = {}
-    for pf in files:
-        for s in pf.symbols:
-            table.setdefault(s.name, []).append((s.id, s.qualified_name, s.kind))
-    return table
-
-
-def _edges(pf: ParsedFile, *others: ParsedFile) -> list[Edge]:
-    table = gate_name_table(_table(pf, *others), pf.lang)
-    return bind_lane_sites(pf, lang_csharp, reference_sites(pf), table)
-
-
-def _calls(edges: list[Edge]) -> set[tuple[str, str, str, float]]:
-    return {(e.edge_kind, e.from_qualified_name, e.to_qualified_name, e.confidence) for e in edges}
-
-
-class _Repo:
-    """The name reads the edge stage makes of the index, over a fixed table."""
-
-    def __init__(self, table: dict[str, list[tuple[str, str, str]]]) -> None:
-        self.table = table
-        self.asked: list[str] = []
-
-    async def name_candidates(
-        self, org: str, ns: str, names: list[str]
-    ) -> dict[str, list[tuple[str, str, str]]]:
-        self.asked.extend(names)
-        return {n: self.table[n] for n in names if n in self.table}
 
 
 def test_detects_cs_as_csharp() -> None:
@@ -257,7 +226,7 @@ def test_same_file_call_binds_at_1() -> None:
         "src.Billing.Invoice::Invoice::Total",
         "src.Billing.Invoice::Invoice::Subtotal",
         1.0,
-    ) in _calls(_edges(pf))
+    ) in edge_rows(lane_edges(lang_csharp, pf))
 
 
 def test_receiver_call_binds_repo_unique_at_0_6() -> None:
@@ -266,7 +235,7 @@ def test_receiver_call_binds_repo_unique_at_0_6() -> None:
         "src/Api/InvoicesController.cs",
         b"class InvoicesController\n{\n    decimal Get(Invoice invoice) => invoice.Subtotal();\n}\n",
     )
-    repo = _Repo(_table(invoice))
+    repo = NameRepo(name_table(invoice))
     edges = asyncio.run(_lane_site_edges(repo, "o", "n", controller))  # type: ignore[arg-type]
     assert [(e.to_qualified_name, e.confidence, e.line) for e in edges] == [
         ("src.Billing.Invoice::Invoice::Subtotal", 0.6, 3)
@@ -278,13 +247,13 @@ def test_ambiguous_names_bind_nothing() -> None:
     a = parse_csharp("src/A.cs", b"class A { void Save() { } }\n")
     b = parse_csharp("src/B.cs", b"class B { void Save() { } }\n")
     caller = parse_csharp("src/C.cs", b"class C { void Run(A x) { x.Save(); } }\n")
-    assert _edges(caller, a, b) == []
+    assert lane_edges(lang_csharp, caller, a, b) == []
     # one file defining the name twice under two types is ambiguous within it too
     both = parse_csharp(
         "src/D.cs",
         b"class A { void Save() { } }\nclass B { void Save() { } void Go() { Save(); } }\n",
     )
-    assert _edges(both) == []
+    assert lane_edges(lang_csharp, both) == []
 
 
 def test_new_binds_to_class_not_ctor() -> None:
@@ -296,7 +265,8 @@ def test_new_binds_to_class_not_ctor() -> None:
         b"    object Run3() => new List<Invoice>();\n}\n",
     )
     assert {
-        (e.from_qualified_name, e.to_qualified_name, e.confidence) for e in _edges(caller, invoice)
+        (e.from_qualified_name, e.to_qualified_name, e.confidence)
+        for e in lane_edges(lang_csharp, caller, invoice)
     } == {
         ("src.Make::Make::Run", "src.Billing.Invoice::Invoice", 0.6),
         ("src.Make::Make::Run2", "src.Billing.Invoice::Invoice", 0.6),
@@ -310,7 +280,7 @@ def test_base_list_inherits_class_and_interface() -> None:
     assert pf.inherits == [] and pf.includes == []
     inherits = {
         (e.from_qualified_name, e.to_qualified_name, e.confidence)
-        for e in _edges(pf, entity, clock)
+        for e in lane_edges(lang_csharp, pf, entity, clock)
         if e.edge_kind == "inherits"
     }
     assert inherits == {
@@ -323,7 +293,10 @@ def test_base_list_inherits_class_and_interface() -> None:
         "src/More.cs",
         b"record Person(string N) : Entity(N);\ninterface IAudit : IClock { }\n",
     )
-    assert {(e.from_qualified_name, e.to_qualified_name) for e in _edges(more, entity, clock)} == {
+    assert {
+        (e.from_qualified_name, e.to_qualified_name)
+        for e in lane_edges(lang_csharp, more, entity, clock)
+    } == {
         ("src.More::Person", "src.Entity::Entity"),
         ("src.More::IAudit", "src.Core.IClock::IClock"),
     }
@@ -362,7 +335,7 @@ static object Build(string[] a) => new object();
         ("Run", -1),
         ("Write", 0),
     ]
-    edges = _edges(pf)
+    edges = lane_edges(lang_csharp, pf)
     assert {(e.from_symbol_id, e.from_qualified_name, e.to_qualified_name) for e in edges} == {
         (file_symbol_id("Program.cs"), "Program.cs", "root.Program::Build"),
         (file_symbol_id("Program.cs"), "Program.cs", "root.Program::Log"),
@@ -383,7 +356,7 @@ def test_generic_and_conditional_access_calls() -> None:
         ("Save", "call"),
         ("Run", "call"),
     ]
-    assert {e.to_qualified_name for e in _edges(pf)} == {
+    assert {e.to_qualified_name for e in lane_edges(lang_csharp, pf)} == {
         "src.Jobs::Jobs::Run",
         "src.Jobs::Jobs::Save",
     }
@@ -433,5 +406,5 @@ def test_truncated_file_does_not_raise() -> None:
     other = parse_csharp("src/Entity.cs", b"abstract class Entity { public void Validate() { } }\n")
     for end in range(0, len(INVOICE) + 1, 97):
         pf = parse_csharp("src/Billing/Invoice.cs", INVOICE[:end])
-        _edges(pf, other)
+        lane_edges(lang_csharp, pf, other)
         _chunks_for(pf, pf.path, pf.source, 6000)

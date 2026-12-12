@@ -6,7 +6,9 @@ lane moves no stamp: a namespace gains its Swift rows by `loom code backfill --l
 swift --embed`. An `import` names a module, not a file, so the lane records no include
 edges. An extension is a symbol of its own named after the type it extends, so its members
 read `<scope>::Note::render` like the type's, and its conformances inherit from it; an
-extension in another file keeps its own row and does not fold into the type's members.
+extension in another file keeps its own row and does not fold into the type's members. An
+extension is never a construction or inheritance target: `Date()` in a repository that
+extends `Date` names the library type, not the extension.
 """
 
 from __future__ import annotations
@@ -32,19 +34,20 @@ from server.code.domain.extract.treesitter import ParsedFile
 
 LANG_SWIFT = "swift"
 
-KIND_CLASS = "class"  # a class, an actor or an extension
+KIND_CLASS = "class"  # a class or an actor
 KIND_STRUCT = "struct"
 KIND_INTERFACE = "interface"  # a protocol
 KIND_ENUM = "enum"
 KIND_TYPE = "type"  # a typealias
+KIND_EXTENSION = "type_extension"  # not `extension`, which SQL's object references bind to
 
 # The receiver's type is unknown, so a method the caller's type defines under the same
 # name is as likely a target as another type's
 SITE_RULES: dict[str, SiteRule] = {
     SITE_CALL: SiteRule("calls", frozenset({KIND_FUNCTION}), caller_counts=True),
     SITE_BARE: SiteRule("calls", frozenset({KIND_FUNCTION}), caller_counts=True),
-    # `Note(id: 1)` lands on the type, not on its `init`
-    SITE_NEW: SiteRule("calls", frozenset({KIND_CLASS, KIND_STRUCT})),
+    # `Note(id: 1)` and `Priority(rawValue: 1)` land on the type, not on its `init`
+    SITE_NEW: SiteRule("calls", frozenset({KIND_CLASS, KIND_STRUCT, KIND_ENUM})),
     SITE_HERITAGE: SiteRule("inherits", frozenset({KIND_CLASS, KIND_INTERFACE})),
 }
 # Top-level code (`main.swift`, a script) binds from the file's own unit
@@ -58,7 +61,9 @@ CHUNK_OPTIONS: dict[str, Any] = {
     "comment_blocks": (("/*", "*/"),),
     "header_prefixes": ("import ", "@testable import "),
     "unit_kinds": frozenset({KIND_FUNCTION}),
-    "leaf_kinds": frozenset({KIND_CLASS, KIND_STRUCT, KIND_INTERFACE, KIND_ENUM, KIND_TYPE}),
+    "leaf_kinds": frozenset(
+        {KIND_CLASS, KIND_STRUCT, KIND_INTERFACE, KIND_ENUM, KIND_TYPE, KIND_EXTENSION}
+    ),
 }
 
 # Functions of the standard library that never name repository code: a site only as a
@@ -76,7 +81,7 @@ _OWN_RECEIVERS = frozenset({"self_expression", "super_expression"})
 _TYPE_KINDS: dict[str, str] = {
     "class": KIND_CLASS,
     "actor": KIND_CLASS,
-    "extension": KIND_CLASS,
+    "extension": KIND_EXTENSION,
     "struct": KIND_STRUCT,
     "enum": KIND_ENUM,
     "protocol": KIND_INTERFACE,
@@ -90,7 +95,8 @@ _FUNCTIONS: dict[str, str] = {
     "subscript_declaration": "subscript",
 }
 # the declarations of a parameter or a local, and the field that names it: a `let` or `var`,
-# an `if let`, `guard let` or `while let`, a `for` item, a `catch let`
+# an `if let`, `guard let` or `while let`, a `for` item, a `catch let` or `case .a(let x)`;
+# a name inside a pattern that a `let` or a `for` binds whole is `_let_bound`
 _LOCALS: dict[str, str] = {
     "parameter": "name",
     "lambda_parameter": "name",
@@ -124,12 +130,45 @@ def _after_arrow(node: Any) -> Any:
     return next((kids[i + 1] for i in range(len(kids) - 1) if kids[i].type == "->"), None)
 
 
+def _let_bound(pattern: Any) -> bool:
+    """Whether a pattern of one bare name binds it: a `let` or `var` before a pattern around
+    it (`case let .fire(handler)`, `let (a, b) = pair`, `if case let .some(x) = y`) or a
+    `for` item (`for (a, b) in pairs`), not a name a `case` matches (`case .fire(handler)`)."""
+    if len(pattern.children) != 1:
+        return False
+    node = pattern.parent
+    while node is not None and node.type == "pattern":
+        if any(c.type == "value_binding_pattern" for c in node.children):
+            return True
+        node = node.parent
+    return node is not None and (
+        node.type == "for_statement"
+        or any(c.type == "value_binding_pattern" for c in node.children)
+    )
+
+
 class _SwiftWalk(LaneWalk):
     """The Swift lane's walk: a type, a protocol, an extension, a function, an
     initializer, a subscript or a computed property is a symbol; a call, a construction
     and an inheritance clause entry are sites."""
 
     COMMENT_TYPES = frozenset({"comment", "multiline_comment"})
+
+    def __init__(self, pf: ParsedFile) -> None:
+        super().__init__(pf)
+        self._declared: dict[tuple[str, ...], int] = {}
+
+    def declare(
+        self, node: Any, name: str, kind: str, frame: Frame, *, signature: str, **fields: Any
+    ) -> Frame:
+        """`LaneWalk.declare`, with ` #<n>` on the signature of the n-th declaration of one
+        qualified name and signature in the file (two extensions of a type with one header,
+        the branches of an `#if`), so each keeps an id and a row of its own."""
+        key = (*frame.names, name, signature)
+        n = self._declared[key] = self._declared.get(key, 0) + 1
+        if n > 1:
+            signature = f"{signature} #{n}"
+        return super().declare(node, name, kind, frame, signature=signature, **fields)
 
     def ident(self, node: Any) -> str:
         """An identifier as declared and called: `` `default` `` is `default`."""
@@ -158,22 +197,28 @@ class _SwiftWalk(LaneWalk):
             return SKIP
         elif t in _LOCALS:
             if self.in_body(frame):
-                for local in node.children_by_field_name(_LOCALS[t]):
+                bound = node.children_by_field_name(_LOCALS[t])
+                if t == "pattern" and not bound and _let_bound(node):
+                    bound = node.children
+                for local in bound:
                     if local.type == "simple_identifier":
                         frame.locals.add(self.ident(local))
         elif t == "typealias_declaration":
             name = node.child_by_field_name("name")
             if name is not None:
-                sig = f"typealias {self.ident(name)}"
-                self.declare(node, self.ident(name), KIND_TYPE, frame, signature=sig)
+                alias = self.ident(name)
+                sig = f"typealias {alias}"
+                self.declare(node, alias, KIND_TYPE, frame, signature=sig, doc=self._doc())
             return SKIP
         elif t in self.COMMENT_TYPES or t == "import_declaration":
             return SKIP
         return None
 
     def _type(self, node: Any, frame: Frame) -> Frame | None:
-        """A class, actor, struct, enum or protocol by its name; an extension by the last
-        identifier of the type it extends (`extension Notes.Note` → `Note`)."""
+        """A class, actor, struct, enum or protocol by its name, signed `<keyword> <Name>`;
+        an extension by the last identifier of the type it extends (`extension Notes.Note`
+        → `Note`), signed by its header up to the body (`extension Note: Renderable`,
+        `extension Archive where Item == Note`), so two extensions of a type keep apart."""
         keyword_node = node.child_by_field_name("declaration_kind")
         keyword = keyword_node.type if keyword_node is not None else ""
         kind = _TYPE_KINDS.get(keyword)
@@ -183,12 +228,38 @@ class _SwiftWalk(LaneWalk):
         if kind is None or name is None:
             return None
         type_name = self.ident(name)
-        sig = f"{keyword} {type_name}"
-        return self.declare(node, type_name, kind, frame, signature=sig, doc=self.doc_above())
+        if kind == KIND_EXTENSION:
+            body = node.child_by_field_name("body")
+            end = body.start_byte if body is not None else node.end_byte
+            sig = squash(self.source[keyword_node.start_byte : end].decode("utf-8", "replace"))
+        else:
+            sig = f"{keyword} {type_name}"
+        return self.declare(node, type_name, kind, frame, signature=sig, doc=self._doc())
+
+    def _doc(self) -> str:
+        """`doc_above` without Xcode's section markers (`// MARK: - Lifecycle`), which title
+        the code below them and document no declaration."""
+        lines = self.doc_above().split("\n")
+        return "\n".join(line for line in lines if not line.startswith("// MARK:"))
+
+    def _type_member(self, node: Any) -> str:
+        """`static ` or `class ` for a member of the type itself, '' for an instance member:
+        `static func make()` and `func make()` are two functions. A lone `class func`
+        parses its keyword outside the modifiers."""
+        for c in node.children:
+            if c.type == "class":
+                return "class "
+            if c.type == "modifiers":
+                for m in c.named_children:
+                    if m.type == "property_modifier" and self.text(m) in ("static", "class"):
+                        return f"{self.text(m)} "
+        return ""
 
     def _function(self, node: Any, frame: Frame, t: str) -> Frame | None:
-        """A function, initializer, deinitializer or subscript, signed by its type and
-        value parameter lists; a protocol's requirement has no body."""
+        """A function, initializer, deinitializer or subscript, signed by `static` or
+        `class`, its type and value parameter lists and its return type, which overload it
+        (`func value() -> Int` beside `func value() -> String`); a protocol's requirement
+        has no body."""
         name = _FUNCTIONS[t]
         if not name:
             ident = node.child_by_field_name("name")
@@ -201,15 +272,17 @@ class _SwiftWalk(LaneWalk):
             body = node.child_by_field_name("body")
         in_protocol = frame.owner >= 0 and self.symbols[frame.owner].kind == KIND_INTERFACE
         returns = _after_arrow(node)
+        return_type = squash(self.text(returns)) if returns is not None else ""
+        sig = self._type_member(node) + self._parameters(node)
         return self.declare(
             node,
             name,
             KIND_FUNCTION,
             frame,
-            signature=self._parameters(node),
+            signature=f"{sig} -> {return_type}" if return_type else sig,
             has_body=body is not None and not in_protocol,
-            return_type=squash(self.text(returns)) if returns is not None else "",
-            doc=self.doc_above(),
+            return_type=return_type,
+            doc=self._doc(),
         )
 
     def _parameters(self, node: Any) -> str:
@@ -225,8 +298,8 @@ class _SwiftWalk(LaneWalk):
         return squash(self.source[start:end].decode("utf-8", "replace")) if end >= 0 else ""
 
     def _property(self, node: Any, frame: Frame) -> Frame | None:
-        """A computed property is a function; a stored one is none, and its initializer
-        and observers read in the type."""
+        """A computed property is a function, signed `property` or `static property`; a
+        stored one is none, and its initializer and observers read in the type."""
         if node.child_by_field_name("computed_value") is None:
             return None
         pattern = node.child_by_field_name("name")
@@ -240,9 +313,9 @@ class _SwiftWalk(LaneWalk):
             self.ident(ident),
             KIND_FUNCTION,
             frame,
-            signature="property",
+            signature=f"{self._type_member(node)}property",
             return_type=squash(self.text(returns)) if returns is not None else "",
-            doc=self.doc_above(),
+            doc=self._doc(),
         )
 
     def _call(self, node: Any, frame: Frame) -> None:
@@ -302,6 +375,7 @@ __all__ = [
     "CHUNK_OPTIONS",
     "KIND_CLASS",
     "KIND_ENUM",
+    "KIND_EXTENSION",
     "KIND_INTERFACE",
     "KIND_STRUCT",
     "KIND_TYPE",

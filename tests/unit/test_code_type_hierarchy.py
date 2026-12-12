@@ -154,6 +154,20 @@ def test_a_type_seed_carries_its_supertypes_and_subtypes_folded_across_tiers() -
     assert repo.asked == [("callees", ["inherits"]), ("callers", ["inherits"])]
 
 
+def test_a_swift_extension_seed_carries_the_conformance_it_declares() -> None:
+    from server.code.app.symbol.hierarchy import _symbol_hierarchy
+
+    # an extension in another file than its type is a definition of its own
+    ext = "Sources.Note+Renderable::Note"
+    seeds = [{"symbol_id": "x", "kind": "type_extension", "qualified_name": ext}]
+    ups = [_edge("x", "r", "treesitter", ext, "Sources.Renderable::Renderable")]
+    repo = _Repo(ups, [], [{"symbol_id": "r", "kind": "interface"}])
+    out = asyncio.run(_symbol_hierarchy(repo, "o", "n", seeds))  # type: ignore[arg-type]
+    assert [(r["symbol"], r["via"]) for r in out["supertypes"]] == [
+        ("Sources.Renderable::Renderable", "implements")
+    ]
+
+
 def test_a_function_seed_reads_no_hierarchy() -> None:
     from server.code.app.symbol.hierarchy import _symbol_hierarchy
 

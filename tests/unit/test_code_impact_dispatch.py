@@ -300,6 +300,43 @@ async def test_go_seed_keeps_the_hierarchy_walk_under_the_overrides_gate(
     assert await dispatch._dispatch_seeds(_Repo(), "o", "n", cpp) == []  # type: ignore[arg-type]
 
 
+class _SwiftExtensionRepo(_Repo):
+    """A Swift struct whose conformance an extension in its file declares: the extension's
+    `inherits` edge is what reaches the protocol's requirement."""
+
+    async def edges_for_symbols(self, org, ns, ids, *, direction, edge_kinds=None, limit=200):
+        if direction == "callees" and "ext" in ids and edge_kinds == ["inherits"]:
+            return [{"to_qualified_name": "Sources.Notes.Note::Renderable", "to_symbol_id": "p"}]
+        return []
+
+    async def symbols_by_name(self, org, ns, name, *, limit=50):
+        if name == "Sources.Notes.Note::Note":
+            return [
+                {"symbol_id": "st", "qualified_name": name, "kind": "struct"},
+                {"symbol_id": "ext", "qualified_name": name, "kind": "type_extension"},
+            ]
+        if name == "Sources.Notes.Note::Renderable::display":
+            return [{"symbol_id": "req", "qualified_name": name, "kind": "function"}]
+        return []
+
+
+@pytest.mark.asyncio
+async def test_a_swift_method_reaches_its_requirement_through_the_extension() -> None:
+    seeds = [
+        {
+            "symbol_id": "m",
+            "qualified_name": "Sources.Notes.Note::Note::display",
+            "kind": "function",
+            "signature": "(width: Int) -> String",
+            "path": "Sources/Notes/Note.swift",
+        }
+    ]
+    out = await dispatch._dispatch_seeds(_SwiftExtensionRepo(), "o", "n", seeds)  # type: ignore[arg-type]
+    assert [(r["qualified_name"], r["via"]) for r in out] == [
+        ("Sources.Notes.Note::Renderable::display", "inherits")
+    ]
+
+
 def test_partial_relationship_languages() -> None:
     assert dispatch._partial_relationships("clickhouse.go")
     assert dispatch._partial_relationships("web/src/Grid.tsx")

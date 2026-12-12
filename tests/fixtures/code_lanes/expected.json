@@ -2008,12 +2008,12 @@
    "includes": [],
    "lang": "swift",
    "symbols": {
-    "class": 1,
     "enum": 1,
     "function": 6,
     "interface": 1,
     "struct": 1,
-    "type": 1
+    "type": 1,
+    "type_extension": 1
    }
   },
   "swift/notes/Sources/Notes/Store.swift": {

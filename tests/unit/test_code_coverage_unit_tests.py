@@ -46,6 +46,7 @@ ORG, NS = "clickhouse", "code-go-repo"
         "test/UnitTests/Helpers.cs",
         "Tests/NotesTests/StoreTests.swift",
         "Tests/NotesTests/Helpers.swift",
+        "NotesTests/StoreSpec.swift",
         "App/NoteTest.swift",
         "tests/integration.rs",
         "src/lib_test.rs",

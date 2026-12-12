@@ -83,12 +83,12 @@ def is_test_unit_path(path: str) -> bool:
             or bool(_JAVA_TEST_RE.search(base))
             or (base.endswith("Test.kt"))
         )
-    if base.endswith(".cs"):
-        # `InvoiceTests.cs`, or a test project's directory: `Billing.Tests`, `UnitTests`
-        return base.endswith(("Test.cs", "Tests.cs")) or any(d.endswith("Tests") for d in dirs)
-    if base.endswith(".swift"):
-        # `StoreTests.swift`, or a Swift package's test tree: `Tests/NotesTests/…`
-        return base.endswith(("Test.swift", "Tests.swift")) or "Tests" in dirs
+    if base.endswith((".cs", ".swift")):
+        # `InvoiceTests.cs`, `StoreTests.swift`, or a test project's or target's directory:
+        # `Billing.Tests`, `UnitTests`, a Swift package's `Tests/NotesTests/…`, an Xcode
+        # project's `NotesTests/…`
+        stem = base.rpartition(".")[0]
+        return stem.endswith(("Test", "Tests")) or any(d.endswith("Tests") for d in dirs)
     if base.endswith(".rs"):
         return base.endswith("_test.rs") or "tests" in dirs
     if base.endswith((".cc", ".cpp", ".cxx", ".c")):

@@ -129,9 +129,11 @@ async def _namespace_has_override_edges(repo: CodeRepo, org: str, ns: str) -> bo
 
 
 # Seed kinds whose direct members' callers count as the seed's callers (a class is used
-# through its methods). Distinct from the large-container outline set
-# (`outline._OUTLINE_CONTAINER_KINDS`).
-_MEMBER_FOLD_KINDS = frozenset({"class", "interface", "struct", "namespace", "module", "enum"})
+# through its methods, a Swift extension through the ones it adds). Distinct from the
+# large-container outline set (`outline._OUTLINE_CONTAINER_KINDS`).
+_MEMBER_FOLD_KINDS = frozenset(
+    {"class", "interface", "struct", "namespace", "module", "enum", "type_extension"}
+)
 
 
 async def _fold_members(
@@ -241,8 +243,11 @@ async def _dispatch_seeds(
         bases: list[str] = []
         try:
             cls_rows = await repo.symbols_by_name(org, ns, cls, limit=5)
+            # a Swift extension holds the conformances of the methods it adds
             frontier = [
-                str(r["symbol_id"]) for r in cls_rows if r.get("kind") in ("class", "struct")
+                str(r["symbol_id"])
+                for r in cls_rows
+                if r.get("kind") in ("class", "struct", "type_extension")
             ]
             for _ in range(3):
                 if not frontier:
