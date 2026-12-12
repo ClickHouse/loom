@@ -202,5 +202,6 @@ class CollectionDeleteOutput(BaseModel):
         default="",
         description="That erasure's outcome: `completed`, `failed` while the recovery "
         "worker retries it, or `in_progress` while another run of it is still at work or "
-        "the recovery worker resumes it after the call's write deadline.",
+        "when the call stopped it a minute before its write deadline, for the recovery "
+        "worker to resume once its row is stale.",
     )

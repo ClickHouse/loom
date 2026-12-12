@@ -23,12 +23,13 @@ from server.auth import tenancy
 from server.core import background, idempotency, pg, request_tail, write_deadline
 from server.core.diagnostics import private_work
 from server.core.errors import RequestDeadlineError
-from server.erasure.api.erasure import ErasureRequestInput, ErasureRequestOutput
+from server.erasure.api.erasure import ErasureRequestInput
 from server.erasure.app import handlers, saga
 from server.observability import events
 from server.transport import gates, post_rows
 from server.transport._common import begin_request
 from tests.unit.clock_fake import ManualClock
+from tests.unit.erasure_saga_stub import saga_runner
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -447,10 +448,10 @@ def erasures(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
         write_deadline.check("a checkpoint insert")
         seen["checkpoints"].append(row["status"])
 
-    async def audit(**kwargs: Any) -> None:
+    async def nothing(*args: Any, **kwargs: Any) -> None:
         return None
 
-    async def steps(**kwargs: Any) -> Any:
+    async def steps(**kwargs: Any) -> None:
         seen["steps"].append("started")
         try:
             await asyncio.sleep(2)
@@ -458,16 +459,11 @@ def erasures(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
             seen["steps"].append("stopped")
             raise
         seen["steps"].append("ran to its end")
-        return ErasureRequestOutput(
-            erasure_id=kwargs["erasure_id"],
-            status="completed",
-            steps=[],
-            requested_at=kwargs["requested_at"],
-        )
 
     monkeypatch.setattr(saga.erasure_ledger, "insert_request_checkpoint", checkpoint)
-    monkeypatch.setattr(saga.audit, "emit", audit)
-    monkeypatch.setattr(saga, "_run_saga", steps)
+    monkeypatch.setattr(saga.audit, "emit", nothing)
+    monkeypatch.setattr(saga.webhooks, "announce_erasure", nothing)
+    monkeypatch.setattr(saga, "_run_steps", steps)
     return seen
 
 
@@ -484,8 +480,7 @@ def _erasure() -> ErasureRequestInput:
 async def test_an_erasure_a_call_runs_stops_before_the_deadline_for_the_recovery_worker(
     clock: ManualClock, erasures: dict[str, list[Any]]
 ) -> None:
-    """It answers `in_progress` and leaves its registered row to erasure_recovery, with
-    time left for the call's audit and replay rows."""
+    """It answers `in_progress` and leaves its registered row to erasure_recovery."""
     from server.auth.context import set_current_auth
 
     set_current_auth(None)
@@ -494,8 +489,115 @@ async def test_an_erasure_a_call_runs_stops_before_the_deadline_for_the_recovery
     out = await handlers.handle_erasure_request(_erasure())
     assert out.status == "in_progress" and out.purge
     assert erasures == {"checkpoints": ["in_progress"], "steps": ["started", "stopped"]}
-    left = write_deadline.left_s()
-    assert left is not None and left > saga.HANDOFF_BEFORE_DEADLINE_S
+
+
+async def test_a_call_writes_what_follows_its_stopped_erasure(
+    monkeypatch: pytest.MonkeyPatch, erasures: dict[str, list[Any]]
+) -> None:
+    """The time a stopped erasure leaves is the call's: collection.delete's removal of the
+    collection, then its audit and replay rows. On the process clock, with the hand-off
+    half a second after the call is admitted."""
+    from server.auth.context import set_current_auth
+    from server.identity.api.models_collections import CollectionDeleteInput
+    from server.identity.app import collections
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import _common
+
+    written: list[str] = []
+
+    async def remove(org: str, namespace: str) -> Any:
+        write_deadline.check("the collection's removal")  # as its insert does
+        written.append("removal")
+        return SimpleNamespace(deleted=True)
+
+    async def audit_row(**kwargs: Any) -> None:
+        written.append("audit")
+
+    async def replay_row(*args: Any, **kwargs: Any) -> None:
+        written.append("replay")
+
+    monkeypatch.setattr(collections, "resolve_subject", lambda: "u")
+    monkeypatch.setattr(collections, "delete_namespace", remove)
+    monkeypatch.setattr(_common, "emit_op_audit", audit_row)
+    monkeypatch.setattr(idempotency, "store", replay_row)
+    monkeypatch.setattr(write_deadline, "DEADLINE_S", saga.HANDOFF_BEFORE_DEADLINE_S + 0.5)
+    set_current_auth(None)
+    write_deadline.start()
+    delete = CollectionDeleteInput(org="o", namespace="col-x")
+    out = await collections.handle_collection_delete(delete)
+    assert out.erasure_status == "in_progress" and out.deleted
+    assert erasures["steps"] == ["started", "stopped"]
+    await post_rows.post_handler_rows(
+        OPERATIONS_BY_NAME["collection.delete"],
+        transport="http",
+        request_id="r",
+        org="o",
+        namespace="col-x",
+        agent="a",
+        actor="u",
+        input_obj=delete,
+        elapsed_ms=1,
+        response_body=out.model_dump(mode="json"),
+        idem=(idempotency.Scope(key="k", org="o", subject="u"), "h"),
+        replay_headers={},
+    )
+    assert written == ["removal", "audit", "replay"]
+
+
+async def test_a_stopped_erasure_answers_with_the_steps_it_finished(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Those its last checkpoint lists, not only those an earlier run finished."""
+    saga_runner(monkeypatch)
+    checkpoints: list[list[str]] = []
+
+    async def checkpoint(row: Any) -> None:
+        checkpoints.append(list(row["steps_completed"]))
+
+    traced = saga._do_step
+    calls = 0
+
+    async def fourth_step_hangs(**kwargs: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        if calls == 4:
+            await asyncio.Event().wait()  # until the hand-off stops it
+        return await traced(**kwargs)
+
+    monkeypatch.setattr(saga.erasure_ledger, "insert_request_checkpoint", checkpoint)
+    monkeypatch.setattr(saga, "_do_step", fourth_step_hangs)
+    monkeypatch.setattr(write_deadline, "DEADLINE_S", saga.HANDOFF_BEFORE_DEADLINE_S + 1)
+    write_deadline.start()
+    inp, row, erasure_id, now = await saga.begin_erasure(
+        ErasureRequestInput(org="o", scope_type="namespace", scope_value="A", requester="u")
+    )
+    out = await saga.run_saga(
+        input=inp, row=row, erasure_id=erasure_id, requested_at=now, previously_completed=set()
+    )
+    assert out.status == "in_progress"
+    assert len(out.steps_completed) == 3 and out.steps_completed == checkpoints[-1]
+
+
+async def test_a_hand_off_point_that_passes_during_the_receipt_does_not_stop_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A saga whose steps ended writes its terminal rows in the time left: it answers
+    `completed` (the runner checks it) with its audit receipt written."""
+    run = saga_runner(monkeypatch)
+    audits: list[str] = []
+
+    async def emit(**kwargs: Any) -> None:
+        if kwargs["event_type"] == "erasure.completed":
+            left = write_deadline.left_s()
+            assert left is not None
+            await asyncio.sleep(left - saga.HANDOFF_BEFORE_DEADLINE_S + 0.05)
+        audits.append(kwargs["event_type"])
+
+    monkeypatch.setattr(saga.audit, "emit", emit)
+    monkeypatch.setattr(write_deadline, "DEADLINE_S", saga.HANDOFF_BEFORE_DEADLINE_S + 1)
+    write_deadline.start()
+    await run("namespace", "A")
+    assert audits == ["erasure.started", "erasure.completed"]
 
 
 async def test_a_timeout_inside_the_saga_is_not_taken_for_the_hand_off(
@@ -504,7 +606,7 @@ async def test_a_timeout_inside_the_saga_is_not_taken_for_the_hand_off(
     async def steps(**kwargs: Any) -> Any:
         raise TimeoutError("a statement")
 
-    monkeypatch.setattr(saga, "_run_saga", steps)
+    monkeypatch.setattr(saga, "_run_steps", steps)
     write_deadline.start()
     with pytest.raises(TimeoutError, match="a statement"):
         await saga.run_saga(

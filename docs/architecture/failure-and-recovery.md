@@ -62,17 +62,22 @@ mode, and a call answered 504 still gives up its idempotency claim. Nothing else
 handler and its reads, a stream's included, run on. The check reads a clock and sends no
 statement.
 
-An erasure a call runs, in its handler or in a task it spawned, stops a minute before the
-deadline, as a recovery pass stops at its own deadline (`saga.run_saga`). The call answers
-`in_progress` and the recovery worker resumes the erasure from its last checkpoint. The
-minute left is for what the call writes after it: `collection.delete`'s removal of the
-collection, and the audit and replay rows.
+An erasure a call runs, in its handler or in a task it spawned, stops its steps a minute
+before the deadline, as a recovery pass stops at its own deadline, and does not start them
+with less left (`saga.run_saga`). The call then answers `in_progress` with the steps done so
+far, and the recovery worker resumes the erasure from its last checkpoint once its row is
+stale. The minute left is for the writes that follow the steps: the erasure's terminal rows
+when its steps ended, `collection.delete`'s removal of the collection, and the audit and
+replay rows. For the same reason `code.repo.remove` answers 504 with a minute or less left,
+before it retires the repository's registry row: past that row a retry would find no
+repository, so the namespace delete and the purge's registration after it must not be
+refused.
 
 Three writes are not held to the deadline (`write_deadline.lifted`):
 
 - the registration of the purge `code.repo.remove` starts after retiring the repository,
-  since a retry would find no repository to purge; it writes the erasure's ledger rows and
-  audit row, which outlive an erasure;
+  since a retry would find no repository to purge; it writes only the erasure's ledger rows
+  and audit row, which an org's deletion keeps;
 - a marked call's own ledger row, which its answer waits for;
 - the process's carry acknowledgement, a row of the process rather than of the call.
 

@@ -8,9 +8,10 @@ that adds rows, a Postgres commit and the post-handler rows check it before they
 past it they raise 504 REQUEST_DEADLINE, and a write that started in time lands within the
 insert bound. Nothing else is cut: the handler and its reads, a stream's included, run as
 long as they like. An erasure a call runs stops before the deadline and is left to the
-recovery worker (`server.erasure.app.saga.run_saga`). So once an org is stopped,
-the last write of a call admitted before lands within the stale bound, the deadline and
-the insert bound (docs/architecture/failure-and-recovery.md).
+recovery worker (`server.erasure.app.saga.run_saga`). So once an org is stopped, the last
+write of a call admitted before, but for the few writes `lifted` lets through, lands within
+the stale bound, the deadline and the insert bound
+(docs/architecture/failure-and-recovery.md).
 
 A worker pass, the boot and a CLI command draw no deadline: their own bounds apply. A
 task started with `background.detached_task` belongs to no request and carries none.
@@ -25,9 +26,7 @@ from contextvars import ContextVar
 
 from server.core.errors import RequestDeadlineError
 
-# An org's deletion waits this long for the calls a process admitted before the stop, so no
-# process may give its calls longer.
-DEADLINE_S = 600.0  # not a setting: a wait in another process relies on it
+DEADLINE_S = 600.0  # not a setting: an org's deletion waits this long for calls already admitted
 
 _deadline: ContextVar[float | None] = ContextVar("loom_write_deadline", default=None)
 

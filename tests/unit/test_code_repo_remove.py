@@ -229,6 +229,32 @@ async def test_remove_retires_registry_directory_and_rows(plane) -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_removal_near_its_write_deadline_answers_504_before_the_registry_row(
+    plane, monkeypatch
+) -> None:
+    """Past the registry row a retry finds no repository to purge, so a call with a minute
+    or less left before its write deadline is refused while the repository is still there,
+    and its retry removes it."""
+    from server.core import write_deadline
+    from server.core.errors import RequestDeadlineError
+    from server.erasure.app.saga import HANDOFF_BEFORE_DEADLINE_S
+    from tests.unit.clock_fake import ManualClock
+
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(write_deadline, "time", SimpleNamespace(monotonic=clock.monotonic))
+    remove = CodeRepoRemoveInput(org=ORG, namespace="code-widgets", confirm="code-widgets")
+    write_deadline.start()
+    clock.advance(write_deadline.DEADLINE_S - HANDOFF_BEFORE_DEADLINE_S)
+    with pytest.raises(RequestDeadlineError):
+        await admin.handle_code_repo_remove(remove)
+    assert plane.registry_active and plane.sagas == [] and plane.inserted == []
+    write_deadline.clear()
+    write_deadline.start()  # the retry's own
+    out = await admin.handle_code_repo_remove(remove)
+    assert out.registry_deactivated and out.erasure_id == "era-1"
+
+
+@pytest.mark.asyncio
 async def test_remove_refusals(plane) -> None:
     with pytest.raises(ValidationError) as ei:
         await admin.handle_code_repo_remove(

@@ -45,7 +45,7 @@ from server.code.app.index.bootstrap import awaits_first_index, restrict_entry
 from server.code.domain.index import repos as code_repos
 from server.code.domain.index.remote import repo_key
 from server.code.domain.index.repos import registry_repos
-from server.core import org_quota
+from server.core import org_quota, write_deadline
 from server.core.ch import own_write_reads, sequential_reads
 from server.core.errors import (
     AuthInsufficientError,
@@ -594,6 +594,7 @@ async def handle_code_repo_remove(input: CodeRepoRemoveInput) -> CodeRepoRemoveO
     from server.code.domain.index.repos import configured_repos, repo_for_namespace
     from server.core.ch import get_client
     from server.erasure.app.namespace_purge import erase_namespaces_detached
+    from server.erasure.app.saga import HANDOFF_BEFORE_DEADLINE_S
     from server.identity.api.models import NamespaceDeleteInput
 
     _require_same_org(input.org)
@@ -625,6 +626,11 @@ async def handle_code_repo_remove(input: CodeRepoRemoveInput) -> CodeRepoRemoveO
         # Sources before the registry row, so a failure in between leaves the repository
         # registered to retry.
         sources_off = await deactivate_namespace_sources(input.org, input.namespace)
+        # Past the registry row a retry finds no repository to purge, so the namespace
+        # delete and the purge's registration after it start with a minute in hand.
+        left = write_deadline.left_s()
+        if left is not None and left <= HANDOFF_BEFORE_DEADLINE_S:
+            raise write_deadline.refusal("the repository's retirement")
         registry_off = await retire.deactivate_registry_row(ch, input.org, input.namespace)
     await reg.refresh_db_repos(force=True)
     from server.identity.app.namespace import handle_namespace_delete
