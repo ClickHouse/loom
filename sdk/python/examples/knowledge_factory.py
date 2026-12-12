@@ -6,7 +6,9 @@ closes it with a change plan that cites the source document, the source document
 changes and the accept of that plan is refused as stale, the writer's next attempt cites
 the changed document, an administrator accepts that plan by its hash, which publishes
 the definition once, and resolves the report with the published revision, and a fresh
-run is served the published definition and passes on other numbers.
+run is served the published definition and passes on other numbers. The definition's
+runs are then read by revision: the failed run is listed under the reported revision
+with its report, and the fresh run under the published one.
 
     python knowledge_factory.py run --result kf-result.json
     python knowledge_factory.py cleanup --result kf-result.json --accept-org-cache-loss
@@ -116,6 +118,12 @@ RUN_HEADER = "X-Loom-Run-Id"
 SERVED_READ = "run.reliance: the newest version the run was served"
 COPY_READ = "memory.search: scope shared, the term leg off"
 REPORTED_READ = "memory.get before the report"
+# The reads behind a stage's `revision_outcomes`: the listing alone, the listing with
+# the report read by its id where the answer serves no reports, and what the first of
+# them ends with where the report is under another revision than run 1's.
+OUTCOMES_READ = "run.revision_runs: runs_listed, reports"
+OUTCOMES_READ_REPORT = "run.revision_runs: runs_listed; knowledge.reports.get: target_version_text"
+OUTCOMES_READ_ROW = "; the report under the row's revision"
 # As many reports as one `knowledge.reports.list` returns.
 REPORT_ROWS = 200
 # The audit read of the report stage: pages of 500 rows, at most 20 of them, from the
@@ -208,6 +216,7 @@ NEEDS: dict[str, list[str]] = {
     "run.get": ["run_id"],
     "run.reliance": ["run_id"],
     "run.grade": ["run_id", "grade", "source", "reason"],
+    "run.revision_runs": ["kind", "key"],
     "audit.list": ["event_type", "namespace", "since", "limit", "cursor", "actor"],
     "memory.proposals": [],
     "memory.proposal_decide": ["memory_keys", "decision", "approved_sha256", "reason"],
@@ -287,6 +296,13 @@ CASES: dict[str, Case] = {
         "a correction through report, review and publication",
         STAGES,
         opt_in=(
+            # The first: its run must be served the published revision before a later
+            # stage confirms, verifies or holds anything.
+            (
+                "recurrence",
+                "grade a run of the published revision fail and file a related report",
+                "knowledge_factory_stage_recurrence.py",
+            ),
             (
                 "use-guidance",
                 "check the use guidance on what a search serves, and show a person's review"
@@ -381,9 +397,10 @@ def _entry(kind: str, by: str = "", gates: bool = True, needs: str = "") -> dict
 # opens again, so `curation_pass` and `interrupted_pass_retry` are the loop's. The loop
 # edits the source document before an accept and accepts the applied plan a second
 # time, so `stale_source_refusal` and `duplicate_publication_guard` are too. `mcp_path`,
-# `review_policy`, `skills`, `stewardship`, `required_suite` and `use_guidance` each name
-# a flag of the default loop that is no case's. `revoked_access` names its case with its
-# stage, and its stage adds `transports`, the transports its checks were made on.
+# `review_policy`, `recurrence`, `skills`, `stewardship`, `required_suite` and
+# `use_guidance` each name a flag of the default loop that is no case's. `revoked_access`
+# names its case with its stage, and its stage adds `transports`, the transports its
+# checks were made on. `revision_outcomes` is the loop's read of its runs by revision.
 COVERAGE: dict[str, dict[str, Any]] = {
     "run_1": _entry("stage", LOOP),
     "report": _entry("stage", LOOP),
@@ -404,6 +421,8 @@ COVERAGE: dict[str, dict[str, Any]] = {
     "two_source_report": _entry("criterion", TWO_SOURCE, gates=False),
     "review_policy": _entry("criterion", "--stage review-policy", gates=False),
     "revoked_access": _entry("criterion", REVOKED_ACCESS, gates=False),
+    "revision_outcomes": _entry("criterion", LOOP, gates=False),
+    "recurrence": _entry("criterion", "--stage recurrence", gates=False),
     "skills": _entry("extension", "--stage skill", gates=False),
     "stewardship": _entry("extension", "--stage stewardship", gates=False),
     "source_schema_check": _entry("extension", gates=False, needs="registered_database_source"),
@@ -732,6 +751,38 @@ def served_revision(got: dict[str, Any], namespace: str, key: str) -> dict[str, 
     return "not_recorded"
 
 
+def revision_of(got: dict[str, Any], version: str) -> dict[str, Any] | None:
+    """The element of one `run.revision_runs` answer whose `versions` hold `version`, as
+    decimal text; None when no element does. A revision is found by a version a read
+    receipt named, never by its place in the answer."""
+    for element in got.get("revisions") or []:
+        if version and version in (element.get("versions") or []):
+            return dict(element)
+    return None
+
+
+def listed_run(element: dict[str, Any] | None, run_id: str) -> dict[str, Any] | None:
+    """The entry of the run `run_id` in the `runs_listed` of one element of a
+    `run.revision_runs` answer; None when the element does not list the run."""
+    for run in (element or {}).get("runs_listed") or []:
+        if run.get("run_id") == run_id:
+            return dict(run)
+    return None
+
+
+def listed_outcome(element: dict[str, Any] | None, run_id: str, grade: str) -> tuple[bool, str]:
+    """Whether `element` lists the run `run_id` with `grade`, and what it reads
+    otherwise: `no_revision` when no element holds the version, `not_listed` when the
+    element does not list the run, or the grade it lists."""
+    if element is None:
+        return False, "no_revision"
+    run = listed_run(element, run_id)
+    if run is None:
+        return False, "not_listed"
+    listed = str(run.get("grade") or "not_recorded")
+    return listed == grade, "" if listed == grade else listed
+
+
 def copy_version(found: dict[str, Any], approved: dict[str, Any], key: str = DEFINITION_KEY) -> str:
     """The version of the hit of the definition `key` in a search of the shared scope
     with the term leg off, where the hit holds the approved text: a number in the answer,
@@ -918,8 +969,12 @@ class Factory:
     governed_definition = staticmethod(governed_definition)
     served_revision = staticmethod(served_revision)
     revision = staticmethod(revision)
+    revision_of = staticmethod(revision_of)
+    listed_run = staticmethod(listed_run)
+    listed_outcome = staticmethod(listed_outcome)
     DEFINITION_KEY, PROCEDURE_KEY, PERSONAL_KEY = DEFINITION_KEY, PROCEDURE_KEY, PERSONAL_KEY
-    QUESTION, GOAL, AGENTS = QUESTION, GOAL, AGENTS
+    QUESTION, GOAL, AGENTS, GRADER = QUESTION, GOAL, AGENTS, GRADER
+    OUTCOMES_READ, OUTCOMES_READ_REPORT = OUTCOMES_READ, OUTCOMES_READ_REPORT
 
     def __init__(
         self,
@@ -2525,7 +2580,108 @@ class Factory:
         resolution = (report.get("state"), report.get("resolution_revision"))
         published = resolution == ("resolved", self.held.published["version"])
         self.check("report_names_the_published_revision", published)
+        await self.revision_outcomes()
         self.result["links"] = self.links()
+
+    def receipt_version(self, name: str) -> str:
+        """The version the run stage `name` read from its run's receipts; empty when
+        the stage recorded none."""
+        found = self.entry(name).get("revision")
+        return str(found["version"]) if isinstance(found, dict) else ""
+
+    async def revisions_read(self) -> dict[str, Any]:
+        """One `run.revision_runs` of the definition as the reviewer, who administers
+        the team namespace and so is served each revision's reports. An answer that
+        ignored an input is not an answer about this key: the run ends `unavailable`."""
+        fields = {"kind": "memory", "key": DEFINITION_KEY}
+        got = await self.call(REVIEWER, "run.revision_runs", **fields)
+        ignored = [name for name in fields if name in (got.get("ignored_args") or [])]
+        if ignored:
+            raise Stop("unavailable", f"run.revision_runs ignored {', '.join(ignored)}")
+        return got
+
+    def report_named(
+        self, got: dict[str, Any], reported: dict[str, Any] | None, published: dict[str, Any] | None
+    ) -> tuple[bool, str]:
+        """Whether the answer `got` names the run's report under `reported`, and what
+        the entry's `read` ends with. Where the record keeps the row the report names
+        as a revision of its own, the report is under that revision, which must not be
+        `published`."""
+
+        def ids(element: dict[str, Any] | None) -> list[str]:
+            return list(((element or {}).get("reports") or {}).get("ids") or [])
+
+        if self.held.report_id in ids(reported):
+            return True, ""
+        # The version the report names: the source row's, as the report stage read it.
+        row = revision_of(got, str(self.held.handoff["target"]["version"] or ""))
+        apart = row is not None and row not in (reported, published)
+        held = apart and self.held.report_id in ids(row)
+        return held, OUTCOMES_READ_ROW if held else ""
+
+    async def revision_outcomes(self) -> None:
+        """Read the revisions of the definition that runs were served, and check each
+        of the two runs by its id: run 1 is listed as failed under the revision its
+        receipt names, with the report, and run 2 as passed under the revision its own
+        receipt names. A receipt is written after the read it records and a grade is
+        read when the call is made, so the read is repeated until both runs are listed
+        with a grade and the report is named. No check reads another run, the newest
+        revision or the order of the answer."""
+        runs, report_id = self.result["runs"], self.held.report_id
+        ids = {name: runs[name]["run_id"] for name in ("run_1", "run_2")}
+        versions = {name: self.receipt_version(name) for name in ids}
+
+        def found(got: dict[str, Any]) -> list[dict[str, Any] | None]:
+            return [revision_of(got, versions[name]) for name in ids]
+
+        def settled(got: dict[str, Any]) -> bool:
+            reported, published = found(got)
+            graded = all(
+                (listed_run(element, run_id) or {}).get("grade")
+                for element, run_id in zip((reported, published), ids.values(), strict=True)
+            )
+            unserved = reported is not None and reported.get("reports") is None
+            return graded and (unserved or self.report_named(got, reported, published)[0])
+
+        got = await self.shown(self.revisions_read, settled)
+        reported, published = found(got)
+        failed, detail = listed_outcome(reported, ids["run_1"], "fail")
+        self.check("run_1_listed_failed_under_the_reported_revision", failed, detail)
+        named, read_by = self.report_named(got, reported, published)
+        shown = OUTCOMES_READ + read_by
+        if reported is not None and reported.get("reports") is None:
+            # The answer serves this caller no reports: the report says which version
+            # it names, and the reported revision must hold that version.
+            asked = {"report_id": report_id}
+            report = (await self.call(REVIEWER, "knowledge.reports.get", **asked)).get("report")
+            version = str((report or {}).get("target_version_text") or "")
+            named = bool(version) and version in (reported.get("versions") or [])
+            shown = OUTCOMES_READ_REPORT
+        absent = "" if named else ("no_revision" if reported is None else "not_named")
+        self.check("reported_revision_names_the_report", named, absent)
+        passed, detail = listed_outcome(published, ids["run_2"], "pass")
+        self.check("run_2_listed_passed_under_the_published_revision", passed, detail)
+        both = reported is not None and published is not None
+        apart = both and reported != published
+        other = "" if apart else ("one_revision" if both else "no_revision")
+        self.check("reported_and_published_revisions_differ", apart, other)
+
+        def outcome(name: str, element: dict[str, Any] | None) -> dict[str, Any]:
+            run = listed_run(element, ids[name]) or {}
+            return {
+                "version": versions[name] or "not_recorded",
+                "run_id": run.get("run_id") or "not_recorded",
+                "grade": run.get("grade") or "not_recorded",
+            }
+
+        self.entry()["revision_outcomes"] = {
+            "read": shown,
+            "reported": {
+                **outcome("run_1", reported),
+                "report_id": report_id if named else "not_recorded",
+            },
+            "published": outcome("run_2", published),
+        }
 
     def links(self) -> list[dict[str, Any]]:
         """Each link between the stages, with who holds it and the read that shows it."""

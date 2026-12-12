@@ -170,7 +170,7 @@ async def test_the_reader_answers_after_the_revoke_as_a_reader_who_never_held_th
         "revoked-access: passed",
     ]
     assert said[-2:] == [
-        "3 of 26 coverage entries exercised",
+        "3 of 28 coverage entries exercised",
         "case two-source: passed; qualified is read from a default run",
     ]
 
@@ -585,8 +585,8 @@ async def test_the_stage_is_refused_with_source_unavailable_and_with_another_cas
             "argument --stage revoked-access: not taken with --source-unavailable"
         ),
         (): (
-            "argument --stage: not a stage of the case correction; valid: use-guidance, "
-            "stewardship, skill, required-suite, review-policy"
+            "argument --stage: not a stage of the case correction; valid: recurrence, "
+            "use-guidance, stewardship, skill, required-suite, review-policy"
         ),
         ("--case", "dispute"): "argument --stage: the case dispute has no opt-in stage",
     }

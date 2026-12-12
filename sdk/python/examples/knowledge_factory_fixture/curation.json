@@ -24,5 +24,6 @@
   },
   "reviewer_note": {
     "note": "The report covers one calendar week."
-  }
+  },
+  "recurrence_turn": "The rate in the weekly report still looks wrong to me after the correction."
 }

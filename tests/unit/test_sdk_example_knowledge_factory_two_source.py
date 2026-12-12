@@ -675,7 +675,7 @@ async def test_a_run_of_another_case_reads_the_loop_entries_not_exercised_and_qu
     assert any(e.get("needs") == "--case correction" for e in result["coverage"].values())
     assert result["qualified"] is None and kf.qualified({**result, "status": "passed"}) is None
     *_, counted, said = capsys.readouterr().err.splitlines()
-    assert counted == "2 of 26 coverage entries exercised"
+    assert counted == "2 of 28 coverage entries exercised"
     assert said == f"case two-source: {ended}; qualified is read from a default run"
 
 

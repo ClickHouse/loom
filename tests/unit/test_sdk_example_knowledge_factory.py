@@ -28,12 +28,17 @@ from tests.knowledge_factory_example import EXAMPLE, comparable, load_example, s
 from tests.knowledge_factory_scripted import (
     BASE,
     CURATOR,
+    LISTS_NO_GRADE,
     MODEL_WRITTEN,
+    ONE_REVISION,
     ORG,
     OWN,
     READS,
     REPORTER,
+    REPORTS_UNDER_NEWEST,
     REVIEWER,
+    RUNS_UNDER_NEWEST,
+    SERVES_NO_REPORTS,
     TEAM,
     ScriptedLoom,
     arguments,
@@ -43,6 +48,7 @@ from tests.knowledge_factory_scripted import (
     follow_stages,
     garbled,
     lost,
+    misfiled,
     misses,
     not_routed,
     owners,
@@ -53,11 +59,13 @@ from tests.knowledge_factory_scripted import (
     recorded_waits,
     refusal,
     refused_for,
+    regraded,
     run,
     scripted_server,
     stage,
     token,
     tokens,
+    unlisted,
 )
 
 ROOT = EXAMPLE.parents[3]
@@ -92,7 +100,7 @@ async def test_the_result_equals_the_expected_document(
     assert json.loads(printed.out) == result
     first, *_, last = printed.err.splitlines()
     assert "checks Loom's contract" in first and "does not measure an agent" in first
-    assert last == "14 of 26 coverage entries exercised; qualified: true"
+    assert last == "15 of 28 coverage entries exercised; qualified: true"
     assert (result["case"], result["stages_selected"]) == ("correction", [])
     assert [entry["stage"] for entry in result["stages"]] == list(kf.STAGES)
 
@@ -1149,6 +1157,326 @@ async def test_the_reliance_read_waits_for_a_receipt_written_after_the_answer(
     assert len(reads) == 4 and reads[3]["request_id"] in stage(result, "report")["request_ids"]
 
 
+# ---- the runs by revision ----------------------------------------------------------------
+
+REVISION_RUNS = "run.revision_runs"
+LISTED = (
+    "run_1_listed_failed_under_the_reported_revision",
+    "reported_revision_names_the_report",
+    "run_2_listed_passed_under_the_published_revision",
+    "reported_and_published_revisions_differ",
+)
+NOT_GATING = {"kind": "criterion", "exercised": True, "gates_qualified": False}
+
+
+def failed_checks(result: dict[str, Any]) -> set[str]:
+    return {name for name, passed in checks(result).items() if not passed}
+
+
+def detail_of(result: dict[str, Any], name: str) -> str:
+    return next(str(check["detail"]) for check in result["checks"] if check["name"] == name)
+
+
+async def test_the_evidence_stage_lists_the_failed_run_under_the_reported_revision_with_its_report(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path
+) -> None:
+    code, result = await run(kf, tmp_path / "result.json")
+    assert code == 0 and not failed_checks(result)
+    outcomes = stage(result, "evidence")["revision_outcomes"]
+    runs = result["runs"]
+    # Each revision is the one its run's receipt names: the versions the two run stages
+    # read with `run.reliance`, which differ.
+    first, fresh = (stage(result, name)["revision"]["version"] for name in ("run_1", "run_2"))
+    assert first != fresh
+    assert outcomes == {
+        "read": "run.revision_runs: runs_listed, reports",
+        "reported": {
+            "version": first,
+            "run_id": runs["run_1"]["run_id"],
+            "grade": "fail",
+            "report_id": result["ids"]["report_id"],
+        },
+        "published": {"version": fresh, "run_id": runs["run_2"]["run_id"], "grade": "pass"},
+    }
+    assert result["coverage"]["revision_outcomes"] == NOT_GATING
+    assert set(LISTED) <= set(checks(result))
+    # One read, by the reviewer, of the definition in the team namespace, with no window.
+    (sent,) = server.ops(REVISION_RUNS)
+    assert sent["subject"] == REVIEWER and sent["body"]["namespace"] == TEAM
+    assert (sent["body"]["kind"], sent["body"]["key"]) == ("memory", kf.DEFINITION_KEY)
+    assert not {"since", "until", "limit", "report_id", "run_namespaces"} & set(sent["body"])
+    # A run of another case reads the entry as the default loop's.
+    other = kf.coverage("dispute", [])["revision_outcomes"]
+    assert other == {**NOT_GATING, "exercised": False, "needs": "--case correction"}
+
+
+def test_a_revision_is_found_by_a_version_and_a_run_by_its_id(kf: ModuleType) -> None:
+    old = {"versions": ["5", "7"], "runs_listed": [{"run_id": "a", "grade": "fail"}]}
+    new = {"versions": ["9"], "runs_listed": [{"run_id": "b", "grade": ""}, {"run_id": "a"}]}
+    got = {"revisions": [new, old]}
+    # By the version alone: not the newest revision and not the first of the answer.
+    assert kf.revision_of(got, "7") == old and kf.revision_of(got, "9") == new
+    assert kf.revision_of(got, "6") is None and kf.revision_of(got, "") is None
+    assert kf.revision_of({}, "7") is None and kf.revision_of({"revisions": None}, "7") is None
+    assert kf.listed_run(old, "a") == {"run_id": "a", "grade": "fail"}
+    assert kf.listed_run(old, "b") is None and kf.listed_run(None, "a") is None
+    assert kf.listed_run({"runs_listed": None}, "a") is None
+    # A check passes on the grade alone, and says what the answer holds otherwise.
+    assert kf.listed_outcome(old, "a", "fail") == (True, "")
+    assert kf.listed_outcome(old, "a", "pass") == (False, "fail")
+    assert kf.listed_outcome(new, "b", "pass") == (False, "not_recorded")
+    assert kf.listed_outcome(old, "b", "pass") == (False, "not_listed")
+    assert kf.listed_outcome(None, "a", "fail") == (False, "no_revision")
+
+
+@pytest.mark.parametrize(
+    "fault,detail,reads",
+    [(regraded(2, "fail"), "fail", 1), (misfiled(2), "not_listed", 0)],
+    ids=["listed as failed", "under the reported revision and not the published one"],
+)
+async def test_the_default_fresh_run_listed_as_failed_or_under_the_reported_revision_fails_the_stage(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path, fault: str, detail: str, reads: int
+) -> None:
+    server.wrong.add(fault)
+    code, result = await run(kf, tmp_path / "result.json")
+    name = "run_2_listed_passed_under_the_published_revision"
+    assert code == 1 and stage(result, "evidence")["status"] == "failed"
+    assert failed_checks(result) == {name} and detail_of(result, name) == detail
+    # A run that is listed with a grade ends the wait; one that is not is read for all of it.
+    assert len(server.ops(REVISION_RUNS)) == (reads or kf.VISIBILITY_READS)
+    published = stage(result, "evidence")["revision_outcomes"]["published"]
+    held = (result["runs"]["run_2"]["run_id"], "fail") if reads else ("not_recorded",) * 2
+    assert (published["run_id"], published["grade"]) == held
+    assert result["qualified"] is False
+
+
+@pytest.mark.parametrize("number", [1, 2])
+async def test_a_default_run_listed_under_no_revision_fails_the_stage(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path, number: int
+) -> None:
+    server.wrong.add(unlisted(number))
+    code, result = await run(kf, tmp_path / "result.json")
+    assert code == 1 and stage(result, "evidence")["status"] == "failed"
+    name = LISTED[0] if number == 1 else LISTED[2]
+    assert failed_checks(result) == {name} and detail_of(result, name) == "not_listed"
+    held = stage(result, "evidence")["revision_outcomes"][
+        "reported" if number == 1 else "published"
+    ]
+    # Nothing is filled in from another read: the entry says what the answer lacks.
+    assert (held["run_id"], held["grade"]) == ("not_recorded", "not_recorded")
+    assert len(server.ops(REVISION_RUNS)) == kf.VISIBILITY_READS
+
+
+def one_more_failed_run(loom: ScriptedLoom) -> None:
+    """Scripted after run 2 was graded: another run of the namespace that was served
+    the published copy and was graded `fail`."""
+    copy = shared(loom)
+    run = {"namespace": TEAM, "status": "completed", "grade": "fail", "grade_source": "another"}
+    loom.state["runs"]["f" * 32] = {**run, "memories_used": [], "metadata": {}, "searched": []}
+    loom.served["f" * 32] = {copy["memory_key"]: {copy["content_sha256"]: {copy["version"]}}}
+
+
+async def test_another_run_under_the_published_revision_does_not_fail_the_evidence_stage(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path
+) -> None:
+    server.script[("run.grade", 2)] = one_more_failed_run
+    code, result = await run(kf, tmp_path / "result.json")
+    assert code == 0 and not failed_checks(result)
+    # The published revision lists both runs, and the checks read run 2 by its id.
+    _, got = server.on_run_revision_runs(
+        {"sub": REVIEWER, "namespaces": [TEAM], "roles": ["admin"]},
+        {"namespace": TEAM, "key": kf.DEFINITION_KEY},
+        {},
+    )
+    newest = got["revisions"][0]
+    listed = {found["run_id"]: found["grade"] for found in newest["runs_listed"]}
+    assert listed == {"f" * 32: "fail", result["runs"]["run_2"]["run_id"]: "pass"}
+    assert newest["grades"] == {"pass": 1, "fail": 1, "ungraded": 0}
+    assert stage(result, "evidence")["revision_outcomes"]["published"]["grade"] == "pass"
+
+
+async def test_a_fresh_run_listed_under_both_revisions_passes(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path
+) -> None:
+    def also_the_reported_copy(loom: ScriptedLoom) -> None:
+        # A lagging search served run 2 the copy before, under the run's label.
+        first = loom.served[next(iter(loom.served))][kf.DEFINITION_KEY]
+        loom.served[list(loom.state["runs"])[1]][kf.DEFINITION_KEY].update(
+            {content: set(versions) for content, versions in first.items()}
+        )
+
+    # After the run stage read its receipts: the stage names the newest version.
+    server.script[("run.get", 3)] = also_the_reported_copy
+    code, result = await run(kf, tmp_path / "result.json")
+    assert code == 0 and not failed_checks(result)
+    _, got = server.on_run_revision_runs(
+        {"sub": REVIEWER, "namespaces": [TEAM], "roles": ["admin"]},
+        {"namespace": TEAM, "key": kf.DEFINITION_KEY},
+        {},
+    )
+    fresh = result["runs"]["run_2"]["run_id"]
+    under = [[found["run_id"] for found in element["runs_listed"]] for element in got["revisions"]]
+    assert len(under) == 2 and all(fresh in listed for listed in under)
+    outcomes = stage(result, "evidence")["revision_outcomes"]
+    assert (outcomes["published"]["run_id"], outcomes["published"]["grade"]) == (fresh, "pass")
+    assert outcomes["reported"]["run_id"] == result["runs"]["run_1"]["run_id"]
+
+
+async def test_the_read_by_revision_waits_for_a_receipt_and_a_grade_written_after_the_answer(
+    kf: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with monkeypatch.context() as patch:
+        loom = scripted_server(patch)
+        # Two answers lack run 2's receipt and the next lacks its grade.
+        loom.listing_receipts_late, loom.listing_grades_late = 2, 1
+        code, result = await run(kf, tmp_path / "late.json")
+        assert code == 0 and not failed_checks(result)
+        assert len(loom.ops(REVISION_RUNS)) == 4
+        assert (loom.listing_receipts_late, loom.listing_grades_late) == (0, 0)
+    with monkeypatch.context() as patch:
+        loom = scripted_server(patch)
+        loom.listing_receipts_late = 10**6
+        code, result = await run(kf, tmp_path / "never.json")
+        assert code == 1 and stage(result, "evidence")["status"] == "failed"
+        assert failed_checks(result) == {LISTED[2]} and detail_of(result, LISTED[2]) == "not_listed"
+        assert len(loom.ops(REVISION_RUNS)) == kf.VISIBILITY_READS
+    with monkeypatch.context() as patch:
+        loom = scripted_server(patch)
+        loom.listing_grades_late = 10**6
+        code, result = await run(kf, tmp_path / "ungraded.json")
+        assert code == 1 and failed_checks(result) == {LISTED[2]}
+        assert detail_of(result, LISTED[2]) == "not_recorded"
+        assert len(loom.ops(REVISION_RUNS)) == kf.VISIBILITY_READS
+
+
+async def test_reports_not_served_to_the_reviewer_are_read_from_the_report_and_the_entry_says_so(
+    kf: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gets: list[int] = []
+    for number, fault in enumerate(("", SERVES_NO_REPORTS)):
+        with monkeypatch.context() as patch:
+            loom = scripted_server(patch)
+            loom.wrong |= {fault} - {""}
+            code, result = await run(kf, tmp_path / f"result-{number}.json")
+            assert code == 0 and not failed_checks(result)
+            gets.append(len(loom.ops("knowledge.reports.get", REVIEWER)))
+    outcomes = stage(result, "evidence")["revision_outcomes"]
+    assert outcomes["read"] == (
+        "run.revision_runs: runs_listed; knowledge.reports.get: target_version_text"
+    )
+    # The report is the one the stage filed, read once more by the reviewer, and the
+    # reported revision holds the version it names.
+    assert outcomes["reported"]["report_id"] == result["ids"]["report_id"]
+    assert gets[1] == gets[0] + 1 and len(loom.ops(REVISION_RUNS)) == 1
+
+    def another_version(loom: ScriptedLoom) -> None:
+        report(loom)["target_version"] = 1
+
+    with monkeypatch.context() as patch:
+        loom = scripted_server(patch)
+        loom.wrong.add(SERVES_NO_REPORTS)
+        # A report that names a version the reported revision does not hold.
+        loom.script[("run.grade", 2)] = another_version
+        code, result = await run(kf, tmp_path / "another.json")
+        assert code == 1 and LISTED[1] in failed_checks(result)
+        assert detail_of(result, LISTED[1]) == "not_named"
+        held = stage(result, "evidence")["revision_outcomes"]["reported"]
+        assert held["report_id"] == "not_recorded"
+
+
+async def test_a_report_under_the_rows_own_revision_passes_and_the_entry_says_so(
+    kf: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def row_apart(loom: ScriptedLoom) -> None:
+        """The record keeps the row the report names as a revision of its own."""
+        held, filed = loom.unlabelled[kf.DEFINITION_KEY], report(loom)
+        for versions in held.values():
+            versions.discard(filed["target_version"])
+        held["2" * 64] = {filed["target_version"]}
+        filed["target_sha256"] = "2" * 64
+
+    with monkeypatch.context() as patch:
+        loom = scripted_server(patch)
+        loom.script[("run.grade", 2)] = row_apart
+        code, result = await run(kf, tmp_path / "apart.json")
+        assert code == 0 and not failed_checks(result)
+        outcomes = stage(result, "evidence")["revision_outcomes"]
+        assert outcomes["read"] == (
+            "run.revision_runs: runs_listed, reports; the report under the row's revision"
+        )
+        assert outcomes["reported"]["report_id"] == result["ids"]["report_id"]
+    with monkeypatch.context() as patch:
+        loom = scripted_server(patch)
+        # The report under the published revision is not the report of the reported one.
+        loom.wrong.add(REPORTS_UNDER_NEWEST)
+        code, result = await run(kf, tmp_path / "published.json")
+        assert code == 1 and failed_checks(result) == {LISTED[1]}
+        assert detail_of(result, LISTED[1]) == "not_named"
+        assert len(loom.ops(REVISION_RUNS)) == kf.VISIBILITY_READS
+
+
+async def test_an_answer_that_ignored_an_input_ends_unavailable_at_evidence(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path
+) -> None:
+    ignoring = {"found": False, "revisions": [], "ignored_args": ["key"]}
+    server.script[(REVISION_RUNS, 1)] = httpx.Response(200, json=ignoring)
+    path = tmp_path / "result.json"
+    code, result = await run(kf, path)
+    entry = stage(result, "evidence")
+    assert (code, result["status"], entry["status"]) == (4, "unavailable", "unavailable")
+    assert entry["detail"] == "run.revision_runs ignored key"
+    assert len(server.ops(REVISION_RUNS)) == 1 and "revision_outcomes" not in entry
+    assert not set(LISTED) & set(checks(result))
+
+
+async def test_the_read_by_revision_is_asked_for_in_preflight_and_a_miss_after_it_is_unavailable(
+    kf: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lacking = ({("op", REVISION_RUNS)}, {("field", f"{REVISION_RUNS}.key")})
+    for number, named in enumerate(lacking):
+        with monkeypatch.context() as patch:
+            loom = scripted_server(patch)
+            if number:
+                loom.lacks_fields.add((REVISION_RUNS, "key"))
+            else:
+                loom.lacks_ops.add(REVISION_RUNS)
+            code, result = await run(kf, tmp_path / f"lacking-{number}.json")
+            assert (code, result["status"]) == (4, "unavailable") and misses(result) == named
+            assert not [call for call in loom.calls if call["op"] not in READS]
+    with monkeypatch.context() as patch:
+        loom = scripted_server(patch)
+        loom.script[(REVISION_RUNS, 1)] = not_routed()
+        path = tmp_path / "result.json"
+        code, result = await run(kf, path)
+        assert (code, result["status"]) == (4, "unavailable")
+        assert stage(result, "preflight")["status"] == "passed"
+        assert stage(result, "evidence")["status"] == "unavailable"
+        # The result file names what the run made, and `cleanup` removes it.
+        assert await cleanup(kf, path) == 0 and read(path)["cleanup"] == "completed"
+        assert not loom.state["rows"] and not loom.state["runs"]
+
+
+def test_every_schedule_line_of_the_guide_names_a_registered_operation() -> None:
+    lines = GUIDE.read_text().splitlines()
+    start = lines.index("## What the agent host runs")
+    table = []
+    for line in lines[start + 1 :]:
+        if line.startswith("|"):
+            table.append([cell.strip() for cell in line.strip().strip("|").split("|")])
+        elif table:
+            break
+    assert table[0] == ["Part", "The host", "Loom"] and len(table) > 3
+    named: set[str] = set()
+    for part, _, loom in table[2:]:
+        ops = set(re.findall(r"`([a-z_]+(?:\.[a-z_]+)+)`", loom))
+        # A row whose Loom column names no operation says nothing a host can call.
+        assert ops and ops <= set(OPERATIONS_BY_NAME), part
+        named |= ops
+    # The sweep of failed grades by revision is a row, with the read it makes.
+    assert REVISION_RUNS in named
+    assert any("by revision" in part and REVISION_RUNS in loom for part, _, loom in table[2:])
+
+
 NUMBER = re.compile(r"(?<![\w.-])\d+(?:\.\d+)?(?![\w-]|\.\d)")
 
 
@@ -1298,10 +1626,6 @@ WRITER = [REPORTER, f"process:{REPORTER}"]
 PERSON = [REVIEWER, f"human:{REVIEWER}"]
 ONLY_ITS_REFLECTION = "reader_wrote_only_its_reflection_to_the_team"
 SETUP_WRITE_SHOWN = "audit_log_shows_the_setup_write"
-
-
-def failed_checks(result: dict[str, Any]) -> set[str]:
-    return {name for name, passed in checks(result).items() if not passed}
 
 
 def audit_reads(loom: ScriptedLoom, result: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1653,9 +1977,13 @@ async def test_not_recorded_is_printed_when_the_run_holds_no_receipt(
     server.wrong.add("a search writes no receipt")
     code, result = await run(kf, tmp_path / "result.json")
     filed = stage(result, "report")
-    assert code == 0 and filed["served"] == "not_recorded"
+    assert filed["served"] == "not_recorded"
     assert len(server.ops("run.reliance")) == 1
     assert filed["reported"]["version"] and filed["status"] == "passed"
+    # No stage before `evidence` fails. A run with no receipt is listed under no
+    # revision, so the read by revision fails each check that needs one.
+    assert code == 1 and failed_checks(result) == {LISTED[0], LISTED[2], LISTED[3]}
+    assert {detail_of(result, name) for name in failed_checks(result)} == {"no_revision"}
 
 
 async def test_a_receipt_that_no_longer_lists_the_recorded_version_is_printed_as_read(
@@ -3100,6 +3428,34 @@ FAULTS: list[tuple[str, Change, set[str]]] = [
         "the resolved report names another revision than the published one",
         after(UPDATE, 3, edit(report, resolution_revision="1")),
         {"report_names_the_published_revision"},
+    ),
+    (
+        "every run is listed under the newest revision",
+        wrong(RUNS_UNDER_NEWEST),
+        {"run_1_listed_failed_under_the_reported_revision"},
+    ),
+    (
+        "no listed run holds a grade",
+        wrong(LISTS_NO_GRADE),
+        {
+            "run_1_listed_failed_under_the_reported_revision",
+            "run_2_listed_passed_under_the_published_revision",
+        },
+    ),
+    (
+        "the report is listed under the published revision",
+        wrong(REPORTS_UNDER_NEWEST),
+        {"reported_revision_names_the_report"},
+    ),
+    (
+        "run 2 is listed under no revision",
+        wrong(unlisted(2)),
+        {"run_2_listed_passed_under_the_published_revision"},
+    ),
+    (
+        "both texts are listed as one revision",
+        wrong(ONE_REVISION),
+        {"reported_and_published_revisions_differ"},
     ),
 ]
 
