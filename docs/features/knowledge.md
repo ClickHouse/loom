@@ -922,7 +922,10 @@ character. **Review** sends the assignment to the preview and shows who will rea
 copies, whether a copy is stored, whether documents that appear in the container later
 are imported, and how many documents are named, added, removed and kept. **Save** sends
 the reviewed assignment and nothing else; any edit asks for a new review, and a review
-that answers no change, or a source that no longer exists, offers no save. The worker
+that answers no change, or a source that no longer exists, offers no save. The
+assignment makes a source that is not there and takes no condition that it is, so a
+source removed between the review and the save is assigned again under a new id, and
+the dialog says so. The worker
 subject, reader, connection, generation, profile, selection and pause go back as they
 were read and are not edited there. Where the dialog cannot read the whole assignment,
 and on a server that knows no preview, it changes nothing and names

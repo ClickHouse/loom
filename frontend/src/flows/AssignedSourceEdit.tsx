@@ -262,12 +262,17 @@ function AssignedSourceEdit({ open, onOpenChange, org, namespace, name, noun, on
     try {
       const out = await assignSource({ org, namespace }, shown.body);
       if (!mounted.current) return;
-      toast(
-        out.changed
-          ? `Saved ${out.name || name}. Its worker lists everything again on its next turn.`
-          : "Nothing changed.",
-        "ok",
-      );
+      const saved = out.name || name;
+      // The assignment makes a source that is not there, and takes no condition that it
+      // is: one removed between the review and the save is assigned again, under a new
+      // id, and the answer says so.
+      if (out.created)
+        toast(`${saved} had been removed since the review: it is assigned again, as a new source.`, "info");
+      else
+        toast(
+          out.changed ? `Saved ${saved}. Its worker lists everything again on its next turn.` : "Nothing changed.",
+          "ok",
+        );
       onSaved();
       onOpenChange(false);
     } catch (e) {

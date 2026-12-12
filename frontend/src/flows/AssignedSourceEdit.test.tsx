@@ -234,6 +234,25 @@ describe("AssignedSourceEditDialog", () => {
     expect(onSaved).toHaveBeenCalledTimes(1);
   });
 
+  // Fails when a save that made a new source, because the reviewed one was removed before
+  // the save reached the server, is reported as an edit of the source that was reviewed.
+  it("a save that finds the source removed says it was assigned again", async () => {
+    serve({
+      preview: () => previewed(),
+      assign: () => ({ name: "notes", source_id: "another-id", created: true, changed: true }),
+    });
+    const { onOpenChange, onSaved } = open();
+    await review();
+    fireEvent.click(button("Save"));
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+    expect(toast).toHaveBeenCalledTimes(1);
+    expect(toast).toHaveBeenCalledWith(
+      "notes had been removed since the review: it is assigned again, as a new source.",
+      "info",
+    );
+    expect(onSaved).toHaveBeenCalledTimes(1);
+  });
+
   // Fails when a review of one request lets another be saved.
   it("an edit after a review asks for a new review", async () => {
     serve({ preview: () => previewed() });
