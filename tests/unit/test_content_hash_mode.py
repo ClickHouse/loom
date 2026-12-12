@@ -251,8 +251,9 @@ def test_projection_dotted_key_hashes_clickhouse_rendering_not_literal():
 
 def test_projection_dotted_key_token_surfaces_agree():
     # The surfaces that must issue the same token for one row: the read (_served_hashes),
-    # a proposal's approval (_refusal) and verify all hash the row's value_json
-    # projection; hashing the rendering's own decoded text agrees with it.
+    # a proposal's approval (_refusal), verify and the promotion refusal all hash the
+    # row's value_json projection; hashing the rendering's own decoded text agrees
+    # with it.
     row = _row({"a.b": 1}, value_json='{"a":{"b":1}}')
     token = row_content_hash(row)
     assert token == content_sha256_of(json.loads('{"a":{"b":1}}'))

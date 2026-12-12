@@ -83,13 +83,13 @@ def test_an_object_is_served_from_its_text_with_its_strings_as_written() -> None
 
 
 @needs_clickhouse
-def test_what_the_json_type_drops_is_served_as_the_column_renders_it() -> None:
-    """Fails when the read of an object's text changes more than its strings: a row with
-    no date-like string is served byte for byte as its column renders it, so its served
-    hash is the one a build that reads the column serves."""
+def test_an_object_is_served_verbatim_from_its_stored_text() -> None:
+    """The complete-mode hash binds the writer's object, so an object is served as its
+    stored text, not as the JSON column renders it: the column drops null and empty
+    members and normalizes `1.0`, and the served text keeps them."""
     row = _read()["shape"]
-    assert row["served"] == row["column"]
-    assert json.loads(row["served"]) == {"whole": 1, "items": [1, None]}
+    assert row["served"] == row["text"]
+    assert json.loads(row["served"]) == {"none": None, "empty": {}, "whole": 1.0, "items": [1, None]}
 
 
 @needs_clickhouse
@@ -98,9 +98,9 @@ def test_a_row_whose_text_is_no_object_is_served_as_before() -> None:
     an object kept beside a string value is no longer served, or when a value that is no
     object is served as anything but its stored text."""
     rows = _read()
-    for key in ("string beside an object", "unparsed text beside an object", "twice the same key"):
+    for key in ("string beside an object", "unparsed text beside an object"):
         assert rows[key]["served"] == rows[key]["column"], key
-    for key in ("string", "raw text", "object, empty column"):
+    for key in ("twice the same key", "string", "raw text", "object, empty column"):
         assert rows[key]["served"] == rows[key]["text"], key
 
 
@@ -132,8 +132,8 @@ def test_the_final_projection_hands_a_carried_version_the_stored_bytes() -> None
     assert {key: row["value_text"] for key, row in rows.items()} == {
         key: text for key, (text, _) in ROWS.items()
     }
-    # The value served beside it is the rendering, so the two columns differ.
-    assert rows["as spelled"]["value"] == '{"b":[1,2],"day":"2024-1-1","whole":1}'
+    # The value served beside it is the stored text itself, so the two columns agree.
+    assert rows["as spelled"]["value"] == rows["as spelled"]["value_text"] == AS_SPELLED
     assert rows["string"]["value"] == rows["string"]["value_text"] == json.dumps("2024-1-1")
 
 

@@ -26,15 +26,15 @@ def test_no_version_statement_reads_the_live_value_column() -> None:
     ):
         assert "loom.memory." not in sql
     # The full and named variants still serve the versioned stored bytes.
-    assert "loom.memory_versions." in past_time._VERSION_PROJECTION
-    assert "loom.memory_versions." in past_time._VERSIONS_SQL
-    assert "loom.memory_versions." in past_time._VERSIONS_NAMED_TEXT_SQL
+    assert "memory_versions." in past_time._VERSION_PROJECTION
+    assert "memory_versions." in past_time._VERSIONS_SQL
+    assert "memory_versions." in past_time._VERSIONS_NAMED_TEXT_SQL
 
 
 def test_version_text_columns_keep_the_served_value_expression() -> None:
     assert past_time._TEXT_COLUMNS in past_time._VERSIONS_SQL
-    assert past_time._VERSION_SERVED_VALUE in past_time._VERSIONS_NAMED_TEXT_SQL
-    assert "loom.memory_versions.value" in past_time._TEXT_COLUMNS
+    assert SERVED_VALUE in past_time._VERSIONS_NAMED_TEXT_SQL
+    assert "memory_versions.value" in past_time._TEXT_COLUMNS
 
 
 def test_procedure_guidance_reads_the_served_value_with_json_fallback() -> None:
@@ -43,4 +43,4 @@ def test_procedure_guidance_reads_the_served_value_with_json_fallback() -> None:
     # template, quarantine, run-stats and tag classification working.
     assert _PROCEDURE_BODY == SERVED_VALUE
     assert "toString(value_json)" in PROCEDURE_GUIDANCE_FIELDS
-    assert "isValidJSON(loom.memory.value)" in PROCEDURE_GUIDANCE_FIELDS
+    assert "isValidJSON(value)" in PROCEDURE_GUIDANCE_FIELDS

@@ -10,6 +10,7 @@ import sys
 import unicodedata
 from typing import Any
 
+
 def _served_value(text: str) -> str:
     """The value memory.get serves, `text` naming the stored `value` column. A valid JSON
     object is the stored text verbatim (null and empty members preserved); an import keeps
@@ -22,10 +23,10 @@ def _served_value(text: str) -> str:
 
 SERVED_VALUE = _served_value("value")
 # The file projection also names its display column `value`; the served-value
-# expression reads the stored bytes through its qualified reference and keeps the
-# value_json fallback, so the classifier sees the complete persisted object of an
-# import whose object lives beside a scalar value.
-_PROCEDURE_BODY = _served_value("memory.value")
+# expression reads the stored bytes and keeps the value_json fallback, so the
+# classifier sees the complete persisted object of an import whose object lives
+# beside a scalar value.
+_PROCEDURE_BODY = SERVED_VALUE
 
 
 # Preserve short scalar values for the classifier without transferring arbitrary JSON.

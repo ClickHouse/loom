@@ -16,6 +16,7 @@ from server.memory.app import past_time
 from server.memory.store.history import HistoryVersion
 from server.memory.store.past_time import Head, KeyBounds, Registration
 from server.memory.store.rows import MemoryRow
+from server.memory.store.sql import SERVED_VALUE
 
 NOW = datetime(2030, 5, 1, 12, 0, tzinfo=UTC)
 KEY = ("a", "-", "-", "k")

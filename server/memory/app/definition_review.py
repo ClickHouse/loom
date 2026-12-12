@@ -129,7 +129,16 @@ async def promote_candidate(
             uncertain(False)
             raise
         uncertain(False)
+        # The token the row now serves is the rendering the shared layer will verify
+        # against (the same one a read of the written row returns), not a hash of the
+        # proposed object: under `projection` a dotted key renders nested.
+        source = await memory_repo.get_by_key(
+            identity, key, scope=WHOLE_NAMESPACE, fresh=True, strong=True
+        )
+    else:
+        source = head
     uncertain(True)
+    approved = row_content_hash(source) if source is not None else "absent"
     try:
         result = await promote.handle_memory_promote(
             MemoryPromoteInput(
@@ -137,7 +146,7 @@ async def promote_candidate(
                 namespace=namespace,
                 agent="-",
                 memory_key=key,
-                approved_sha256=served_content_sha256(value),
+                approved_sha256=approved,
                 rationale=reason,
             ),
             reviewed_candidate_id=str(row["candidate_id"]),
@@ -162,7 +171,7 @@ async def promote_candidate(
             "memory_key": key,
             "promotion_event": result.promotion_event,
             "promoted_from_candidate_id": str(row["candidate_id"]),
-            "approved_sha256": served_content_sha256(value),
+            "approved_sha256": approved,
         },
     )
 
