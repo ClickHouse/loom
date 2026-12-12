@@ -742,7 +742,11 @@ memory the workers process has. The full index of such a tree takes about an hou
   It checks the locked checksums only when their cache key matches the shipped Yarn's
   (`10c0`), and recomputes them otherwise. Plain scripts without a package manifest need no
   install. Dependency manifest/lockfile changes trigger a refresh before the next index; a
-  failed or interrupted install is retried without advancing the compiler watermark.
+  failed or interrupted install is retried without advancing the compiler watermark. A
+  window that changes a `tsconfig*.json`, a package manifest or a lockfile converts the
+  whole index of the project (of each selected member, under an umbrella root), since a
+  `paths` alias or a package's `exports` can retarget an import in a file that did not
+  change.
   Downloads need network access to the repository's package registry. A private package
   registry, incompatible lockfile or generated types requiring a build can still need
   project-specific configuration. `workers.status` names the failed installer and its exit

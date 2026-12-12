@@ -763,6 +763,57 @@ def test_regular_root_tsconfig_is_indexed_as_the_workspace_on_a_delta(tmp_path: 
     assert _project_args(runs[0]) == []
 
 
+def _commit(repo: Path, message: str) -> str:
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", message)
+    return _git(repo, "rev-parse", "HEAD")
+
+
+@pytest.mark.parametrize(
+    "config", ["tsconfig.json", "tsconfig.base.json", "package.json", "src/lib/package.json"]
+)
+def test_a_config_change_of_one_project_converts_its_whole_index(
+    tmp_path: Path, config: str
+) -> None:
+    """A root tsconfig's `paths` alias moves from one target to another: `src/a.ts`, which
+    imports through it, did not change, but its call now resolves to the other target. The
+    window holds no TypeScript file, so only the config says the index must be converted
+    whole; a manifest anywhere in the tree (a package's `exports`) is a config too."""
+    repo = _root_repo(tmp_path)
+    for rel, text in {
+        "src/lib/one.ts": "export function f() {}\n",
+        "src/lib/two.ts": "export function f() {}\n",
+        "src/a.ts": 'import { f } from "@lib";\nf();\n',
+        config: "{}\n",
+    }.items():
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text(text)
+    alias = {"compilerOptions": {"baseUrl": ".", "paths": {"@lib": ["src/lib/one.ts"]}}}
+    (repo / "tsconfig.json").write_text(json.dumps(alias))
+    base = _commit(repo, "alias to one")
+    if config == "tsconfig.json":
+        alias["compilerOptions"]["paths"] = {"@lib": ["src/lib/two.ts"]}
+        (repo / config).write_text(json.dumps(alias))
+    else:
+        (repo / config).write_text('{"name": "moved"}\n')
+    head = _commit(repo, "alias to two")
+    log = _run(tmp_path, repo, base, head)
+    assert len(_runs(log)) == 1 and _project_args(_runs(log)[0]) == []
+    assert (tmp_path / "delta.json").is_file()
+    convert_args = _convert_args(log)
+    assert "--changed-files" not in convert_args
+    assert convert_args[convert_args.index("--base") + 1] == base
+
+
+def test_a_non_config_change_of_one_project_writes_no_delta(tmp_path: Path) -> None:
+    repo = _root_repo(tmp_path)
+    base = _git(repo, "rev-parse", "HEAD")
+    (repo / "README.md").write_text("hello\n")
+    log = _run(tmp_path, repo, base, _commit(repo, "readme"))
+    assert _runs(log) == []
+    assert not (tmp_path / "delta.json").exists()
+
+
 def test_delta_config_only_reindexes_every_member(tmp_path: Path) -> None:
     """A root package.json change must still index members and write a delta."""
     repo = _repo(tmp_path)

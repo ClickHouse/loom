@@ -10,13 +10,15 @@
 #   DELTA_OUT     DELTA_OUT=/path/delta.json run_typescript_delta.sh <checkout> <base|--full> <head>
 #                 the in-server worker's mode: index, convert, write the JSON
 #                 delta; no upload, no watermark read. Exits 0 with no file
-#                 when no TypeScript file changed and no shared config or
-#                 lockfile selected members to reindex.
+#                 when no TypeScript file changed and no manifest, lockfile or
+#                 tsconfig asked for a reindex.
 #
 # scip-typescript has no per-file mode, so a named or discovered project is
 # indexed as a whole. A delta still bounds the converted output with
 # --changed-files, and only the projects that contain those files are indexed
-# unless a shared config or lockfile changed.
+# unless a shared config or lockfile changed. A window that changes a manifest,
+# lockfile or tsconfig of one project, or of a selected member, converts the
+# whole index instead.
 #
 # Env: LOOM_API_KEY (writer; upload mode), SCIP_TYPESCRIPT (bin; `npm i -g
 #      @sourcegraph/scip-typescript@0.4.0`, node 22 or 24), PYTHON (venv python),
@@ -395,14 +397,21 @@ CONFIG_ONLY_REBUILD=0
 if [[ "$BASE" != "--full" ]]; then
   require_base "$BASE"
   window_files "$WORK" "$BASE" "$HEAD_SHA" "${TS_GLOBS[@]}"
-  if [[ ${#PROJECTS[@]} -gt 0 ]]; then
-    # The convert window is TypeScript-only; the project filter also needs
-    # shared configs and lockfiles so a mixed window falls back to every member.
-    mkdir -p "$WORK/project-window"
-    window_files "$WORK/project-window" "$BASE" "$HEAD_SHA"
-    filter_args=()
-    [[ -s "$WORK/project-window/changed.txt" ]] && filter_args+=(--changed-file-list "$WORK/project-window/changed.txt")
-    [[ -s "$WORK/project-window/deleted.txt" ]] && filter_args+=(--deleted-file-list "$WORK/project-window/deleted.txt")
+  # The convert window is TypeScript-only; the project filter and the config test
+  # also need shared configs and lockfiles, which can change how an import resolves.
+  mkdir -p "$WORK/project-window"
+  window_files "$WORK/project-window" "$BASE" "$HEAD_SHA"
+  filter_args=()
+  [[ -s "$WORK/project-window/changed.txt" ]] && filter_args+=(--changed-file-list "$WORK/project-window/changed.txt")
+  [[ -s "$WORK/project-window/deleted.txt" ]] && filter_args+=(--deleted-file-list "$WORK/project-window/deleted.txt")
+  if [[ ${#PROJECTS[@]} -eq 0 ]]; then
+    # One project: a tsconfig `paths` alias, a manifest's `exports` or a lockfile can
+    # retarget an import of an unchanged file, so a window that changes one converts
+    # the whole index.
+    if "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" has-config "${filter_args[@]}"; then
+      CONFIG_ONLY_REBUILD=1
+    fi
+  else
     "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" filter "${filter_args[@]}" \
       -- "${PROJECTS[@]}" >"$WORK/filtered"
     if [[ -s "$WORK/filtered" ]]; then
@@ -428,9 +437,9 @@ if [[ "$BASE" != "--full" ]]; then
   fi
   if [[ "$CONFIG_ONLY_REBUILD" == "1" ]]; then
     if [[ -s "$WORK/changed.txt" || -s "$WORK/deleted.txt" ]]; then
-      echo ">> mixed window with a config change — converting full member indexes"
+      echo ">> mixed window with a config change — converting full indexes"
     else
-      echo ">> config-only window — reindexing selected members"
+      echo ">> config-only window — reindexing"
     fi
     CONVERT_ARGS+=(--base "$BASE")
     if [[ -s "$WORK/deleted.txt" ]]; then
