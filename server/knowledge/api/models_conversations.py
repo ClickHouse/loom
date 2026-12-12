@@ -204,6 +204,9 @@ class ConversationSetLoggingOutput(BaseModel):
     namespace: str
     # The logging switch as it now stands.
     enabled: bool
+    # When this call changed the switch, in epoch milliseconds (`namespace.get`'s
+    # `conversation_logging_set_at`).
+    set_at: int = 0
 
 
 class _ConversationEntry(BaseModel):

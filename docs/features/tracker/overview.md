@@ -153,8 +153,8 @@ stored logistic fit:
 
 `none` means "no calibrated evidence of a duplicate", not "not reported"; read the
 `related` list anyway. Addressed to a code namespace, the check reads every tracker the
-caller may read, the bound one first, up to `LOOM_TRACKER_DUPCHECK_FANOUT_NAMESPACES`
-(default 4), and names each item's namespace.
+caller may read, the bound one first and no other soft-deleted one, up to
+`LOOM_TRACKER_DUPCHECK_FANOUT_NAMESPACES` (default 4), and names each item's namespace.
 
 ### Bisect
 

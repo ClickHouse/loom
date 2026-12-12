@@ -263,6 +263,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.address_copies.owed": "retirement and sync",
     "knowledge.app.address_copies.page": "retirement and sync",
     "knowledge.app.datasets._switch": "writer",
+    "knowledge.app.document_gate.admit": "writer",
     "knowledge.app.document_reads.document_counts": "count",
     "knowledge.app.document_reads.document_tally": "count",
     "knowledge.app.document_reads.has_shared_document": "count",

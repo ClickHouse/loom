@@ -562,6 +562,7 @@ def test_a_set_for_other_content_alone_reads_outdated(monkeypatch: pytest.Monkey
 # --- keys and addresses -----------------------------------------------------------------
 
 
+@pytest.mark.suite_gate
 def test_a_memory_key_equal_to_an_address_reads_only_its_own_kind(
     ch: RecordingCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -649,6 +650,7 @@ def test_a_key_and_an_address_of_one_text_keep_their_own_sets() -> None:
     assert counts("document") == [(SHA, 1, 1), (OTHER_SHA, 1, 2)]
 
 
+@pytest.mark.suite_gate
 async def test_for_documents_reads_the_address_selection(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when a document's checks are read from the suites' key selections, when an
     address no suite covers gets checks, or when `required_only` pays the counts read

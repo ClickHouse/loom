@@ -133,6 +133,25 @@ notice stays until the edit closes, a later attempt succeeds or fails for anothe
 reason, or the drawer moves to another memory. See
 [requiring passing results](regression-suites.md#require-passing-results).
 
+In the Library, **Add document** with pasted text that a required regression suite
+refuses keeps the form open with the title, the address and the text as typed, and shows
+the same notice above its buttons, with the document's address in place of a key. An
+administrator of the place the document goes to, when the pages show that place, reads
+there to record passing results for the hash with `knowledge.suites.submit_results`
+(`source_uri`) and gets the link to the suite's page; anyone else reads that an
+administrator records them. The notice stays while the person types. Each **Add** starts
+without it, so a second refusal is announced again, and it is never drawn beside an
+error line: a link refused before sending or an error from another tab shows alone.
+
+A file is read by a job, so a held file's line reads "Held by a required regression
+suite:" followed by the server's sentence, which names the address, the suite and the
+hash, and the file stays chosen. In an upload of several files the held file's row
+carries that line and the badge **Held by a suite** beside the rows of the files that
+were stored. The summary counts it as held by a suite, apart from the failed ones, and
+**Retry failed** does not send it again: it is stored when it is uploaded after results
+exist for its hash. See
+[requiring passing results](regression-suites.md#require-passing-results).
+
 The drawer of a memory the whole namespace shares has **Schema check** under its other
 sections, with the state, the findings, **Run check**, **History** and the admin's
 controls that a document's preview shows in the Library. It reads when it is opened, so
@@ -267,6 +286,19 @@ deleted
 ([how long an unverified source's copies are served](knowledge.md#how-long-an-unverified-sources-copies-are-served)).
 The open section is in the address, so a reload and a copied link show it:
 `/library?namespace=<namespace>&sources=open`. A switch of namespace closes it.
+
+A source whose files a required regression suite holds counts them on its row ("2 held
+by a suite") beside what its last sync listed and wrote, here and on a repository's
+card, and the detail of its files that were not converted reads "held by a required
+suite". The source's details list them under **Held by a required regression suite**:
+each file's address, the suite and its revision, the state of its checks, and the hash
+results are recorded under, with a **Copy hash** button named for the address. Past the
+20 files the server lists, the section says how many more are held. The stored revision
+of a held file stays served, and the next sync writes the file once an administrator of
+the namespace recorded passing results for its hash with
+`knowledge.suites.submit_results`. A token narrowed below the namespace is shown no
+state, and a source whose copies are in a mirror shows no held file. See
+[requiring passing results](regression-suites.md#require-passing-results).
 
 Where the server answers a member's own source worker accounts, the open section shows
 **Worker accounts**: the worker profiles the collection approves, with **Connect my
@@ -1376,11 +1408,15 @@ offers **Undo**: after a confirmation it saves the guide's previous text on top 
 revision the draft wrote and keeps the guide's summary; when the guide changed since, it
 restores nothing and says to open the guide to merge. A guide draft also opens in the guide
 editor on top of the guide read now, on its conflict view when the guide changed since the
-draft was read, for a person who wants to change it before saving; any other draft is
-copied, its "How to apply" saying who applies it and where. The tick boxes and **Apply
-selected** are unavailable, with the reason, to a role below writer on the namespace the
-drafts were read in. A card restored from History shows "Read <time>", keeps no outcome, and
-applies nothing until it is read again. The assistant itself writes nothing.
+draft was read, for a person who wants to change it before saving. A relation verb draft
+has **Accept** and **Reject** (the card does not ask for entity type drafts), which send its own
+`namespace.register_ontology` write, the name as accepted or as tombstoned, and then show
+**Accepted** or **Rejected** in their place; both are unavailable, with the reason, to a
+role below admin. Any other draft is copied, its "How to apply" saying who applies it and
+where. The tick boxes and **Apply selected** are unavailable, with the reason, to a role
+below writer on the namespace the drafts were read in. A card restored from History shows
+"Read <time>", keeps no outcome, and applies nothing until it is read again. The assistant
+itself writes nothing.
 
 The Memories page's **Insights** button opens the panel on the starters, with nothing asked
 (also where the chat is not set up: the starters read Loom without it): over a finished
@@ -1545,8 +1581,8 @@ shows the same namespace.
   reaches, and that such a restricted namespace also needs a grant and a token that names
   it. When `namespace.get` cannot answer, the link opens and the server answers each read.
   A URL without `?namespace=`, or a link that stays denied, reads `namespace.get` the same
-  way for a saved pick that neither a claim nor a `namespace.list_mine` row names, and
-  opens it when found live.
+  way for a saved pick that no `namespace.list_mine` row names, a claim the list leaves out
+  included, and opens it when found live.
 - **A link whose `?namespace=` is a collection** opens that collection in the Library
   (`?collection=`), on the default namespace: the header never holds a collection.
 - **A URL without `?namespace=`** opens the default namespace: the saved pick while the
@@ -1556,7 +1592,10 @@ shows the same namespace.
   records opens the first of those on the pages that need no memory namespace; a memory
   page then opens on none and says so. An account that reaches no namespace but reads a
   shared collection (as `collection.list` says, or by a grant of its own when that cannot
-  be read) lands on the Library; a person's own collection alone does not count.
+  be read) lands on the Library; a person's own collection alone does not count. A claim
+  `namespace.list_mine` leaves out (a soft-deleted namespace a sign-in names for its
+  take-back, one a revoked grant caps) is neither landed on nor offered in the picker; the
+  token's claims stand in for the list only when it could not be read.
 - **With no namespace selected**, the memory pages and Skills, Graph, the Review queue,
   Policies and Regression suites, which read only the namespace in use, say so instead of
   reading, and a `?memory=` link opens no memory. The Library opens the person's own files.
@@ -2153,12 +2192,13 @@ marked **Added**, **Edited** or **Removed** on its row, and nothing is sent unti
 [results](regression-suites.md#read-the-results-of-a-proposal) recorded for the revision
 it replaces stop counting, and sends the whole suite as one revision, made from the
 revision the page read. The switch **Require passing results for new text under these
-keys** is one of those changes: under it the page says **Every write of new text under
-these keys is refused until passing results are recorded for that text: a direct write,
-an update, a restore, a copy, an accepted proposal and a promotion to shared memory.**,
-the confirmation of a publish of a required suite adds that every
-write of new text under these keys is refused until results are recorded for the
-revision being published, and after the publish the page says when a server a release
+keys and documents** is one of those changes: under it the page says **Every write of
+new text under these keys and documents is refused until passing results are recorded
+for that text: a direct write, an update, a restore, a copy, an accepted proposal and a
+promotion to shared memory, and a document upload, edit, restore, move or sync.**, the
+confirmation of a publish of a required suite adds that every write of new text under
+these keys and documents is refused until results are recorded for the revision being
+published, and after the publish the page says when a server a release
 behind did not turn the requirement on, or off. After **Publish**:
 
 - When the suite was published after the page read it, nothing is written. The page reads
@@ -2172,7 +2212,7 @@ behind did not turn the requirement on, or off. After **Publish**:
   characters, a withdrawn statement over 2,000, a memory key over 1,024 and a key prefix
   over 256, and a document address or an address prefix over the same two bounds.
   **Publish** is unavailable, with the reason, for a suite that covers a key or a document
-  but holds no case, that is required and selects a document, or that holds more than
+  but holds no case, or that holds more than
   200 memory keys, 50 key prefixes, 200 document addresses, 50 address prefixes or 200
   cases. It is also unavailable for a document change made on a suite that a server a
   release behind served: that server serves no document list, so the page cannot tell

@@ -140,7 +140,9 @@ async def test_the_undeclared_edge_drop_deletes_by_parameters_only(monkeypatch) 
     await edge_links._drop_links_of(
         scope, {_ROW: {"alice", "bob"}}, {_ROW: 1}, ch=ch, op="memory.set"
     )
-    assert ch.executed and all("DELETE FROM" in sql for sql in ch.executed)
+    assert ch.executed and all(
+        "ALTER TABLE loom.entity_edge_rows DELETE" in sql for sql in ch.executed
+    )
     assert not [sql for sql in ch.executed if "SELECT" in sql]
 
 
@@ -189,7 +191,8 @@ async def test_an_orphan_written_again_before_the_delete_keeps_its_links(monkeyp
     await steps_graph.delete_orphan_row_links(
         "o", "namespace", ["ns"], verified_at=datetime(2026, 1, 1), ch=ch
     )
-    assert deleted == [[_ROW], [_ROW]]  # one DELETE per row-link table
+    # one DELETE per table the re-verify checks: the row links and the event refs
+    assert deleted == [[_ROW]] * len(steps_graph.ORPHAN_LINK_TABLES)
 
 
 async def test_the_edge_undo_binds_parameters_only() -> None:

@@ -205,7 +205,6 @@ UNBOUNDED: dict[str, str] = {
     "server/memory/app/intent_marks.py::_pending": _OWED,
     "server/memory/app/pipeline.py::_REGISTRY": _CODE_KEYED,
     "server/memory/app/proposals.py::_POLICY_CACHE": _FOLLOW_UP_KEYED,
-    "server/memory/app/read_receipts.py::_logged_at": _CODE_KEYED,
     "server/memory/app/recall_credit.py::_CLOSER_CACHE": _FOLLOW_UP_KEYED,
     "server/memory/app/retrieval/key_axis.py::_KEY_AXIS_AUTO": _FOLLOW_UP_KEYED,
     "server/memory/app/retrieval/summaries.py::_SUMMARY_ENTITY_CACHE": _FOLLOW_UP_KEYED,

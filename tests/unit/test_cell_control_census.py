@@ -336,9 +336,10 @@ GENERIC_SQL_EXCLUSIONS = {
         ("in_database_sql", "INSERT INTO", "loom.{table}"): 1,
         ("delete_off_model", "DELETE FROM", "loom.{table}"): 1,
     },
+    # The link table, or the event refs table the same sweep and drop are given.
     "server/memory/store/code_links.py": {
-        ("_purge_tombstones", "DELETE FROM", "{TABLE}"): 1,
-        ("_drop_unlinkable", "DELETE FROM", "{TABLE}"): 1,
+        ("_purge_tombstones", "DELETE FROM", "{table}"): 1,
+        ("_drop_unlinkable", "DELETE FROM", "{table}"): 1,
     },
     # A row-link table's links, written again with their row's sort key.
     "server/memory/store/graph_relink.py": {("_key_links_sql", "INSERT INTO", "{tables.rowed}"): 1},

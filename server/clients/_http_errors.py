@@ -69,17 +69,29 @@ def provider_error_code(exc: BaseException) -> str:
     return code[:64]
 
 
+def _google_reason(resp: httpx.Response) -> str:
+    """The `ErrorInfo` reason of a Google-shaped error body (`error.details[]`); ''."""
+    try:
+        details = resp.json()["error"]["details"]
+        return next(str(d["reason"]) for d in details if isinstance(d, dict) and d.get("reason"))
+    except Exception:  # noqa: BLE001 — any other body has no reason
+        return ""
+
+
 def refused_credentials(exc: BaseException) -> str:
     """`HTTP <status> <error code>` when the provider refused the deployment's
     credentials, which every later call gets too until an operator fixes them; ''
-    otherwise. A 403, or a 401 outside the bearer mode, where a 401 makes the next
-    call read the workload token file again. Never the body's message, which can
-    quote part of the key."""
+    otherwise. A 403, a 401 outside the bearer mode, where a 401 makes the next
+    call read the workload token file again, or a 400 whose reason is
+    `API_KEY_INVALID`, Gemini's answer to a key it does not accept. Never the body's
+    message, which can quote part of the key."""
     from server.llm import gateway
 
     if not isinstance(exc, httpx.HTTPStatusError):
         return ""
     status = exc.response.status_code
+    if status == 400 and _google_reason(exc.response) == "API_KEY_INVALID":
+        return "HTTP 400 API_KEY_INVALID"
     if status == 403 or (status == 401 and not gateway.bearing()):
         code = provider_error_code(exc)
         return f"HTTP {status}" + (f" {code}" if code and code != str(status) else "")
@@ -87,18 +99,17 @@ def refused_credentials(exc: BaseException) -> str:
 
 
 class CredentialsRefused(Exception):
-    """The provider answered an embed call 401, outside the bearer mode
-    (`refused_key`): the key is not accepted, for the deployment or, behind a metering
-    gateway, for one org. A background job leaves that work with no attempt spent.
-    Carries the status and error code, never the provider's message, which can quote
-    part of the key."""
+    """The provider refused the key of an embed call (`refused_key`): it is not
+    accepted, for the deployment or, behind a metering gateway, for one org. A
+    background job leaves that work with no attempt spent. Carries the status and
+    error code, never the provider's message, which can quote part of the key."""
 
 
 def refused_key(exc: BaseException) -> str:
-    """`refused_credentials` for a 401 only, the one answer that names the key itself:
-    a proxy in front of the provider can answer one text's content 403."""
+    """`refused_credentials` but for a 403, the answers that name the key itself: a
+    proxy in front of the provider can answer one text's content 403."""
     status = getattr(getattr(exc, "response", None), "status_code", None)
-    return refused_credentials(exc) if status == 401 else ""
+    return "" if status == 403 else refused_credentials(exc)
 
 
 def raise_for_status_with_detail(response: httpx.Response, provider: str) -> None:
