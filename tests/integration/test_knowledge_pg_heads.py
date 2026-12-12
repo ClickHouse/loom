@@ -246,6 +246,37 @@ def _by_key(node: dict[str, Any], index: str, *conditions: str) -> bool:
     )
 
 
+def _scans(plan: Any) -> tuple[dict[str, Any], dict[str, Any], list[dict[str, Any]]]:
+    """The plan's one scan of the deliveries, its one scan of the heads, every node."""
+    walked = _plan_nodes((json.loads(plan) if isinstance(plan, str) else plan)[0]["Plan"])
+    read = sorted(
+        (n for n in walked if "Relation Name" in n and n["Node Type"] != "ModifyTable"),
+        key=lambda n: n["Relation Name"],
+    )
+    assert [n["Relation Name"] for n in read] == ["knowledge_deliveries", "knowledge_heads"]
+    return read[0], read[1], walked
+
+
+def _rows_read(node: dict[str, Any]) -> float:
+    """The rows a scan read in one loop, which EXPLAIN reports as the average of its loops."""
+    return float(node["Actual Rows"] + node.get("Rows Removed by Filter", 0))
+
+
+# One organization's heads, or its deliveries, at a prefix followed by 1 to a count.
+_MANY_HEADS = (
+    "INSERT INTO loom.knowledge_heads "
+    "(org, namespace, source_uri, version, revision, deleted, user_id, row) "
+    "SELECT $1, $2, $3::text || n::text, 1, 1, false, '-', "
+    "jsonb_build_object('actor', $4::text, 'content', 'text') FROM generate_series(1, $5) n"
+)
+_MANY_DELIVERIES = (
+    "INSERT INTO loom.knowledge_deliveries (org, namespace, source_uri, version, "
+    "user_id, row, targets, lease_until, settled) "
+    "SELECT $1, $2, $3::text || n::text, 1, '-', '{}'::jsonb, 1, "
+    "now() + interval '1 day', $5 FROM generate_series(1, $4) n"
+)
+
+
 async def test_owed_heads_names_only_the_sources_own_heads(
     pg_conn: Any, org: str, ns: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -350,7 +381,7 @@ async def test_owed_heads_names_only_the_sources_own_heads(
         assert _by_key(deliveries, "knowledge_deliveries_pkey", *bounds), walked
         # The source's own five (x, y twice, z, v), read once: none of the third source's.
         assert deliveries["Actual Loops"] == 1, walked
-        assert deliveries["Actual Rows"] + deliveries.get("Rows Removed by Filter", 0) == 5, walked
+        assert _rows_read(deliveries) == 5, walked
         assert _by_key(heads, "knowledge_heads_pkey", "source_uri = d.source_uri"), walked
 
         await pg_conn.execute(
@@ -366,7 +397,7 @@ async def test_owed_heads_names_only_the_sources_own_heads(
             await pg_conn.execute(f"DELETE FROM loom.{table} WHERE org = $1", org)
 
 
-async def test_owed_heads_reads_the_sources_own_rows_under_statistics_of_a_quiet_queue(
+async def test_head_reads_keep_to_the_rows_asked_under_statistics_of_a_quiet_queue(
     pg_conn: Any, org: str, ns: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Statistics taken while no delivery is owed say the owed queue's index is empty and
@@ -400,35 +431,23 @@ async def test_owed_heads_reads_the_sources_own_rows_under_statistics_of_a_quiet
     await pg_documents.heads(org, ns, asked)
     await pg_documents.drop_unbacked(org, ns, p + "x", 2)
 
-    heads = (
-        "INSERT INTO loom.knowledge_heads "
-        "(org, namespace, source_uri, version, revision, deleted, user_id, row) "
-        "SELECT $1, $2, $3::text || n::text, 1, 1, false, '-', "
-        "jsonb_build_object('actor', $4::text, 'content', 'text') FROM generate_series(1, $5) n"
-    )
-    deliveries = (
-        "INSERT INTO loom.knowledge_deliveries (org, namespace, source_uri, version, "
-        "user_id, row, targets, lease_until, settled) "
-        "SELECT $1, $2, $3::text || n::text, 1, '-', '{}'::jsonb, 1, "
-        "now() + interval '1 day', $5 FROM generate_series(1, $4) n"
-    )
     # Every row below is rolled back, and with it the column statistics.
     quiet = pg_conn.transaction()
     await quiet.start()
     try:
         # A quiet queue: other organizations' heads, each delivery settled.
         for i in range(3):
-            await pg_conn.execute(heads, f"{org}-quiet-{i}", ns, far, sync, 1000)
-            await pg_conn.execute(deliveries, f"{org}-quiet-{i}", ns, far, 1000, True)
+            await pg_conn.execute(_MANY_HEADS, f"{org}-quiet-{i}", ns, far, sync, 1000)
+            await pg_conn.execute(_MANY_DELIVERIES, f"{org}-quiet-{i}", ns, far, 1000, True)
         await pg_conn.execute("ANALYZE loom.knowledge_heads, loom.knowledge_deliveries")
         # The queue fills, and nothing analyzes the tables again: 20,000 owed deliveries
         # of other organizations, 4000 other documents and another source's 300 owed
         # copies in the namespace, and the source's own five deliveries (x, y twice, z, v).
         for i in range(20):
-            await pg_conn.execute(deliveries, f"{org}-busy-{i}", ns, far, 1000, False)
-        await pg_conn.execute(heads, org, ns, "docs/", "ann", 4000)
-        await pg_conn.execute(heads, org, ns, near, sync, 300)
-        await pg_conn.execute(deliveries, org, ns, near, 300, False)
+            await pg_conn.execute(_MANY_DELIVERIES, f"{org}-busy-{i}", ns, far, 1000, False)
+        await pg_conn.execute(_MANY_HEADS, org, ns, "docs/", "ann", 4000)
+        await pg_conn.execute(_MANY_HEADS, org, ns, near, sync, 300)
+        await pg_conn.execute(_MANY_DELIVERIES, org, ns, near, 300, False)
         await _seed_head(pg_conn, org, ns, p + "x", 2, deleted=False, actor=sync)
         await _seed_delivery(pg_conn, org, ns, p + "x", 2)
         await _seed_head(pg_conn, org, ns, p + "y", 2, deleted=True, actor=sync)
@@ -459,43 +478,78 @@ async def test_owed_heads_reads_the_sources_own_rows_under_statistics_of_a_quiet
     }
     assert dropped == []
 
-    def scans(plan: Any) -> tuple[dict[str, Any], dict[str, Any], list[dict[str, Any]]]:
-        """The plan's one scan of the deliveries, its one scan of the heads, every node."""
-        walked = _plan_nodes((json.loads(plan) if isinstance(plan, str) else plan)[0]["Plan"])
-        read = sorted(
-            (n for n in walked if "Relation Name" in n and n["Node Type"] != "ModifyTable"),
-            key=lambda n: n["Relation Name"],
-        )
-        assert [n["Relation Name"] for n in read] == ["knowledge_deliveries", "knowledge_heads"]
-        return read[0], read[1], walked
-
-    def rows_read(node: dict[str, Any]) -> float:
-        return float(node["Actual Rows"] + node.get("Rows Removed by Filter", 0))  # a loop
-
     # The range read ends before the next prefix; the read at addresses, at the last one.
     for plan, last in zip(plans[:2], ("source_uri < ", "source_uri <= "), strict=True):
-        found, head, walked = scans(plan)
+        found, head, walked = _scans(plan)
         assert _by_key(found, "knowledge_deliveries_pkey", "source_uri >= ", last), walked
         # The source's own five, read once: no other source's and no other tenant's.
         assert found["Actual Loops"] == 1, walked
-        assert found["Actual Rows"] + found.get("Rows Removed by Filter", 0) == 5, walked
+        assert _rows_read(found) == 5, walked
         # One head for each of the five, at the delivery's own address.
         assert _by_key(head, "knowledge_heads_pkey", "source_uri = d.source_uri"), walked
         assert head["Actual Loops"] == 5, walked
-    # The heads at four addresses: those four by their key, and for each the one delivery
-    # of its version by its key.
-    found, head, walked = scans(plans[2])
-    assert _by_key(head, "knowledge_heads_pkey", "source_uri = ANY"), walked
-    assert (head["Actual Loops"], rows_read(head)) == (1, 4), walked
+    # The heads at four addresses: each by its key, and for each the one delivery of its
+    # version by its key.
+    found, head, walked = _scans(plans[2])
+    assert _by_key(head, "knowledge_heads_pkey", "source_uri = a.source_uri"), walked
+    assert (head["Actual Loops"], _rows_read(head)) == (4, 1), walked
     at_version = ("source_uri = h.source_uri", "version = h.version")
     assert _by_key(found, "knowledge_deliveries_pkey", *at_version), walked
-    assert found["Actual Loops"] == 4 and rows_read(found) <= 1, walked
+    assert found["Actual Loops"] == 4 and _rows_read(found) <= 1, walked
     # The drop of x's head: that head by its key, and its one delivery by its key.
-    found, head, walked = scans(plans[3])
+    found, head, walked = _scans(plans[3])
     assert _by_key(head, "knowledge_heads_pkey", "source_uri = "), walked
-    assert (head["Actual Loops"], rows_read(head)) == (1, 1), walked
+    assert (head["Actual Loops"], _rows_read(head)) == (1, 1), walked
     assert _by_key(found, "knowledge_deliveries_pkey", "source_uri = h.source_uri"), walked
-    assert (found["Actual Loops"], rows_read(found)) == (1, 1), walked
+    assert (found["Actual Loops"], _rows_read(found)) == (1, 1), walked
+
+
+async def test_heads_reads_each_address_by_its_key_in_an_organization_larger_than_most(
+    pg_conn: Any, org: str, ns: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`heads` binds the organization through a scalar subquery, which the planner prices
+    as the average organization. A list of more addresses than that one holds heads, read
+    in one scan, costs less through the index by user, which reads every head of the
+    caller's organization. `heads` looks each address up on its own, so the length of the
+    list never enters the price."""
+    from server.core import pg
+    from server.knowledge.store import pg_documents
+
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def record(sql: str, *args: Any) -> list[Any]:
+        sent.append((sql, args))
+        return []
+
+    monkeypatch.setattr(pg, "fetch", record)
+    await pg_documents.heads(org, ns, [f"docs/{n}" for n in range(101, 201)])
+    ((sql, args),) = sent
+    # Every row below is rolled back, and with it the column statistics.
+    skewed = pg_conn.transaction()
+    await skewed.start()
+    try:
+        # 300 organizations of 20 documents, each delivery settled, and one of 5000 that
+        # owes its first 150: half of the 100 asked.
+        for i in range(300):
+            await pg_conn.execute(_MANY_HEADS, f"{org}-small-{i}", ns, "docs/", "ann", 20)
+            await pg_conn.execute(_MANY_DELIVERIES, f"{org}-small-{i}", ns, "docs/", 20, True)
+        await pg_conn.execute(_MANY_HEADS, org, ns, "docs/", "ann", 5000)
+        await pg_conn.execute(_MANY_DELIVERIES, org, ns, "docs/", 150, False)
+        await pg_conn.execute("ANALYZE loom.knowledge_heads, loom.knowledge_deliveries")
+        got = await pg_conn.fetch(sql, *args)
+        plan = await pg_conn.fetchval(f"EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) {sql}", *args)
+    finally:
+        await skewed.rollback()
+    assert {r["source_uri"]: r["owed"] for r in got} == {
+        f"docs/{n}": n <= 150 for n in range(101, 201)
+    }
+    found, head, walked = _scans(plan)
+    # One head for each of the 100 addresses, by its key: none of the other 4900.
+    assert _by_key(head, "knowledge_heads_pkey", "source_uri = a.source_uri"), walked
+    assert (head["Actual Loops"], _rows_read(head)) == (100, 1), walked
+    at_version = ("source_uri = h.source_uri", "version = h.version")
+    assert _by_key(found, "knowledge_deliveries_pkey", *at_version), walked
+    assert found["Actual Loops"] == 100 and _rows_read(found) <= 1, walked
 
 
 async def test_an_owed_delivery_counts_only_for_the_source_whose_addresses_it_ends(

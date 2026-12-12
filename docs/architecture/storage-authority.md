@@ -1748,7 +1748,10 @@ both tables were empty, a head lookup can read the organization's heads. The rea
 heads at given addresses (`pg_documents.heads`, behind `get_one` and
 `get_many_by_uris`) and the removal of a head that owes nothing (`drop_unbacked`) keep
 `settled` off their delivery scan the same way: each reads it from the deliveries it
-finds by the head's key.
+finds by the head's key. `heads` looks each address up on its own, so the length of the
+list is no part of what the planner prices: read in one scan, a list longer than the
+average organization's count of heads costs less through the index by user, which reads
+every head of the caller's organization.
 
 An erasure's `pg_knowledge.delete` step, after `pg_memory.delete`, runs on a connection
 of its own in one transaction:

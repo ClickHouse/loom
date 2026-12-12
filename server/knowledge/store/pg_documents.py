@@ -326,14 +326,19 @@ async def heads(
         args.append(list(columns))
     # The delivery of a head's version is one row by its primary key, and `settled` is
     # read from it, never a condition of its scan: the owed queue's partial index cannot
-    # serve it. The organization is bound through a scalar subquery (`_owed_heads`).
+    # serve it. The organization is bound through a scalar subquery (`_owed_heads`), which
+    # prices it as the average organization. Each address is looked up on its own, so the
+    # length of the list never enters that price: read as one scan, a list longer than
+    # the average organization costs less through `knowledge_heads_by_user`, which reads
+    # every head of the caller's organization.
     got = await pg.fetch(
         f"SELECT h.source_uri, {projection} AS row, "
         "COALESCE((SELECT NOT d.settled FROM loom.knowledge_deliveries d "
         "WHERE (d.org, d.namespace, d.source_uri, d.version) = "
         "(h.org, h.namespace, h.source_uri, h.version)), false) AS owed "
-        "FROM loom.knowledge_heads h WHERE h.org = (SELECT $1::text) "
-        "AND h.namespace = $2 AND h.source_uri = ANY($3::text[])",
+        "FROM unnest($3::text[]) AS a(source_uri) CROSS JOIN LATERAL "
+        "(SELECT * FROM loom.knowledge_heads h WHERE h.org = (SELECT $1::text) "
+        "AND h.namespace = $2 AND h.source_uri = a.source_uri LIMIT 1) h",
         *args,
     )
     return {str(r["source_uri"]): Head(decode_row(r["row"]), bool(r["owed"])) for r in got}
