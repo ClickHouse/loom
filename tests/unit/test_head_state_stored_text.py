@@ -97,10 +97,8 @@ def _parses(text: str) -> bool:
     return True
 
 
-def test_a_text_nested_to_the_parser_s_depth_is_compared_without_raising() -> None:
-    """Fails when the dump of the parsed text is outside the handler: sorting the members
-    of an object compares its keys one call deeper than the parser went, so the deepest
-    text the parser accepts raises from the dump."""
+def _deepest_parsed() -> int:
+    """The depth of the deepest `_nested` text the parser accepts, found by bisection."""
     accepted, refused = 1, 100_000
     assert _parses(_nested(accepted)) and not _parses(_nested(refused))
     while refused - accepted > 1:
@@ -109,6 +107,14 @@ def test_a_text_nested_to_the_parser_s_depth_is_compared_without_raising() -> No
             accepted = depth
         else:
             refused = depth
+    return accepted
+
+
+def test_a_text_nested_to_the_parser_s_depth_is_compared_without_raising() -> None:
+    """Fails when the dump of the parsed text is outside the handler: sorting the members
+    of an object compares its keys one call deeper than the parser went, so the deepest
+    text the parser accepts raises from the dump."""
+    accepted = _deepest_parsed()
     for depth in range(accepted - 4, accepted + 5):
         text = _nested(depth)
         # The dump of the text's object is the text; past the depth, the text as a string.

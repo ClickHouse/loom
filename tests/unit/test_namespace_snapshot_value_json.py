@@ -34,6 +34,7 @@ from server.identity.app import namespace_snapshot as ns
 from server.memory import store as mr
 from server.memory.app import snapshot_rows
 from server.memory.store import MEMORY_PERSISTED_COLS, MemoryRow
+from tests.unit.test_head_state_stored_text import _deepest_parsed, _nested
 
 pytestmark = pytest.mark.usefixtures("no_blacklisted_values")
 
@@ -394,20 +395,6 @@ def test_a_restore_refuses_a_value_nested_deeper_than_a_read_parses(
     )
 
 
-def _nested(depth: int) -> str:
-    """An object nested `depth` deep whose innermost object holds two members, in the
-    compact sorted spelling."""
-    return '{"a":' * (depth - 1) + '{"a":1,"b":2}' + "}" * (depth - 1)
-
-
-def _parses(text: str) -> bool:
-    try:
-        mr.parse_memory_value(text)
-    except RecursionError:
-        return False
-    return True
-
-
 def test_a_restore_refuses_a_value_within_the_headroom_of_the_parser_s_depth() -> None:
     """Fails when the check parses the text as it is: the deepest text the parser accepts
     here raises at a read made further down the stack, and from the sorted dump of its
@@ -417,14 +404,7 @@ def test_a_restore_refuses_a_value_within_the_headroom_of_the_parser_s_depth() -
     from server.core.hashing import sha256_value
     from server.memory.store import rows
 
-    accepted, refused = 1, 100_000
-    assert _parses(_nested(accepted)) and not _parses(_nested(refused))
-    while refused - accepted > 1:
-        depth = (accepted + refused) // 2
-        if _parses(_nested(depth)):
-            accepted = depth
-        else:
-            refused = depth
+    accepted = _deepest_parsed()
     for depth in (accepted, accepted - 60):
         with pytest.raises(ValidationError):
             snapshot_rows.checked_rows([_restored(value=_nested(depth), value_json='{"a":1}')])
