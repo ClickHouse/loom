@@ -220,9 +220,8 @@ async def test_clear_tombstones_every_value_type(
     control_plane_url: str, mint_test_token: Any, ch_client: Any
 ) -> None:
     """Fails when the clear builds its tombstones from a row whose `value_json` is the
-    client's dict (the insert refuses the dict's text with a 500 and the namespace's
-    next write waits out the fences the failed insert left), and when the page's row and
-    the read under the fence render an object differently (the clear never answers)."""
+    client's dict: the insert refuses the dict's text with a 500, and the namespace's
+    next write waits out the fences the failed insert left."""
     me = minted_identity(mint_test_token, "clear-values")
     me["token"] = mint_test_token(org=me["org"], namespaces=["*"], roles=["admin"])
     scope = {"org": me["org"], "namespace": me["namespace"], "agent": "clearer"}

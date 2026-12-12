@@ -925,8 +925,8 @@ def _json_column_text(column: Any) -> str:
     """A `value_json` cell as the JSON text an insert parses. A statement that selects
     the column as `toString(value_json)` hands the text; the client decodes the bare JSON
     column into a dict, whose `str()` is no JSON."""
-    if isinstance(column, Mapping):
-        return json.dumps(column, default=str) if column else "{}"
+    if isinstance(column, dict):
+        return json.dumps(column, default=str)
     return str(column or "{}")
 
 

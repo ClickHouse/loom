@@ -496,9 +496,9 @@ async def test_clear_refuses_a_scope_that_names_nobody(
 
 def _clear_ch(monkeypatch: pytest.MonkeyPatch, tombstoned: list[dict], rendered: str = ""):
     """A ClickHouse that holds `tombstoned` (two rows when empty) as the heads of the scope.
-    The page's `SELECT *` answers each row with its stored text; the read by identity
-    answers the same, or with `rendered` as the full projection does: `value` the
-    rendering and `value_text` the text."""
+    The page answers each row with its stored text; the read by identity answers the
+    same, or with `rendered` as the full projection does: `value` the rendering and
+    `value_text` the text."""
     from collections import Counter
     from unittest.mock import AsyncMock
 
@@ -737,9 +737,8 @@ async def test_clear_announces_what_it_tombstoned_a_page_at_a_time(
     written = ch.inserted("memory")
     assert [r["memory_key"] for r in written] == ["a", "b", "c"]
     assert all(r["tombstoned_at"] is not None and r["version"] > 7 for r in written)
-    assert all(
-        read.params["clear_limit"] == 2 for read in ch.statements("SELECT * FROM loom.memory")
-    )
+    pages = ch.statements("LIMIT {clear_limit:UInt32}")
+    assert pages and all(read.params["clear_limit"] == 2 for read in pages)
 
 
 @pytest.mark.asyncio

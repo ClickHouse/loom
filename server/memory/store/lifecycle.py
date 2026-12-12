@@ -1035,7 +1035,7 @@ async def _tombstone_ch_heads(
             )
         )
         # The full projection, as the read under the fence: `value_json` is JSON text, which
-        # the tombstone's insert parses, and a head compares equal to the row read here.
+        # the tombstone's insert parses.
         page = await ch.query_all(
             f"{_MEMORY_FINAL_PROJECTION} WHERE {where} "
             f"AND version < {{clear_version:UInt64}} {cursor} "
