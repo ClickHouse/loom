@@ -3878,6 +3878,22 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      mixed-version gate does not check this rule
      ([the `loom.memory` row](../concepts/memory.md#the-loommemory-row)).
 
+201. **A redaction clears the rejection reason** (no migration): N's `memory.redact`
+     sets `rejection_reason` to empty on every version row it scrubs, in `loom.memory`
+     and `loom.memory_versions` and, under the Postgres memory authority, in the heads
+     and the revision journal. N-1 scrubs the same rows and leaves the reason, which can
+     quote the redacted value. So a redaction an N-1 replica serves during the rollout,
+     and every redaction made before the upgrade, keeps the stored reason until the
+     redaction is made again on N: a repeat of `memory.redact` on the same
+     `(memory_id, version)` scrubs the named version again, and each later copy or
+     profile version it reaches that is redacted and still stores a reason; that version
+     takes the repeat's time and reason. `memory.history` returns no reason for a
+     redacted version on either build. N-1 needs nothing for a reason N cleared: empty
+     is the column's default. After a rollback N-1 leaves the reasons of the redactions
+     it serves. `tests/integration/test_redact_clears_rejection_reason.py` checks the
+     scrub and the repeat, and the mixed-version gate does not check this rule
+     ([scrubbing history](../features/memory/history-and-provenance.md#scrubbing-history-memoryredact)).
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
