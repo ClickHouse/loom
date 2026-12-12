@@ -149,7 +149,8 @@ async def test_facts_traverse_projects_the_visited_chain_as_path(
             if "frontier" in (params or {}):
                 self.sql = sql
             frontier = (params or {}).get("frontier", [])
-            if frontier == ["alice"]:
+            # The first hop leaves from every spelling of the seed ("alice", "alices").
+            if frontier == ["alice", "alices"]:
                 return [
                     {
                         "src": "alice",

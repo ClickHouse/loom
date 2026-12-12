@@ -1319,6 +1319,13 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ("cost.agent_summary", true, true, &["org"], &[]),
     ("insights.query", true, true, &["namespace", "org"], &[]),
     ("insights.catalog", true, true, &["namespace", "org"], &[]),
+    (
+        "insights.sql_access",
+        true,
+        true,
+        &["namespace", "org"],
+        &[],
+    ),
     ("assistant.ask", false, false, &["namespace", "org"], &[]),
     (
         "decision.record",
@@ -27435,6 +27442,91 @@ impl InsightsQueryInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SqlAccessGrantScope {
+    #[serde(rename = "namespace")]
+    Namespace,
+    #[serde(rename = "organization")]
+    Organization,
+    #[serde(rename = "deployment")]
+    Deployment,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SqlAccessGrant {
+    #[serde(default = "default_sql_access_grant_user")]
+    pub user: Option<String>,
+    #[serde(default = "default_sql_access_grant_views")]
+    pub views: Option<Vec<String>>,
+    pub scope: SqlAccessGrantScope,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct InsightsSqlAccessOutput {
+    #[serde(default = "default_insights_sql_access_output_grants")]
+    pub grants: Vec<SqlAccessGrant>,
+    #[serde(default = "default_insights_sql_access_output_total")]
+    pub total: Integer,
+    #[serde(default = "default_insights_sql_access_output_truncated")]
+    pub truncated: bool,
+    #[serde(default = "default_insights_sql_access_output_views_unread")]
+    pub views_unread: bool,
+    #[serde(default = "default_insights_sql_access_output_restricted")]
+    pub restricted: bool,
+    #[serde(default = "default_insights_sql_access_output_restricted_in_configuration_only")]
+    pub restricted_in_configuration_only: bool,
+    pub statement: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct InsightsSqlAccessInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+}
+impl Default for InsightsSqlAccessInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl InsightsSqlAccessInput {
+    pub fn new() -> Self {
+        Self {
+            org: None,
+            namespace: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<InsightsSqlAccessOutput>, crate::CallFailure> {
+        client.call("insights.sql_access", &self, options).await
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct BundlePart {
@@ -47633,6 +47725,8 @@ pub struct MemoryForFileOutput {
     pub printed: Vec<MemoryForFilePrintedRow>,
     #[serde(default = "default_memory_for_file_output_stale_dropped")]
     pub stale_dropped: Integer,
+    #[serde(default = "default_memory_for_file_output_in_instruction_file_dropped")]
+    pub in_instruction_file_dropped: Integer,
     #[serde(default = "default_memory_for_file_output_namespaces_skipped")]
     pub namespaces_skipped: Vec<String>,
 }
@@ -50308,6 +50402,12 @@ pub struct MemoryListEntry {
         deserialize_with = "present_nullable"
     )]
     pub valid_to: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub instruction_refs: Option<Vec<InstructionRef>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -50342,6 +50442,17 @@ pub enum MemoryListInputSortBy {
     Recency,
     #[serde(rename = "score")]
     Score,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemoryListInputInstructionState {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "present")]
+    Present,
+    #[serde(rename = "declined")]
+    Declined,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -50529,6 +50640,18 @@ pub struct MemoryListInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub marker: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub instruction_state: Option<MemoryListInputInstructionState>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub pinned_only: Option<bool>,
     #[serde(
         default,
@@ -50589,6 +50712,8 @@ impl MemoryListInput {
             tags: None,
             tags_every: None,
             contains: None,
+            marker: None,
+            instruction_state: None,
             pinned_only: None,
             conflicted_only: None,
             undecided_only: None,
@@ -50730,6 +50855,14 @@ impl MemoryListInput {
     }
     pub fn contains_null(mut self) -> Self {
         self.contains = Some(None);
+        self
+    }
+    pub fn marker(mut self, marker: impl Into<String>) -> Self {
+        self.marker = Some(marker.into());
+        self
+    }
+    pub fn instruction_state(mut self, instruction_state: MemoryListInputInstructionState) -> Self {
+        self.instruction_state = Some(instruction_state);
         self
     }
     pub fn pinned_only(mut self, pinned_only: bool) -> Self {
@@ -64951,6 +65084,8 @@ pub struct OrgClaimed {
     pub owner_claim_expires_at: Option<String>,
     #[serde(deserialize_with = "required_nullable")]
     pub claimed_at: Option<String>,
+    #[serde(default = "default_org_claimed_suspended_at")]
+    pub suspended_at: Option<String>,
     pub owner_claim: String,
     pub claim_url: String,
 }
@@ -65003,6 +65138,8 @@ pub struct Org {
     pub owner_claim_expires_at: Option<String>,
     #[serde(deserialize_with = "required_nullable")]
     pub claimed_at: Option<String>,
+    #[serde(default = "default_org_suspended_at")]
+    pub suspended_at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -65040,6 +65177,8 @@ pub struct OrgListOutputOrg {
     pub owner_claim_expires_at: Option<String>,
     #[serde(deserialize_with = "required_nullable")]
     pub claimed_at: Option<String>,
+    #[serde(default = "default_org_list_output_org_suspended_at")]
+    pub suspended_at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -65346,6 +65485,15 @@ impl OrgSetRetentionInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OrgUpdateInputState {
+    #[serde(rename = "active")]
+    Active,
+    #[serde(rename = "suspended")]
+    Suspended,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct OrgUpdateInput {
@@ -65366,6 +65514,12 @@ pub struct OrgUpdateInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub state: Option<Option<OrgUpdateInputState>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub remove_org_admin: Option<String>,
@@ -65377,6 +65531,7 @@ impl OrgUpdateInput {
             version: version.into(),
             display_name: None,
             reissue_owner_claim: None,
+            state: None,
             remove_org_admin: None,
         }
     }
@@ -65390,6 +65545,14 @@ impl OrgUpdateInput {
     }
     pub fn reissue_owner_claim(mut self, reissue_owner_claim: bool) -> Self {
         self.reissue_owner_claim = Some(reissue_owner_claim);
+        self
+    }
+    pub fn state(mut self, state: OrgUpdateInputState) -> Self {
+        self.state = Some(Some(state));
+        self
+    }
+    pub fn state_null(mut self) -> Self {
+        self.state = Some(None);
         self
     }
     pub fn remove_org_admin(mut self, remove_org_admin: impl Into<String>) -> Self {
@@ -83139,6 +83302,30 @@ fn default_insights_query_output_truncated() -> bool {
 fn default_insights_query_output_sql_digest() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_sql_access_grant_user() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_sql_access_grant_views() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_insights_sql_access_output_grants() -> Vec<SqlAccessGrant> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_insights_sql_access_output_total() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_insights_sql_access_output_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_insights_sql_access_output_views_unread() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_insights_sql_access_output_restricted() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_insights_sql_access_output_restricted_in_configuration_only() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_knowledge_bulk_add_output_unchanged() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -86147,6 +86334,9 @@ fn default_memory_for_file_output_printed() -> Vec<MemoryForFilePrintedRow> {
 fn default_memory_for_file_output_stale_dropped() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_memory_for_file_output_in_instruction_file_dropped() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_memory_for_file_output_namespaces_skipped() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -88466,6 +88656,15 @@ fn default_projection_failure_retry_output_results() -> Vec<ProjectionFailureRet
 }
 fn default_projection_failure_retry_output_abandoned() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_org_claimed_suspended_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_suspended_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_list_output_org_suspended_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_org_model_calls_output_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")
