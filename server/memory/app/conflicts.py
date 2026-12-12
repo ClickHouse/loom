@@ -91,7 +91,7 @@ def renaming(memory_key: str) -> Iterator[None]:
 def _own_keys(memory_key: str) -> dict[str, str]:
     """The key parameters of a write's peer statements: its own key (a re-write is
     last-writer-wins by version, not a conflict) and, inside `renaming`, the key it
-    renames."""
+    renames. `pg_admission` leaves the same keys out of the rows a commit's gap holds."""
     renamed = _renamed_key.get()
     return {"self_key": memory_key, **({"renamed_key": renamed} if renamed else {})}
 
