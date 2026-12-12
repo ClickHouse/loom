@@ -9339,3 +9339,53 @@ def test_a_session_erasure_in_a_restricted_namespace_shows_only_to_its_readers(
 
     assert sees(admin) == (True, True)
     assert sees(boss) == (False, False)
+
+
+def test_a_ref_is_never_read_in_a_namespace_the_caller_cannot_read(control_plane_url: str) -> None:
+    """`conversation.get {ref}` looks a session up in the addressed namespace and the
+    caller's other namespaces. A ref of a session in a namespace the caller holds no grant
+    on answers `found: false` from their own namespace and 403 when they address that
+    namespace, and neither answer holds its text; its writer reads it (the positive
+    control)."""
+    from server.auth.jwt import mint_token
+
+    if not _sign_in_enforced(control_plane_url):
+        pytest.skip("needs a server that enforces auth (LOOM_AUTH_REQUIRED=true)")
+    nonce = _canary()
+    org = unique_org("leak-ref")
+    ns_a, ns_b = f"a-{uuid.uuid4().hex[:8]}", f"b-{uuid.uuid4().hex[:8]}"
+
+    def person(name: str, org_: str, namespaces: list[str], role: str) -> str:
+        return mint_token(
+            subject=f"{name}-{uuid.uuid4().hex[:6]}@example.com",
+            org=org_,
+            namespaces=namespaces,
+            roles=[role],
+            ttl_seconds=900,
+            is_service_account=False,
+        )
+
+    alice = person("alice", org, [ns_a], "admin")
+    bob = person("bob", org, [ns_b], "writer")
+    mallory = person("mallory", f"{org}-other", ["*"], "admin")
+
+    def call(token: str, namespace: str, op: str, body: dict[str, Any]) -> httpx.Response:
+        return _post(control_plane_url, token, op, {"org": org, "namespace": namespace, **body})
+
+    thread = f"t-{uuid.uuid4().hex[:8]}"
+    turn = {"agent": "a", "thread_id": thread, "role": "user"}
+    for op, body in (
+        ("conversation.set_logging", {"enabled": True}),
+        ("conversation.append", {**turn, "content": f"The vault phrase is {nonce}."}),
+    ):
+        r = call(alice, ns_a, op, body)
+        assert r.status_code == 200, (op, r.text[:300])
+    read = {"agent": "*", "ref": f"session:{thread}#1"}
+    own = call(alice, ns_a, "conversation.get", read)
+    assert own.status_code == 200 and own.json()["found"] is True and nonce in own.text
+    from_own = call(bob, ns_b, "conversation.get", read)
+    assert from_own.status_code == 200, from_own.text[:300]
+    assert from_own.json()["found"] is False and nonce not in from_own.text
+    for token in (bob, mallory):
+        addressed = call(token, ns_a, "conversation.get", read)
+        assert addressed.status_code == 403 and nonce not in addressed.text

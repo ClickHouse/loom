@@ -1,7 +1,8 @@
 """Past-session turns as session search serves them: the turn reference an agent copies to
-read around a hit, the excerpt centred on the match, who said it, the fusion of the words
-and meaning legs, the cap on hits per session, the line a prompt shows for a hit, and the
-sentences an empty answer gives. Pure: `server.knowledge.app.session_search` reads the rows.
+read around a hit and the namespace that read resolves it in, the excerpt centred on the
+match, who said it, the fusion of the words and meaning legs, the cap on hits per session,
+the line a prompt shows for a hit, and the sentences an empty answer gives. Pure:
+`server.knowledge.app.session_search` reads the rows.
 
 A ref is `session:<id>#<n>`: the session id, label-escaped, and the turn's 1-based place in
 the session. The id is a conversation's `thread_id`, or an evidence turn's `session_id`.
@@ -120,6 +121,22 @@ def parse_ref(ref: str) -> SessionRef:
     if named(session_id) is None:
         raise ValueError(NO_SESSION)
     return SessionRef(session_id, int(turn))
+
+
+def first_holder(
+    holders: Collection[tuple[str, str]], namespaces: Sequence[str]
+) -> tuple[str, Source] | None:
+    """Where a ref's session is read: the first of `namespaces` (the addressed one, then the
+    caller's fan-out) among `holders` (namespace, source), from its recorded conversation
+    when that namespace has one, as search serves a session, else from its kept turns. None
+    when no namespace holds it."""
+    held = set(holders)
+    for namespace in namespaces:
+        if (namespace, "conversation") in held:
+            return namespace, "conversation"
+        if (namespace, "evidence") in held:
+            return namespace, "evidence"
+    return None
 
 
 @dataclass(frozen=True, slots=True)

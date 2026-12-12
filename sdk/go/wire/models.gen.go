@@ -3634,14 +3634,17 @@ type ConversationEntry struct {
 
 // ConversationGetInput is the request to conversation.get.
 type ConversationGetInput struct {
-	Org             string  `json:"org"`
-	Namespace       string  `json:"namespace"`
-	Agent           string  `json:"agent"`
-	ThreadID        string  `json:"thread_id"`
-	IncludeMessages *bool   `json:"include_messages,omitempty"`
-	Limit           *int64  `json:"limit,omitempty"`
-	Offset          *int64  `json:"offset,omitempty"`
-	Order           *string `json:"order,omitempty"`
+	Org             string           `json:"org"`
+	Namespace       string           `json:"namespace"`
+	Agent           string           `json:"agent"`
+	ThreadID        Optional[string] `json:"thread_id,omitempty"`
+	Ref             Optional[string] `json:"ref,omitempty"`
+	Window          *int64           `json:"window,omitempty"`
+	MaxChars        *int64           `json:"max_chars,omitempty"`
+	IncludeMessages *bool            `json:"include_messages,omitempty"`
+	Limit           *int64           `json:"limit,omitempty"`
+	Offset          *int64           `json:"offset,omitempty"`
+	Order           *string          `json:"order,omitempty"`
 }
 
 // ConversationGetOutput is the response from conversation.get.
@@ -3662,6 +3665,9 @@ type ConversationGetOutput struct {
 	MsgCount    *int64                      `json:"msg_count,omitempty"`
 	Messages    *[]ConversationEntry        `json:"messages,omitempty"`
 	NextCursor  Optional[string]            `json:"next_cursor,omitempty"`
+	Source      *string                     `json:"source,omitempty"`
+	Namespace   *string                     `json:"namespace,omitempty"`
+	Turns       *[]SessionTurn              `json:"turns,omitempty"`
 }
 
 // ConversationHit is a model used by Loom operations.
@@ -15684,6 +15690,16 @@ type SessionBriefSummary struct {
 	UpdatedAt  Optional[string] `json:"updated_at,omitempty"`
 	AgeSeconds *int64           `json:"age_seconds,omitempty"`
 	BriefChars *int64           `json:"brief_chars,omitempty"`
+}
+
+// SessionTurn is a model used by Loom operations.
+type SessionTurn struct {
+	Ref       string  `json:"ref"`
+	Said      string  `json:"said"`
+	Ts        string  `json:"ts"`
+	By        *string `json:"by,omitempty"`
+	Content   string  `json:"content"`
+	Truncated *bool   `json:"truncated,omitempty"`
 }
 
 // SkillBinding is a model used by Loom operations.

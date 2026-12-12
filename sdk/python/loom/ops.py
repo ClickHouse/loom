@@ -10892,12 +10892,15 @@ class ConversationDeleteOutput(TypedDict, total=False):
 
 
 class ConversationGetInput(TypedDict, total=False):
-    "Fetch one thread by id: thread metadata + optional messages."
+    "Fetch one thread by id, or the turns around a search hit's `ref`."
 
     org: Required[str]
     namespace: Required[str]
     agent: Required[str]
-    thread_id: Required[str]
+    thread_id: NotRequired[Optional[str]]
+    ref: NotRequired[Optional[str]]
+    window: NotRequired[int]
+    max_chars: NotRequired[int]
     include_messages: NotRequired[bool]
     limit: NotRequired[int]
     offset: NotRequired[int]
@@ -10905,12 +10908,15 @@ class ConversationGetInput(TypedDict, total=False):
 
 
 class ConversationGetBody(TypedDict, total=False):
-    "Fetch one thread by id: thread metadata + optional messages."
+    "Fetch one thread by id, or the turns around a search hit's `ref`."
 
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
-    thread_id: Required[str]
+    thread_id: NotRequired[Optional[str]]
+    ref: NotRequired[Optional[str]]
+    window: NotRequired[int]
+    max_chars: NotRequired[int]
     include_messages: NotRequired[bool]
     limit: NotRequired[int]
     offset: NotRequired[int]
@@ -10930,6 +10936,9 @@ class ConversationGetOutput(TypedDict, total=False):
     msg_count: NotRequired[int]
     messages: NotRequired[list["ConversationEntry"]]
     next_cursor: NotRequired[Optional[str]]
+    source: NotRequired[Literal["conversation", "evidence", ""]]
+    namespace: NotRequired[str]
+    turns: NotRequired[list["SessionTurn"]]
 
 
 class ConversationEntry(TypedDict, total=False):
@@ -10943,6 +10952,15 @@ class ConversationEntry(TypedDict, total=False):
     metadata: Required[dict[str, Any]]
     tokens: Required[int]
     ts: Required[str]  # date-time as ISO-8601 text
+
+
+class SessionTurn(TypedDict, total=False):
+    ref: Required[str]
+    said: Required[Literal["user", "assistant"]]
+    ts: Required[str]  # date-time as ISO-8601 text
+    by: NotRequired[str]
+    content: Required[str]
+    truncated: NotRequired[bool]
 
 
 class ConversationImportInput(TypedDict, total=False):

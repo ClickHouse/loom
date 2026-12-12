@@ -1374,8 +1374,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "once, and keep your own notes in working_memory instead."
     ),
     "conversation.get": (
-        "Fetch a full conversation transcript by id. Use when the user "
-        "asks about a specific past conversation."
+        "Fetch a past conversation by thread_id, or the turns around a search hit's "
+        "`ref` (`window` turns each side)."
     ),
     "conversation.import": (
         "Import one historical chat turn with its original timestamp and `imported` provenance."

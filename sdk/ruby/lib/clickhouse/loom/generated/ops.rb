@@ -95,7 +95,7 @@ module ClickHouse
         "conversation.compact" => OpSpec.new("conversation.compact", "conversation", "compact", true, false, "writer", "experimental", %w[org namespace agent thread_id keep_recent min_to_compact].freeze, %w[org namespace agent thread_id].freeze),
         "conversation.create" => OpSpec.new("conversation.create", "conversation", "create", true, false, "writer", "experimental", %w[org namespace agent thread_id title metadata run_id user_id].freeze, %w[org namespace agent thread_id].freeze),
         "conversation.delete" => OpSpec.new("conversation.delete", "conversation", "delete", true, false, "admin", "experimental", %w[org namespace agent thread_id confirm_thread_id].freeze, %w[org namespace agent thread_id confirm_thread_id].freeze),
-        "conversation.get" => OpSpec.new("conversation.get", "conversation", "get", true, true, "viewer", "experimental", %w[org namespace agent thread_id include_messages limit offset order].freeze, %w[org namespace agent thread_id].freeze),
+        "conversation.get" => OpSpec.new("conversation.get", "conversation", "get", true, true, "viewer", "experimental", %w[org namespace agent thread_id ref window max_chars include_messages limit offset order].freeze, %w[org namespace agent].freeze),
         "conversation.import" => OpSpec.new("conversation.import", "conversation", "import", true, false, "writer", "experimental", %w[org namespace agent thread_id msg_id role content reasoning user_id run_id metadata tokens ts source_class].freeze, %w[org namespace agent thread_id role content].freeze),
         "conversation.list" => OpSpec.new("conversation.list", "conversation", "list", true, true, "viewer", "experimental", %w[org namespace agent thread_id run_id limit cursor].freeze, %w[org namespace agent thread_id].freeze),
         "conversation.list_saved_messages" => OpSpec.new("conversation.list_saved_messages", "conversation", "list_saved_messages", true, true, "viewer", "experimental", %w[org namespace agent user_id conversation_id limit cursor fields].freeze, %w[org namespace agent user_id].freeze),
@@ -1078,8 +1078,8 @@ module ClickHouse
         end
 
         # `conversation.get` (viewer, read-only, experimental).
-        # Fetch one thread by id: thread metadata + optional messages.
-        # Required: org, namespace, agent, thread_id.
+        # Fetch one thread by id, or the turns around a search hit's `ref`.
+        # Required: org, namespace, agent.
         def get(body = nil, request_options: nil, **fields)
           call_op("conversation.get", body, fields, request_options)
         end

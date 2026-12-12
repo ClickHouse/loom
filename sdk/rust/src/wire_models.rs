@@ -20987,6 +20987,40 @@ pub struct ConversationEntry {
     pub ts: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ConversationGetOutputSource {
+    #[serde(rename = "conversation")]
+    Conversation,
+    #[serde(rename = "evidence")]
+    Evidence,
+    #[serde(rename = "")]
+    Empty,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SessionTurnSaid {
+    #[serde(rename = "user")]
+    User,
+    #[serde(rename = "assistant")]
+    Assistant,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SessionTurn {
+    #[serde(rename = "ref")]
+    pub r#ref: String,
+    pub said: SessionTurnSaid,
+    pub ts: String,
+    #[serde(default = "default_session_turn_by")]
+    pub by: String,
+    pub content: String,
+    #[serde(default = "default_session_turn_truncated")]
+    pub truncated: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ConversationGetOutput {
@@ -21012,6 +21046,12 @@ pub struct ConversationGetOutput {
     pub messages: Vec<ConversationEntry>,
     #[serde(default = "default_conversation_get_output_next_cursor")]
     pub next_cursor: Option<String>,
+    #[serde(default = "default_conversation_get_output_source")]
+    pub source: ConversationGetOutputSource,
+    #[serde(default = "default_conversation_get_output_namespace")]
+    pub namespace: String,
+    #[serde(default = "default_conversation_get_output_turns")]
+    pub turns: Vec<SessionTurn>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -21044,7 +21084,31 @@ pub struct ConversationGetInput {
         deserialize_with = "present_value"
     )]
     pub agent: Option<String>,
-    pub thread_id: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub thread_id: Option<Option<String>>,
+    #[serde(
+        rename = "ref",
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub r#ref: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub window: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub max_chars: Option<Integer>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -21070,13 +21134,21 @@ pub struct ConversationGetInput {
     )]
     pub order: Option<ConversationGetInputOrder>,
 }
+impl Default for ConversationGetInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 impl ConversationGetInput {
-    pub fn new(thread_id: impl Into<String>) -> Self {
+    pub fn new() -> Self {
         Self {
             org: None,
             namespace: None,
             agent: None,
-            thread_id: thread_id.into(),
+            thread_id: None,
+            r#ref: None,
+            window: None,
+            max_chars: None,
             include_messages: None,
             limit: None,
             offset: None,
@@ -21093,6 +21165,30 @@ impl ConversationGetInput {
     }
     pub fn agent(mut self, agent: impl Into<String>) -> Self {
         self.agent = Some(agent.into());
+        self
+    }
+    pub fn thread_id(mut self, thread_id: impl Into<String>) -> Self {
+        self.thread_id = Some(Some(thread_id.into()));
+        self
+    }
+    pub fn thread_id_null(mut self) -> Self {
+        self.thread_id = Some(None);
+        self
+    }
+    pub fn r#ref(mut self, r#ref: impl Into<String>) -> Self {
+        self.r#ref = Some(Some(r#ref.into()));
+        self
+    }
+    pub fn ref_null(mut self) -> Self {
+        self.r#ref = Some(None);
+        self
+    }
+    pub fn window(mut self, window: impl Into<Integer>) -> Self {
+        self.window = Some(window.into());
+        self
+    }
+    pub fn max_chars(mut self, max_chars: impl Into<Integer>) -> Self {
+        self.max_chars = Some(max_chars.into());
         self
     }
     pub fn include_messages(mut self, include_messages: bool) -> Self {
@@ -83648,6 +83744,21 @@ fn default_conversation_get_output_messages() -> Vec<ConversationEntry> {
 }
 fn default_conversation_get_output_next_cursor() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_conversation_get_output_source() -> ConversationGetOutputSource {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_conversation_get_output_namespace() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_session_turn_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_session_turn_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_conversation_get_output_turns() -> Vec<SessionTurn> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_conversation_list_output_next_cursor() -> Option<String> {
     serde_json::from_str("null").expect("schema default")

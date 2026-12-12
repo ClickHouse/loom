@@ -3899,6 +3899,9 @@ type SessionBriefStats = wire.SessionBriefStats
 // SessionBriefSummary is a model used by Loom operations.
 type SessionBriefSummary = wire.SessionBriefSummary
 
+// SessionTurn is a model used by Loom operations.
+type SessionTurn = wire.SessionTurn
+
 // SkillBinding is a model used by Loom operations.
 type SkillBinding = wire.SkillBinding
 
@@ -6123,9 +6126,8 @@ func (s ConversationService) Delete(ctx context.Context, in ConversationDeleteIn
 
 // Get calls conversation.get.
 // Use WithInput to supply additional request fields.
-func (s ConversationService) Get(ctx context.Context, threadID string, opts ...Option[ConversationGetInput]) (*ConversationGetOutput, error) {
+func (s ConversationService) Get(ctx context.Context, opts ...Option[ConversationGetInput]) (*ConversationGetOutput, error) {
 	in := applyOptions(opts)
-	in.ThreadID = threadID
 	if in.Agent == "" {
 		in.Agent = s.client.identity.Agent
 	}

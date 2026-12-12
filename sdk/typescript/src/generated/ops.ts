@@ -2742,7 +2742,10 @@ export interface ConversationGetInput {
   org: string;
   namespace: string;
   agent: string;
-  thread_id: string;
+  thread_id?: string | null;
+  ref?: string | null;
+  window?: number;
+  max_chars?: number;
   include_messages?: boolean;
   limit?: number;
   offset?: number;
@@ -2762,6 +2765,15 @@ export interface ConversationEntry {
   ts: string; // date-time
 }
 
+export interface SessionTurn {
+  ref: string;
+  said: "user" | "assistant";
+  ts: string; // date-time
+  by?: string;
+  content: string;
+  truncated?: boolean;
+}
+
 export interface ConversationGetOutput {
   found: boolean;
   thread_id: string;
@@ -2775,6 +2787,9 @@ export interface ConversationGetOutput {
   msg_count?: number;
   messages?: ConversationEntry[];
   next_cursor?: string | null;
+  source?: "conversation" | "evidence" | "";
+  namespace?: string;
+  turns?: SessionTurn[];
 }
 
 export interface ConversationImportInput {

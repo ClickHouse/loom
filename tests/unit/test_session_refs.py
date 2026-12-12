@@ -18,6 +18,7 @@ from server.knowledge.domain.session_refs import (
     by_label,
     cap_per_session,
     excerpt,
+    first_holder,
     fit_lines,
     format_ref,
     parse_ref,
@@ -52,6 +53,14 @@ def test_parse_ref_refuses_sentinel(sid: str) -> None:
 def test_parse_ref_refuses_a_session_id_past_the_bound() -> None:
     with pytest.raises(ValueError, match="too long"):
         parse_ref(format_ref("x" * 257, 1))
+
+
+def test_a_ref_is_read_in_the_first_namespace_that_holds_it_from_its_recording() -> None:
+    holders = {("team", "evidence"), ("team", "conversation"), ("other", "conversation")}
+    assert first_holder(holders, ["home", "team", "other"]) == ("team", "conversation")
+    assert first_holder({("team", "evidence")}, ["home", "team"]) == ("team", "evidence")
+    # a namespace the caller does not read is never chosen
+    assert first_holder({("elsewhere", "conversation")}, ["home", "team"]) is None
 
 
 def test_a_phrase_matches_its_words_in_order_at_word_bounds() -> None:

@@ -233,7 +233,12 @@ async def test_evidence_turn_numbers_count_each_turn_by_its_first_copy() -> None
         "ORDER BY created_at, idx, evidence_id LIMIT 1 BY namespace, session_id, role, content_sha256"
         in sql
     )
-    assert "if(on_page, content, '') AS turn_text" in sql
+    # only the page's turns carry their text through the numbering
+    on_page = "(namespace, session_id, toString(role), toString(content_sha256)) IN {keys:"
+    assert (
+        f"if({on_page}Array(Tuple(String, String, String, String))}}, content, '') AS turn_text"
+        in sql
+    )
 
 
 async def test_the_evidence_page_collapses_copies_before_it_cuts() -> None:

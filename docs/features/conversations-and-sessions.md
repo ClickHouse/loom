@@ -177,13 +177,13 @@ by user removes saved messages with the rest of that user's conversation rows.
 
 ### Reading and searching
 
-| Operation              | Role   | Does                                                                                                                       |
-| ---------------------- | ------ | -------------------------------------------------------------------------------------------------------------------------- |
-| `conversation.threads` | viewer | Recent threads of a namespace, newest first (`window_days`, `limit`, `offset` up to 100,000; `agent="*"` for every agent). |
-| `conversation.get`     | viewer | One thread's metadata; `include_messages=true` pages its turns (`order="desc"` for the tail).                              |
-| `conversation.list`    | viewer | A thread's turns, cursor-paginated, optionally by `run_id`.                                                                |
-| `conversation.search`  | viewer | Finds turns by words, an exact phrase or meaning, within a time window, thread, run or role.                               |
-| `conversation.update`  | writer | Change a thread's `title`, `metadata` or `run_id`.                                                                         |
+| Operation              | Role   | Does                                                                                                                                     |
+| ---------------------- | ------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `conversation.threads` | viewer | Recent threads of a namespace, newest first (`window_days`, `limit`, `offset` up to 100,000; `agent="*"` for every agent).               |
+| `conversation.get`     | viewer | One thread's metadata; `include_messages=true` pages its turns (`order="desc"` for the tail). With `ref`, the turns around a search hit. |
+| `conversation.list`    | viewer | A thread's turns, cursor-paginated, optionally by `run_id`.                                                                              |
+| `conversation.search`  | viewer | Finds turns by words, an exact phrase or meaning, within a time window, thread, run or role.                                             |
+| `conversation.update`  | writer | Change a thread's `title`, `metadata` or `run_id`.                                                                                       |
 
 ### Searching past sessions
 
@@ -231,10 +231,36 @@ session: among its recorded turns, or among its kept turns by the first copy kep
 when it is not the caller), `match`, and an excerpt of
 `LOOM_CONVERSATION_SEARCH_EXCERPT_CHARS` characters (200 by default) centred on the first
 match. `namespace` is set only on a hit outside the addressed namespace. No hit returns
-text that reads as high: each turn is checked whole. Read a recorded turn with
-`conversation.get` or `conversation.list`. A kept turn (`source: "evidence"`) belongs to no
-recorded thread: the dashboard's Conversations page shows its excerpt in place and opens no
-replay for it.
+text that reads as high: each turn is checked whole. Read the turns around any hit with
+`conversation.get {ref}` (below), and a whole recorded thread with `conversation.get` or
+`conversation.list`. A kept turn (`source: "evidence"`) belongs to no recorded thread: the
+dashboard's Conversations page shows its excerpt in place and opens no replay for it.
+
+#### Reading around a hit
+
+`conversation.get` with a hit's `ref` in place of `thread_id` returns the turn and `window`
+turns on each side of it (3 by default, at most 20), in order, each with its own `ref`,
+`said`, `ts`, `by` and `content`. The session is looked up in the addressed namespace, then
+in the caller's other namespaces in the order search fans out over them, so a hit from a
+team namespace opens from the caller's own; the answer's `namespace` names the one read and
+`source` says whether its turns are recorded (`conversation`) or kept for extraction
+(`evidence`). A session that has recorded rows is read from them, as search serves it. The
+turns are numbered as search numbers them, every agent's included, and `msg_count` is the
+session's highest number. Each turn is cut to `max_chars` characters (2,000 by default) and
+marked `truncated` when it was longer.
+
+The read applies the caller's reach in the namespace that holds the session: where only the
+caller's own sessions are read, the window holds only the turns they wrote. A ref to a
+session that does not exist, to a turn outside the caller's reach, to a deleted turn or to a
+turn whose text reads as high answers `found: false` with no turns, the same answer for each.
+A neighbour that is deleted, held or out of reach is left out, and the others keep their
+numbers. A turn's number counts the session's turns as they are now: once retention removes
+a session's oldest turns, an older ref points later in the session, so read a ref soon after
+the search that gave it.
+
+```json
+{ "op": "conversation.get", "arguments": { "ref": "session:9f3c1a2b#41", "window": 3 } }
+```
 
 The word statistics come from `loom.session_term_freq`, which views fill as turns are
 written: per namespace and month, the number of turns holding each term (keyed by the

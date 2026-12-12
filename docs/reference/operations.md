@@ -306,7 +306,7 @@ Fields for every `conversation` op: [operations/conversation.md](operations/conv
 | [`conversation.compact`](operations/conversation.md#conversationcompact) | Summarize old turns into one embedded system turn and tombstone the originals. | writer | idempotent | no | yes |
 | [`conversation.create`](operations/conversation.md#conversationcreate) | Open a thread container. | writer | idempotent | no |  |
 | [`conversation.delete`](operations/conversation.md#conversationdelete) | Soft-delete one thread: its messages, thread row and embeddings no other agent holds. | admin | idempotent | no | yes |
-| [`conversation.get`](operations/conversation.md#conversationget) | Fetch one thread by id: thread metadata + optional messages. | viewer | read | no |  |
+| [`conversation.get`](operations/conversation.md#conversationget) | Fetch one thread by id, or the turns around a search hit's `ref`. | viewer | read | no |  |
 | [`conversation.import`](operations/conversation.md#conversationimport) | Historical turn import payload (keeps `conversation.append` wire-unchanged). | writer | idempotent | no |  |
 | [`conversation.list`](operations/conversation.md#conversationlist) | Enumerate stored conversation threads for an agent / namespace. | viewer | read | no |  |
 | [`conversation.list_saved_messages`](operations/conversation.md#conversationlist_saved_messages) | Page through the messages a user saved, newest first, with no query: the first view of a "Saved" panel before anything is typed. | viewer | read | no |  |

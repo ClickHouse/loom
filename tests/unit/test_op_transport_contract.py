@@ -86,6 +86,8 @@ _BODIES: dict[str, dict[str, Any]] = {
     "run.compare_revisions": {"key": "k", "baseline": "1", "compared": "2"},
     # A search names something to search by: words, a phrase, a time window or a thread.
     "conversation.search": {"query": "q"},
+    # A get names a thread or a search hit's ref: one of the two.
+    "conversation.get": {"thread_id": "t"},
     "code.outcome": {"action": "opened_file", "trace_run_id": "r"},
     "code.scip_ingest": {"batch_id": "00000000-0000-4000-8000-000000000001"},
     "knowledge.synthesize": {"source_uris": ["doc://a"]},
