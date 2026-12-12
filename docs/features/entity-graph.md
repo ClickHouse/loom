@@ -369,6 +369,33 @@ sequential consistency inside the replication window after the namespace's last 
 `truncated=true` means the answer may be incomplete. `found=false` with `truncated=false` means no connection within
 `max_hops`.
 
+### One rule for every other reader
+
+Every other read that lists a name or a row from the graph applies the test of `facts.list` and of a walk: a pair or
+a relation counts only while a live row states it in its current value.
+
+| Reader                           | Under the test                                                                                                                              |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `memory.search` graph expansion  | A query entity reaches a neighbour only over a pair a live row names. With `query_date` the pair is tested as a walk with `as_of` tests it. |
+| `memory.search` triple match     | A row is boosted for a matched relation only while its current value states that relation.                                                  |
+| `namespace.summary` top entities | An entity is listed only while a pair a live row names holds it.                                                                            |
+| `memory.outline` hubs            | The same.                                                                                                                                   |
+| `entity_communities` worker      | A pass builds its communities from the pairs live rows name. An entity no such pair holds is in no community of the next pass.              |
+| `loom entity-export`             | The export holds the facts a live row states. With `--all` it holds every stored fact that was not retired, and its description says so.    |
+| `memory.backlinks`               | A memory is listed for a shared pair only while a live row under its key names that pair.                                                   |
+
+A graph-mode search whose expansion finds no such pair, or whose triples match no such relation, answers from its
+other legs. An expansion over several namespaces tests each pair in the namespace that stores it. A link an agent or
+a person asserted (`memory.link`) has no row behind it and is followed as its writer left it.
+
+The summary and the outline rank entities first and test the strongest of them: four times the number asked for.
+When fewer than that number pass, they rank further down once, to fifty times it, and answer with what they found.
+The communities pass tests the strongest pairs it reads, at most `LOOM_ENTITY_COMMUNITIES_MAX_EDGES` of them. The
+export tests every fact of the namespace.
+
+Each of these reads a namespace as before until the `graph_relink` worker's sweep has gone past it
+([above](#factstraverse)).
+
 ## Example
 
 ```python
@@ -400,12 +427,12 @@ Over MCP, call `loom_op` with `op="facts.traverse"`.
 
 ## Maintaining the graph
 
-| Task                                | How                                                                                                            |
-| ----------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| Roll back a bad extractor's triples | `facts.expire_by_adapter(adapter_name=…, max_confidence=…)`. The memories stay.                                |
-| Export the graph                    | `loom entity-export --org O --namespace N --format graphml` (or `jsonld`; `--all` includes invalidated edges). |
-| Cluster entities into communities   | Set `LOOM_ENTITY_COMMUNITIES_ENABLED=true` (below).                                                            |
-| See it                              | The dashboard's Graph view ([dashboard](./dashboard.md)).                                                      |
+| Task                                | How                                                                                                                                                         |
+| ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Roll back a bad extractor's triples | `facts.expire_by_adapter(adapter_name=…, max_confidence=…)`. The memories stay.                                                                             |
+| Export the graph                    | `loom entity-export --org O --namespace N --format graphml` (or `jsonld`; `--all` adds the facts whose interval ended and the facts no live memory states). |
+| Cluster entities into communities   | Set `LOOM_ENTITY_COMMUNITIES_ENABLED=true` (below).                                                                                                         |
+| See it                              | The dashboard's Graph view ([dashboard](./dashboard.md)).                                                                                                   |
 
 The `entity_communities` worker runs label propagation per namespace into `loom.entity_communities`, read by
 `namespace.taxonomy`, graph-mode expansion and `community_id`. It covers namespaces with consolidation on plus those
@@ -442,7 +469,11 @@ walked in the last `LOOM_ENTITY_COMMUNITIES_WALKED_DAYS` (14). It drops the high
 - **Degree counts every open pair.** The `cosine` and `specificity` rankings, the hub rule (`hub_share`,
   `hub_degree`) and a node's reported `degree` read a neighbour's degree, which still counts a pair no live row
   names any more. Such a pair is not followed, but it can lower the rank of a neighbour that live rows name, or
-  hold it as a hub.
+  hold it as a hub. The `degree` beside a top entity of `namespace.summary` or a hub of `memory.outline` is that
+  count too: the entity is listed because a live row names one of its pairs, and its number can include pairs no
+  live row names.
+- **A namespace left with no pair keeps its last communities.** The communities pass writes nothing for a namespace
+  where no live row names a pair, so the communities of its last pass stay until a later pass finds one.
 - **An erasure reads a pair's owner by key name.** A user's erasure removes the graph links of the keys that user
   holds and of the summaries built from that user's memories. Where another user's memory under the same key name
   names a pair and no other key name links it, the pair is removed with them: no walk reaches it until a new value

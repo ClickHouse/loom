@@ -25,6 +25,8 @@ from typing import Any, Protocol
 
 from server.core import org_registry
 from server.core.datetimes import naive_utc_now
+from server.memory.app import graph_support
+from server.memory.store import graph_reads
 from server.observability.store.event_reads import MASKED_EVENTS
 from server.workers import pass_context
 
@@ -233,22 +235,13 @@ async def _namespaces_with_edges(
 async def _edges(
     ch: _CHClient, org: str, ns: str, cfg: EntityCommunitiesConfig
 ) -> list[dict[str, Any]]:
-    # Current edges only (valid_to open / not superseded); weight = summed
-    # co_occur. Strongest pairs first: the pass keeps the top max_edges
-    # of an oversized graph (the +1 row says whether anything was cut); the
-    # name tiebreak makes the cut inside a weight band the same every pass.
+    """The namespace's strongest current pairs, one past `max_edges_per_namespace` at
+    most: the extra pair says that something was cut. Once the relink pass has gone
+    past the namespace only the pairs a live row names are returned, each with
+    `candidates`, how many pairs were tested, so an entity no such pair names is in no
+    community of this pass (`store.graph_reads.community_pairs_sql`)."""
     return await ch.query_all(
-        """
-        SELECT entity_a, entity_b, sum(co_occur) AS w
-        FROM loom.entity_edges
-        WHERE org = {org:String} AND namespace = {ns:String}
-          AND (valid_to IS NULL OR valid_to >= now())
-          AND invalid_at IS NULL
-        GROUP BY entity_a, entity_b
-        HAVING w >= {min_co:UInt32}
-        ORDER BY w DESC, entity_a, entity_b
-        LIMIT {lim:UInt32}
-        """,
+        graph_reads.community_pairs_sql(supported=await graph_support.applies(org, ns)),
         params={
             "org": org,
             "ns": ns,
@@ -337,7 +330,8 @@ async def run_entity_communities(
         key = f"{org}/{ns}"
         try:
             raw = await _edges(ch, org, ns, cfg)
-            if len(raw) > cfg.max_edges_per_namespace:
+            read = int(raw[0].get("candidates") or len(raw)) if raw else 0
+            if read > cfg.max_edges_per_namespace:
                 # Keep the strongest max_edges pairs (the read is
                 # weight-descending), as the Graph page does.
                 raw = raw[: cfg.max_edges_per_namespace]

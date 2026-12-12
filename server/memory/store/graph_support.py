@@ -26,7 +26,8 @@ keys): a relation only a redacted version stated is served at no time.
 
 A link with no key names no row and supports nothing: the relink worker keys the links
 written without one (`store.graph_relink.key_links`). All reads are scoped by the
-`{org:String}` and `{ns:String}` of the statement they are placed in.
+`{org:String}` and `{ns:String}` of the statement they are placed in; a read of several
+namespaces names each fact with its namespace and tests it there (`SCOPED_PAIRS`).
 
 A read that keeps `top_k_per_hop` facts of each `src` tests only the facts it can keep:
 `reached` is then each `src`'s first `top_k_per_hop * WINDOW` candidates in the read's
@@ -63,8 +64,9 @@ class Fact:
     expressions over a row of `reached`, the test of a row that holds it, and the test
     of a row that named it and was not withdrawn. `exempt` is a column of `reached` that
     says a fact is served without a row; `sources` adds the keys of the rows behind each
-    fact to `backed`; `unredacted` says a past-time read counts no link of a redacted
-    version."""
+    fact to `backed`, at most `source_keys` a fact; `unredacted` says a past-time read
+    counts no link of a redacted version. `scope` is the namespaces the links and the
+    rows are read in, and `row` the columns that find a link's row inside them."""
 
     links: LinkTables
     reached: tuple[str, ...]
@@ -73,6 +75,9 @@ class Fact:
     exempt: str = ""
     sources: bool = False
     unredacted: bool = False
+    source_keys: int = SOURCE_KEYS
+    scope: str = "namespace = {ns:String}"
+    row: tuple[str, ...] = _KEY
 
 
 PAIRS = Fact(
@@ -80,6 +85,20 @@ PAIRS = Fact(
     ("least(src, dst)", "greatest(src, dst)"),
     EDGE_HOLDER_SQL,
     NOT_WITHDRAWN_SQL,
+)
+# A pair in a read whose rows name it as it is stored.
+STORED_PAIRS = replace(PAIRS, reached=graph_relink.PAIRS.fact)
+# A pair in a read of several namespaces, whose rows name the pair's `namespace`: the
+# pairs of the namespaces `{tested:Array(String)}` are tested, each against the rows of
+# its own namespace.
+SCOPED_PAIRS = replace(
+    PAIRS,
+    links=LinkTables(
+        graph_relink.PAIRS.keyed, graph_relink.PAIRS.rowed, ("namespace", *graph_relink.PAIRS.fact)
+    ),
+    reached=("namespace", *PAIRS.reached),
+    scope="namespace IN {tested:Array(String)}",
+    row=("namespace", *_KEY),
 )
 # A relation, in a read whose rows name it as it is stored. A 'high' row holds none, and
 # none it stated is served at a past time. A relation stored only as facet edges is the
@@ -112,7 +131,7 @@ def _links_sql(fact: Fact) -> str:
     return f"""
         SELECT {columns}, {", ".join(_LINK_KEY)}
         FROM {fact.links.rowed}
-        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+        WHERE org = {{org:String}} AND {fact.scope}
           AND ({columns}) IN (SELECT {", ".join(fact.reached)} FROM reached)
           AND content_sha256 != ''"""
 
@@ -133,13 +152,13 @@ def _backed_sql(fact: Fact, *, unredacted: bool) -> str:
     before the merge, so each part is cut to the keys' granules, and the id, the hash
     and the row's state after it. The id is compared too: a key can hold two ids in
     turn. `unredacted` leaves out the links of the versions in `redacted`."""
-    key = ", ".join(_KEY)
+    key = ", ".join(fact.row)
     holds = "h.holds AND h.content_sha256 = l.content_sha256"
     keys = where = ""
     if fact.sources:
         keys = f""",
-               arraySort(groupUniqArrayIf({SOURCE_KEYS})(l.memory_key, {holds})) AS held_keys,
-               arraySort(groupUniqArray({SOURCE_KEYS})(l.memory_key)) AS stated_keys"""
+               arraySort(groupUniqArrayIf({fact.source_keys})(l.memory_key, {holds})) AS held_keys,
+               arraySort(groupUniqArray({fact.source_keys})(l.memory_key)) AS stated_keys"""
     if unredacted:
         where = f"""
         WHERE ({", ".join(f"l.{column}" for column in _LINK_KEY)}) NOT IN (
@@ -152,7 +171,7 @@ def _backed_sql(fact: Fact, *, unredacted: bool) -> str:
             SELECT {key}, memory_id, content_sha256,
                    ({fact.holder}) AS holds
             FROM loom.memory FINAL
-            PREWHERE org = {{org:String}} AND namespace = {{ns:String}}
+            PREWHERE org = {{org:String}} AND {fact.scope}
               AND ({key}) IN (
                   SELECT {key} FROM links)
             WHERE {fact.stating}

@@ -1,0 +1,469 @@
+"""The readers of the entity graph other than the `facts` operations read a pair or a
+relation only while a live row's current value names it, against ClickHouse: the
+expansion and the triple match of graph-mode search, the top entities of
+`namespace.summary`, the hubs of `memory.outline`, the communities pass, the graph
+export and the related memories of `memory.backlinks`. Each test writes in its own org
+and reads what the handlers return; the relink pass is reported as having gone past
+every namespace unless a test says otherwise."""
+
+from __future__ import annotations
+
+import json
+import os
+from collections.abc import Iterator
+from typing import Any
+
+import pytest
+
+from server.memory.domain.graph_relink import Cursor
+from tests.integration._resources import unique_org
+
+NS = "readers"
+OTHER = "readers-other"
+
+
+@pytest.fixture
+async def ch() -> Any:
+    os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST unset")
+    from server.core.ch import get_client
+
+    c = get_client()
+    await c.connect()
+    yield c
+    await c.disconnect()
+
+
+@pytest.fixture
+def org() -> str:
+    return unique_org("graph-readers")
+
+
+@pytest.fixture
+def swept(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, str]]:
+    """The relink worker's cursor as this process reads it: one finished sweep that
+    keyed links. A test sets `["cursor"]` to another place."""
+    from server.memory.app import graph_support
+    from server.workers import status_store
+
+    stored = {"cursor": Cursor(1, keyed=1).text()}
+
+    async def cursor_rows(worker: str, **_: Any) -> list[str]:
+        assert worker == "graph_relink"
+        return [stored["cursor"]]
+
+    monkeypatch.setattr(status_store, "read_resume_cursors", cursor_rows)
+    monkeypatch.setattr(graph_support, "_REFRESH_SECONDS", 0.0)
+    graph_support.forget()
+    yield stored
+    graph_support.forget()
+
+
+@pytest.fixture(autouse=True)
+def fresh_marks(swept: dict[str, str], ch: Any) -> None:
+    from server.memory.app import graph_write_marks
+
+    graph_write_marks._reset_for_tests()
+
+
+async def _set(
+    org: str,
+    key: str,
+    value: str,
+    entities: list[str],
+    *relations: tuple[str, str, str],
+    namespace: str = NS,
+) -> Any:
+    """One `memory.set` naming `entities` and stating `relations`, its graph projection
+    landed."""
+    from server.memory.api.models_crud import MemorySetInput
+    from server.memory.app import after_write
+    from server.memory.app.write import handle_memory_set
+
+    out = await handle_memory_set(
+        MemorySetInput(
+            org=org,
+            namespace=namespace,
+            agent="bot",
+            memory_key=key,
+            value=value,
+            entities=entities,
+            relations=list(relations),
+        )
+    )
+    await after_write.drain()
+    return out
+
+
+async def _delete(org: str, key: str, *, namespace: str = NS) -> None:
+    from server.memory.api.models_crud import MemoryDeleteInput
+    from server.memory.app.handlers import handle_memory_delete
+
+    out = await handle_memory_delete(
+        MemoryDeleteInput(org=org, namespace=namespace, agent="bot", memory_key=key)
+    )
+    assert out.tombstoned
+
+
+async def _team(org: str) -> None:
+    """Two rows that name alice with one colleague each, and state one relation each."""
+    await _set(
+        org,
+        "pairing",
+        "Alice pairs with Bob on reviews",
+        ["alice", "bob"],
+        ("alice", "pairs_with", "bob"),
+    )
+    await _set(
+        org,
+        "mentoring",
+        "Alice mentors Cara every Friday",
+        ["alice", "cara"],
+        ("alice", "mentors", "cara"),
+    )
+
+
+async def _neighbours(ch: Any, org: str, *, namespaces: list[str] | None = None) -> set[str]:
+    """The entities graph-mode search expands `alice` to."""
+    from server.memory.app.retrieval import fetch_graph_neighbors
+
+    found = await fetch_graph_neighbors(
+        ch, org=org, namespace=NS, seed_entities=["alice"], accessible_namespaces=namespaces
+    )
+    return set(found)
+
+
+async def test_a_search_does_not_expand_through_a_deleted_rows_pair(org, ch) -> None:
+    # Fails when the expansion follows a pair whose only row was deleted: the deleted
+    # memory's entity widens the neighbour set and boosts other rows.
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app.search.handler import handle_memory_search
+
+    await _team(org)
+    assert await _neighbours(ch, org) == {"bob", "cara"}
+
+    await _delete(org, "mentoring")
+    assert await _neighbours(ch, org) == {"bob"}
+    search = MemorySearchInput(
+        org=org, namespace=NS, query="Alice reviews", search_mode="graph", entity_filter=["alice"]
+    )
+    found = await handle_memory_search(search)
+    assert found.graph_neighbors_added == 1
+    assert [hit.memory_key for hit in found.results] == ["pairing"]
+
+    # No supported pair is an empty graph: the search answers from its other legs.
+    await _set(org, "office", "Alice reviews happen in the office", ["office"])
+    await _delete(org, "pairing")
+    assert await _neighbours(ch, org) == set()
+    alone = await handle_memory_search(search)
+    assert alone.graph_neighbors_added == 0
+    assert [hit.memory_key for hit in alone.results] == ["office"]
+
+
+async def test_an_expansion_over_two_namespaces_tests_each_pair_where_it_is_stored(
+    org, ch, swept
+) -> None:
+    # Fails when a pair of one namespace is held by a row of another, when a namespace
+    # the relink pass has not reached is tested by row links, or when the test of one
+    # namespace hides the pairs of the other.
+    from server.memory.app import graph_support
+
+    both = [NS, OTHER]
+    await _team(org)
+    await _set(org, "lunch", "Alice has lunch with Dev", ["alice", "dev"], namespace=OTHER)
+    await _set(org, "rota", "Alice shares a rota with Erin", ["alice", "erin"], namespace=OTHER)
+    assert await _neighbours(ch, org, namespaces=both) == {"bob", "cara", "dev", "erin"}
+
+    await _delete(org, "mentoring")
+    await _delete(org, "rota", namespace=OTHER)
+    assert await _neighbours(ch, org, namespaces=both) == {"bob", "dev"}
+
+    # The first sweep stands at the second namespace: only the first is past it.
+    swept["cursor"] = Cursor(0, org, OTHER).text()
+    graph_support.forget()
+    assert await _neighbours(ch, org, namespaces=both) == {"bob", "dev", "erin"}
+
+
+async def test_an_expansion_reads_no_more_link_rows_as_the_namespace_grows(org, ch) -> None:
+    # Fails when the hop's support test reads the namespace's links and not those of
+    # the seeds' pairs: the expansion of every graph-mode search would then cost the
+    # namespace.
+    import uuid
+
+    from server.core.ch import query_tag
+    from server.core.datetimes import naive_utc_now
+    from server.memory.app.retrieval import fetch_graph_neighbors
+    from tests.integration.test_graph_walk_support import _SPOKES, _hub, _rows_read
+
+    read: dict[str, int] = {}
+    for namespace, others in (("small", 40_000), ("large", 400_000)):
+        # Twenty pairs of `alice`, each named by a live row, among the links of
+        # `others` pairs no search asks for.
+        await _hub(ch, org, namespace)
+        await ch.insert(
+            "loom.entity_edges",
+            [
+                {
+                    "org": org,
+                    "namespace": namespace,
+                    "entity_a": "alice",
+                    "entity_b": spoke,
+                    "co_occur": 1,
+                    "last_seen": naive_utc_now(),
+                }
+                for spoke in _SPOKES
+            ],
+        )
+        await ch.insert(
+            "loom.entity_edge_rows",
+            [
+                {
+                    "org": org,
+                    "namespace": namespace,
+                    "memory_id": str(uuid.UUID(int=i + 1)),
+                    "user_id": "-",
+                    "content_sha256": f"{i:064x}",
+                    "entity_a": f"m{i:07d}",
+                    "entity_b": f"n{i:07d}",
+                    "agent": "bot",
+                    "session_id": "-",
+                    "memory_key": f"other/{i}",
+                }
+                for i in range(len(_SPOKES), others + len(_SPOKES))
+            ],
+        )
+        tag = f"expansion {namespace} {org}"
+        with query_tag(tag):
+            found = await fetch_graph_neighbors(
+                ch, org=org, namespace=namespace, seed_entities=["alice"]
+            )
+        assert set(found) == set(_SPOKES)
+        read[namespace] = await _rows_read(ch, tag)
+    # One index granule is the least a read can read; the bar is twice the small read.
+    assert read["large"] <= 2 * max(read["small"], 8192), read
+
+
+async def _matched(ch: Any, org: str, triple: tuple[str, str, str]) -> list[str]:
+    """The keys the triple match of graph-mode search boosts for `triple`."""
+    from server.memory.app.retrieval import fetch_triple_matched_memories
+
+    return await fetch_triple_matched_memories(ch, org=org, namespace=NS, query_triples=[triple])
+
+
+async def test_a_row_is_not_boosted_for_a_relation_its_value_no_longer_states(org, ch) -> None:
+    # Fails when the match reads a relation's keys by name: a key stays linked to a
+    # relation its row was revised away from, and to one its deleted row stated.
+    pairs = ("alice", "pair_with", "bob")
+    await _team(org)
+    await _set(
+        org,
+        "standup",
+        "Alice pairs with Bob at the standup",
+        ["alice", "bob"],
+        ("alice", "pairs_with", "bob"),
+    )
+    assert await _matched(ch, org, pairs) == ["pairing", "standup"]
+    assert await _matched(ch, org, ("alice", "mentor", "?")) == ["mentoring"]
+
+    await _set(
+        org,
+        "pairing",
+        "Alice coaches Dana on Mondays",
+        ["alice", "dana"],
+        ("alice", "coaches", "dana"),
+    )
+    assert await _matched(ch, org, pairs) == ["standup"]
+    assert await _matched(ch, org, ("alice", "coach", "dana")) == ["pairing"]
+
+    await _delete(org, "standup")
+    assert await _matched(ch, org, pairs) == []
+    assert await _matched(ch, org, ("alice", "mentor", "?")) == ["mentoring"]
+
+
+async def _top_entities(org: str, **args: Any) -> list[str]:
+    from server.identity.api.models_namespace_catalog import NamespaceSummaryInput
+    from server.identity.app.namespace_summary import handle_namespace_summary
+
+    out = await handle_namespace_summary(NamespaceSummaryInput(org=org, namespace=NS, **args))
+    return sorted(e.entity for e in out.top_entities)
+
+
+async def test_the_summary_lists_no_entity_only_a_deleted_row_named(org) -> None:
+    # Fails when the summary lists an entity from the ranking alone: the ranking counts
+    # a deleted row's pairs.
+    await _team(org)
+    assert await _top_entities(org) == ["alice", "bob", "cara"]
+
+    await _delete(org, "mentoring")
+    assert await _top_entities(org) == ["alice", "bob"]
+
+    await _delete(org, "pairing")
+    assert await _top_entities(org) == []
+
+
+async def _hubs(org: str, **args: Any) -> list[str]:
+    from server.memory.api.models_temporal import MemoryOutlineInput
+    from server.memory.app.curation import handle_memory_outline
+
+    out = await handle_memory_outline(
+        MemoryOutlineInput(org=org, namespace=NS, agent="bot", sessions_limit=0, **args)
+    )
+    return [hub.entity for hub in out.hubs]
+
+
+async def test_the_outline_lists_no_hub_only_deleted_rows_named(org) -> None:
+    # Fails when the outline lists a hub from `loom.entity_degree` alone, which never
+    # forgets a pair, or stops at the first candidates when none of them is named.
+    await _team(org)
+    assert sorted(await _hubs(org)) == ["alice", "bob", "cara"]
+
+    await _delete(org, "mentoring")
+    assert sorted(await _hubs(org)) == ["alice", "bob"]
+
+    # Six entities of deleted rows rank before the live ones: a list of one tests its
+    # first candidates, finds none named, and reads further down the ranking.
+    for i in range(3):
+        await _set(org, f"gone{i}", f"Aa{i} met Ab{i}", [f"aa{i}", f"ab{i}"])
+        await _set(org, f"gone{i}", f"Aa{i} met Ab{i} again", [f"aa{i}", f"ab{i}"])
+        await _delete(org, f"gone{i}")
+    assert await _hubs(org, hubs_limit=1) == ["alice"]
+
+
+async def _opt_in(ch: Any, org: str) -> None:
+    """The namespace as one that asked for consolidation, which the communities pass
+    covers."""
+    await ch.insert(
+        "loom.namespaces",
+        [{"org": org, "namespace": NS, "active": True, "consolidation_enabled": True}],
+    )
+
+
+async def _communities(ch: Any, org: str) -> set[str]:
+    """The entities of the namespace's latest communities pass, after one more pass."""
+    from server.memory.app.entity_communities import (
+        EntityCommunitiesConfig,
+        run_entity_communities,
+    )
+
+    result = await run_entity_communities(
+        EntityCommunitiesConfig(org_filter=org, namespace_filter=NS, walked_days=0), ch
+    )
+    assert result.failed == []
+    rows = await ch.query_all(
+        "SELECT entity FROM loom.entity_communities"
+        " WHERE org = {org:String} AND namespace = {ns:String} AND computed_at = ("
+        "   SELECT max(computed_at) FROM loom.entity_communities"
+        "   WHERE org = {org:String} AND namespace = {ns:String})"
+        " SETTINGS select_sequential_consistency = 1",
+        params={"org": org, "ns": NS},
+    )
+    return {str(r["entity"]) for r in rows}
+
+
+async def test_a_community_loses_an_entity_no_live_row_names_at_the_next_pass(
+    org, ch, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Fails when the pass partitions the pairs of deleted rows: their entities keep a
+    # community, which the outline and the graph view then show.
+    from datetime import timedelta
+
+    from server.memory.app import entity_communities
+
+    await _opt_in(ch, org)
+    await _team(org)
+    await _set(org, "lunch", "Bob has lunch with Cara", ["bob", "cara"])
+    assert await _communities(ch, org) == {"alice", "bob", "cara"}
+
+    await _delete(org, "mentoring")
+    await _delete(org, "lunch")
+    # A pass is dated to the second: the next one is a second later.
+    first = entity_communities.naive_utc_now()
+    monkeypatch.setattr(entity_communities, "naive_utc_now", lambda: first + timedelta(seconds=1))
+    assert await _communities(ch, org) == {"alice", "bob"}
+
+
+async def _exported(ch: Any, org: str, *, live_only: bool = True) -> dict[str, Any]:
+    from server.memory.app.entity_export import export_entity_graph
+
+    doc = json.loads(
+        await export_entity_graph(ch, org=org, namespace=NS, fmt="jsonld", live_only=live_only)
+    )
+    label = {item["@id"]: item["label"] for item in doc["@graph"] if item["@type"] == "loom:Entity"}
+    return {
+        "note": doc["loom:note"],
+        "entities": set(label.values()),
+        "pairs": {
+            (label[item["source"]], label[item["target"]])
+            for item in doc["@graph"]
+            if item["@type"] == "loom:CoOccurrence"
+        },
+        "relations": {
+            (label[item["subject"]], item["loom:relation"], label[item["object"]])
+            for item in doc["@graph"]
+            if item["@type"] == "loom:Statement"
+        },
+    }
+
+
+async def test_the_live_export_holds_no_fact_of_a_deleted_row(org, ch) -> None:
+    # Fails when the live export writes out a deleted memory's pairs or relations, or
+    # when the export of the stored rows does not say that it holds them.
+    await _team(org)
+    whole = await _exported(ch, org)
+    assert whole["pairs"] == {("alice", "bob"), ("alice", "cara")}
+    assert whole["relations"] == {("alice", "pair_with", "bob"), ("alice", "mentor", "cara")}
+
+    await _delete(org, "mentoring")
+    live = await _exported(ch, org)
+    assert live["entities"] == {"alice", "bob"}
+    assert live["pairs"] == {("alice", "bob")}
+    assert live["relations"] == {("alice", "pair_with", "bob")}
+    assert "every stored fact" not in live["note"]
+
+    stored = await _exported(ch, org, live_only=False)
+    assert stored["pairs"] == whole["pairs"]
+    assert stored["relations"] == whole["relations"]
+    assert "every stored fact" in stored["note"]
+
+
+async def _related(org: str, key: str) -> dict[str, list[str]]:
+    from server.memory.api.models_temporal import MemoryBacklinksInput
+    from server.memory.app.curation import handle_memory_backlinks
+
+    out = await handle_memory_backlinks(
+        MemoryBacklinksInput(org=org, namespace=NS, agent="bot", memory_key=key)
+    )
+    return {r.memory_key: r.shared_entities for r in out.related}
+
+
+async def test_backlinks_do_not_follow_a_deleted_rows_link(org) -> None:
+    # Fails when the related memories are read by the pairs a key name is linked to: a
+    # deleted memory, and one revised away from the shared entity, stay listed.
+    await _team(org)
+    await _set(org, "standup", "Alice pairs with Bob at the standup", ["alice", "bob"])
+    assert await _related(org, "pairing") == {"mentoring": ["alice"], "standup": ["alice"]}
+
+    await _delete(org, "mentoring")
+    assert await _related(org, "pairing") == {"standup": ["alice"]}
+
+    await _set(org, "standup", "Dana runs the standup with Erin", ["dana", "erin"])
+    assert await _related(org, "pairing") == {}
+
+
+async def test_a_namespace_the_backfill_has_not_reached_is_read_as_before(org, ch, swept) -> None:
+    # Fails when a namespace whose older values are not linked yet is read by row
+    # links: every fact a value written before the links stated would be hidden.
+    from server.memory.app import graph_support
+
+    await _team(org)
+    await _delete(org, "mentoring")
+    assert await _neighbours(ch, org) == {"bob"}
+
+    # The first sweep stands at this namespace: it has not gone past it.
+    swept["cursor"] = Cursor(0, org, NS).text()
+    graph_support.forget()
+    assert await _neighbours(ch, org) == {"bob", "cara"}
+    assert await _matched(ch, org, ("alice", "mentor", "cara")) == ["mentoring"]
+    assert await _top_entities(org) == ["alice", "bob", "cara"]
+    assert sorted(await _hubs(org)) == ["alice", "bob", "cara"]
+    assert await _related(org, "pairing") == {"mentoring": ["alice"]}
+    assert (await _exported(ch, org))["pairs"] == {("alice", "bob"), ("alice", "cara")}

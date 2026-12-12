@@ -72,7 +72,10 @@ def _add_entity_export_parser(sub: Any) -> None:
     )
     p.add_argument("--output", default="-", help="Output file, or '-' for stdout (default)")
     p.add_argument(
-        "--all", action="store_true", help="Include invalidated/expired edges (default: live only)"
+        "--all",
+        action="store_true",
+        help="Also export the facts whose interval has ended and the facts no live memory "
+        "states, and say so in the export (default: only what a live memory states)",
     )
     p.set_defaults(func=_cmd_entity_export)
 

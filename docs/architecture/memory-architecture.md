@@ -1018,6 +1018,36 @@ read there by the links' sort keys, at a past time only. Both reads are sequenti
 inside the replication window after the namespace's last graph write, as a walk is. A
 labeled `facts.path` reads every open triple.
 
+The other readers of the graph place the same fragment, each in a statement of
+`server/memory/store/graph_reads.py` that also holds the form a namespace is read by
+until `graph_support.applies` answers for it:
+
+- Graph-mode expansion (`expansion_hop_sql`) tests the pairs of its seeds before it
+  ranks their neighbours. Its scope can hold several namespaces, so its fact
+  (`graph_support.SCOPED_PAIRS`) carries the namespace in the pair, in the links' key
+  and in the rows' sort key: a pair is tested in the namespace that stores it, and a
+  pair of a namespace the sweep has not passed is followed on its interval. The search
+  drops a hub from its seeds, so the pairs tested do not grow with the namespace. A hop
+  at the query's date tests a pair as a walk with `as_of` does.
+- The triple match (`triple_match_sql`) returns the keys of the rows that hold a
+  matched relation at their current value, which the test's read of the rows gathers.
+- The top entities of `namespace.summary` and the hubs of `memory.outline`
+  (`server/memory/app/graph_entities.py`) rank as before, test the first
+  `limit * WINDOW` ranked entities with the hop statement of a walk that keeps one pair
+  a parent, and rank once more, to `limit * SCAN`, when fewer than `limit` pass.
+  `loom.entity_degree` ranks and names no fact: it is not read under the test.
+- The communities pass (`community_pairs_sql`) tests the strongest pairs it reads.
+- `loom entity-export` (`export_pairs_sql`, `export_relations_sql`) tests every fact of
+  the namespace. With `--all` it exports the stored rows and its description says so.
+- `memory.backlinks` (`sharing_memories_sql`) lists the keys of the rows that hold a
+  pair shared with the memory.
+
+`tests/unit/test_graph_read_inventory.py` finds every statement under `server/` that
+selects from `loom.entity_triples` or `loom.entity_edges`. It fails when one neither
+places the fragment nor is on its list of statements that serve no fact, each with what
+it is for: the closes and repairs of the write side, the erasure and integrity counts,
+and a ranking whose names another statement tests.
+
 A delete of row links is the mutation `ALTER TABLE … DELETE` on both link tables: the
 drop of the pairs a row stopped naming (`server/memory/store/edge_row_links.py`) and an
 erasure (`server/erasure/store/steps_graph.py`). The mutation writes each part that
@@ -1408,7 +1438,8 @@ and shared duplicate selection by phrase completion.
    the pool.
 4. **Embed the query** (`embed.py`) within the request's `SearchBudget`.
 5. **Run the legs** (`graph.py`, `vector_legs.py`). Graph mode first expands the query's
-   entities one hop over `entity_edges` and `entity_triples`. The summary legs
+   entities one hop over `entity_edges` and `entity_triples`, where a pair or a relation
+   counts only while a live row states it (`store/graph_reads.py`). The summary legs
    (`summaries.py`, over `session_summaries` and `entity_summaries`) start as side
    tasks. Each namespace then runs `vector_search` (`search.py`), which gathers its legs
    concurrently. Across several unordered namespaces, private ones are searched first

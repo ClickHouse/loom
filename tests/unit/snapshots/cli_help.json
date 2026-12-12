@@ -443,7 +443,7 @@
  ],
  "loom entity-export": [
   "usage: loom entity-export [-h] --org ORG --namespace NAMESPACE [--format {graphml,jsonld}] [--output OUTPUT] [--all]",
-  "options: -h, --help show this help message and exit --org ORG Org the report reads --namespace NAMESPACE Namespace the report reads --format {graphml,jsonld} GraphML (graphml, the default) or JSON-LD (jsonld) --output OUTPUT Output file, or '-' for stdout (default) --all Include invalidated/expired edges (default: live only)"
+  "options: -h, --help show this help message and exit --org ORG Org the report reads --namespace NAMESPACE Namespace the report reads --format {graphml,jsonld} GraphML (graphml, the default) or JSON-LD (jsonld) --output OUTPUT Output file, or '-' for stdout (default) --all Also export the facts whose interval has ended and the facts no live memory states, and say so in the export (default: only what a live memory states)"
  ],
  "loom audit-namespace": [
   "usage: loom audit-namespace [-h] --org ORG --namespace NAMESPACE [--window-days WINDOW_DAYS] [--samples SAMPLES] [--json]",

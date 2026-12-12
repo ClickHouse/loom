@@ -251,11 +251,11 @@ async def handle_memory_outline(input: MemoryOutlineInput) -> MemoryOutlineOutpu
             )
     hubs: list[_OutlineHub] = []
     if int(input.hubs_limit) > 0:
-        deg = await ch.query_all(
-            "SELECT entity, max(degree) AS degree FROM loom.entity_degree "
-            "WHERE org = {o:String} AND namespace = {n:String} "
-            "GROUP BY entity ORDER BY degree DESC, entity LIMIT {lim:UInt32}",
-            {**base, "lim": int(input.hubs_limit)},
+        from server.memory.app import graph_entities
+
+        # The degree ranks; a hub is listed only while a live row names it in a pair.
+        deg = await graph_entities.hubs(
+            ch, org=input.org, namespace=input.namespace, limit=int(input.hubs_limit)
         )
         hubs = [_OutlineHub(entity=str(r["entity"]), degree=int(r.get("degree") or 0)) for r in deg]
     communities: list[_OutlineCommunity] = []
@@ -344,18 +344,16 @@ async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklink
         "  GROUP BY evidence_id HAVING tomb_latest IS NULL)",
         base,
     )
+    from server.memory.app import graph_support
+    from server.memory.store import graph_reads
+
+    # A memory is listed only while a live row under its key names the shared entity,
+    # once the relink pass has gone past the namespace.
     related = await ch.query_all(
-        "SELECT memory_key, groupUniqArray(4)(ent) AS shared FROM ("
-        "  SELECT other.memory_key AS memory_key, other.entity_a AS ent "
-        "  FROM loom.entity_edge_memories AS other "
-        "  WHERE other.org = {o:String} AND other.namespace = {n:String} "
-        "    AND other.memory_key != {k:String} "
-        "    AND other.entity_a IN (SELECT entity_a FROM loom.entity_edge_memories "
-        "      WHERE org = {o:String} AND namespace = {n:String} AND memory_key = {k:String} "
-        "      UNION ALL SELECT entity_b FROM loom.entity_edge_memories "
-        "      WHERE org = {o:String} AND namespace = {n:String} AND memory_key = {k:String})"
-        ") GROUP BY memory_key ORDER BY length(shared) DESC, memory_key LIMIT {lim:UInt32}",
-        {**base, "lim": lim},
+        graph_reads.sharing_memories_sql(
+            supported=await graph_support.applies(input.org, input.namespace)
+        ),
+        {"org": input.org, "ns": input.namespace, "k": input.memory_key, "lim": lim},
     )
     return MemoryBacklinksOutput(
         memory_key=input.memory_key,
