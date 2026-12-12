@@ -1118,6 +1118,29 @@ it holds no provider identity or credential.
 | `query_history_sources`  | RMT(version) `(org, namespace, name)`                                                                          | Postgres registration                      | State             | step `query_history_sources.delete`                            | 3    | Opt-in connection metadata and sealed credentials, without query text; named in `server/knowledge/store/query_history.py`, `server/erasure/store/steps_ledgers.py`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `query_nodes`            | AMT `(org, namespace, query_hash)`                                                                             | stays                                      | Log               | step `query_nodes.delete`                                      | —    | query text and its embedding, written directly by search telemetry behind its own setting (`server/memory/app/search/telemetry.py`); nothing rebuilds it; named in `server/erasure/store/steps_memory.py`, `server/memory/app/search/telemetry.py`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 
+A graph read serves a pair or a triple only while a live row links it at the row's
+current value ([memory architecture](memory-architecture.md#what-decides-a-served-fact)).
+What that costs this family:
+
+- **No mutation.** A delete, a rejection and an expiry write `loom.memory` and no table
+  of this family. The read joins `entity_edge_rows` or `entity_triple_rows`, through
+  `by_fact`, to the rows the links name, so no statement ends or rewrites a graph row
+  when a memory row is retired. The only mutations on the link tables are the drop of
+  the pairs a row stopped naming and an erasure
+  ([memory architecture](memory-architecture.md#rows-that-hold-facts)).
+- **The backfill is inserts.** A value written before row links, or by a build that
+  writes none, has key links only. The `graph_relink` worker writes its row links and
+  the sort key of each link stored without one
+  ([rolling upgrades](rolling-upgrades.md), rules 126 and 199), and a namespace is read
+  by the rule once a sweep that keys links has gone past it. The gauge
+  `loom.integrity.graph_facts_unlinked` reads 0 once a pass finds nothing to write.
+- **A link has no interval.** It says that one value of one row states a fact, not from
+  when to when. A read at a past time therefore tests the fact's own interval at that
+  time and the rows as they are now, so a walk with `as_of` does not follow a pair
+  whose only row was deleted since. The `entity_validity` rows of wave 3 add the
+  interval a revision held a fact for, and with it a walk at a past time that answers
+  from the rows of that time.
+
 ### Code index
 
 | Table                        | Today                                                                                      | Target                                                                   | Kind                                                              | Erasure                                            | Wave | Why, and code that names it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |

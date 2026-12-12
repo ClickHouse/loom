@@ -104,6 +104,22 @@ data catches up:
 | Entity-graph projection                   | Shortly after the response. A `facts.traverse` of the same namespace that starts after the response waits for it (at most 3 s) on every process of the deployment: each projection in flight is recorded in `loom.graph_projections` (Keeper keys where the server has a Keeper), and its end records the namespace's graph write before clearing it, on the server's clock. A process that dies mid-projection leaves its record for at most 15 s: each process waits it out once (3 s), and until the record goes stale, walks of that namespace there are read fresh, never served from or kept in the memo. Past 32 projections of one namespace at once, the extra ones are not waited on; each counts as a graph write before its `memory.set` answers and again at its end. |
 | Single-valued relation after a retirement | Shortly after the response. A delete or a rejection ends none of the row's facts; a task of the process that wrote the row to ClickHouse then states again the newest value a live row still holds for each single-valued relation the row links. A write that makes a row `high` through `memory.set`, `memory.update`, `memory.bulk_set` or the sensitivity sweep ends the facts no other live row holds and keeps one value current itself. The task has no record. A process that dies between the tombstone and the task leaves the relation empty: no read serves the retired value, and none serves the older one, until the next write that touches the relation (a retirement of a row that links a value of it, a revision that drops a value of it, or a new value).    |
 
+A graph read serves a fact only while a live row links it at the value the row holds
+now ([what a graph read serves](../features/entity-graph.md#what-a-graph-read-serves)),
+so the graph has two windows in which a fact that should be served is not. Both fail
+closed: neither serves a fact of a retired row or of a replaced value.
+
+- **The settle of a single-valued relation** (the table's last row). Between a delete
+  or a rejection and its settle, and for good when the process dies before the settle
+  runs, the relation reads as having no value until the next write that touches it.
+- **A revision's links.** `memory.update` writes the row, then the links of its new
+  value, before it answers. A process that dies between the two leaves a row whose
+  current value has no link: no read serves the facts of the replaced value, and none
+  serves the facts of the new one. A link insert that fails is recorded and
+  `projection_repair` replays it; a death records nothing. The `graph_relink` worker's
+  next sweep links the facts the row still holds from the value before, and a fact the
+  new value states for the first time is served once a later write states it.
+
 **Why not transactions:** ClickHouse has none across tables, and emulating them adds a
 round trip and a failure mode to every write. A durable primary pair plus idempotent repair
 keeps the write to one round trip.

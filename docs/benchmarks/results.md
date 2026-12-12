@@ -2776,46 +2776,49 @@ through `memory.set` (labels as `relations`), revises it with `memory.update_by_
 value that states all but one relation, deletes it with `memory.delete` and erases its
 namespace with `erasure.request`, reading `facts.list` and `facts.traverse` from the
 dropped relation's head after each step, 5 s after the revision and the delete (fake LLM
-provider, no extraction). The run file names the server it read under `instrument` and
-holds one verdict per note and step under the key in the second column:
+provider, no extraction). The server ran its background workers, and the `graph_relink`
+worker had finished a sweep before the first note: a namespace is read by the rows behind
+its facts once that sweep has gone past it
+([entity graph](../features/entity-graph.md#what-a-graph-read-serves)). The run file names
+the server it read under `instrument` and holds one verdict per note and step under the
+key in the second column:
 
 | Step                                                        | Key              | Notes passing |
 | ----------------------------------------------------------- | ---------------- | ------------: |
 | Set: every written relation in the graph                    | `set`            |         30/30 |
-| Revise, read at once: dropped relation closed, rest open    | `revise_at_once` |         29/30 |
+| Revise, read at once: dropped relation gone, rest listed    | `revise_at_once` |         30/30 |
 | Revise, read after 5 s                                      | `revise`         |         30/30 |
-| Revise, traversal after 5 s: dropped endpoint not reached   | `revise_walk`    |          0/30 |
-| Delete: `facts.list` returns no relation from the note      | `delete`         |      **0/30** |
-| Delete: traversal from the seed returns no entity           | `delete_walk`    |      **0/30** |
+| Revise, traversal after 5 s: dropped endpoint not reached   | `revise_walk`    |         30/30 |
+| Delete: `facts.list` returns no relation from the note      | `delete`         |         30/30 |
+| Delete: traversal from the seed returns no entity           | `delete_walk`    |         30/30 |
 | Erase: nothing returned by `facts.list` or `facts.traverse` | `erase`          |         30/30 |
 
-A revision closes the relations it drops through a ClickHouse mutation, so a read right
-after it can still return them: one note's read at once does, and every one is closed at
-the 5 s read.
+A read serves a relation or a pair only while a live row states it in its current value,
+so no verdict waits on a write to the graph. The read right after the revision lists the
+kept relations and not the dropped one in every note, as the read 5 s later does.
 
-`facts.traverse` without `labeled` walks co-occurrence edges, not relations, two hops deep
-by default, and the run file stores each walk node with its hop. `memory.set` writes an
-edge for every pair of the entities its writer declares, so after the write the dropped
-relation's endpoint is one hop from the seed in every note. A revision ends the edge
-between the two entities of each relation it drops, with the relation: in this run the
-read at once still finds the endpoint at hop 1 in 10 notes, the read after 5 s in none. It
-ends no other pair of the value it replaces, so the walk still reaches the endpoint in 30
-of 30 notes, at hop 2 and as the only node at that hop (`revise_walk_hop`), through another
-entity that value named. `memory.update_by_id` takes no `entities`, so the revised value's
-entities are mined from its text and a walk after the revision also holds words of that
-sentence, such as `depend`.
+`facts.traverse` without `labeled` walks co-occurrence pairs, not relations, two hops deep
+by default, and the run file stores each walk node with its hop. `memory.set` writes a
+pair for every two of the entities its writer declares, so after the write the dropped
+relation's endpoint is one hop from the seed in every note. After the revision the row's
+pairs are those of the new value, which does not name that endpoint: the walk reaches it
+at no hop in 30 of 30 notes, at once and after 5 s, and `revise_walk_hop` is null in every
+note. `memory.update_by_id` takes `entities`, and the check sends none: the new version
+then keeps the declared entities its text still names and is mined beside them. Every node
+of a walk after the revision is at hop 1: the ends of the kept relations, and 60 names
+mined from the revised sentences of the 30 notes, `depends` in 30 of them, `owned` in 10
+and the two single words of a person's name in 10.
 
-A delete closes none: after `memory.delete`, `facts.list` still returns the 50 relations
-the 30 notes kept after their revision, and the traversal still returns entities from the
-seed in every note. The two reads are judged apart, so a change that closes a deleted
-row's relations and one that ends its edges each show in a row of their own. An erasure
-removes both.
+After `memory.delete`, `facts.list` returns no relation and the traversal no entity in
+every note: none of the 50 relations the 30 notes kept after their revision is listed. A
+delete writes nothing to the graph: both reads answer from the row's tombstone, and the
+check still judges them apart. The erasure removes the stored rows, and both reads return
+nothing after it.
 
 The run file holds the dropped endpoint's hop as a field for the settled read after the
-revision only (`revise_walk_hop`). Its hop after the write and at the read at once, that it
-is the only node at hop 2, and the 50 relations still listed after the delete are counted
-from the reads each note stores under `reads` (`traverse` and `triples`): no field and no
-printed line holds them.
+revision only (`revise_walk_hop`). Its hop after the write, the hops of the walks after the
+revision and the mined names are counted from the reads each note stores under `reads`
+(`traverse` and `triples`): no field and no printed line holds them.
 
 **Limits.**
 
@@ -2898,9 +2901,11 @@ PYTHONPATH=$PWD .venv/bin/python bench/local_relation_extraction.py --arms loom-
     --span-model fastino/gliner2-large-v1 --threshold 0.6 --loom-url http://localhost:7777
 PYTHONPATH=$PWD .venv/bin/python bench/local_relation_extraction.py --arms loom-extract \
     --dataset bench/out/sample60.jsonl --loom-url http://localhost:7777
-# retirement check, against a server on the fake LLM provider. A note's last step erases its
-# namespace, and every namespace the check registered is erased when it ends, fails or is
-# interrupted, which needs an org-admin token
+# retirement check, against a server on the fake LLM provider whose graph_relink worker has
+# finished a sweep (a server outside a deployment runs its workers with
+# LOOM_BACKGROUND_WORKERS=on). A note's last step erases its namespace, and every namespace
+# the check registered is erased when it ends, fails or is interrupted, which needs an
+# org-admin token
 PYTHONPATH=$PWD .venv/bin/python bench/local_relation_extraction.py --check-retire \
     --loom-url http://localhost:7777 --out bench/results/local_relation_extraction_retire.json
 ```
