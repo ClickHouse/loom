@@ -8213,6 +8213,13 @@
           "type": "number",
           "description": "Over-fetch for the codes-first read: stage 1 keeps LIMIT × this by code distance, stage 2 rescores. Only read when the codes setting is sent."
         },
+        "vector_search_quantized_min_shortlist": {
+          "default": 90,
+          "maximum": 1000,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Fewest rows a codes-first read rescores when LIMIT × multiplier is fewer; 0 = no floor. At most 1000, ClickHouse's largest multiplier, which a LIMIT 1 read needs."
+        },
         "vertex_location": {
           "default": "",
           "type": "string",
