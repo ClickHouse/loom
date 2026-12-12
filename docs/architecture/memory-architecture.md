@@ -270,12 +270,13 @@ admits such a fill only while the head holds the stub's content. A filled row th
 other text keeps it until its key is written again or `memory.reindex` runs with `force`;
 one with no key-axis vector is also given it by `loom reembed --key-only`. A row that keeps
 failing accrues `embed_attempts` and is marked `embed_failed_at` so it cannot stall the
-batch. A key the provider refuses (a 401 outside the bearer mode, or Gemini's 400
-`API_KEY_INVALID`) is no row's failure: after one call, the identity's rows (the org's,
-with no identity header set) are held for `LOOM_INFERENCE_REFUSAL_COOLDOWN_SECONDS` with
-no attempt spent, and the pass records a failed leg naming the org, with the status and
-error code, never the provider's message, which can quote part of the key. A 403 stays each row's
-failure, stored the same short way. Every vector leg filters `embedding_dim > 0`.
+batch; `memory.reindex` re-embeds it from its stored value. A key the provider refuses (a
+401 outside the bearer mode, or Gemini's 400 `API_KEY_INVALID`) is no row's failure: after
+one call, the identity's rows (the org's, with no identity header set) are held for
+`LOOM_INFERENCE_REFUSAL_COOLDOWN_SECONDS` with no attempt spent, and the pass records a
+failed leg naming the org, with the status and error code, never the provider's message,
+which can quote part of the key. A 403 stays each row's failure, stored the same short
+way. Every vector leg filters `embedding_dim > 0`.
 
 ### Repair walks
 
@@ -2436,7 +2437,12 @@ the rule. A pending candidate's supporters are re-read right before its delete, 
 supporter that lands between that read and the delete can lose its candidate. A candidate
 carries no `user_id`, and once a user's supporter rows are gone nothing ties an
 unsupported candidate to that user, so the census counts every unsupported candidate that
-still holds its rule in the org, whichever erasure left it.
+still holds its rule in the org, whichever erasure left it. The step also takes each
+`curator_draft` candidate that answers a missing-knowledge report the org no longer
+holds, which the `knowledge_reports.delete` step deleted before it: a pending one is
+deleted, a decided one keeps its decision with its text blanked, and the census counts
+one that still holds its text
+([redaction and erasure](curator.md#redaction-and-erasure)).
 
 Private definition candidates retain their original proposal time in every version.
 Claim, model-completion and review writes share an org lease with the namespace queue

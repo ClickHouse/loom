@@ -49,6 +49,14 @@ Memory types: `semantic` (default, embedded and searched), `episodic` and
 detected or declared `sensitivity: "high"` is never embedded and is read by
 key only.
 
+Repository rules: call `loom_op` with `op="memory.instructions_plan"`†,
+`namespaces` (the namespace you write), `repo` (the remote URL without
+credentials), `files` (the root instruction files as `{path, text}`, secrets
+removed), `target_path` (the file to edit, if not the default) and `client`.
+If `diff` is empty, change nothing. Otherwise write `new_text` only if the
+file still has the text you sent, show the diff, and never commit. Hiding
+merged rules from later sessions needs the Loom plugin.
+
 ## Typed records — tables of facts with identity
 
 When the facts are rows (a PR by number, an alert by id, a service by name),

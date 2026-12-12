@@ -8,13 +8,13 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections import OrderedDict
 from collections.abc import Callable, Coroutine
 from typing import Any
 
 from server.core.ch import get_client, statement_timeout
 from server.core.errors import EmbedTimeoutError
 from server.core.llm_free import reads_llm_free
+from server.core.ttl_cache import TtlCache
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app.search.filters import read_filters
 from server.memory.domain.query_spelling import apply_spellings, pick_spellings, spelling_candidates
@@ -31,8 +31,9 @@ _CACHE_HIT_GRACE_S = 0.25
 # Short queries repeat (an agent re-asks, a reader retypes) and a corpus's
 # spelling changes slowly, so an answer is reused for a minute.
 _CACHE_TTL_S = 60.0
-_CACHE_SIZE = 4096
-_cache: OrderedDict[tuple[str, tuple[str, ...]], tuple[float, dict[str, str]]] = OrderedDict()
+_cache: TtlCache[tuple[str, tuple[str, ...]], dict[str, str]] = TtlCache(
+    _CACHE_TTL_S, name="memory.query_spellings", maxsize=4096
+)
 # A lookup that fails or runs past the deadline skips only its own query.
 # Failures that overlap (one recorded while another lookup ran) count once.
 # A namespace whose lookups fail _BACKOFF_AFTER times in a row is not read
@@ -40,13 +41,14 @@ _cache: OrderedDict[tuple[str, tuple[str, ...]], tuple[float, dict[str, str]]] =
 # hour; a success ends the streak. (org, namespace) -> (failures in a row,
 # retry_at): until the back-off starts, retry_at is the last failure's time,
 # which is what the overlap check compares; after, the time to try again.
-# An entry is dropped an hour after its back-off ends, and the oldest go
-# first past the size bound.
+# An entry expires an hour after its back-off ends, so a later failure starts a
+# new streak, and the least recently read goes first past the size bound.
 _BACKOFF_AFTER = 3
 _MAX_BACKOFF_S = 3600.0
 _MAX_DOUBLINGS = 6  # 60 s doubled six times passes the hour
-_FAILED_SIZE = 4096
-_failed: OrderedDict[tuple[str, str], tuple[int, float]] = OrderedDict()
+_failed: TtlCache[tuple[str, str], tuple[int, float]] = TtlCache(
+    _MAX_BACKOFF_S, name="memory.spelling_failures", maxsize=4096
+)
 
 
 def _lookup_key(
@@ -75,14 +77,6 @@ def _lookup_key(
     return q, tokens, (repr(q), tuple(tokens))
 
 
-def _cached(key: tuple[str, tuple[str, ...]]) -> dict[str, str] | None:
-    hit = _cache.get(key)
-    if hit is None or hit[0] <= time.monotonic():
-        return None
-    _cache.move_to_end(key)
-    return hit[1]
-
-
 async def _lookup(
     q: SearchQuery, tokens: list[str], key: tuple[str, tuple[str, ...]]
 ) -> dict[str, str] | None:
@@ -108,14 +102,12 @@ async def _lookup(
         if retry_at > started:
             return None
         now = time.monotonic()
-        if retry_at + _MAX_BACKOFF_S < now:
-            failures = 0  # the last streak ended over an hour ago: this one is new
         failures += 1
         backoff = 0.0
         if failures >= _BACKOFF_AFTER:
             doublings = min(failures - _BACKOFF_AFTER, _MAX_DOUBLINGS)
             backoff = min(_CACHE_TTL_S * 2**doublings, _MAX_BACKOFF_S)
-        _record_failure(where, failures, now + backoff, now)
+        _failed.put(where, (failures, now + backoff), ttl_s=backoff + _MAX_BACKOFF_S)
         # One warning per streak, when its back-off starts; the rest log at debug.
         level = logging.WARNING if failures == _BACKOFF_AFTER else logging.DEBUG
         log.log(
@@ -129,20 +121,8 @@ async def _lookup(
         return None
     _failed.pop(where, None)
     spellings = pick_spellings(tokens, rows)
-    _cache[key] = (started + _CACHE_TTL_S, spellings)
-    _cache.move_to_end(key)
-    while len(_cache) > _CACHE_SIZE:
-        _cache.popitem(last=False)
+    _cache.put(key, spellings, started=started)
     return spellings
-
-
-def _record_failure(where: tuple[str, str], failures: int, retry_at: float, now: float) -> None:
-    _failed[where] = (failures, retry_at)
-    _failed.move_to_end(where)
-    for stale in [k for k, (_, at) in _failed.items() if at + _MAX_BACKOFF_S < now]:
-        del _failed[stale]
-    while len(_failed) > _FAILED_SIZE:
-        _failed.popitem(last=False)
 
 
 async def embed_query(
@@ -164,7 +144,7 @@ async def embed_query(
     q, tokens, key = found
     as_typed: asyncio.Task[list[float]] | None = None
     try:
-        spellings = _cached(key)
+        spellings = _cache.get(key)
         if spellings is None:
             as_typed = asyncio.create_task(embed(text))  # overlaps the lookup
             spellings = await _lookup(q, tokens, key)

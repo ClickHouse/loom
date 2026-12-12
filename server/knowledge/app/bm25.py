@@ -22,11 +22,11 @@ frequency and the corpus size and summed length, keyed by the term's hash. Each
 from __future__ import annotations
 
 import time
-from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any, Protocol
 
 from server.core import bm25
+from server.core.ttl_cache import TtlCache
 from server.knowledge.domain.live_chunks import live_chunk_sql
 from server.observability import degradations
 from server.settings import settings
@@ -43,25 +43,23 @@ class _StatsClient(Protocol):
 
 
 MIN_TOKEN_LEN = bm25.MIN_TERM_LEN
+# Each entry is kept the TTL read at its put; the setting is live, so a reader checks the
+# age too, on the wall clock the entry was read at.
 # (org, namespace, embedding model) -> (read at, N, average length)
-_CORPUS_CACHE: OrderedDict[tuple[str, str, str], tuple[float, int, float]] = OrderedDict()
+_CORPUS_CACHE: TtlCache[tuple[str, str, str], tuple[float, int, float]] = TtlCache(
+    lambda: settings.knowledge_bm25_corpus_ttl_s, name="knowledge.bm25_corpus", maxsize=50_000
+)
 # (org, namespace, term) -> (read at, document frequency)
-_DF_CACHE: OrderedDict[tuple[str, str, str], tuple[float, int]] = OrderedDict()
+_DF_CACHE: TtlCache[tuple[str, str, str], tuple[float, int]] = TtlCache(
+    lambda: settings.knowledge_bm25_corpus_ttl_s, name="knowledge.bm25_df", maxsize=50_000
+)
 # (org, namespace, corpora, first month, term) -> (read at, df, rows, dl_sum); the term ''
 # is the corpus row, whose df is the number of turns
-_SESSION_CACHE: OrderedDict[tuple[str, ...], tuple[float, int, int, int]] = OrderedDict()
-# Entries each cache keeps; the oldest go past this many.
-_CACHE_MAX = 50_000  # not a setting: an in-process cache's memory bound
+_SESSION_CACHE: TtlCache[tuple[str, ...], tuple[float, int, int, int]] = TtlCache(
+    lambda: settings.knowledge_bm25_corpus_ttl_s, name="knowledge.bm25_sessions", maxsize=50_000
+)
 # Characters of a term a frequency key holds, at most; a longer term is read on each search.
 _CACHED_TERM_CHARS = 64  # not a setting: bounds the bytes one cache key holds
-
-
-def _remember[K: tuple[str, ...], V](cache: OrderedDict[K, V], key: K, value: V) -> None:
-    """Store `value` as the cache's newest entry and drop the oldest past the bound."""
-    cache[key] = value
-    cache.move_to_end(key)
-    while len(cache) > _CACHE_MAX:
-        cache.popitem(last=False)
 
 
 def tokenize(text: str) -> list[str]:
@@ -104,7 +102,7 @@ async def corpus_stats(
         for r in rows:
             ns = str(r["namespace"])
             stats[ns] = (int(r["n"] or 0), float(r["avgdl"] or 0.0))
-            _remember(_CORPUS_CACHE, (org, ns, embedding_model), (now, *stats[ns]))
+            _CORPUS_CACHE.put((org, ns, embedding_model), (now, *stats[ns]))
     n = sum(count for count, _ in stats.values())
     words = sum(count * avgdl for count, avgdl in stats.values())
     return n, (words / n if n else 0.0)
@@ -121,7 +119,7 @@ async def idfs_for(
     more (namespace, term) pairs than the cache keeps would evict its own entries: its
     frequencies are summed in ClickHouse, one row a term, and none is stored."""
     terms = list(dict.fromkeys(tokens))
-    if len(namespaces) * len(terms) > _CACHE_MAX:
+    if len(namespaces) * len(terms) > _DF_CACHE.maxsize:
         rows = await ch.query_all(
             """
             SELECT term, sum(df) AS df
@@ -163,7 +161,7 @@ async def idfs_for(
             for term in missing_terms:
                 dfs[ns, term] = read.get((ns, term), 0)
                 if len(term) <= _CACHED_TERM_CHARS:
-                    _remember(_DF_CACHE, (org, ns, term), (now, dfs[ns, term]))
+                    _DF_CACHE.put((org, ns, term), (now, dfs[ns, term]))
     return [bm25.idf(sum(dfs[ns, t] for ns in namespaces), n_docs) for t in tokens]
 
 
@@ -306,12 +304,12 @@ async def _session_stats(
             )
             for r in rows
         }
-        keep = len(missing_nss) * len(missing_terms) <= _CACHE_MAX
+        keep = len(missing_nss) * len(missing_terms) <= _SESSION_CACHE.maxsize
         for ns in missing_nss:
             for term in missing_terms:
                 found[ns, term] = read.get((ns, term), (0, 0, 0))
                 if keep and len(term) <= _CACHED_TERM_CHARS:
-                    _remember(_SESSION_CACHE, key(ns, term), (now, *found[ns, term]))
+                    _SESSION_CACHE.put(key(ns, term), (now, *found[ns, term]))
     turns = sum(found[ns, ""][1] for ns in namespaces)
     length = sum(found[ns, ""][2] for ns in namespaces)
     return SessionStats(

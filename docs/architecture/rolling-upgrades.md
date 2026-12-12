@@ -1666,6 +1666,15 @@ full stop covers it.
     (rule 104). A rollback with drafts written follows rule 104.
     `tests/unit/test_curator_drafts.py` checks that no draft step runs before the fleet
     is ready.
+    A pass of N also takes the namespace's open missing-knowledge reports as questions
+    ([a report as a question](curator.md#a-report-as-a-question)), with no migration:
+    it sends the embedder and the model the first 600 characters of a report, from the
+    first pass a replica of N runs for a namespace in `assist`, and an operator who
+    wants none sent sets the namespace to `findings` before the first replica is
+    upgraded. N-1 drafts from no report. Its review shows a report's draft as a draft
+    whose question is no longer kept, with the same evidence and the same acceptance by
+    hash, and an erasure it runs leaves a draft whose report it deleted: N's residue
+    census counts that draft, and the next run of the erasure on N removes it.
     `tests/unit/test_curator_worker.py` and `tests/unit/test_namespace_curator_mode.py`
     check how a build treats a mode it does not know, and the mixed-version gate does
     not check this rule.
@@ -4180,6 +4189,19 @@ full stop covers it.
      "call loom_search" redirect, so MCP clients see the op only once every replica runs
      N. A rollback leaves the indexes, the table and its views in place, and N-1 keeps
      feeding them.
+
+213. **`audit.list` filters by actor** (no migration): `actor` takes 1 to 20 exact
+     actors, and N answers the rows of any of them inside the caller's scope. N-1 does
+     not know the field: it serves the page unfiltered and names `actor` in
+     `ignored_args`, so while both builds serve, a page can hold other actors' rows. A
+     caller that relies on the filter reads `ignored_args` on every page and treats a
+     page that names `actor` as unfiltered: the knowledge factory example fails its
+     check on such a page and never reads it as proof that a principal wrote nothing.
+     The filter is sent again with every cursor, and a cursor one build issued pages
+     on the other (rule 4).
+     `tests/unit/test_audit_repo.py` checks the filter and
+     `tests/unit/test_sdk_example_knowledge_factory.py` the example's failed check; the
+     mixed-version gate does not check this rule.
 
 ## What checks them
 

@@ -16,6 +16,8 @@ A rule in the file reaches every agent and every person who opens the repository
 without Loom. A memory reaches only the sessions that recall it. Once the default branch
 holds a rule, a request that names the repository and its client (`X-Loom-Repo`,
 `X-Loom-Client`) no longer receives that memory: the session already reads it from the file.
+The Claude Code and Codex plugins do both: [they edit the file and sync the default
+branch](#from-the-claude-code-and-codex-plugins).
 
 ## Which memories become rules
 
@@ -148,6 +150,58 @@ sent: apply the edits only while the file still hashes to it), the entries `adde
 `updated`, `removed`, `already_stated` and `close`, and `scanned`, which counts what the plan
 looked at. A client that redacted the file before sending it applies `edits` to the real
 text, not `new_text`.
+
+## From the Claude Code and Codex plugins
+
+Ask the agent to put Loom's rules for the repository into its instruction file. The
+`loom-promote` skill runs the plugin's `loom-instructions plan`, which:
+
+- picks the file the agent loads, as [Which file](#which-file) describes, and follows a
+  symbolic link to the file it names, so a `CLAUDE.md` linked to `AGENTS.md` edits
+  `AGENTS.md` and the link stays;
+- sends the repository's root instruction files with secrets replaced by `[redacted]`, and
+  applies the edits to the real text, so a secret in a file never leaves the machine and
+  stays in place; a file that holds a private key block is not edited;
+- writes the file only while it still holds the text the plan read, and commits nothing;
+- numbers each line it added, rewrote, removed or skipped, and warns with a `!` line about a
+  rule from your private namespace, which anyone who reads the repository will see.
+
+Then say, in the same session or a later one:
+
+| You say                                    | What happens                                                                                               |
+| ------------------------------------------ | ---------------------------------------------------------------------------------------------------------- |
+| "decline 2"                                | Loom records the decline and removes rule 2 from the file (for a rewrite, the old line comes back)         |
+| "keep 3"                                   | Loom records that you keep line 3, which the plan removed, and puts it back                                |
+| "undecline 2", or a `loom:` marker         | Loom may offer the rule again                                                                              |
+| "add 4 anyway"                             | Loom adds rule 4, which the plan skipped as close to a line already there                                  |
+| "I closed the rules PR without merging it" | `loom-instructions decline --branch <branch>` declines every rule that branch added that the default lacks |
+| "stop suggesting this"                     | `loom-instructions offer off`                                                                              |
+
+A numbered decline, keep or undecline records in the namespace the rule came from, and edits
+the file only after Loom recorded it. A token that can read that namespace but not write it
+gets a line that says so, and the file stays as it is.
+
+### Fix a mistake
+
+- **A rule you do not want:** say "decline N" before you commit. After a merge, delete the
+  line and decline its marker (`decline loom:<12 hex>.<8 hex>`), so Loom does not offer it
+  again unless the memory changes.
+- **A decline you did not mean:** say "undecline N", or pass the line's marker or the
+  memory's id.
+- **The wording of a line:** edit it and keep its marker. The file wins on wording.
+
+### The sync at session start
+
+At each session start in a checkout, the plugins read the markers on the repository's
+default branch as last fetched (`git fetch` updates it) and send them with
+`memory.instructions_sync` when that branch moved since the last sync. A rule merged there
+then leaves the sessions of everyone whose plugin has synced it. The sync records in the
+namespace you write, and in the repository's code namespace and the namespaces you took up
+when your token can write them. A namespace you can only read keeps its merged rules in
+your sessions until a writer's sync records them: the `loom-status` skill's
+`repository rules` line says so, and names a sync that failed. `loom-instructions sync`
+runs the sync on request. A server without the op answers 404, and the session starts as it
+would without the sync.
 
 ## Empty answers
 

@@ -153,6 +153,11 @@ SHORT_LIVED: dict[str, str] = {
         "is stored to reseal, and a cursor sealed under a root no longer configured is "
         "refused with VALIDATION_FAILED, so the change list is started again"
     ),
+    "memory.reindex position": (
+        "the position inside a memory.reindex cursor, which only the caller holds: nothing "
+        "is stored to reseal, and a cursor sealed under a root no longer configured is "
+        "refused, so the reindex walk is started again from the newest memory"
+    ),
 }
 
 

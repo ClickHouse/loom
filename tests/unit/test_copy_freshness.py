@@ -99,12 +99,12 @@ async def test_a_namespace_reads_its_stamps_once_per_cache_life(clock: ManualClo
     )
 
     first = await copy_freshness.stamps(ORG, ["docs"], ch=ch)
-    clock.advance(copy_freshness.STAMP_CACHE_SECONDS)
+    clock.advance(copy_freshness.STAMP_CACHE_SECONDS - 0.5)
     assert await copy_freshness.stamps(ORG, ["docs"], ch=ch) == first
     assert _reads(ch) == (1, 1)
     assert first == {"docs": (copy_freshness.SourceStamp(ONE, NOW - timedelta(hours=1)),)}
 
-    clock.advance(0.5)
+    clock.advance(0.5)  # the cache's life has run out: a stamp is kept strictly less
     await copy_freshness.stamps(ORG, ["docs"], ch=ch)
     assert _reads(ch) == (2, 2)
 
@@ -316,11 +316,11 @@ async def test_a_reserved_name_is_answered_without_a_read() -> None:
 async def test_the_cache_holds_at_most_its_bound(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when the cache keeps more namespaces than its bound, or drops any but the
     one read longest ago."""
-    monkeypatch.setattr(copy_freshness, "STAMP_CACHE_NAMESPACES", 3)
+    monkeypatch.setattr(copy_freshness._cache, "_maxsize", 3)
     ch = _store([], [])
     for namespace in ("a", "b", "c", "d"):
         await copy_freshness.stamps(ORG, [namespace], ch=ch)
-    assert list(copy_freshness._cache) == [(ORG, "b"), (ORG, "c"), (ORG, "d")]
+    assert len(copy_freshness._cache) == 3 and (ORG, "a") not in copy_freshness._cache
     await copy_freshness.stamps(ORG, ["b", "c", "d"], ch=ch)
     assert len(ch.statements(REGISTRY)) == 4
     await copy_freshness.stamps(ORG, ["a"], ch=ch)
