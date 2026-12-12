@@ -1098,7 +1098,8 @@ definition tag also count, including those of a file that has settled on a const
 
 The git checks compare captured commits with the pinned head and file blobs with its
 tree. The tree check skips a missing mirror or a head it has yet to fetch. A tree
-listing that exceeds its budget sets `heads_stable` to false. A true result reports
+listing that exceeds its budget sets `heads_stable` to false, as does a read of the
+branch's ignore file or `.gitattributes` that does not finish inside the same budget. A true result reports
 agreement of the available checks. An older worker can publish without a cursor,
 and rows outside the checks or invisible to them can escape the fence.
 
