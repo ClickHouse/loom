@@ -3743,7 +3743,6 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      serves. `tests/unit/test_definition_disputes.py` checks N's reading, and the
      mixed-version gate does not check this rule
      ([definitions that differ](../concepts/identities-and-namespaces.md#definitions-that-differ)).
-
 198. **An empty user or session is the default one** (no migration): N reads `user_id: ""`
      or `session_id: ""` as `'-'` on every op that writes or addresses a memory by the
      identity its request names: the ops built on the shared identity model (`memory.set`,
@@ -3845,6 +3844,44 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/integration/test_graph_relink.py` checks what the worker keys and leaves;
      the mixed-version gate checks that a link either build writes is in the projection
      with an empty key or its row's key.
+
+200. **An object value's strings are served as written** (no migration; the two date
+     inference settings of the ClickHouse client and the read of an object from its
+     stored text): nothing is gated. N-1 sends its statements with ClickHouse's date
+     inference on, so the `value_json` column of a row it writes holds a string that
+     reads as a date or a time as a `Date` or a `DateTime`, and N-1 serves an object
+     from that column: `2024-1-1` as `2024-01-01`, `2025-02-30` as `2025-03-02`. N
+     stores such a string as a string and serves an object from the row's stored text,
+     so N serves as written a row whose text holds the value as written, whichever build
+     stored it, and N-1 serves as written a row whose value N stored. A version written
+     without a new value (a lock, a verification, a delete) copies the column's rendering
+     into its column and the value its build serves into its text. One that N writes over
+     a row N-1 stored keeps the strings of the text as written, so N serves the row as
+     written, and N-1 and the reads of the column keep ClickHouse's spelling for it until
+     `memory.set` stores its value again. One that N-1 writes parses the column with the
+     inference on again, so N-1 serves the row in ClickHouse's spelling from then on,
+     also a row whose value N stored; over a row whose column holds such a string as a
+     date it writes that spelling into the text as well. The written strings of that row
+     are then only in the `loom.memory_versions` row of the write, and N serves the row
+     in ClickHouse's spelling, as N-1 does, until `memory.set` stores its value again.
+     For a row N-1
+     stored that holds such a string in another spelling than ClickHouse renders, and
+     whose text holds it as written, the two builds serve different values and a
+     different `content_sha256`: a hash read from one build fails `if_match_sha256` on a
+     replica of the other with a 409 that names the hash that replica compares, and the
+     call sent again with that hash passes there. Both builds serve alike a row with no
+     such string. The SQL views `sql_v1_memories` and `sql_v1_memory_history`, the
+     `value_json` field of `namespace.snapshot` and a read of a row whose text is no
+     object (an import keeps an object beside a string value) read the column under
+     either build: they render such a string of a row N-1 stored in ClickHouse's
+     spelling. Such a row holds no embedding row under either build, since the embeddings
+     insert admits a row only when the hash it stored is the hash of the object in its
+     column: `memory.search` and `context.pack` return it once a `memory.set` of its key
+     on N stores it again. A rollback changes no data: N-1 serves as written the rows
+     whose value N stored and renders its own as before.
+     `tests/integration/test_structured_value_strings.py` checks N's reading, and the
+     mixed-version gate does not check this rule
+     ([the `loom.memory` row](../concepts/memory.md#the-loommemory-row)).
 
 ## What checks them
 

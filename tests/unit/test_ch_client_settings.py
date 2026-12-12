@@ -64,6 +64,9 @@ async def test_session_settings_enable_filesystem_cache(monkeypatch: pytest.Monk
     assert captured["settings"]["session_timezone"] == "UTC"
     # ...and reads a bare DateTime in the client's zone (UTC), not the host's.
     assert captured["tz_source"] == "server"
+    # Text parsed into the JSON type keeps a string that reads as a date as a string.
+    assert captured["settings"]["input_format_try_infer_dates"] == 0
+    assert captured["settings"]["input_format_try_infer_datetimes"] == 0
 
 
 @pytest.mark.asyncio
