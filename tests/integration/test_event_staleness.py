@@ -122,6 +122,8 @@ async def test_a_memory_of_no_repository_any_more_loses_its_refs(env) -> None:
     """A rewrite drops the memory's `repo:` tag; it is in no code namespace and has no
     links, so only its refs bring its head to the leg, which tombstones them."""
     from server.core.ch import get_client
+    from server.memory.api.models_crud import MemoryGetInput
+    from server.memory.app.handlers import handle_memory_get
 
     text = "The migration waits on #12."
     mid = await _remember(env["mem"], "migration-status", text)
@@ -130,6 +132,13 @@ async def test_a_memory_of_no_repository_any_more_loses_its_refs(env) -> None:
     assert await _remember(env["mem"], "migration-status", text, remote=None) == mid
     await _pass(env["start"])
     assert await _refs(env["mem"], mid) == []
+    # memory.get of a memory that names no repository carries no `events` key
+    got = await handle_memory_get(
+        MemoryGetInput(
+            org=ORG, namespace=env["mem"], agent="claude-code", memory_key="migration-status"
+        )
+    )
+    assert got.found and "events" not in got.model_dump(mode="json")
     rows = await get_client().query_all(
         "SELECT ref, tombstoned_at FROM loom.memory_event_refs FINAL "
         "WHERE org = {org:String} AND memory_id = {mid:UUID}",

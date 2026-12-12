@@ -1680,12 +1680,15 @@ the PRs and issues each memory's text names in `loom.memory_event_refs`, one row
 (memory, code namespace, ref), and a read joins the cued refs to the PR-history mirror
 (`loom.code_gh_items`, `loom.code_pr_history`) when it serves them
 (`server/memory/app/event_ref_reads.py`). `memory.get` serves the refs of the memory's
-current text as `events`, each with its item's state and whether it marks the memory;
-`memory.health` counts a namespace's marked memories under `staleness.event_flagged`,
-with samples and the coverage of the repositories they name; `namespace.validate` lists
-them as `event_stale`, and skips that check with the coverage cause where no ref can
-mark. Each read keeps only the refs of repositories the caller may read, before any item
-is read.
+current text as `events`, each with its item's state and whether it marks the memory,
+and leaves the field out when there is none; `memory.health` counts a namespace's marked
+memories under `staleness.event_flagged`, with samples and the coverage of the
+repositories they name; `namespace.validate` lists them as `event_stale`. Where no ref
+can mark (no repository indexed, PR history or the link worker off), validate names the
+check in `skipped` with the coverage cause and keeps the report complete, since the
+check does not apply there; a failed read of the cause is a skipped rule and makes the
+report incomplete. Each read keeps only the refs of repositories the caller may read,
+before any item is read.
 
 The refs leg (`server/memory/app/event_refs.py`) runs on every memory `link_memories`
 hands the linker, so it rides the link queue and its backfill. For each head it reads the

@@ -32,10 +32,14 @@ from server.code.domain.index.repos import (
     RepoConfig,
     configured_repos,
     derived_once,
-    repo_members,
 )
 from server.memory.api.models_admin import EventStaleSample
-from server.memory.app.code_link_reads import inputs_now, readable_namespaces
+from server.memory.app.code_link_reads import (
+    code_namespace_for,
+    inputs_now,
+    memory_inputs,
+    readable_namespaces,
+)
 from server.memory.domain.event_refs import (
     CUE_CLASSES,
     EventFlag,
@@ -197,9 +201,13 @@ async def events_of(org: str, head: dict[str, Any]) -> list[EventRef]:
     try:
         if not code.code_namespaces():
             return []  # no repository is indexed: no ref can name one
-        refs = await store.refs_for_memories(org, [(str(head["namespace"]), str(head["mid"]))])
+        tags = [str(t) for t in head.get("tags") or []]
         with derived_once():
-            now = inputs_now(org, head)
+            cns = code_namespace_for(org, str(head["namespace"]), tags)
+        if not cns:
+            return []  # only tag rows can exist, and they are not served
+        refs = await store.refs_for_memories(org, [(str(head["namespace"]), str(head["mid"]))])
+        now = memory_inputs(head, cns)
         refs = [
             r
             for r in refs
@@ -233,26 +241,6 @@ def _org_indexes_any(org: str) -> bool:
         return True
 
 
-def _trunk_entries(org: str) -> dict[str, RepoConfig]:
-    """`repo:` tag -> the trunk entry of the org's repository it names, for the tag of
-    every entry's remote (a fork's too), in one pass over the entries."""
-    members: dict[str, list[RepoConfig]] = defaultdict(list)
-    for cfg in configured_repos():
-        if cfg.org == org:
-            members[cfg.repo].append(cfg)
-    entries: dict[str, RepoConfig] = {}
-    for repo, group in members.items():
-        trunk = repo_members(org, repo, group)[0]
-        for cfg in group:
-            entries.setdefault(_tag_of(cfg), trunk)
-    return entries
-
-
-def _tag_of(cfg: RepoConfig) -> str:
-    """The `repo:` tag of the entry's own remote."""
-    return remote.repo_tag(cfg.git_remote or cfg.repo)
-
-
 async def _coverage_tags(
     org: str, ns: str, *, repo_tag: str = ""
 ) -> list[tuple[str, RepoConfig | None]]:
@@ -263,9 +251,11 @@ async def _coverage_tags(
     not indexed here is kept, its tag being all that is shown. `repo_tag` is always kept:
     the header is the client's, so an entry the caller may not read answers as a
     repository no entry names (None), which shows only the tag."""
-    entries = _trunk_entries(org)  # first: an unread registry raises before any read
+    entries = code.trunk_entries(org)  # first: an unread registry raises before any read
     named = await store.code_namespaces_of(org, ns, limit=_COVERAGE_REPOS)
-    tag_of_trunk = {cfg.namespace: _tag_of(cfg) for cfg in entries.values()}
+    tag_of_trunk = {
+        cfg.namespace: remote.repo_tag(cfg.git_remote or cfg.repo) for cfg in entries.values()
+    }
     tags = [repo_tag] if repo_tag else []
     for cns in named:
         tag = cns if cns.startswith("repo:") else tag_of_trunk.get(cns, "")

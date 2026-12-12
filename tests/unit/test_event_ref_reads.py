@@ -430,6 +430,27 @@ async def test_memory_get_serves_no_events_while_the_registry_is_unread(
     assert any(n.startswith("memory.get: events_dropped") for n in degradations.current())
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tags", [[], [UNINDEXED_TAG]])
+async def test_memory_get_reads_no_refs_of_a_memory_in_no_trunk(
+    monkeypatch: pytest.MonkeyPatch, tags: list[str]
+) -> None:
+    """A memory of no repository, or of one not indexed here, can hold only `repo:` tag
+    rows, which memory.get does not serve: it reads none."""
+    asked: list[list[tuple[str, str]]] = []
+
+    async def refs_for_memories(org: str, keys: list[tuple[str, str]]) -> list[dict[str, Any]]:
+        asked.append(keys)
+        return []
+
+    monkeypatch.setattr(store, "refs_for_memories", refs_for_memories)
+    assert await reads.events_of("o", head_of(_get_row(tags=tags))) == []
+    assert asked == []
+    # the same memory tagged with an indexed repository reads its refs
+    assert await reads.events_of("o", head_of(_get_row())) == []
+    assert len(asked) == 1
+
+
 # --- coverage on memory.health and validate's skip cause --------------------------------
 
 

@@ -712,17 +712,20 @@ async def _validate(input: NamespaceValidateInput, rules: RuleLog) -> NamespaceV
     for name, (severity, detail, sql) in _CHECKS.items():
         await run(name, severity, detail, functools.partial(ch.query_all, sql, params=params))
     await run("code_links_stale", *_CODE_LINKS_STALE, functools.partial(_code_links_stale, params))
-    # Skipped, not counted as zero, where no ref can mark: a report of nothing found would
-    # read as nothing out of date. The cause reads the code registry outside `run`.
+    # Named in `skipped`, not counted as zero, where no ref can mark: a report of nothing
+    # found would read as nothing out of date. The rule does not apply there, so the report
+    # stays complete; a failed read of the cause (RegistryUnread while the code registry
+    # is unread) makes it incomplete. The cause reads the code registry outside `run`.
     try:
         cause = await event_ref_reads.event_stale_skip_cause(input.org, input.namespace)
     except Exception as exc:  # noqa: BLE001 — advisory report; one failed check must not sink the rest
         log.warning("namespace.validate event_stale skipped: %s", exc)
-        cause = type(exc).__name__  # RegistryUnread while the code registry is unread
-    if cause:
-        rules.skip("event_stale", cause)
+        rules.skip("event_stale", type(exc).__name__)
     else:
-        await run("event_stale", *_EVENT_STALE, functools.partial(_event_stale, params))
+        if cause:
+            rules.not_applicable("event_stale", cause)
+        else:
+            await run("event_stale", *_EVENT_STALE, functools.partial(_event_stale, params))
     renames = _RenameEdits(params)
     await run("code_rename_edits", *_CODE_RENAME_EDITS, renames.rows, lambda: renames.totals)
     unlinked = _code_unlinked(params)

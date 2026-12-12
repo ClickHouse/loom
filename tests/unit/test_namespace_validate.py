@@ -677,7 +677,9 @@ async def test_event_stale_skipped_repo_not_indexed_without_any_repository(
     monkeypatch.setattr(settings, "code_pr_history_enabled", pr_history)
     out = await nv.handle_namespace_validate(_inp())
     assert out.skipped == ["event_stale: repo_not_indexed"]
-    assert out.coverage.complete is False
+    # the rule does not apply here: named, and the report is still complete
+    assert out.coverage.rules_skipped == [] and out.coverage.complete
+    assert "event_stale" not in out.coverage.rules_run
 
 
 @pytest.mark.asyncio
@@ -685,20 +687,26 @@ async def test_event_stale_skipped_repo_not_indexed_without_any_repository(
 async def test_event_stale_skipped_link_worker_off_without_refs(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """With the link worker off no ref is ever written, so a run would report zero
-    findings for a check that read nothing."""
+    """With PR history or the link worker off no ref can mark or none is written, so a
+    run would report zero findings for a check that read nothing. The rule does not
+    apply there, which leaves the report complete."""
     from server.code.domain.index.repos import set_registry_repos
     from server.settings import settings
 
     def event_stale_skips(out: Any) -> list[str]:
         return [s for s in out.skipped if s.startswith("event_stale")]
 
-    monkeypatch.setattr(settings, "code_pr_history_enabled", True)
     set_registry_repos(
         [repo_entry("https://github.com/acme/widgets.git", "code-widgets", "acme/widgets")],
         frozenset(),
     )
     try:
+        monkeypatch.setattr(settings, "code_pr_history_enabled", False)  # the default
+        out = await nv.handle_namespace_validate(_inp())
+        assert event_stale_skips(out) == ["event_stale: pr_history_off"]
+        assert "event_stale" not in out.coverage.rules_skipped
+
+        monkeypatch.setattr(settings, "code_pr_history_enabled", True)
         monkeypatch.setattr(settings, "memory_code_links_enabled", False)
         out = await nv.handle_namespace_validate(_inp())
         assert event_stale_skips(out) == ["event_stale: link_worker_off"]

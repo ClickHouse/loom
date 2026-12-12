@@ -158,6 +158,9 @@ class MemoryGetOutput(ProjectedRow, PastTimeItem):
         # An org that never synced an instruction file pays no tokens for the field.
         if not self.instruction_refs:
             data.pop("instruction_refs", None)
+        # A memory that names no PR or issue, and every bulk_get entry, pays no tokens for it.
+        if not self.events:
+            data.pop("events", None)
         # The verdict and its item fields only on an answer for another time; the
         # coverage on the answer itself, not on an entry of a bulk read.
         if self.verdict is None:
@@ -251,7 +254,7 @@ class MemoryGetOutput(ProjectedRow, PastTimeItem):
     code: list[CodeLink] = Field(default_factory=list)
     # The PRs and issues this memory's current text names, each with its item's state
     # and whether it makes the memory out of date now (`marks`); only items in
-    # repositories the caller may read.
+    # repositories the caller may read. Left out when there is none.
     events: list[EventRef] = Field(default_factory=list)
     # The repositories whose instruction files carry this memory, or whose review declined
     # or kept its line: each ref's repository, file, commit, state and whether it is at the

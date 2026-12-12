@@ -1312,8 +1312,8 @@ async def test_the_reports_write_no_usage_audit_or_receipt_row(
 
     found = await finding_counts.reports(ORG, "team")
     # The three reports answered over the empty namespace: each rule that ran is 0. The
-    # org indexes no repository, so no memory can be out of date by an event there.
-    assert found.rules_skipped == ["validate.event_stale"] and not found.complete
+    # org indexes no repository, so `event_stale` does not apply: no rule was skipped.
+    assert found.rules_skipped == [] and found.complete
     assert {key.split(".")[0] for key in found.counts} == {"audit", "validate", "worklist"}
     assert set(found.counts.values()) == {0}
     assert len(ch.statements()) > 10

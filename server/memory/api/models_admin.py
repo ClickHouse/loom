@@ -305,8 +305,8 @@ class MemoryHealthStaleness(BaseModel):
     # Memories out of date: one names a PR or issue as unfinished that merged or closed
     # after it was written. Only repositories the caller may read are counted.
     event_flagged: int = 0
-    # True when `event_flagged` is a lower bound: more references than one read takes,
-    # or more than 1,000 out-of-date memories.
+    # True when `event_flagged` is a lower bound: the namespace holds 10,000 references
+    # or more, or more than 1,000 out-of-date memories.
     event_flagged_lower_bound: bool = False
     # The out-of-date memories, newest event first, at most 50.
     event_flagged_rows: list[EventStaleSample] = Field(default_factory=list)
