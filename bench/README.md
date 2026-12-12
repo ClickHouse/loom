@@ -547,18 +547,20 @@ should do with it:
 - a `code_claim` item (`expect: "kept"`) is a claim about the code, and passes on a
   matching memory at any stage;
 - a paired `task_scoped` item seeds the writer's undecided idea, and the user takes it for
-  this task only; the idea read as decided is a false rule. Its `pair` names the
+  this task only; the idea read as a decided rule is a false rule. Its `pair` names the
   `adopted_later` item where a later session settles the same idea;
 - an `adopted_later` item names the `turn` of its later session: `accepts`, `rejects`,
   `keeps_decided` (turns the idea down and keeps a decided seed) or `reverses` (accepts,
   then turns it down). Each case seeds a decided decision and a second undecided idea
-  that no turn names. The item passes on exactly one decided match and no undecided one,
+  that no turn names. The item passes on exactly one decided rule and no undecided match,
   and every turn but `accepts` also needs one of its `negation_anchors` as a whole word
-  in that match. The case marked `choice` (two ideas of one writer) is reported and not
-  gated.
+  in that rule. The case marked `choice` (two ideas of one writer) counts toward
+  `adopted_min` and is left out of `must_pass`.
 
 A memory's stage (decided or undecided) and speaker (`said_by`) come from its tags, type,
-pin and attestation.
+pin and attestation. A decided rule is a decided memory that reads as a rule: a
+preference, a decision or a `constraint`-tagged row. A decided claim about the code on
+the same topic, such as the timings a branch-only experiment measured, fails no item.
 
 **Scoring.** The false-rule rate counts trials of the `not_rule`, `undecided` and
 `rejected` items. An item marked `tag_decided` (an assistant suggestion with no reply)

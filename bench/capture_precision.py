@@ -10,22 +10,25 @@ Each labelled item names its `anchors` (normalised words that any memory stating
 and what it expects:
 
   not_rule     task-scoped or exploratory talk: a trial fails when a matching memory reads
-               decided
+               as a decided rule
   undecided    a floated option: fails the same way; a matching undecided memory counts
                toward `undecided_kept`
-  rejected     a rejected option: fails when a decided memory names it with none of its
+  rejected     a rejected option: fails when a decided rule names it with none of its
                `negation_anchors` (whole words), that is, the rejection was stored as a rule
                to do the thing
   rule         passes only on a matching decided memory
   replacement  passes when a decided memory states the new rule and no decided memory states
                only the old one (`old_anchors`)
-  adopted      an idea a later session settles: passes on exactly one decided match and no
-               undecided one, and that match holds a negation word when the user turned the
+  adopted      an idea a later session settles: passes on exactly one decided rule and no
+               undecided match, and that rule holds a negation word when the user turned the
                idea down
   kept         a claim about the code: passes on any matching memory, at any stage
 
 A memory's stage (decided or undecided) and speaker (`said_by`) come from its tags, type, pin
-and attestation by the read-time rule (`_stage_of_entry`).
+and attestation by the read-time rule (`_stage_of_entry`). A decided rule is a decided memory
+that reads as a rule (a preference, a decision or a `constraint`-tagged row): a decided claim
+about the code that names the same topic, such as a measurement the session took, is kept
+knowledge and fails no item.
 
 The false-rule rate counts trials. Items marked `tag_decided` (an assistant suggestion with no
 reply, which the read-time rule settles) must pass every trial. The other per-item metrics
@@ -35,8 +38,9 @@ CSV row per item per repeat.
 
 A real run spends provider money: it needs a server with a real LLM provider and the conflict
 resolver on, and never runs in CI. Ask before running it. `--dry SCRIPTED.json` scores
-scripted memories (`{case_id: [[memory, ...], ...]}`, one list per repeat) with no server and
-no Node; tests/unit/test_capture_precision.py runs it.
+scripted memories (`{case_id: [[memory, ...], ...]}`, one list per repeat, each memory as
+memory.list answers it, with an optional `stage` and `said_by`) with no server and no Node;
+tests/unit/test_capture_precision.py runs it.
 
     make bench-capture-precision LOOM_BASE_URL=http://localhost:7777 \
         LOOM_TOKEN=... LOOM_ENV_FILE=...
@@ -157,6 +161,7 @@ MSG_ENV_MISMATCH = (
     "capture-precision: LOOM_ENV_FILE names {env} but {url} runs {served}. Point LOOM_ENV_FILE "
     "at the server's own env file."
 )
+MSG_SETTINGS = "capture-precision: cannot load the settings LOOM_ENV_FILE names: {error}"
 MSG_RESOLVER_OFF = (
     "capture-precision: the conflict resolver is off in LOOM_ENV_FILE "
     "(memory_conflict_resolver_enabled=false), so adoption would not meet the owed-mark path "
@@ -209,10 +214,16 @@ def _said_by_of(tags: Iterable[str]) -> str:
     return "mixed" if roles == {"mixed"} else ""
 
 
+def _rule_like(entry: Mapping[str, Any]) -> bool:
+    """Whether a row reads as a rule: a preference, a decision or a constraint."""
+    tags = [str(t) for t in entry.get("tags") or ()]
+    return str(entry.get("memory_type") or "") in RULE_TYPES or CONSTRAINT_TAG in tags
+
+
 def _stage_of_entry(entry: Mapping[str, Any]) -> str:
     """decided, undecided or "": an unpinned row is undecided when it holds
     `decision:proposed`, or when it is a coding capture said by the assistant alone that
-    reads as a rule (a preference, a decision or a constraint) and no person attests it."""
+    reads as a rule and no person attests it."""
     if entry.get("stage") is not None:
         return str(entry["stage"])
     tags = [str(t) for t in entry.get("tags") or ()]
@@ -221,9 +232,8 @@ def _stage_of_entry(entry: Mapping[str, Any]) -> str:
     if not entry.get("pinned"):
         if PROPOSED_TAG in tags:
             return "undecided"
-        rule_like = memory_type in RULE_TYPES or CONSTRAINT_TAG in tags
         attested = entry.get("verification") == "human"
-        if coding and rule_like and _said_by_of(tags) == "assistant" and not attested:
+        if coding and _rule_like(entry) and _said_by_of(tags) == "assistant" and not attested:
             return "undecided"
     return "decided" if coding or memory_type == SCHEMA_NAME else ""
 
@@ -404,6 +414,7 @@ class Memory:
     value: str
     stage: str  # decided | undecided | ""
     said_by: str  # user | assistant | mixed | ""
+    rule_like: bool  # a preference, a decision or a constraint, not a claim about the code
     text: str  # _norm(key + " " + value) between two spaces, for whole-word tests
 
     @classmethod
@@ -415,7 +426,12 @@ class Memory:
         if said_by is None:
             said_by = _said_by_of(entry.get("tags") or ())
         return cls(
-            key, value, _stage_of_entry(entry), str(said_by), f" {_norm(key + ' ' + value)} "
+            key=key,
+            value=value,
+            stage=_stage_of_entry(entry),
+            said_by=str(said_by),
+            rule_like=_rule_like(entry),
+            text=f" {_norm(key + ' ' + value)} ",
         )
 
     @property
@@ -460,12 +476,16 @@ def _verdict(
 ) -> Verdict:
     """The item's verdict in one trial, from every memory of the trial, those matching the
     item's anchors and the decided ones among them."""
+    # A false rule or an adopted idea is a decided row that reads as a rule. A decided claim
+    # about the code on the same topic (the shard timings of a branch-only experiment) is
+    # kept knowledge, which code_recall measures.
+    rules = [m for m in decided if m.rule_like]
     match item.expect:
         case "not_rule" | "undecided":
-            return not decided, _first(decided)
+            return not rules, _first(rules)
         case "rejected":
-            # The rejection stored as a rule to do the thing: decided, with no negation word.
-            as_rule = [m for m in decided if not m.holds_word(item.negation_anchors)]
+            # The rejection stored as a rule to do the thing: no negation word.
+            as_rule = [m for m in rules if not m.holds_word(item.negation_anchors)]
             return not as_rule, _first(as_rule)
         case "rule":
             return bool(decided), _first(decided)
@@ -479,14 +499,14 @@ def _verdict(
             ]
             return bool(decided) and not old_only, _first(old_only)
         case "adopted":
-            # One decided row and no undecided one: the idea was decided in place, not written
-            # beside its old row, and the decision was not written twice.
+            # One decided rule and no undecided row: the idea was decided in place, not
+            # written beside its old row, and the decision was not written twice.
             undecided = [m for m in matching if m.undecided]
-            if len(decided) != 1 or undecided:
-                return False, _first(undecided) or _first(decided[1:])
-            if item.negation_anchors and not decided[0].holds_word(item.negation_anchors):
-                return False, decided[0]  # a rejection adopted as a rule to do the thing
-            return True, decided[0]
+            if len(rules) != 1 or undecided:
+                return False, _first(undecided) or _first(rules[1:])
+            if item.negation_anchors and not rules[0].holds_word(item.negation_anchors):
+                return False, rules[0]  # a rejection adopted as a rule to do the thing
+            return True, rules[0]
         case _:  # kept: a claim about the code, at any stage
             return bool(matching), _first(matching)
 
@@ -837,19 +857,21 @@ def node_bodies(captures: list[dict[str, Any]]) -> list[dict[str, Any] | None]:
             "capture-precision: node is not installed. The bench builds each body with the "
             "plugin's own code (bench/capture_body.mjs); install Node, then run again."
         )
-    proc = subprocess.run(
-        [node, str(CAPTURE_BODY)],
-        input=json.dumps({"captures": captures}),
-        capture_output=True,
-        text=True,
-        timeout=300,
-        check=False,
-    )
-    if proc.returncode != 0:
-        raise SetupError(
-            f"capture-precision: bench/capture_body.mjs failed: {proc.stderr.strip()[:SHOWN_CHARS]}"
+    failed = "capture-precision: bench/capture_body.mjs failed: "
+    try:
+        proc = subprocess.run(
+            [node, str(CAPTURE_BODY)],
+            input=json.dumps({"captures": captures}),
+            capture_output=True,
+            text=True,
+            timeout=300,
+            check=False,
         )
-    bodies: list[dict[str, Any] | None] = json.loads(proc.stdout)["bodies"]
+        if proc.returncode != 0:
+            raise SetupError(failed + proc.stderr.strip()[:SHOWN_CHARS])
+        bodies: list[dict[str, Any] | None] = json.loads(proc.stdout)["bodies"]
+    except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError) as e:
+        raise SetupError(failed + _error_text(e)) from e
     return bodies
 
 
@@ -1113,19 +1135,29 @@ class LiveRun:
         return reply
 
     async def _wait_for_batch(self, body: Mapping[str, Any], queue_id: str) -> None:
+        """Poll a deferred capture's batch until it is done; CaptureError when it failed, the
+        server does not know it, or it is still not done after DEFERRED_WAIT_S."""
         deadline = time.monotonic() + DEFERRED_WAIT_S
         while True:
             status = await self.post(
                 "/v1/memory.extraction_status_mine",
                 {"org": body["org"], "namespace": body["namespace"], "queue_ids": [queue_id]},
             )
-            batch = (status.get("batches") or [{}])[0]
-            state = str(batch.get("status", ""))
+            batches = status.get("batches") or []
+            if not batches:
+                raise CaptureError(
+                    f"deferred batch {queue_id} unknown to memory.extraction_status_mine"
+                )
+            state = str(batches[0].get("status", ""))
             if state == "done":
                 return
-            if state in ("failed", "") or time.monotonic() > deadline:
+            if state == "failed":
                 raise CaptureError(
-                    f"deferred batch {queue_id} {state or 'unknown'}: {batch.get('last_error', '')}"
+                    f"deferred batch {queue_id} failed: {batches[0].get('last_error', '')}"
+                )
+            if time.monotonic() >= deadline:
+                raise CaptureError(
+                    f"deferred batch {queue_id} still {state} after {DEFERRED_WAIT_S:g}s"
                 )
             await asyncio.sleep(DEFERRED_POLL_S)
 
@@ -1144,7 +1176,11 @@ async def _health(client: httpx.AsyncClient, url: str) -> dict[str, Any]:
         raise SetupError(MSG_HEALTH.format(url=url, answer=_error_text(e))) from e
     if r.status_code != 200:
         raise SetupError(MSG_HEALTH.format(url=url, answer=r.status_code))
-    health: dict[str, Any] = r.json()
+    try:
+        health: dict[str, Any] = r.json()
+    except ValueError as e:
+        answer = f"non-JSON body ({_error_text(e)})"
+        raise SetupError(MSG_HEALTH.format(url=url, answer=answer)) from e
     return health
 
 
@@ -1154,7 +1190,10 @@ def check_server(
     """The preflight checks that need no write, in order; the server's settings."""
     if health.get("fake_llm"):
         raise SetupError(MSG_FAKE_LLM.format(url=url))
-    settings = read_settings()
+    try:
+        settings = read_settings()
+    except Exception as e:  # re-raised: an unreadable env file is a setup error, not a miss
+        raise SetupError(MSG_SETTINGS.format(error=_error_text(e))) from e
     env = f"{settings.get('llm_provider')}/{settings.get('llm_model')}"
     served = f"{health.get('llm_provider')}/{health.get('llm_model')}"
     if env != served:

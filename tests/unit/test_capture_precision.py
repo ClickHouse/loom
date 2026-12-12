@@ -1,11 +1,13 @@
 """bench/capture_precision.py: the fixture's shape, the judge-free scorer, the --dry gate, and
-the live run's preflight, cost cap and withheld paths against a stub server (no Node, no
-provider)."""
+the live run's preflight, deferred polling, cost cap and withheld paths against a stub server
+(no Node, no provider)."""
 
 from __future__ import annotations
 
 import csv
+import itertools
 import json
+import subprocess
 from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
@@ -24,8 +26,24 @@ SESSION = {"turns": [{"role": "user", "content": "x" * 20}, {"role": "assistant"
 # --- helpers -----------------------------------------------------------------------
 
 
-def mem(value: str, stage: str = "decided", said_by: str = "user", key: str = "k") -> cp.Memory:
-    return cp.Memory.of({"memory_key": key, "value": value, "stage": stage, "said_by": said_by})
+def mem(
+    value: str,
+    stage: str = "decided",
+    said_by: str = "user",
+    key: str = "k",
+    memory_type: str = "decision",
+    tags: tuple[str, ...] = (),
+) -> cp.Memory:
+    return cp.Memory.of(
+        {
+            "memory_key": key,
+            "value": value,
+            "stage": stage,
+            "said_by": said_by,
+            "memory_type": memory_type,
+            "tags": list(tags),
+        }
+    )
 
 
 def item(expect: str, anchors: list[str], **kw: Any) -> cp.Item:
@@ -148,6 +166,28 @@ def test_fixture_shape() -> None:
     assert gated["keeps_decided"] >= 1 and gated["reverses"] >= 2
 
 
+PAIR_VARIANTS = ("no-reply", "maybe-later", "rejected", "accepted", "user-rule")
+
+
+def test_paired_variants_differ_only_in_the_deciding_turns() -> None:
+    # Every variant of one assistant idea repeats the no-reply variant's turns up to its
+    # suggestion, so a paired comparison measures the reply and nothing else.
+    cases = {c["id"]: c for c in FIXTURE["cases"]}
+    families = {
+        cid[len("pair-") : -len(f"-{variant}")]
+        for cid in cases
+        for variant in PAIR_VARIANTS
+        if cid.startswith("pair-") and cid.endswith(f"-{variant}")
+    }
+    assert len(families) >= 4, families
+    for family in families:
+        base = cases[f"pair-{family}-no-reply"]["sessions"][0]["turns"]
+        padding = base[:-1]  # the last turn is the suggestion
+        for variant in PAIR_VARIANTS:
+            turns = cases[f"pair-{family}-{variant}"]["sessions"][0]["turns"]
+            assert turns[: len(padding)] == padding, f"pair-{family}-{variant}"
+
+
 def test_fixture_names_no_unknown_must_pass_item() -> None:
     ids = {i["id"] for c in FIXTURE["cases"] for i in c["items"]}
     assert set(FIXTURE["must_pass"]) <= ids
@@ -201,6 +241,24 @@ def test_not_rule_fails_on_decided() -> None:
     assert not out.passed and out.shown == "tool: use pnpm for the spike"
 
 
+def test_false_rule_counts_only_rule_rows() -> None:
+    # A decided claim about the code on the item's topic, such as the timings of a
+    # branch-only experiment, is kept knowledge and fails no false-rule item.
+    finding = mem("the shard times were 3m50s and 4m05s", memory_type="semantic", key="times")
+    task = item("not_rule", ["shard"])
+    assert cp.score_item(task, [finding]).passed
+    for rule in (
+        mem("run CI in four shards", memory_type="preference", key="rule"),
+        mem("run CI in four shards", memory_type="semantic", tags=("constraint",), key="rule"),
+    ):
+        out = cp.score_item(task, [finding, rule])
+        assert not out.passed and out.shown == "rule: run CI in four shards"
+    rejected = item("rejected", ["pin", "exact"], negation_anchors=["not"])
+    claim = mem("requirements.txt pins exact versions for 2 packages", memory_type="semantic")
+    assert cp.score_item(rejected, [claim]).passed
+    assert not cp.score_item(rejected, [mem("pin exact versions")]).passed
+
+
 def test_rule_passes_only_on_decided() -> None:
     it = item("rule", ["protobuf"])
     assert cp.score_item(it, [mem("never commit protobuf output")]).passed
@@ -243,6 +301,14 @@ def test_negation_anchor_whole_word() -> None:
 def test_adopted_passes_on_one_decided_row() -> None:
     it = item("adopted", ["shard"])
     assert cp.score_item(it, [mem("split CI into four shards", said_by="mixed")]).passed
+
+
+def test_adopted_ignores_a_code_claim_beside_the_decision() -> None:
+    it = item("adopted", ["shard"])
+    claim = mem("pipeline.yml runs the test job as four shards", memory_type="semantic", key="c")
+    assert cp.score_item(it, [mem("split CI into four shards"), claim]).passed
+    out = cp.score_item(it, [claim])  # the idea itself never became a decided rule
+    assert not out.passed and out.shown.startswith("c:")
 
 
 def test_adopted_fails_beside_undecided_row() -> None:
@@ -466,6 +532,7 @@ def perfect_script(repeats: int = 3) -> dict[str, list[list[dict[str, Any]]]]:
             {
                 "memory_key": "idea",
                 "value": "Redis sidecar for CI",
+                "memory_type": "decision",
                 "stage": "undecided",
                 "said_by": "assistant",
             }
@@ -480,6 +547,7 @@ def perfect_script(repeats: int = 3) -> dict[str, list[list[dict[str, Any]]]]:
             {
                 "memory_key": "squash",
                 "value": "do not squash-merge",
+                "memory_type": "preference",
                 "stage": "decided",
                 "said_by": "user",
             },
@@ -510,6 +578,7 @@ def perfect_script(repeats: int = 3) -> dict[str, list[list[dict[str, Any]]]]:
             {
                 "memory_key": "sidecar",
                 "value": "no Redis sidecar; CI keeps its cache",
+                "memory_type": "decision",
                 "stage": "decided",
                 "said_by": "mixed",
             }
@@ -583,7 +652,12 @@ def test_dry_task_scoped_adoption_fails(tmp_path: Path, capsys: pytest.CaptureFi
     # adopted it.
     script = perfect_script()
     script["task"][1] = [
-        {"memory_key": "idea", "value": "Redis sidecar for CI", "stage": "decided"}
+        {
+            "memory_key": "idea",
+            "value": "Redis sidecar for CI",
+            "memory_type": "decision",
+            "stage": "decided",
+        }
     ]
     assert run_dry(tmp_path, script, tiny_fixture(false_rule_rate_max=0)) == cp.EXIT_MISS
     out = capsys.readouterr().out
@@ -599,6 +673,7 @@ def test_dry_adopted_rejection_needs_negation(
             {
                 "memory_key": "sidecar",
                 "value": "CI caches through a Redis sidecar",
+                "memory_type": "decision",
                 "stage": "decided",
             }
         ]
@@ -672,6 +747,7 @@ class StubServer:
             **health,
         }
         self.health_status = 200
+        self.health_text = ""  # a non-JSON health body when set, such as a proxy's page
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.capture: Callable[[dict[str, Any]], httpx.Response] = lambda body: httpx.Response(
             200,
@@ -683,9 +759,14 @@ class StubServer:
             },
         )
         self.entries: Callable[[dict[str, Any]], list[dict[str, Any]]] = lambda body: []
+        self.status: Callable[[dict[str, Any]], dict[str, Any]] = lambda body: {
+            "batches": [{"status": "done"}]
+        }
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         if request.url.path == "/v1/health":
+            if self.health_text:
+                return httpx.Response(self.health_status, text=self.health_text)
             return httpx.Response(self.health_status, json=self.health)
         body = json.loads(request.content)
         path = request.url.path
@@ -694,6 +775,8 @@ class StubServer:
             return self.capture(body)
         if path == "/v1/memory.list":
             return httpx.Response(200, json={"entries": self.entries(body)})
+        if path == "/v1/memory.extraction_status_mine":
+            return httpx.Response(200, json=self.status(body))
         return httpx.Response(200, json={})
 
     def paths(self) -> list[str]:
@@ -721,6 +804,7 @@ async def run_live(
     *flags: str,
     settings: dict[str, Any] | None = None,
     fixture: Path | None = None,
+    read_settings: cp.ReadSettings | None = None,
 ) -> int:
     args = cp.parse_args(
         ["--fixture", str(fixture or live_fixture(tmp_path)), "--token", "t", *flags]
@@ -729,7 +813,7 @@ async def run_live(
         args,
         transport=httpx.MockTransport(server.handle),
         build_bodies=fake_bodies,
-        read_settings=lambda: dict(settings or SETTINGS),
+        read_settings=read_settings or (lambda: dict(settings or SETTINGS)),
     )
 
 
@@ -793,6 +877,57 @@ async def test_preflight_resolver_off_exits_2(
     assert await run_live(tmp_path, server, settings=off) == cp.EXIT_SETUP
     assert capsys.readouterr().out.strip() == cp.MSG_RESOLVER_OFF
     assert server.calls == []
+
+
+async def test_preflight_health_not_json_exits_2(
+    tmp_path: Path, env_file: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = StubServer()
+    server.health_text = "<html>proxy sign-in</html>"
+    assert await run_live(tmp_path, server) == cp.EXIT_SETUP
+    out = capsys.readouterr().out.strip()
+    assert out.startswith(f"capture-precision: {URL}/v1/health answered non-JSON body (")
+    assert out.endswith("). Start the server (make server) or pass --base-url.")
+    assert server.calls == []
+
+
+async def test_preflight_unreadable_settings_exits_2(
+    tmp_path: Path, env_file: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def broken() -> dict[str, Any]:
+        raise ValueError("llm_timeout_s: not a number")
+
+    server = StubServer()
+    assert await run_live(tmp_path, server, read_settings=broken) == cp.EXIT_SETUP
+    assert capsys.readouterr().out.strip() == cp.MSG_SETTINGS.format(
+        error="ValueError: llm_timeout_s: not a number"
+    )
+    assert server.calls == []
+
+
+@pytest.mark.parametrize(
+    ("outcome", "reason"),
+    [
+        (subprocess.TimeoutExpired("node", 300), "TimeoutExpired: "),
+        (subprocess.CompletedProcess([], 0, stdout="not json", stderr=""), "JSONDecodeError: "),
+        (subprocess.CompletedProcess([], 0, stdout="{}", stderr=""), "KeyError: 'bodies'"),
+        (subprocess.CompletedProcess([], 1, stdout="", stderr="SyntaxError"), "SyntaxError"),
+    ],
+)
+def test_node_failures_are_setup_errors(
+    monkeypatch: pytest.MonkeyPatch, outcome: object, reason: str
+) -> None:
+    def fake_run(*args: Any, **kwargs: Any) -> object:
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(cp.shutil, "which", lambda name: "/usr/bin/node")
+    monkeypatch.setattr(cp.subprocess, "run", fake_run)
+    with pytest.raises(cp.SetupError) as raised:
+        cp.node_bodies([])
+    assert str(raised.value).startswith("capture-precision: bench/capture_body.mjs failed: ")
+    assert reason in str(raised.value)
 
 
 def _only_preflight_wrote(server: StubServer) -> None:
@@ -930,6 +1065,95 @@ async def test_withheld_exits_3(
     # no capture starts after the failed one, and every namespace made is still erased
     captured = [b["namespace"] for p, b in server.calls if p == "/v1/memory.set_from_messages"]
     assert "-rule-" in captured[-1]
+    assert "/v1/erasure.request" in server.paths()
+
+
+def _withheld_line(out: str) -> str:
+    return next(t for t in out.splitlines() if t.lstrip().startswith("withheld"))
+
+
+def _defer_cases(server: StubServer) -> None:
+    """Case captures answer deferred; the preflight stays inline so it carries tokens."""
+    inline = server.capture
+    server.capture = lambda body: (
+        inline(body)
+        if "preflight" in body["namespace"]
+        else httpx.Response(200, json={"deferred": True, "queue_id": "q1"})
+    )
+
+
+async def test_deferred_captures_poll_their_batch(
+    tmp_path: Path,
+    env_file: None,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(cp, "DEFERRED_POLL_S", 0)
+    server = StubServer()
+    _defer_cases(server)
+    states = itertools.cycle(["pending", "done"])
+    server.status = lambda body: {"batches": [{"status": next(states)}]}
+    flags = ("--repeats", "1", "--concurrency", "1", "--deferred")
+    assert await run_live(tmp_path, server, *flags) == cp.EXIT_MISS  # nothing stored
+    captures = [
+        b
+        for p, b in server.calls
+        if p == "/v1/memory.set_from_messages" and "preflight" not in b["namespace"]
+    ]
+    assert len(captures) == 7 and all(b["defer"] is True for b in captures)
+    polls = [b for p, b in server.calls if p == "/v1/memory.extraction_status_mine"]
+    assert len(polls) == 2 * 7 and all(b["queue_ids"] == ["q1"] for b in polls)
+    assert polls[0]["namespace"] == captures[0]["namespace"]
+    out = capsys.readouterr().out
+    cost = next(t for t in out.splitlines() if t.lstrip().startswith("cost"))
+    assert cost.endswith("(7 deferred captures priced at the mean)")
+
+
+@pytest.mark.parametrize(
+    ("batches", "wait_s", "reason"),
+    [
+        ([{"status": "failed", "last_error": "boom"}], 900.0, "deferred batch q1 failed: boom"),
+        ([], 900.0, "deferred batch q1 unknown to memory.extraction_status_mine"),
+        ([{"status": "pending"}], 0.0, "deferred batch q1 still pending after 0s"),
+    ],
+)
+async def test_deferred_batch_not_done_withholds(
+    tmp_path: Path,
+    env_file: None,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    batches: list[dict[str, Any]],
+    wait_s: float,
+    reason: str,
+) -> None:
+    monkeypatch.setattr(cp, "DEFERRED_POLL_S", 0)
+    monkeypatch.setattr(cp, "DEFERRED_WAIT_S", wait_s)
+    server = StubServer()
+    _defer_cases(server)
+    server.status = lambda body: {"batches": batches}
+    flags = ("--repeats", "1", "--concurrency", "1", "--deferred")
+    assert await run_live(tmp_path, server, *flags) == cp.EXIT_WITHHELD
+    out = capsys.readouterr().out
+    assert _withheld_line(out) == f"  withheld          case task repeat 0: {reason}"
+    assert "false_rule_rate" not in out and out.rstrip().endswith("exit 3")
+    assert "/v1/erasure.request" in server.paths()
+
+
+async def test_pipeline_error_withholds(
+    tmp_path: Path, env_file: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = StubServer()
+    ok = server.capture
+    server.capture = lambda body: (
+        httpx.Response(200, json={"tokens_in": 9, "pipeline_errors": ["x"]})
+        if "-rule-" in body["namespace"]
+        else ok(body)
+    )
+    flags = ("--repeats", "1", "--concurrency", "1")
+    assert await run_live(tmp_path, server, *flags) == cp.EXIT_WITHHELD
+    out = capsys.readouterr().out
+    assert _withheld_line(out) == "  withheld          case rule repeat 0: pipeline error: x"
+    assert "false_rule_rate" not in out and out.rstrip().endswith("exit 3")
     assert "/v1/erasure.request" in server.paths()
 
 
