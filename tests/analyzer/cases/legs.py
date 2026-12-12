@@ -953,6 +953,26 @@ async def _unlinked_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await code_links.link_states(ORG, NS, ["00000000-0000-0000-0000-000000000001"], ch=ch)
 
 
+async def _instruction_refs(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from server.memory.store import instructions
+
+    own = ReadFilters(scope="own_user", user_id="u1", session_id=None)
+    await instructions.locate_repo_keys(
+        ORG,
+        [NS],
+        "repo:0123456789",
+        scope=own if c["narrowed"] else WHOLE_NAMESPACE,
+        prefixes=["01234567-89ab"] if c["prefixes"] else (),
+        ch=ch,
+    )
+    await instructions.refs_for_repo(ORG, "0123456789", ch=ch)
+    await instructions.refs_for_memories(ORG, NS, ["00000000-0000-0000-0000-000000000001"], ch=ch)
+    await instructions.org_has_refs(ORG, ch=ch)
+    # Under an erasure (the rows below answer one), a ref of a gone memory is deleted again.
+    ref = instructions.RefRow(namespace=NS, memory_id="00000000-0000-0000-0000-000000000001")
+    await instructions.insert_refs(ORG, "0123456789", [ref], ch=ch)
+
+
 def cases() -> list[Case]:
     return [
         Case(
@@ -1110,5 +1130,12 @@ def cases() -> list[Case]:
             "server.memory.store.code_links",
             _unlinked_reads,
             {"scoped": (False, True)},
+        ),
+        Case(
+            "instruction_refs.reads",
+            "server.memory.store.instructions",
+            _instruction_refs,
+            {"prefixes": (False, True), "narrowed": (False, True)},
+            rows_by_substring({"loom.erasure_requests": [{"org": ORG}]}),
         ),
     ]
