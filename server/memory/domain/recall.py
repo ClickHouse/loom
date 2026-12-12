@@ -22,6 +22,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from server.knowledge.domain.session_reach import Reach, reach_sql
+
 MAX_QUERY_TOKENS = 32
 MIN_TOKEN_LEN = 2
 
@@ -76,6 +78,9 @@ class RecallFilter:
     """Everything the page query and the count query share, so the two can
     never disagree about which turns are in scope."""
 
+    # The caller's session reach: in a shared namespace with recording off, only the
+    # turns the caller's writer list wrote.
+    reach: Reach
     tokens: list[str]
     match: str = "all"
     since: datetime | None = None
@@ -96,12 +101,13 @@ class RecallFilter:
 def _where(f: RecallFilter) -> tuple[list[str], dict[str, Any]]:
     tokens, match, since, until, role = f.tokens, f.match, f.since, f.until, f.role
     agent, user_id, session_id = f.agent, f.user_id, f.session_id
+    params: dict[str, Any] = {}
     where = [
         "org = {org:String}",
         "namespace = {ns:String}",
         "tombstoned_at IS NULL",
+        reach_sql(f.reach, params),
     ]
-    params: dict[str, Any] = {}
     if agent and agent != "*":
         where.append("agent = {agent:String}")
         params["agent"] = agent

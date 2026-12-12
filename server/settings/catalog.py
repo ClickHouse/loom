@@ -1696,8 +1696,8 @@ class CodeSettings(BaseModel):
     code_embed_recovery_idle_interval_seconds: int = 120
     # The pending scan reads above a version watermark; once per this many
     # seconds it scans from version 0 to catch late rows. 0 = always from 0.
-    # Also the longest an org whose key the provider refused (401) waits before it
-    # is asked again (its default when this is 0).
+    # Also the longest an org whose key the provider refused (401, Gemini's 400
+    # API_KEY_INVALID) waits before it is asked again (its default when this is 0).
     code_embed_recovery_full_scan_seconds: int = 1800
     # Embed attempts per stub before it is poisoned (`embed_failed_at` set) and skipped.
     code_embed_max_attempts: int = 8
@@ -4817,8 +4817,8 @@ class NamespaceSettings(BaseModel):
     # Most live documents namespace.tune re-chunks in process to judge the chunk size and
     # stride, picked by a hash of their source_uri; the report states the cap.
     namespace_tune_document_sample: Annotated[int, LIVE] = Field(default=50, ge=1, le=1000)
-    # Seconds a namespace's relation cardinalities (one or many) are cached for the
-    # triple writer.
+    # Seconds a namespace's accepted ontology (entity types, verbs and their cardinality)
+    # is cached for the extractor, the triple writer and the facts reads' entity types.
     namespace_ontology_cardinality_ttl_s: Annotated[float, LIVE] = Field(default=60.0, gt=0)
     # Seconds a namespace's taxonomy is reused: one is four FINAL scans of the namespace
     # (about 20 MB per open on a large namespace) and changes only when the namespace
@@ -5453,8 +5453,9 @@ class ProviderSettings(ModelSettings):
     )
     # Seconds a background job leaves the work of an identity the gateway refused (an
     # answer listed under "refused") before it calls for it again; 0 calls again at once.
-    # The memory embedding worker leaves a writer's memories as long when the embedding
-    # provider refuses the key (401), with no embedding attempt spent.
+    # The memory embedding worker leaves an identity's memories as long when the
+    # embedding provider refuses the key (a 401 outside the bearer mode, or Gemini's
+    # 400 API_KEY_INVALID), with no embedding attempt spent.
     inference_refusal_cooldown_seconds: float = Field(600.0, ge=0)
     # Seconds between each process's reads of the orgs whose model calls are
     # switched off (loom.org_model_calls) and of the operators' extraction
@@ -7441,6 +7442,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # the namespace's retention, plus the guide, the categories, the access check and,
     # for a caller who reads it, the extraction policy: about 27 statements.
     "memory.inspect": 3000,
+    # The refs of one repository (a key-prefix read under FINAL), at most one locate of
+    # the markers no ref knows and one head read, then one insert.
+    "memory.instructions_sync": 500,
     # Bounded by namespace size.
     "memory.keys": 2000,
     # Bounded queries: shared point-lookup, audit by request_id, learnings_queue

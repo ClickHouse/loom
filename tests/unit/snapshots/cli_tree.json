@@ -16977,7 +16977,7 @@
        "nargs": null,
        "type": "server.cli.hygiene:_utc_instant",
        "required": false,
-       "help": "Re-verify the completed sagas whose census ran at or after this time, not the failed ones (UTC unless it names an offset): after a rollout, the erasures the previous build ran, and any erasure whose census a read receipt landed after. Three things are counted: their orphan row links (entity_triple_rows and entity_edge_rows rows whose memory has no live row and no row written since the census), the read receipts that landed after the census (a namespace's stamped before the second the census finished in, a user's stamped up to the second the erasure was recorded in) and the shared_versions rows of the scope stamped before that second, which a build without the table left; --resume deletes them",
+       "help": "Re-verify the completed sagas whose census ran at or after this time, not the failed ones (UTC unless it names an offset): after a rollout, the erasures the previous build ran, and any erasure whose census a read receipt landed after. Three things are counted: their orphan row links (entity_triple_rows, entity_edge_rows and entity_type_rows rows whose memory has no live row and no row written since the census), the read receipts that landed after the census (a namespace's stamped before the second the census finished in, a user's stamped up to the second the erasure was recorded in) and the shared_versions rows of the scope stamped before that second, which a build without the table left; --resume deletes them",
        "metavar": "ISO_TIMESTAMP"
       },
       {

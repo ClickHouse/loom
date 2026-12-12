@@ -54,6 +54,7 @@ _CODE_LINKS = (
     ("OTHER", "INSERT"),
     (D, "loom.memory_code_links"),
     (D, "loom.memory_code_link_queue"),
+    (D, "loom.memory_instruction_refs"),
     (D, "loom._migration_lock"),
 )
 
@@ -124,6 +125,8 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom.entity_triple_rows"),
             (D, "loom.entity_edge_rows"),
             (D, "loom.entity_edge_rows"),
+            (D, "loom.entity_type_rows"),
+            (D, "loom.entity_type_rows"),
             (D, "loom.entity_triple_memories"),
             (D, "loom.entity_edge_memories"),
         ),
@@ -272,6 +275,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom.entity_edge_memories"),
             (D, "loom.entity_triple_rows"),
             (D, "loom.entity_edge_rows"),
+            (D, "loom.entity_type_rows"),
         ),
     ),
     (
@@ -442,6 +446,7 @@ NS_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom.entity_edge_memories"),
             (D, "loom.entity_triple_rows"),
             (D, "loom.entity_edge_rows"),
+            (D, "loom.entity_type_rows"),
         ),
     ),
     (
@@ -649,6 +654,8 @@ USER_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom.entity_triple_rows"),
             (D, "loom.entity_edge_rows"),
             (D, "loom.entity_edge_rows"),
+            (D, "loom.entity_type_rows"),
+            (D, "loom.entity_type_rows"),
             (D, "loom.entity_triple_memories"),
             (D, "loom.entity_edge_memories"),
         ),
@@ -700,6 +707,8 @@ USER_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom.entity_triple_rows"),
             (D, "loom.entity_edge_rows"),
             (D, "loom.entity_edge_rows"),
+            (D, "loom.entity_type_rows"),
+            (D, "loom.entity_type_rows"),
             (D, "loom.entity_triple_memories"),
             (D, "loom.entity_edge_memories"),
             (D, "loom.memory_versions"),

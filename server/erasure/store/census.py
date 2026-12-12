@@ -167,6 +167,7 @@ _CENSUS: tuple[Substrate, ...] = (
         "code_links.delete",
     ),
     Substrate("loom.memory_code_link_queue", "1", UID, "code_links.delete", "code_links.delete"),
+    Substrate("loom.memory_instruction_refs", "1", UID, "code_links.delete", "code_links.delete"),
     Substrate(
         "loom.working_memory",
         LIVE,
@@ -226,6 +227,13 @@ _CENSUS: tuple[Substrate, ...] = (
     ),
     Substrate(
         "loom.entity_edge_rows",
+        "1",
+        f"({UID} OR {USER_SUMMARY_IDS})",
+        "graph_links.delete",
+        "graph_links.delete",
+    ),
+    Substrate(
+        "loom.entity_type_rows",
         "1",
         f"({UID} OR {USER_SUMMARY_IDS})",
         "graph_links.delete",

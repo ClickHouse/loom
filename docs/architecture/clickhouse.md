@@ -36,7 +36,7 @@ Retention is in [Partitioning and TTL](#partitioning-and-ttl).
 | Write-path state             | `memory_extraction_queue`, `memory_projection_failures`, `memory_drops`, `blacklist`, `blacklist_version`, `conflict_allowlist`, `learnings_queue`, `consolidation_runs`, `memory_ask_precedents`                                                                                                      | Deferred extraction, fail-open projections, `blacklist.*`, `conflicts.resolve`, `memory.consolidate`, `memory.ask`     |
 | Knowledge                    | `documents`, `document_blobs` (uploaded originals), `chunks`, `chunk_supersessions`, `chunk_term_freq`, `chunk_vectors` (the index table)                                                                                                                                                              | `knowledge.add`; `chunk_term_freq_mv`, `chunk_context_term_freq_mv`                                                    |
 | Conversations                | `conversations`, `conversation_threads`, `conversation_embeddings`                                                                                                                                                                                                                                     | `conversation.*`; `conversation_titler`                                                                                |
-| Entity graph                 | `entity_edges`, `entity_degree`, `entity_triples`, `entity_edge_memories`, `entity_edge_rows`, `entity_triple_memories`, `entity_triple_rows`, `entity_vectors`, `entity_summaries`, `entity_canonical_map`, `entity_communities`, `operator_edges`                                                    | The `memory.set` after-write projection, `entity_extractor`, `entity_communities`; `entity_degree_mv`                  |
+| Entity graph                 | `entity_edges`, `entity_degree`, `entity_triples`, `entity_edge_memories`, `entity_edge_rows`, `entity_triple_memories`, `entity_triple_rows`, `entity_type_rows`, `entity_vectors`, `entity_summaries`, `entity_canonical_map`, `entity_communities`, `operator_edges`                                | The `memory.set` after-write projection, `entity_extractor`, `entity_communities`; `entity_degree_mv`                  |
 | Code index                   | `code_files`, `code_chunks`, `code_symbols`, `code_edges`, `code_pr_history` and the other `code_*` tables                                                                                                                                                                                             | `code_ingest`, the `code_scip_*` workers, `code_pr_history`, `code_embed_recovery`, `code_summary`, `code_graph_stats` |
 | Tracker                      | `qa_sources`, `qa_item_embeddings`, `qa_link_candidates`, `qa_test_daily`, `qa_rollup_days`, `qa_fail_hours`                                                                                                                                                                                           | `tracker.source.add`, `tracker_embed`, `tracker_links`, `tracker_test_daily`                                           |
 | Runs, tasks, briefs          | `agent_runs`, `agent_turn_usage`, `session_outcomes_by_user`, `procedure_runs`, `tasks`, `task_events`, `task_leases`, `agent_run_claims`, `task_inboxes`, `session_briefs`, `context_blobs` and neighbours                                                                                            | `run.*`, `task.*` / `inbox.*`, `session.brief_*`, `context.offload`, `reflection_distill`                              |
@@ -146,8 +146,9 @@ two groups:
   carry-acknowledgement publish and withdraw, every waited entity-graph insert
   (`memory.set`, `memory.bulk_set`; `graph_insert_settings` with `wait=True`) and the
   `entity_edge_rows` and `entity_triple_rows` row links those writes send before their edges
-  and triples, a follow plan's successor inserts (`entity_triple_memories`,
-  `entity_triple_rows`, `entity_triples`), the `memory_served_daily` rows of an agent read,
+  and triples, `memory.bulk_set`'s `entity_type_rows`, a follow plan's successor inserts
+  (`entity_triple_memories`, `entity_triple_rows`, `entity_triples`), the
+  `memory_served_daily` rows of an agent read,
   and the `read_receipts` sender, which sends one insert each half second per process and so
   holds one connection whatever the read rate ([read receipts](read-receipts.md#cost)).
 
@@ -1764,6 +1765,23 @@ instance transfer's stored bundle and older versions.
   The mutation rewrites each part that holds a removed row, so its cost follows the
   table's size, and the op's rate class bounds how many a namespace queues
   ([what a delete costs](skills.md#a-delete)).
+
+- **A drop of a row's pair links** deletes from `loom.entity_edge_rows` with
+  `ALTER TABLE loom.entity_edge_rows DELETE`, by link or by the values of its rows with
+  the entities each keeps (`server/memory/store/edge_row_links.py`). It runs after the
+  write's response, in `loom sensitivity-sweep` and in the replay of an owed drop (the
+  `projection_repair` worker and `ops.projection_failures.retry`, whose request waits
+  for it), and it waits for every replica (`mutations_sync = 2`): the drop reads and
+  writes links next. The table carries the `by_fact` projection, so the delete is a
+  mutation and not a lightweight `DELETE FROM`: it writes each part that holds a
+  matching link again, with its projection, without the link
+  ([rows that hold facts](memory-architecture.md#rows-that-hold-facts)). No statement
+  sends a lightweight delete to a table that carries a projection, and
+  `LIGHTWEIGHT_PURGE_TABLES` names none: a lightweight delete keeps a row in its part
+  behind a mask, and ClickHouse 26.4 builds the projection of a masked part with the
+  masked rows in it. `tests/unit/test_clickhouse_mutation_inventory.py` fails on a
+  `DELETE FROM` that names such a table, in the statement or through a constant of its
+  module; it does not see a table that a caller passes in or another module names.
 
 - **Instance transfers** remove a transfer's stored bundle with a lightweight
   `DELETE FROM loom.instance_transfer_parts` by transfer id, and its row's older versions
