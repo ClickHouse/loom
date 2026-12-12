@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import plistlib
 import re
 import shutil
 import subprocess
@@ -874,8 +875,10 @@ def hook_override_check(home: Path, env: dict[str, str], project: Path | None) -
     file's `env` (which Claude Code applies to its hooks), saying what each
     one does."""
     sources: list[tuple[dict[str, Any], str]] = [(env, "the environment")]
-    for path, label in _claude_settings_files(home, project):
+    files = _claude_settings_files(home, project)
+    for path, label in files:
         sources.append((_settings_object(path, "env"), f"{label} env"))
+    managed = {f"{label} env" for path, label in files if _claude_is_managed(path)}
     found: list[tuple[str, str, str]] = []
     for name in _HOOK_OVERRIDES:
         for where, source in sources:
@@ -910,24 +913,69 @@ def hook_override_check(home: Path, env: dict[str, str], project: Path | None) -
                 f"{name}={raw} in {source} is below the built-in floor; captures over a slow link "
                 "will be dropped — remove it and let the measured round trip set the bound."
             )
+        if source in managed:
+            why += " It is in the managed settings: ask whoever manages this machine."
         out.append(("client:hook-override", WARN, why))
     return out
+
+
+def _settings_document(path: Path) -> dict[str, Any]:
+    """A Claude Code settings file, JSON or an MDM plist; {} when it is missing
+    or not an object."""
+    try:
+        if path.suffix == ".plist":
+            doc = plistlib.loads(path.read_bytes())
+        else:
+            doc = json.loads(_read(path) or "{}")
+    except Exception:  # noqa: BLE001 — a malformed managed profile must not stop the doctor
+        return {}
+    return doc if isinstance(doc, dict) else {}
 
 
 def _settings_object(path: Path, key: str) -> dict[str, Any]:
     """One object of a Claude Code settings file; {} when the file or the key
     is missing or not an object."""
-    try:
-        value = json.loads(_read(path) or "{}").get(key)
-    except (ValueError, AttributeError):
-        return {}
+    value = _settings_document(path).get(key)
     return value if isinstance(value, dict) else {}
+
+
+# Where Claude Code reads the managed settings that override every other file.
+_CLAUDE_MANAGED_DIRS = {
+    "darwin": Path("/Library/Application Support/ClaudeCode"),
+    "linux": Path("/etc/claude-code"),
+    "win32": Path("C:/Program Files/ClaudeCode"),
+}
+# The MDM profile, which outranks the managed files: Claude Code uses the
+# highest managed source that sets any key, without merging the others.
+_CLAUDE_MDM_FILES = {
+    "darwin": Path("/Library/Managed Preferences/com.anthropic.claudecode.plist"),
+}
+_CLAUDE_CONTROL_KEYS = {"managedSourcesBehavior", "wslInheritsWindowsSettings"}
+
+
+def _claude_start_dir(home: Path, env: dict[str, str]) -> Path:
+    """The directory Claude Code started in. Its Bash tool keeps a `cd`
+    between calls, so from there it is the nearest directory up from PWD that
+    holds this session's transcript (CLAUDE_CODE_SESSION_ID), in a folder named
+    for that path with each UTF-16 unit other than a letter or digit as `-`, as
+    Claude Code's JavaScript names it. Otherwise PWD."""
+    here = Path(env.get("PWD") or os.getcwd()).resolve()
+    session = env.get("CLAUDE_CODE_SESSION_ID", "")
+    projects = Path(env.get("CLAUDE_CONFIG_DIR") or home / ".claude") / "projects"
+    if re.fullmatch(r"[\w-]+", session):
+        for d in (here, *here.parents):
+            units = lambda m: "-" * (len(m[0].encode("utf-16-le", "surrogatepass")) // 2)  # noqa: E731
+            slug = re.sub(r"[^A-Za-z0-9]", units, str(d))
+            if (projects / slug / f"{session}.jsonl").is_file():
+                return d
+    return here
 
 
 def _claude_settings_files(home: Path, project: Path | None) -> list[tuple[Path, str]]:
     """The settings files Claude Code applies in `project`, each with its label,
     a later file winning for a key: the user's, then the project's
-    `.claude/settings.json`, then its `.claude/settings.local.json`. The project
+    `.claude/settings.json`, then its `.claude/settings.local.json`, then the
+    managed settings (`_claude_managed_files`). The project
     is the directory Claude Code starts in, not its git root."""
     user = home / ".claude" / "settings.json"
     files = [(user, "~/.claude/settings.json")]
@@ -938,7 +986,27 @@ def _claude_settings_files(home: Path, project: Path | None) -> list[tuple[Path,
             # user's own; its settings.local.json still applies.
             if path.resolve() != user.resolve():
                 files.append((path, str(path)))
-    return files
+    return files + _claude_managed_files()
+
+
+def _claude_is_managed(path: Path) -> bool:
+    mdm, managed = _CLAUDE_MDM_FILES.get(sys.platform), _CLAUDE_MANAGED_DIRS.get(sys.platform)
+    return path == mdm or (managed is not None and managed in path.parents)
+
+
+def _claude_managed_files() -> list[tuple[Path, str]]:
+    """The managed settings, which override every other file and only whoever
+    manages the machine can change: the MDM profile when it sets a key, else
+    `managed-settings.json` and the `managed-settings.d/*.json` after it."""
+    mdm = _CLAUDE_MDM_FILES.get(sys.platform)
+    if mdm is not None and set(_settings_document(mdm)) - _CLAUDE_CONTROL_KEYS:
+        return [(mdm, str(mdm))]
+    managed = _CLAUDE_MANAGED_DIRS.get(sys.platform)
+    if managed is None:
+        return []
+    found = (managed / "managed-settings.d").glob("*.json")
+    drop_ins = sorted(p for p in found if not p.name.startswith("."))
+    return [(path, str(path)) for path in [managed / "managed-settings.json", *drop_ins]]
 
 
 def _claude_merged(home: Path, project: Path | None, key: str) -> dict[str, Any]:
@@ -1259,8 +1327,7 @@ def client_checks(
     agent = agent_mode(env)
     checks.append(token_check(token, tok_src, claims, now, base_url, agent=agent))
     checks.extend(token_shadow_check(token, tok_src, home, env))
-    # Claude Code applies the settings of the directory the doctor runs in.
-    project = Path(env.get("PWD") or os.getcwd())
+    project = _claude_start_dir(home, env)
     checks.extend(hook_override_check(home, env, project))
     auth, rows = (
         auth_check(base_url, token, claims, post_json, agent=agent)
@@ -1293,7 +1360,8 @@ def client_checks(
     if (home / ".claude").is_dir():  # A Claude Code machine
         checks.extend(
             code_access_check(
-                _checkout_slug(project),
+                # The code shunt resolves the checkout from each tool call's cwd.
+                _checkout_slug(Path(env.get("PWD") or os.getcwd())),
                 base_url,
                 [("plugin/hooks", token), *_user_scope_bearers(home, base_url)],
                 probe,
