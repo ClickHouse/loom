@@ -18,7 +18,7 @@ from server.code.app.index.scip_delta import ScipDelta, ScipFile
 from server.code.domain.index.compiler_tiers import SUFFIXES
 from server.code.store.index import base as store_base
 from server.code.workers import scip_apply
-from server.core.ch import sequential_reads_active
+from server.core.ch import LateSendError, sequential_reads_active
 from server.core.errors import BackendUnavailableError
 from server.core.lease_writes import FenceUnavailableError
 from server.core.leases import LeaseUnavailable
@@ -330,6 +330,43 @@ async def test_a_go_batch_whose_work_overruns_its_fence_stays_pending(
     assert (result.batches_held, result.batches_failed) == ((1, 0) if held else (0, 1))
     assert repo.statuses == ([] if held else ["b0 failed"])
     assert ("scip_commit_go", C) not in repo.writes
+
+
+_LATE = LateSendError("rmt carry: a write to code_index_state reached the server too late")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("cut", "error", "moved"),
+    [("watermark", _OVERRUN, False), ("watermark", _LATE, False), ("applied", _OVERRUN, True)],
+    ids=["watermark-deadline", "watermark-late-send", "applied-record-deadline"],
+)
+async def test_a_go_batch_whose_last_writes_the_fence_cuts_stays_pending(
+    monkeypatch: pytest.MonkeyPatch, cut: str, error: Exception, moved: bool
+) -> None:
+    """The fence's deadline cuts the watermark's write, or refuses it for starting past
+    the fence's send deadline, or cuts the record of the batch applied after the
+    watermark moved. The batch never reads applied with its watermark unmoved: it stays
+    pending, and the next pass applies it again."""
+    repo = _Uploads([_module_b()], rows={"a/x.go"})
+    set_state, upsert = repo.set_state, repo.upsert_scip_batch
+
+    async def cut_watermark(org: str, ns: str, key: str, *a: Any, **kw: Any) -> None:
+        if cut == "watermark" and key == "scip_commit_go":
+            raise error
+        await set_state(org, ns, key, *a, **kw)
+
+    async def cut_applied(org: str, ns: str, batch_id: str, **kw: Any) -> None:
+        if cut == "applied" and kw["status"] == "applied":
+            raise error
+        await upsert(org, ns, batch_id, **kw)
+
+    repo.set_state = cut_watermark  # type: ignore[method-assign]
+    repo.upsert_scip_batch = cut_applied  # type: ignore[method-assign]
+    result = await _run(monkeypatch, repo)
+    assert (result.batches_held, result.batches_failed) == (1, 0)
+    assert repo.statuses == []
+    assert (("scip_commit_go", C) in repo.writes) == moved
 
 
 @pytest.mark.asyncio

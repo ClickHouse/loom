@@ -20,6 +20,7 @@ import pydantic
 
 from server.code.domain.index.compiler_tiers import CLOCK_MARGIN
 from server.core import org_registry
+from server.core.ch import LateSendError
 from server.core.datetimes import naive_utc_now, naive_utc_now_seconds
 from server.core.errors import BackendUnavailableError, ValidationError, caller_text
 from server.core.lease_writes import FenceUnavailableError
@@ -163,7 +164,7 @@ async def _run(result: CodeScipApplyResult) -> None:
 
 
 async def _publish(repo: CodeRepo, batch: PendingScipBatch, delta: ScipDelta, *, tier: str) -> bool:
-    """Record the applied batch and move its producer's watermark. A Go batch first takes
+    """Move the batch's producer's watermark and record the batch applied. A Go batch first takes
     and releases its namespace's Go-rows fence (`go_rows_fence`), after which every Go
     row insert admitted before it has landed or can no longer land; it marks the files it
     does not hold (`_mark_unlisted`); then, inside the fence again, it marks those of the
@@ -171,7 +172,8 @@ async def _publish(repo: CodeRepo, batch: PendingScipBatch, delta: ScipDelta, *,
     and stamps the watermark `CLOCK_MARGIN` before the second it took the fence in: a Go
     row the fast tier inserts after that is stamped after it (`insert_rows`). False, the
     batch left pending, when it cannot take the fence or its work in the fence runs past
-    the fence's deadline: each pass applies its delta again until one publishes it."""
+    the fence's deadline, before or after the watermark moved: each pass applies its
+    delta again until one records it applied."""
     from server.code.store.index.base import go_rows_fence
 
     org, ns, batch_id = str(batch["org"]), str(batch["namespace"]), str(batch["batch_id"])
@@ -192,6 +194,12 @@ async def _publish(repo: CodeRepo, batch: PendingScipBatch, delta: ScipDelta, *,
                 # a Go row the first read missed was inserted after the fence was first
                 # released, and so stamped at `settled` or later
                 await _mark_unlisted(repo, org, ns, delta, since=settled)
+            # Each producer moves its own tier's watermark: a shared key would let one
+            # tier's batch at an older commit move another's back. It moves first, so a
+            # batch that reads applied has moved it.
+            await repo.set_state(
+                org, ns, watermark_key_for(producer), commit, detail=batch_id, updated_at=holds_to
+            )
             await repo.upsert_scip_batch(
                 org,
                 ns,
@@ -204,13 +212,9 @@ async def _publish(repo: CodeRepo, batch: PendingScipBatch, delta: ScipDelta, *,
                 applied_at=naive_utc_now(),
                 created_at=batch.get("created_at"),
             )
-            # Each producer moves its own tier's watermark: a shared key would let one
-            # tier's batch at an older commit move another's back.
-            await repo.set_state(
-                org, ns, watermark_key_for(producer), commit, detail=batch_id, updated_at=holds_to
-            )
     except BackendUnavailableError as e:
-        if e.extra.get("operation") != "leased_write":
+        # the fence's deadline, or a write in it that started past its send deadline
+        if e.extra.get("operation") != "leased_write" and not isinstance(e, LateSendError):
             raise
         # the fence cut its work, most likely the `FINAL` read of the files to mark
         logger.warning("code_scip_apply: batch %s ran past its fence's deadline: %s", batch_id, e)
