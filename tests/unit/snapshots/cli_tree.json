@@ -17516,7 +17516,7 @@
            "nargs": 0,
            "type": null,
            "required": false,
-           "help": "apply although the copy holds checkpoints of carried erasures later than the point, which a store that is not a restored copy, or a point earlier than the backup's start, shows too: a backup that copied the erasure ledger after a saga's later steps, as each checkpoint at or before the backup's end time shows. Each runs again from the steps done before the point",
+           "help": "run again from the steps done before the point each carried erasure the copy holds a later checkpoint of, which is refused otherwise: for a backup that copied the erasure ledger after a saga's later steps, which a checkpoint at or before the backup's end time shows. A store that is not a restored copy, or a point earlier than the backup's start, holds such checkpoints too",
            "metavar": null
           },
           {

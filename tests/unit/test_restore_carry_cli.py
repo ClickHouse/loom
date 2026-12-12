@@ -871,7 +871,6 @@ def test_an_unhashed_tombstone_is_recorded_when_a_point_refusal_holds_its_value(
     delete's refusal holds the hash of the value. The tombstones are read a page at a
     time, after the last key of the page before, each page's refusals in one read."""
     from server.core.hashing import sha256_value
-    from server.memory.store import refusals
 
     def tombstone(key: str, value: str) -> dict[str, Any]:
         return {
@@ -896,13 +895,15 @@ def test_an_unhashed_tombstone_is_recorded_when_a_point_refusal_holds_its_value(
 
     asked: list[list[tuple[str, ...]]] = []
 
-    async def held(ch: Any, org: str, keys: list[tuple[str, ...]]) -> set[tuple[str, ...]]:
-        asked.append(keys)
-        return {k for k in keys if k[5] == sha256_value("deleted")}
+    def held(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        asked.append(params["keys"])
+        columns = ("namespace", "agent", "user_id", "session_id", "digest")
+        deleted = [k for k in params["keys"] if k[4] == sha256_value("deleted")]
+        return [dict(zip(columns, k, strict=True)) for k in deleted]
 
-    monkeypatch.setattr(refusals, "held_refusals", held)
     monkeypatch.setattr(restore_carry, "_UNHASHED_PAGE", 2)
     ch = _authority(RecordingCH())
+    ch.on("toString(digest) AS digest FROM loom.memory_refusals", held)
     ch.on("FROM loom.erasure_requests", [])
     ch.on("SELECT DISTINCT org FROM (", [{"org": "o"}])
     ch.on("AS fingerprints", [])
@@ -921,7 +922,7 @@ def test_an_unhashed_tombstone_is_recorded_when_a_point_refusal_holds_its_value(
     assert "served" not in entries[0] and entries[0]["at"] == "2000-01-01T00:00:00+00:00"
     assert entries[0]["memory_id"] == str(uuid.UUID(int=1))
     assert [len(part) for part in asked] == [2, 1]
-    assert asked[0][0] == ("identity", "n", "u1", "value", "0", sha256_value("deleted"))
+    assert asked[0][0] == ("n", "a", "u1", "-", sha256_value("deleted"))
     (_, second) = ch.statements("content_sha256 IN ('', '0')")
     assert second.params["after"] == ("n", "a", "u1", "-", "k2", 3)
     # The org list reads the tombstones' table too: a sweep records no refusal.
@@ -1168,7 +1169,7 @@ def test_a_carried_erasure_with_a_later_checkpoint_in_the_copy_is_named(
     )
     assert read.params["actor"] == f"process:cli:restore-carry/{_iso(NOW)}"
     assert _run(_record(tmp_path, entry), apply=True, ch=copy.ch) == 2
-    assert "pass --checkpoints-after-point to run each erasure again" in capsys.readouterr().err
+    assert "pass --checkpoints-after-point" in capsys.readouterr().err
     assert copy.issued == []
     rc = asyncio.run(
         restore_carry.apply_record(
@@ -1969,3 +1970,52 @@ def test_the_later_checkpoints_read_leaves_out_an_erasure_the_apply_completed() 
     params = {"ids": ids, "point": datetime(2026, 1, 1), "actor": actor}
     got = clickhouse_local.run(setup, restore_carry._LATER_CHECKPOINTS, params)
     assert got == [{"erasure_id": ids[1], "at": "2026-01-01 00:05:00"}]
+
+
+@pytest.mark.skipif(
+    __import__("tests.unit.clickhouse_local", fromlist=["CLICKHOUSE"]).CLICKHOUSE is None,
+    reason="clickhouse binary not installed",
+)
+def test_an_unhashed_tombstone_is_matched_to_a_refusal_of_its_own_identity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """On clickhouse-local, a page a row: agent a deleted k1, whose row holds no hash, and
+    k2 expired. Agent b's k3 expired with the text a deleted: b holds a point refusal of
+    another value, and a's refusal is not its identity's."""
+    from server.memory.store.sql import SERVED_VALUE
+    from tests.unit import clickhouse_local
+
+    monkeypatch.setattr(restore_carry, "_UNHASHED_PAGE", 1)
+
+    def version(agent: str, key: str, value: str, sha: str = "0") -> str:
+        row = {"org": "o", "namespace": "n", "agent": agent, "user_id": "u1", "session_id": "-"}
+        row |= {"memory_key": key, "memory_type": "semantic", "memory_id": str(uuid.uuid4())}
+        row |= {"version": 3, "value": json.dumps(value), "content_sha256": sha}
+        return json.dumps(row | {"tombstoned_at": "2026-01-01 00:00:00"})
+
+    rows = [
+        version("a", "k1", "deleted"),
+        version("a", "k2", "expired"),
+        version("b", "k3", "deleted"),
+        version("a", "k4", "deleted", sha="d" * 64),
+    ]
+    setup = [clickhouse_local.ddl(t) for t in ("memory_versions", "memory_refusals")]
+    setup += [_insert("memory_versions", r) for r in rows]
+    served = clickhouse_local.run(
+        setup, f"SELECT {SERVED_VALUE} AS s FROM loom.memory_versions WHERE memory_key = 'k1'"
+    )[0]["s"]
+
+    def refusal(agent: str, digest: str) -> str:
+        row = {"org": "o", "namespace": "n", "agent": agent, "user_id": "u1", "session_id": "-"}
+        row |= {"scope_kind": "identity", "scope_value": "n", "actor": "human:alice"}
+        return json.dumps(row | {"kind": "value", "units": 0, "digest": digest})
+
+    setup += [
+        _insert("memory_refusals", refusal("a", restore_carry._value_sha(served))),
+        _insert("memory_refusals", refusal("b", "e" * 64)),
+    ]
+
+    async def read() -> list[dict[str, Any]]:
+        return [r async for r in restore_carry._unhashed(clickhouse_local.LocalCH(*setup), "o")]
+
+    assert [(r["agent"], r["memory_key"]) for r in asyncio.run(read())] == [("a", "k1")]

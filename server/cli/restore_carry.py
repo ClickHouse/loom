@@ -92,6 +92,15 @@ _UNHASHED = (
     "LIMIT 1 BY namespace, agent, user_id, session_id, memory_key, version "
     "LIMIT {{page:UInt32}}"
 )
+# The point refusals of a page of `_UNHASHED`: of each tombstone's own identity and the
+# hash of its value, as `_DELETES` matches them.
+_UNHASHED_HELD = (
+    "SELECT DISTINCT scope_value AS namespace, agent, user_id, session_id, "
+    "toString(digest) AS digest FROM loom.memory_refusals WHERE org = {org:String} "
+    "AND scope_kind = 'identity' AND kind = 'value' "
+    "AND (scope_value, agent, user_id, session_id, digest) IN "
+    "{keys:Array(Tuple(String, String, String, String, FixedString(64)))}"
+)
 # Rows of `_UNHASHED` a page: each carries its value, read whole, until it is hashed.
 _UNHASHED_PAGE = 500  # not a setting: the values one read of a stopped store holds
 _UNHASHED_KEY = ("namespace", "agent", "user_id", "session_id", "memory_key")
@@ -283,11 +292,11 @@ def _add_restore_carry_parser(sub: Any) -> None:
     a.add_argument(
         "--checkpoints-after-point",
         action="store_true",
-        help="apply although the copy holds checkpoints of carried erasures later than the "
-        "point, which a store that is not a restored copy, or a point earlier than the "
-        "backup's start, shows too: a backup that copied the erasure ledger after a saga's "
-        "later steps, as each checkpoint at or before the backup's end time shows. Each "
-        "runs again from the steps done before the point",
+        help="run again from the steps done before the point each carried erasure the copy "
+        "holds a later checkpoint of, which is refused otherwise: for a backup that copied "
+        "the erasure ledger after a saga's later steps, which a checkpoint at or before "
+        "the backup's end time shows. A store that is not a restored copy, or a point "
+        "earlier than the backup's start, holds such checkpoints too",
     )
     add_apply_flags(a, writes="issue the removals again")
     a.set_defaults(func=_cmd_apply)
@@ -445,14 +454,13 @@ def _head_keeps(sha: str, head_sha: str, head_served: str) -> dict[str, Any]:
 
 
 async def _unhashed(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]:
-    """The tombstones `_UNHASHED` reads whose value a point refusal of its scope holds, a
-    page at a time, each page's refusals read in one call once the page is read."""
-    from server.memory.store.refusals import held_refusals
+    """The tombstones `_UNHASHED` reads whose value a point refusal of its own identity
+    holds, a page at a time, each page's refusals read in one call once the page is
+    read."""
     from server.memory.store.sql import SERVED_VALUE
 
     def key(r: dict[str, Any], served: str) -> tuple[str, ...]:
-        digest = _value_sha(served)
-        return ("identity", str(r["namespace"]), str(r["user_id"]), "value", "0", digest)
+        return (*(str(r[c]) for c in _UNHASHED_KEY[:4]), _value_sha(served))
 
     sql = _UNHASHED.format(served=SERVED_VALUE)
     after: tuple[str | int, ...] = ("", "", "", "", "", 0)
@@ -462,7 +470,11 @@ async def _unhashed(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]:
         for r in await ch.query_all(sql, params=params):
             served = r.pop("served")  # the value leaves the row: the record holds none
             page.append((key(r, served), r))
-        held = await held_refusals(ch, org, [k for k, _ in page]) if page else set()
+        held: set[tuple[str, ...]] = set()
+        if page:
+            keys = {"org": org, "keys": [k for k, _ in page]}
+            rows = await ch.query_all(_UNHASHED_HELD, params=keys)
+            held = {(*(str(h[c]) for c in _UNHASHED_KEY[:4]), str(h["digest"])) for h in rows}
         for k, r in page:
             if k in held:
                 yield {**r, "memory_id": str(r["memory_id"])}
@@ -712,13 +724,10 @@ async def _apply_run(path: Path, run: _Apply, checkpoints_after_point: bool) -> 
         # Run again, an erasure would delete what its user wrote after it.
         print(
             f"loom restore-carry: refused: the copy holds checkpoints of {len(later)} "
-            "carried erasures later than the point: the backup started later, this store is "
-            "not a restored copy, or the backup copied the erasure ledger after a saga's "
-            "later steps. Check --point against the backup's own record. With its start "
-            "time, a checkpoint at or before the backup's end time is one the backup copied "
-            "after a saga's later steps: pass --checkpoints-after-point to run each erasure "
-            "again from the steps done before the point. One after the backup's end says "
-            "this store is not that backup's copy; a Lite copy shows none",
+            "carried erasures later than the point. Check --point against the backup's own "
+            "record: when the backup copied the erasure ledger after a saga's later steps, "
+            "as a checkpoint at or before the backup's end time shows, pass "
+            "--checkpoints-after-point",
             file=sys.stderr,
         )
         return 2
@@ -900,8 +909,8 @@ def _to_finish(row: dict[str, Any]) -> str:
 
 @dataclass(frozen=True)
 class _Apply:
-    """What every step of one apply reads: the copy, whether it writes, the point, and
-    the actor of the ledger rows it writes."""
+    """What every step of one apply reads (the copy, whether it writes, the point, and
+    the actor of the ledger rows it writes) and what the steps keep across the run."""
 
     ch: Any
     apply: bool
