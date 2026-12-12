@@ -12,21 +12,24 @@ import { readFileSync } from "node:fs";
 
 import { sessionMemoryBody, transcriptTurns } from "../integrations/claude-code-plugin/lib/session-memory.mjs";
 
-/** A fixture turn as the Claude Code transcript row `transcriptTurns` reads. */
-function transcriptRow(turn) {
+/** A fixture turn as the Claude Code transcript row `transcriptTurns` reads, under `uuid`. */
+function transcriptRow(turn, uuid) {
   const timestamp = turn.timestamp || "";
   if (turn.role === "user") {
-    return { type: "user", message: { role: "user", content: turn.content }, timestamp };
+    return { type: "user", uuid, message: { role: "user", content: turn.content }, timestamp };
   }
   return {
     type: "assistant",
+    uuid,
     message: { role: "assistant", content: [{ type: "text", text: turn.content }] },
     timestamp,
   };
 }
 
-function turnsOf(fixtureTurns) {
-  return transcriptTurns((fixtureTurns || []).map(transcriptRow));
+/** The turns of a fixture list, each row's uuid `<prefix><index>`: a window turn and a
+ *  context turn never share one. */
+function turnsOf(fixtureTurns, prefix) {
+  return transcriptTurns((fixtureTurns || []).map((t, i) => transcriptRow(t, `${prefix}${i}`)));
 }
 
 function bodyFor(capture) {
@@ -34,7 +37,10 @@ function bodyFor(capture) {
   // the run id's prefix.
   process.env.LOOM_CLIENT = capture.client || "claude-code";
   const payload = { session_id: capture.session_id, ended_at: capture.ended_at };
-  return sessionMemoryBody(capture.scope, payload, turnsOf(capture.turns), { before: turnsOf(capture.before) });
+  const sid = capture.session_id;
+  return sessionMemoryBody(capture.scope, payload, turnsOf(capture.turns, `${sid}-t`), {
+    before: turnsOf(capture.before, `${sid}-b`),
+  });
 }
 
 const input = JSON.parse(readFileSync(0, "utf8"));

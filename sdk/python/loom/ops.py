@@ -19708,6 +19708,9 @@ class MemoryEvidenceItem(TypedDict, total=False):
     char_start: NotRequired[int]
     char_end: NotRequired[int]
     span: NotRequired[str]
+    thread_id: NotRequired[str]
+    msg_id: NotRequired[str]
+    recorded: NotRequired[Optional[bool]]
 
 
 class MemoryExportEvidenceInput(TypedDict, total=False):
@@ -22584,6 +22587,7 @@ class Message(TypedDict, total=False):
     content: Required[str]
     timestamp: NotRequired[Optional[str]]
     name: NotRequired[str]
+    msg_id: NotRequired[str]
 
 
 class ChangedFile(TypedDict, total=False):

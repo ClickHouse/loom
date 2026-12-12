@@ -1233,6 +1233,45 @@ async def live_threads(
     return {str(r["thread_id"]) for r in rows}
 
 
+async def live_turns(
+    org: str,
+    namespace: str,
+    thread_ids: list[str],
+    msg_ids: list[str],
+    *,
+    reach: Reach,
+    ch: _CHClient | None = None,
+) -> dict[str, set[str]]:
+    """Of `thread_ids`, each that holds a live message in the namespace within the caller's
+    `reach`, with those of `msg_ids` that name a live message of it in reach. A thread whose
+    named messages were all deleted maps to an empty set. Each msg_id is matched in every
+    thread, so the caller keeps of a thread's ids those it asked of that thread, and binds
+    lists that fit one parameter."""
+    ch = ch or _default_client()
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "tids": thread_ids,
+        "mids": msg_ids,
+        "n": len(thread_ids),
+    }
+    reach_clause = reach_sql(reach, params)
+    rows = await ch.query_all(
+        f"""
+        SELECT thread_id,
+               groupUniqArrayIf(msg_id, msg_id IN {{mids:Array(String)}}) AS live_msgs
+        FROM loom.conversations
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND thread_id IN {{tids:Array(String)}} AND tombstoned_at IS NULL
+          AND {reach_clause}
+        GROUP BY thread_id
+        LIMIT {{n:UInt32}}
+        """,
+        params=params,
+    )
+    return {str(r["thread_id"]): {str(m) for m in r.get("live_msgs") or ()} for r in rows}
+
+
 async def live_messages(
     org: str,
     namespace: str,

@@ -95,6 +95,7 @@ from server.operations.read_projection import project_rows
 from server.settings.budgets import llm_max_tokens
 
 if TYPE_CHECKING:
+    from server.knowledge.domain.session_reach import Reach
     from server.knowledge.domain.session_refs import SessionHit
     from server.knowledge.store.conversations import (
         ConversationEmbeddingRow,
@@ -1361,6 +1362,37 @@ async def readable_threads(
     for part in ch_params.chunks(thread_ids):
         found |= await conversation_repo.live_threads(org, namespace, part, reach=reach)
     return found
+
+
+async def readable_turns(
+    org: str, namespace: str, turns: dict[str, set[str]], scope: ReadFilters, reach: Reach
+) -> dict[str, set[str]]:
+    """Of `turns` ({thread_id: msg_ids}), each thread a caller of `scope` can open in the
+    namespace, as `conversation.get` opens one: a thread with a live message in the
+    caller's session `reach` (`session_reach`, which the caller reads beside its own
+    reads). Each maps to those of its msg_ids that are live and in reach. {} under a scope
+    bounded below the namespace, and for no turns."""
+    from server.knowledge.store import conversations as conversation_repo
+
+    if scope.narrowed or not turns:
+        return {}
+    # Cut by (thread, turn), "" for a thread asked with no turn: one thread can carry
+    # every turn, so a cut by thread alone may not fit.
+    pairs = [(t, m) for t, ids in turns.items() for m in ids or ("",)]
+    live: dict[str, set[str]] = {}
+    for part in ch_params.chunks_multi(
+        pairs, widths=lambda pair: [ch_params.rendered_width(v) for v in pair]
+    ):
+        found = await conversation_repo.live_turns(
+            org,
+            namespace,
+            list(dict.fromkeys(t for t, _ in part)),
+            list(dict.fromkeys(m for _, m in part if m)),
+            reach=reach,
+        )
+        for thread, msgs in found.items():
+            live.setdefault(thread, set()).update(msgs & turns[thread])
+    return live
 
 
 async def handle_conversation_search(
