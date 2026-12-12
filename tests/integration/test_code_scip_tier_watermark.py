@@ -274,6 +274,25 @@ async def test_the_files_written_after_a_watermark_are_read_a_page_at_a_time(
     assert await page("", since=at + timedelta(seconds=1)) == []
 
 
+@pytest.mark.asyncio
+async def test_the_marks_of_given_paths_are_read_under_their_tier_or_every_tier() -> None:
+    org, ns = unique_org("scip-marks-of-paths"), "code-marks-of-paths"
+    repo = await _repo()
+    await repo.set_states(
+        org,
+        ns,
+        {
+            "scip_stale:go:a/x.go": C1,
+            "scip_stale:clang:src/core.cpp": C1,
+            "scip_stale:go:b/y.go": "",
+        },
+    )
+    asked = [GO_A, GO_B, CPP, "c/z.go"]
+    assert await repo.scip_stale_marks(org, ns, "go", paths=asked) == {GO_A}
+    assert await repo.scip_stale_marks(org, ns, paths=asked) == {GO_A, CPP}
+    assert await repo.scip_stale_marks(org, ns, paths=[]) == set()
+
+
 async def _upload(repo: CodeRepo, org: str, ns: str, commit: str, path: str) -> None:
     """The batch the Go producer uploads for a module it built (`run_go_monorepo_delta.sh`
     in upload mode): the module's full index at `commit`, staged as `code.scip_ingest`

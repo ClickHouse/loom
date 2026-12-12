@@ -33,8 +33,9 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("loom.workers.code_scip_apply")
 
-# How far a Go batch's watermark stamp sits before its own clock's second: `created_at`
-# keeps whole seconds, and another host's clock may be up to a second behind this one.
+# How far a Go batch's watermark stamp, and the bound of its read in the fence, sit
+# before its own clock's second: `created_at` keeps whole seconds, and another host's
+# clock may be up to a second behind this one.
 CLOCK_MARGIN = timedelta(seconds=2)
 # not a setting: a read's buffer; any page marks the same files
 _MARKS_PAGE = 5_000
@@ -166,14 +167,14 @@ async def _run(result: CodeScipApplyResult) -> None:
 
 async def _publish(repo: CodeRepo, batch: PendingScipBatch, delta: ScipDelta, *, tier: str) -> bool:
     """Record the applied batch and move its producer's watermark. A Go batch first takes
-    and releases its namespace's Go-rows fence (`go_rows_fence`), which every Go row insert
-    admitted before has then landed or can no longer land; it marks the files it does not
-    hold (`_mark_unlisted`); then, inside the fence again, it marks those of the rows
-    stamped since it first took the fence, which the first read may not have seen, and
-    stamps the watermark `CLOCK_MARGIN` before the second it took the fence in: a Go row
-    the fast tier inserts after that is stamped after it (`insert_rows`). False, the batch
-    left pending, when it cannot take the fence: each pass applies its delta again until
-    one takes it."""
+    and releases its namespace's Go-rows fence (`go_rows_fence`), after which every Go
+    row insert admitted before it has landed or can no longer land; it marks the files it
+    does not hold (`_mark_unlisted`); then, inside the fence again, it marks those of the
+    rows stamped since it first took the fence, which the first read may not have seen,
+    and stamps the watermark `CLOCK_MARGIN` before the second it took the fence in: a Go
+    row the fast tier inserts after that is stamped after it (`insert_rows`). False, the
+    batch left pending, when it cannot take the fence: each pass applies its delta again
+    until one takes it."""
     from server.code.store.index.base import go_rows_fence
 
     org, ns, batch_id = str(batch["org"]), str(batch["namespace"]), str(batch["batch_id"])

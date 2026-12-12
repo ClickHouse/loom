@@ -12,6 +12,8 @@ from datetime import datetime
 from typing import Any
 from urllib.parse import quote
 
+from clickhouse_connect.driver.exceptions import OperationalError
+
 from server.code.domain.index.compiler_tiers import owns_path
 from server.code.domain.index.state import SCIP_STALE_PREFIX, IndexState, StateEntry
 from server.code.store.index.rows import (
@@ -59,18 +61,6 @@ def go_rows_fence(
 def _is_live_go(row: dict[str, Any]) -> bool:
     """A live Go file's row; a tombstone never reads current, so it needs no fence."""
     return row.get("tombstoned_at") is None and owns_path("go", str(row.get("path") or ""))
-
-
-def _passes(error: Exception) -> bool:
-    """An insert failure the same insert may not meet later: a deadline (the fence's own,
-    or the statement's), no answer from ClickHouse (the client's reconnect gave up, or the
-    connection dropped), or a server state that clears by itself. A proxy's own status is
-    not one: the request may be its cause."""
-    return (
-        isinstance(error, TimeoutError | BackendTimeoutError | BackendUnavailableError)
-        or is_transient_network_error(error)
-        or is_passing_state(error)
-    )
 
 
 class CodeRepoBase:
@@ -147,9 +137,28 @@ class CodeRepoBase:
         except (FenceUnavailableError, LeaseUnavailable) as e:
             raise GoRowsHeld(f"the Go-rows fence of {names} is held: {caller_text(e)}") from e
         except Exception as e:
-            if not _passes(e):
+            if not await self._passes(e):
                 raise
             raise GoRowsHeld(f"the Go-row insert of {names} failed: {caller_text(e)}") from e
+
+    async def _passes(self, error: Exception) -> bool:
+        """An insert failure the same insert may not meet later: a deadline (the fence's
+        own, or the statement's), no answer from ClickHouse (the client's reconnect gave
+        up, or the connection dropped), or a server state that clears by itself. A proxy's
+        own status is one only while ClickHouse does not answer a probe on this client:
+        otherwise the request may be its cause."""
+        if (
+            isinstance(error, TimeoutError | BackendTimeoutError | BackendUnavailableError)
+            or is_transient_network_error(error)
+            or is_passing_state(error)
+        ):
+            return True
+        if not isinstance(error, OperationalError):
+            return False
+        try:
+            return await self._ch.query_one("SELECT 1 AS ok") is None
+        except Exception:  # noqa: BLE001 — a probe that fails is its answer
+            return True
 
     async def get_state(self, org: str, ns: str, key: str) -> str:
         return await self.get_state_or_none(org, ns, key) or ""
