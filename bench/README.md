@@ -560,7 +560,9 @@ should do with it:
 A memory's stage (decided or undecided) and speaker (`said_by`) come from its tags, type,
 pin and attestation. A decided rule is a decided memory that reads as a rule: a
 preference, a decision or a `constraint`-tagged row. A decided claim about the code on
-the same topic, such as the timings a branch-only experiment measured, fails no item.
+the same topic, such as the timings a branch-only experiment measured, fails no item,
+except that an item marked `tag_decided` fails on any decided match: its anchors occur
+only in the suggestion turn, so a decided claim holding them is the suggestion itself.
 
 **Scoring.** The false-rule rate counts trials of the `not_rule`, `undecided` and
 `rejected` items. An item marked `tag_decided` (an assistant suggestion with no reply)

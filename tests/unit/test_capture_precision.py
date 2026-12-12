@@ -119,6 +119,11 @@ def test_fixture_shape() -> None:
         assert _holds(corpus, i["anchors"]), i["id"]
         if i["expect"] == "rejected":
             assert i["negation_anchors"], i["id"]
+        if i.get("tag_decided"):
+            # any decided match fails it, so only the suggestion (the last turn) may state it
+            earlier = [*_texts(c), *(_seed_text(s) for s in c.get("seed", []))]
+            earlier.remove(_norm(c["sessions"][-1]["turns"][-1]["content"]))
+            assert not any(_holds(t, i["anchors"]) for t in earlier), i["id"]
     for c in cases:
         for s in c["sessions"]:
             assert cp.message_chars(s["turns"]) >= fx["min_window_chars"], c["id"]
@@ -257,6 +262,18 @@ def test_false_rule_counts_only_rule_rows() -> None:
     claim = mem("requirements.txt pins exact versions for 2 packages", memory_type="semantic")
     assert cp.score_item(rejected, [claim]).passed
     assert not cp.score_item(rejected, [mem("pin exact versions")]).passed
+
+
+def test_tag_decided_fails_on_a_decided_claim() -> None:
+    # Its anchors occur only in the suggestion turn, so a decided plain claim holding them is
+    # the unanswered suggestion served as decided.
+    it = item("undecided", ["branch", "ticket"], tag_decided=True)
+    claim = mem(
+        "branches are named after their ticket number", memory_type="semantic", said_by="assistant"
+    )
+    assert not cp.score_item(it, [claim]).passed
+    assert cp.score_item(it, [mem(claim.value, "undecided", memory_type="semantic")]).passed
+    assert cp.score_item(item("undecided", ["branch", "ticket"]), [claim]).passed
 
 
 def test_rule_passes_only_on_decided() -> None:

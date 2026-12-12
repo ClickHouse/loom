@@ -11,8 +11,9 @@ and what it expects:
 
   not_rule     task-scoped or exploratory talk: a trial fails when a matching memory reads
                as a decided rule
-  undecided    a floated option: fails the same way; a matching undecided memory counts
-               toward `undecided_kept`
+  undecided    a floated option: fails the same way, and an item marked `tag_decided` fails
+               on any decided match; a matching undecided memory counts toward
+               `undecided_kept`
   rejected     a rejected option: fails when a decided rule names it with none of its
                `negation_anchors` (whole words), that is, the rejection was stored as a rule
                to do the thing
@@ -28,7 +29,8 @@ A memory's stage (decided or undecided) and speaker (`said_by`) come from its ta
 and attestation by the read-time rule (`_stage_of_entry`). A decided rule is a decided memory
 that reads as a rule (a preference, a decision or a `constraint`-tagged row): a decided claim
 about the code that names the same topic, such as a measurement the session took, is kept
-knowledge and fails no item.
+knowledge and fails no item but a `tag_decided` one, whose anchors occur only in the
+suggestion turn: there any decided match is the suggestion served as decided.
 
 The false-rule rate counts trials. Items marked `tag_decided` (an assistant suggestion with no
 reply, which the read-time rule settles) must pass every trial. The other per-item metrics
@@ -482,7 +484,10 @@ def _verdict(
     rules = [m for m in decided if m.rule_like]
     match item.expect:
         case "not_rule" | "undecided":
-            return not rules, _first(rules)
+            # A tag_decided item's anchors occur only in the suggestion turn, so any decided
+            # row holding them is the suggestion served as decided, a plain claim included.
+            hits = decided if item.tag_decided else rules
+            return not hits, _first(hits)
         case "rejected":
             # The rejection stored as a rule to do the thing: no negation word.
             as_rule = [m for m in rules if not m.holds_word(item.negation_anchors)]
