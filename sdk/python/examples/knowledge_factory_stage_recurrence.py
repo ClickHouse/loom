@@ -73,10 +73,6 @@ NAME, FAIL, PASS = "run_3", "fail", "pass"
 # result is wrong.
 KIND = "incorrect"
 NOT_RECORDED = "not_recorded"
-# The reads behind `revision_outcomes`: the listing alone, and the listing with the
-# report read by its id where the answer serves no reports.
-READ = "run.revision_runs: runs_listed, reports"
-READ_REPORT = "run.revision_runs: runs_listed; knowledge.reports.get: target_version_text"
 
 
 def report_of(got: dict[str, Any]) -> dict[str, Any]:
@@ -172,16 +168,14 @@ async def file_second(
     the reader's reports on the definition. Returns the second report's id."""
     key = run.DEFINITION_KEY
     published = str(run.entry(PUBLICATION)["revision"]["sha256"])
-    row, _, served = await run.until(
-        lambda: run.call(REPORTER, "memory.get", agent="-", memory_key=key),
+    # A report against any other revision would name the text the correction replaced.
+    row = await run.visible(
+        REPORTER,
+        "the published revision",
         lambda got: got.get("content_sha256") == published,
+        agent="-",
+        memory_key=key,
     )
-    if not served:
-        # A report against any other revision would name the text the correction
-        # replaced: the stage files none.
-        raise run.Stop(
-            "failed", f"not_visible_in_time: the published revision as the {REPORTER} reads it"
-        )
     answer = await run.send(
         REPORTER,
         SUBMIT,
@@ -249,15 +243,13 @@ async def by_revision(
         held = reports(published)
         return graded and (held is None or second_id in (held.get("ids") or []))
 
-    got = await run.shown(
-        lambda: run.call(REVIEWER, REVISION_RUNS, kind="memory", key=run.DEFINITION_KEY), shown
-    )
+    got = await run.shown(run.revisions_read, shown)
     published = run.revision_of(got, version)
     failed, detail = run.listed_outcome(published, run_id, FAIL)
     run.check(f"{NAME}_listed_failed_under_the_published_revision", failed, detail)
     passed, detail = run.listed_outcome(published, fresh, PASS)
     run.check(f"{FRESH_RUN}_still_listed_passed_under_the_published_revision", passed, detail)
-    held, read = reports(published), READ
+    held, read = reports(published), run.OUTCOMES_READ
     named = held is not None and second_id in (held.get("ids") or [])
     named = named and int((held or {}).get("open") or 0) >= 1
     if published is not None and held is None:
@@ -266,7 +258,7 @@ async def by_revision(
         target = str(second.get("target_version_text") or "")
         named = bool(target) and second.get("state") == "open"
         named = named and target in (published.get("versions") or [])
-        read = READ_REPORT
+        read = run.OUTCOMES_READ_REPORT
     absent = "" if named else ("no_revision" if published is None else "not_named")
     run.check("published_revision_names_the_second_report_as_open", named, absent)
     listed = [run.listed_run(published, found) or {} for found in (fresh, run_id)]

@@ -820,7 +820,9 @@ and a second report listed under another revision. A reader that is not served t
 published revision within the wait files no report, and the stage fails with
 `not_visible_in_time`. A submit that the server refuses
 fails the stage with the server's code: a related report that its filer does not read
-is refused with 422 `VALIDATION_FAILED`, as one that does not exist.
+is refused with 422 `VALIDATION_FAILED`, as one that does not exist. A listing that
+names `kind` or `key` in `ignored_args` is not an answer about the definition, and ends
+the stage `unavailable`.
 
 A submit that gets no usable answer is not sent again. The reviewer lists the reader's
 reports on the definition, `knowledge.reports.list` with `reporter` and `target_key`,
@@ -852,11 +854,12 @@ On each surface:
 | `knowledge.reports.list` with `reporter`, `target_key`                                                                                             | `loom_op`                                         | `agent.client.knowledge.reports_list(...)`   | `loom call knowledge.reports.list`   | Review queue, Reports (`/admin/review_queue`)       |
 | `run.revision_runs` with `kind`, `key`                                                                                                             | `loom_op`                                         | `agent.client.run.revision_runs(...)`        | `loom call run.revision_runs`        | Memories, a memory's Served revisions (`/memories`) |
 
-The example makes these calls over HTTP with the Python SDK's `call_with_meta`. Over
-MCP each op but the search is reached by name through `loom_op`. In the dashboard a
-memory's drawer on the Memories page lists its served revisions with the runs and the
-reports of each, and the Review queue's Reports tab shows a report with its related
-reports.
+The example makes these calls over HTTP with the Python SDK's `call_with_meta`, and the
+labelled search with `transport.post_with_meta`, which sends the run's id in the
+`X-Loom-Run-Id` header. Over MCP each op but the search is reached by name through
+`loom_op`. In the dashboard a memory's drawer on the Memories page lists its served
+revisions with the runs and the reports of each, and the Review queue's Reports tab
+shows a report with its related reports.
 
 ### Use guidance
 

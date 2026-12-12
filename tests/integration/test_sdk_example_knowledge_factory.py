@@ -396,11 +396,11 @@ async def test_the_read_by_revision_counts_each_run_once_while_runs_are_graded(
     named = {"kind": "memory", "key": example.DEFINITION_KEY}
     answers: list[dict[str, Any]] = []
     graded: dict[str, str] = {}
-    writing = asyncio.Event()
+    written = asyncio.Event()
 
     async def reading() -> None:
         # One read after another, for as long as runs are written and graded.
-        while not writing.is_set():
+        while not written.is_set():
             answers.append(await first.call("reviewer", "run.revision_runs", **named))
 
     async def grade(run_id: str, verdict: str) -> None:
@@ -418,7 +418,7 @@ async def test_the_read_by_revision_counts_each_run_once_while_runs_are_graded(
             run_id = await searched_and_closed(first, example, number)
             await grade(run_id, "fail" if number % 2 else "pass")
     finally:
-        writing.set()
+        written.set()
         await reader
     assert len(graded) == RUNS_WHILE_READING and len(answers) > 1
 

@@ -113,13 +113,12 @@ RUN_HEADER = "X-Loom-Run-Id"
 # The read behind the revision a run stage prints, and the one behind a copy.
 SERVED_READ = "run.reliance: the newest version the run was served"
 COPY_READ = "memory.search: scope shared, the term leg off"
-# The reads behind the evidence stage's `revision_outcomes`: the listing alone, the
-# listing with the report read by its id where the answer serves no reports, and what
-# the first of them ends with where the report is under another revision than run 1's.
+# The reads behind a stage's `revision_outcomes`: the listing alone, the listing with
+# the report read by its id where the answer serves no reports, and what the first of
+# them ends with where the report is under another revision than run 1's.
 OUTCOMES_READ = "run.revision_runs: runs_listed, reports"
 OUTCOMES_READ_REPORT = "run.revision_runs: runs_listed; knowledge.reports.get: target_version_text"
 OUTCOMES_READ_ROW = "; the report under the row's revision"
-NOT_RECORDED = "not_recorded"
 NAMESPACE_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,127}")
 # What is wrong with a base URL the SDK refuses, which it does when a client is built.
 ADDRESS = "not an http or https URL with a host"
@@ -728,7 +727,7 @@ def listed_outcome(element: dict[str, Any] | None, run_id: str, grade: str) -> t
     run = listed_run(element, run_id)
     if run is None:
         return False, "not_listed"
-    listed = str(run.get("grade") or NOT_RECORDED)
+    listed = str(run.get("grade") or "not_recorded")
     return listed == grade, "" if listed == grade else listed
 
 
@@ -923,6 +922,7 @@ class Factory:
     listed_outcome = staticmethod(listed_outcome)
     DEFINITION_KEY, PROCEDURE_KEY, PERSONAL_KEY = DEFINITION_KEY, PROCEDURE_KEY, PERSONAL_KEY
     QUESTION, GOAL, AGENTS, GRADER = QUESTION, GOAL, AGENTS, GRADER
+    OUTCOMES_READ, OUTCOMES_READ_REPORT = OUTCOMES_READ, OUTCOMES_READ_REPORT
 
     def __init__(
         self,
@@ -2464,16 +2464,16 @@ class Factory:
         def outcome(name: str, element: dict[str, Any] | None) -> dict[str, Any]:
             run = listed_run(element, ids[name]) or {}
             return {
-                "version": versions[name] or NOT_RECORDED,
-                "run_id": run.get("run_id") or NOT_RECORDED,
-                "grade": run.get("grade") or NOT_RECORDED,
+                "version": versions[name] or "not_recorded",
+                "run_id": run.get("run_id") or "not_recorded",
+                "grade": run.get("grade") or "not_recorded",
             }
 
         self.entry()["revision_outcomes"] = {
             "read": shown,
             "reported": {
                 **outcome("run_1", reported),
-                "report_id": report_id if named else NOT_RECORDED,
+                "report_id": report_id if named else "not_recorded",
             },
             "published": outcome("run_2", published),
         }

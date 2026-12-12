@@ -408,6 +408,23 @@ async def test_reports_the_listing_does_not_serve_are_read_from_the_second_repor
     assert str(reports(server)[1]["target_version"]) in listing(server)[0]["versions"]
 
 
+async def test_a_listing_that_ignored_an_input_ends_unavailable_at_recurrence(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path
+) -> None:
+    # An answer that ignored the key is not an answer about the definition.
+    ignoring = answered(found=False, revisions=[], ignored_args=["key"])
+    server.script[(STAGE, REVISION_RUNS, 1)] = ignoring
+    path = tmp_path / "result.json"
+    code, result = await run_stage(kf, path)
+    entry = stage(result, STAGE)
+    assert (code, result["status"], entry["status"]) == (4, "unavailable", "unavailable")
+    assert entry["detail"] == "run.revision_runs ignored key"
+    # The read is not repeated, and no check reads the answer.
+    assert len(staged(server, REVISION_RUNS)) == 1 and "revision_outcomes" not in entry
+    assert not {LISTED_FAILED, STILL_PASSED, NAMES_THE_SECOND} & set(checks(result))
+    assert await clean(kf, server, path) == 0 and not server.state["reports"]
+
+
 @pytest.mark.parametrize("how", ["lost", "a page", "a 503"])
 async def test_a_lost_submit_is_settled_by_the_reviewers_list_and_never_resent(
     kf: ModuleType, server: ScriptedLoom, tmp_path: Path, how: str
