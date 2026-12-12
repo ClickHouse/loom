@@ -149,7 +149,7 @@ test("withoutBlock undoes withBlock", () => {
   assert.equal(withoutBlock(`# Rules\n\n${BLOCK}\n\n## After\n`), "# Rules\n\n## After\n");
   assert.equal(withoutBlock(`${BLOCK}\n\n## After\n`), "## After\n");
   assert.equal(withoutBlock("# Rules\n"), "# Rules\n", "no block: unchanged");
-  assert.equal(withoutBlock(`﻿${BLOCK}\n\n## After\n`), "﻿## After\n", "a byte order mark is no text above");
+  assert.equal(withoutBlock(`\uFEFF${BLOCK}\n\n## After\n`), "\uFEFF## After\n", "a byte order mark is no text above");
 });
 
 /** A block `loom instructions sync` generated: it stays the file's last. */
@@ -189,9 +189,14 @@ test("withBlock puts a missing block above a block loom instructions sync genera
   const placeholder = header.replace("AGENTS.md (sha256:3f2a9c1e7b4d)", "{source} (sha256:{digest})");
   const example = fenced(`${placeholder}\n${end}`);
   assert.equal(withBlock(example, BLOCK), `${example}\n${BLOCK}\n`);
-  // The header's words inside a line are none either, and a line starts only after a line feed.
-  for (const quoted of [`Sync writes \`${header}\`.\n`, `# Rules\r${SYNC}\n`, `# Rules ${SYNC}\n`]) {
-    assert.equal(withBlock(quoted, BLOCK), `${quoted}\n${BLOCK}\n`);
+  // Nor is a header that follows text on its line: a line starts only after a line feed.
+  for (const midLine of [`Sync writes ${SYNC}\n`, `# Rules\r${SYNC}\n`, `# Rules\u2028${SYNC}\n`]) {
+    assert.equal(withBlock(midLine, BLOCK), `${midLine}\n${BLOCK}\n`);
+  }
+  // Nor is a header whose source holds a character that Python's or JavaScript's `\s` holds.
+  for (const space of ["\x1c", "\x85", "\uFEFF"]) {
+    const spaced = `${SYNC.replace("from AGENTS.md", `from AGENTS${space}.md`)}\n`;
+    assert.equal(withBlock(spaced, BLOCK), `${spaced}\n${BLOCK}\n`);
   }
   // Nor is a block in a file with a second header or a second end, or a header line that holds the end:
   // the sync command calls each file malformed, and setup writes nothing into a quote of the header.

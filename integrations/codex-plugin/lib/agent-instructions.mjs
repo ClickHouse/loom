@@ -45,10 +45,13 @@ const BLOCK_RE = /<!-- loom:start[^>\n]*-->(?:(?!<!-- loom:start)[\s\S])*?<!-- l
 const MARKER_RE = /<!-- loom:(?:start|end)/;
 /** The header line `loom instructions sync` writes, matched whole and alone
  *  on its line. A line breaks only at `\n`, as for the sync command's `re.M`
- *  (the `m` flag also breaks one at `\r`, U+2028 and U+2029). Fence-blind, as
- *  BLOCK_RE is. */
+ *  (the `m` flag also breaks one at `\r`, U+2028 and U+2029). The source
+ *  excludes U+001C-U+001F and U+0085, which only Python's `\s` holds, and
+ *  U+FEFF, which only JavaScript's holds: the sync command's header pattern
+ *  has the same class, so both engines refuse the same sources. Fence-blind,
+ *  as BLOCK_RE is. */
 const SYNC_LINE_RE =
-  /(?<![^\n])<!-- loom-sync: generated from [^\s()]+ \(sha256:[0-9a-f]{12}\);[^\n]*-->[ \t]*\r?(?![^\n])/;
+  /(?<![^\n])<!-- loom-sync: generated from [^\s()\x1c-\x1f\x85\uFEFF]+ \(sha256:[0-9a-f]{12}\);[^\n]*-->[ \t]*\r?(?![^\n])/;
 /** The generated block's last line. */
 const SYNC_END = "<!-- loom-sync: end -->";
 /** The opening the header line and the end line share. */
