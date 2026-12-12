@@ -1064,7 +1064,7 @@ def test_a_carried_redaction_scrubs_a_version_the_copy_serves_unscrubbed(
             "reason": "leak",
             "redacted_by": "human:erin",
             "gated": False,
-            "scrub_head": not keeps,
+            "scrub_head": head,
         }
         (audit,) = [a for op, a in copy.audits if op == "memory.redact"]
         assert audit["subject"]["redacted_by"] == "human:erin" and audit["namespace"] == "n"
@@ -1511,3 +1511,45 @@ def test_a_grant_revoked_in_the_second_it_was_granted_is_revoked(
     )
     assert _run(_record(tmp_path, entry), apply=True, ch=copy.ch) == 0
     assert copy.names() == ["grants.revoke"]
+
+
+def test_a_second_apply_leaves_the_redactions_an_apply_ended_in_every_org(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The apply's audit rows are read for each org of a batch, and each org's versions
+    are matched to its own."""
+    marked = NOW + timedelta(minutes=1)
+
+    def versions(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        mark = marked.replace(tzinfo=None)
+        return [{"mid": m, "version": v, "redacted_at": mark} for m, v in params["pairs"]]
+
+    other = "00000000-0000-0000-0000-0000000000a2"
+    ids = {"o": _redaction(AFTER)["memory_id"], "p": other}
+
+    def ended(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return [{"mid": ids[params["org"]], "last": marked + timedelta(seconds=2)}]
+
+    ch = RecordingCH().on("FROM loom.audit_log", ended).on("FROM loom.memory FINAL", [])
+    copy = _Copy(monkeypatch, _copy(ch.on("AND (memory_id, version) IN", versions)))
+    second = _redaction(AFTER) | {"org": "p", "memory_id": other}
+    path = _record(tmp_path, _redaction(AFTER), second)
+    assert _run(path, apply=True, ch=copy.ch) == 0
+    assert copy.names() == []
+    assert capsys.readouterr().out.count(": skipped: redacted in the copy") == 2
+
+
+def test_a_version_that_became_the_copys_head_since_it_was_read_fails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from server.memory.app import curation
+
+    copy = _Copy(monkeypatch, _copy())
+
+    async def refused(*args: Any, **kwargs: Any) -> Any:
+        assert kwargs["scrub_head"] is False
+        return SimpleNamespace(redacted=False, refused_head=True)
+
+    monkeypatch.setattr(curation, "redact_version", refused)
+    assert _run(_record(tmp_path, _redaction(AFTER)), apply=True, ch=copy.ch) == 1
+    assert "failed: the version is the copy's head since it was read" in capsys.readouterr().out

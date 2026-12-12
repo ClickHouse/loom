@@ -945,9 +945,10 @@ async def _versions(run: _Apply, entries: list[dict[str, Any]]) -> list[Any]:
             str(r["mid"]): as_aware_utc(r["last"])
             for r in await run.ch.query_all(_REDACTED_BY_APPLY, params=since_export)
         }
-        for (_, mid, _), version in held.items():
-            last, marked = ended.get(mid), as_aware_utc(version["redacted_at"])
-            version["done"] = last is not None and marked is not None and last >= marked
+        for (of, mid, _), version in held.items():
+            if of == org:
+                last, marked = ended.get(mid), as_aware_utc(version["redacted_at"])
+                version["done"] = last is not None and marked is not None and last >= marked
     return [held.get((str(e["org"]), str(e["memory_id"]), int(e["version"]))) for e in entries]
 
 
@@ -1013,10 +1014,10 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
         reason=reason,
         redacted_by=by,
         gated=False,
-        scrub_head=not keeps,
+        scrub_head=held["head"],
     )
-    if out.refused_head:
-        return "skipped: the copy's head, whose text the store's head still serves"
+    if out.refused_head:  # a head the batch's read did not see
+        return "failed: the version is the copy's head since it was read; run again"
     input_obj = MemoryRedactInput(**where, reason=reason, redacted_by=by)
     # Strict: the row says the redaction ended, and a second apply trusts it.
     await _audit("memory.redact", org, str(e["namespace"]), input_obj, strict=True)
