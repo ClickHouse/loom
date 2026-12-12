@@ -38,7 +38,7 @@ from datetime import datetime
 from typing import Any
 
 from server.core.background import TaskSet
-from server.memory.app.graph_holders import holds_edges
+from server.memory.app.graph_holders import holds_edges, holds_graph_facts
 from server.memory.store import graph_projections
 
 log = logging.getLogger("loom.graph_write_marks")
@@ -101,24 +101,47 @@ def observe_insert(table: str, rows: list[dict[str, Any]]) -> None:
     for org, ns in namespaces_of_rows(table, rows):
         note_write(org, ns)
     if table == MEMORY_TABLE:
-        note_rows(r for r in rows if not holds_edges(r))
+        _mark(r for r in rows if not holds_edges(r))
 
 
 def note_rows(rows: Iterable[Mapping[str, Any]]) -> None:
     """A graph write to the namespace of each of `rows` (`loom.memory` rows): what they
-    hold changed. Never raises."""
+    hold changed, by a write that may leave them holding their facts again. The
+    single-valued relations such a row links are settled beside the response
+    (`graph_settle.hold_again`). Never raises."""
+    rows = list(rows)
+    _mark(rows)
+    _hold_again(rows)
+
+
+def _mark(rows: Iterable[Mapping[str, Any]]) -> None:
     for org, ns in {(str(r.get("org") or ""), str(r.get("namespace") or "")) for r in rows}:
         note_write(org, ns)
+
+
+def _hold_again(rows: list[Mapping[str, Any]]) -> None:
+    # Imported here: graph_settle reaches the triple writers, which import this module.
+    from server.memory.app import graph_settle
+
+    graph_settle.hold_again(rows)
 
 
 def note_revision(previous: Any, row: Mapping[str, Any], content_sha256: str) -> None:
     """A graph write when `row`, holding `content_sha256`, replaces a `previous` version
     (a `MemoryRow`) that held another value or held no edge. The replaced value's pairs
     lost their row; a row that holds edges again gives its pairs back, and the pairs it
-    already links get no new edge. Never raises."""
+    already links get no new edge. A row that keeps its value and held no graph fact
+    before (expired, ended or 'high') may hold its facts again: its single-valued
+    relations are settled, as `note_rows` settles them. Never raises."""
     was = {c: getattr(previous, c, None) for c in _HOLDER_COLUMNS}
-    if str(getattr(previous, "content_sha256", "")) != str(content_sha256) or not holds_edges(was):
-        note_rows([row])
+    revalued = str(getattr(previous, "content_sha256", "")) != str(content_sha256)
+    if revalued or not holds_edges(was):
+        _mark([row])
+    # A revised value is reconciled by its own write, which keeps one value current.
+    if not revalued and not holds_graph_facts(
+        {**was, "sensitivity": getattr(previous, "sensitivity", None)}
+    ):
+        _hold_again([row])
 
 
 def note_write(org: str, namespace: str) -> None:

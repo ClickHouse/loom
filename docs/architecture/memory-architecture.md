@@ -1143,6 +1143,29 @@ London undone over Paris and then revised or retired away leaves Paris current f
 on, and its earlier interval stays as history. A value that ended on its own stays
 ended.
 
+A value is current only while a live row holds it. A delete, a rejection and a write
+that makes a row `high` close none of the row's facts, so the value stays open and
+counts for nothing: the relation is read as having no value, and the newest value a
+live row still holds is stated again as above. The interval repair of those markers
+leaves out the open values no live row holds, which are newer and would close them as
+they start, so it ends nothing of the retired row's. An insert into `loom.memory` that
+carries a deleted, rejected or `high` row schedules this beside the response, for the
+single-valued relations the row links (read by `memory_id`, the link table's sort key:
+a row with no link costs that one read). It runs in the process that writes the row to
+ClickHouse under either memory authority, one at a time a namespace, each for every row
+retired since the one before began. A superseded row is left to the follow. A row that
+expired by time is settled by the expiry sweep's write. It has no record and no repair
+pass: a process that dies before it runs leaves the relation empty, never the retired
+value, until the next write that touches the relation
+([failure and recovery](failure-and-recovery.md#consistency-boundaries)).
+
+A write that may make a row a holder again and states nothing (a restore, a rollback
+page, an accepted proposal, an expiry pass, a touch or a write that keeps the value of a
+row that was expired, ended or `high`) runs the interval repair for the open values of
+the single-valued relations the row links that a live row holds: the value stated again
+while the row held none is the older, and ends when the row's value starts. One value
+stays current.
+
 ### Undo
 
 A retirement writes no operator edge: its lineage is the row's `superseded_by` and its

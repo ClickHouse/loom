@@ -33,6 +33,7 @@ def wire() -> None:
     from server.memory.app import (
         blacklist_guard,
         code_link_lag,
+        graph_settle,
         graph_write_marks,
         provenance,
         suite_holds,
@@ -52,6 +53,7 @@ def wire() -> None:
     from server.tasks.app.budget_notifications import schedule
 
     add_insert_observer(graph_write_marks.observe_insert)
+    add_insert_observer(graph_settle.observe_insert)
     set_row_stamper(retention_stamp.stamp_rows)
     use_directory(IdentityDirectory())
     use_observer(schedule)

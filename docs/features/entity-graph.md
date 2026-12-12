@@ -87,6 +87,14 @@ edges of the entities its writer declared, never its text.
      start ("moving to Berlin on Dec 1"). The other value closes, and its row stays live. A value dated on a later
      day still wins, and so does a value stated after the Undo. Undoing back and forth adds no weight.
    - A failed close is replayed as of the write or Undo that made it, so a value stated since stays current.
+   - A delete, a rejection and a write that makes a row `high` close none of the row's triples: its value stops being
+     served because no live row states it. Where that value was the current one of a `one` relation, the newest value
+     a live row still states is stated again shortly after the response: with the row that said London live, deleting
+     the row that said Paris leaves London current. Where no live row states another value the relation stays empty.
+     A row that expires by time is settled when the expiry sweep writes it.
+   - A row that states its value again without a new write of it (a restore, a rollback, a touch that extends an
+     expired row, a `high` row written plain again) ends the value stated while it was away when its own is the
+     newer, so the relation keeps one current value.
 
    How an Undo restates its facts and edges, weighs them and is replayed is in
    [memory architecture](../architecture/memory-architecture.md#undo).
@@ -447,6 +455,10 @@ walked in the last `LOOM_ENTITY_COMMUNITIES_WALKED_DAYS` (14). It drops the high
   holds and of the summaries built from that user's memories. Where another user's memory under the same key name
   names a pair and no other key name links it, the pair is removed with them: no walk reaches it until a new value
   names the pair.
+- **A settle has no record.** The value a retirement brings back is written by a task of the process that wrote the
+  retired row. If that process dies before the task runs, the relation reads empty, never the retired value, until
+  the next retirement or revision of a row that states a value of it, or a new value
+  ([consistency boundaries](../architecture/failure-and-recovery.md#consistency-boundaries)).
 - **Validity is valid time.** `as_of` reads when a fact held, not when Loom learned it.
 - **The graph keeps no history.** `as_of` filters the graph as it is projected today: the interval is read at
   `as_of`, and which rows stand behind a pair is read now. An answer to a

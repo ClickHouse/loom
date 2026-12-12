@@ -61,12 +61,14 @@ async def reopen_held_facts(
     hashes: Mapping[str, str] | None = None,
     facts: frozenset[Any] | None = None,
     adapter_name: str = "row-restore",
+    unheld: frozenset[Any] = frozenset(),
 ) -> None:
     """Open again the facts the rows `ids` hold now, as an assertion made at the restore:
     `restore_id` and `restored_at` name its markers, so a replay restates the same ones.
     `hashes`: only rows still holding that value; `facts`: only those (a fallback).
     A fact restated for a row that carries it from a value it was revised from is
-    linked to the value the row holds, before its marker."""
+    linked to the value the row holds, before its marker. `unheld`: stored values the
+    markers' interval repair leaves out (`repair_intervals`)."""
     if hashes:
         ids = sorted(i for i in ids if i in hashes)
     asked = ids
@@ -96,6 +98,7 @@ async def reopen_held_facts(
             restore_id=restore_id,
             restored_at=restored_at,
             adapter_name=adapter_name,
+            unheld=unheld,
         )
     if hashes and asked:
         # A row revised or retired after the check above ran its own close before these
@@ -117,6 +120,7 @@ async def restate_facts(
     restore_id: str,
     restored_at: datetime,
     adapter_name: str = "row-restore",
+    unheld: frozenset[Any] = frozenset(),
 ) -> None:
     """Write the markers for the facts `held`, stated again at `restored_at`, and repair
     them, for `reopen_held_facts`."""
@@ -227,7 +231,9 @@ async def restate_facts(
     ]
     try:
         # The closes this restates against may still be pending mutations.
-        await repair_intervals(input, restated, ch=ch, at=restored_at, on_fly=True)
+        # An Undo names no value to leave out; a fallback names the open ones no row holds.
+        kept = {"unheld": unheld} if unheld else {}
+        await repair_intervals(input, restated, ch=ch, at=restored_at, on_fly=True, **kept)
     except TriplesRepairFailed as e:
         # Recorded by the caller with this id, for `finish_restated_repair` to finish.
         e.restore_id = restore_id
