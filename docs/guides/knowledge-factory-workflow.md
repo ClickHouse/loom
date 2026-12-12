@@ -24,6 +24,8 @@ The run does not exercise the following, and its result lists each under `covera
   `run --stage stewardship` exercises the extension `stewardship`,
   `run --stage skill` the extension `skills` and `run --stage required-suite` the
   extension `required_suite`
+- a namespace that requires independent review, which `run --stage review-policy`
+  exercises with the criterion `review_policy`
 - a report from two collections, which `run --case two-source` exercises with the
   extension `audience`
 - two definitions of one name that disagree, which `run --case dispute` exercises with
@@ -79,7 +81,7 @@ it is a usage error.
 
 `run --stage NAME` adds an opt-in stage of the case after its own stages and may be
 repeated; `run --help` lists them under each case. The default case has `stewardship`,
-`skill` and `required-suite`.
+`skill`, `required-suite` and `review-policy`.
 [Opt-in stages](knowledge-factory-cases.md#opt-in-stages) gives their order and what
 each does.
 
@@ -140,6 +142,7 @@ Three things to know before running:
 | `stewardship`    | all three          | Only with `--stage stewardship`: the curator's refused `stewardship.assign`, the reviewer's own, `stewardship.list`, a confirmed `stewardship.review` with the hash of the text read, `stewardship.get`, and the reporter's `memory.search` and `memory.get` of the definition ([Stewardship](knowledge-factory-cases.md#stewardship))                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `skill`          | all three          | Only with `--stage skill`: the curator's `skill.save` of a draft, its refused `skill.decide`, the reviewer's publish by the hash of the draft it read, the reporter's `context.pack`, a run that fetches the skill with a labelled `skill.get` and its `run.reliance`, the same for a second revision, and `skill.usage` ([Skill](knowledge-factory-cases.md#skill))                                                                                                                                                                                                                                                                                                                                                                                 |
 | `required-suite` | all three          | Only with `--stage required-suite`: the reviewer's `knowledge.suites.publish` of a required suite, the curator's `memory.set` of a proposal and of a second text over it, the reviewer's `memory.proposals`, `knowledge.suites.results` and `knowledge.suites.submit_results`, its four `memory.proposal_decide`, of which the last is admitted, and the reporter's `memory.get` and `memory.search` of the accepted note ([Required suite](knowledge-factory-cases.md#required-suite))                                                                                                                                                                                                                                                              |
+| `review-policy`  | all three          | Only with `--stage review-policy`: the curator's refused `namespace.register` with `review_policy`, the reviewer's own, `namespace.get`, the curator's `memory.set` of a new note, which is stored as a proposal, the reviewer's `memory.proposal_decide`, the curator's refused `memory.set` over the definition, and the reviewer's `memory.set`, which is served ([Review policy](knowledge-factory-cases.md#review-policy))                                                                                                                                                                                                                                                                                                                      |
 
 The numbers come from the fixture's numbers source on every run and are never saved as
 knowledge: no request of the example holds one of them.
@@ -227,7 +230,8 @@ record with `run.get` over HTTP as the reporter.
 | Deciding a proposal needs `admin` on the namespace          | Enforced: `memory.proposal_decide` answers 403 to a `writer`                                                                                                                                                                                                                                                                                                                                                  |                                                                                                                                                                                         |
 | A person other than the proposer accepts a proposal         | Enforced by `memory.proposal_decide` ([proposals](../features/memory/writing.md#proposals))                                                                                                                                                                                                                                                                                                                   | The reviewer cannot accept a note it proposed: 200 with nothing decided                                                                                                                 |
 | A proposal is not served                                    | Enforced: a `proposed` row is in no search result                                                                                                                                                                                                                                                                                                                                                             | The same search returns the row once it is accepted                                                                                                                                     |
-| A `writer` cannot change an active team row without review  | Enforced for a writer who is not a person where the namespace's `review_policy` is `independent`: a write, a promotion, a conflict settlement, a guide save, a rollback, a restore and a consolidation ([the review rule](../features/memory/writing.md#the-review-rule)); not enforced otherwise                                                                                                             | The example leaves the rule off: a limit, below                                                                                                                                         |
+| A `writer` cannot change an active team row without review  | Enforced for a writer who is not a person where the namespace's `review_policy` is `independent`: a write, a promotion, a conflict settlement, a guide save, a rollback, a restore and a consolidation ([the review rule](../features/memory/writing.md#the-review-rule)); not enforced otherwise                                                                                                             | `run --stage review-policy` turns the rule on and sends a service account's write of a new row and its write over the definition; a default run leaves the rule off: a limit, below     |
+| Setting the review policy needs `admin` on the namespace    | Enforced: `namespace.register` with `review_policy` answers 403 to a `writer`, and to a service account that holds `admin`: a person who administers the namespace sets it ([the review rule](../features/memory/writing.md#the-review-rule))                                                                                                                                                                 | `run --stage review-policy`: the curator's set is refused for its role. No token of the example is a service account that holds `admin`                                                 |
 | The approved definition stays served during review          | Yes while a plan awaits review: a correction writes no memory until its plan is accepted. No after an edit of the source row, which ends governance until the next approval                                                                                                                                                                                                                                   | Compares the search and the definitions list while the plan awaits review with those before it                                                                                          |
 | One investigation of the same inputs is one correction      | Enforced: an open of inputs its opener already has open answers that correction with `resumed: true` ([opening and resuming](../architecture/corrections.md#opening-and-resuming))                                                                                                                                                                                                                            | A new client of the curator opens the same inputs                                                                                                                                       |
 | A closed plan is final                                      | Enforced: a close with another plan answers 409 `PRECONDITION_FAILED`, and an accept of a `rejected` plan answers 409 with `plan_state`                                                                                                                                                                                                                                                                       | An edited candidate is a rejected plan and a next attempt                                                                                                                               |
@@ -483,6 +487,7 @@ means that it holds no count, not zero
 | `stale_source_refusal`, `duplicate_publication_guard`                                                | `--case correction`      |                                                                                                                                                                       |
 | `real_agent_run`                                                                                     | nothing yet              | `agent_runner`: an agent runner; does not gate                                                                                                                        |
 | `mcp_path`                                                                                           | `--transport mcp`        | does not gate                                                                                                                                                         |
+| `review_policy`                                                                                      | `--stage review-policy`  | does not gate                                                                                                                                                         |
 | `skills`                                                                                             | `--stage skill`          | does not gate                                                                                                                                                         |
 | `stewardship`                                                                                        | `--stage stewardship`    | does not gate                                                                                                                                                         |
 | `source_schema_check`                                                                                | nothing yet              | `registered_database_source`: a check of data-access guidance against a registered database source ([schema checks](../architecture/schema-checks.md)); does not gate |
@@ -493,11 +498,11 @@ means that it holds no count, not zero
 
 An entry reads exercised in a run that ran its checks. In any other run its `needs`
 names the flag that runs it, such as `--case correction` in a run of another case and
-`--transport mcp`, `--stage stewardship`, `--stage skill` or `--stage required-suite`
-in a default run without it, or the word for what is not built, the first word of the
-table's `Needs` cell. The
-example does not register a database source, so `source_schema_check` names one. Only
-the entries of the case `correction` gate `qualified`.
+`--transport mcp`, `--stage stewardship`, `--stage skill`, `--stage required-suite` or
+`--stage review-policy` in a default run without it, or the word for what is not built,
+the first word of the table's `Needs` cell. The example does not register a database
+source, so `source_schema_check` names one. Only the entries of the case `correction`
+gate `qualified`.
 
 `curation_pass` is the investigation as a recorded correction, and
 `interrupted_pass_retry` the open of the same inputs by a new client after the
@@ -526,6 +531,12 @@ required for a key of the team namespace: the acceptance of a proposal on that k
 held while its text has no results, a failed result or a passing result for other text,
 and is admitted once the exact text has a passing result. The opt-in stage
 [`required-suite`](knowledge-factory-cases.md#required-suite) runs it.
+
+`review_policy` is a team namespace that requires independent review
+([the review rule](../features/memory/writing.md#the-review-rule)): a service account's
+write of a new shared row is stored as a proposal, its write over the published
+definition is refused, and a person's write is stored as before. The opt-in stage
+[`review-policy`](knowledge-factory-cases.md#review-policy) runs it.
 
 `disputes` is a name that two definitions hold with different texts
 ([definitions that differ](../concepts/identities-and-namespaces.md#definitions-that-differ)):
@@ -620,6 +631,8 @@ On each surface:
   active team row without a proposal. Where the namespace's `review_policy` is
   `independent`, this holds for a person only: a service account's `memory.set` of a
   new shared key is stored as a proposal, and its write over a shared fact is refused.
+  `run --stage review-policy` turns the policy on and shows the server holding both
+  writes ([Review policy](knowledge-factory-cases.md#review-policy)).
 - **A service account can publish with `memory.promote`.** Loom requires `admin` for
   `memory.promote`, not a person, and not someone other than the author. The accept of
   a plan and the acceptance of a proposal require both.

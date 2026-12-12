@@ -270,6 +270,12 @@ CASES: dict[str, Case] = {
                 " has passing results",
                 "knowledge_factory_stage_required_suite.py",
             ),
+            # The last: it leaves the policy on, so no stage writes after it.
+            (
+                "review-policy",
+                "turn the review policy on and show the server holding a service account's writes",
+                "knowledge_factory_stage_review_policy.py",
+            ),
         ),
     ),
     "two-source": Case(
@@ -326,8 +332,8 @@ def _entry(kind: str, by: str = "", gates: bool = True, needs: str = "") -> dict
 # opens again, so `curation_pass` and `interrupted_pass_retry` are the loop's. The loop
 # edits the source document before an accept and accepts the applied plan a second
 # time, so `stale_source_refusal` and `duplicate_publication_guard` are too. `mcp_path`,
-# `skills`, `stewardship` and `required_suite` each name a flag of the default loop that
-# is no case's.
+# `review_policy`, `skills`, `stewardship` and `required_suite` each name a flag of the
+# default loop that is no case's.
 COVERAGE: dict[str, dict[str, Any]] = {
     "run_1": _entry("stage", LOOP),
     "report": _entry("stage", LOOP),
@@ -346,6 +352,7 @@ COVERAGE: dict[str, dict[str, Any]] = {
     "real_agent_run": _entry("criterion", gates=False, needs="agent_runner"),
     "mcp_path": _entry("criterion", OVER_MCP, gates=False),
     "two_source_report": _entry("criterion", TWO_SOURCE, gates=False),
+    "review_policy": _entry("criterion", "--stage review-policy", gates=False),
     "skills": _entry("extension", "--stage skill", gates=False),
     "stewardship": _entry("extension", "--stage stewardship", gates=False),
     "source_schema_check": _entry("extension", gates=False, needs="registered_database_source"),
@@ -1301,10 +1308,13 @@ class Factory:
 
     # ---- stage 1: setup --------------------------------------------------------------
 
-    async def register(self, role: str, namespace: str) -> Answer:
+    async def register(self, role: str, namespace: str, **more: Any) -> Answer:
+        """One registration of `namespace` with the run's marker, and `more` beside it.
+        A registration replaces the stored tags, so a stage that sets a field of the
+        namespace sends it through here: `cleanup` reads the marker from the tags."""
         about = {"owner_email": OWNER, "kind": "memory", "tags": [self.result["run"]["marker"]]}
         about["description"] = "Knowledge factory example run"
-        return await self.send(role, "namespace.register", namespace=namespace, **about)
+        return await self.send(role, "namespace.register", namespace=namespace, **about, **more)
 
     async def check_marker(self, role: str, namespace: str) -> None:
         """Record that `role` reads the namespace it registered with the run's marker."""

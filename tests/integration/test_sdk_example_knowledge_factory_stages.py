@@ -3,7 +3,10 @@ stage of the default loop: the stage's entry and checks, the default stages besi
 and the cleanup; then, for the stewardship stage, two reviews of the item sent at once,
 for the skill stage, ten runs that fetch the published skill at once, and for the
 required-suite stage, ten acceptances sent at once before any result exists and a
-passing and a failed result for one text submitted at once.
+passing and a failed result for one text submitted at once. The review-policy stage runs
+against a second server that requires sign-in, where the policy can be turned on: alone,
+with every other opt-in stage, and with forty writes of the curator sent while the
+reviewer turns the policy on.
 
 Skips without LOOM_BASE_URL."""
 
@@ -12,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
 from types import ModuleType
@@ -23,6 +27,7 @@ import pytest_asyncio
 
 from tests.integration._eventually import eventually
 from tests.integration._resources import past_rate_limit
+from tests.integration._spawn import loom_server
 from tests.integration.test_sdk_example_knowledge_factory import Setup
 from tests.knowledge_factory_example import OVERLAYS, comparable, load_example, overlaid
 
@@ -45,6 +50,18 @@ SENTINEL_KEY = "note/report-layout"
 SENTINEL = {"note": "The weekly account report shows each rate as a percent."}
 HELD = (0, False, "proposed", "checks_required")
 ADMITTED = (1, True, "active", "")
+# The stage that turns a namespace's review policy on. The server turns the policy on
+# only where it requires sign-in, so the stage's runs are sent to a second server.
+REVIEW_POLICY = "review-policy"
+# A test that starts that server: the Lite harness skips it while a second process on
+# its store cannot prove its session.
+SECOND_SERVER = pytest.mark.lite_zero_server_uuid
+# The curator's writes of new keys sent one after another while the policy turns on,
+# and how many of them are answered before the reviewer sends the set.
+WRITES_WHILE_TURNING_ON = 40
+WRITES_BEFORE_THE_SET = 10
+# The word every such note holds, which the reader then searches for.
+TURNING_ON_WORD = "turnstile"
 
 
 @pytest.fixture(scope="module")
@@ -57,15 +74,31 @@ def results(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return tmp_path_factory.mktemp("knowledge-factory-stages")
 
 
+@pytest.fixture(scope="module")
+def signed_in(control_plane_url: str) -> Iterator[str]:
+    """A second server on the same store that requires sign-in."""
+    posture = {"LOOM_AUTH_REQUIRED": "true", "LOOM_BACKGROUND_WORKERS": "off"}
+    with loom_server("kf-review-policy", posture) as url:
+        yield url
+
+
 def selecting(base: str, path: Path, name: str) -> Setup:
     return Setup(base, path, options=("--stage", name))
 
 
-@pytest.mark.parametrize("name", STAGES)
+@pytest.mark.parametrize(
+    "name",
+    [pytest.param(name, marks=SECOND_SERVER) if name == REVIEW_POLICY else name for name in STAGES],
+)
 async def test_the_stage_passes_against_a_live_server(
-    example: ModuleType, control_plane_url: str, results: Path, name: str
+    example: ModuleType,
+    control_plane_url: str,
+    results: Path,
+    name: str,
+    request: pytest.FixtureRequest,
 ) -> None:
-    setup = await selecting(control_plane_url, results / f"{name}.json", name).run(example)
+    base = request.getfixturevalue("signed_in") if name == REVIEW_POLICY else control_plane_url
+    setup = await selecting(base, results / f"{name}.json", name).run(example)
     result = setup.result
     assert setup.code == 0, [check for check in result["checks"] if not check["passed"]]
     opt_in = [stage for stage, _, _ in example.CASES[example.DEFAULT_CASE].opt_in]
@@ -315,3 +348,92 @@ async def test_two_results_for_one_text_sent_at_once_leave_one_state(
     assert (await read())["state"] == state
     row = await setup.call("reporter", "memory.get", agent="kf-curator", memory_key=key)
     assert row["status"] == ("active" if state == "satisfied" else "proposed")
+
+
+@SECOND_SERVER
+async def test_every_opt_in_stage_together_passes_against_a_live_server(
+    example: ModuleType, signed_in: str, results: Path
+) -> None:
+    names = [stage for stage, _, _ in example.CASES[example.DEFAULT_CASE].opt_in]
+    # A flag order that differs from the fixed order: the registry's, reversed.
+    typed = names[::-1]
+    assert len(names) > 1 and typed != names and names[-1] == REVIEW_POLICY
+    options = tuple(word for name in typed for word in ("--stage", name))
+    setup = await Setup(signed_in, results / "together.json", options=options).run(example)
+    result = setup.result
+    assert setup.code == 0, [check for check in result["checks"] if not check["passed"]]
+    assert result["stages_selected"] == names
+    assert [entry["stage"] for entry in result["stages"]] == [*example.STAGES, *names]
+    assert all(entry["status"] == "passed" for entry in result["stages"])
+    # The entries and the checks of the default stages equal those of a default run.
+    expected = json.loads((example.FIXTURE / "expected.json").read_text())["result"]
+    held, own = comparable(result), set(example.STAGES)
+    assert held["stages"][: len(example.STAGES)] == expected["stages"]
+    assert [check for check in held["checks"] if check["stage"] in own] == expected["checks"]
+    code, cleaned = await setup.cleanup(example)
+    assert code == 0 and cleaned["cleanup"] == "completed", cleaned["erasures"]
+
+
+@SECOND_SERVER
+async def test_writes_sent_while_the_policy_turns_on_are_held_after_its_answer(
+    example: ModuleType, signed_in: str, results: Path
+) -> None:
+    setup = Setup(signed_in, results / "turning-on.json")
+    about = {"owner_email": example.OWNER, "kind": "memory", "tags": [], "description": ""}
+    await setup.call("reviewer", "namespace.register", **about)
+    enough, answered = asyncio.Event(), asyncio.Event()
+    # Each write: its key, whether it was sent after the set's answer returned, and
+    # the status its own answer gave.
+    sent: list[tuple[str, bool, str]] = []
+
+    async def write(number: int) -> None:
+        key = f"note/turning-on-{number:02d}"
+        note = {"note": f"The {TURNING_ON_WORD} at gate {number} counts each visitor once."}
+        after = answered.is_set()
+        got = await past_rate_limit(
+            lambda: setup.send("curator", "memory.set", memory_key=key, value=note)
+        )
+        assert got.status_code == 200, got.text
+        sent.append((key, after, str(got.json()["status"])))
+
+    async def writes() -> None:
+        for number in range(WRITES_WHILE_TURNING_ON):
+            await write(number)
+            if len(sent) == WRITES_BEFORE_THE_SET:
+                enough.set()
+
+    async def turn_on() -> None:
+        # Once, while the curator's later writes are on their way.
+        await enough.wait()
+        got = await setup.call(
+            "reviewer", "namespace.register", **about, review_policy="independent"
+        )
+        assert got["review_policy"] == "independent"
+        answered.set()
+
+    await asyncio.gather(writes(), turn_on())
+    held = [key for key, after, _ in sent if after]
+    served = [key for key, after, status in sent if not after and status == "active"]
+    # Both sides of the answer hold writes: the first ten were answered before the set
+    # was sent, and the writer was still sending when its answer returned.
+    assert len(sent) == WRITES_WHILE_TURNING_ON and held
+    assert len(served) >= WRITES_BEFORE_THE_SET
+    # A write sent after the set's answer is a proposal, by its answer and by a read.
+    assert {status for _, after, status in sent if after} == {"proposed"}, sent
+    for key in held:
+        row = await setup.call("reporter", "memory.get", agent="kf-curator", memory_key=key)
+        assert (row["found"], row["status"]) == (True, "proposed"), key
+    # A write sent before it was stored one way or the other.
+    assert {status for _, after, status in sent if not after} <= {"active", "proposed"}, sent
+
+    async def found() -> list[str] | None:
+        query = {"query": TURNING_ON_WORD, **example.SEARCH, "top_k": 2 * len(sent)}
+        got = await past_rate_limit(lambda: setup.send("reporter", "memory.search", **query))
+        assert got.status_code == 200, got.text
+        keys = [hit["memory_key"] for hit in got.json()["results"]]
+        return keys if set(served) <= set(keys) else None
+
+    # The reader's search returns every note that was served before the set, and none
+    # that was sent after its answer.
+    keys = await eventually(found, max_wait=30, description="the served notes in the search")
+    assert not set(held) & set(keys)
