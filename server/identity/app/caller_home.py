@@ -104,28 +104,6 @@ async def _kinds_or_empty(org: str) -> dict[str, str]:
         return {}
 
 
-async def _deleted(org: str) -> frozenset[str]:
-    """The namespaces soft-deleted in `org` (`namespace_kinds.deleted`): a call that names
-    no namespace never lands in one, nor is told to pick one."""
-    try:
-        from server.identity.app import namespace_kinds
-
-        return await namespace_kinds.deleted(org)
-    except Exception:  # noqa: BLE001 — fail-open, as the kinds: nothing counts as deleted
-        return frozenset()
-
-
-def _skipping(deleted: frozenset[str], admits: Admits) -> Admits:
-    """`admits`, answering no on a namespace in `deleted`."""
-    if not deleted:
-        return admits
-
-    async def live(ns: str, role: Role) -> bool:
-        return ns not in deleted and await admits(ns, role)
-
-    return live
-
-
 async def default_namespace(auth: Any, org: str) -> str:
     """The namespace a call from `auth` that names none lands in
     (`default_and_readable`)."""
@@ -165,13 +143,18 @@ async def default_and_readable(
 
     home = home_subject(auth) or "you"
     try:
-        deleted = await _deleted(org)
+        from server.identity.app import namespace_kinds
+
+        deleted = await namespace_kinds.deleted(org)  # none when the directory is unreadable
         if settings.effective_identity_provider() == "single-user":
             claimed = [ns for ns in await readable_named_claims(auth, org) if ns not in deleted]
             fallback = "" if settings.default_namespace in deleted else settings.default_namespace
             return (claimed[0] if claimed else fallback), claimed
-        admits, extra = await _gate_view(auth, org, home)
-        admits = _skipping(deleted, admits)
+        gate, extra = await _gate_view(auth, org, home)
+
+        async def admits(ns: str, role: Role) -> bool:
+            return ns not in deleted and await gate(ns, role)
+
         named = [] if auth is None else named_claims(auth, org)
 
         async def readable() -> list[str]:  # asked at most once: first on the assistant

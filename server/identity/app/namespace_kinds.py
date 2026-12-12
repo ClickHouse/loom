@@ -50,8 +50,10 @@ def reset_cache() -> None:
 
 def forget(org: str) -> None:
     """Expire `org`'s snapshot in this process, after a write that soft-deleted a row: the
-    next read sees the row, and a read already under way caches nothing (`_read`). Other
-    processes see it within `_TTL_S`. A failed read still serves the expired snapshot."""
+    next read sees the row on any replica (`own_write_reads`), and a read already under way
+    caches nothing (`_read`). Other processes see it within `_TTL_S`, as every process sees
+    a row brought back, which only hides it longer. A failed read still serves the expired
+    snapshot."""
     hit = _cache.get(org)
     _cache[org] = (0.0, hit[1] if hit else Directory(configured_kinds(org)))
 
@@ -88,7 +90,7 @@ async def _read(org: str, *, fail_closed: bool = False) -> Directory:
     hit = _cache.get(org)
     if hit is not None and hit[0] > now:
         return hit[1]
-    from server.core.ch import get_client
+    from server.core.ch import get_client, own_write_reads
 
     client = get_client()
     if getattr(client, "_client", "absent") is None:
@@ -97,14 +99,15 @@ async def _read(org: str, *, fail_closed: bool = False) -> Directory:
             raise _unreadable()
         return Directory(configured_kinds(org))
     try:
-        rows = await client.query_all(
-            """
-            SELECT namespace, kind, active
-            FROM loom.namespaces FINAL
-            WHERE org = {org:String}
-            """,
-            params={"org": org},
-        )
+        with own_write_reads():  # a read after `forget` sees the delete on every replica
+            rows = await client.query_all(
+                """
+                SELECT namespace, kind, active
+                FROM loom.namespaces FINAL
+                WHERE org = {org:String}
+                """,
+                params={"org": org},
+            )
     except Exception as e:  # fail open (no kinds, no narrowing) unless the caller fails closed
         if fail_closed:
             raise _unreadable() from e

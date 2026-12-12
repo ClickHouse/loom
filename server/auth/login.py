@@ -15,9 +15,9 @@ A soft-deleted restricted namespace is named only to its admins (a live direct
 admin grant), who decide whether it comes back: every op that brings one back asks
 the gate at admin, which still needs the token's own role there. The name follows
 the grant alone, as for an active one, so a token minted later with re-read roles
-(an OAuth refresh) names what a fresh sign-in would. No fan-out or default reads a
-soft-deleted namespace (`namespace_kinds.deleted`), so the name serves only calls
-that address it."""
+(an OAuth refresh) names what a fresh sign-in would. No fan-out, default or
+dashboard listing takes in a soft-deleted namespace (`namespace_kinds.deleted`), so
+the name serves only calls that address it."""
 
 from __future__ import annotations
 

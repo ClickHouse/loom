@@ -158,6 +158,23 @@ def test_a_read_under_way_when_a_namespace_is_deleted_caches_nothing(
     assert directory.reads == 2
 
 
+def test_the_directory_read_sees_a_delete_on_every_replica(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The read after `forget` may land on a replica that has not seen the delete yet."""
+    import server.core.ch as ch
+
+    seen: list[bool] = []
+
+    class _Replicas(_Directory):
+        async def query_all(self, sql: str, params: dict[str, str]) -> list[dict[str, str]]:
+            seen.append(ch.sequential_reads_active())
+            return await super().query_all(sql, params)
+
+    monkeypatch.setattr(ch, "get_client", _Replicas)
+    monkeypatch.setattr(nk, "_cache", {})
+    asyncio.run(nk.kind_map(ORG))
+    assert seen == [True]
+
+
 def test_every_all_mine_leg_and_the_tool_call_the_fanout_resolver() -> None:
     from server.knowledge.app import conversations
     from server.knowledge.app import knowledge_search as knowledge

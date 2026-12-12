@@ -55,6 +55,11 @@ def _wire_namespaces(
 
     monkeypatch.setattr("server.identity.app.namespace_kinds.kind_map", _kinds)
 
+    async def _none_deleted(org):
+        return frozenset()
+
+    monkeypatch.setattr("server.identity.app.namespace_kinds.deleted", _none_deleted)
+
 
 @pytest.mark.asyncio
 async def test_a_reader_of_both_records_gets_both_bound_first(monkeypatch) -> None:
@@ -74,6 +79,19 @@ async def test_a_restricted_record_needs_its_own_grant(monkeypatch) -> None:
     )
     # reading the private repository does not open the restricted tracker record; the public one opens
     assert await fo.readable_tracker_namespaces(ORG, "", [], 4) == [PUB]
+
+
+@pytest.mark.asyncio
+async def test_the_sweep_passes_over_a_soft_deleted_record(monkeypatch) -> None:
+    _wire_namespaces(monkeypatch, readable={PRIV, PUB})
+
+    async def _deleted(org):
+        return frozenset({PRIV})
+
+    monkeypatch.setattr("server.identity.app.namespace_kinds.deleted", _deleted)
+    # a sign-in that administers it names it, yet only a check that names it reads it
+    assert await fo.readable_tracker_namespaces(ORG, "", [], 4) == [PUB]
+    assert await fo.readable_tracker_namespaces(ORG, "", [PRIV], 4) == [PRIV]
 
 
 @pytest.mark.asyncio

@@ -11,11 +11,14 @@ from typing import Any
 
 import pytest
 
-from server.auth.authz import identity_write
+from server.auth.authz import check_authorized, identity_write
+from server.auth.context import current_auth_var
+from server.auth.jwt import AuthInfo
 from server.auth.login import widen_with_restricted_grants
 from server.core.repo_base import _default_client
 from server.identity.app import namespace_kinds
 from server.identity.app.directory import IdentityDirectory
+from server.operations.base import Role
 from tests.integration._resources import unique_org
 
 # namespace -> (classification, active, ann's grant role, grant revoked)
@@ -98,3 +101,31 @@ async def test_a_delete_leaves_this_process_fanout_at_once(org: str) -> None:
     assert await directory.fanout_namespaces(org, ["s-live-admin"], "") == ["s-live-admin"]
     assert (await delete_namespace(org, "s-live-admin")).deleted
     assert await directory.fanout_namespaces(org, ["s-live-admin"], "") == []
+
+
+def _sign_in(org: str, claimed: list[str], role: Role) -> AuthInfo:
+    return AuthInfo(
+        subject="ann", org=org, namespaces=tuple(claimed), roles=(role,), is_service_account=False
+    )
+
+
+async def test_only_an_admin_reaching_sign_in_takes_the_deleted_namespace_back(org: str) -> None:
+    """The gate's own-role factor decides: the same claim and admin grant, as `org_admin`
+    and as `writer`."""
+    claimed = await widen_with_restricted_grants("ann", org, ["ann"])
+    await check_authorized(_sign_in(org, claimed, Role.ORG_ADMIN), Role.ADMIN, org, "r-gone-admin")
+    with pytest.raises(PermissionError):
+        await check_authorized(_sign_in(org, claimed, Role.WRITER), Role.ADMIN, org, "r-gone-admin")
+
+
+async def test_the_dashboard_list_offers_no_soft_deleted_namespace(org: str) -> None:
+    from server.identity.api.models import NamespaceListMineInput
+    from server.identity.app.namespace_membership import handle_namespace_list_mine
+
+    claimed = await widen_with_restricted_grants("ann", org, ["ann"])
+    token = current_auth_var.set(_sign_in(org, claimed, Role.ORG_ADMIN))
+    try:
+        out = await handle_namespace_list_mine(NamespaceListMineInput(org=org))
+    finally:
+        current_auth_var.reset(token)
+    assert sorted(r.namespace for r in out.rows) == ["ann", "r-live-viewer", "s-live-admin"]

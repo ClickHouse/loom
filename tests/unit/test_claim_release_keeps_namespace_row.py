@@ -70,6 +70,10 @@ def test_release_keeps_classification_and_every_other_column(
     monkeypatch.setattr(settings, "auth_required", False)
     fake = _FakeCH()
     monkeypatch.setattr(cr, "get_client", lambda: fake)
+    from server.identity.app import namespace_kinds
+
+    live = namespace_kinds.Directory({"vault": "code"})
+    monkeypatch.setitem(namespace_kinds._cache, "acme", (float("inf"), live))
 
     request = Request({"type": "http", "method": "POST", "path": "/", "headers": []})
     out = asyncio.run(
@@ -106,3 +110,5 @@ def test_release_keeps_classification_and_every_other_column(
         k: v for k, v in _ROW.items() if k not in changed
     }
     assert written["classification"] == "restricted"
+    # this process's fan-outs stop reading it at once: the kinds snapshot has expired
+    assert namespace_kinds._cache["acme"][0] == 0.0

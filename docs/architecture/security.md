@@ -767,13 +767,16 @@ delegated token never holds a grant above `writer` on one
 (`token_grants.restricted_grant_role`). The name follows the grant alone, never the role:
 an OAuth refresh or a dashboard sign-in re-reads the role after the claim was resolved, and
 names what a fresh sign-in would. The name serves calls that address it: no `all_mine`
-fan-out reads a soft-deleted namespace, and no call that names none lands in one (the
-default namespace, `memory.instructions_sync` without namespaces), so its admin can review
-it and bring it back without its memories reaching an agent's recall. Both read the
-namespace-kind directory (`namespace_kinds.deleted`), which fails open: while it cannot be
-read and no snapshot is cached, nothing counts as deleted, and a delete reaches the other
-replicas within 30 seconds. `code.search`'s tie-break still reads the file paths of the
-caller's recent memories in every namespace they may read.
+fan-out or `tracker.duplicate_check` sweep reads a soft-deleted namespace, no call that
+names none lands in one (the default namespace, `memory.instructions_sync` without
+namespaces), and `namespace.list_mine` does not list one, so the dashboard neither offers
+it nor opens on it unless a link names it. Its admin can review it and bring it back
+without its memories reaching an agent's recall. These read the namespace-kind directory
+(`namespace_kinds.deleted`), which fails open: while it cannot be read and no snapshot is
+cached, nothing counts as deleted. A delete or a claim release reaches the replica that
+served it at once and the others within 30 seconds, as a namespace brought back does.
+`code.search`'s tie-break still reads the file paths of the caller's recent memories in
+every namespace they may read.
 
 The org-admin routes that change who administers a namespace (`/v1/admin/namespace.adopt`,
 `/v1/admin/claim_release`) follow the same rule. On a restricted namespace where the

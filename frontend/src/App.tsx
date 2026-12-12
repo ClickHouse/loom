@@ -29,6 +29,7 @@ import {
   deepLinkNamespace,
   isCollectionName,
   isMemoryNamespace,
+  landableClaims,
   landingTarget,
   needsMemoryNamespace,
   needsNamespace,
@@ -530,7 +531,7 @@ export default function App() {
         const denied = linked !== null && !readable && !collectionLink ? linked : null;
         const opened = readable ? linked : null;
         const pick = opened ?? saved;
-        const reach = opened ? [opened] : claims;
+        const reach = opened ? [opened] : membershipRead ? landableClaims(claims, mine) : claims;
         // URL routing: an explicit path (e.g. /memories) always wins — the landing rule decides a
         // view only for the bare root. A deep link keeps its view; its namespace is the
         // default-namespace chain's answer, else the first reachable namespace of the
