@@ -40,6 +40,7 @@ class _Recorder:
     def __init__(self) -> None:
         self.inserts: list[tuple[str, Any]] = []
         self.executed: list[tuple[str, Any, Any]] = []
+        self.read: list[tuple[str, Any]] = []
 
     async def insert(self, table: str, rows: Any, settings: Any = None, **_: Any) -> None:
         self.inserts.append((table, settings))
@@ -48,7 +49,8 @@ class _Recorder:
         self.executed.append((" ".join(sql.split()), params, settings))
 
     async def query_one(self, sql: str, params: Any = None, **_: Any) -> Any:
-        return {"here": 1, "there": 1}
+        self.read.append((" ".join(sql.split()), params))
+        return {"here": 1, "there": 1, "ids": [7]}
 
 
 def _sources() -> dict[str, str]:
@@ -116,25 +118,30 @@ def test_no_statement_updates_the_text_of_loom_chunks() -> None:
 async def test_delete_versions_deletes_term_rows_then_chunk_rows_without_waiting() -> None:
     """Fails when a write that deletes its own chunks leaves their postings, deletes the
     chunk rows before the term rows (a chunk row gone while term rows remain says the
-    postings are gone), waits for either mutation in the request, or names a scope wider
-    than the org and namespace."""
+    postings are gone), waits for either mutation in the request, names a scope wider
+    than the org and namespace, or computes the versions' ids inside a delete, which
+    the oldest release Loom runs on refuses."""
     ch = _Recorder()
     await chunks_repo.delete_versions("o", "n", [("guide/setup", 41)], ch=ch)  # type: ignore[arg-type]
     chunk_delete, term_rows, chunk_rows = (sql for sql, _, _ in ch.executed)
     assert chunk_delete.startswith("DELETE FROM loom.chunks WHERE")
-    scope = "DELETE FROM loom.chunk_terms WHERE org = {org:String} AND namespace = {ns:String} AND"
-    ids = (
-        "version_id IN arrayMap(r -> sipHash64({ns:String}, r.1, r.2), "
-        "{rows:Array(Tuple(String, UInt64))}) SETTINGS lightweight_deletes_sync = 0"
+    versions = {"ns": "n", "rows": [("guide/setup", 41)]}
+    ids_read = (
+        "SELECT arrayMap(r -> sipHash64({ns:String}, r.1, r.2), "
+        "{rows:Array(Tuple(String, UInt64))}) AS ids"
     )
+    assert ch.read == [(ids_read, versions)]
+    scope = "DELETE FROM loom.chunk_terms WHERE org = {org:String} AND namespace = {ns:String} AND"
+    ids = "version_id IN {ids:Array(UInt64)} SETTINGS lightweight_deletes_sync = 0"
     assert term_rows == f"{scope} term != '' AND {ids}"
     assert chunk_rows == f"{scope} term = '' AND {ids}"
-    bound = {"org": "o", "ns": "n", "rows": [("guide/setup", 41)]}
-    assert [params for _, params, _ in ch.executed] == [bound] * 3
+    # The deletes name the ids the read answered.
+    bound = {"org": "o", "ns": "n", "ids": [7]}
+    assert [params for _, params, _ in ch.executed] == [{"org": "o", **versions}, bound, bound]
 
     ch = _Recorder()
     await chunks_repo.delete_versions("o", "n", [], ch=ch)  # type: ignore[arg-type]
-    assert ch.executed == []
+    assert ch.executed == [] and ch.read == []
 
 
 def _kept(tmp_path: Any, *chunks: str) -> clickhouse_local.KeptCH:

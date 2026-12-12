@@ -1,12 +1,14 @@
 """`loom.chunk_terms` on a real ClickHouse: the view writes a chunk's postings inside its
 insert, a retry completes a view write that failed, a refused view write fails the
-insert, an erasure in either scope and mode leaves no posting, and a version written
-again under another embedding model, or retired and restored, keeps its postings.
+insert, a write that deletes its own versions deletes their postings, an erasure in
+either scope and mode leaves no posting, and a version written again under another
+embedding model, or retired and restored, keeps its postings.
 
 A defect these fail on: an insert into loom.chunks that leaves the view setting to the
-server's profile, a retry that writes a posting twice, an erasure step that leaves a
-user's or a namespace's postings or reaches a neighbour's, and a delete or a restore
-that changes the postings of a version it did not remove.
+server's profile, a retry that writes a posting twice, a delete of postings the
+release refuses, an erasure step that leaves a user's or a namespace's postings or
+reaches a neighbour's, and a delete or a restore that changes the postings of a
+version it did not remove.
 
 Each test writes an org of its own, which the session purge removes. Skips without
 LOOM_CH_HOST; the restore case also needs LOOM_BASE_URL.
@@ -14,6 +16,7 @@ LOOM_CH_HOST; the restore case also needs LOOM_BASE_URL.
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from collections import Counter
 from collections.abc import AsyncIterator
@@ -251,6 +254,47 @@ async def test_a_refused_view_write_fails_the_chunk_insert(ch: CHClient) -> None
     assert await _postings(ch, org) == (
         _expected("docs", "guide/setup", 5, TEXTS) + _expected("moved", "guide/setup", 10, TEXTS)
     )
+
+
+async def _settled(ch: CHClient, org: str, expected: Counter[Posting]) -> Counter[Posting]:
+    """The org's postings once they are `expected`, or as they are a minute on: the
+    deletes of `delete_versions` are not waited for."""
+    for _ in range(240):
+        found = await _postings(ch, org)
+        if found == expected:
+            break
+        await asyncio.sleep(0.25)
+    return found
+
+
+async def test_a_write_s_delete_of_its_versions_deletes_their_postings(ch: CHClient) -> None:
+    """`chunks.delete_versions` removes the chunks and the postings of the versions it
+    is given; another version of a document, another document, and the same address
+    and version in another namespace keep theirs. Fails when the release refuses the
+    delete of postings (the oldest one takes no id set computed inside the delete): the
+    words, the address and the writer of a removed document would stay stored. Also
+    fails when the delete reaches a version it was not given."""
+    org = unique_org("terms-delete")
+    written = [
+        ("docs", "guide/setup", 1, TEXTS),
+        ("docs", "guide/setup", 2, ["zeta eta"]),
+        ("docs", "notes", 1, ["theta iota"]),
+        ("docs", "kept", 1, ["kappa lambda"]),
+        ("other", "guide/setup", 1, TEXTS),
+    ]
+    for namespace, uri, version, texts in written:
+        await chunks_repo.insert_chunks(_rows(org, namespace, uri, texts, version=version), ch=ch)
+    removed = [("guide/setup", 1), ("notes", 1)]
+    kept: Counter[Posting] = Counter()
+    for namespace, uri, version, texts in written:
+        if namespace != "docs" or (uri, version) not in removed:
+            kept += _expected(namespace, uri, version, texts)
+    assert kept < await _postings(ch, org)
+
+    await chunks_repo.delete_versions(org, "docs", removed, ch=ch)
+
+    assert await _chunks(ch, org) == 4
+    assert await _settled(ch, org, kept) == kept
 
 
 async def _erase(steps: Any, org: str, value: Any, purge: bool) -> int:
