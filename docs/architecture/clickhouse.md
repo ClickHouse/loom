@@ -733,7 +733,11 @@ flush never fails a request; a crash loses the queue.
   service by default, the column is stored without it. How to add the chain back is in
   [recommended settings](../operations/deployment.md#recommended-clickhouse-settings).
   Query vectors bind as `Array(Float32)`. A memory carries up to two vectors (value and
-  key), so at 3072 dimensions up to 12 KiB of vectors.
+  key), so at 3072 dimensions up to 12 KiB of vectors. clickhouse-connect formats a bound
+  list element by element in Python, 3.5 ms for 3,072 floats, on every statement that binds
+  it. Each embed a `memory.search` makes is therefore a `QueryVector` (`server/core/ch.py`):
+  the client builds its parameter text once, on the first statement that binds it, byte for
+  byte what the driver would build, and sends that text with every statement.
 - **One search reads a vector-similarity (HNSW) index.** Search is a `cosineDistance` scan
   over the rows the identity predicates leave: exact, or codes first and rescored where
   codes-first reads (below) apply. The bytes a read scans therefore grow with namespace
@@ -2243,7 +2247,9 @@ carries it (`server/core/schema/migrate.py`, `_stmt_experimental_settings`):
 
 A `vector_similarity` index is declared with no setting:
 `allow_experimental_vector_similarity_index` is obsolete and does nothing on ClickHouse
-26.4, the oldest release Loom runs on, and on the release CI tests.
+26.4, the oldest release Loom runs on, and on the release `latest` names. CI runs the
+integration cases marked `oldest_clickhouse` on both
+([the oldest release](../development/testing.md#integration-tests)).
 
 The two codec settings decide the vector layout, so the runner reads their `value`,
 `readonly`, `min`, `max` and `disallowed_values` from `system.settings` before it sends

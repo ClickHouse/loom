@@ -44,6 +44,8 @@ class KnowledgeGapsResult:
     # Namespaces that kept their last build: held, over the cost cap, consent unread, or
     # a build an erasure raced.
     kept: int = 0
+    # Namespaces that qualified but were past the cap: they wait for a later pass.
+    waiting: int = 0
 
 
 async def first_pass_due() -> bool:
@@ -51,7 +53,8 @@ async def first_pass_due() -> bool:
     than `knowledge_gaps_interval_seconds`: a daily pass would otherwise wait out the
     boot stagger on processes that live a few hours, and a restart must not rebuild what
     a pass just wrote."""
-    if not await gaps_store.namespaces_to_build(gaps_store.MISS_DAYS, 1, refused=()):
+    pairs, _ = await gaps_store.namespaces_to_build(gaps_store.MISS_DAYS, 1, refused=())
+    if not pairs:
         return False
     age = await gaps_store.seconds_since_last_build()
     return age is None or age >= settings.knowledge_gaps_interval_seconds
@@ -65,11 +68,18 @@ async def run_pass() -> KnowledgeGapsResult:
         return result
     with record_pass("knowledge_gaps") as rec:
         refused = await org_registry.work_refused()
-        pairs = []
+        pairs: list[tuple[str, str]] = []
         if refused is not None:  # None: a shut cell gate, nothing may be taken
-            pairs = await gaps_store.namespaces_to_build(
-                gaps_store.MISS_DAYS, settings.knowledge_gaps_max_namespaces, refused=refused
+            # An org with model calls off keeps its last build wherever there are groups to
+            # embed, so it would hold a front slot on every pass: it comes last. The pass
+            # still reaches it under the cap, for the steps that call no model.
+            pairs, total = await gaps_store.namespaces_to_build(
+                gaps_store.MISS_DAYS,
+                settings.knowledge_gaps_max_namespaces,
+                refused=refused,
+                last=sorted(await customer.switched_off_orgs()),
             )
+            result.waiting = total - len(pairs)
         for org, namespace in pairs:
             # A lost lease stops the pass: the new leader runs its own.
             pass_context.check_stop()
@@ -92,7 +102,12 @@ async def run_pass() -> KnowledgeGapsResult:
             else:
                 result.namespaces += 1
                 result.gaps += built
-        rec.outcome = {"namespaces": result.namespaces, "gaps": result.gaps, "kept": result.kept}
+        rec.outcome = {
+            "namespaces": result.namespaces,
+            "gaps": result.gaps,
+            "kept": result.kept,
+            "waiting": result.waiting,
+        }
     if not pairs:
         pass_context.mark_idle()
     return result

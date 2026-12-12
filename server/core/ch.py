@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import functools
 import logging
 import math
 import re
@@ -1105,6 +1106,37 @@ def _as_utc_instant(value: Any) -> Any:
     return value
 
 
+class QueryVector(list[float]):
+    """A query embedding whose parameter text the client builds once, on its first bind.
+    Never mutate one: the statements after that bind would send the old text."""
+
+    @functools.cached_property
+    def param_text(self) -> str:
+        return "[" + ", ".join(map(str, self)) + "]"
+
+
+class _ParamText:
+    """A parameter's finished text. The driver sends `str()` of a type it does not know; a
+    `str` it would escape character by character."""
+
+    __slots__ = ("text",)
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+
+    def __str__(self) -> str:
+        return self.text
+
+
+def driver_params(params: dict[str, Any] | None) -> dict[str, Any]:
+    """`params` as the driver gets them: each QueryVector as its text."""
+    if not params:
+        return {}
+    return {
+        k: _ParamText(v.param_text) if isinstance(v, QueryVector) else v for k, v in params.items()
+    }
+
+
 def _refusal(op_name: str, why: str, message: str) -> OverloadedError:
     """The 503 for a statement refused before it was sent, counted in `overloaded_total` and
     on the request, with a log line when one is due."""
@@ -1730,7 +1762,7 @@ class CHClient:
         async def _q(text: str) -> Any:
             res = await self._statement_client().query(
                 text,
-                parameters=params or {},
+                parameters=driver_params(params),
                 settings=statement_settings(text, settings, cls="read"),
                 **_reader_auth(),
             )
@@ -1792,7 +1824,7 @@ class CHClient:
         async def _q() -> bytes:
             return await self._statement_client().raw_query(
                 sql,
-                parameters=params or {},
+                parameters=driver_params(params),
                 settings=statement_settings(sql, settings, cls="read"),
                 **_reader_auth(),
             )
@@ -1824,7 +1856,7 @@ class CHClient:
             gen, client = int(self._generation), self.client
             stream = await client.raw_stream(
                 sql,
-                parameters=params or {},
+                parameters=driver_params(params),
                 settings=statement_settings(sql, settings, cls="read"),
                 **_reader_auth(),
             )
@@ -1875,7 +1907,7 @@ class CHClient:
             )
             res = await self._statement_client().command(
                 sql,
-                parameters=params or {},
+                parameters=driver_params(params),
                 settings=statement_settings(sql, extra, cls=cls),
                 **payload,
             )
