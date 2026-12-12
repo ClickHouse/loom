@@ -86,13 +86,13 @@ _RECEIVER_NOISE: frozenset[str] = frozenset(
 _OWN_CLASS = frozenset({"static", "self", "parent"})
 # a path joined to one of these is relative to the file's own directory
 _FILE_DIRS = frozenset({"__DIR__", "dirname(__FILE__)"})
-# a group's prefix repeats in every name it holds: a long prefix times many names is a copy
-# each
+# a group repeats its prefix in every name it holds, so a long prefix is copied once per name
 # not a setting: it bounds what a crafted file costs, and changing it changes the stored rows
 _MAX_USE_CHARS = 256
-# the PSR-4 guess tries a rung per segment under every base; no namespace runs this deep
-# not a setting, for the same reason as `_MAX_USE_CHARS`
-_MAX_NAME_SEGMENTS = 16
+# the paths one `use` name tries, nearest first; for a file 7 directories deep that is
+# every path with at most one leading segment dropped
+# not a setting: for the reason `_MAX_USE_CHARS` gives
+_MAX_CANDIDATES_PER_USE = 32
 
 _TYPE_KINDS: dict[str, str] = {
     "class_declaration": KIND_CLASS,
@@ -225,7 +225,8 @@ class _PhpWalk(LaneWalk):
             self.site(name, text, SITE_CALL, frame)
 
     def _use(self, node: Any) -> None:
-        """One specifier per imported name, its namespace prefix joined in a group
+        """One specifier per imported name, fully qualified (`\\App\\Models\\Order`), which
+        tells it from a `require` path, its namespace prefix joined in a group
         (`use App\\Models\\{Order, Line}`); a function or a constant's file is its
         namespace's, the name minus its last segment. A joined name of `_MAX_USE_CHARS` or
         more is dropped."""
@@ -246,7 +247,7 @@ class _PhpWalk(LaneWalk):
             name = self.text(clause.named_children[0])
             if len(prefix) + len(name) >= _MAX_USE_CHARS:
                 continue
-            fqn = (prefix + name).lstrip("\\")
+            fqn = "\\" + (prefix + name).lstrip("\\")
             if whole is not None or clause.child_by_field_name("type") is not None:
                 fqn = fqn.rpartition("\\")[0]
             if fqn:
@@ -260,7 +261,10 @@ class _PhpWalk(LaneWalk):
         if arg is None:
             return ""
         if arg.type != "binary_expression":
-            return self._literal(arg)
+            path = self._literal(arg)
+            # `\` starts a `use` name, and a path from a Windows drive's root names no
+            # repository file
+            return "" if path.startswith("\\") else path
         left = arg.child_by_field_name("left")
         if left is None or "".join(self.text(left).split()) not in _FILE_DIRS:
             return ""
@@ -283,7 +287,8 @@ def parse_php(path: str, source: bytes) -> ParsedFile:
     tree = bounded_parse.parse(_parser(), source)
     pf = ParsedFile(path=path, lang=LANG_PHP, tree=tree, source=source)
     walk = _PhpWalk(pf).run()
-    pf.symbols, pf.includes = walk.symbols, walk.includes
+    # a repeated specifier resolves once: every name of `use function P\{f, g}` is `P`
+    pf.symbols, pf.includes = walk.symbols, list(dict.fromkeys(walk.includes))
     return pf
 
 
@@ -299,23 +304,21 @@ def reference_sites(pf: ParsedFile) -> list[OwnedSite]:
 def _candidates(from_path: str, spec: str) -> list[str]:
     """The repository paths an include specifier may name, nearest first.
 
-    A path (`./x.php`, `lib/x.php`, `x.inc`) is joined to the file's directory when it
-    starts with `./` or `../`, else tried under the file's directory, each ancestor and the
-    root. A namespaced name (`App\\Models\\Order`) is PSR-4's file guessed without the
+    A path (`./x.php`, `lib/x.php`, `x.inc`, `helpers`) is joined to the file's directory
+    when it starts with `./` or `../`, else tried under the file's directory, each ancestor
+    and the root. A name (`\\App\\Models\\Order`) is PSR-4's file guessed without the
     autoload map: `App/Models/Order.php`, then with its first directory lower-cased
     (`app/Models/Order.php`), then the same with 1, 2 … leading segments dropped
     (`Models/Order.php`, `models/Order.php`, `Order.php`), each under the file's directory,
     each ancestor and the root. The most segments kept come first: the longer the path
-    that matches, the more of the name it confirms. A name holds neither `/` nor `.`; one
-    of more than `_MAX_NAME_SEGMENTS` segments names nothing."""
-    if "/" in spec or "." in spec:
+    that matches, the more of the name it confirms. A name tries the first
+    `_MAX_CANDIDATES_PER_USE` of these."""
+    if not spec.startswith("\\"):
         if spec.startswith(("./", "../")):
             rel = posixpath.normpath(posixpath.join(posixpath.dirname(from_path), spec))
             return [] if rel.startswith("..") else [rel]
         return [] if spec.startswith("/") else ancestor_candidates(from_path, spec)
     parts = [p for p in spec.split("\\") if p]
-    if len(parts) > _MAX_NAME_SEGMENTS:
-        return []
     bases = (*ancestor_dirs(from_path), "")
     out: dict[str, None] = {}
     for k in range(len(parts)):
@@ -325,6 +328,8 @@ def _candidates(from_path: str, spec: str) -> list[str]:
         for head in heads:
             tail = "/".join((head, *rest)) + ".php"
             out.update(dict.fromkeys(f"{base}/{tail}" if base else tail for base in bases))
+            if len(out) >= _MAX_CANDIDATES_PER_USE:
+                return list(out)[:_MAX_CANDIDATES_PER_USE]
     return list(out)
 
 

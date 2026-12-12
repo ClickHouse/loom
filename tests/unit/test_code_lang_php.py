@@ -18,7 +18,12 @@ from server.code.domain.extract import lang_php
 from server.code.domain.extract.edges_treesitter import Edge, extract_edges_and_misses
 from server.code.domain.extract.lane_units import bind_lane_sites
 from server.code.domain.extract.lang_detect import detect_by_extension
-from server.code.domain.extract.lang_php import parse_php, reference_sites, resolve_imports
+from server.code.domain.extract.lang_php import (
+    parse_php,
+    reference_sites,
+    resolve_imports,
+    wanted_paths,
+)
 from server.code.domain.extract.name_scope import gate_name_table, qualified_name_class
 from server.code.domain.extract.treesitter import ParsedFile, file_symbol_id
 
@@ -352,43 +357,45 @@ def test_group_use_expands_each_name() -> None:
         "app/Http/C.php",
         b"<?php\nuse App\\Models\\{Order, Line as L};\nuse \\App\\Support\\Money, Foo\\Bar;\n",
     )
+    # fully qualified: a `require` path never starts with `\`
     assert pf.includes == [
-        "App\\Models\\Order",
-        "App\\Models\\Line",
-        "App\\Support\\Money",
-        "Foo\\Bar",
+        "\\App\\Models\\Order",
+        "\\App\\Models\\Line",
+        "\\App\\Support\\Money",
+        "\\Foo\\Bar",
     ]
 
 
-def test_use_function_and_const_drop_the_last_segment() -> None:
+def test_use_function_and_const_drop_the_last_segment_and_a_repeat_is_kept_once() -> None:
     pf = parse_php(
         "app/C.php",
         b"<?php\nuse function App\\Support\\money;\nuse const App\\Support\\RATE;\n"
         b"use function App\\Text\\{slug, title};\nuse App\\{function f, Models\\Order};\n"
         b"use function strlen;\n",
     )
-    assert pf.includes == [
-        "App\\Support",
-        "App\\Support",
-        "App\\Text",
-        "App\\Text",
-        "App",
-        "App\\Models\\Order",
-    ]
+    assert pf.includes == ["\\App\\Support", "\\App\\Text", "\\App", "\\App\\Models\\Order"]
 
 
 def test_a_use_name_is_kept_while_it_stays_under_256_characters() -> None:
     fits, over = "A" * 250, "B" * 251
     src = f"<?php\nuse {fits}\\{{Cccc}};\nuse {over}\\{{Cccc}};\nuse {'D' * 255}, {'E' * 256};\n"
-    assert parse_php("a.php", src.encode()).includes == [f"{fits}\\Cccc", "D" * 255]
+    assert parse_php("a.php", src.encode()).includes == [f"\\{fits}\\Cccc", "\\" + "D" * 255]
 
 
-def test_a_name_of_more_than_16_segments_names_no_file() -> None:
-    path = "/".join(["A"] * 16) + ".php"
-    deep = "\\".join(["A"] * 16)
-    assert resolve_imports("x.php", [deep], {path}) == [path]
-    # the 17-segment name's second rung is the same path, but the name is refused whole
-    assert resolve_imports("x.php", [f"{deep}\\A"], {path}) == []
+def test_a_name_tries_its_first_32_paths() -> None:
+    # 16 directories and the root: `App/Models/Order.php` under each, then `app/…` under the
+    # nearest 15
+    path = "a/" * 16 + "C.php"
+    order = ["\\App\\Models\\Order"]
+    assert len(wanted_paths(path, order)) == 32
+    assert resolve_imports(path, order, {"App/Models/Order.php"}) == ["App/Models/Order.php"]
+    assert resolve_imports(path, order, {"a/a/app/Models/Order.php"}) == [
+        "a/a/app/Models/Order.php"
+    ]
+    assert resolve_imports(path, order, {"a/app/Models/Order.php", "app/Models/Order.php"}) == []
+    # a name has no segment limit of its own
+    deep = "/".join(["A"] * 40) + ".php"
+    assert resolve_imports("x.php", ["\\" + "\\".join(["A"] * 40)], {deep}) == [deep]
 
 
 def test_require_once_beside_the_file_resolves() -> None:
@@ -396,6 +403,7 @@ def test_require_once_beside_the_file_resolves() -> None:
         b"<?php\nrequire_once __DIR__ . '/../lib/helpers.php';\n"
         b"include_once(dirname(__FILE__) . '/config.php');\nrequire 'vendor/autoload.php';\n"
         b'require "views/$name.php";\n'
+        b"require '\\lib\\x.php';\n"
     )
     pf = parse_php("public/index.php", src)
     assert pf.includes == ["./../lib/helpers.php", "./config.php", "vendor/autoload.php"]
@@ -419,6 +427,10 @@ def test_a_bare_path_resolves_under_the_ancestors_and_a_dot_path_beside_the_file
         "public/admin/config.inc",
         "public/bootstrap.php",
     ]
+    # a path with no directory and no extension is a file of that name, not a class
+    src = b"<?php\nrequire 'helpers';\n"
+    assert _resolved("public/admin/index.php", src, {"public/admin/helpers.php"}) == []
+    assert _resolved("public/admin/index.php", src, {"public/helpers"}) == ["public/helpers"]
 
 
 def test_psr4_use_resolves_to_its_file() -> None:
@@ -449,7 +461,7 @@ def test_a_vendor_use_resolves_to_nothing() -> None:
 
 def test_a_vendor_use_names_a_file_named_after_its_last_segment() -> None:
     # the limit of guessing without the autoload map: the short name is a candidate too
-    vendor = ["Illuminate\\Database\\Eloquent\\Model"]
+    vendor = ["\\Illuminate\\Database\\Eloquent\\Model"]
     assert resolve_imports("app/Models/Order.php", vendor, {"app/Models/Model.php"}) == [
         "app/Models/Model.php"
     ]

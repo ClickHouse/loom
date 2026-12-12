@@ -49,7 +49,7 @@ _NO_LANE = "not a lane that replaced a text reading (csharp, php, kotlin, swift)
 @pytest.mark.parametrize(
     ("value", "refused"),
     [
-        ("php", "php: this build has no parser for it; nothing to re-read"),
+        ("swift", "swift: this build has no parser for it; nothing to re-read"),
         ("csharp,dart", f"dart: {_NO_LANE}"),
         ("python", f"python: {_NO_LANE}"),
         (",", "name at least one language"),

@@ -204,13 +204,15 @@ every definition, such as a Gradle script's top level, calls from no unit.
 A PHP `use` resolves to the file PSR-4 would load, guessed without the autoload map:
 `App\Models\Order` is `App/Models/Order.php` or `app/Models/Order.php`, then
 `Models/Order.php` and `Order.php`, each under the importing file's directory, its
-ancestors and the root. A class from a package the repository does not hold resolves to
-nothing, unless a file named after the end of its name (`Model.php` for
-`Illuminate\Database\Eloquent\Model`) is in the importing file's directory or an ancestor;
-then the edge names that file. A `require` or `include` of a literal path resolves beside
-the file when it starts with `./` or `../` or is joined to `__DIR__`, and under the same
-directories otherwise. PHP names bind as written, though PHP itself reads function and
-class names whatever their case.
+ancestors and the root, nearest first. A name tries the first 32 of these paths, so from
+a file deep in the tree the guess may stop short of the root. A class from a package the
+repository does not hold resolves to nothing, unless a file named after the end of its
+name (`Model.php` for `Illuminate\Database\Eloquent\Model`) is in the importing file's
+directory or an ancestor; then the edge names that file. A `require` or `include` of a
+literal path resolves beside the file when it starts with `./` or `../` or is joined to
+`__DIR__`, and under the same directories otherwise; `require 'helpers'` names a file
+called `helpers`, not `helpers.php`. PHP names bind as written, though PHP itself reads
+function and class names whatever their case.
 
 **After upgrading** to a build with a new language lane, files indexed before the lane
 existed stay text until re-read. Run

@@ -232,6 +232,14 @@ def _php_parse(text: str) -> object:
     return parse_php("a.php", text.encode()).includes
 
 
+def _php_deep_uses(text: str) -> object:
+    """A file 32 directories deep: its group's names, none of them in the namespace."""
+    from server.code.domain.extract.lang_php import parse_php, resolve_imports
+
+    path = "a/" * 32 + "a.php"
+    return resolve_imports(path, parse_php(path, text.encode()).includes, set())
+
+
 def _edges(
     path: str, table_size: int = 0, context: dict[str, object] | None = None, own: bool = False
 ) -> Callable[[str], object]:
@@ -452,11 +460,16 @@ WALKS: list[tuple[str, Callable[[str], object], Callable[[int], str]]] = [
     ("typescript-imports", _wanted("typescript"), _numbered("./m{}\n")),
     ("rust-uses", _wanted("rust"), _numbered("crate::m{}\n")),
     ("rust-long-use", _wanted("rust"), _run("", "a::")),
-    ("php-long-use", _wanted("php"), _run("", "A\\")),
+    ("php-long-use", _wanted("php"), _run("\\", "A\\")),
     (
         "php-long-use-prefix",
         _php_parse,
         lambda n: "<?php use " + "A\\" * (n // 6) + "A\\{" + _numbered("B{},")(n // 2) + "C};\n",
+    ),
+    (
+        "php-deep-group-uses",
+        _php_deep_uses,
+        lambda n: "<?php use " + "A\\" * 15 + "{" + _numbered("B{},")(n // 2) + "C};\n",
     ),
     ("go-imports", _wanted("go"), _numbered("m/p{}\n")),
     ("proto-imports", _wanted("proto"), _numbered("p{}.proto\n")),
@@ -534,6 +547,9 @@ WALKS: list[tuple[str, Callable[[str], object], Callable[[int], str]]] = [
     ("cmake-same-named-links", _cmake_links, _run("", "a")),
 ]
 _WALK_N = 100_000
+# The walks also held under BOUND_S at 4N: a cost per name that a file repeats is linear
+# at any size, so the growth alone does not bound it
+BOUNDED_WALKS = frozenset({"php-deep-group-uses"})
 
 
 def walk_cost(
