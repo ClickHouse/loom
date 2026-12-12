@@ -45,6 +45,18 @@ _TABLES = (
     "memory_refusals",
     "erasure_requests",
     "shared",
+    # and the rest of what `loom erasure-re-verify --purge` counts in a user's scope
+    "working_memory",
+    "session_summaries",
+    "entity_summaries",
+    "memory_records",
+    "memory_record_fields",
+    "memory_record_conflicts",
+    "conversations",
+    "conversation_threads",
+    "conversation_embeddings",
+    "context_blobs",
+    "chunks",
     # A tombstone row is stamped with its namespace's retention, read from these two.
     "namespaces",
     "org_retention",
@@ -220,17 +232,17 @@ async def test_the_user_steps_and_a_clear_mutate_replicated_tables(
     _seed(raw, db, org)
 
     # the user's chunk and the summary's
-    assert await steps_memory.tombstone_memory_chunks_by_user(org, USER, ch=ch) == 2
-    assert await steps_graph.tombstone_source_links_by_user(org, USER, ch=ch) == 2
+    assert await steps_memory.delete_memory_chunks_by_user(org, USER, ch=ch) == 2
+    assert await steps_graph.delete_source_links_by_user(org, USER, ch=ch) == 2
     # the triple, the edge and the community, then the user's and the summary's row links,
     # the user's entity type and two key links
     assert await steps_graph.delete_graph_links_by_user(org, USER, ch=ch) == 8
     # the summary's shared copy and its search row, then the user's and the summary's
     # history
-    assert await steps_memory.tombstone_shared_embeddings_by_user(org, USER, ch=ch) == 1
-    assert await steps_memory.tombstone_shared_by_user(org, USER, ch=ch) == 1
+    assert await steps_memory.delete_shared_embeddings_by_user(org, USER, ch=ch) == 1
+    assert await steps_memory.delete_shared_by_user(org, USER, ch=ch) == 1
     assert await steps_memory.delete_memory_versions_by_user(org, USER, ch=ch) == 2
-    assert await steps_memory.tombstone_documents_by_user(org, USER, ch=ch) == 1
+    assert await steps_memory.delete_documents_by_user(org, USER, ch=ch) == 1
     counts = await bulk_tombstone_scope(org=org, namespace=NS, user_id=USER, ch=ch)
     assert counts == {"loom.memory": 1, "loom.memory_embeddings": 1, "locked_skipped": 1}
 
@@ -334,7 +346,57 @@ async def test_a_user_with_chunks_and_no_memory_keys_binds_an_empty_slice(
         " parent_memory_key, chunk_index, content, embedding)"
         f" SELECT '{org}', '{NS}', 'a', '{USER}', 's1', 'k1', 0, 'chunk', {_VECTOR}"
     )
-    assert await steps_memory.tombstone_memory_chunks_by_user(org, USER, ch=ch) == 1
+    assert await steps_memory.delete_memory_chunks_by_user(org, USER, ch=ch) == 1
+
+
+async def test_the_purge_of_what_an_older_saga_stamped_binds_its_keys(
+    raw: Any, db: str, ch: Any
+) -> None:
+    """`loom erasure-re-verify --purge` deletes a user's rows an older build's saga stamped,
+    found through the user's keys and record ids, which it binds as the steps do."""
+    from datetime import datetime
+
+    from server.erasure.store import stamped
+
+    org = unique_org("erasure-repl")
+    stamp, cut = "'2026-01-01 00:00:00'", datetime(2026, 1, 2)
+    record = str(uuid.uuid4())
+    raw.command(
+        f"INSERT INTO {db}.memory (org, namespace, agent, user_id, session_id, memory_key,"
+        f" version, memory_id, tombstoned_at) SELECT '{org}', '{NS}', 'a', '{USER}', 's1',"
+        f" 'k1', 1, generateUUIDv4(), {stamp}"
+    )
+    # the user's chunk under the legacy '-' and its source link, found by the user's key
+    raw.command(
+        f"INSERT INTO {db}.memory_chunks (org, namespace, agent, user_id, session_id,"
+        " parent_memory_key, chunk_index, content, embedding, tombstoned_at)"
+        f" SELECT '{org}', '{NS}', 'a', '-', '-', 'k1', 0, 'chunk', {_VECTOR}, {stamp}"
+    )
+    raw.command(
+        f"INSERT INTO {db}.memory_belief_sources (org, namespace, memory_key, tombstoned_at)"
+        f" VALUES ('{org}', '{NS}', 'k1', {stamp})"
+    )
+    # the user's record and its field, found by the record's id
+    raw.command(
+        f"INSERT INTO {db}.memory_records (org, namespace, memory_key, record_id, user_id,"
+        f" version, tombstoned_at) VALUES ('{org}', '{NS}', 'k1', '{record}', '{USER}', 1,"
+        f" {stamp})"
+    )
+    raw.command(
+        f"INSERT INTO {db}.memory_record_fields (org, namespace, field_name, record_id,"
+        f" version, tombstoned_at) VALUES ('{org}', '{NS}', 'city', '{record}', 1, {stamp})"
+    )
+    found = await stamped.count_stamped(org, "user_id", USER, before=cut, ch=ch)
+    assert {t: n for t, n in found.items() if n} == {
+        "loom.memory": 1,
+        "loom.memory_chunks": 1,
+        "loom.memory_belief_sources": 1,
+        "loom.memory_records": 1,
+        "loom.memory_record_fields": 1,
+    }
+    assert await stamped.delete_stamped(org, "user_id", USER, before=cut, ch=ch) == 5
+    found = await stamped.count_stamped(org, "user_id", USER, before=cut, ch=ch)
+    assert sum(found.values()) == 0
 
 
 async def test_a_clear_past_one_mutations_worth_of_locks_keeps_every_locked_row_live(

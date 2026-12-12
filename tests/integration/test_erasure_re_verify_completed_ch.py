@@ -1,7 +1,10 @@
 """`loom erasure-re-verify --completed-since` against ClickHouse: a saga a previous
 build completed without erasing a table this build added (rolling-upgrades rule 14)
 leaves orphan row links, and a read receipt can land after any saga's census. Only
-those are deleted. Data written after the erasure finished is not touched."""
+those are deleted. Data written after the erasure finished is not touched.
+
+`--purge`: a saga an older build completed by stamping its scope's rows leaves them in
+the tables; those stamped by its census are deleted, and what was written since stays."""
 
 from __future__ import annotations
 
@@ -87,10 +90,16 @@ def _memory_row(org: str, key: str, memory_id: str, **over: Any) -> dict[str, An
 
 
 async def _completed_saga(
-    org: str, requested_at: datetime, verified_at: datetime, *, user_id: str = ""
+    org: str,
+    requested_at: datetime,
+    verified_at: datetime,
+    *,
+    user_id: str = "",
+    stamped: bool = False,
 ) -> str:
     """A saga of the namespace, or with `user_id` of that user, completed with every step
-    checkpointed and a clean census that finished at `verified_at`."""
+    checkpointed and a clean census that finished at `verified_at`; with `stamped`, as an
+    older build that stamped its rows recorded it."""
     from server.erasure.api.erasure import ErasureRequestInput
     from server.erasure.app.saga import checkpoint, request_row_template
     from server.erasure.app.saga_steps import NAMESPACE_STEPS, USER_STEPS
@@ -109,14 +118,16 @@ async def _completed_saga(
         )
     erasure_id = str(uuid.uuid4())
     done = [name for name, _ in (USER_STEPS if user_id else NAMESPACE_STEPS)] + ["verify.residue"]
+    row = request_row_template(
+        erasure_id=erasure_id,
+        input=request,
+        actor="itest",
+        requested_at=requested_at,
+        attempts=1,
+    )
+    row["purge"] = not stamped
     await checkpoint(
-        row=request_row_template(
-            erasure_id=erasure_id,
-            input=request,
-            actor="itest",
-            requested_at=requested_at,
-            attempts=1,
-        ),
+        row=row,
         status="completed",
         steps_completed=done,
         current_step=len(done),
@@ -156,6 +167,14 @@ async def _receipt_keys(ch: Any, org: str) -> set[str]:
         params={"org": org},
     )
     return {str(r["item_key"]) for r in rows}
+
+
+async def _memory_keys(ch: Any, org: str) -> set[str]:
+    """Every row's key, a stamped one too: what a delete took is gone."""
+    rows = await ch.query_all(
+        "SELECT memory_key FROM loom.memory WHERE org = {org:String}", params={"org": org}
+    )
+    return {str(r["memory_key"]) for r in rows}
 
 
 def _args(org: str, erasure_id: str, since: datetime) -> argparse.Namespace:
@@ -361,3 +380,102 @@ async def test_a_users_late_receipts_go_and_later_reads_stay(
 
     args.resume = False
     assert await hygiene._re_verify_run(ch, args) == 0
+
+
+def _purge_args(org: str, erasure_id: str) -> argparse.Namespace:
+    args = _args(org, erasure_id, datetime(1970, 1, 1))
+    args.purge, args.completed_since = True, None
+    return args
+
+
+async def test_purge_deletes_what_an_older_namespace_saga_stamped(
+    ch: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The rows the saga stamped by its census go; a row written since, live or stamped
+    by its own writer later, stays."""
+    from server.cli import hygiene
+
+    org = unique_org("re-verify")
+    recorded, verified = _recorded_and_verified()
+    erasure_id = await _completed_saga(org, recorded, verified, stamped=True)
+    stamp = verified - timedelta(seconds=30)
+    await ch.insert(
+        "loom.memory",
+        [
+            _memory_row(org, "erased", str(uuid.uuid4()), tombstoned_at=stamp),
+            _memory_row(org, "later", str(uuid.uuid4()), tombstoned_at=None),
+            _memory_row(
+                org,
+                "deleted-later",
+                str(uuid.uuid4()),
+                tombstoned_at=verified + timedelta(seconds=30),
+            ),
+            _memory_row(
+                org, "elsewhere", str(uuid.uuid4()), namespace="other", tombstoned_at=stamp
+            ),
+        ],
+    )
+    kept = {"later", "deleted-later", "elsewhere"}
+    args = _purge_args(org, erasure_id)
+    # Read-only: the stamped row is counted, and nothing is deleted.
+    assert await hygiene._re_verify_run(ch, args) == 1
+    assert 'stamped by the census 1 {"memory": 1}' in capsys.readouterr().out
+    assert await _memory_keys(ch, org) == kept | {"erased"}
+
+    args.resume = True
+    assert await hygiene._re_verify_run(ch, args) == 0
+    assert "    deleted 1; left 0\n" in capsys.readouterr().out
+    assert await _memory_keys(ch, org) == kept
+    assert await _live_memory(ch, org, "later") == 1
+
+    args.resume = False
+    assert await hygiene._re_verify_run(ch, args) == 0
+
+
+async def test_purge_deletes_what_an_older_user_saga_stamped(
+    ch: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from server.cli import hygiene
+
+    org = unique_org("re-verify")
+    user = f"user-{uuid.uuid4().hex[:12]}"
+    recorded, verified = _recorded_and_verified()
+    erasure_id = await _completed_saga(org, recorded, verified, user_id=user, stamped=True)
+    stamp = verified - timedelta(seconds=30)
+    await ch.insert(
+        "loom.memory",
+        [
+            _memory_row(org, "erased", str(uuid.uuid4()), user_id=user, tombstoned_at=stamp),
+            # the user writes again after the erasure
+            _memory_row(org, "later", str(uuid.uuid4()), user_id=user, tombstoned_at=None),
+            # another user's row, stamped by a delete of their own
+            _memory_row(org, "another-user", str(uuid.uuid4()), tombstoned_at=stamp),
+        ],
+    )
+    kept = {"later", "another-user"}
+    args = _purge_args(org, erasure_id)
+    assert await hygiene._re_verify_run(ch, args) == 1
+    assert 'stamped by the census 1 {"memory": 1}' in capsys.readouterr().out
+
+    args.resume = True
+    assert await hygiene._re_verify_run(ch, args) == 0
+    assert "    deleted 1; left 0\n" in capsys.readouterr().out
+    assert await _memory_keys(ch, org) == kept
+
+
+async def test_purge_leaves_a_saga_this_build_ran_alone(ch: Any) -> None:
+    from server.cli import hygiene
+
+    org = unique_org("re-verify")
+    recorded, verified = _recorded_and_verified()
+    erasure_id = await _completed_saga(org, recorded, verified)
+    stamp = verified - timedelta(seconds=30)
+    # a row its writer deleted before the erasure, which this build's saga would have
+    # deleted: not the --purge pass's to judge
+    await ch.insert(
+        "loom.memory", [_memory_row(org, "soft", str(uuid.uuid4()), tombstoned_at=stamp)]
+    )
+    args = _purge_args(org, erasure_id)
+    args.resume = True
+    assert await hygiene._re_verify_run(ch, args) == 0
+    assert await _memory_keys(ch, org) == {"soft"}

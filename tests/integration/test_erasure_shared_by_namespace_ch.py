@@ -58,7 +58,7 @@ async def test_a_namespace_erasure_deletes_the_namespaces_shared_rows() -> None:
     before = await census.table_residue(org, "namespace", "team")
     assert before["loom.shared"] == 2
 
-    assert await steps_memory.tombstone_shared_by_namespace(org, "team") == 2
+    assert await steps_memory.delete_shared_by_namespace(org, "team") == 2
     after = await census.table_residue(org, "namespace", "team")
     assert after["loom.shared"] == 0
     assert await _count_all(org, "team") == 0
@@ -70,7 +70,7 @@ async def test_a_namespace_list_erasure_deletes_each_listed_namespaces_shared_ro
     org = unique_org("erase-shared-list")
     rows = [_shared(org, ns) for ns in ("a", "b", "kept")]
     await get_client().insert("loom.shared", rows)
-    assert await steps_memory.tombstone_shared_by_namespace(org, ["a", "b"]) == 2
+    assert await steps_memory.delete_shared_by_namespace(org, ["a", "b"]) == 2
     listed = await census.table_residue(org, "namespace", ["a", "b"])
     assert listed["loom.shared"] == 0
     kept = await census.table_residue(org, "namespace", "kept")
@@ -86,7 +86,7 @@ async def test_an_erasure_deletes_the_namespaces_shared_rows_demoted_ones_includ
         _shared(org, "other"),
     ]
     await get_client().insert("loom.shared", rows)
-    await steps_memory.tombstone_shared_by_namespace(org, ["team"])
+    await steps_memory.delete_shared_by_namespace(org, ["team"])
     residue = await census.table_residue(org, "namespace", ["team"])
     assert residue["loom.shared"] == 0
     assert await _count_all(org, "team") == 0

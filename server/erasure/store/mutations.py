@@ -288,16 +288,16 @@ async def kill_mutation(table: str, mutation_id: str, *, ch: _CHClient | None = 
     )
 
 
-# An erasure's delete of a WIDE table is a lightweight DELETE, not a part rewrite.
-# `ALTER TABLE … DELETE` rewrites every column of every part the predicate
-# touches and rebuilds its skip indexes (a minute per mutation on a large
-# `memory_embeddings`). `DELETE FROM` writes only the
-# `_row_exists` mask: the rows vanish from every read (FINAL included) at
-# once and the bytes leave at the part's next merge
-# (`vertical_merge_optimize_lightweight_delete`). The narrow tables keep the
-# mutation: their rewrite is cheap and their bytes matter less.
-# `read_receipts` is narrow but large, and one reader's rows sit in every monthly
-# part, so a mutation rewrites the whole table for one erasure.
+# An erasure's delete of a wide or large table is a lightweight DELETE, not a part rewrite.
+# `ALTER TABLE … DELETE` rewrites every column of every part the predicate touches and
+# rebuilds its skip indexes (a minute per mutation on a large `memory_embeddings`).
+# `DELETE FROM` writes only the `_row_exists` mask: the rows vanish from every read (FINAL
+# included) at once and the bytes leave at the part's next merge or the reclaim worker's
+# `APPLY DELETED MASK`. One user's rows sit in every monthly part of a large table
+# (`read_receipts`, `memory`, `conversations`), so a mutation there rewrites most of the
+# table for one erasure, where the mask writes one column per touched part, as the tombstone
+# an erasure once stamped did. The narrow tables keep the mutation: their rewrite is cheap.
+# No table here may carry a projection (tests/unit/test_clickhouse_mutation_inventory.py).
 LIGHTWEIGHT_PURGE_TABLES: frozenset[str] = frozenset(
     {
         "loom.read_receipts",
@@ -314,6 +314,24 @@ LIGHTWEIGHT_PURGE_TABLES: frozenset[str] = frozenset(
         "loom.embedding_cache",
         "loom.instance_transfer_parts",  # rows of up to 4 MiB of a bundle's tar
         "loom.instance_transfers",  # a deleted transfer's older versions
+        # the tables an erasure once tombstoned
+        "loom.memory",
+        "loom.shared",
+        "loom.working_memory",
+        "loom.documents",
+        "loom.conversations",
+        "loom.conversation_threads",
+        "loom.context_blobs",
+        "loom.memory_records",
+        "loom.memory_record_fields",
+        "loom.memory_record_conflicts",
+        "loom.memory_belief_sources",
+        "loom.memory_chunk_sources",
+        "loom.entity_summaries",
+        "loom.entity_canonical_map",
+        "loom.operator_edges",
+        "loom.conflict_allowlist",
+        "loom.memory_categories",
     }
 )
 

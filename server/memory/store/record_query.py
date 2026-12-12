@@ -205,7 +205,7 @@ _SERVED_AS_OF = (
 )
 
 # The records whose field rows pass every term. A record's field rows are written once,
-# with it; only an erasure tombstones them.
+# with it, and only an erasure removes them.
 _FIELDS_PASS = """r.record_id IN (
         SELECT f.record_id FROM loom.memory_record_fields AS f FINAL
         WHERE f.org = {org:String} AND f.namespace = {ns:String}

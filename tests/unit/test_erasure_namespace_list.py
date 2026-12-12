@@ -52,26 +52,26 @@ class _CH:
 
 async def test_a_list_in_ns_becomes_one_in_predicate_for_count_and_mutation() -> None:
     ch = _CH()
-    n = await memory_steps.tombstone_memory_by_namespace("o", ["lme-a", "lme-b"], ch=ch)
+    n = await memory_steps.delete_memory_by_namespace("o", ["lme-a", "lme-b"], ch=ch)
     assert n == 3
     csql, cparams = ch.queries[0]
     msql, mparams = ch.commands[0]
     assert "namespace IN {ns:Array(String)}" in csql and "namespace = {ns:String}" not in csql
     assert "namespace IN {ns:Array(String)}" in msql
     assert cparams["ns"] == ["lme-a", "lme-b"] and mparams["ns"] == ["lme-a", "lme-b"]
-    assert "ALTER TABLE loom.memory DELETE WHERE" in msql  # deleted, as for one namespace
+    assert "DELETE FROM loom.memory WHERE" in msql  # deleted, as for one namespace
 
 
 async def test_a_single_namespace_keeps_the_equality_predicate() -> None:
     ch = _CH()
-    await memory_steps.tombstone_memory_by_namespace("o", "lme-a", ch=ch)
+    await memory_steps.delete_memory_by_namespace("o", "lme-a", ch=ch)
     assert "namespace = {ns:String}" in ch.queries[0][0]
     assert ch.queries[0][1]["ns"] == "lme-a"
 
 
 async def test_a_wide_table_is_deleted_lightweight_and_a_narrow_one_by_mutation() -> None:
     ch = _CH()
-    await memory_steps.tombstone_embeddings_by_namespace("o", ["a", "b"], ch=ch)
+    await memory_steps.delete_embeddings_by_namespace("o", ["a", "b"], ch=ch)
     await memory_steps.delete_memory_versions_by_namespace("o", ["a", "b"], ch=ch)
     assert ch.commands[0][0].lstrip().startswith("DELETE FROM loom.memory_embeddings")
     assert ch.commands[1][0].startswith("ALTER TABLE loom.memory_versions DELETE WHERE")
@@ -292,7 +292,7 @@ async def test_run_mutation_submits_async_with_a_tag_and_polls_system_mutations(
 
 async def test_count_then_mutate_still_returns_the_count_and_skips_the_alter_at_zero() -> None:
     ch = _CH(count=0)
-    n = await memory_steps.tombstone_memory_by_namespace("o", ["lme-a"], ch=ch)
+    n = await memory_steps.delete_memory_by_namespace("o", ["lme-a"], ch=ch)
     assert n == 0 and ch.commands == [] and ch.polls == []
 
 
@@ -394,12 +394,12 @@ async def test_saga_dispatch_reads_external_from_scope_value(monkeypatch) -> Non
 
 async def test_an_erasure_counts_and_deletes_tombstoned_rows_too() -> None:
     ch = _CH()
-    await memory_steps.tombstone_memory_by_namespace("o", ["lme-a"], ch=ch)
+    await memory_steps.delete_memory_by_namespace("o", ["lme-a"], ch=ch)
     csql, _ = ch.queries[0]
     msql, _ = ch.commands[0]
     assert "tombstoned_at" not in csql and "tombstoned_at" not in msql
     assert " FINAL" not in csql
-    assert "ALTER TABLE loom.memory DELETE WHERE" in msql
+    assert "DELETE FROM loom.memory WHERE" in msql
 
 
 async def test_the_entity_graph_is_deleted_by_namespace() -> None:
@@ -440,11 +440,6 @@ async def test_the_census_counts_every_row_not_only_live_ones() -> None:
     assert ch.queries and all(
         "tombstoned_at IS NULL" not in q[0] and " FINAL" not in q[0] for q in ch.queries
     )
-    # the rows a read serves, which `loom erasure-re-verify --purge` checks for
-    ch2 = _CH(count=0)
-    await erasure_census.table_residue("o", "namespace", ["lme-a"], ch=ch2, live_only=True)
-    memory = next(q for q, _ in ch2.queries if "FROM loom.memory " in q + " ")
-    assert "FROM loom.memory FINAL" in memory and "tombstoned_at IS NULL" in memory
 
 
 # ---------------------------------------------------------------------------

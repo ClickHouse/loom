@@ -923,8 +923,8 @@ async def test_chunk_provenance_and_rollup_statements_pass_the_analyzer(ch_clien
 
     ch = _KeysCH()
     await erasure_census.residue_census("o", "user_id", "alice", ch=ch, spellings=["alice"])  # type: ignore[arg-type]
-    await graph_steps.tombstone_source_links_by_user("o", "alice", ch=ch)  # type: ignore[arg-type]
-    await graph_steps.tombstone_source_links_by_namespace("o", ["a", "b"], ch=ch)  # type: ignore[arg-type]
+    await graph_steps.delete_source_links_by_user("o", "alice", ch=ch)  # type: ignore[arg-type]
+    await graph_steps.delete_source_links_by_namespace("o", ["a", "b"], ch=ch)  # type: ignore[arg-type]
     links = [(sql, p) for sql, p in ch.calls if "loom.memory_chunk_sources" in sql]
     assert len(links) >= 3, [sql[:80] for sql, _ in links]
     statements += links
@@ -1490,8 +1490,8 @@ async def test_uncounted_table_erasure_statements_pass_the_analyzer(ch_client, m
     ch = _One()
     ns = ["a", "b"]
     for fn in (
-        ledger_steps.tombstone_conversations_by_namespace,
-        ledger_steps.tombstone_context_blobs_by_namespace,
+        ledger_steps.delete_conversations_by_namespace,
+        ledger_steps.delete_context_blobs_by_namespace,
         ledger_steps.delete_memory_exposures_by_namespace,
         ledger_steps.delete_search_trace_log_by_namespace,
         ledger_steps.delete_code_search_trace_by_namespace,
@@ -1499,15 +1499,15 @@ async def test_uncounted_table_erasure_statements_pass_the_analyzer(ch_client, m
         ledger_steps.delete_memory_drops_by_namespace,
         ledger_steps.delete_learnings_queue_by_namespace,
         ledger_steps.delete_agent_runs_by_namespace,
-        ledger_steps.tombstone_curation_by_namespace,
+        ledger_steps.delete_curation_by_namespace,
         ledger_steps.delete_consolidation_runs_by_namespace,
         ledger_steps.delete_projection_failures_by_namespace,
         graph_steps.delete_entity_graph_by_namespace,
     ):
         await fn("o", ns, ch=ch)  # type: ignore[arg-type]
     for fn in (
-        ledger_steps.tombstone_conversations_by_user,
-        ledger_steps.tombstone_context_blobs_by_user,
+        ledger_steps.delete_conversations_by_user,
+        ledger_steps.delete_context_blobs_by_user,
         ledger_steps.delete_memory_exposures_by_user,
         ledger_steps.delete_code_search_trace_by_user,
         ledger_steps.delete_events_by_user,

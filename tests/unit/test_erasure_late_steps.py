@@ -39,19 +39,22 @@ class _StubCH:
 
 
 def _tables(ch: _StubCH) -> list[str]:
-    return [
-        sql.split("ALTER TABLE")[1].split()[0] for sql, _ in ch.commands if "ALTER TABLE" in sql
-    ]
+    """The table each `ALTER TABLE` or lightweight `DELETE FROM` names, in order."""
+    words = [" ".join(sql.split()).split() for sql, _ in ch.commands]
+    return [w[2] for w in words if w[:2] in (["ALTER", "TABLE"], ["DELETE", "FROM"])]
 
 
 def test_conversations_step_deletes_three_tables() -> None:
     ch = _StubCH()
-    n = asyncio.run(ledger_steps.tombstone_conversations_by_namespace("o", ["a", "b"], ch=ch))
+    n = asyncio.run(ledger_steps.delete_conversations_by_namespace("o", ["a", "b"], ch=ch))
     assert n == 3
-    # conversation_embeddings is on the lightweight list: DELETE FROM, not ALTER
-    assert _tables(ch) == ["loom.conversations", "loom.conversation_threads"]
-    lw = [sql for sql, _ in ch.commands if sql.lstrip().startswith("DELETE FROM")]
-    assert len(lw) == 1 and "loom.conversation_embeddings" in lw[0]
+    # all three are on the lightweight list: DELETE FROM, not ALTER
+    assert _tables(ch) == [
+        "loom.conversations",
+        "loom.conversation_threads",
+        "loom.conversation_embeddings",
+    ]
+    assert all(sql.lstrip().startswith("DELETE FROM") for sql, _ in ch.commands)
     # every row, a tombstoned one too, counted without FINAL
     assert all(" FINAL" not in sql and "tombstoned_at" not in sql for sql, _ in ch.counts)
     for sql, params in ch.commands:
@@ -61,7 +64,7 @@ def test_conversations_step_deletes_three_tables() -> None:
 
 def test_conversations_user_scope_uses_the_user_column() -> None:
     ch = _StubCH()
-    asyncio.run(ledger_steps.tombstone_conversations_by_user("o", "alice", ch=ch))
+    asyncio.run(ledger_steps.delete_conversations_by_user("o", "alice", ch=ch))
     assert len(ch.commands) == 3
     for sql, params in ch.commands:
         assert "user_id = {uid:String}" in sql and params["uid"] == "alice"
@@ -174,19 +177,19 @@ def test_the_agent_runs_step_drops_the_runs_claims_too() -> None:
 
 def test_curation_step_deletes_three_tables() -> None:
     ch = _StubCH()
-    asyncio.run(ledger_steps.tombstone_curation_by_namespace("o", "ns", ch=ch))
+    asyncio.run(ledger_steps.delete_curation_by_namespace("o", "ns", ch=ch))
     assert _tables(ch) == [
         "loom.operator_edges",
         "loom.conflict_allowlist",
         "loom.memory_categories",
     ]
-    assert all(" ".join(sql.split()).split()[3] == "DELETE" for sql, _ in ch.commands)
+    assert all(sql.lstrip().startswith("DELETE FROM") for sql, _ in ch.commands)
 
 
 def test_context_blobs_are_deleted_in_both_scopes() -> None:
     ch = _StubCH()
-    asyncio.run(ledger_steps.tombstone_context_blobs_by_namespace("o", "ns", ch=ch))
-    asyncio.run(ledger_steps.tombstone_context_blobs_by_user("o", "alice", ch=ch))
+    asyncio.run(ledger_steps.delete_context_blobs_by_namespace("o", "ns", ch=ch))
+    asyncio.run(ledger_steps.delete_context_blobs_by_user("o", "alice", ch=ch))
     assert _tables(ch) == ["loom.context_blobs", "loom.context_blobs"]
     assert (
         "namespace = {ns:String}" in ch.commands[0][0]

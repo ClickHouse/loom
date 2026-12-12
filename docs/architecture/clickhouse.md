@@ -1709,11 +1709,11 @@ adds one to `loom.knowledge.lexical_tie_group` under `resolution`: `none` (case 
 ## Deletes and mutations
 
 Loom deletes memory by writing a tombstone version (`tombstoned_at` set, every other column
-carried). It is visible to the next `FINAL` read, keeps prior versions in
-`memory_versions`. Only automatic retirement without permanent refusal has a restore window. Physical removal is for erasure
-with `purge=true`, stale vector caches, runner state, the supersession rows
-`knowledge.restore` removes, the retired chunk versions of imported documents, and an
-instance transfer's stored bundle and older versions.
+carried). It is visible to the next `FINAL` read, keeps prior versions in `memory_versions`.
+Only automatic retirement without permanent refusal has a restore window. Physical removal
+is for erasure, stale vector caches, runner state, the supersession rows `knowledge.restore`
+removes, the retired chunk versions of imported documents, and an instance transfer's stored
+bundle and older versions.
 
 - **`knowledge.restore`** runs a lightweight `DELETE FROM loom.chunk_supersessions` for the
   rows one delete wrote: the document's `source_uri`, the ingestions of its revision and
@@ -1895,12 +1895,15 @@ instance transfer's stored bundle and older versions.
   fold, and there is nothing to repair. The usage events remain authoritative; the
   totals are their sum.
 
-- **Erasure deletes** remove rows. On
-  `erasure/store/mutations.py::LIGHTWEIGHT_PURGE_TABLES` (vector, chunk, summary and
-  evidence tables, and read receipts) an erasure uses lightweight `DELETE FROM`, which
-  writes only the row mask: rows vanish from every read at once and bytes leave at the
-  next merge. Narrow tables keep `ALTER TABLE … DELETE`. The saga polls each mutation by
-  an embedded tag, and a residue census checks the result.
+- **Erasure deletes** remove rows. On `erasure/store/mutations.py::LIGHTWEIGHT_PURGE_TABLES`
+  (the memory, document, conversation, record, vector, chunk, summary and evidence tables,
+  and read receipts) an erasure uses lightweight `DELETE FROM`, which writes only the row
+  mask: rows vanish from every read at once and bytes leave at the next merge or when
+  `erasure_reclaim` applies the mask. A user's rows sit in every monthly part of most of
+  these tables, so an `ALTER TABLE … DELETE` would rewrite all of them for one erasure,
+  where the mask writes one column, as the tombstone an erasure once stamped did. Narrow
+  tables keep `ALTER TABLE … DELETE`. The saga polls each mutation by an embedded tag, and a
+  residue census checks the result.
 - **A refused knowledge write's own chunks**: under the Postgres authority, a write
   refused because an erasure removed the document it was built from deletes the chunk
   rows it inserted (lightweight `DELETE FROM loom.chunks` by source and version,

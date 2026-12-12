@@ -131,9 +131,9 @@ async def test_supersede_chunks_no_final(by: str) -> None:
     ch = StubCH()
     ch.query_one_returns.append({"n": 2})
     if by == "namespace":
-        await memory_steps.supersede_chunks_by_namespace("clickhouse", "ns", ch=ch)
+        await memory_steps.delete_chunks_by_namespace("clickhouse", "ns", ch=ch)
     else:
-        await memory_steps.supersede_chunks_by_user("clickhouse", "alice", ch=ch)
+        await memory_steps.delete_chunks_by_user("clickhouse", "alice", ch=ch)
     sel_sql, _ = ch.query_one_calls[0]
     assert "FROM loom.chunks" in sel_sql
     assert "FROM loom.chunks FINAL" not in sel_sql
@@ -147,7 +147,7 @@ async def test_entity_canonical_map_by_namespace_deletes() -> None:
     ch = StubCH()
     ch.query_one_returns.append({"n": 2})
 
-    await memory_steps.tombstone_entity_canonical_map_by_namespace(
+    await memory_steps.delete_entity_canonical_map_by_namespace(
         "clickhouse",
         "ns",
         ch=ch,
@@ -158,7 +158,7 @@ async def test_entity_canonical_map_by_namespace_deletes() -> None:
     assert "namespace = {ns:String}" in sel_sql
     assert sel_params["ns"] == "ns"
     mut_sql, _ = ch.execute_calls[0]
-    assert "ALTER TABLE loom.entity_canonical_map DELETE" in " ".join(mut_sql.split())
+    assert " ".join(mut_sql.split()).startswith("DELETE FROM loom.entity_canonical_map WHERE")
 
 
 @pytest.mark.asyncio
@@ -211,14 +211,14 @@ async def test_working_memory_by_user_deletes() -> None:
     ch = StubCH()
     ch.query_one_returns.append({"n": 1})
 
-    await memory_steps.tombstone_working_memory_by_user("clickhouse", "alice", ch=ch)
+    await memory_steps.delete_working_memory_by_user("clickhouse", "alice", ch=ch)
 
     sel_sql, sel_params = ch.query_one_calls[0]
     assert "FROM loom.working_memory" in sel_sql and "FINAL" not in sel_sql
     assert "user_id = {uid:String}" in sel_sql
     assert sel_params["uid"] == "alice"
     mut_sql, _ = ch.execute_calls[0]
-    assert "ALTER TABLE loom.working_memory DELETE" in " ".join(mut_sql.split())
+    assert " ".join(mut_sql.split()).startswith("DELETE FROM loom.working_memory WHERE")
 
 
 @pytest.mark.asyncio
@@ -226,7 +226,7 @@ async def test_working_memory_by_namespace_deletes() -> None:
     ch = StubCH()
     ch.query_one_returns.append({"n": 1})
 
-    await memory_steps.tombstone_working_memory_by_namespace(
+    await memory_steps.delete_working_memory_by_namespace(
         "clickhouse",
         "ns",
         ch=ch,
@@ -237,7 +237,7 @@ async def test_working_memory_by_namespace_deletes() -> None:
     assert "namespace = {ns:String}" in sel_sql
     assert sel_params["ns"] == "ns"
     mut_sql, _ = ch.execute_calls[0]
-    assert "ALTER TABLE loom.working_memory DELETE" in " ".join(mut_sql.split())
+    assert " ".join(mut_sql.split()).startswith("DELETE FROM loom.working_memory WHERE")
 
 
 @pytest.mark.asyncio
@@ -258,7 +258,7 @@ async def test_insert_request_checkpoint_writes_to_erasure_requests() -> None:
 
 
 @pytest.mark.asyncio
-async def test_tombstone_shared_by_user_uses_arrayexists_on_promoted_from() -> None:
+async def test_delete_shared_by_user_uses_arrayexists_on_promoted_from() -> None:
     """Shared rows store source provenance in promoted_from as
     `org/namespace/agent/user_id/session_id/memory_key` strings. The
     user-erasure cascade must find any shared row whose array contains
@@ -266,7 +266,7 @@ async def test_tombstone_shared_by_user_uses_arrayexists_on_promoted_from() -> N
     splitByChar('/', x)[4]."""
     ch = StubCH()
     ch.query_one_returns.append({"n": 2})
-    n = await memory_steps.tombstone_shared_by_user("clickhouse", "alice", ch=ch)
+    n = await memory_steps.delete_shared_by_user("clickhouse", "alice", ch=ch)
     assert n == 2
     sel_sql, sel_params = ch.query_one_calls[0]
     assert "FROM loom.shared" in sel_sql and "FINAL" not in sel_sql
@@ -274,24 +274,24 @@ async def test_tombstone_shared_by_user_uses_arrayexists_on_promoted_from() -> N
     assert "splitByChar('/', x)[4]" in sel_sql
     assert sel_params["uid"] == "alice"
     assert sel_params["org"] == "clickhouse"
-    # ALTER DELETE fires
+    # the lightweight delete fires
     mut_sql, _ = ch.execute_calls[0]
-    assert "ALTER TABLE loom.shared DELETE" in " ".join(mut_sql.split())
-    assert "mutations_sync = 0" in mut_sql
+    assert " ".join(mut_sql.split()).startswith("DELETE FROM loom.shared WHERE")
+    assert "lightweight_deletes_sync = 0" in mut_sql
 
 
 @pytest.mark.asyncio
-async def test_tombstone_shared_by_user_zero_count_short_circuits() -> None:
+async def test_delete_shared_by_user_zero_count_short_circuits() -> None:
     """No matching shared rows → no ALTER fires."""
     ch = StubCH()
     ch.query_one_returns.append({"n": 0})
-    n = await memory_steps.tombstone_shared_by_user("clickhouse", "bob", ch=ch)
+    n = await memory_steps.delete_shared_by_user("clickhouse", "bob", ch=ch)
     assert n == 0
     assert ch.execute_calls == []
 
 
 @pytest.mark.asyncio
-async def test_tombstone_shared_embeddings_by_user_names_each_namespace_with_its_key() -> None:
+async def test_delete_shared_embeddings_by_user_names_each_namespace_with_its_key() -> None:
     """Shared embeddings don't carry user_id directly (sentinel
     agent='_shared'); the cascade reads the (namespace, key) pairs of the shared rows
     promoted from the user, then deletes the shared embeddings of those pairs
@@ -299,7 +299,7 @@ async def test_tombstone_shared_embeddings_by_user_names_each_namespace_with_its
     ch = StubCH()
     ch.reads.append(("FROM loom.shared FINAL", [{"namespace": "team-a", "memory_key": "k1"}]))
     ch.query_one_returns.append({"n": 2})
-    await memory_steps.tombstone_shared_embeddings_by_user(
+    await memory_steps.delete_shared_embeddings_by_user(
         "clickhouse",
         "alice",
         ch=ch,
@@ -422,10 +422,10 @@ async def test_a_user_erasure_deletes_the_memory_rows_after_the_steps_that_read_
     assert "loom.llm_response_cache" in cache[0] and cache[1]["keys"] == ["t"]
     assert "loom.memory_ask_precedents" in precedents[0]
     assert "DELETE FROM loom.code_answers" in code[0] and code[1]["keys"] == ["t"]
-    assert memory.startswith("ALTER TABLE loom.memory DELETE WHERE")
+    assert memory.startswith("DELETE FROM loom.memory WHERE")
     assert "{pairs:Array(Tuple(String, String))}" in memory
     assert memory_params["pairs"] == [("ns", "src:k1")]
-    assert own.startswith("ALTER TABLE loom.memory DELETE WHERE")
+    assert own.startswith("DELETE FROM loom.memory WHERE")
     assert "user_id = {uid:String}" in own and own_params["uid"] == "alice"
 
     # a census residue on loom.memory reopens it
@@ -481,13 +481,23 @@ async def test_the_delete_of_a_wide_table_is_a_lightweight_delete() -> None:
     ch = StubCH()
     ch.query_one_returns.append({"n": 3})
     await erasure_mutations.delete_scoped(
-        "loom.working_memory",
+        "loom.memory_code_links",
         org="o",
         scope_where="namespace = {ns:String}",
         params={"ns": "bench-1"},
         ch=ch,
     )
-    assert "ALTER TABLE loom.working_memory DELETE" in " ".join(ch.execute_calls[0][0].split())
+    assert "ALTER TABLE loom.memory_code_links DELETE" in " ".join(ch.execute_calls[0][0].split())
+
+
+@pytest.mark.parametrize(
+    "table", ["loom.memory", "loom.shared", "loom.documents", "loom.conversations"]
+)
+def test_a_table_an_erasure_once_tombstoned_takes_a_lightweight_delete(table: str) -> None:
+    """A user's rows sit in every monthly part of these tables: an `ALTER … DELETE`
+    would rewrite every column of each part, where the mask writes one column, as
+    the tombstone did."""
+    assert table in erasure_mutations.LIGHTWEIGHT_PURGE_TABLES
 
 
 @pytest.mark.asyncio

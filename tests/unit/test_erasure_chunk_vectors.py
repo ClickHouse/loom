@@ -157,8 +157,8 @@ def test_the_step_follows_the_chunk_step_in_both_scopes_and_owns_its_census_row(
         is saga_steps._step_drop_chunk_vectors_by_ns
     )
     (row,) = [s for s in erasure_census._CENSUS if s.table == "loom.chunk_vectors"]
-    # every row counts, in both scopes, and a plain MergeTree is never read FINAL
-    assert (row.live, row.user_pred, row.final) == ("1", UID, False)
+    # every row counts, in both scopes
+    assert row.user_pred == UID
     assert (row.ns_step, row.user_step) == ("chunk_vectors.drop", "chunk_vectors.drop")
     for scope in ("namespace", "user_id"):
         assert erasure_census.step_owners(scope)["chunk_vectors.drop"] == ("loom.chunk_vectors",)

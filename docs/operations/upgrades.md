@@ -731,10 +731,10 @@ Upgrading to the first release after 1.4 does not roll: it is
 23. Moving to a build whose every erasure deletes its scope's rows: once the newer build
     serves alone, a roll forward after a rollback included, run
     `loom erasure-re-verify --purge` and then `loom erasure-re-verify --purge --resume`
-    ([rolling upgrades](../architecture/rolling-upgrades.md), rule 212). An older build
+    ([rolling upgrades](../architecture/rolling-upgrades.md), rule 213). An older build
     tombstoned the rows of an erasure that did not ask for `purge`, and of every
     single-namespace erasure, so the rows' content stayed in the tables. The run counts
-    what each such saga's scope still holds and deletes it through the saga's own steps
+    the rows each such saga stamped and deletes them, and nothing written since
     ([maintenance](./maintenance.md#erasure)).
 
 While a migration applies, the old build keeps serving: every migration is additive.

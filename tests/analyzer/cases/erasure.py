@@ -131,7 +131,7 @@ async def _census_and_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.erasure.store import health as erasure_health
     from server.erasure.store import ledger as erasure_ledger
     from server.erasure.store import mutations as erasure_mutations
-    from server.erasure.store import steps_graph, steps_ledgers
+    from server.erasure.store import stamped, steps_graph, steps_ledgers
 
     scope_value: Any = (
         ["n", "n2"]
@@ -141,10 +141,10 @@ async def _census_and_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     scope_type = "user_id" if c["scope"] == "user_id" else "namespace"
     spellings = ["alice"] if scope_type == "user_id" else None
     await erasure_census.residue_census(ORG, scope_type, scope_value, ch=ch, spellings=spellings)
-    # the rows a read serves, which `loom erasure-re-verify --purge` counts
-    await erasure_census.table_residue(
-        ORG, scope_type, scope_value, ch=ch, spellings=spellings, live_only=True
-    )
+    cut = datetime(2026, 1, 1)
+    # what an older build's saga stamped, which `loom erasure-re-verify --purge` deletes
+    await stamped.count_stamped(ORG, scope_type, scope_value, before=cut, ch=ch)
+    await stamped.delete_stamped(ORG, scope_type, scope_value, before=cut, ch=ch)
     from server.erasure.store import steps_pg
 
     names = scope_value if isinstance(scope_value, list) else [scope_value]
@@ -153,7 +153,6 @@ async def _census_and_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         ORG, None if by_user else names, "alice" if by_user else None, ch=ch
     ):
         pass
-    cut = datetime(2026, 1, 1)
     await steps_graph.count_orphan_row_links(ORG, scope_type, scope_value, verified_at=cut, ch=ch)
     await steps_graph.delete_orphan_row_links(ORG, scope_type, scope_value, verified_at=cut, ch=ch)
     # The receipt step as a re-verify of a completed erasure bounds it, and its count.

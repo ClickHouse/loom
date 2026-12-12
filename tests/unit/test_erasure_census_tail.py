@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -20,6 +21,7 @@ from server.erasure.store import census as erasure_census
 from server.erasure.store import health as erasure_health
 from server.erasure.store import ledger as erasure_ledger
 from server.erasure.store import mutations as erasure_mutations
+from server.erasure.store import stamped as stamped_rows
 from server.erasure.store import steps_graph as graph_steps
 from server.erasure.store import steps_ledgers as ledger_steps
 from server.erasure.store import steps_memory as memory_steps
@@ -624,8 +626,6 @@ def test_the_stuck_scan_reads_the_ledgers_reason() -> None:
 def test_entity_vectors_is_in_the_census_for_both_scopes() -> None:
     assert "loom.entity_vectors" in erasure_census.census_tables("namespace")
     assert "loom.entity_vectors" in erasure_census.census_tables("user_id")
-    live = {s.table: s.live for s in erasure_census._CENSUS}["loom.entity_vectors"]
-    assert live == "tombstoned_at IS NULL"  # the boost's own predicate; FINAL follows from it
     # every table an erasure deletes lightweight and reads by namespace is counted
     for t in erasure_mutations.LIGHTWEIGHT_PURGE_TABLES - {
         "loom.chunks",
@@ -633,6 +633,7 @@ def test_entity_vectors_is_in_the_census_for_both_scopes() -> None:
         "loom.code_summaries",
         "loom.conversation_embeddings",
         "loom.embedding_cache",  # deleted org-wide, uncounted: traffic refills it
+        "loom.entity_canonical_map",  # an alias map with no memory content, step only
         "loom.instance_transfer_parts",  # dropped with its transfer, counted by its org rows
         "loom.instance_transfers",
     }:
@@ -1784,86 +1785,112 @@ def _purge_args(*, resume: bool) -> argparse.Namespace:
     )
 
 
-def _purge_world(
-    monkeypatch, *, left: dict[str, int], served: dict[str, int]
-) -> tuple[list[Any], list[Any]]:
-    """Three completed sagas: one an older build tombstoned (its row says no delete), one
-    that deleted, and a single-namespace one an older build recorded as deleting but
-    tombstoned. The census counts `left` in a scope and the live count `served`."""
+def _purge_world(monkeypatch, *, stamped: dict[str, int]) -> tuple[list[Any], list[Any], list[Any]]:
+    """Four completed sagas: one an older build tombstoned (its row says no delete), one
+    that deleted, a single-namespace one an older build recorded as deleting but
+    tombstoned (no census column), and a single-namespace one this build ran. Each scope
+    holds `stamped` rows stamped by its census until a delete takes them."""
+    cut = datetime(2026, 1, 2, 3, 4, 5)
     tombstoned = _ledger_row(
-        id="t1", steps_completed=["memory.tombstone", "verify.residue"], failure_reason=""
+        id="t1", steps_completed=["memory.tombstone"], failure_reason="", verified_at=cut
     )
     tombstoned["purge"] = False
-    deleted = _ledger_row(id="d1", failure_reason="")
-    deleted["purge"] = True
-    one_ns = _ledger_row(id="n1", scope_type="namespace", scope_value="lme-9", failure_reason="")
-    one_ns["purge"] = True
+    deleted = _ledger_row(id="d1", failure_reason="", verified_at=cut, purge=True)
+    one_ns = _ledger_row(
+        id="n1",
+        scope_type="namespace",
+        scope_value="lme-9",
+        failure_reason="",
+        verified_at=cut,
+        purge=True,
+    )
+    one_ns_new = {**one_ns, "id": "n2", "census": '{"loom.memory": 0}'}
     asked: list[Any] = []
-    ran: list[Any] = []
+    counted: list[Any] = []
+    deletes: list[Any] = []
+    left = {"t1": dict(stamped), "n1": dict(stamped)}
 
     async def fake_completed(*, since, org=None, ch=None):
         asked.append(since)
-        return [tombstoned, deleted, one_ns]
+        return [tombstoned, deleted, one_ns, one_ns_new]
 
-    async def census(org, st, sv, *, ch=None, spellings=()):
-        return dict(left), {}
+    async def no_mirrors(org, names, *, live_only=False, ch=None):
+        return {}
 
-    async def live(org, st, sv, *, ch=None, spellings=(), live_only=False):
-        assert live_only  # the rows a read serves, never the census's every row
-        return dict(served)
+    async def count(org, scope_type, scope_value, *, before, ch=None):
+        counted.append((scope_type, scope_value, before))
+        return dict(left["t1" if scope_value == ["lme-1"] else "n1"])
 
-    async def fake_run_saga(**kw):
-        ran.append((kw["erasure_id"], kw["previously_completed"], kw["residue"]))
-        return SimpleNamespace(
-            status="completed", residue_count=0, residue={}, failure_reason="", steps=[]
-        )
+    async def delete(org, scope_type, scope_value, *, before, ch=None):
+        saga = erasure_mutations.current_saga()
+        deletes.append((saga, scope_type, scope_value, before))
+        left[saga[0]] = dict.fromkeys(stamped, 0)
+        return sum(stamped.values())
 
     monkeypatch.setattr(erasure_ledger, "list_completed_requests", fake_completed)
-    monkeypatch.setattr(erasure_census, "evidence_census", census)
-    monkeypatch.setattr(erasure_census, "table_residue", live)
+    monkeypatch.setattr("server.erasure.app.saga_steps._mirrors_of", no_mirrors)
+    monkeypatch.setattr(stamped_rows, "count_stamped", count)
+    monkeypatch.setattr(stamped_rows, "delete_stamped", delete)
     monkeypatch.setattr(erasure_health, "integrity_counts", _zero_gauges)
-    monkeypatch.setattr(h, "run_saga", fake_run_saga)
-    return asked, ran
+    return asked, counted, deletes
 
 
-async def test_purge_reruns_the_sagas_an_older_build_tombstoned_over_what_is_left(
+async def test_purge_deletes_what_the_sagas_an_older_build_tombstoned_stamped(
     monkeypatch, capsys
 ) -> None:
     from server.cli import hygiene
 
-    left = {"loom.memory": 4, "loom.memory_embeddings": 4, "loom.entity_edges": 0}
-    asked, ran = _purge_world(monkeypatch, left=left, served={"loom.memory": 0})
-    # read-only: counted and listed, nothing run, exit 1 while rows are left
+    stamped = {"loom.memory": 4, "loom.memory_embeddings": 4, "loom.entity_summaries": 0}
+    asked, counted, deletes = _purge_world(monkeypatch, stamped=stamped)
+    cut = datetime(2026, 1, 2, 3, 4, 5)
+    # read-only: counted and listed, nothing deleted, exit 1 while rows are left
     assert await hygiene._re_verify_run(object(), _purge_args(resume=False)) == 1
-    assert ran == [] and asked[0].year == 1970  # every completed saga the ledger holds
+    assert deletes == [] and asked[0].year == 1970  # every completed saga the ledger holds
+    # the two an older build may have tombstoned, each by its own census time
+    assert counted == [("namespace", ["lme-1"], cut), ("namespace", "lme-9", cut)]
     out = capsys.readouterr().out
     assert "2 completed saga(s) an older build may have tombstoned" in out
-    assert 'left 8 {"memory": 4, "memory_embeddings": 4}' in out and "d1" not in out
-    # resumed: each runs again over the census it was counted with, from its checkpoint
+    assert 'stamped by the census 8 {"memory": 4, "memory_embeddings": 4}' in out
+    assert "d1" not in out and "n2" not in out
+    # resumed: each saga's own id names its deletes, bounded by its census time
     assert await hygiene._re_verify_run(object(), _purge_args(resume=True)) == 0
-    assert [(e, c) for e, c, _ in ran] == [
-        ("t1", {"memory.tombstone", "verify.residue"}),
-        ("n1", {"memory.tombstone"}),
+    assert deletes == [
+        (("t1", "stamped.delete"), "namespace", ["lme-1"], cut),
+        (("n1", "stamped.delete"), "namespace", "lme-9", cut),
     ]
-    assert all(residue == left for _, _, residue in ran)
+    assert "deleted 8; left 0" in capsys.readouterr().out
 
 
-async def test_purge_never_reruns_a_scope_holding_rows_a_read_serves(monkeypatch, capsys) -> None:
-    """Rows a read serves were written after the saga completed: a run would delete them."""
+async def test_purge_exits_1_while_stamped_rows_are_left(monkeypatch, capsys) -> None:
     from server.cli import hygiene
 
-    _, ran = _purge_world(monkeypatch, left={"loom.memory": 5}, served={"loom.memory": 1})
+    _, _, deletes = _purge_world(monkeypatch, stamped={"loom.memory": 5})
+
+    async def stuck(org, scope_type, scope_value, *, before, ch=None):
+        deletes.append(scope_value)
+        return 0
+
+    monkeypatch.setattr(stamped_rows, "delete_stamped", stuck)
     assert await hygiene._re_verify_run(object(), _purge_args(resume=True)) == 1
-    assert ran == []
-    assert "not run again: the scope holds rows a read serves" in capsys.readouterr().out
+    assert len(deletes) == 2
+    assert "deleted 0; left 5" in capsys.readouterr().out
 
 
-async def test_purge_leaves_a_scope_with_nothing_left_alone(monkeypatch) -> None:
+async def test_purge_leaves_a_scope_with_nothing_stamped_alone(monkeypatch) -> None:
     from server.cli import hygiene
 
-    _, ran = _purge_world(monkeypatch, left={"loom.memory": 0}, served={})
+    _, counted, deletes = _purge_world(monkeypatch, stamped={"loom.memory": 0})
     assert await hygiene._re_verify_run(object(), _purge_args(resume=True)) == 0
-    assert ran == []
+    assert len(counted) == 2 and deletes == []
+
+
+async def test_purge_refuses_a_row_with_no_census_time(monkeypatch) -> None:
+    from server.cli import hygiene
+
+    _purge_world(monkeypatch, stamped={"loom.memory": 1})
+    row = _ledger_row(id="t9", failure_reason="", verified_at=None, purge=False)
+    with pytest.raises(ValueError, match="no census time"):
+        await hygiene._re_verify_purge(object(), row, resume=True)
 
 
 async def test_purge_takes_no_skip_external(monkeypatch, capsys) -> None:

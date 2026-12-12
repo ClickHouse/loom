@@ -47,7 +47,7 @@ async def test_a_shared_row_of_the_same_key_in_another_namespace_keeps_its_embed
         _embedding("team-a"),
         _embedding("team-b"),
     )
-    n = await memory_steps.tombstone_shared_embeddings_by_user("acme", "alice", ch=ch)
+    n = await memory_steps.delete_shared_embeddings_by_user("acme", "alice", ch=ch)
     rows = await ch.query_all("SELECT namespace FROM loom.memory_embeddings ORDER BY namespace")
     assert n == 1
     assert [r["namespace"] for r in rows] == ["team-b"]
@@ -85,6 +85,6 @@ async def test_a_copy_promoted_from_a_summary_of_the_users_memory_goes(tmp_path:
         _promoted("ns", "copy-other", "ns/b/-/-/topic/diets"),
         _promoted("ns", "copy-session", "ns/a/-/run/7/topic"),
     )
-    assert await memory_steps.tombstone_shared_by_user("acme", "alice", ch=ch) == 2
+    assert await memory_steps.delete_shared_by_user("acme", "alice", ch=ch) == 2
     rows = await ch.query_all("SELECT memory_key FROM loom.shared ORDER BY memory_key")
     assert [r["memory_key"] for r in rows] == ["copy-other"]

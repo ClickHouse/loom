@@ -50,7 +50,7 @@ async def test_another_users_chunks_of_the_same_key_stay_live(tmp_path: Path) ->
         # A no-user chunk of the key in a namespace where u1 holds nothing.
         _chunk("-", 3, namespace="other"),
     )
-    n = await memory_steps.tombstone_memory_chunks_by_user("o", "u1", ch=ch)
+    n = await memory_steps.delete_memory_chunks_by_user("o", "u1", ch=ch)
     rows = await ch.query_all(
         "SELECT user_id, chunk_index FROM loom.memory_chunks ORDER BY chunk_index"
     )

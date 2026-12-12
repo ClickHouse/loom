@@ -695,8 +695,8 @@ async def test_erasure_user_id_cascades_to_shared(
             ],
         )
 
-    n = await memory_steps.tombstone_shared_by_user(org, alice, ch=ch)
-    assert n == 1, f"expected 1 tombstone for alice, got {n}"
+    n = await memory_steps.delete_shared_by_user(org, alice, ch=ch)
+    assert n == 1, f"expected 1 delete for alice, got {n}"
 
     rows = await ch.query_all(
         """
@@ -708,7 +708,7 @@ async def test_erasure_user_id_cascades_to_shared(
         params={"org": org, "ns": ns},
     )
     by_key = {r["memory_key"]: r["tombstoned_at"] for r in rows}
-    assert by_key["alice-pref"] is not None, "alice's shared row should be tombstoned"
+    assert "alice-pref" not in by_key, "alice's shared row should be deleted"
     assert by_key["bob-pref"] is None, "bob's shared row should be intact"
 
 

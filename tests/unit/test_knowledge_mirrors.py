@@ -180,7 +180,7 @@ def test_a_namespace_erasure_with_a_mirror_deletes_both_and_counts_both(
 
     monkeypatch.setattr(erasure_census, "residue_census", _census)
     trace = dict(asyncio.run(run("namespace", "team")))
-    assert ("DELETE", "loom.memory") in trace["memory.tombstone"]
+    assert ("LIGHTWEIGHT", "loom.memory") in trace["memory.tombstone"]
     assert ("UPDATE", "loom.memory") not in trace["memory.tombstone"]
     assert censused == [["team", MIRROR]]
     assert ("forget", {MIRROR: "team"}) in registry

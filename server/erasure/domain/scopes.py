@@ -9,6 +9,7 @@ reach the namespace its work touches.
 from __future__ import annotations
 
 import json
+from typing import Any
 
 from server.core.naming import is_reserved_name
 
@@ -91,28 +92,35 @@ def may_cover(scope_type: str, scope_value: str, namespace: str) -> bool:
     return names_namespace(scope_type, scope_value, namespace) is not False
 
 
-def _scope_flag(scope_value: str, key: str, default: bool) -> bool:
-    """A flag as stored in a `namespace_list` scope_value object, so a resumed
-    saga (the recovery worker re-reads the ledger row) keeps the requester's
-    choice; `default` for a bare array or a missing key."""
+def may_have_tombstoned(scope_type: str, purge: bool, census: str, *, completed: bool) -> bool:
+    """Whether an older build may have tombstoned, rather than deleted, the rows of the saga
+    a ledger row records. Every saga this build runs deletes and records `purge` true. An
+    older build recorded false where it tombstoned, except before the ledger kept a census:
+    a single namespace's saga then recorded the `purge` asked for, tombstoned anyway and
+    completed with no census."""
+    if not purge:
+        return True
+    return completed and scope_type == "namespace" and not census
+
+
+def _scope_object(scope_value: str) -> dict[str, Any] | None:
+    """A `namespace_list` scope_value written as an object; None for a bare array or
+    text that is not JSON."""
     try:
         parsed = json.loads(scope_value or "")
     except json.JSONDecodeError:
-        return default
-    if isinstance(parsed, dict) and key in parsed:
-        return bool(parsed[key])
-    return default
+        return None
+    return parsed if isinstance(parsed, dict) else None
 
 
 def parse_external_flag(scope_value: str, default: bool = True) -> bool:
-    return _scope_flag(scope_value, "external", default)
+    """The `external` flag a `namespace_list` object stores, so a resumed saga (the
+    recovery worker re-reads the ledger row) keeps the requester's choice; `default`
+    for a bare array or a missing key."""
+    return bool((_scope_object(scope_value) or {}).get("external", default))
 
 
 def names_purge(scope_value: str) -> bool:
-    """Whether a `namespace_list` scope_value object still carries the removed `purge`
-    key, which the request names in `ignored_args`: every erasure deletes."""
-    try:
-        parsed = json.loads(scope_value or "")
-    except json.JSONDecodeError:
-        return False
-    return isinstance(parsed, dict) and "purge" in parsed
+    """Whether a `namespace_list` object still carries the removed `purge` key, which the
+    request names in `ignored_args`: every erasure deletes."""
+    return "purge" in (_scope_object(scope_value) or {})

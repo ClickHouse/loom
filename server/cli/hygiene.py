@@ -479,7 +479,8 @@ def _cmd_erasure_re_verify(args: argparse.Namespace) -> int:
     refs and the rows of the history of shared copies a rollout left (rules 14, 158 and
     202 of docs/architecture/rolling-upgrades.md) and the read receipts that landed after their
     census (docs/architecture/read-receipts.md). With `--purge`, the completed sagas an
-    older build may have tombstoned: the rows each one's scope still holds (rule 212).
+    older build may have tombstoned: the rows each one's scope holds stamped by its
+    census (rule 213).
 
     Read-only by default: for every such saga, print the last step-named
     reason and a fresh residue census over its scope. `--resume` re-runs each
@@ -606,79 +607,40 @@ async def _re_verify_completed(ch: Any, row: Mapping[str, Any], *, resume: bool)
     return 1 if links or receipts or history else 0
 
 
-def _may_have_tombstoned(row: Mapping[str, Any]) -> bool:
-    """Whether an older build may have tombstoned this saga's rows: its row says it did
-    not delete, or it erased a single namespace, which an older build only tombstoned,
-    whatever purge the row records."""
-    return not row.get("purge") or str(row["scope_type"]) == "namespace"
-
-
 async def _re_verify_purge(ch: Any, row: Mapping[str, Any], *, resume: bool) -> int:
-    """A completed saga an older build may have tombstoned: every row its scope still
-    holds is counted, and with `resume` the saga runs again in delete mode over the
-    owners of the tables that hold them (`steps_to_reopen`). It runs only while the scope
-    holds no row a read serves: those were written after it completed, and a run would
-    delete them. 1 while rows are left, else 0."""
-    from server.erasure.app.saga import request_row_template, run_saga
+    """A completed saga an older build may have tombstoned: the rows of its scope stamped
+    at or before its census are counted, and with `resume` deleted
+    (`server/erasure/store/stamped.py`). What the scope holds from then on, served or
+    stamped later, is not the saga's and stays. 1 while any are left, else 0."""
     from server.erasure.app.saga_steps import erased_scope
-    from server.erasure.store import census as erasure_census
     from server.erasure.store import mutations as erasure_mutations
+    from server.erasure.store import stamped
 
     org = str(row["org"])
     scope_type, scope_value, _external = _re_verify_scope(row)
-    spellings = await _spellings_or_none(row, scope_type, scope_value)
-    if spellings is None:
-        return 1
-    with erasure_mutations.recorded_scope(row["requested_at"]):
-        async with erased_scope(org, scope_type, scope_value, ch=ch) as scope:
-            census, unread = await erasure_census.evidence_census(
-                org, scope_type, scope, ch=ch, spellings=spellings
-            )
-            live = await erasure_census.table_residue(
-                org, scope_type, scope, ch=ch, spellings=spellings, live_only=True
-            )
-    left = {t.removeprefix("loom."): n for t, n in census.items() if n}
-    print(
-        f"  {row['id']} {org}/{row['scope_type']} completed: left {sum(left.values())} "
-        f"{json.dumps(left, sort_keys=True)}"
-    )
-    for store, error in unread.items():
-        print(f"    {store}: could not be read ({error_summary(error)})")
-    if unread:
-        return 1
-    if not left:
-        return 0
-    served = {t.removeprefix("loom."): n for t, n in live.items() if n}
-    if served:
+    cut = row["verified_at"]
+    if cut is None:
+        raise ValueError(f"erasure {row['id']} has no census time")
+    # With the scope's mirrors, as the saga erased them.
+    async with erased_scope(org, scope_type, scope_value, ch=ch) as scope:
+        found = await stamped.count_stamped(org, scope_type, scope, before=cut, ch=ch)
+        left = {t.removeprefix("loom."): n for t, n in found.items() if n}
         print(
-            f"    not run again: the scope holds rows a read serves, written since it "
-            f"completed {json.dumps(served, sort_keys=True)}"
+            f"  {row['id']} {org}/{row['scope_type']} completed: stamped by the census "
+            f"{sum(left.values())} {json.dumps(left, sort_keys=True)}"
         )
-        return 1
-    if not resume:
-        return 1
-    input_obj = _re_verify_input(row, skip_external=False)
-    out = await run_saga(
-        input=input_obj,
-        row=request_row_template(
-            erasure_id=str(row["id"]),
-            input=input_obj,
-            actor=row["actor"],
-            requested_at=row["requested_at"],
-            attempts=int(row["attempts"]) + 1,
-            mirror_marked=bool(row.get("mirror_marked")),
-        ),
-        erasure_id=str(row["id"]),
-        requested_at=row["requested_at"],
-        previously_completed=set(row.get("steps_completed") or []),
-        residue=census,
-    )
-    print(
-        f"    run again → {out.status}: residue={out.residue_count} "
-        f"{json.dumps(out.residue, sort_keys=True)}"
-        + (f" reason={out.failure_reason[:160]}" if out.failure_reason else "")
-    )
-    return 0 if out.status == "completed" else 1
+        if not left or not resume:
+            return 1 if left else 0
+        # The saga's id names the deletes: a run repeated after its wait ran out finds one
+        # still pending and waits for it.
+        with (
+            erasure_mutations.saga_scope(str(row["id"])),
+            erasure_mutations.step_scope("stamped.delete"),
+        ):
+            deleted = await stamped.delete_stamped(org, scope_type, scope, before=cut, ch=ch)
+        found = await stamped.count_stamped(org, scope_type, scope, before=cut, ch=ch)
+    print(f"    deleted {deleted}; left {sum(found.values())}")
+    return 1 if any(found.values()) else 0
 
 
 async def _shared_versions_left(
@@ -796,6 +758,7 @@ async def _late_read_receipts_left(
 
 async def _re_verify_run(ch: Any, args: argparse.Namespace) -> int:
     from server.erasure.app.saga_steps import erased_scope
+    from server.erasure.domain.scopes import may_have_tombstoned
     from server.erasure.store import census as erasure_census
     from server.erasure.store import health as erasure_health
     from server.erasure.store import ledger as erasure_ledger
@@ -815,7 +778,16 @@ async def _re_verify_run(ch: Any, args: argparse.Namespace) -> int:
         rows = await erasure_ledger.list_completed_requests(
             since=args.completed_since or datetime(1970, 1, 1), org=args.org or None, ch=ch
         )
-        rows = [r for r in rows if _may_have_tombstoned(r)]
+        rows = [
+            r
+            for r in rows
+            if may_have_tombstoned(
+                str(r["scope_type"]),
+                bool(r.get("purge")),
+                str(r.get("census") or ""),
+                completed=True,
+            )
+        ]
         label = "completed saga(s) an older build may have tombstoned"
     elif completed:
         rows = await erasure_ledger.list_completed_requests(
@@ -873,15 +845,9 @@ async def _re_verify_run(ch: Any, args: argparse.Namespace) -> int:
                 print(f"    not resumed: {e}", file=sys.stderr)
                 rc = 1
                 continue
-            # The fresh census above (and the ledger's) decide
-            # which checkpointed steps run again — the owners of every table
-            # with rows. Without this a saga whose tombstone steps an older build
-            # ran would skip them on every resume.
-            reopen = erasure_census.steps_to_reopen(census, scope_type)
-            reopen |= erasure_census.steps_to_reopen(row.get("residue"), scope_type)
-            reopen &= set(done)
-            if reopen:
-                print(f"    re-opening {sorted(reopen)} (checkpointed, but their tables hold rows)")
+            # The owners of every table the fresh census, or the ledger's for a store it
+            # could not read, found rows in run again, checkpointed or not (`run_saga`).
+            last = erasure_census.parse_residue(row.get("residue"))
             out = await run_saga(
                 input=input_obj,
                 row=request_row_template(
@@ -894,7 +860,8 @@ async def _re_verify_run(ch: Any, args: argparse.Namespace) -> int:
                 ),
                 erasure_id=str(row["id"]),
                 requested_at=row["requested_at"],
-                previously_completed=set(done) - reopen,
+                previously_completed=set(done),
+                residue={**last, **census},
             )
             touched = {s.step: s.rows_affected for s in out.steps if s.rows_affected}
             skipped = sum(1 for s in out.steps if "skipped" in (s.notes or ""))
@@ -1071,9 +1038,9 @@ def _add_namespace_hygiene_parsers(sub: Any) -> None:
         "--purge",
         action="store_true",
         help="Re-verify the completed sagas an older build may have tombstoned (with "
-        "--completed-since, those whose census ran since then): count every row each one's "
-        "scope still holds; --resume runs each again in delete mode, unless its scope "
-        "holds a row a read serves, which was written after it completed",
+        "--completed-since, those whose census ran since then): count the rows of each "
+        "one's scope stamped by its census; --resume deletes them, and nothing written "
+        "since",
     )
     p_erv.add_argument(
         "--orphan-graph",

@@ -111,19 +111,19 @@ async def _conversations_scoped(
     return await _delete_many(_CONVERSATION_TABLES, org, scope_where, params, ch)
 
 
-async def tombstone_conversations_by_namespace(
+async def delete_conversations_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
     return await _conversations_scoped(org, NS_EQ, {"ns": namespace}, ch)
 
 
-async def tombstone_conversations_by_user(
+async def delete_conversations_by_user(
     org: str, user_id: str, *, ch: _CHClient | None = None
 ) -> int:
     return await _conversations_scoped(org, UID, {"uid": user_id}, ch)
 
 
-async def tombstone_context_blobs_by_namespace(
+async def delete_context_blobs_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
     """Parked context (context.offload): the caller's own text under its
@@ -133,7 +133,7 @@ async def tombstone_context_blobs_by_namespace(
     )
 
 
-async def tombstone_context_blobs_by_user(
+async def delete_context_blobs_by_user(
     org: str, user_id: str, *, ch: _CHClient | None = None
 ) -> int:
     return await delete_scoped(
@@ -1162,7 +1162,7 @@ _CURATION_TABLES = (
 )
 
 
-async def tombstone_curation_by_namespace(
+async def delete_curation_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
     return await _delete_many(_CURATION_TABLES, org, NS_EQ, {"ns": namespace}, ch)

@@ -75,7 +75,7 @@ def test_namespace_scope_deletes_by_namespace_and_is_idempotent() -> None:
 
 def test_memory_chunks_user_scope_walks_parent_keys() -> None:
     ch = _StubCH([5])
-    n = asyncio.run(memory_steps.tombstone_memory_chunks_by_user("o", "alice", ch=ch))
+    n = asyncio.run(memory_steps.delete_memory_chunks_by_user("o", "alice", ch=ch))
     assert n == 5
     ((read_sql, read_params),) = ch.read_calls
     assert "FROM (SELECT namespace, memory_key FROM loom.memory" in read_sql
@@ -94,7 +94,7 @@ def test_memory_chunks_user_scope_is_namespace_qualified() -> None:
     subquery, the step through the pairs that subquery returns, so the census
     finds exactly what the step erases."""
     ch = _StubCH([1])
-    asyncio.run(memory_steps.tombstone_memory_chunks_by_user("o", "alice", ch=ch))
+    asyncio.run(memory_steps.delete_memory_chunks_by_user("o", "alice", ch=ch))
     count_sql, _ = ch.query_one_calls[0]
     mutate_sql, _ = ch.execute_calls[0]
     for sql in (count_sql, mutate_sql):
@@ -113,7 +113,7 @@ def test_memory_chunks_user_scope_is_namespace_qualified() -> None:
 
 def test_memory_chunks_namespace_scope() -> None:
     ch = _StubCH([2])
-    asyncio.run(memory_steps.tombstone_memory_chunks_by_namespace("o", "ns", ch=ch))
+    asyncio.run(memory_steps.delete_memory_chunks_by_namespace("o", "ns", ch=ch))
     sql, _ = ch.execute_calls[0]
     assert "loom.memory_chunks" in sql and "namespace = {ns:String}" in sql
     # every chunk, a tombstoned one too

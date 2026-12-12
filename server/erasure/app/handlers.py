@@ -40,7 +40,13 @@ from server.erasure.api.erasure import (
 from server.erasure.app.saga import audit_namespace, begin_erasure, run_saga, saga_session
 from server.erasure.domain.failure_reason import caller_audit_subject, shown_reason
 from server.erasure.domain.receipts import codes_only
-from server.erasure.domain.scopes import names_purge, names_reserved, only_reserved, shown_scope
+from server.erasure.domain.scopes import (
+    may_have_tombstoned,
+    names_purge,
+    names_reserved,
+    only_reserved,
+    shown_scope,
+)
 from server.erasure.store import exports as erasure_exports
 from server.erasure.store import ledger as erasure_ledger
 from server.erasure.store.rows import RequestStatusRow
@@ -483,7 +489,12 @@ async def handle_erasure_status(input: ErasureStatusInput) -> ErasureStatusOutpu
         residue=_parse_counts(row.get("residue")) or {},
         verified_at=row.get("verified_at"),
         census=_parse_counts(row.get("census")),
-        purge=bool(row.get("purge")),
+        purge=not may_have_tombstoned(
+            str(row["scope_type"]),
+            bool(row.get("purge")),
+            str(row.get("census") or ""),
+            completed=row["status"] == "completed",
+        ),
     )
     if str(row["scope_type"]) == "user_id":
         out.sources_without_reader, out.sources_without_reader_truncated = await _sources_left(

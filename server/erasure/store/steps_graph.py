@@ -45,11 +45,11 @@ from server.erasure.store.scope_reads import (
     user_summary_rows,
 )
 from server.erasure.store.steps_memory import (
+    delete_memory_chunks_by_user,
     delete_memory_versions_by_user,
+    delete_shared_by_user,
+    delete_shared_embeddings_by_user,
     delete_shared_versions_by_user,
-    tombstone_memory_chunks_by_user,
-    tombstone_shared_by_user,
-    tombstone_shared_embeddings_by_user,
 )
 
 # ---------------------------------------------------------------------------
@@ -60,7 +60,7 @@ from server.erasure.store.steps_memory import (
 # ---------------------------------------------------------------------------
 
 # Fact → source-turn links and chunk → source links. All carry tombstoned_at.
-_LINK_TABLES_TOMBSTONE = (
+_SOURCE_LINK_TABLES = (
     "loom.memory_belief_sources",
     "loom.memory_chunk_sources",
 )
@@ -81,24 +81,24 @@ _GRAPH_TABLES_DELETE = (
 _SUMMARY_TABLES = ("loom.session_summaries", "loom.entity_summaries")
 
 
-async def tombstone_source_links_by_namespace(
+async def delete_source_links_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
     total = 0
-    for t in _LINK_TABLES_TOMBSTONE:
+    for t in _SOURCE_LINK_TABLES:
         total += await delete_scoped(
             t, org=org, scope_where="namespace = {ns:String}", params={"ns": namespace}, ch=ch
         )
     return total
 
 
-async def tombstone_source_links_by_user(
+async def delete_source_links_by_user(
     org: str, user_id: str, *, ch: _CHClient | None = None
 ) -> int:
     ch = ch or _default_client()
     keys = await user_key_pairs(org, user_id, ch=ch)
     total = 0
-    for t in _LINK_TABLES_TOMBSTONE:
+    for t in _SOURCE_LINK_TABLES:
         for part in chunks(keys):
             total += await delete_scoped(
                 t, org=org, scope_where=PARENT_KEYS_IN, params={"keys": part}, ch=ch
@@ -383,7 +383,7 @@ async def delete_graph_links_by_user(org: str, user_id: str, *, ch: _CHClient | 
     return total
 
 
-async def tombstone_summaries_by_namespace(
+async def delete_summaries_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
     total = 0
@@ -394,9 +394,7 @@ async def tombstone_summaries_by_namespace(
     return total
 
 
-async def tombstone_summaries_by_user(
-    org: str, user_id: str, *, ch: _CHClient | None = None
-) -> int:
+async def delete_summaries_by_user(org: str, user_id: str, *, ch: _CHClient | None = None) -> int:
     total = 0
     for t in _SUMMARY_TABLES:
         total += await delete_scoped(
@@ -445,10 +443,10 @@ async def tombstone_consolidated_dependents_by_user(
 
 
 _SUMMARY_DERIVED_STEPS = (
-    tombstone_shared_embeddings_by_user,
-    tombstone_shared_by_user,
+    delete_shared_embeddings_by_user,
+    delete_shared_by_user,
     delete_shared_versions_by_user,
-    tombstone_memory_chunks_by_user,
+    delete_memory_chunks_by_user,
     delete_entity_vectors_by_user,
     delete_graph_links_by_user,
     delete_memory_versions_by_user,
@@ -462,8 +460,10 @@ async def retire_memory_by_user(org: str, user_id: str, *, ch: _CHClient | None 
     ch = ch or _default_client()
     await tombstone_scoped("loom.memory", org=org, scope_where=UID, params={"uid": user_id}, ch=ch)
     total, slices = await _retire_summaries(org, user_id, ch=ch)
-    # the answers before the history goes, as in the saga
-    total += await _delete_quoting_answers(org, user_id, ch=ch)
+    # the answers that quote them before the history goes, as in the saga
+    total += await delete_llm_response_cache_by_user(org, user_id, ch=ch)
+    total += await delete_ask_precedents_by_user(org, user_id, ch=ch)
+    total += await delete_code_answers_by_user(org, user_id, ch=ch)
     for step in _SUMMARY_DERIVED_STEPS:
         total += await step(org, user_id, ch=ch)
     for params in slices:
@@ -477,13 +477,7 @@ async def retire_memory_by_user(org: str, user_id: str, *, ch: _CHClient | None 
     return total
 
 
-async def _delete_quoting_answers(org: str, user_id: str, *, ch: _CHClient) -> int:
-    total = await delete_llm_response_cache_by_user(org, user_id, ch=ch)
-    total += await delete_ask_precedents_by_user(org, user_id, ch=ch)
-    return total + await delete_code_answers_by_user(org, user_id, ch=ch)
-
-
-async def tombstone_records_by_namespace(
+async def delete_records_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
     total = 0
@@ -501,7 +495,7 @@ async def tombstone_records_by_namespace(
     return total
 
 
-async def tombstone_records_by_user(org: str, user_id: str, *, ch: _CHClient | None = None) -> int:
+async def delete_records_by_user(org: str, user_id: str, *, ch: _CHClient | None = None) -> int:
     """Records carry user_id; their fields and conflicts do not — reach them
     through the record ids, read before the records are deleted. The records'
     version history (loom.memory_record_versions) goes with them."""

@@ -60,7 +60,7 @@ def _tables(ch: _StubCH) -> list[str]:
 
 def test_source_links_delete_both_tables_in_namespace_scope() -> None:
     ch = _StubCH([2, 3])
-    n = asyncio.run(graph_steps.tombstone_source_links_by_namespace("o", "ns", ch=ch))
+    n = asyncio.run(graph_steps.delete_source_links_by_namespace("o", "ns", ch=ch))
     assert n == 5
     assert _tables(ch) == [
         "loom.memory_belief_sources",
@@ -73,7 +73,7 @@ def test_source_links_delete_both_tables_in_namespace_scope() -> None:
 
 def test_user_scope_reaches_link_tables_through_parent_keys() -> None:
     ch = _StubCH([1, 1], rows=[{"namespace": "ns", "memory_key": "k"}])
-    asyncio.run(graph_steps.tombstone_source_links_by_user("o", "alice", ch=ch))
+    asyncio.run(graph_steps.delete_source_links_by_user("o", "alice", ch=ch))
     ((read_sql, read_params),) = ch.read_calls
     assert "FROM (SELECT namespace, memory_key FROM loom.memory" in read_sql
     assert "user_id = {uid:String}" in read_sql and read_params["uid"] == "alice"
@@ -96,7 +96,7 @@ def test_graph_links_are_hard_deleted() -> None:
 def test_records_user_scope_reaches_fields_and_conflicts_before_the_parent() -> None:
     record = "00000000-0000-0000-0000-0000000000d1"
     ch = _StubCH([1, 1, 1, 1], rows=[{"id": record}])
-    asyncio.run(graph_steps.tombstone_records_by_user("o", "alice", ch=ch))
+    asyncio.run(graph_steps.delete_records_by_user("o", "alice", ch=ch))
     assert _tables(ch) == [
         "loom.memory_record_fields",
         "loom.memory_record_conflicts",
@@ -121,14 +121,14 @@ def test_records_user_scope_reaches_fields_and_conflicts_before_the_parent() -> 
 
 def test_records_namespace_scope_deletes_the_version_history() -> None:
     ch = _StubCH([1, 1, 1, 1])
-    asyncio.run(graph_steps.tombstone_records_by_namespace("o", "ns", ch=ch))
+    asyncio.run(graph_steps.delete_records_by_namespace("o", "ns", ch=ch))
     assert _tables(ch)[-1] == "loom.memory_record_versions"
     assert "DELETE" in ch.execute_calls[3][0] and "UPDATE" not in ch.execute_calls[3][0]
 
 
 def test_summaries_and_communities() -> None:
     ch = _StubCH([1, 1])
-    asyncio.run(graph_steps.tombstone_summaries_by_user("o", "alice", ch=ch))
+    asyncio.run(graph_steps.delete_summaries_by_user("o", "alice", ch=ch))
     assert _tables(ch) == ["loom.session_summaries", "loom.entity_summaries"]
     ch = _StubCH([7])
     n = asyncio.run(graph_steps.delete_entity_communities_by_namespace("o", "ns", ch=ch))
@@ -154,35 +154,17 @@ def test_census_covers_every_substrate_and_counts_every_row() -> None:
         assert "namespace = {ns:String}" in sql and params["ns"] == "ns"
 
 
-def test_the_live_count_uses_final_on_soft_deleted_tables() -> None:
-    """The rows a read serves (`live_only`), which `loom erasure-re-verify --purge`
-    checks for before it runs an older build's saga again."""
-    ch = _StubCH([0] * 66)
-    out = asyncio.run(erasure_census.table_residue("o", "namespace", "ns", ch=ch, live_only=True))
+def test_the_census_counts_every_row_of_the_scope_without_final() -> None:
+    """A deleted row is gone and a tombstone is no deletion, so every table counts
+    every row of the scope, and no count pays for FINAL."""
+    ch = _StubCH([0] * 200)
+    out = asyncio.run(erasure_census.table_residue("o", "namespace", "ns", ch=ch))
     assert sum(out.values()) == 0
     by_table = {sql.split("FROM ")[1].split()[0]: sql for sql, _ in ch.query_one_calls}
-    assert (
-        " FINAL" in by_table["loom.memory"] and "tombstoned_at IS NULL" in by_table["loom.memory"]
-    )
-    assert " FINAL" not in by_table["loom.memory_versions"]
-    assert " FINAL" not in by_table["loom.memory_record_versions"]
-    # A plain MergeTree with a live predicate never reads FINAL (code 181)
-    assert (
-        " FINAL" not in by_table["loom.conversations"]
-        and "tombstoned_at IS NULL" in by_table["loom.conversations"]
-    )
-    # Historical sealed versions must be gone too, not only the current version.
-    assert " FINAL" not in by_table["loom.knowledge_source_push"]
-    assert " FINAL" in by_table["loom.conversation_threads"]
-    assert " FINAL" not in by_table["loom.search_trace_log"]
-    # The knowledge plane: chunks by the readers' live predicate (plain
-    # MergeTree, no FINAL); documents live or still holding an original.
-    assert (
-        " FINAL" not in by_table["loom.chunks"]
-        and "doc_superseded_at IS NULL" in (by_table["loom.chunks"])
-    )
-    assert " FINAL" in by_table["loom.documents"]
-    assert "blob_erased_at IS NULL" in by_table["loom.documents"]
+    assert {"loom.memory", "loom.conversations", "loom.chunks", "loom.documents"} <= set(by_table)
+    for table, sql in by_table.items():
+        assert " FINAL" not in sql, table
+        assert "tombstoned_at" not in sql and "superseded_at" not in sql, table
 
 
 def _outbox_row(event_type: str) -> str:
@@ -405,9 +387,9 @@ def test_every_predicate_column_exists_on_its_table() -> None:
         return "".join(out)
 
     for sub in erasure_census._CENSUS:
-        table, live, user_pred = sub.table, sub.live, sub.user_pred
+        table, user_pred = sub.table, sub.user_pred
         cols = columns(table)
-        for pred in (live, sub.ns_pred or "namespace = {ns:String}", user_pred or ""):
+        for pred in (sub.ns_pred or "namespace = {ns:String}", user_pred or ""):
             outer = strip_subqueries(pred)
             for ident in re.findall(r"\b([a-z_]+)\s*(?:=|IS|IN)", outer):
                 assert ident in cols, (

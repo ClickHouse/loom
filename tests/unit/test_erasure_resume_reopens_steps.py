@@ -220,6 +220,7 @@ async def test_the_recovery_worker_hands_the_ledgers_residue_to_the_saga(monkeyp
         "requester": "t",
         "actor": "human:t",
         "urgency": "normal",
+        "purge": True,
         "attempts": 1,
         "steps_completed": ["memory_chunks.tombstone"],
         "requested_at": _now(),
@@ -229,8 +230,55 @@ async def test_the_recovery_worker_hands_the_ledgers_residue_to_the_saga(monkeyp
     result = w.RecoveryResult()
     await w._recover_one(row=row, cfg=w.RecoveryConfig(), result=result)
     assert seen["residue"] == json.dumps(_OPERATOR_RESIDUE)
+    assert seen["previously_completed"] == {"memory_chunks.tombstone"}
     assert result.completed == 1
     assert seen["actor"] == "human:t"  # the ledger's actor, carried into the resumed run
+
+
+@pytest.mark.parametrize("scope_type", ["namespace", "user_id"])
+async def test_the_recovery_worker_reopens_what_an_older_builds_saga_stamped(
+    monkeypatch, scope_type
+) -> None:
+    """A row that records `purge` false is an older build's saga that tombstoned: its
+    finished steps that own a table it stamped run again in the first attempt, which
+    would otherwise fail its census on their tombstones and spend an attempt."""
+    from server.erasure.store import stamped
+    from server.erasure.workers import recovery as w
+
+    seen: dict[str, Any] = {}
+
+    async def fake_run_saga(**kw):
+        seen["previously_completed"] = set(kw["previously_completed"])
+        return SimpleNamespace(
+            status="completed", failure_reason="", steps_completed=[], residue_count=0
+        )
+
+    monkeypatch.setattr(h, "run_saga", fake_run_saga)
+    monkeypatch.setattr(w.audit, "emit", _async_noop)
+    owners = stamped.owner_steps(scope_type)
+    done = sorted(owners) + ["code_links.delete", "graph_links.delete"]
+    row = {
+        "id": "e9",
+        "org": "o",
+        "scope_type": scope_type,
+        "scope_value": "lme-1",
+        "requester": "t",
+        "actor": "human:t",
+        "urgency": "normal",
+        "purge": False,
+        "attempts": 1,
+        "steps_completed": done,
+        "requested_at": _now(),
+        "failure_reason": "",
+        "residue": "",
+    }
+    await w._recover_one(row=row, cfg=w.RecoveryConfig(), result=w.RecoveryResult())
+    assert seen["previously_completed"] == {"code_links.delete", "graph_links.delete"}
+    assert "memory.tombstone" in owners or "memory.retire" in owners
+    # a row this build wrote keeps its checkpoint
+    row["purge"] = True
+    await w._recover_one(row=row, cfg=w.RecoveryConfig(), result=w.RecoveryResult())
+    assert seen["previously_completed"] == set(done)
 
 
 async def test_the_cli_resume_reopens_from_the_fresh_census_and_reports_what_ran(
@@ -274,6 +322,7 @@ async def test_the_cli_resume_reopens_from_the_fresh_census_and_reports_what_ran
         *, input, row, erasure_id, requested_at, previously_completed, residue=None
     ):
         seen["previously_completed"] = set(previously_completed)
+        seen["residue"] = residue
         seen["actor"] = row["actor"]
         steps = [
             SimpleNamespace(
@@ -313,14 +362,74 @@ async def test_the_cli_resume_reopens_from_the_fresh_census_and_reports_what_ran
         completed_since=None,
     )
     assert await hygiene._re_verify_run(object(), args) == 0
-    assert seen["previously_completed"] == {"memory.tombstone"}
+    # the checkpoint as the ledger holds it, and the fresh census, which reopens the owners
+    # of its tables in `run_saga`
+    assert seen["previously_completed"] == set(row["steps_completed"])
+    assert {t: n for t, n in seen["residue"].items() if n} == _OPERATOR_RESIDUE
+    assert erasure_census.steps_to_reopen(seen["residue"], "namespace") == {
+        "memory_chunks.tombstone",
+        "source_links.tombstone",
+        "summaries.tombstone",
+    }
     assert seen["actor"] == "human:t"  # the ledger's actor, carried into the resumed run
     text = capsys.readouterr().out
-    assert (
-        "re-opening ['memory_chunks.tombstone', 'source_links.tombstone', 'summaries.tombstone']"
-        in text
-    )
     assert '"source_links.tombstone": 2267058' in text and "skipped=1 ran=4" in text
+
+
+async def test_the_cli_resume_also_reopens_what_the_ledgers_census_found(monkeypatch) -> None:
+    """A store the fresh census could not read keeps the ledger's counts for its tables."""
+    from server.cli import hygiene
+
+    seen: dict[str, Any] = {}
+    row = {
+        "id": "e9",
+        "org": "o",
+        "scope_type": "namespace",
+        "scope_value": "lme-1",
+        "requester": "t",
+        "actor": "human:t",
+        "urgency": "normal",
+        "attempts": 6,
+        "requested_at": _now(),
+        "failure_reason": "verify.residue: …",
+        "steps_completed": ["memory.tombstone", "pg_memory.delete"],
+        "residue": json.dumps({"pg:memory_current": 2, "loom.memory": 0}),
+    }
+
+    async def fake_list(*, org=None, ch=None):
+        return [row]
+
+    async def fake_census(org, st, sv, *, ch=None, spellings=()):
+        return {"loom.memory": 3, "loom.shared": 0}, {"postgres": ConnectionError("down")}
+
+    async def fake_run_saga(**kw):
+        seen["residue"] = kw["residue"]
+        return SimpleNamespace(
+            status="completed", steps=[], residue_count=0, residue={}, failure_reason=""
+        )
+
+    async def fake_counts(*, ch=None):
+        return {"orphan_entity_vectors": 0, "orphan_graph_namespaces": 0}
+
+    monkeypatch.setattr(erasure_ledger, "list_failed_requests", fake_list)
+    monkeypatch.setattr(erasure_census, "evidence_census", fake_census)
+    monkeypatch.setattr(erasure_health, "integrity_counts", fake_counts)
+    monkeypatch.setattr(h, "run_saga", fake_run_saga)
+    args = argparse.Namespace(
+        org="o",
+        id=None,
+        resume=True,
+        skip_external=False,
+        orphan_graph=False,
+        erase=False,
+        batch=200,
+        show=20,
+        requester="t",
+        purge=False,
+        completed_since=None,
+    )
+    assert await hygiene._re_verify_run(object(), args) == 0
+    assert seen["residue"] == {"pg:memory_current": 2, "loom.memory": 3, "loom.shared": 0}
 
 
 def test_the_stuck_scan_selects_the_residue_column() -> None:

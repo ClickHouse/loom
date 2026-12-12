@@ -188,9 +188,7 @@ COMMUNITY_ROWS_IN = (
 )
 
 
-# The live predicate of a soft-delete table, and the user-scope predicate of a
-# table with a user_id column.
-LIVE = "tombstoned_at IS NULL"
+# The user-scope predicate of a table with a user_id column.
 UID = "user_id = {uid:String}"
 # A shared row promoted from one of the user's memories: an entry of
 # `promoted_from` (`org/namespace/agent/user_id/session_id/memory_key`) whose

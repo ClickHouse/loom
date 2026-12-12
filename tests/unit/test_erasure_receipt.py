@@ -178,6 +178,13 @@ async def test_the_status_answers_the_delete_the_row_records(
     """This build's sagas record it; a row an older build wrote may not."""
     assert (await _status(monkeypatch, _status_row(purge=True))).purge is True
     assert (await _status(monkeypatch, _status_row(purge=False))).purge is False
+    # a single namespace an older build completed with no census: it recorded the delete
+    # asked for and tombstoned
+    old = _status_row(purge=True, census="")
+    assert (await _status(monkeypatch, old)).purge is False
+    # a census this build took, or a saga not completed yet, which this build deletes
+    assert (await _status(monkeypatch, {**old, "census": "{}"})).purge is True
+    assert (await _status(monkeypatch, {**old, "status": "in_progress"})).purge is True
 
 
 async def test_the_status_read_stops_at_89_days() -> None:
@@ -200,21 +207,25 @@ def test_the_re_verify_reads_an_older_bare_array_namespace_list() -> None:
 
 
 @pytest.mark.parametrize(
-    ("scope_type", "purge", "may_have"),
+    ("scope_type", "purge", "census", "completed", "may_have"),
     [
-        ("user_id", False, True),
-        ("user_id", True, False),
-        ("namespace_list", True, False),
-        # an older build recorded the purge asked for, and tombstoned a single namespace
-        ("namespace", True, True),
+        ("user_id", False, "{}", True, True),
+        ("user_id", True, "", True, False),
+        ("namespace_list", True, "", True, False),
+        # an older build recorded the purge asked for, and tombstoned a single namespace;
+        # only it wrote no census
+        ("namespace", True, "", True, True),
+        ("namespace", True, '{"loom.memory": 0}', True, False),
+        # a saga not completed yet, resumed by this build, deletes
+        ("namespace", True, "", False, False),
     ],
 )
 def test_the_purge_re_verify_takes_the_sagas_an_older_build_may_have_tombstoned(
-    scope_type: str, purge: bool, may_have: bool
+    scope_type: str, purge: bool, census: str, completed: bool, may_have: bool
 ) -> None:
-    from server.cli import hygiene
+    from server.erasure.domain.scopes import may_have_tombstoned
 
-    assert hygiene._may_have_tombstoned({"scope_type": scope_type, "purge": purge}) is may_have
+    assert may_have_tombstoned(scope_type, purge, census, completed=completed) is may_have
 
 
 def test_the_read_window_ends_a_day_before_the_ledger_ttl() -> None:

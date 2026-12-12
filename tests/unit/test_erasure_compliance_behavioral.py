@@ -34,7 +34,7 @@ def test_focus_tables_are_census_tables_or_the_two_core_ones() -> None:
         assert t in b.FOCUS_TABLES, t
     for pred in b.FOCUS_TABLES.values():
         assert "{tok:String}" in pred or "{ktok:String}" in pred
-    # soft-deleted tables count LIVE rows (a user-scope erasure tombstones)
+    # the soft-delete tables count the rows a read serves
     for t in ("memory", "memory_embeddings", "conversations", "context_blobs"):
         assert "tombstoned_at IS NULL" in b.FOCUS_TABLES[t], t
     # the table the user saga cannot reach (no user axis) is reported, not gated

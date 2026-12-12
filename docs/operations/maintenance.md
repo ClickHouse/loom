@@ -195,16 +195,16 @@ and `--id`, with ids read from `loom.erasure_requests`, reach the other sagas. I
 cannot be recovered, issue the same `erasure.request` again; the operation is
 idempotent.
 
-`--purge` takes the completed sagas an older build may have tombstoned rather than
-deleted: those whose ledger row says `purge` false, and every single-namespace saga, which
-an older build tombstoned whatever it recorded. With `--completed-since` it takes only
-those whose census ran since then. For each it counts every row its scope still holds, a
-tombstoned one too, and with `--resume` runs the saga again from its checkpoint, reopening
-the steps that own a table with rows left. A scope that holds a row a read serves is not
-run again, as that row was written after the saga completed and a run would delete it: the
-command names its tables and exits 1, and a new `erasure.request` for that scope deletes
-everything in it. The ledger keeps a saga for 90 days, so an erasure older than that is
-not found.
+`--purge` takes the completed sagas an older build may have tombstoned rather than deleted:
+those whose ledger row says `purge` false, and a single namespace's that completed before
+the ledger kept a census, which recorded the `purge` asked for and tombstoned anyway. With
+`--completed-since` it takes only those whose census ran since then. For each it counts, in
+the tables the census counts, the rows of the scope stamped (`tombstoned_at`, a document's
+`superseded_at`, a chunk's `doc_superseded_at`) at or before the saga's census, and with
+`--resume` deletes them: what the saga hid. A row written since, served or stamped later,
+stays, so a scope used again after its erasure is cleaned too. Postgres needs nothing, as
+its steps always deleted. The orphan links and late read receipts are `--completed-since`'s.
+The ledger keeps a saga for 90 days, so an erasure older than that is not found.
 
 ### ClickStack erasure index
 

@@ -419,15 +419,16 @@ flowchart TD
   hosts with Keeper, within one process without it. It waits up to 15 minutes for a pass
   to finish; past that the step fails with `LeaseBusy` and `erasure_recovery` retries it.
 - **Deleted, never tombstoned.** Every row in scope is deleted, a tombstoned one too: an
-  `ALTER TABLE … DELETE` on the narrow tables, a lightweight `DELETE FROM` on the wide
-  ones. A tombstone would keep the content in its part, in every merge and backup. A user
-  erasure finds what the user's memories fed through their keys, so its `loom.memory`
-  rows, and the consolidated summaries built from them, are tombstoned first, so no read
-  serves them, and deleted in `memory.retire`, after every step that reads those keys.
-  Refusal fingerprints are recorded before this content is removed and survive the
-  erasure. An erasure an older build completed may have tombstoned its rows instead:
-  `loom erasure-re-verify --purge` counts what each one's scope still holds and, with
-  `--resume`, runs it again ([maintenance](../../operations/maintenance.md#erasure)).
+  `ALTER TABLE … DELETE` on the narrow tables, a lightweight `DELETE FROM` on the wide and
+  large ones, whose bytes leave at the part's next merge or the reclaim worker's pass. A
+  tombstone would keep the content in its part, in every merge and backup. A user erasure
+  finds what the user's memories fed through their keys, so its `loom.memory` rows, and the
+  consolidated summaries built from them, are tombstoned first, so no read serves them, and
+  deleted in `memory.retire`, after every step that reads those keys. Refusal fingerprints
+  are recorded before this content is removed and survive the erasure. An erasure an older
+  build completed may have tombstoned its rows instead: `loom erasure-re-verify --purge`
+  counts the rows of each one's scope stamped by its census and, with `--resume`, deletes
+  them ([maintenance](../../operations/maintenance.md#erasure)).
 - **The history of shared copies** (`loom.shared_versions`, every row written to
   `loom.shared`): a namespace erasure deletes the namespace's rows, and a user erasure
   the rows of every copy promoted from that user's rows, in `shared_versions.delete`,

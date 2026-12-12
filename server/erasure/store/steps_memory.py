@@ -101,7 +101,7 @@ async def tombstone_memory_by_user(
     return 0
 
 
-async def tombstone_embeddings_by_user(
+async def delete_embeddings_by_user(
     org: str,
     user_id: str,
     *,
@@ -112,7 +112,7 @@ async def tombstone_embeddings_by_user(
     )
 
 
-async def tombstone_working_memory_by_user(
+async def delete_working_memory_by_user(
     org: str,
     user_id: str,
     *,
@@ -257,7 +257,7 @@ async def _promoted_slices(org: str, user_id: str, *, ch: _CHClient) -> list[dic
     return [{"uid": user_id, "sources": part} for part in slices_or_one_empty(summaries)]
 
 
-async def tombstone_shared_by_user(
+async def delete_shared_by_user(
     org: str,
     user_id: str,
     *,
@@ -314,7 +314,7 @@ async def delete_shared_versions_by_user(
     return total
 
 
-async def tombstone_shared_embeddings_by_user(
+async def delete_shared_embeddings_by_user(
     org: str,
     user_id: str,
     *,
@@ -350,7 +350,7 @@ async def tombstone_shared_embeddings_by_user(
     return total
 
 
-async def tombstone_memory_by_namespace(
+async def delete_memory_by_namespace(
     org: str,
     namespace: str | Sequence[str],
     *,
@@ -361,7 +361,7 @@ async def tombstone_memory_by_namespace(
     )
 
 
-async def tombstone_embeddings_by_namespace(
+async def delete_embeddings_by_namespace(
     org: str,
     namespace: str | Sequence[str],
     *,
@@ -372,7 +372,7 @@ async def tombstone_embeddings_by_namespace(
     )
 
 
-async def tombstone_shared_by_namespace(
+async def delete_shared_by_namespace(
     org: str,
     namespace: str | Sequence[str],
     *,
@@ -441,7 +441,7 @@ async def count_shared_versions_before(
     return total
 
 
-async def tombstone_working_memory_by_namespace(
+async def delete_working_memory_by_namespace(
     org: str,
     namespace: str | Sequence[str],
     *,
@@ -452,7 +452,7 @@ async def tombstone_working_memory_by_namespace(
     )
 
 
-async def tombstone_entity_canonical_map_by_namespace(
+async def delete_entity_canonical_map_by_namespace(
     org: str,
     namespace: str | Sequence[str],
     *,
@@ -463,7 +463,7 @@ async def tombstone_entity_canonical_map_by_namespace(
     )
 
 
-async def supersede_chunks_by_namespace(
+async def delete_chunks_by_namespace(
     org: str,
     namespace: str | Sequence[str],
     *,
@@ -475,7 +475,7 @@ async def supersede_chunks_by_namespace(
     )
 
 
-async def supersede_chunks_by_user(
+async def delete_chunks_by_user(
     org: str,
     user_id: str,
     *,
@@ -688,7 +688,7 @@ async def delete_raw_evidence_by_namespace(
     return total
 
 
-async def tombstone_memory_chunks_by_user(
+async def delete_memory_chunks_by_user(
     org: str,
     user_id: str,
     *,
@@ -724,7 +724,7 @@ async def tombstone_memory_chunks_by_user(
     return total
 
 
-async def tombstone_memory_chunks_by_namespace(
+async def delete_memory_chunks_by_namespace(
     org: str,
     namespace: str | Sequence[str],
     *,
@@ -974,7 +974,7 @@ async def delete_memory_reinforcement_by_user(
     )
 
 
-async def tombstone_documents_by_namespace(
+async def delete_documents_by_namespace(
     org: str,
     namespace: str | Sequence[str],
     *,
@@ -1005,18 +1005,18 @@ _REPLACED_BY_USER = (
 )
 
 
-async def tombstone_documents_by_user(
-    org: str,
-    user_id: str,
-    *,
-    ch: _CHClient | None = None,
-) -> int:
-    """Delete every version of the documents the user wrote, in any namespace of the org,
-    after superseding another writer's versions that one of theirs replaced, so none
-    reads as live again."""
-    ch = ch or _default_client()
-    rows = await ch.query_all(_USERS_DOCUMENTS, params={"org": org, "uid": user_id})
-    for part in chunks(hashes(rows)):
+async def supersede_replaced_by_user(
+    org: str, user_id: str, *, stamped_before: datetime | None = None, ch: _CHClient
+) -> None:
+    """Supersede another writer's versions that one of the user's replaced, so none reads
+    as live again once the user's rows are deleted. With `stamped_before`, only where the
+    user's version was superseded by then (`stamped.delete_stamped`)."""
+    newest = _USERS_DOCUMENTS
+    params: dict[str, Any] = {"org": org, "uid": user_id}
+    if stamped_before is not None:
+        newest += " AND superseded_at <= {cut:DateTime}"
+        params["cut"] = stamped_before
+    for part in chunks(hashes(await ch.query_all(newest, params=params))):
         await count_then_mutate(
             "loom.documents",
             count_where=_REPLACED_BY_USER,
@@ -1026,6 +1026,18 @@ async def tombstone_documents_by_user(
             final=False,  # those versions are hidden under FINAL until the delete
             ch=ch,
         )
+
+
+async def delete_documents_by_user(
+    org: str,
+    user_id: str,
+    *,
+    ch: _CHClient | None = None,
+) -> int:
+    """Delete every version of the documents the user wrote, in any namespace of the org,
+    after superseding another writer's versions that one of theirs replaced."""
+    ch = ch or _default_client()
+    await supersede_replaced_by_user(org, user_id, ch=ch)
     return await count_then_mutate(
         "loom.documents",
         count_where=ORG_UID,

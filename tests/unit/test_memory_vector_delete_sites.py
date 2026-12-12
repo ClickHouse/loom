@@ -25,13 +25,13 @@ ROOT = Path(__file__).resolve().parents[2]
 
 # A step of a saga that runs `memory_vectors.drop` after it: (file, function) -> step.
 SAGA = {
-    ("server/erasure/store/steps_memory.py", "tombstone_embeddings_by_user"): (
+    ("server/erasure/store/steps_memory.py", "delete_embeddings_by_user"): (
         "memory_embeddings.tombstone"
     ),
-    ("server/erasure/store/steps_memory.py", "tombstone_shared_embeddings_by_user"): (
+    ("server/erasure/store/steps_memory.py", "delete_shared_embeddings_by_user"): (
         "shared_embeddings.tombstone"
     ),
-    ("server/erasure/store/steps_memory.py", "tombstone_embeddings_by_namespace"): (
+    ("server/erasure/store/steps_memory.py", "delete_embeddings_by_namespace"): (
         "memory_embeddings.tombstone"
     ),
     # `memory.retire` runs it again after the drop, and finds only what this step retired.
