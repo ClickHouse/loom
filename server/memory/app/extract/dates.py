@@ -41,8 +41,9 @@ def apply_message_timestamps(
     """Deterministic per-turn anchoring: a fact that cites a
     timestamped message, and which the extractor left
     unanchored or anchored only to the day, takes the latest timestamped
-    cited message's time as temporal_anchor and valid_at. Never overrides an
-    anchor with a time of day or a different date the model chose."""
+    cited message's time as temporal_anchor, and as valid_at unless the fact
+    ended on or before it. Never overrides an anchor with a time of day or a
+    different date the model chose."""
     if not facts or not messages:
         return facts
     stamps = [_message_stamp(m) for m in messages]

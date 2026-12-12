@@ -34,8 +34,8 @@ version with no stated start whose event date and first write fall on or after i
 `valid_to` held from an unknown time until that end, with a null `valid_from`: it reads
 as a version stated to hold from the earliest time, so it answers at any date before
 its end. Send both to ask what Loom believed at `known_as_of` about the date `as_of`.
-`version` cannot be combined with either. `stated_dates_only: true` makes an `as_of` read count only versions with a
-stated `valid_at`.
+`version` cannot be combined with either. `stated_dates_only: true` makes an `as_of` read
+count only versions with a stated `valid_at`.
 
 ```bash
 curl -s -X POST "$LOOM_BASE_URL/v1/memory.get" \
@@ -97,8 +97,9 @@ When the span ends after the current text's start, or the current text held from
 unknown time until its end, that start moves to the end of the span: here the current
 text states `valid_at` 15 January after the amend, and the version recorded on 10
 January still answers for the dates before the span. A span that ends at or before the
-current text's start leaves it alone. A copy that holds from before the span's end
-answers from the span's end. A second correction inside the first answers for its own
+current text's start leaves it alone. Current text above a correction that holds from
+before the span's end, as an older build may have written it, answers from the span's
+end. A second correction inside the first answers for its own
 span, and the first answers around it. A redacted correction answers `redacted`, and an
 erasure that reaches the key removes its corrections with it.
 

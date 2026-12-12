@@ -364,7 +364,8 @@ class MemoryTimelineInput(_Identity):
     the temporal-reasoning case vector search can't.
 
     Sort key is coalesce(valid_at, created_at): operator-dated events position
-    by valid_at, undated events by insertion time. At least one of `entity` /
+    by valid_at, undated events by insertion time, and an undated fact that ended
+    before it was written by its valid_to. At least one of `entity` /
     `tags` / `memory_key_prefix` must be set to scope the scan.
     """
 
@@ -375,9 +376,9 @@ class MemoryTimelineInput(_Identity):
     tags: list[str] = Field(default_factory=list)
     # Only memories whose key starts with this; empty = no filter.
     memory_key_prefix: str = ""
-    # Inclusive lower bound on `coalesce(valid_at, created_at)`; `None` = unbounded.
+    # Inclusive lower bound on the sort key; `None` = unbounded.
     since: datetime | None = None
-    # Inclusive upper bound on `coalesce(valid_at, created_at)`; `None` = unbounded.
+    # Inclusive upper bound on the sort key; `None` = unbounded.
     until: datetime | None = None
     # At most this many events; `total_matching` counts them all.
     top_k: int = Field(default=50, ge=1, le=500)

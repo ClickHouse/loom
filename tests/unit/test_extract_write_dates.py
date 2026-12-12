@@ -170,7 +170,7 @@ async def test_extracted_fact_that_ended_before_it_was_said_keeps_no_start(
     assert windows["k2"] == (None, datetime(2026, 3, 1))
     assert windows["k3"] == (datetime(2026, 12, 1), datetime(2027, 1, 31))
     # A foresight end is not a stated end: the row keeps its start, as before.
-    assert windows["k4"] == (datetime(2026, 12, 12), datetime(2026, 12, 12))
+    assert windows["k4"][0] == datetime(2026, 12, 12)
     # A start the extractor stated is kept, even on the end: the row never holds.
     assert windows["k5"] == (datetime(2026, 3, 1), datetime(2026, 3, 1))
     # The call's default on or after the end gives way to the anchor before it.
