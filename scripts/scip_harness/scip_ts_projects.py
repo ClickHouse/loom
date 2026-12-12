@@ -29,6 +29,7 @@ import contextlib
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 from collections.abc import Iterator
@@ -513,14 +514,19 @@ def is_project_config_change(relpath: str) -> bool:
 
 
 def extended_configs(checkout: Path) -> set[str]:
-    """The checkout-relative paths of the configs the root tsconfig.json extends, at any
-    depth: a `paths` alias in one moves an import as one in tsconfig.json does, whatever
+    """The checkout-relative paths of the configs a tracked `tsconfig*.json` extends, at
+    any depth: a `paths` alias in one moves an import as one in a tsconfig does, whatever
     the file is named. A config outside the checkout, or one that cannot be found or
     read, adds nothing."""
     root = checkout.resolve()
+    listed = subprocess.run(
+        ["git", "-C", str(checkout), "ls-files", "-z", "--", ":(glob)**/tsconfig*.json"],
+        check=True,
+        capture_output=True,
+    ).stdout
+    todo = [checkout / os.fsdecode(name) for name in listed.split(b"\0") if name]
     found: set[str] = set()
     seen: set[Path] = set()
-    todo = [checkout / "tsconfig.json"]
     while todo:
         config = todo.pop()
         if config in seen:
@@ -546,19 +552,21 @@ def is_index_trigger(relpath: str) -> bool:
     return is_typescript_path(relpath) or is_project_config_change(relpath)
 
 
-def select_projects_for_delta(projects: list[str], changed_paths: list[str]) -> list[str]:
-    """Projects to index for this window. Shared config/lockfile changes keep
-    the full set. A TypeScript path that no named project owns keeps the full
-    set when the window also selects a project or changes a manifest or
-    lockfile, and selects none when the window holds nothing else: the merge
-    would drop it from every member's index.
+def select_projects_for_delta(
+    projects: list[str], changed_paths: list[str], extended: frozenset[str] = frozenset()
+) -> list[str]:
+    """Projects to index for this window. Shared config/lockfile changes, and changes
+    to a config a tsconfig extends (`extended`), keep the full set. A TypeScript path
+    that no named project owns keeps the full set when the window also selects a
+    project or changes a manifest or lockfile, and selects none when the window holds
+    nothing else: the merge would drop it from every member's index.
 
     A non-TypeScript, non-config change inside a member (a README, for
     example) does not select that member.
     """
     if not projects:
         return []
-    if any(is_shared_change(path) for path in changed_paths):
+    if any(is_shared_change(path) or posix_path(path) in extended for path in changed_paths):
         return list(projects)
     selected = [
         project
@@ -600,6 +608,7 @@ def main(argv: list[str] | None = None) -> int:
     discover.add_argument("checkout", type=Path)
 
     filt = sub.add_parser("filter", help="narrow projects to the delta's changed paths")
+    filt.add_argument("--checkout", type=Path)
     filt.add_argument("--changed-file-list", type=Path)
     filt.add_argument("--deleted-file-list", type=Path)
     filt.add_argument("projects", nargs="*")
@@ -627,7 +636,7 @@ def main(argv: list[str] | None = None) -> int:
     config = sub.add_parser(
         "has-config",
         help="exit 0 if the window contains a package manifest, lockfile, or tsconfig, "
-        "or a config the checkout's root tsconfig.json extends",
+        "or a config a tsconfig extends",
     )
     config.add_argument("--checkout", type=Path)
     config.add_argument("--changed-file-list", type=Path)
@@ -655,7 +664,8 @@ def main(argv: list[str] | None = None) -> int:
         )
     else:
         changed = _read_lines(args.changed_file_list) + _read_lines(args.deleted_file_list)
-        projects = select_projects_for_delta(list(args.projects), changed)
+        extended = frozenset(extended_configs(args.checkout)) if args.checkout else frozenset()
+        projects = select_projects_for_delta(list(args.projects), changed, extended)
     # One NUL-terminated path per record: a member directory is a path, so a space, a
     # tab or a newline in it is a byte of the name, not a record break. The shell loads
     # the list with `mapfile -t -d ''`.

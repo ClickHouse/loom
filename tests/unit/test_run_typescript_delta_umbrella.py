@@ -847,6 +847,37 @@ def test_an_alias_change_in_a_config_the_root_tsconfig_extends_converts_the_whol
     assert convert_args[convert_args.index("--base") + 1] == base
 
 
+@pytest.mark.parametrize("layout", ["umbrella", "workspace"])
+def test_a_change_to_a_config_a_member_extends_converts_every_member(
+    tmp_path: Path, layout: str
+) -> None:
+    """A member's tsconfig extends `config/base.json`, under an umbrella root or in a
+    pnpm workspace with no root tsconfig. Moving a resolution option there changes only
+    that file: every member's index is converted whole, as for a shared root config."""
+    repo = _repo(tmp_path)
+    if layout == "workspace":
+        (repo / "tsconfig.json").unlink()
+        (repo / "pnpm-workspace.yaml").write_text('packages:\n  - "packages/*"\n')
+    (repo / "packages/app/tsconfig.json").write_text(
+        json.dumps({"extends": "../../config/base.json", "include": ["src"]})
+    )
+    (repo / "config").mkdir()
+    (repo / "config/base.json").write_text('{"compilerOptions": {"moduleResolution": "node"}}')
+    base = _commit(repo, "base config")
+    (repo / "config/base.json").write_text('{"compilerOptions": {"moduleResolution": "bundler"}}')
+    head = _commit(repo, "resolve as a bundler")
+    log = _run(tmp_path, repo, base, head)
+    runs = _runs(log)
+    if layout == "umbrella":
+        assert _targets(runs) == ["packages/app", "packages/lib"]
+    else:
+        assert len(runs) == 1 and "--pnpm-workspaces" in runs[0]
+    assert (tmp_path / "delta.json").is_file()
+    convert_args = _convert_args(log)
+    assert "--changed-files" not in convert_args
+    assert convert_args[convert_args.index("--base") + 1] == base
+
+
 def test_a_non_config_change_of_one_project_writes_no_delta(tmp_path: Path) -> None:
     repo = _root_repo(tmp_path)
     base = _git(repo, "rev-parse", "HEAD")

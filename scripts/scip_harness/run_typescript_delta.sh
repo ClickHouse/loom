@@ -405,14 +405,15 @@ if [[ "$BASE" != "--full" ]]; then
   [[ -s "$WORK/project-window/changed.txt" ]] && filter_args+=(--changed-file-list "$WORK/project-window/changed.txt")
   [[ -s "$WORK/project-window/deleted.txt" ]] && filter_args+=(--deleted-file-list "$WORK/project-window/deleted.txt")
   if [[ ${#PROJECTS[@]} -eq 0 ]]; then
-    # One project: a tsconfig `paths` alias, a manifest's `exports` or a lockfile can
-    # retarget an import of an unchanged file, so a window that changes one, or a config
-    # the root tsconfig.json extends, converts the whole index.
+    # No member list (one project, or a pnpm or yarn workspace root): a tsconfig `paths`
+    # alias, a manifest's `exports` or a lockfile can retarget an import of an unchanged
+    # file, so a window that changes one, or a config a tsconfig extends, converts the
+    # whole index.
     if "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" has-config --checkout "$CHECKOUT" "${filter_args[@]}"; then
       CONFIG_ONLY_REBUILD=1
     fi
   else
-    "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" filter "${filter_args[@]}" \
+    "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" filter --checkout "$CHECKOUT" "${filter_args[@]}" \
       -- "${PROJECTS[@]}" >"$WORK/filtered"
     if [[ -s "$WORK/filtered" ]]; then
       mapfile -t -d '' PROJECTS <"$WORK/filtered"
@@ -422,11 +423,11 @@ if [[ "$BASE" != "--full" ]]; then
       PROJECTS=()
     fi
     # A package manifest, lockfile, or tsconfig in a selected member (or a
-    # shared root config) can change resolution. Convert the full selected
-    # indexes; keep TypeScript deletions so removed files still drop out
-    # of the compiler rows. An unowned config does not rebuild anyone.
+    # shared root config, or a config a tsconfig extends) can change resolution.
+    # Convert the full selected indexes; keep TypeScript deletions so removed files
+    # still drop out of the compiler rows. An unowned config does not rebuild anyone.
     if [[ ${#PROJECTS[@]} -gt 0 ]] \
-      && "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" has-config "${filter_args[@]}"; then
+      && "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" has-config --checkout "$CHECKOUT" "${filter_args[@]}"; then
       CONFIG_ONLY_REBUILD=1
     fi
   fi
