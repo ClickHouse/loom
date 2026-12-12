@@ -1,8 +1,8 @@
 """`knowledge_factory.py run --case two-source --stage revoked-access` against a live
-server: the reader's grant on one collection is revoked between two runs and its next
-answer equals that of a reader who never held the grant, the cleanup after such a run
-leaves nothing, and the stage's wait ends only once a second server process refuses the
-reader too."""
+server, once per transport: the reader's grant on one collection is revoked between two
+runs and its next answer equals that of a reader who never held the grant, the cleanup
+after such a run leaves nothing, and the stage's wait ends only once a second server
+process refuses the reader too."""
 
 from __future__ import annotations
 
@@ -28,7 +28,10 @@ pytestmark = pytest.mark.slow
 
 STAGE = "revoked-access"
 RUNS = ("revoked_reader", "revoked_never_granted")
+MCP_RUNS = ("revoked_reader_mcp", "revoked_never_granted_mcp")
 REFUSED = (403, "AUTH_INSUFFICIENT")
+# The result of the stage's expected file for each transport.
+RESULTS = {"http": "result", "mcp": "result_over_mcp"}
 
 
 @pytest.fixture(scope="module")
@@ -50,16 +53,47 @@ def other_process(control_plane_url: str) -> Iterator[str]:
         yield base
 
 
+@pytest.fixture(scope="module")
+def floor_at_zero(control_plane_url: str) -> Iterator[str]:
+    """A server process whose `loom_search` drops no document hit for its similarity,
+    so the passage the stage's MCP half needs before the revoke is served whatever the
+    embedder scores it. The example never sets the floor."""
+    env = {
+        "LOOM_BACKGROUND_WORKERS": "off",
+        "LOOM_INSTANCE_LABEL": "it:kf-revoked-access-mcp",
+        "LOOM_MCP_LOOM_SEARCH_KNOWLEDGE_MIN_SIMILARITY": "0",
+    }
+    with loom_server("kf-revoked-access-mcp", env) as base:
+        yield base
+
+
+@pytest.mark.parametrize("transport", ["http", "mcp"])
 async def test_the_revoked_access_stage_passes_against_a_live_server(
-    example: ModuleType, control_plane_url: str, results: Path
+    example: ModuleType,
+    control_plane_url: str,
+    results: Path,
+    request: pytest.FixtureRequest,
+    transport: str,
 ) -> None:
-    made = Setup(control_plane_url, results / "revoked.json", case=CASE, options=("--stage", STAGE))
+    over_mcp = transport == "mcp"
+    base_url = request.getfixturevalue("floor_at_zero") if over_mcp else control_plane_url
+    options = ("--stage", STAGE, "--transport", transport)
+    made = Setup(base_url, results / f"revoked-{transport}.json", case=CASE, options=options)
     await made.run(example)
     result = made.result
     assert made.code == 0, [check for check in result["checks"] if not check["passed"]]
     base = json.loads((example.FIXTURE / EXPECTED[CASE]).read_text())["result"]
     over = json.loads((example.FIXTURE / OVERLAYS[CASE][f"--stage {STAGE}"]).read_text())
-    assert comparable(result, CASE) == overlaid(base, over["result"])
+    assert comparable(result, CASE) == overlaid(base, over[RESULTS[transport]])
+    entry = result["stages"][-1]
+    # The MCP half was made only in the run over MCP, in three sessions of its own, and
+    # the two transports word the refusal differently.
+    assert result["coverage"]["revoked_access"]["transports"] == ["http", *(["mcp"] * over_mcp)]
+    assert ("mcp" in entry) is over_mcp and entry["not_made"] == []
+    if over_mcp:
+        assert entry["mcp"]["refused_read"]["code"] != entry["http"]["refused_read"]["code"]
+    runs = (*RUNS, *MCP_RUNS) if over_mcp else RUNS
+    assert {name for name in result["runs"] if name.startswith("revoked_")} == set(runs)
 
     module = example.sibling(example.CASES[CASE].module)
     case = module.load_case(module.CASE_FOLDER)
@@ -78,9 +112,10 @@ async def test_the_revoked_access_stage_passes_against_a_live_server(
     # The reader's run after the revoke holds the receipt of the collection it still
     # reads and nothing under the revoked one; the run before the revoke lists it.
     both = [kept["namespace"], revoked["namespace"]]
-    after = result["runs"]["revoked_reader"]["run_id"]
-    got = await made.call("reviewer", "run.reliance", run_id=after, namespaces=both)
-    assert documents(got) == {(kept["namespace"], uris[0]): [str(kept["revision"])]}
+    for name in runs[::2]:
+        after = result["runs"][name]["run_id"]
+        got = await made.call("reviewer", "run.reliance", run_id=after, namespaces=both)
+        assert documents(got) == {(kept["namespace"], uris[0]): [str(kept["revision"])]}, name
     before = result["stages"][2]["run_id"]
     got = await made.call("reviewer", "run.reliance", run_id=before, namespaces=both)
     assert documents(got) == {
@@ -98,7 +133,7 @@ async def test_the_revoked_access_stage_passes_against_a_live_server(
     for role in ("reviewer", "reporter", "curator"):
         listed = (await made.call(role, "collection.list", limit=10_000))["collections"]
         assert not {entry["namespace"] for entry in listed} & set(names), role
-    for name in RUNS:
+    for name in runs:
         run_id = result["runs"][name]["run_id"]
         assert (await made.call("reviewer", "run.get", run_id=run_id))["found"] is False
 

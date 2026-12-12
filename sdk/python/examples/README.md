@@ -78,7 +78,8 @@ case's three collections, loads them and grants the reader, answers one question
 the two collections of its audience and a second from all three, and checks each run's
 receipts; `cleanup` deletes the collections. With `--stage revoked-access` the run then
 revokes the reader's grant on one collection and checks that its next answer equals the
-answer of a reader who never held the grant. The
+answer of a reader who never held the grant, and with `--transport mcp` checks the same
+over MCP. The
 [cases page](../../../docs/guides/knowledge-factory-cases.md) has the commands and what
 the result holds.
 
@@ -91,8 +92,9 @@ the published definition before and after the allow. In each state the reader's 
 hit of the published definition says the same: disputed with the other definition, no
 dispute, and disputed again.
 
-`run --stage NAME` adds an opt-in stage after the stages of the default loop, each in a
-module of its own. `run --stage stewardship` runs `knowledge_factory_stage_stewardship.py`:
+`run --stage NAME` adds an opt-in stage after the stages of its case. Those of the
+default loop are each in a module of its own, and `revoked-access` is in the module of
+the case `two-source`. `run --stage stewardship` runs `knowledge_factory_stage_stewardship.py`:
 the corrected definition gets a steward and a dated review that names the hash of the
 text that was read. `run --stage skill` runs `knowledge_factory_stage_skill.py` with the
 skill of `knowledge_factory_fixture/stage-skill/`: a draft is served to no fetch, a run

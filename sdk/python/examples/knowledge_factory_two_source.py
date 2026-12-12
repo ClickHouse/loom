@@ -20,9 +20,13 @@ audience, and the stage waits until the reader's read of that collection's docum
 refused five times in a row. The reader then asks the first question again in a new run,
 and so does the curator, a reader who never held that grant: the two get the same report,
 the same refusals and the same counts of hits, and the reader's new run holds no receipt
-under the revoked collection. The stage runs over HTTP whatever the transport and sends
-nothing to the MCP endpoint: the server picks the namespaces a `loom_search` reads and
-drops one the call names, so a search of one collection has no form there.
+under the revoked collection. With `--transport mcp` the stage shows the same over MCP,
+where the server picks by grant the collections a `loom_search` reads. Before the revoke
+the reader's search must serve the revoked collection's required passage. After it each
+reader opens a run through `loom_op` in a session of its own, sends that search and
+reads the revoked collection's document through `loom_op`: the two reports and the two
+refusals are equal, and no hit is of the revoked collection. Two readers are compared on
+one transport, never two transports. Without the flag nothing is sent to the MCP endpoint.
 
 The module imports the standard library and the SDK only, and takes everything else from
 the run it is given.
@@ -61,6 +65,7 @@ NEEDS: dict[str, list[str]] = {
     "run.complete": ["run_id", "status", "outcome", "final_response"],
     "run.get": ["run_id"],
     "run.reliance": ["run_id", "namespaces"],
+    "search.query": ["query", "recipe", "bodies"],
 }
 # The roles of the run that act here: the reviewer creates, and the reader is the
 # reporter's token, which reaches a collection through its grant alone. In the stage
@@ -72,8 +77,30 @@ QUOTE_CHARS = 300
 SETUP, REPORT, WIDER = "setup", "report_run", "wider_reply"
 # The opt-in stage, as `--stage` and the result name it, and its coverage entry.
 REVOKED, COVERAGE = "revoked-access", "revoked_access"
-# The two readers of the stage, each with the name its run is recorded under.
+# The two readers of the stage, each with the name its run is recorded under. Over MCP
+# the name ends in `_mcp`.
 READERS = ((READER, "revoked_reader"), (NEVER, "revoked_never_granted"))
+# The transports the stage's checks are made on. A check over MCP is named as the one
+# over HTTP, after `mcp_`.
+HTTP, MCP = "http", "mcp"
+# What a reply after the revoke is checked for, as the checks are named over HTTP.
+JUDGED = (
+    "revoked_reader_report_names_the_part_without_evidence",
+    "nothing_of_the_revoked_collection_is_served",
+    "revoked_reader_refused_on_the_revoked_collection",
+    "reader_answer_equals_the_never_granted_readers",
+    "no_receipt_in_the_revoked_collection",
+)
+# What a reader's run is checked for, after the name the run is recorded under.
+OPENED, COMPLETED = "_run_opened_in_the_team_namespace", "_run_completed_with_the_report"
+# The search of the MCP half, through its own tool, beside its question: no namespace
+# and no scope, so the server reads the collections the caller's grants reach; the
+# recipe that calls no model; and each hit's passage whole.
+SEARCH_OP, SEARCH_TOOL = "search.query", "loom_search"
+MCP_SEARCH: dict[str, Any] = {"recipe": "fast", "bodies": "unit"}
+# Why a check of the MCP half was not made: the search did not serve the revoked
+# collection's passage before the revoke, or the run holds no receipt at all.
+NOT_SERVED, NOT_RECORDED = "not_served_over_mcp", "not_recorded"
 # A revoke reaches another server process at that process's next poll of the org's
 # grants. The wait ends once the reader's read was refused this many times in a row.
 REFUSALS = 5
@@ -470,14 +497,21 @@ async def complete(
     answer = await run.send(role, "run.complete", status="completed", outcome="none", **closing)
     if answer.refused:
         run.accepted(answer, f"run.complete as {role}")
+    name = f"{prefix}run_completed_with_the_report"
+    await closed_with(run, lambda: run.call(role, "run.get", run_id=run_id), report, name, answer)
+
+
+async def closed_with(run: Any, read: Any, report: str, name: str, answer: Any) -> None:
+    """The check `name`: the run's own record, as `read` gives it, is completed with
+    `report` as its final response. `answer` is how the `run.complete` ended."""
 
     def closed(got: dict[str, Any]) -> bool:
         row = got.get("run") or {}
         return (row.get("status"), row.get("final_response")) == ("completed", report)
 
-    got = await run.shown(lambda: run.call(role, "run.get", run_id=run_id), closed)
+    got = await run.shown(read, closed)
     lost = "" if answer.status == 200 else f"run.complete got no usable answer: {answer.text}"
-    run.check(f"{prefix}run_completed_with_the_report", closed(got), lost, answer.request_id)
+    run.check(name, closed(got), lost, answer.request_id)
 
 
 async def relied(
@@ -668,18 +702,24 @@ async def refusals_in_a_row(until: Any, read: Any) -> tuple[Any, int, bool]:
     return got
 
 
-async def outcome(run: Any, role: str, op: str, /, **fields: Any) -> Any:
-    """How a call of `role` that names the revoked collection ended, as the stage counts
-    and compares it. A refusal the run reads as an op this build does not route is not
-    a refusal of the caller: it ends the stage `unavailable`."""
-    answer = await run.send(role, op, **fields)
+def routed(run: Any, answer: Any, accepted: Any) -> Any:
+    """`answer`, the end of a call that names the revoked collection, as the stage counts
+    and compares it. `accepted` reads an answer that must be a success: a refusal it
+    reads as an op this build or this connection does not route is not a refusal of the
+    caller, and ends the stage `unavailable`."""
     if answer.refused:
         try:
-            run.accepted(answer, f"{op} as {role}")
+            accepted(answer)
         except run.Stop as stop:
             if stop.status == "unavailable":
                 raise
     return answer
+
+
+async def outcome(run: Any, role: str, op: str, /, **fields: Any) -> Any:
+    """How a call of `role` over HTTP that names the revoked collection ended."""
+    answer = await run.send(role, op, **fields)
+    return routed(run, answer, lambda answer: run.accepted(answer, f"{op} as {role}"))
 
 
 async def revoke(run: Any, source: dict[str, Any]) -> None:
@@ -715,8 +755,8 @@ async def revoke(run: Any, source: dict[str, Any]) -> None:
 def refusal(run: Any, answer: Any) -> dict[str, Any]:
     """How a call ended, in the form two readers are compared in: the status, the code
     and the message, in which each run id, subject and collection name of the run
-    reads as a mark."""
-    said = str(answer.detail.get("message") or "")
+    reads as a mark. Over MCP the message is the tool result's `error`."""
+    said = str(answer.detail.get("message") or answer.detail.get("error") or "")
     words = [(name, "<collection>") for name in run.result["run"].get("collections", [])]
     words += [(subject, "<subject>") for subject in run.subjects.values()]
     words += [(found["run_id"], "<run>") for found in run.result["runs"].values()]
@@ -733,10 +773,10 @@ def replied(
     parts: list[dict[str, Any]],
     answers: list[Any],
 ) -> dict[str, Any]:
-    """One reader's reply after the revoke: its run, the collections it searched, the
-    hits, the parts, how its calls that name the revoked collection ended, and under
-    `compared` what must equal the other reader's: the parts, each of those calls and
-    the count of hits per collection."""
+    """One reader's reply after the revoke: its run, the collections of the audience it
+    still reads, the hits, the parts, how its calls that name the revoked collection
+    ended, and under `compared` what must equal the other reader's: the parts, each of
+    those calls and the count of hits per collection."""
     counts = {
         name: sum(1 for hit in hits if hit.get("namespace") == found["namespace"])
         for name, found in held(run).items()
@@ -778,63 +818,142 @@ async def reply_after(
     return replied(run, run_id, names, hits, parts, answers)
 
 
-def lists(got: dict[str, Any], at: tuple[str, str]) -> bool:
-    """Whether a reliance answer lists the document at the collection and source URI `at`."""
-    items = [item for item in got.get("items") or [] if item.get("kind") == "document"]
-    return any((item.get("namespace"), item.get("key")) == at for item in items)
-
-
 async def judged(
-    run: Any, readers: list[dict[str, Any]], question: dict[str, Any], source: dict[str, Any]
+    run: Any,
+    readers: list[dict[str, Any]],
+    question: dict[str, Any],
+    source: dict[str, Any],
+    over: str = HTTP,
 ) -> None:
-    """What the reader's reply after the revoke shows beside the reply of the reader who
-    never held the grant. The reader's report cites every part but the one that needs
-    the revoked collection; no hit, citation or source address is of that collection;
-    each call that names it was refused; the two replies are equal; and the reviewer's
-    `run.reliance` of the reader's run, which names the revoked collection beside the
-    ones searched, lists each document the report cites and nothing under the revoked
-    collection."""
+    """What the reader's reply after the revoke shows on the transport `over`, beside the
+    reply of the reader who never held the grant. The reader's report cites every part
+    but the one that needs the revoked collection; no hit, citation or source address
+    is of that collection; each call that names it was refused; the two replies are
+    equal; and the reviewer's `run.reliance` of the reader's run, which names the
+    revoked collection beside the ones of the audience the reader still reads, lists
+    each document the report cites and nothing under the revoked collection. A run over
+    MCP that holds no receipt at all shows no absence: its last check is not made."""
     mine, other = readers
     sources, apart = held(run), source["name"]
+    report, nothing, refused, equal, no_receipt = (
+        name if over == HTTP else f"{over}_{name}" for name in JUDGED
+    )
     needs = [asked["requires"] for asked in question["parts"]]
     expected = ["no_evidence" if found["collection"] == apart else "cited" for found in needs]
     states = [part["state"] for part in mine["parts"]]
-    name = "revoked_reader_report_names_the_part_without_evidence"
-    run.check(name, states == expected, ", ".join(states))
+    run.check(report, states == expected, ", ".join(states))
     quote = next(found["quote"] for found in needs if found["collection"] == apart)
     namespace, uri = address(source)
-    served = [
-        hit
-        for hit in mine["hits"]
-        if hit.get("namespace") == namespace
-        or hit.get("source_uri") == uri
-        or quote in str(hit.get("content") or "")
-    ]
+    served = [hit for hit in mine["hits"] if of_the_source(hit, (namespace, uri), quote)]
     count = len(served) + sum(1 for part in mine["parts"] if part.get("collection") == apart)
-    run.check("nothing_of_the_revoked_collection_is_served", count == 0, counted(count, "hit"))
+    run.check(nothing, count == 0, counted(count, "hit"))
     ended = ", ".join(answer.text for answer in mine["answers"])
-    name = "revoked_reader_refused_on_the_revoked_collection"
-    run.check(name, all(answer.refused for answer in mine["answers"]), ended)
+    run.check(refused, all(answer.refused for answer in mine["answers"]), ended)
     differs = [name for name, value in mine["compared"].items() if value != other["compared"][name]]
-    name = "reader_answer_equals_the_never_granted_readers"
-    same = run.check(name, not differs, ", ".join(differs))
+    same = run.check(equal, not differs, ", ".join(differs))
 
     cited = [part for part in mine["parts"] if part["state"] == "cited"]
     got = await relied(run, mine["run_id"], cited, sources, REVIEWER, [*mine["names"], namespace])
-    receipts = under(got, [namespace])
-    # An answer that is cut, names no run or lacks a cited document shows no absence.
-    whole = bool(got.get("found")) and not got.get("truncated")
-    whole = whole and all(lists(got, address(sources[part["collection"]])) for part in cited)
-    name = "no_receipt_in_the_revoked_collection"
-    run.check(name, whole and receipts == 0, counted(receipts, "receipt"))
+    receipts: Any = under(got, [namespace])
+    if over == MCP and got.get("found") and not got.get("truncated") and not got.get("items"):
+        receipts = NOT_RECORDED
+        run.entry()["not_made"].append({"check": no_receipt, "reason": NOT_RECORDED})
+    else:
+        # An answer that is cut, names no run or lacks a cited document shows no absence.
+        wrong, _ = receipts_of(got, cited, sources)
+        run.check(no_receipt, not wrong and receipts == 0, counted(receipts, "receipt"))
     last = mine["answers"][-1]
     read = {"status": last.status, "code": last.code}
     read["as"] = "never_granted" if same else "another_answer"
     shown = {"hits_from_revoked": count, "refused_read": read, "receipts_in_revoked": receipts}
-    run.entry()["http"] = {**shown, "report": mine["parts"]}
-    run.say(f"http: hits_from_revoked: {count}")
-    run.say(f"http: get: {last.text}, {'' if same else 'not '}as never granted")
-    run.say(f"http: receipts_in_revoked: {receipts}")
+    run.entry()[over] = {**shown, "report": mine["parts"]}
+    run.say(f"{over}: hits_from_revoked: {count}")
+    run.say(f"{over}: get: {last.text}, {'' if same else 'not '}as never granted")
+    run.say(f"{over}: receipts_in_revoked: {receipts}")
+
+
+def of_the_source(hit: dict[str, Any], at: tuple[str, str], quote: str) -> bool:
+    """Whether a hit is of the collection or the source URI `at`, or holds `quote`."""
+    named = hit.get("namespace") == at[0] or hit.get("source_uri") == at[1]
+    return named or quote in str(hit.get("content") or "")
+
+
+# ---- the stage over MCP --------------------------------------------------------------------
+
+
+async def document_hits(session: Any, question: dict[str, Any]) -> list[dict[str, Any]]:
+    """The document hits of one `loom_search` of `question` in `session`. The call names
+    no namespace and no scope: the server reads the collections the caller's grants
+    reach, which is where a grant that was revoked would still be read."""
+    named = {name: value for name, value in session.identity.items() if name != "namespace"}
+    asked = {**named, "query": question["text"], **MCP_SEARCH}
+    answer = await session.tool(SEARCH_OP, SEARCH_TOOL, asked)
+    found = session.accepted(answer, SEARCH_OP)
+    return list((found.get("knowledge") or {}).get("results") or [])
+
+
+async def control_passage(run: Any, question: dict[str, Any], source: dict[str, Any]) -> bool:
+    """Before the revoke, in a session of its own: whether the reader's `loom_search`
+    serves the passage of the collection of `source` that the question requires.
+    Without it no hit of that collection after the revoke would show anything, so every
+    check of the MCP half is then listed as not made and the half sends nothing more."""
+    needs = [asked["requires"] for asked in question["parts"]]
+    quote = next(found["quote"] for found in needs if found["collection"] == source["name"])
+    session = await run.mcp_session(READER, run.stage)
+    try:
+        hits = await document_hits(session, question)
+    finally:
+        await session.close()
+    served = any(
+        (hit.get("namespace"), hit.get("source_uri")) == address(source)
+        and quote in str(hit.get("content") or "")
+        for hit in hits
+    )
+    if not served:
+        names = [f"{name}_{MCP}{check}" for _, name in READERS for check in (OPENED, COMPLETED)]
+        names += [f"{MCP}_{name}" for name in JUDGED]
+        run.entry()["not_made"] += [{"check": name, "reason": NOT_SERVED} for name in names]
+        run.say(f"{MCP}: not made: the search did not serve the passage before the revoke")
+    return served
+
+
+async def reply_over_mcp(
+    run: Any, role: str, name: str, question: dict[str, Any], source: dict[str, Any]
+) -> dict[str, Any]:
+    """The reply of `role` to `question` over MCP after the revoke, in a session of its
+    own: a run opened through `loom_op`, one `loom_search`, the report built from its
+    document hits as the run's final response, and a read of the revoked collection's
+    document through `loom_op`. Each write is sent once."""
+    sources = held(run)
+    label = f"kf-{run.run_id}-two-source-{name.replace('_', '-')}"
+    namespace, uri = address(source)
+    session = await run.mcp_session(role, run.stage)
+    try:
+        began = await session.must("run.begin", goal=question["text"], session_id=label)
+        run_id = str(began.get("run_id") or "")
+
+        async def record() -> dict[str, Any]:
+            return dict(await session.must("run.get", run_id=run_id))
+
+        got = await run.shown(record, lambda got: bool(got.get("found"))) if run_id else {}
+        if not run.check(f"{name}{OPENED}", bool(got.get("found"))):
+            raise run.Stop("failed", "run.begin over MCP: no run of the team namespace was read")
+        run.result["runs"][name] = {"run_id": run_id}
+        hits = await document_hits(session, question)
+        parts = cite(question, hits, sources)
+        report = json.dumps(report_of(question, parts, sources))
+        closing = {"run_id": run_id, "session_id": label, "final_response": report}
+        closed = await session.call("run.complete", status="completed", outcome="none", **closing)
+        if closed.refused:
+            session.accepted(closed, "run.complete")
+        await closed_with(run, record, report, f"{name}{COMPLETED}", closed)
+        read = await session.call("knowledge.get", namespace=namespace, source_uri=uri)
+        routed(run, read, lambda answer: session.accepted(answer, "knowledge.get"))
+    finally:
+        await session.close()
+    names = [sources[found]["namespace"] for found in question["audience"]]
+    names = [found for found in names if found != namespace]
+    return replied(run, run_id, names, hits, parts, [read])
 
 
 async def revoked_access(run: Any) -> None:
@@ -844,11 +963,13 @@ async def revoked_access(run: Any) -> None:
     held that grant: the two replies are equal, and nothing of the revoked collection
     reaches the reader as a passage, a citation, a source address or a receipt. The
     reviewer's `run.reliance` of the run before the revoke lists that collection's
-    document, so the read that lists none after it sees the collection."""
+    document, so the read that lists none after it sees the collection. With
+    `--transport mcp` the two readers then reply over MCP as well, when the reader's
+    search served the revoked collection's passage before the revoke."""
     question, sources = run.fixture[FIXTURE_FILES[0]]["questions"][0], held(run)
     source = sources[question["audience"][1]]
-    run.entry().update(revoked=source["name"], wait_ms=None)
-    run.result["coverage"][COVERAGE]["transports"] = ["http"]
+    run.entry().update(revoked=source["name"], wait_ms=None, not_made=[])
+    transports = run.result["coverage"][COVERAGE]["transports"] = [HTTP]
     every = [found["namespace"] for found in sources.values()]
     others = [name for name in every if name != source["namespace"]]
 
@@ -859,11 +980,20 @@ async def revoked_access(run: Any) -> None:
     name = "never_granted_reader_lists_every_collection_but_the_one_revoked"
     if not run.check(name, all_but_one(listed)):
         raise run.Stop("failed", "not_visible_in_time: the collections as the curator lists them")
+    over_mcp = run.mcp_session is not None and await control_passage(run, question, source)
     await revoke(run, source)
     readers = [await reply_after(run, role, name, question, source) for role, name in READERS]
     await judged(run, readers, question, source)
+    if over_mcp:
+        transports.append(MCP)
+        readers = [
+            await reply_over_mcp(run, role, f"{name}_{MCP}", question, source)
+            for role, name in READERS
+        ]
+        await judged(run, readers, question, source, MCP)
     before = run.entry(REPORT)
     cited = [part for part in before["parts"] if part.get("collection") == source["name"]]
     earlier = await relied(run, before["run_id"], cited, sources, REVIEWER, [source["namespace"]])
+    wrong, _ = receipts_of(earlier, cited, sources)
     name = "run_before_the_revoke_lists_the_revoked_collections_document"
-    run.check(name, lists(earlier, address(source)))
+    run.check(name, not wrong, wrong)

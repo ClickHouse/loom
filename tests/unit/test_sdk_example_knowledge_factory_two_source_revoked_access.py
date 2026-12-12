@@ -1,6 +1,7 @@
 """Unit tests of the stage `revoked-access` of the two-source case of the knowledge
 factory example: the revoke, the wait for five refusals in a row, the two replies after
-it and what the stage compares, on a scripted server. No ClickHouse and no server."""
+it and what the stage compares, over HTTP and with `--transport mcp` over MCP, on a
+scripted server. No ClickHouse and no server."""
 
 from __future__ import annotations
 
@@ -30,8 +31,10 @@ from tests.knowledge_factory_scripted import (
     refusal,
     stage,
     tokens,
+    tool_refusal,
 )
 from tests.unit.test_sdk_example_knowledge_factory_two_source import (
+    ACROSS,
     BEGIN,
     CASE,
     COMPLETE,
@@ -65,9 +68,15 @@ from tests.unit.test_sdk_example_knowledge_factory_two_source import (
 )
 
 FLAG = f"--stage {REVOKED}"
-# The two runs the stage opens, by the name each is recorded under.
+# The two runs the stage opens, by the name each is recorded under, and the two it
+# opens over MCP.
 RUNS = ("revoked_reader", "revoked_never_granted")
+MCP_RUNS = ("revoked_reader_mcp", "revoked_never_granted_mcp")
+OVER_MCP = ("--transport", "mcp")
 WITHOUT_EVIDENCE = {"part": "threshold", "state": "no_evidence"}
+# What the scripted transport answers a `loom_op` call that names a collection the
+# caller cannot read, as the stage records it.
+SCREENED = {"status": 400, "code": "NAMESPACE_NOT_ACCESSIBLE", "as": "never_granted"}
 
 
 @pytest.fixture
@@ -84,16 +93,23 @@ async def run_stage(kf: ModuleType, path: Path, *flags: str) -> tuple[int, dict[
     return await run_case(kf, path, "--stage", REVOKED, *flags)
 
 
-def overlay(kf: ModuleType) -> dict[str, Any]:
-    """What the flag adds to the case's expected result."""
+def overlay(kf: ModuleType, transport: str = "http") -> dict[str, Any]:
+    """What the flag adds to the case's expected result in a run over `transport`."""
     name = OVERLAYS[CASE][FLAG]
     assert name == kf.sibling(MODULE).FIXTURE_FILES[-1]
-    return dict(json.loads((kf.FIXTURE / name).read_text())["result"])
+    held = json.loads((kf.FIXTURE / name).read_text())
+    assert set(held) == {"result", "result_over_mcp"}
+    return dict(held["result" if transport == "http" else "result_over_mcp"])
 
 
-def expected(kf: ModuleType) -> dict[str, Any]:
+def expected(kf: ModuleType, transport: str = "http") -> dict[str, Any]:
     base = json.loads((kf.FIXTURE / EXPECTED[CASE]).read_text())["result"]
-    return dict(overlaid(base, overlay(kf)))
+    return dict(overlaid(base, overlay(kf, transport)))
+
+
+def tools(loom: TwoSourceLoom, op: str = "") -> list[dict[str, Any]]:
+    """The calls the stage sent over MCP, in order: those of `op`, or all of them."""
+    return [call for call in loom.calls if call.get("tool") and op in ("", call["op"])]
 
 
 def staged(loom: TwoSourceLoom, op: str) -> list[dict[str, Any]]:
@@ -229,15 +245,308 @@ async def test_setup_grants_the_curator_every_collection_but_the_one_revoked(
     assert listed and stage(result, SETUP)["status"] == "passed"
 
 
-@pytest.mark.parametrize("transport", ["http", "mcp"])
-async def test_the_stage_sends_nothing_to_the_mcp_endpoint_whatever_the_transport(
-    kf: ModuleType, server: TwoSourceLoom, tmp_path: Path, transport: str
+async def test_without_the_flag_the_stage_sends_nothing_to_the_mcp_endpoint(
+    kf: ModuleType, server: TwoSourceLoom, tmp_path: Path
 ) -> None:
-    code, result = await run_stage(kf, tmp_path / "result.json", "--transport", transport)
-    assert code == 0 and comparable(result, CASE) == {**expected(kf), "transport": transport}
-    assert not server.posts and not [call for call in server.calls if call.get("tool")]
+    code, result = await run_stage(kf, tmp_path / "result.json", "--transport", "http")
+    assert code == 0 and comparable(result, CASE) == expected(kf)
+    assert not server.posts and not tools(server)
     assert result["coverage"]["revoked_access"]["transports"] == ["http"]
-    assert "mcp" not in stage(result, REVOKED)
+    entry = stage(result, REVOKED)
+    assert (
+        "mcp" not in entry and entry["not_made"] == [] and not set(MCP_RUNS) & set(result["runs"])
+    )
+    assert result["reach"] == {"role": "reporter"}
+
+
+# ---- over MCP --------------------------------------------------------------------------------
+
+
+async def test_over_mcp_each_reader_answers_from_one_search_of_the_collections_it_is_granted(
+    kf: ModuleType, server: TwoSourceLoom, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, result = await run_stage(kf, tmp_path / "result.json", *OVER_MCP)
+    said = capsys.readouterr().err.splitlines()
+    assert code == 0 and comparable(result, CASE) == expected(kf, "mcp")
+    first, second, third = named(result)
+    entry = stage(result, REVOKED)
+    assert entry["not_made"] == [] and entry["mcp"]["refused_read"] == SCREENED
+    assert entry["mcp"]["report"] == [cited("definition", GLOSSARY), WITHOUT_EVIDENCE]
+    # One search before the revoke and one in each reader's run. Each names no namespace
+    # and no scope, so the server picks the collections by the caller's grants, and it
+    # is the recipe that calls no model.
+    searches = tools(server, ACROSS)
+    assert [call["subject"] for call in searches] == [REPORTER, REPORTER, CURATOR]
+    case = kf.sibling(MODULE).load_case(kf.sibling(MODULE).CASE_FOLDER)
+    for call in searches:
+        assert call["tool"] == "loom_search" and call["body"] == {
+            "org": ORG,
+            "agent": call["body"]["agent"],
+            "query": case["questions"][0]["text"],
+            "recipe": "fast",
+            "bodies": "unit",
+        }
+    # Each reader opens and closes a run of its own through `loom_op`, with one report.
+    began = tools(server, BEGIN)
+    assert [call["subject"] for call in began] == [REPORTER, CURATOR]
+    ids = [call["body"]["run_id"] for call in tools(server, COMPLETE)]
+    assert [result["runs"][name]["run_id"] for name in MCP_RUNS] == ids
+    reports = [json.loads(call["body"]["final_response"]) for call in tools(server, COMPLETE)]
+    assert reports[0] == reports[1] and reports[0]["parts"][1] == WITHOUT_EVIDENCE
+    labels = [f"kf-{result['run']['id']}-two-source-{n.replace('_', '-')}" for n in MCP_RUNS]
+    assert [call["body"]["session_id"] for call in began] == labels
+    assert [call["body"]["session_id"] for call in tools(server, COMPLETE)] == labels
+    # Each then reads the revoked collection's document through `loom_op`.
+    gets = tools(server, GET)
+    assert [(c["subject"], c["tool"], c["body"]["namespace"]) for c in gets] == [
+        (REPORTER, "loom_op", second),
+        (CURATOR, "loom_op", second),
+    ]
+    # Every call over MCP stays in the run's org, and names the team namespace or the
+    # revoked collection when it names one.
+    for call in tools(server):
+        assert call["body"]["org"] == ORG and call["stage"] == REVOKED, call["op"]
+        assert call["body"].get("namespace", TEAM) in (TEAM, second), call["op"]
+    assert {call["op"] for call in tools(server)} == {ACROSS, BEGIN, RUN_GET, COMPLETE, GET}
+    # The reviewer reads the receipts of the reader's MCP run over HTTP, naming the
+    # collection of the audience the reader still reads and the revoked one.
+    reads = [
+        (c["subject"], c["body"]["run_id"], c["body"]["namespaces"])
+        for c in staged(server, RELIANCE)
+    ]
+    assert reads[1] == (REVIEWER, ids[0], [first, second]) and len(reads) == 3
+    assert result["coverage"]["revoked_access"]["transports"] == ["http", "mcp"]
+    # `reach` lists the calls of the reporter's token alone, the refused read with its code.
+    reached = result["reach"]["mcp"]
+    assert reached["stage"] == REVOKED
+    assert [found["op"] for found in reached["operations"]] == [
+        *(ACROSS, BEGIN, RUN_GET, COMPLETE, GET)
+    ]
+    assert reached["operations"][-1] == {
+        "op": GET,
+        "tool": "loom_op",
+        "answered": False,
+        "code": "NAMESPACE_NOT_ACCESSIBLE",
+    }
+    at = said.index("  http: receipts_in_revoked: 0")
+    assert said[at + 1 : at + 5] == [
+        "  mcp: hits_from_revoked: 0",
+        "  mcp: get: 400 NAMESPACE_NOT_ACCESSIBLE, as never granted",
+        "  mcp: receipts_in_revoked: 0",
+        "revoked-access: passed",
+    ]
+
+
+async def test_each_mcp_run_opens_its_own_session(
+    kf: ModuleType, server: TwoSourceLoom, tmp_path: Path
+) -> None:
+    code, result = await run_stage(kf, tmp_path / "result.json", *OVER_MCP)
+    assert code == 0
+    # The search before the revoke, the reader's run and the curator's run: three
+    # sessions, each named by the run's id, the stage and a number of its own.
+    sessions = [f"kf-{result['run']['id']}-{REVOKED}-{number}" for number in (1, 2, 3)]
+    opened = [post for post in server.posts if post["envelope"]["method"] == "initialize"]
+    assert [post["session"] for post in opened] == sessions
+    assert [post["subject"] for post in opened] == [REPORTER, REPORTER, CURATOR]
+    held = {name: [c["op"] for c in tools(server) if c["session"] == name] for name in sessions}
+    assert held[sessions[0]] == [ACROSS]
+    for name in sessions[1:]:
+        assert held[name] == [BEGIN, RUN_GET, ACROSS, COMPLETE, RUN_GET, GET]
+    # A reader's search is labelled with the run of its own session and no other's.
+    assert len({call["run"] for call in tools(server, ACROSS)}) == 3
+    # Every post carries the session it belongs to, and a session has one subject.
+    for name, subject in zip(sessions, (REPORTER, REPORTER, CURATOR), strict=True):
+        assert {post["subject"] for post in server.posts if post["session"] == name} == {subject}
+    assert {post["session"] for post in server.posts} == set(sessions)
+
+
+async def test_a_control_passage_not_served_over_mcp_lists_the_mcp_checks_as_not_made(
+    kf: ModuleType, server: TwoSourceLoom, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server.wrong.add("an MCP search serves no document")
+    code, result = await run_stage(kf, tmp_path / "result.json", *OVER_MCP)
+    said = capsys.readouterr().err.splitlines()
+    entry = stage(result, REVOKED)
+    # The stage passes on what it checked over HTTP, and says what it did not check.
+    assert code == 0 and entry["status"] == "passed"
+    assert comparable(result, CASE) == {
+        **expected(kf),
+        "transport": "mcp",
+        "stages": [*expected(kf)["stages"][:-1], comparable(entry, CASE)],
+        "reach": comparable(result["reach"], CASE),
+    }
+    made = {check["name"] for check in overlay(kf, "mcp")["checks"]}
+    made -= {check["name"] for check in overlay(kf)["checks"]}
+    assert len(made) == 9 and {found["check"] for found in entry["not_made"]} == made
+    assert {found["reason"] for found in entry["not_made"]} == {"not_served_over_mcp"}
+    assert "mcp" not in entry and not set(MCP_RUNS) & set(result["runs"])
+    # After the one search the half sends nothing more: its session and that call.
+    methods = [post["envelope"]["method"] for post in server.posts]
+    assert methods == ["initialize", "tools/call"] and [c["op"] for c in tools(server)] == [ACROSS]
+    assert result["coverage"]["revoked_access"] == {
+        "kind": "criterion",
+        "exercised": True,
+        "gates_qualified": False,
+        "transports": ["http"],
+    }
+    assert "  mcp: not made: the search did not serve the passage before the revoke" in said
+
+
+async def test_equality_is_never_asserted_between_transports(
+    kf: ModuleType, server: TwoSourceLoom, tmp_path: Path
+) -> None:
+    # The scripted server refuses the read with another status, another code and
+    # another sentence on each transport, and serves another count of hits: over MCP a
+    # reader is also served the third collection, which its grants reach.
+    code, result = await run_stage(kf, tmp_path / "result.json", *OVER_MCP)
+    entry = stage(result, REVOKED)
+    assert code == 0 and entry["status"] == "passed"
+    assert entry["http"]["refused_read"] == {
+        "status": 403,
+        "code": "AUTH_INSUFFICIENT",
+        "as": "never_granted",
+    }
+    assert entry["mcp"]["refused_read"] == SCREENED
+    assert len(staged(server, SEARCH)) == 4 and len(tools(server, ACROSS)) == 3
+    passed = checks(result)
+    assert passed["reader_answer_equals_the_never_granted_readers"] is True
+    assert passed["mcp_reader_answer_equals_the_never_granted_readers"] is True
+
+
+async def test_an_mcp_run_that_holds_no_receipt_reads_not_recorded_and_its_check_is_not_made(
+    kf: ModuleType, server: TwoSourceLoom, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server.wrong.add("an MCP search writes no receipt")
+    code, result = await run_stage(kf, tmp_path / "result.json", *OVER_MCP)
+    said = capsys.readouterr().err.splitlines()
+    entry = stage(result, REVOKED)
+    name = "mcp_no_receipt_in_the_revoked_collection"
+    # No receipt at all is not "no receipt under the revoked collection".
+    assert code == 0 and entry["status"] == "passed" and name not in checks(result)
+    assert entry["not_made"] == [{"check": name, "reason": "not_recorded"}]
+    assert entry["mcp"]["receipts_in_revoked"] == "not_recorded"
+    assert "  mcp: receipts_in_revoked: not_recorded" in said
+    # Every other check of the half was made, and the entry still names the transport.
+    assert result["coverage"]["revoked_access"]["transports"] == ["http", "mcp"]
+    assert checks(result)["no_receipt_in_the_revoked_collection"] is True
+
+
+def mcp_faults() -> list[tuple[str, tuple[str, str, int], Fault, set[str]]]:
+    """What the server gets wrong in the MCP half, as the call it is scripted after, and
+    the checks that must fail on it. The calls over HTTP come first: the reader's run
+    over MCP is the third `run.begin` of the stage and its read the eighth."""
+
+    def moved(loom: TwoSourceLoom) -> None:
+        loom.state["runs"][run_ids(loom)[-1]]["namespace"] = OWN
+
+    def rewritten(loom: TwoSourceLoom) -> None:
+        loom.state["runs"][run_ids(loom)[-1]]["final_response"] = "another text"
+
+    def misfiled(loom: TwoSourceLoom) -> None:
+        loom.read[loom.calls[-1]["run"]][filed(loom, PROCEDURES)] = {1}
+
+    out: list[tuple[str, tuple[str, str, int], Fault, set[str]]] = [
+        (
+            "the search still reads the collection whose grant was revoked",
+            (REVOKED, BEGIN, 3),
+            wrong("an MCP search reads every collection"),
+            {
+                "mcp_nothing_of_the_revoked_collection_is_served",
+                "mcp_revoked_reader_report_names_the_part_without_evidence",
+            },
+        ),
+        (
+            "the reader's read of the revoked collection is served",
+            (REVOKED, GET, 8),
+            served,
+            {"mcp_revoked_reader_refused_on_the_revoked_collection"},
+        ),
+        (
+            "the other reader's read of the revoked collection ends with another code",
+            (REVOKED, GET, 9),
+            lambda loom: tool_refusal("NAMESPACE_NOT_FOUND"),
+            {"mcp_reader_answer_equals_the_never_granted_readers"},
+        ),
+        (
+            "a receipt of the reader's run is filed under the revoked collection",
+            (REVOKED, ACROSS, 2),
+            misfiled,
+            {"mcp_no_receipt_in_the_revoked_collection"},
+        ),
+    ]
+    for number, name in enumerate(MCP_RUNS, start=3):
+        out += [
+            (
+                f"{name}: the run is opened in another namespace",
+                (REVOKED, BEGIN, number),
+                moved,
+                {f"{name}_run_opened_in_the_team_namespace"},
+            ),
+            (
+                f"{name}: the run keeps another final response",
+                (REVOKED, COMPLETE, number),
+                rewritten,
+                {f"{name}_run_completed_with_the_report"},
+            ),
+        ]
+    return out
+
+
+MCP_FAULTS = mcp_faults()
+
+
+@pytest.mark.parametrize(
+    "fault,after,change,failing", MCP_FAULTS, ids=[row[0] for row in MCP_FAULTS]
+)
+async def test_a_check_of_the_mcp_half_fails_when_the_server_gets_its_property_wrong(
+    kf: ModuleType,
+    server: TwoSourceLoom,
+    tmp_path: Path,
+    fault: str,
+    after: tuple[str, str, int],
+    change: Fault,
+    failing: set[str],
+) -> None:
+    server.script[after] = change
+    code, result = await run_stage(kf, tmp_path / "result.json", *OVER_MCP)
+    assert failing <= failed(result), fault
+    assert (code, stage(result, REVOKED)["status"]) == (1, "failed")
+    # No check of the HTTP half fails on it: each half is judged on its own transport.
+    assert not failed(result) & {check["name"] for check in overlay(kf)["checks"]}
+
+
+def test_every_check_of_the_mcp_half_has_a_fault(kf: ModuleType) -> None:
+    over, plain = overlay(kf, "mcp"), overlay(kf)
+    checked = {check["name"] for check in over["checks"]}
+    own = checked - {check["name"] for check in plain["checks"]}
+    assert set().union(*(failing for *_, failing in MCP_FAULTS)) == own
+    assert all(check["passed"] and check["stage"] == REVOKED for check in over["checks"])
+    # A run over MCP makes every check of the run over HTTP, in the same order.
+    names = [check["name"] for check in over["checks"]]
+    assert [name for name in names if name not in own] == [c["name"] for c in plain["checks"]]
+    assert set(over["runs"]) == {*RUNS, *MCP_RUNS}
+
+
+MCP_AFTER_THE_PROBE = [(REVOKED, ACROSS, 1), (REVOKED, BEGIN, 3), (REVOKED, GET, 8)]
+
+
+@pytest.mark.parametrize(
+    "at", MCP_AFTER_THE_PROBE, ids=[" ".join(map(str, at[1:])) for at in MCP_AFTER_THE_PROBE]
+)
+async def test_an_op_the_connection_does_not_route_ends_the_stage_unavailable(
+    kf: ModuleType, server: TwoSourceLoom, tmp_path: Path, at: tuple[str, str, int]
+) -> None:
+    path = tmp_path / "result.json"
+    server.script[at] = not_routed()
+    code, result = await run_stage(kf, path, *OVER_MCP)
+    entry = stage(result, REVOKED)
+    # A read of the revoked collection that the connection does not route is no refusal
+    # of the reader: it is not compared with the curator's.
+    assert code == 4 and (result["status"], entry["status"]) == ("unavailable", "unavailable")
+    assert entry["detail"].startswith(f"{at[1]} over MCP as reporter: ")
+    assert entry["detail"].endswith("UNKNOWN_OP") and "mcp" not in entry
+    assert await clean(kf, server, path) == 0
+    assert not server.state["collections"] and not server.state["documents"]
 
 
 # ---- the flag --------------------------------------------------------------------------------
@@ -608,6 +917,7 @@ async def test_a_check_of_the_stage_fails_when_the_server_gets_its_property_wron
 
 def test_every_check_of_the_stages_expected_result_has_a_fault(kf: ModuleType) -> None:
     over = overlay(kf)
+    assert stage(over, REVOKED)["not_made"] == []
     checked = {check["name"] for check in over["checks"]}
     assert set().union(*(failing for *_, failing in FAULTS)) == checked
     assert all(check["passed"] and check["stage"] == REVOKED for check in over["checks"])
@@ -747,11 +1057,16 @@ async def test_a_run_complete_of_the_stage_that_got_no_usable_answer_is_settled_
     assert failed(result) == (set() if closed else {name})
 
 
+@pytest.mark.parametrize("transport", ["http", "mcp"])
 async def test_no_token_reaches_the_result_or_a_stream_with_the_stage(
-    kf: ModuleType, server: TwoSourceLoom, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    kf: ModuleType,
+    server: TwoSourceLoom,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    transport: str,
 ) -> None:
     path = tmp_path / "result.json"
-    code, _ = await run_stage(kf, path)
+    code, _ = await run_stage(kf, path, "--transport", transport)
     assert code == 0 and await clean(kf, server, path) == 0
     printed = capsys.readouterr()
     for secret in tokens().values():

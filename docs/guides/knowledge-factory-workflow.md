@@ -197,11 +197,13 @@ So does a JSON-RPC error frame, after which the server may have acted: a write i
 sent again. Preflight asks the deployment for the stage's operations and fields beside
 the loop's, so a build without one ends the run `unavailable` before any write.
 
-Every case accepts the flag. A case without an MCP stage, such as `two-source`, records
-`transport: "mcp"` and sends nothing to `/mcp`. With the flag the case `dispute` reads
-its dispute and searches its name over MCP in three of its stages, and its `reach`
-lists the reporter's calls of those stages
-([A dispute](knowledge-factory-cases.md#a-dispute)).
+Every case accepts the flag. A run that has no stage over MCP, such as `two-source`
+without its opt-in stage, records `transport: "mcp"` and sends nothing to `/mcp`. With
+the flag the case `dispute` reads its dispute and searches its name over MCP in three
+of its stages ([A dispute](knowledge-factory-cases.md#a-dispute)), and the stage
+`revoked-access` of the case `two-source` repeats its two replies over MCP
+([A revoked grant over MCP](knowledge-factory-cases.md#a-revoked-grant-over-mcp)). The
+`reach` of each lists the reporter's calls of those stages.
 
 On each surface:
 
@@ -525,7 +527,8 @@ another reply when the audience holds the third collection. The
 its next answer equals the answer of a reader who never held the grant, and its new run
 holds no receipt under that collection. The opt-in stage
 [`revoked-access`](knowledge-factory-cases.md#a-revoked-grant) of the two-source case
-runs it.
+runs it, and with `--transport mcp` shows the same over MCP: its `transports` then
+names `mcp` beside `http`.
 
 `stewardship` is a steward and a dated review of the corrected definition
 ([stewardship](../features/memory/history-and-provenance.md#stewardship)). The opt-in

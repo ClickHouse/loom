@@ -45,6 +45,7 @@ from tests.knowledge_factory_scripted import (
     scripted_server,
     stage,
     tokens,
+    tool_result,
 )
 
 GLOSSARY, PROCEDURES, PRIVATE = "metrics-glossary", "reporting-procedures", "hr-private"
@@ -352,6 +353,8 @@ CREATE, LIST, DELETE = "collection.create", "collection.list", "collection.delet
 LOAD, GRANT, GET = "knowledge.upsert", "grants.create", "knowledge.get"
 SEARCH, BEGIN, COMPLETE = "knowledge.search", "run.begin", "run.complete"
 RUN_GET, RELIANCE, REVOKE = "run.get", "run.reliance", "grants.revoke"
+# The search across sources, which the opt-in stage sends over MCP alone.
+ACROSS = "search.query"
 WRITES = (CREATE, LOAD, GRANT)
 # The opt-in stage of the case, as `--stage` and the result name it.
 REVOKED = "revoked-access"
@@ -365,7 +368,12 @@ class TwoSourceLoom(ScriptedLoom):
     collections a request names, a run's final response, and the reliance read over
     named namespaces. `read` holds the receipts filed under a collection: for each run
     that labelled a search, the versions of each item it was served, by the item's
-    kind, its collection and its key."""
+    kind, its collection and its key.
+
+    Over MCP it serves what the opt-in stage calls: a `loom_search` that names no
+    namespace reads the collections the caller's grants reach and files its receipts
+    under the session's run, and a `loom_op` call that names a collection the caller
+    cannot read is refused by the transport, with its own code and no status."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -397,6 +405,50 @@ class TwoSourceLoom(ScriptedLoom):
             hits = [{**hit, "namespace": ""} for hit in hits]
         return 200, {"results": hits, "embedding_model": "scripted"}
 
+    def answer(self, op: str, who: dict[str, Any], call: dict[str, Any]) -> Any:
+        if op == ACROSS and call.get("tool") and "namespace" not in call["body"]:
+            # The transport addresses a `loom_search` to the caller's home namespace.
+            call = {**call, "body": {**call["body"], "namespace": TEAM}}
+        return super().answer(op, who, call)
+
+    def on_search_query(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
+        """The search across sources with the default scope: its knowledge section holds
+        the documents of every collection the caller's grants reach."""
+        assert "namespace_scope" not in body, body
+        every = "an MCP search reads every collection" in self.wrong
+        names = sorted(n for n in self.state["collections"] if every or self.role(who, n))
+        hits = []
+        for name in [] if "an MCP search serves no document" in self.wrong else names:
+            for key, document in self.state["documents"].items():
+                namespace, _, source_uri = key.partition("|")
+                if namespace == name:
+                    at = {"namespace": name, "source_uri": source_uri, "similarity": 0.5}
+                    text = {"content": document["content"], "revision": document["revision"]}
+                    hits.append({**at, **text})
+        for hit in hits if "an MCP search writes no receipt" not in self.wrong else []:
+            at = ("document", hit["namespace"], hit["source_uri"])
+            self.read.setdefault(call["run"], {}).setdefault(at, set()).add(hit["revision"])
+        memory = {"results": [], "term_leg": "complete"}
+        empty = {"results": []}
+        sections = {"knowledge": {"results": hits}, "conversations": empty, "profile": None}
+        return 200, {"memory": memory, **sections}
+
+    def framed(self, envelope: dict[str, Any], answer: httpx.Response) -> httpx.Response:
+        params = envelope.get("params") or {}
+        named = (params.get("arguments") or {}).get("arguments") or {}
+        name = named.get("namespace", "") if isinstance(named, dict) else ""
+        gated = answer.status_code == 403 and name in self.state["collections"]
+        try:
+            gated = gated and answer.json() == refusal("AUTH_INSUFFICIENT")
+        except ValueError:
+            gated = False
+        if gated:
+            said = f"collection {name!r} is not in your accessible list."
+            body = {"error": said, "code": "NAMESPACE_NOT_ACCESSIBLE", "namespace": name}
+            frame = {"jsonrpc": "2.0", "id": envelope["id"]}
+            return httpx.Response(200, json={**frame, "result": tool_result(body, error=True)})
+        return super().framed(envelope, answer)
+
     def on_run_complete(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
         answer: tuple[int, Any] = super().on_run_complete(who, body, call)
         self.state["runs"][body["run_id"]]["final_response"] = body.get("final_response", "")
@@ -422,12 +474,14 @@ class TwoSourceLoom(ScriptedLoom):
             return status, {**got, "ignored_args": ["namespaces"]}
         if not self.reads(who, names):
             return 403, refusal("AUTH_INSUFFICIENT")
-        filed = {} if late else self.read.get(body["run_id"], {})
-        for (kind, namespace, key), versions in filed.items():
-            if namespace in (body["namespace"], *names):
-                revisions = [{"versions": [str(v)]} for v in sorted(versions, reverse=True)]
-                item = {"namespace": namespace, "kind": kind, "key": key, "state": "returned"}
-                got["items"].append({**item, "revisions": revisions})
+        # A run begun in an MCP session also lists what was filed under the session's run.
+        session = self.state["runs"][body["run_id"]]["metadata"].get("session_run", "")
+        for under in [] if late else [body["run_id"], session]:
+            for (kind, namespace, key), versions in self.read.get(under, {}).items():
+                if namespace in (body["namespace"], *names):
+                    revisions = [{"versions": [str(v)]} for v in sorted(versions, reverse=True)]
+                    item = {"namespace": namespace, "kind": kind, "key": key, "state": "returned"}
+                    got["items"].append({**item, "revisions": revisions})
         return status, {**got, "truncated": "reliance is truncated" in self.wrong}
 
 
@@ -1928,8 +1982,9 @@ async def test_every_op_two_source_calls_is_registered_and_is_in_its_needs(
 ) -> None:
     path = tmp_path / "result.json"
     server.page = 2
-    # With the opt-in stage, whose revoke is the one op the two replies do not call.
-    code, _ = await run_case(kf, path, "--stage", REVOKED)
+    # With the opt-in stage over MCP, whose revoke and whose search across sources are
+    # the two ops the two replies do not call.
+    code, _ = await run_case(kf, path, "--stage", REVOKED, "--transport", "mcp")
     assert code == 0
     # The cleanup reads the ledger, its one other op, when a request gets no answer.
     server.script[("erasure.request", 1)] = lost
@@ -1947,7 +2002,7 @@ async def test_every_op_two_source_calls_is_registered_and_is_in_its_needs(
     probed = server.ops("ops.capabilities")
     setup = {CREATE, LIST, DELETE, GRANT, LOAD, GET}
     replies = {SEARCH, BEGIN, COMPLETE, RUN_GET, RELIANCE}
-    assert probed and set(kf.sibling(MODULE).NEEDS) == setup | replies | {REVOKE}
+    assert probed and set(kf.sibling(MODULE).NEEDS) == setup | replies | {REVOKE, ACROSS}
 
 
 async def test_every_call_of_two_source_stays_in_the_runs_org_and_named_scopes(
@@ -2054,7 +2109,7 @@ async def test_the_default_run_passes_when_only_an_op_of_two_source_is_missing(
     kf: ModuleType, server: TwoSourceLoom, tmp_path: Path
 ) -> None:
     only = set(kf.sibling(MODULE).NEEDS) - set(kf.NEEDS)
-    assert only == {CREATE, LIST, DELETE, GRANT, REVOKE, SEARCH}
+    assert only == {CREATE, LIST, DELETE, GRANT, REVOKE, SEARCH, ACROSS}
     server.lacks_ops |= only
     code, result = await run(kf, tmp_path / "result.json")
     assert code == 0 and result["status"] == "passed" and not misses(result)

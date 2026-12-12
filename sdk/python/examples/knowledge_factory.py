@@ -13,8 +13,10 @@ run is served the published definition and passes on other numbers.
 `run --case NAME` runs another case than this loop: `run --help` lists each case with
 its stages, and docs/guides/knowledge-factory-cases.md describes them. `run --transport
 mcp` also repeats the fresh run over MCP, by operation name, with the reporter's token,
-and in the case `dispute` reads the dispute and searches the name over MCP. `run --stage
-NAME` adds an opt-in stage of the case after its own stages, and may be repeated.
+and in the case `dispute` reads the dispute and searches the name over MCP. With `run
+--case two-source --stage revoked-access` it repeats the two replies after the revoke
+over MCP. `run --stage NAME` adds an opt-in stage of the case after its own stages, and
+may be repeated.
 
 The reporter, the curator, the reviewer and the grader are scripted and no call is
 answered by a model: a pass shows that Loom keeps its contract, not that an agent reasons
@@ -227,7 +229,8 @@ STAGES = (
 # The transports `run --transport` takes. Every case runs over HTTP; with `mcp` the
 # default loop also runs the stage of the file beside the entry that holds the MCP
 # client, after `evidence`: the fresh run repeated over MCP. The case `dispute` also
-# reads its dispute and searches its name over MCP in three of its stages.
+# reads its dispute and searches its name over MCP in three of its stages, and the
+# stage `revoked-access` of the case `two-source` repeats its two replies over MCP.
 HTTP, MCP = "http", "mcp"
 TRANSPORTS = (HTTP, MCP)
 MCP_MODULE, MCP_STAGE = "knowledge_factory_mcp.py", "mcp_run"
@@ -2823,7 +2826,8 @@ def arguments(argv: list[str] | None = None) -> argparse.Namespace:
     # No environment variable either, and no `choices`: argparse would print the word.
     over = (
         f"{HTTP} unless given; {MCP} also repeats the fresh run of --case {DEFAULT_CASE} over"
-        f" MCP, and reads the dispute of {DISPUTE} over MCP"
+        f" MCP, reads the dispute of {DISPUTE} over MCP, and repeats the two replies of"
+        f" {REVOKED_ACCESS} over MCP"
     )
     runner.add_argument("--transport", default=HTTP, help=over)
     # No environment variable and no `choices`, as for the case and the transport.
