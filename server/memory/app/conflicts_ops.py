@@ -181,7 +181,7 @@ async def handle_conflicts_list(
     if has_next:
         rows = rows[: input.limit]
     # The cursor is the located page's, whichever of its rows are served.
-    next_before = int(rows[-1]["version"]) if has_next and rows else None
+    next_before = int(rows[-1]["version"]) if has_next else None
     out_rows = [
         _ConflictRow(
             memory_id=str(r["memory_id"]),

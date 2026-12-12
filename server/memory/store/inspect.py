@@ -127,10 +127,10 @@ async def view_newest(
     statement would read every row's value before the limit; the rows are located without
     it, and their previews read by (memory_id, version), as `memory.list` does. The id is
     selected as `id`: an alias named memory_id would shadow the column. Under Postgres a
-    row the authority no longer serves is left out after the limit, and so is a row whose
-    located version the preview read did not return (merged away under a newer version of
-    its key, or erased, between the two statements), so the sample can be short of
-    `limit` while older rows are live."""
+    row the authority no longer serves is left out after the limit. Under either authority
+    a row whose located version the preview read did not return (merged away under a newer
+    version of its key, or erased, between the two statements) is left out too, so the
+    sample can be short of `limit` while older rows are live."""
     client = ch or _default_client()
     params = _params(org, namespace, subject_id, lim=int(limit))
     located = await client.query_all(
