@@ -129,11 +129,11 @@ async def _namespace_has_override_edges(repo: CodeRepo, org: str, ns: str) -> bo
     return hit[0]
 
 
-# Seed kinds whose direct members' callers count as the seed's callers (a class is used
-# through its methods, a Swift extension through the ones it adds). Distinct from the
-# large-container outline set (`outline._OUTLINE_CONTAINER_KINDS`).
+# Seed kinds whose direct members' callers count as the seed's callers (a class or trait
+# is used through its methods, a Swift extension through the ones it adds). Distinct from
+# the large-container outline set (`outline._OUTLINE_CONTAINER_KINDS`).
 _MEMBER_FOLD_KINDS = frozenset(
-    {"class", "interface", "struct", "namespace", "module", "enum", "type_extension"}
+    {"class", "interface", "struct", "trait", "namespace", "module", "enum", "type_extension"}
 )
 
 

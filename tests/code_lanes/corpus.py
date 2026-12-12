@@ -192,7 +192,9 @@ LANES: tuple[Lane, ...] = (
         "top-level calls bound from the file, and a template's PHP blocks in HTML",
         limits="names bind as written, though PHP resolves function and class names "
         "whatever their case; a `use` resolves by guessing PSR-4's path, without the "
-        "autoload map; the Laravel route registrations and Symfony route attributes derive "
+        "autoload map, so a class from a package the repository does not hold resolves to "
+        "nothing, unless a file named after the end of its name is in the importing file's "
+        "directory or an ancestor; the Laravel route registrations and Symfony route attributes derive "
         "no facet",
     ),
     Lane("prisma/", "prisma", "models, relations, an enum and attributes of the vendored schema"),

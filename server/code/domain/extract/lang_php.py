@@ -234,7 +234,7 @@ class _PhpWalk(LaneWalk):
             if clause.type != "namespace_use_clause" or not clause.named_children:
                 continue
             fqn = (prefix + self.text(clause.named_children[0])).lstrip("\\")
-            if (whole or clause.child_by_field_name("type")) is not None:
+            if whole is not None or clause.child_by_field_name("type") is not None:
                 fqn = fqn.rpartition("\\")[0]
             if fqn:
                 self.includes.append(fqn)
@@ -322,7 +322,9 @@ def wanted_paths(from_path: str, specs: list[str]) -> list[str]:
 
 def resolve_imports(from_path: str, specs: list[str], present: set[str]) -> list[str]:
     """One indexed file per specifier: the first candidate `present` holds other than the
-    file itself; a package under `vendor/` the namespace does not index resolves to nothing."""
+    file itself. A class from a package the namespace does not index resolves to nothing,
+    unless a file named after the end of its name (`Model.php` for
+    `Illuminate\\Database\\Eloquent\\Model`) is in the file's directory or an ancestor."""
     out: dict[str, None] = {}
     for spec in specs:
         hit = next(

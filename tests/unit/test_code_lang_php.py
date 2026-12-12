@@ -5,7 +5,6 @@ resolved to repository files, and chunks cut on the function spans."""
 from __future__ import annotations
 
 import asyncio
-from typing import Any
 
 import pytest
 
@@ -211,7 +210,7 @@ def test_same_file_call_on_this_binds_at_1() -> None:
         "app.Models.Order::Order::total",
         "app.Models.Order::Order::subtotal",
         1.0,
-    ) in (calls)
+    ) in calls
 
 
 def test_static_calls_on_self_and_on_a_class() -> None:
@@ -284,7 +283,7 @@ def test_extends_implements_and_trait_use_are_inherits() -> None:
         b"<?php interface Sized extends Countable { }\n"
         b"class Both { use Audited, Other { Audited::audited insteadof Other; } }\n",
     )
-    assert [(n, k) for n, k in _sites(more)] == [
+    assert _sites(more) == [
         ("Countable", "heritage"),
         ("Audited", "heritage"),
         ("Other", "heritage"),
@@ -392,6 +391,22 @@ def test_require_once_beside_the_file_resolves() -> None:
     assert resolve_imports("index.php", ["./../outside.php"], {"outside.php"}) == []
 
 
+def test_a_bare_path_resolves_under_the_ancestors_and_a_dot_path_beside_the_file() -> None:
+    # a dot-only name (`config.inc`) is a path too; `../` joins the file's directory
+    src = b"<?php\nrequire 'lib/helpers.php';\ninclude 'config.inc';\nrequire '../bootstrap.php';\n"
+    paths = {
+        "lib/helpers.php",
+        "public/admin/config.inc",
+        "public/bootstrap.php",
+        "public/admin/index.php",
+    }
+    assert _resolved("public/admin/index.php", src, paths) == [
+        "lib/helpers.php",
+        "public/admin/config.inc",
+        "public/bootstrap.php",
+    ]
+
+
 def test_psr4_use_resolves_to_its_file() -> None:
     src = b"<?php\nnamespace App\\Http\\Controllers;\nuse App\\Models\\Order;\n"
     paths = {
@@ -416,6 +431,14 @@ def test_a_vendor_use_resolves_to_nothing() -> None:
     assert _resolved("app/Http/Controllers/C.php", src, paths) == []
     # a class file's case is its class's: `route.php` is not `Route`
     assert _resolved("routes/api.php", src, {"routes/route.php"}) == []
+
+
+def test_a_vendor_use_names_a_file_named_after_its_last_segment() -> None:
+    # the limit of guessing without the autoload map: the short name is a candidate too
+    vendor = ["Illuminate\\Database\\Eloquent\\Model"]
+    assert resolve_imports("app/Models/Order.php", vendor, {"app/Models/Model.php"}) == [
+        "app/Models/Model.php"
+    ]
 
 
 def test_includes_are_paths_for_the_stamped_walker_and_it_adds_no_call() -> None:
@@ -491,11 +514,7 @@ def test_truncated_file_does_not_raise() -> None:
         resolve_imports(pf.path, pf.includes, {"app/Concerns/HasTotals.php"})
 
 
-def _kinds(pf: ParsedFile) -> dict[str, Any]:
-    return {s.name: s.kind for s in pf.symbols}
-
-
 def test_a_broken_statement_loses_only_itself() -> None:
     src = b"<?php\nclass A {\n    function a() { $x = ; }\n    function b() { a(); }\n}\n"
     pf = parse_php("src/A.php", src)
-    assert _kinds(pf) == {"A": "class", "a": "function", "b": "function"}
+    assert {s.name: s.kind for s in pf.symbols} == {"A": "class", "a": "function", "b": "function"}

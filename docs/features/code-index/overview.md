@@ -205,7 +205,9 @@ A PHP `use` resolves to the file PSR-4 would load, guessed without the autoload 
 `App\Models\Order` is `App/Models/Order.php` or `app/Models/Order.php`, then
 `Models/Order.php` and `Order.php`, each under the importing file's directory, its
 ancestors and the root. A class from a package the repository does not hold resolves to
-nothing. A `require` or `include` of a literal path resolves beside the file when it starts
+nothing, unless a file named after the end of its name (`Model.php` for
+`Illuminate\Database\Eloquent\Model`) is in the importing file's directory or an ancestor;
+then the edge names that file. A `require` or `include` of a literal path resolves beside the file when it starts
 with `./` or `../` or is joined to `__DIR__`, and under the same directories otherwise. PHP
 names bind as written, though PHP itself reads function and class names whatever their
 case.
