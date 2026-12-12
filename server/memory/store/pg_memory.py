@@ -300,6 +300,12 @@ class AdmissionContendedError(LoomServerError):
         super().__init__(message, retry_after_s=1)
 
 
+class ContendedBeforeCommitError(AdmissionContendedError):
+    """503 — a `memory.set` gave up before its commit, at its rounds or its verdict
+    deadline: it stored no version. An op that wrote nothing before it can mark the
+    error retryable."""
+
+
 class MemoryErased(NotFoundError):
     """404 — an erasure removed this memory after the write read it: the write is not
     committed, and the memory stays erased."""
