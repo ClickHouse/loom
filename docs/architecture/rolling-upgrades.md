@@ -243,6 +243,9 @@ full stop covers it.
     N-1 ignores `assigned_to_me` and `filed_by_me` on `knowledge.reports.list` and
     names them in `ignored_args`, so an admin is answered the unfiltered queue there; its
     answer carries no `truncated`, and it refuses a caller below admin with 403.
+    N-1 also ignores `group_by` and `target_version` there and names them in
+    `ignored_args`: it answers the flat list and no `targets`, and the reports about
+    every revision of the item. Neither field stores anything.
     `memory.set`'s `if_match_sha256='absent'` uses an existing, nonempty precondition
     field. A build without this meaning refuses it as a hash mismatch, including on a
     missing key, instead of storing an unconditional write. First creation may therefore

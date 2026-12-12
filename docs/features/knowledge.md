@@ -3997,6 +3997,13 @@ server stores the revision it read there. A reporter lists the reports they
 filed with the same `knowledge.reports.list`, which serves anyone below admin their own
 reports alone, and adds evidence to their own report with `knowledge.reports.evidence`.
 
+`knowledge.reports.list` with `group_by: ["target"]` answers the revisions the reports
+are about in place of the reports: one row for each revision of a memory row or a
+document copy, with how many reports, distinct reporters and distinct runs name it and
+when it was last reported, the one reported last first. The filters of the list apply,
+and `target_version` beside `target_key` keeps the reports about one revision
+([reading reports](../architecture/knowledge-reports.md#reading-reports)).
+
 A report with no target can also name the search that found nothing usable, in `search`:
 the `X-Request-Id` of the search's response, its op, the verdict the answer carried
 (`abstain_code`, `term_leg`, `retrieval_risk`, `degraded`) and up to 20 of the hits it

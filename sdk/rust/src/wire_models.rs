@@ -33288,11 +33288,44 @@ pub struct KnowledgeReport {
     pub updated_at: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeReportTargetTargetKind {
+    #[serde(rename = "memory")]
+    Memory,
+    #[serde(rename = "document")]
+    Document,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeReportTarget {
+    pub target_kind: KnowledgeReportTargetTargetKind,
+    #[serde(default = "default_knowledge_report_target_target_key")]
+    pub target_key: String,
+    #[serde(default = "default_knowledge_report_target_target_version")]
+    pub target_version: Integer,
+    #[serde(default = "default_knowledge_report_target_target_version_text")]
+    pub target_version_text: String,
+    #[serde(default = "default_knowledge_report_target_target_agent")]
+    pub target_agent: String,
+    #[serde(default = "default_knowledge_report_target_target_user_id")]
+    pub target_user_id: String,
+    #[serde(default = "default_knowledge_report_target_target_session_id")]
+    pub target_session_id: String,
+    pub report_count: Integer,
+    pub reporter_count: Integer,
+    pub run_count: Integer,
+    pub last_reported_at: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeReportsListOutput {
     #[serde(default = "default_knowledge_reports_list_output_reports")]
     pub reports: Vec<KnowledgeReport>,
+    #[serde(default = "default_knowledge_reports_list_output_targets")]
+    pub targets: Vec<KnowledgeReportTarget>,
     #[serde(default = "default_knowledge_reports_list_output_truncated")]
     pub truncated: bool,
 }
@@ -33332,6 +33365,34 @@ pub enum KnowledgeReportsListInputTargetKind {
     Memory,
     #[serde(rename = "document")]
     Document,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum KnowledgeReportsListInputTargetVersion {
+    Variant0(Integer),
+    Variant1(String),
+}
+impl<'de> Deserialize<'de> for KnowledgeReportsListInputTargetVersion {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if let Ok(value) = serde_json::from_value::<Integer>(value.clone()) {
+            return Ok(Self::Variant0(value));
+        }
+        if let Ok(value) = serde_json::from_value::<String>(value.clone()) {
+            return Ok(Self::Variant1(value));
+        }
+        Err(serde::de::Error::custom(
+            "no matching variant for KnowledgeReportsListInputTargetVersion",
+        ))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeReportsListInputGroupByItem {
+    #[serde(rename = "target")]
+    Target,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -33400,6 +33461,18 @@ pub struct KnowledgeReportsListInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub target_version: Option<Option<KnowledgeReportsListInputTargetVersion>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub group_by: Option<Vec<KnowledgeReportsListInputGroupByItem>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub limit: Option<Integer>,
@@ -33422,6 +33495,8 @@ impl KnowledgeReportsListInput {
             reporter: None,
             assigned_to_me: None,
             filed_by_me: None,
+            target_version: None,
+            group_by: None,
             limit: None,
         }
     }
@@ -33463,6 +33538,21 @@ impl KnowledgeReportsListInput {
     }
     pub fn filed_by_me(mut self, filed_by_me: bool) -> Self {
         self.filed_by_me = Some(filed_by_me);
+        self
+    }
+    pub fn target_version(
+        mut self,
+        target_version: KnowledgeReportsListInputTargetVersion,
+    ) -> Self {
+        self.target_version = Some(Some(target_version));
+        self
+    }
+    pub fn target_version_null(mut self) -> Self {
+        self.target_version = Some(None);
+        self
+    }
+    pub fn group_by(mut self, group_by: Vec<KnowledgeReportsListInputGroupByItem>) -> Self {
+        self.group_by = Some(group_by);
         self
     }
     pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
@@ -85066,6 +85156,27 @@ fn default_knowledge_report_assignee() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_reports_list_output_reports() -> Vec<KnowledgeReport> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_report_target_target_key() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_report_target_target_version() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_report_target_target_version_text() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_report_target_target_agent() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_report_target_target_user_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_report_target_target_session_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_reports_list_output_targets() -> Vec<KnowledgeReportTarget> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_knowledge_reports_list_output_truncated() -> bool {
