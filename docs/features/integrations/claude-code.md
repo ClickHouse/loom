@@ -182,6 +182,11 @@ day. They can remain longer, especially when no new session starts. The log of w
 tool calls the plugin redirected or let through (no prompt or file content) stays until
 you remove it (`LOOM_SHUNT_LOG=off` stops it).
 
+Under `~/.loom/state/` the plugin keeps one small file for each notice shown once and each
+attention line shown weekly, per server, org and namespace: when it was shown, with a
+count or a version. It holds no prompt or memory content
+([needs attention at session start](#needs-attention-at-session-start)).
+
 In a checkout that configures pytest, one more file in that directory, mode 0600, holds
 the result of the session's last pytest run as pytest writes it (test names, failure
 messages and tracebacks): the plugin adds its result-file option to `PYTEST_ADDOPTS` for
@@ -1230,6 +1235,41 @@ sends them itself and returns when the run's close is answered, about half a sec
 against a server that answers at once; `CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS` raises
 the client's budget for a slower one
 ([headless sessions](../../guides/headless-bots.md#the-plugin-loaded-by-path)).
+
+### Needs attention at session start
+
+Where the memory plane runs, the SessionStart primer ends with at most one
+`## Loom: needs attention` section, and a session start shows you at most one notice.
+The section holds at most three lines of at most 40 tokens each (a trailing link apart)
+and 150 tokens in all; what does not fit is counted in one `Also waiting:` line. It
+counts inside `LOOM_CONTEXT_TOKEN_BUDGET`: a primer that would go over loses whole lines
+from the end of the memory primer, and nothing else is cut.
+
+| Line                                                                                                              | When                                                            | How often                                |
+| ----------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- | ---------------------------------------- |
+| `<n> memories in <namespace> conflict; if a recalled memory looks contradictory, tell the user and link <queue>.` | `conflicts.list` counts conflicted memory rows in the namespace | once a week, sooner when the count rises |
+| `unavailable: session search over extracted turns — …; the Loom operator sets LOOM_EXTRACTION_QUEUE_ENABLED=true` | the server's `/v1/health` says its extraction worker is off     | once a week                              |
+| `unavailable: session search by meaning — …; the Loom operator sets LOOM_EMBEDDING_MODEL`                         | the server's `/v1/health` says it runs the fake embedder        | once a week                              |
+
+The notice is the first of these that is due:
+
+- **A token that writes as itself.** A Standard dashboard token, or a token from
+  `loom mint-token` without `--user-token`, in the namespace its creator owns finds only
+  the sessions it wrote there while recording is off. Once on this machine you see:
+  "Loom: this token writes as itself, so in _namespace_ it finds only the sessions it
+  wrote. Create a "My coding agent" token (Settings → Tokens) and use it here to find all
+  of yours." A server whose `namespace.get` does not answer `own_with_personal_token`
+  never shows it.
+- **Conflicted memory rows.** "Loom memory review needed: _n_ conflicted rows need
+  attention. Review the namespace queue: _link_", at most once a day unless the count
+  changes.
+
+Claude Code shows the notice above the session. Under Codex or a hand-wired client it is
+the section's first line, `Tell the user once: …`, for the agent to pass on. The once and
+weekly markers are files under `~/.loom/state/` (directory mode 0700), so a reboot or a
+cleared temp directory does not show them again; remove one there to see its line or
+notice again. `LOOM_INJECT_CONTEXT=false` turns the section and the notice off with the
+primer.
 
 ### What a prompt gets
 

@@ -26,10 +26,13 @@ import {
   renderPrimer,
   repoTagLine,
   runsLimit,
+  sessionStartOutput,
   staleMirrorLine,
   startPackBody,
   wantsRuns,
 } from "../lib/session-start.mjs";
+import { HEADER, tokensOf } from "../lib/attention.mjs";
+import { writeRecording } from "../lib/recording.mjs";
 import { recalledDataBlock } from "../lib/prompt-recall.mjs";
 import { processIdentity, projectReceiptKey } from "../lib/mcp-project.mjs";
 import {
@@ -430,6 +433,60 @@ for (const repo of [
   });
 }
 
+test("the attention section comes last, after the recording line", () => {
+  const out = renderPrimer({
+    project: "loom",
+    rendered: "- a fact",
+    lines: ["task line"],
+    recordingLine: "# Loom: recording line",
+    attention: `${HEADER}\nDo a.`,
+  });
+  assert.ok(out.endsWith(`# Loom: recording line\n\n${HEADER}\nDo a.\n`), out);
+});
+
+test("trim keeps closing tag: an over-budget primer loses whole trailing lines of the pack text alone", () => {
+  const rendered = [
+    "## Memories",
+    ...Array.from({ length: 40 }, (_, i) => `- fact ${i} ${"x".repeat(60)}`),
+    "## Runs",
+    "- run 1",
+  ].join("\n");
+  const parts = {
+    notices: ["Loom: a notice"],
+    project: "loom",
+    rendered,
+    lines: ["task line"],
+    recordingLine: "# Loom: recording line",
+  };
+  const attention = `${HEADER}\nDo a.`;
+  const whole = renderPrimer({ ...parts, attention });
+  const budget = tokensOf(whole) - 200;
+  const out = renderPrimer({ ...parts, attention, tokenBudget: budget });
+  assert.ok(tokensOf(out) <= budget, `${tokensOf(out)} > ${budget}`);
+  assert.match(out, /^Loom: a notice\n\n# Loom memory primer — project: loom\n\n<loom-recalled-data id="/);
+  assert.match(out, /- fact 0 /);
+  // The trailing heading lost its only line, so it went too.
+  assert.doesNotMatch(out, /## Runs|- run 1|- fact 39 /);
+  assert.match(
+    out,
+    /\n<\/loom-recalled-data id="[0-9a-f]+">\n\ntask line\n\n# Loom: recording line\n\n## Loom: needs attention\nDo a\.\n$/,
+  );
+  // Without a section nothing is cut; with no line of the pack left, the memory part goes whole.
+  assert.equal(renderPrimer({ ...parts, tokenBudget: budget }), renderPrimer(parts));
+  const bare = renderPrimer({ ...parts, attention, tokenBudget: 1 });
+  assert.equal(bare, `Loom: a notice\n\ntask line\n\n# Loom: recording line\n\n${attention}\n`);
+});
+
+test("the hook prints plain text without a notice, and Claude Code's JSON with one", () => {
+  assert.equal(sessionStartOutput("primer\n"), "primer\n");
+  assert.equal(sessionStartOutput(""), "");
+  assert.deepEqual(JSON.parse(sessionStartOutput("primer\n", "Notice.")), {
+    systemMessage: "Notice.",
+    hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: "primer\n" },
+  });
+  assert.deepEqual(JSON.parse(sessionStartOutput("", "Notice.")), { systemMessage: "Notice." });
+});
+
 test("a primer without a repository invents no tag", () => {
   const out = renderPrimer({ project: "app", repo: null, recordingLine: "Recording is on." });
   assert.ok(!out.includes("repo:"));
@@ -457,16 +514,27 @@ const REPOS = {
 
 /** A fake Loom that knows one indexed repository, x/y, and has no primer to give
  *  unless `pack` answers a `context.pack` body; `packs` holds the bodies it was sent.
- *  `repos` is its `code.repos` answer: null is one the hook reads as no answer. */
-async function fakeLoom({ pack = () => ({}), repos = REPOS, collections = () => ({}), status = {}, delayMs = 0 } = {}) {
+ *  `repos` is its `code.repos` answer: null is one the hook reads as no answer.
+ *  `answers` maps any other op (`health` for GET /v1/health) to a function of
+ *  no argument that returns its body; an op it does not name answers {}. */
+async function fakeLoom({
+  pack = () => ({}),
+  repos = REPOS,
+  collections = () => ({}),
+  status = {},
+  delayMs = 0,
+  answers = {},
+} = {}) {
   const ops = [];
   const packs = [];
+  const bodies = {};
   const srv = http.createServer((req, res) => {
     let sent = "";
     req.on("data", (c) => (sent += c));
     req.on("end", () => {
       const op = req.url.replace(/^\/v1\//, "");
       ops.push(op);
+      if (sent) bodies[op] = JSON.parse(sent);
       if (op === "context.pack") packs.push(JSON.parse(sent));
       const body =
         op === "code.repos"
@@ -477,7 +545,9 @@ async function fakeLoom({ pack = () => ({}), repos = REPOS, collections = () => 
               ? pack(packs.at(-1))
               : op === "collection.list"
                 ? collections()
-                : {};
+                : answers[op]
+                  ? answers[op]()
+                  : {};
       setTimeout(() => {
         res.writeHead(op === "collection.list" && body === null ? 403 : 200, { "content-type": "application/json" });
         res.end(JSON.stringify(body));
@@ -489,6 +559,7 @@ async function fakeLoom({ pack = () => ({}), repos = REPOS, collections = () => 
     url: `http://127.0.0.1:${srv.address().port}`,
     ops,
     packs,
+    bodies,
     close: () => {
       srv.closeAllConnections();
       srv.close();
@@ -611,7 +682,7 @@ test("the owned endpoint selects the SessionStart plane even when LOOM_MODE diff
       `^Loom: LOOM_MODE=code does not change this Claude Code install, whose MCP endpoint selects memory;[^\n]*\n+# Loom memory primer: ${TAG_OWN}\n$`,
     ),
   );
-  assert.deepEqual(memory.ops, ["collection.list", "context.pack", "task.counts"]);
+  assert.deepEqual(memory.ops, ["collection.list", "conflicts.list", "context.pack", "namespace.get", "task.counts"]);
   const both = await sent("schema_profile=plugin&mode=both");
   assert.deepEqual(both.ops, [...code.ops, ...memory.ops].sort());
   const handWired = await sent(null, { LOOM_MODE: "code" });
@@ -785,7 +856,9 @@ test("the plugin's new session on a connection that carries the checkout is told
       "code.index_status",
       "code.repos",
       "collection.list",
+      "conflicts.list",
       "context.pack",
+      "namespace.get",
       "task.counts",
     ]);
     // A resumed process connects again.
@@ -1554,4 +1627,102 @@ test("a budget below the server's floor is sent as the floor", async (t) => {
 
 test("a budget above its ceiling is sent as the ceiling", async (t) => {
   assert.deepEqual(await sentBudgets(t, "20000"), [12000]);
+});
+
+// The "needs attention" section and the person's notice (lib/attention.mjs).
+
+const PERSONAL_TOKEN_STATE = {
+  found: true,
+  conversation_logging_enabled: false,
+  own: false,
+  own_with_personal_token: true,
+};
+const TOKEN_NOTICE = /^Loom: this token writes as itself, so in code-x it finds only the sessions it wrote\. /;
+
+/** The Claude Code plugin's session in memory mode, on the coding toolset (no conversation tools). */
+const memoryPlugin = (url) => ({ ...PLUGIN, CLAUDE_PLUGIN_OPTION_SERVER_URL: pluginEndpoint(url, "memory") });
+
+test("namespace state read without conversation tools: the personal-token notice reaches a plugin that records nothing", async (t) => {
+  const loom = await fakeLoom({ answers: { "namespace.get": () => PERSONAL_TOKEN_STATE } });
+  t.after(loom.close);
+  const claude = checkout(t);
+  const env = memoryPlugin(loom.url);
+  const first = JSON.parse(await startSession(loom.url, claude.dir, claude.home, { env }));
+  assert.match(first.systemMessage, TOKEN_NOTICE);
+  assert.doesNotMatch(first.hookSpecificOutput.additionalContext, /needs attention|records this conversation/);
+  // Once on this machine.
+  const again = await startSession(loom.url, claude.dir, claude.home, { env });
+  assert.doesNotMatch(again, /systemMessage|writes as itself/);
+  // Codex reads only text: the notice is the section's first line.
+  const codex = checkout(t);
+  const text = await startSession(loom.url, codex.dir, codex.home, { client: "codex" });
+  assert.match(
+    text,
+    /\n\n## Loom: needs attention\nTell the user once: Loom: this token writes as itself, so in code-x[^\n]*\n$/,
+  );
+  assert.doesNotMatch(text, /^\{/);
+});
+
+test("flusher cache does not hide notices: an entry with the switch alone is asked again", async (t) => {
+  const loom = await fakeLoom({ answers: { "namespace.get": () => PERSONAL_TOKEN_STATE } });
+  t.after(loom.close);
+  const { home, dir } = checkout(t);
+  // What the flusher writes after an append batch: the switch, no ownership.
+  writeRecording(loom.url, "o", "code-x", false, { tmp: home });
+  const out = JSON.parse(await startSession(loom.url, dir, home, { env: memoryPlugin(loom.url) }));
+  assert.match(out.systemMessage, TOKEN_NOTICE);
+  assert.deepEqual(loom.bodies["namespace.get"], { org: "o", namespace: "code-x" });
+  // The hook's own entry holds the ownership: the next start asks no more.
+  await startSession(loom.url, dir, home, { env: memoryPlugin(loom.url) });
+  assert.equal(loom.ops.filter((op) => op === "namespace.get").length, 1);
+});
+
+test("conflicts: the slot-5 line weekly unless the count rose, and the review notice at most daily", async (t) => {
+  let total = 3;
+  const loom = await fakeLoom({ answers: { "conflicts.list": () => ({ total }) } });
+  t.after(loom.close);
+  const { home, dir } = checkout(t);
+  const start = () => startSession(loom.url, dir, home, { env: memoryPlugin(loom.url) });
+  const queue = `${loom.url}/admin/review_queue?namespace=code-x`;
+  const first = JSON.parse(await start());
+  assert.equal(
+    first.systemMessage,
+    `Loom memory review needed: 3 conflicted rows need attention. Review the namespace queue: ${queue}`,
+  );
+  assert.ok(
+    first.hookSpecificOutput.additionalContext.endsWith(
+      `\n\n${HEADER}\n3 memories in code-x conflict; if a recalled memory looks contradictory, tell the user and link ${queue}.\n`,
+    ),
+    first.hookSpecificOutput.additionalContext,
+  );
+  assert.deepEqual(loom.bodies["conflicts.list"], { org: "o", namespace: "code-x", count_only: true });
+  assert.doesNotMatch(await start(), /systemMessage|needs attention/, "the same count is not told again");
+  total = 0;
+  assert.doesNotMatch(await start(), /systemMessage|needs attention/);
+  total = 3;
+  assert.match(JSON.parse(await start()).systemMessage, /3 conflicted rows/, "conflicts that come back are told");
+  total = 4;
+  const rose = JSON.parse(await start());
+  assert.match(rose.systemMessage, /4 conflicted rows/);
+  assert.match(rose.hookSpecificOutput.additionalContext, /\n4 memories in code-x conflict;/);
+});
+
+test("the extraction worker off shows its gap line at most weekly; a fake LLM shows none", async (t) => {
+  let health = { extraction_queue_enabled: false, fake_llm: true };
+  const loom = await fakeLoom({ answers: { health: () => health } });
+  t.after(loom.close);
+  const { home, dir } = checkout(t);
+  const start = () => startSession(loom.url, dir, home, { env: memoryPlugin(loom.url) });
+  const first = await start();
+  assert.match(
+    first,
+    /\n\n## Loom: needs attention\nunavailable: session search over extracted turns — the server's extraction worker is off; the Loom operator sets LOOM_EXTRACTION_QUEUE_ENABLED=true\n$/,
+  );
+  assert.doesNotMatch(await start(), /needs attention/);
+  health = { extraction_queue_enabled: true, fake_llm: true };
+  const other = checkout(t);
+  assert.doesNotMatch(
+    await startSession(loom.url, other.dir, other.home, { env: memoryPlugin(loom.url) }),
+    /needs attention/,
+  );
 });
