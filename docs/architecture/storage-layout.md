@@ -1122,11 +1122,14 @@ A graph read serves a pair or a triple only while a live row links it at the row
 current value ([memory architecture](memory-architecture.md#what-decides-a-served-fact)).
 What that costs this family:
 
-- **No mutation.** A delete, a rejection and an expiry write `loom.memory` and no table
-  of this family. The read joins `entity_edge_rows` or `entity_triple_rows`, through
-  `by_fact`, to the rows the links name, so no statement ends or rewrites a graph row
-  when a memory row is retired. The only mutations on the link tables are the drop of
-  the pairs a row stopped naming and an erasure
+- **No mutation.** A delete, a rejection and an expiry end or rewrite no row of this
+  family: the read joins `entity_edge_rows` or `entity_triple_rows`, through `by_fact`,
+  to the rows the links name. The one write they schedule here is the settle's insert
+  that states an older value of a single-valued relation again
+  ([memory architecture](memory-architecture.md#one-value-current)). A supersession, a
+  revision and a write that makes a row `high` still close triples and edges, which
+  records an end for reads at a past time. The only mutations on the link tables are
+  the drop of the pairs a row stopped naming and an erasure
   ([memory architecture](memory-architecture.md#rows-that-hold-facts)).
 - **The backfill is inserts.** A value written before row links, or by a build that
   writes none, has key links only. The `graph_relink` worker writes its row links and

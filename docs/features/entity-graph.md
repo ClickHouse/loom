@@ -193,12 +193,13 @@ stores becomes a `loom.entity_type_rows` row, under the entity's name as the row
 
 ## What a graph read serves
 
-One rule holds for every read of the graph: **a pair or a relation is served only while a live row states it in its
+One rule holds for the reads of the graph: **a pair or a relation is served only while a live row states it in its
 current value.** The read decides it, from the links between a fact and the rows that stated it
 (`loom.entity_edge_rows` for a pair, `loom.entity_triple_rows` for a triple) and from those rows as they are stored
-when the read runs. No read waits for a write to the graph. A delete, an expiry and a rejection change the row and
+when the read runs. No read waits for a close. A delete, an expiry and a rejection change the row and
 write nothing to the graph; a supersession also records an end on the triples its winner does not state, for reads at
-a past time. Every read stops serving what only the retired row stated as soon as the row is retired.
+a past time. Every read but one stops serving what only the retired row stated as soon as the row is retired: a
+`facts.path` with `labeled` or `relations` crosses a triple on its interval alone ([limits](#limits)).
 
 **What is current.** A fact is current while a row linked to it at the value the row holds now is live: not deleted,
 of a live status, not expired, its validity not ended. A triple also needs a row whose sensitivity is not `high`. A
@@ -211,7 +212,7 @@ including, its `valid_to`.
 | Revised                                               | Those of the new value. A triple the new value still states is served at once; one it no longer states is not served on the strength of that row. Its pairs are those the new version is linked to ([entities on a revision](#entities-on-a-revision)). |
 | Expired                                               | Not served from the second the expiry passes, before any sweep. A touch that extends the row serves them again.                                                                                                                                         |
 | Rejected, superseded, or past the end of its validity | Not served. A triple the winner of a supersession still states is served from the winner.                                                                                                                                                               |
-| A proposal                                            | Served once it is accepted.                                                                                                                                                                                                                             |
+| A proposal                                            | Its pairs are served once it is accepted. Its relations are written neither when it is proposed nor when it is accepted: they are served once a later write states them.                                                                                |
 | Restored (`memory.restore`)                           | Served again: the row holds a value its links were written for. A rollback restates no triple a revision ended ([limits](#limits)).                                                                                                                     |
 
 **`as_of`.** The fact's recorded interval is tested at `as_of`, and the rows behind it are tested now: the graph
@@ -245,7 +246,8 @@ worker that gives each link the key of its memory has gone past it ([workers](..
 a read serves every fact whose interval is open, so a deployment that runs no worker never applies the rule. The
 switch is read from the worker's newest status rows and kept by each process. The row is kept for 30 days: where no
 worker ran for that long, a process started afterwards reads a namespace as before the sweep until the worker's next
-sweep has gone past it. A read that cannot read that row fails.
+sweep has gone past it. A `facts` read under the rule that cannot read that row fails; a graph-mode `memory.search`
+drops its graph legs and answers from its other legs.
 
 Each operation below says how it applies the rule: which facts it tests before it ranks, and what it returns when
 the tested ones hold fewer than it was asked for.

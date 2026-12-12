@@ -754,9 +754,10 @@ verdict flags the pair for a person instead of retiring.
 
 ### What decides a served fact
 
-Three statements hold for every read of the graph. The sections that follow are their
-detail, and [what a graph read serves](../features/entity-graph.md#what-a-graph-read-serves)
-is the same rule for a caller.
+Three statements hold for every read of the graph but a labeled `facts.path`, which reads
+every open triple. The sections that follow are their detail, and
+[what a graph read serves](../features/entity-graph.md#what-a-graph-read-serves) is the
+same rule for a caller.
 
 - **The read decides support, from row links.** A pair or a relation is served only
   while a row links it (`loom.entity_edge_rows`, `loom.entity_triple_rows`) at the value

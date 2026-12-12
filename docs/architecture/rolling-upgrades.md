@@ -4241,7 +4241,8 @@ full stop covers it.
      N reads a row whose `memories_used` and `used_versions` have different lengths as
      one that names no version.
 
-218. **Every graph read tests row links** (`loom.entity_triple_rows`,
+218. **The relation reads and the other graph readers test row links**
+     (`loom.entity_triple_rows`,
      `loom.entity_edge_rows`, `loom.memory`; the migration is rule 199's): N's
      `facts.list`, `facts.related`, labeled `facts.traverse`, the graph legs of
      `memory.search`, the top entities of `namespace.summary`, the hubs of
@@ -4249,7 +4250,8 @@ full stop covers it.
      `loom entity-export` serve a relation or a pair only while a live row links it at
      the value the row holds now, as N's walk over pairs does (rule 195), in a
      namespace a sweep of the `graph_relink` worker that keys links has gone past
-     (rules 126 and 199). Until such a sweep has gone past a namespace N reads it as
+     (rules 126 and 199). A `facts.path` with `labeled` or `relations` tests no link on
+     either build. Until such a sweep has gone past a namespace N reads it as
      N-1 does: N-1 serves every open relation and pair in those reads, so the two
      builds can answer one read differently until N-1 stops serving. The gauge
      `loom.integrity.graph_facts_unlinked` reads 0 once a pass of the worker finds no
