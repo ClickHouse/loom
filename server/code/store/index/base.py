@@ -39,18 +39,20 @@ logger = logging.getLogger(__name__)
 
 # How long a Go file row's insert, or a Go upload's batch, waits for its namespace's
 # Go-rows fence before it is held (`GoRowsHeld`; the batch stays pending): a batch holds
-# the fence for a few statements, an insert the server did not answer for its lifetime.
+# the fence for a few statements, each other Go-row insert of the namespace (a backfill's
+# workers take turns) for its send, an insert the server did not answer for its lifetime.
 # not a setting: the next pass retries what it holds
 GO_ROWS_FENCE_WAIT_S = 30.0
 
 
 class GoRowsHeld(BackendUnavailableError):
     """A Go file row's insert could not take its namespace's Go-rows fence: an insert the
-    server did not answer left it to expire (`lease_writes: fences left to expire` in the
-    log), a Go upload's batch held it past `GO_ROWS_FENCE_WAIT_S`, or the lease store did
-    not answer, as a Go batch then waits too; or the insert, admitted, failed as a later
-    one may not (`_passes`). The fast tier holds the entry for the pass, with no failure,
-    as it does for a held model call."""
+    server did not answer left it to expire (`lease_writes: fences left to expire` in
+    the log), a Go upload's batch or the namespace's other Go-row inserts held it past
+    `GO_ROWS_FENCE_WAIT_S`, or the lease store did not answer, as a Go batch then waits
+    too; or the insert, admitted, failed as a later one may not (`_passes`). The fast
+    tier holds the entry for the pass, with no failure, as it does for a held model
+    call."""
 
 
 def go_rows_fence(
