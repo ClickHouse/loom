@@ -59,6 +59,16 @@
             "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/loom-file-context.mjs", "PreToolUse"]
           }
         ]
+      },
+      {
+        "matcher": "mcp__plugin_clickhouse-loom_loom__.*|mcp__loom__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/loom-tool-hold.mjs", "PreToolUse"]
+          }
+        ]
       }
     ],
     "PostToolUse": [

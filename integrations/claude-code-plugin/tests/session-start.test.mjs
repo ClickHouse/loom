@@ -9,6 +9,7 @@ import path from "node:path";
 import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { hostEnv } from "./host-env.mjs";
+import { switchesShown } from "./shown-notices.mjs";
 import {
   bookmarkBranch,
   buildingLine,
@@ -620,6 +621,7 @@ function receiptKey(endpoint, session = "s1") {
 /** Run the hook for a session in `cwd`; `processCwd` is the hook process's
  *  own folder, which a detached child it starts keeps. */
 function startSession(url, cwd, home, { client, env = {}, source, processCwd = home } = {}) {
+  switchesShown(home);
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [HOOK, "SessionStart", ...(client ? [client] : [])], {
       cwd: processCwd,
