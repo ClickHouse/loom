@@ -1791,6 +1791,27 @@ A source's `sync` in `list` and `inspect` shows what its last turn did:
 | `unextracted`            | Documents it gave up on: three failed tries, or too large for a pass.                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `extract_error`          | Why an extraction failed in the last mining turn (`not_run`, `refused`, `out_of_time`, `too_large_for_pass`, `failed:<error>`), or why documents wait (`over_cap`, `switched_off`, `switch_unread`, `no_model`, `held`, `held:<code>`, `pass_bound`).                                                                                                                                                                                                                                                                          |
 
+From the command line, `loom knowledge source list --namespace <namespace>` prints the
+op's answer as JSON on stdout and, for each source that holds files, these lines on
+stderr:
+
+```text
+decks: 5 file(s) held by a required regression suite
+  drive/refunds.md  51c0a7e2…  suite finance revision 3  missing
+  drive/tax.md  a7d3091f…  suite finance revision 3  failed
+  and 3 more
+record passing results for a hash with: loom call knowledge.suites.submit_results --data @results.json (source_uri, content_sha256); the next sync writes the file
+```
+
+Each listed file has its address, its `content_sha256`, the suite and the state of its
+results; a token narrowed to a user or session is printed no state. The operator's
+`loom knowledge sync` counts the files its pass left held in its summary ("4 held by a
+required suite") and names that command on the next line. Results release a held file,
+a retry does not: an administrator of the namespace records passing results for its
+`content_sha256` with `knowledge.suites.submit_results` (`source_uri` and the hash:
+[recording results](regression-suites.md#record-results-from-a-runner)), and the
+source's next sync writes it.
+
 ### Source failures and the worker's health
 
 A failed turn belongs to its source: its `status` and `error` here, and, for a source
@@ -3563,7 +3584,11 @@ step the server answers with `retryable: true` (a rate limit among them) is sent
 after the wait it asks for, for at most a minute; a file that fails otherwise fails
 alone, and **Retry failed** sends the failed ones again. **Stop** sends no more, not
 even a file waiting out a rate limit, and asks the open jobs to stop
-(`knowledge.ingest_cancel`); one already publishing may still be added.
+(`knowledge.ingest_cancel`); one already publishing may still be added. A file whose
+text a [required regression suite](regression-suites.md#a-document) holds is listed as
+**Held by a suite** with the server's sentence, which names the hash to record results
+for, and is counted apart from the failed ones; it is not sent again by **Retry
+failed**.
 
 A file whose source is new is ingested with `expected_revision: 0`, so a second job for
 it publishes nothing. For files whose source is already there, the person picks: replace
