@@ -6,6 +6,7 @@ ClickHouse and the op is called through the server. Skips without LOOM_CH_HOST."
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
@@ -49,27 +50,34 @@ async def _granted(ch: Any, user: str, scope: Scope, *views: str) -> None:
 
 
 async def _ask(
-    base: str, token: str, org: str, namespace: str = NS, *, request_id: str = ""
+    base: str, token: str, org: str, namespace: str = NS, *, own: tuple[str, ...] = ()
 ) -> httpx.Response:
-    headers = {"Authorization": f"Bearer {token}"}
-    if request_id:
-        headers["X-Request-Id"] = request_id
+    """The op's answer, asked again while it lists a grant of the whole
+    deployment that is not one of `own`: a test beside this one holds such a
+    grant for a moment, and it covers every namespace. Each ask carries its
+    own request id."""
+    body = {"org": org, "namespace": namespace}
     async with httpx.AsyncClient(base_url=base, timeout=60.0) as c:
-        return await past_rate_limit(
-            lambda: c.post(f"/v1/{OP}", json={"org": org, "namespace": namespace}, headers=headers)
-        )
+        for _ in range(60):
+            headers = {
+                "Authorization": f"Bearer {token}",
+                "X-Request-Id": f"sqlr-{uuid.uuid4().hex}",
+            }
+            r = await past_rate_limit(lambda h=headers: c.post(f"/v1/{OP}", json=body, headers=h))
+            if r.status_code != 200 or all(
+                g["scope"] != "deployment" or g["user"] in own for g in r.json()["grants"]
+            ):
+                break
+            await asyncio.sleep(0.5)
+        return r
 
 
-async def _answer(base: str, token: str, org: str, namespace: str = NS) -> dict[str, Any]:
-    r = await _ask(base, token, org, namespace)
+async def _answer(
+    base: str, token: str, org: str, namespace: str = NS, *, own: tuple[str, ...] = ()
+) -> dict[str, Any]:
+    r = await _ask(base, token, org, namespace, own=own)
     assert r.status_code == 200, r.text[:300]
     return r.json()
-
-
-def _of_this_org(answer: dict[str, Any]) -> list[dict[str, Any]]:
-    """The entries a row of the test's own org makes: a grant of the whole
-    deployment another test holds meanwhile covers every namespace."""
-    return [g for g in answer["grants"] if g["scope"] != "deployment"]
 
 
 async def test_an_administrator_lists_one_grant_with_its_user_and_views(
@@ -110,7 +118,7 @@ async def test_a_member_sees_the_grant_its_views_and_no_name(
             r = await _ask(control_plane_url, member, org)
             assert r.status_code == 200, r.text[:300]
             assert user not in r.text
-            (entry,) = _of_this_org(r.json())
+            (entry,) = r.json()["grants"]
             assert entry["user"] is None
             assert (entry["views"], entry["scope"]) == (["memories", "runs"], "namespace")
             assert r.json()["statement"].endswith("through memories, runs.")
@@ -145,7 +153,7 @@ async def test_an_organisation_wide_grant_has_scope_organization_and_all_has_sco
         await _granted(ch, named, Scope(org, (NS, "team")), "runs")
         await _granted(ch, wide, Scope(org, ("*",)), "runs")
         await _granted(ch, everything, Scope(surface.ALL, ()), "usage_daily")
-        answer = await _answer(control_plane_url, admin, org)
+        answer = await _answer(control_plane_url, admin, org, own=(everything,))
         scopes = {g["user"]: (g["scope"], g["views"]) for g in answer["grants"]}
         assert {user: scopes.get(user) for user in (named, wide, everything)} == {
             named: ("namespace", ["runs"]),
@@ -226,25 +234,24 @@ async def test_a_narrowed_token_is_refused(
 async def test_five_hundred_sql_users_are_listed_in_two_statements(
     ch: Any, control_plane_url: str, mint_test_token: Any
 ) -> None:
-    """501 users whose rows cover the namespace among 5,000 rows of other
+    """520 users whose rows cover the namespace among 5,000 rows of other
     namespaces: one scope read and one grants read list them, the scope read
-    reads no more rows than the table holds, and the answer stops at 500."""
+    returns one user more than the answer lists, and the answer stops at 500."""
     org, tag = unique_org("sqlr-many"), uuid.uuid4().hex[:8]
     cap = surface.LISTED_USERS
     real = [f"it_sqlr_{tag}_{n:04d}" for n in range(10)]
     raw = ch_client_from_env()
     admin = mint_test_token(org=org, namespaces=[NS], roles=["admin"], subject="alice")
     columns = surface.ACCESS_COLUMNS[:4]
-    covering = [[f"it_sqlr_{tag}_{n:04d}", org, NS, True] for n in range(cap + 1)]
+    covering = [[f"it_sqlr_{tag}_{n:04d}", org, NS, True] for n in range(cap + 20)]
     elsewhere = [[f"it_sqlr_{tag}_{n:04d}", org, f"other-{n}", True] for n in range(5000)]
     try:
         # Ten of the users exist and hold the runs view; the rest are rows only.
         for user in real:
             await _granted(ch, user, Scope(org, (NS,)), "runs")
         raw.insert("loom.sql_access", covering[len(real) :] + elsewhere, column_names=columns)
-        table_rows = int(raw.query("SELECT count() FROM loom.sql_access").result_rows[0][0])
-        request_id = f"sqlr-{uuid.uuid4().hex}"
-        r = await _ask(control_plane_url, admin, org, request_id=request_id)
+        r = await _ask(control_plane_url, admin, org)
+        request_id = r.request.headers["X-Request-Id"]
         assert r.status_code == 200, r.text[:300]
         answer = r.json()
         assert answer["truncated"] is True and answer["total"] == cap == len(answer["grants"])
@@ -258,7 +265,7 @@ async def test_five_hundred_sql_users_are_listed_in_two_statements(
 
         raw.command("SYSTEM FLUSH LOGS query_log")
         logged = raw.query(
-            "SELECT if(has(tables, 'system.grants'), 'grants', 'scope') AS read, read_rows "
+            "SELECT if(has(tables, 'system.grants'), 'grants', 'scope') AS read, result_rows "
             "FROM system.query_log WHERE event_time > now() - INTERVAL 30 MINUTE "
             "AND type = 'QueryFinish' AND position(log_comment, {rid:String}) > 0 "
             "AND hasAny(tables, ['system.grants', 'loom.sql_access'])",
@@ -266,9 +273,12 @@ async def test_five_hundred_sql_users_are_listed_in_two_statements(
         ).result_rows
         # One read of the scope rows and one of the grants, however many users are listed.
         assert sorted(str(read) for read, _ in logged) == ["grants", "scope"], logged
-        (scope_rows,) = [int(rows) for read, rows in logged if read == "scope"]
-        # One pass over the table at most: its rows were counted before the call.
-        assert cap < scope_rows <= table_rows, (scope_rows, table_rows)
+        (returned,) = [int(rows) for read, rows in logged if read == "scope"]
+        # The scope read hands the server one user more than it lists, not all 520
+        # and none of the 5,000 other rows. Its read_rows is no bound: under FINAL
+        # ClickHouse counts a row once for each stream that reads its granule where
+        # two parts' keys overlap.
+        assert returned == cap + 1, logged
     finally:
         for user in real:
             await sql_access.revoke(user, ch=ch)
