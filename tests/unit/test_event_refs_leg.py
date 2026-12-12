@@ -238,7 +238,7 @@ async def test_branches_are_stored_in_the_trunk_except_its_own(
     monkeypatch.setattr(
         event_refs, "repo_for_namespace", lambda org, ns: SimpleNamespace(git_branch="dev-main")
     )
-    await _extract(_head("Auth refactor in progress on branch feat/x, rebased on dev-main."))
+    await _extract(_head("Auth refactor in progress on branch feat/x, rebased on branch dev-main."))
     assert fake.live() == [("code-widgets", "feat/x", "in_progress")]
     fake.inserted.clear()
     await _extract(_head("Auth refactor in progress on branch feat/x.", tags=[UNINDEXED_TAG]))
