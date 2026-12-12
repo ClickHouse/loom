@@ -396,8 +396,10 @@ class _Copy:
         async def heads(keys: list[tuple[str, ...]], **_: Any) -> dict[tuple[str, ...], Any]:
             return {k: self.heads[k[5]] for k in keys if self.heads.get(k[5]) is not None}
 
-        async def held_refusals(ch: Any, org: str, keys: list[tuple[str, ...]]) -> set[Any]:
-            return {k for k in keys if k in self.held}
+        def held_fingerprints(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            keys = [tuple(map(str, k)) for k in params["keys"]]
+            columns = restore_carry._FINGERPRINT_KEY
+            return [dict(zip(columns, k, strict=True)) for k in keys if k in self.held]
 
         async def no_worker_ran(ch: Any = None) -> int:
             return 0
@@ -424,7 +426,7 @@ class _Copy:
         monkeypatch.setattr(memory_repo, "memory_rows_by_identity_keys", heads)
         tombstoned = SimpleNamespace(version=99)
         monkeypatch.setattr(handlers, "tombstone_head", issuer("memory.delete", tombstoned))
-        monkeypatch.setattr(refusals, "held_refusals", held_refusals)
+        ch.on("(scope_kind, scope_value, agent, user_id, session_id, kind", held_fingerprints)
         monkeypatch.setattr(refusals, "insert_clickhouse", issuer("refusals", at=1))
         monkeypatch.setattr(blacklist, "add", issuer("blacklist.add", blacklist_add))
         monkeypatch.setattr(saga, "run_saga", issuer("erasure", erased))
@@ -545,7 +547,8 @@ def test_an_earlier_entry_is_checked_against_the_copy_and_shown_only_when_issued
     )
     copy.heads = {"k0": _head(12), "k2": _head(1)}
     copy.held = {
-        ("identity", "n", "u1", k, str(u), d) for k, u, d in _refusal(BEFORE)["fingerprints"]
+        ("identity", "n", "a", "u1", "-", k, str(u), d)
+        for k, u, d in _refusal(BEFORE)["fingerprints"]
     }
     old = BEFORE - timedelta(days=30)
     path = _record(tmp_path, _delete(old, "k0"), _delete(old, "k2"), _refusal(old), _erasure(old))
@@ -670,7 +673,7 @@ def test_held_rows_are_skipped_and_a_partly_held_refusal_writes_the_rest(
     ch.on("AND (last_checkpoint_at < {before:DateTime}", [_ledger("completed", [])])
     ch.on("FROM loom.namespace_grants FINAL", _grants(NOW, NOW))
     copy = _Copy(monkeypatch, _copy(ch))
-    copy.held = {("identity", "n", "u1", "value", "0", "a" * 64)}
+    copy.held = {("identity", "n", "a", "u1", "-", "value", "0", "a" * 64)}
     path = _record(tmp_path, _refusal(AFTER), _pattern(AFTER), _erasure(AFTER), _revoke(AFTER))
     assert _run(path, apply=True, ch=copy.ch) == 0
     ((name, rows),) = copy.issued
@@ -2019,3 +2022,89 @@ def test_an_unhashed_tombstone_is_matched_to_a_refusal_of_its_own_identity(
         return [r async for r in restore_carry._unhashed(clickhouse_local.LocalCH(*setup), "o")]
 
     assert [(r["agent"], r["memory_key"]) for r in asyncio.run(read())] == [("a", "k1")]
+
+
+def test_a_refusal_of_another_identity_of_the_value_does_not_stand_for_one(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Agents a and b of one user deleted one text: the copy holds a's refusal row, and
+    b's is written, as an export of the copy then reads b's tombstone as a delete only
+    through a refusal of b's own identity (`_DELETES`)."""
+    copy = _Copy(monkeypatch, _copy())
+    digest = "a" * 64
+    copy.held = {("identity", "n", "a", "u1", "-", "value", "0", digest)}
+    value = {"fingerprints": [["value", 0, digest]]}
+    path = _record(tmp_path, _refusal(AFTER) | value, _refusal(AFTER) | value | {"agent": "b"})
+    assert _run(path, apply=True, ch=copy.ch) == 0
+    ((name, rows),) = copy.issued
+    assert name == "refusals" and [r["agent"] for r in rows] == ["b"]
+    assert "skipped: the copy holds it" in capsys.readouterr().out
+
+
+def test_the_fingerprint_and_unhashed_reads_bind_lists_in_parts_one_form_field_carries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A batch's fingerprints, and a page's unhashed tombstones, go in parts that fit one
+    form field, every key asked for once."""
+    from server.core.ch_params import fits
+
+    parts: list[list[Any]] = []
+
+    def asked(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        parts.append(params["keys"])
+        return []
+
+    ch = RecordingCH().on("FROM loom.memory_refusals WHERE org", asked)
+    run = restore_carry._Apply(ch, False, POINT, "x", NOW, POINT)
+    entries = [
+        _refusal(AFTER) | {"scope_value": f"namespace-{i:05d}-" + "n" * 40} for i in range(500)
+    ]
+    asyncio.run(restore_carry._held_fingerprints(run, entries))
+    assert len(parts) > 1 and all(fits(part) for part in parts)
+    assert sum(len(part) for part in parts) == 2 * len(entries)
+
+    parts.clear()
+    stored = [
+        {
+            "namespace": f"namespace-{i:05d}-" + "n" * 40,
+            "agent": "a" * 20,
+            "user_id": "u" * 40,
+            "session_id": str(uuid.UUID(int=i)),
+            "memory_key": "k",
+            "memory_id": str(uuid.UUID(int=i)),
+            "version": 1,
+            "swept": "",
+            "tombstoned_at": "2026-01-01 00:00:00",
+            "served": '"text"',
+        }
+        for i in range(restore_carry._UNHASHED_PAGE - 1)
+    ]
+    page = RecordingCH().on("content_sha256 IN ('', '0')", [dict(r) for r in stored])
+
+    async def read() -> list[Any]:
+        return [r async for r in restore_carry._unhashed(page.on("toString(digest)", asked), "o")]
+
+    assert asyncio.run(read()) == []
+    assert len(parts) > 1 and all(fits(part) for part in parts)
+    assert sum(len(part) for part in parts) == len(stored)
+
+
+@pytest.mark.skipif(
+    __import__("tests.unit.clickhouse_local", fromlist=["CLICKHOUSE"]).CLICKHOUSE is None,
+    reason="clickhouse binary not installed",
+)
+def test_the_held_fingerprints_read_names_the_identity_that_recorded_each() -> None:
+    """On clickhouse-local: the copy holds agent a's refusal of a value, which b's of the
+    same value is not."""
+    from tests.unit import clickhouse_local
+
+    digest = "a" * 64
+    row = {"org": "o", "namespace": "n", "agent": "a", "user_id": "u1", "session_id": "-"}
+    row |= {"scope_kind": "identity", "scope_value": "n", "actor": "human:alice"}
+    row |= {"kind": "value", "units": 0, "digest": digest}
+    setup = [clickhouse_local.ddl("memory_refusals"), _insert("memory_refusals", json.dumps(row))]
+    keys = [("identity", "n", agent, "u1", "-", "value", 0, digest) for agent in ("a", "b")]
+    got = clickhouse_local.run(setup, restore_carry._HELD_FINGERPRINTS, {"org": "o", "keys": keys})
+    assert [restore_carry._fingerprint_key(r) for r in got] == [
+        ("identity", "n", "a", "u1", "-", "value", "0", digest)
+    ]

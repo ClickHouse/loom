@@ -101,9 +101,31 @@ _UNHASHED_HELD = (
     "AND (scope_value, agent, user_id, session_id, digest) IN "
     "{keys:Array(Tuple(String, String, String, String, FixedString(64)))}"
 )
+# The fingerprints the copy holds of those the entries name, by the identity that
+# recorded each: a tombstone is read as a delete through a refusal of its own agent and
+# session (`_DELETES`), so another identity's row of the value does not stand for it.
+_HELD_FINGERPRINTS = (
+    "SELECT scope_kind, scope_value, agent, user_id, session_id, kind, units, "
+    "toString(digest) AS digest FROM loom.memory_refusals WHERE org = {org:String} AND "
+    "(scope_kind, scope_value, agent, user_id, session_id, kind, units, digest) IN "
+    "{keys:Array(Tuple(String, String, String, String, String, String, UInt32, "
+    "FixedString(64)))}"
+)
+_FINGERPRINT_KEY = (
+    "scope_kind",
+    "scope_value",
+    "agent",
+    "user_id",
+    "session_id",
+    "kind",
+    "units",
+    "digest",
+)
 # Rows of `_UNHASHED` a page: each carries its value, read whole, until it is hashed.
 _UNHASHED_PAGE = 500  # not a setting: the values one read of a stopped store holds
-_UNHASHED_KEY = ("namespace", "agent", "user_id", "session_id", "memory_key")
+# A tombstone's identity, less its org, and the page's cursor: the identity and the key.
+_UNHASHED_IDENTITY = ("namespace", "agent", "user_id", "session_id")
+_UNHASHED_KEY = (*_UNHASHED_IDENTITY, "memory_key")
 # A redaction's scrub of a version, which records no refusal: the named version before
 # the copies on its key a redaction scrubs with it. An expiry's anonymized row is no
 # redaction. With it, the hash and served value of the live head of the version's key in
@@ -455,12 +477,12 @@ def _head_keeps(sha: str, head_sha: str, head_served: str) -> dict[str, Any]:
 
 async def _unhashed(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]:
     """The tombstones `_UNHASHED` reads whose value a point refusal of its own identity
-    holds, a page at a time, each page's refusals read in one call once the page is
-    read."""
+    holds, a page at a time, each page's refusals read once the page is read."""
+    from server.core.repo_base import query_all_sliced
     from server.memory.store.sql import SERVED_VALUE
 
     def key(r: dict[str, Any], served: str) -> tuple[str, ...]:
-        return (*(str(r[c]) for c in _UNHASHED_KEY[:4]), _value_sha(served))
+        return (*(str(r[c]) for c in _UNHASHED_IDENTITY), _value_sha(served))
 
     sql = _UNHASHED.format(served=SERVED_VALUE)
     after: tuple[str | int, ...] = ("", "", "", "", "", 0)
@@ -470,11 +492,9 @@ async def _unhashed(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]:
         for r in await ch.query_all(sql, params=params):
             served = r.pop("served")  # the value leaves the row: the record holds none
             page.append((key(r, served), r))
-        held: set[tuple[str, ...]] = set()
-        if page:
-            keys = {"org": org, "keys": [k for k, _ in page]}
-            rows = await ch.query_all(_UNHASHED_HELD, params=keys)
-            held = {(*(str(h[c]) for c in _UNHASHED_KEY[:4]), str(h["digest"])) for h in rows}
+        keys = {"org": org, "keys": [k for k, _ in page]}
+        rows = await query_all_sliced(ch, _UNHASHED_HELD, keys, "keys")
+        held = {(*(str(h[c]) for c in _UNHASHED_IDENTITY), str(h["digest"])) for h in rows}
         for k, r in page:
             if k in held:
                 yield {**r, "memory_id": str(r["memory_id"])}
@@ -928,7 +948,7 @@ class _Apply:
     # The redactions a dry run would run: (org, memory id, time, the version's hash).
     redactions: set[tuple[str, str, str, str]] = field(default_factory=set)
     # The keys the delete step tombstoned (or, in a dry run, would), and the refusal
-    # fingerprints the refusal step wrote (or would): (org, `refusals.refusal_key`).
+    # fingerprints the refusal step wrote (or would): (org, `_FINGERPRINT_KEY`).
     tombstoned: set[tuple[str, ...]] = field(default_factory=set)
     fingerprints: set[tuple[str, tuple[str, ...]]] = field(default_factory=set)
 
@@ -1177,14 +1197,20 @@ def _fingerprint_rows(e: dict[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
+def _fingerprint_key(row: dict[str, Any]) -> tuple[str, ...]:
+    return tuple(str(row[c]) for c in _FINGERPRINT_KEY)
+
+
 async def _held_fingerprints(run: _Apply, entries: list[dict[str, Any]]) -> list[Any]:
-    """The fingerprints the copy holds, of each entry's org."""
-    from server.memory.store import refusals
+    """The fingerprints the copy holds, of each entry's org (`_HELD_FINGERPRINTS`)."""
+    from server.core.repo_base import query_all_sliced
 
     held: dict[str, set[tuple[str, ...]]] = {}
     for org, part in _by_org(entries):
-        keys = sorted({refusals.refusal_key(r) for e in part for r in _fingerprint_rows(e)})
-        held[org] = await refusals.held_refusals(run.ch, org, keys)
+        keys = sorted({_fingerprint_key(r) for e in part for r in _fingerprint_rows(e)})
+        params = {"org": org, "keys": [(*k[:6], int(k[6]), k[7]) for k in keys]}
+        rows = await query_all_sliced(run.ch, _HELD_FINGERPRINTS, params, "keys")
+        held[org] = {_fingerprint_key(r) for r in rows}
     return [held[str(e["org"])] for e in entries]
 
 
@@ -1196,13 +1222,13 @@ async def _refusal_rows(run: _Apply, e: dict[str, Any], held: Any) -> str:
     missing = [
         r
         for r in _fingerprint_rows(e)
-        if (k := refusals.refusal_key(r)) not in held and (org, k) not in run.fingerprints
+        if (k := _fingerprint_key(r)) not in held and (org, k) not in run.fingerprints
     ]
     if not missing:
         return "skipped: the copy holds it"
     if run.apply:
         await refusals.insert_clickhouse(run.ch, missing)
-    run.fingerprints.update((org, refusals.refusal_key(r)) for r in missing)  # a later entry's
+    run.fingerprints.update((org, _fingerprint_key(r)) for r in missing)  # a later entry's
     return ISSUED if run.apply else WOULD
 
 
