@@ -27,6 +27,7 @@ from server.memory.api.models_crud import (
     _MemoryListEntry,
 )
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput, _MemorySearchHit
+from server.memory.domain.event_refs import EventRef
 from server.memory.store.rows import MemoryRow
 from server.operations import read_projection
 
@@ -44,12 +45,14 @@ def test_new_input_fields_default_off() -> None:
 
 
 # `instruction_refs` is left out while the memory has none: an org that never synced an
-# instruction file pays no tokens for it.
+# instruction file pays no tokens for it. `events` likewise while the memory names no PR
+# or issue.
 _NOT_ON_A_PLAIN_READ = {
     "canonical_key",
     "resolved_from",
     "coverage",
     "instruction_refs",
+    "events",
     *PAST_TIME_ITEM_FIELDS,
 }
 # What an entry of a list with no time field never carries: the item fields and the
@@ -86,6 +89,14 @@ def test_get_payload_without_fields_is_unchanged() -> None:
     # of an answer for another time (only with a time field)
     assert set(plain) == set(MemoryGetOutput.model_fields) - _NOT_ON_A_PLAIN_READ
     assert "_projection" not in plain
+
+
+def test_get_events_ride_only_when_the_memory_names_one() -> None:
+    """A memory that names no PR or issue, and every bulk_get entry, answer with no
+    `events` key, so none reads as "names no PR" while it may."""
+    assert "events" not in _get_out().model_dump(mode="json")
+    ref = EventRef(ref="#1", kind="pr", state="merged", marks=True)
+    assert _get_out(events=[ref]).model_dump(mode="json")["events"] == [ref.model_dump(mode="json")]
 
 
 def test_get_projection_keeps_found_and_requested_only() -> None:

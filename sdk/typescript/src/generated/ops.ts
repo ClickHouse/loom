@@ -5806,6 +5806,10 @@ export interface KnowledgeReportsListInput {
   assigned_to_me?: boolean;
   /** Only reports the person behind your token filed; not accepted beside `reporter`. */
   filed_by_me?: boolean;
+  /** Only reports about this version or revision of `target_key`, which it is sent with; a decimal string keeps a memory version exact in JavaScript. Default: every  */
+  target_version?: number | string | null;
+  /** ["target"] answers `targets`, one row for each reported revision with its counts, in place of `reports`. Default: the reports. */
+  group_by?: "target"[];
   limit?: number;
 }
 
@@ -5824,9 +5828,30 @@ export interface KnowledgeReport {
   updated_at: string; // date-time
 }
 
+export interface KnowledgeReportTarget {
+  target_kind: "memory" | "document";
+  /** The memory key, or the document's source URI; empty for a document you may not know of. */
+  target_key?: string;
+  target_version?: number;
+  target_version_text?: string;
+  /** The agent of the memory row the reports are about, as they store it; empty for a document. */
+  target_agent?: string;
+  /** The user_id of that memory row; empty as target_agent is. */
+  target_user_id?: string;
+  /** The session_id of that memory row; empty as target_agent is. */
+  target_session_id?: string;
+  report_count: number;
+  reporter_count: number;
+  /** The distinct runs the reports name; a report that names none adds none. */
+  run_count: number;
+  last_reported_at: string; // date-time
+}
+
 export interface KnowledgeReportsListOutput {
   reports?: KnowledgeReport[];
-  /** True when more reports match than `limit`; narrow the filters to see the rest. */
+  /** With `group_by` target: the reported revisions, the one reported last first; `reports` is then empty. */
+  targets?: KnowledgeReportTarget[];
+  /** True when more reports, or with `group_by` more reported revisions, match than `limit`; narrow the filters to see the rest. */
   truncated?: boolean;
 }
 
@@ -8363,6 +8388,7 @@ export interface MemoryGetOutput {
   session_id?: string;
   status?: string | null;
   code?: CodeLink[];
+  events?: EventRef[];
   instruction_refs?: InstructionRef[];
   superseded_by?: string;
   duplicate_of?: string;
@@ -8389,6 +8415,16 @@ export interface MemoryGetOutput {
   locked_by?: string;
   recall_by_agent?: RecallByAgent[];
   sensitivity?: string;
+}
+
+export interface EventRef {
+  ref: string;
+  kind: "unknown" | "pr" | "issue" | "branch";
+  state: "unknown" | "open" | "merged" | "closed";
+  state_reason?: string;
+  at?: string | null;
+  cue?: string;
+  marks?: boolean;
 }
 
 export interface InstructionRef {
@@ -9366,6 +9402,7 @@ export interface MemoryHealthInput {
   run_id?: string;
   silent_after_days?: number;
   top_k?: number;
+  events_only?: boolean;
 }
 
 export interface MemoryHealthTypeRow {
@@ -9392,6 +9429,23 @@ export interface MemoryHealthStaleness {
   pinned?: number;
   days_since_reinforced_p50?: number;
   days_since_reinforced_p90?: number;
+  event_flagged?: number;
+  event_flagged_lower_bound?: boolean;
+  event_flagged_rows?: EventStaleSample[];
+  event_coverage?: EventCoverage[];
+}
+
+export interface EventStaleSample {
+  memory_key: string;
+  memory_id: string;
+  ref: string;
+  kind: string;
+  state: string;
+  state_reason?: string;
+  event_at: string; // date-time
+  cue: string;
+  by: string;
+  phrase: string;
 }
 
 export interface MemoryHealthFootprint {

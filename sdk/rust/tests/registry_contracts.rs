@@ -3452,7 +3452,7 @@ fn memory_health() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "memory.health:top_recalled"
     );
-    assert_eq!(encoded["staleness"], serde_json::from_str::<serde_json::Value>("{\"by_age\":{},\"with_validity_end\":0,\"with_validity_end_share\":0.0,\"with_expiry\":0,\"expiring_7d\":0,\"pinned\":0,\"days_since_reinforced_p50\":0,\"days_since_reinforced_p90\":0}").unwrap(), "memory.health:staleness");
+    assert_eq!(encoded["staleness"], serde_json::from_str::<serde_json::Value>("{\"by_age\":{},\"with_validity_end\":0,\"with_validity_end_share\":0.0,\"with_expiry\":0,\"expiring_7d\":0,\"pinned\":0,\"days_since_reinforced_p50\":0,\"days_since_reinforced_p90\":0,\"event_flagged\":0,\"event_flagged_lower_bound\":false,\"event_flagged_rows\":[],\"event_coverage\":[]}").unwrap(), "memory.health:staleness");
     assert_eq!(
         encoded["footprint"],
         serde_json::from_str::<serde_json::Value>(
@@ -5798,6 +5798,11 @@ fn knowledge_reports_list() {
         encoded["reports"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.reports.list:reports"
+    );
+    assert_eq!(
+        encoded["targets"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.reports.list:targets"
     );
     assert_eq!(
         encoded["truncated"],

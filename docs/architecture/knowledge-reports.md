@@ -340,6 +340,39 @@ handler carries `retryable: false`, as from the handler of every op that is not
 idempotent ([errors](../reference/errors.md)); the list writes nothing, so sending it
 again, after `retry_after_s` when the error names one, is safe.
 
+With `group_by: ["target"]` the same call answers `targets` in place of `reports`: one
+row for each revision the matching reports are about, with the number of reports
+(`report_count`), of distinct reporters (`reporter_count`) and of distinct runs the
+reports name (`run_count`; a report with no `run_id` adds none), and the time the newest
+of them was filed (`last_reported_at`). The row reported last comes first. One statement
+groups, counts, orders and cuts (`fold_by_target` in
+`server/knowledge/store/reports.py`), under the filters and the reporter predicate of the
+list, which both statements take from one builder: a fold counts the reports the list
+serves under the same filters, and a caller below admin folds only their own. A report
+of missing knowledge names no target and is in no row. `limit` counts rows of the fold,
+and `truncated` says that more revisions match.
+
+A fold row is one revision of one item. A memory row is its key, its identity tuple and
+its version; a document is one copy at one revision, so two copies mirrored at one
+address are two rows with the same `target_key`. The identity tuple is the one stored
+with the reports and is served without a read of the memory: the list reads no target,
+and a token narrowed to an agent, a user or a session calls no `knowledge.reports` op,
+so every caller of the fold reads every memory row of the namespace. For a memory row
+deleted since, `knowledge.reports.get` serves no tuple and the fold still serves the
+stored one. A row about a copy the caller may not know of carries its counts and no
+address or revision, as a list row does, and the copies of the rows served are checked
+as the list checks its page.
+
+`target_version` keeps the reports about one revision, in the list and in the fold. It
+is refused with a 422 without `target_key`: a revision alone would match reports about
+a document whose address the caller is not served, and so confirm a revision the answer
+withholds. Beside the key, the copies at the address are filtered to the ones the caller
+may know of before any row is matched. The list sent a fold row's `target_kind`,
+`target_key` and `target_version_text` serves the reports that row counted, the 200
+changed most recently when it counted more. Two rows that share all three, two copies of
+a document at one address and revision number or two memory rows at one key written at
+one version, are served by the same list.
+
 ## Maintainers' actions
 
 `knowledge.reports.update` (admin, audited) applies one action and may link related
@@ -637,6 +670,12 @@ replica one release behind ignores `assigned_to_me` and `filed_by_me` and names 
 identity, and refuses a caller below admin with 403. A client that sends a person filter
 reads `ignored_args`, and reads an absent `filed_by_me` or `truncated` as not known.
 
+`group_by` and `target_version` store nothing either. A replica one release behind
+ignores both and names them in `ignored_args`: sent `group_by` it answers the flat list
+and no `targets`, and sent `target_version` it answers the reports about every revision
+of the item. A client that sends either reads `ignored_args` before it reads the answer
+as a fold or as the reports of one revision.
+
 The accepted check of a resolve stores nothing and reads no new field, so it needs no
 gate either. A replica one release behind resolves a memory report with any newer head
 revision and sends no `reason` with a refusal; a client reads a 422 without `reason` as
@@ -773,6 +812,22 @@ shows the server's words beside the filters and reads the queue without it.
 `/admin/review_queue?tab=reports&key=<target key>`, the key percent-encoded, lists the
 reports about one item. A report that does not exist and one the caller may not read get
 one notice above the list and no dialog. A namespace switch drops both keys.
+
+A switch above the table chooses between **List** and **By revision**. By revision reads
+the fold (`group_by: ["target"]`) under the filters in force and draws the rows the
+server answers, in its order, 50 at a time: the item, the revision (a memory's as the
+time it was written), the counts of reports, reporters and runs, and the time of the
+last report. The tab asks for 200 revisions and says when more match. A row's item opens
+the list filtered to that revision, with the row's `target_kind`, `target_key` and
+`target_version_text` sent as `target_version`, under a chip that names the item and the
+revision and removes the filter. A row with no address shows its counts and opens
+nothing. A fold refused with 403 while the assignment filter is on turns that filter
+off, as the list does, and any other failed read shows a failure with Retry in the rows'
+place. The view is offered to every caller the list is, since the server folds a
+caller's own reports, and it loads with the Reports tab, outside the dashboard's entry
+chunk. In front of a replica one release behind, the view says it is not available until
+the upgrade finishes and draws no row, and an opened revision's filter is dropped with
+those words above the list.
 
 The report dialog shows the item, the revision reported (a memory's as the time it was
 written, read from `target_version_text`), who filed and who took the report, the

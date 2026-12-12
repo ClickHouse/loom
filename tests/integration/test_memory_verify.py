@@ -75,9 +75,10 @@ async def test_attestation_follows_the_content(control_plane_url, mint_test_toke
         # the attestation rides every version row: content hash unchanged
         assert got["content_sha256"] == w["content_sha256"]
 
-        # re-verify by the same actor is a no-op
+        # a re-verify by the same actor writes a fresh attestation
         again = await a.memory.verify("deploy_window")
-        assert again["found"] and again["changed"] is False and again["verification"] == "human"
+        assert again["found"] and again["changed"] and again["verification"] == "human"
+        assert (await a.memory.get("deploy_window"))["verified_at"] >= got["verified_at"]
 
         # an edit voids it without touching the attestation columns
         upd = await a.memory.update_by_id(w["memory_id"], "Fridays are fine now.")

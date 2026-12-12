@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import logging
+import math
 import os
 import shutil
 import socket
@@ -711,6 +712,9 @@ def org_registry_unread(monkeypatch: pytest.MonkeyPatch) -> None:
         return {}
 
     org_registry._reset_for_tests()
+    # The directory copy's first read is due on any clock: a manual clock a test installs
+    # as `time.monotonic` reads lower than the process clock did here.
+    org_registry._local._reset_for_tests(None, read_age_s=None, due_in_s=-math.inf)
     cell._reset_for_tests()
     monkeypatch.setattr(org_registry, "_read_row", _no_row)
     monkeypatch.setattr(org_registry._local, "_read", _none_suspended)

@@ -1975,8 +1975,6 @@ instance transfer's stored bundle and older versions.
   the namespace's admins claim (the key with no subject) and counts the admins under it.
   A change that rewrites an account's directory row (`loom.namespaces`), from any plane,
   holds that account's claim the same way, before any admins claim.
-  `task_claims`, `oauth_claims` and `grant_claims` exist in the schema and no code path
-  writes or reads them.
 - **Graph projections and graph writes** (`loom.graph_projections`, KeeperMap where the
   server has a Keeper): a projection holds one of 32 slot keys of its namespace and its
   end drops it (a begin whose insert failed uncertainly leaves its slot to go stale); a

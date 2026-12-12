@@ -199,3 +199,104 @@ def test_the_missing_report_window_rotates_by_day_in_one_namespace(tmp_path: Any
     # Another namespace reads its own report and none of these.
     other = asyncio.run(reports_store.open_missing("o", "other", date(2030, 3, 1), 10, ch=ch))
     assert [(r["report_id"], r["problem"]) for r in other] == [("r100", "problem 100")]
+
+
+class _Sent(_CH):
+    """Keeps each statement's parameters beside its text."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.params: list[dict[str, Any]] = []
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
+        self.params.append(dict(params or {}))
+        return await super().query_all(sql, params)
+
+
+_NO_FILTER: dict[str, Any] = {
+    "states": [],
+    "kinds": [],
+    "target_kind": "",
+    "target_key": "",
+    "assignee": "",
+    "reporter": "",
+}
+
+
+def _sent(statement: Any, **filters: Any) -> tuple[str, dict[str, Any]]:
+    ch = _Sent()
+    asyncio.run(statement("o", "ns", **{**_NO_FILTER, **filters}, limit=51, ch=ch))
+    [sql], [params] = ch.sql, ch.params
+    return sql, params
+
+
+def test_the_fold_reads_one_namespace() -> None:
+    """Fails when the fold leaves the namespace's range, reads a version that is not the
+    latest, has no limit, reads behind an acknowledged report, counts reports with no
+    target, or orders by less than its whole group key: two reads would then cut
+    different rows."""
+    sql, params = _sent(reports_store.fold_by_target)
+    assert f"FROM {reports_store.TABLE} FINAL" in sql
+    assert (
+        " WHERE org = {org:String} AND namespace = {ns:String} AND target_kind != '' GROUP BY "
+    ) in sql
+    assert params == {"org": "o", "ns": "ns", "n": 51}
+    assert sql.endswith(" LIMIT {n:UInt32} SETTINGS select_sequential_consistency = 1")
+    group = sql.split(" GROUP BY ", 1)[1].split(" ORDER BY ", 1)[0]
+    assert group == (
+        "target_kind, target_key, target_copy, target_version, at_agent, at_user, at_session"
+    )
+    order = sql.split(" ORDER BY ", 1)[1].split(" LIMIT ", 1)[0]
+    assert order == f"last_reported_at DESC, {group}"
+    # The three counts and the time, each of its own thing.
+    for counted in (
+        "count() AS report_count",
+        "uniqExact(reporter) AS reporter_count",
+        "uniqExactIf(run_id, run_id != '') AS run_count",
+        "max(created_at) AS last_reported_at",
+    ):
+        assert counted in sql
+    # No word and no name of a report is read.
+    selected = sql.split(" FROM ", 1)[0]
+    for column in ("problem", "suggested_correction", "reason", "assignee", "search"):
+        assert column not in selected
+
+
+def test_the_list_and_the_fold_share_their_filters() -> None:
+    """Each filter, the revision included, is the same predicate with the same parameter
+    in both statements: a filter spelled twice could list reports the fold did not
+    count."""
+    filters: dict[str, tuple[Any, str, str]] = {
+        "states": (["open", "taken"], "state IN {states:Array(String)}", "states"),
+        "kinds": (["missing"], "kind IN {kinds:Array(String)}", "kinds"),
+        "target_kind": ("memory", "target_kind = {tk:String}", "tk"),
+        "target_key": ("pricing/plan", "target_key = {tkey:String}", "tkey"),
+        "target_version": (0, "target_version = {tv:UInt64}", "tv"),
+        "assignee": ("maria", "assignee = {assignee:String}", "assignee"),
+        "reporter": ("alice", "reporter = {reporter:String}", "reporter"),
+        "copies": (
+            [""],
+            "(target_kind != 'document' OR has({copies:Array(String)}, target_copy))",
+            "copies",
+        ),
+    }
+    for name, (value, predicate, parameter) in filters.items():
+        for statement in (reports_store.list_reports, reports_store.fold_by_target):
+            sql, params = _sent(statement, **{name: value})
+            assert f" AND {predicate}" in sql, (name, statement.__name__)
+            assert params[parameter] == value, (name, statement.__name__)
+            bare, unbound = _sent(statement)
+            assert predicate not in bare and parameter not in unbound
+    # Every filter at once: the two statements match the same reports.
+    every = {name: value for name, (value, _, _) in filters.items()}
+    listed, list_params = _sent(reports_store.list_reports, **every)
+    folded, fold_params = _sent(reports_store.fold_by_target, **every)
+    where = listed.split(" WHERE ", 1)[1].split(" ORDER BY ", 1)[0]
+    assert (
+        folded.split(" WHERE ", 1)[1].split(" GROUP BY ", 1)[0] == f"{where} AND target_kind != ''"
+    )
+    assert {k: v for k, v in list_params.items() if k != "limit"} == {
+        k: v for k, v in fold_params.items() if k != "n"
+    }
+    # No revision filter is no predicate; revision 0 is one.
+    assert "target_version =" not in _sent(reports_store.list_reports, target_version=None)[0]

@@ -347,6 +347,35 @@ async def test_an_ended_value_with_no_start_does_not_close_a_value_that_began_be
 
 
 @pytest.mark.asyncio
+async def test_a_value_with_no_start_that_has_not_ended_closes_the_old_one_now(_declared) -> None:
+    """ "task-1 is blocked until 2027-03-01", with no start, holds now: it is ordered by its
+    arrival and closes the open value at once. Fails when its future end dates it, which
+    leaves both values current until then."""
+    ch = StubCH()
+    ch.query_all_returns.append(
+        [
+            {
+                "subject": "task-1",
+                "relation": "status",
+                "object": "in progress",
+                "valid_from": datetime(2026, 9, 3),
+                "valid_to": None,
+                "seen_at": _SEEN_BEFORE,
+            },
+        ]
+    )
+    blocked = {
+        "subject": "task-1",
+        "relation": "status",
+        "object": "blocked",
+        "valid_from": None,
+        "valid_to": datetime(2027, 3, 1),
+    }
+    repairs = await _repair_contradictory_triples(_bulk_input(), [blocked], ch=ch, at=_T)
+    assert [(r.old_object, r.valid_to) for r in repairs] == [("in progress", _T)]
+
+
+@pytest.mark.asyncio
 async def test_declared_cardinality_wins_over_seed_list(_declared) -> None:
     ch = StubCH()
     existing = [
