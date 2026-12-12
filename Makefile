@@ -1,4 +1,4 @@
-.PHONY: bootstrap dev dev-cloud down down-all migrate migrate-status migrate-dry schema-dump schema-check bench-matrix server frontend-build frontend-dev init onboard test test-unit test-integration test-integration-lite test-sdk-adapters test-mixed-version write-shapes write-parity test-unit-cov ingest bench bench-quick bench-algorithm-gate bench-quality-gate bench-revision bench-revision-dry bench-code-intel-dry bench-code-portability-dry bench-code-intel bench-code-legs bench-clickgap-replay lint format format-check typecheck mypy-gate install clean bench-clickgap-golden check-alerts
+.PHONY: bootstrap dev dev-cloud down down-all migrate migrate-status migrate-dry schema-dump schema-check bench-matrix server frontend-build frontend-dev init onboard test test-unit test-integration test-integration-lite test-sdk-adapters test-mixed-version write-shapes write-parity test-unit-cov ingest bench bench-quick bench-algorithm-gate bench-capture-precision bench-quality-gatebench-revision bench-revision-dry bench-code-intel-dry bench-code-portability-dry bench-code-intel bench-code-legs bench-clickgap-replay lint format format-check typecheck mypy-gate install clean bench-clickgap-golden check-alerts
 
 # Interpreter for the python-invoking targets: the local .venv, which CI also
 # builds from uv.lock (`uv sync --locked`).
@@ -279,6 +279,17 @@ bench-algorithm-gate:
 		--base-url $(or $(LOOM_BASE_URL),http://localhost:7777) \
 		--dataset bench/fixtures/graph_regressions.json \
 		--out /tmp/loom_graph_gate_$$(date +%s).csv
+
+# Capture precision: coding sessions through the plugin's own body builder, scored without a judge.
+# A real-provider run that spends provider money, never CI; CI runs its scorer offline
+# (tests/unit/test_capture_precision.py). The script reads LOOM_TOKEN (an org-admin token for the
+# bench org) and LOOM_ENV_FILE (the server's env file) from the environment; make passes both
+# when they are given on its command line:
+#   make bench-capture-precision LOOM_BASE_URL=... LOOM_TOKEN=... LOOM_ENV_FILE=...
+bench-capture-precision:
+	@$(BENCH_PYTHON) bench/capture_precision.py \
+		--base-url $(or $(LOOM_BASE_URL),http://localhost:7777) \
+		--out /tmp/loom_capture_precision_$$(date +%s).csv
 
 # Retrieval-quality release gate. Fails (exit 1) when recall falls under the
 # recorded baseline, so a ranking regression can block a release instead of being

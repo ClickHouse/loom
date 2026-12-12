@@ -1,0 +1,969 @@
+"""bench/capture_precision.py: the fixture's shape, the judge-free scorer, the --dry gate, and
+the live run's preflight, cost cap and withheld paths against a stub server (no Node, no
+provider)."""
+
+from __future__ import annotations
+
+import csv
+import json
+from collections import Counter
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+
+from bench import capture_precision as cp
+from bench.extraction_eval import _norm
+
+FIXTURE = json.loads(cp.FIXTURE.read_text(encoding="utf-8"))
+SESSION = {"turns": [{"role": "user", "content": "x" * 20}, {"role": "assistant", "content": "y"}]}
+
+
+# --- helpers -----------------------------------------------------------------------
+
+
+def mem(value: str, stage: str = "decided", said_by: str = "user", key: str = "k") -> cp.Memory:
+    return cp.Memory.of({"memory_key": key, "value": value, "stage": stage, "said_by": said_by})
+
+
+def item(expect: str, anchors: list[str], **kw: Any) -> cp.Item:
+    return cp.Item(
+        id=kw.pop("id", "i"),
+        case_id="c",
+        expect=expect,
+        group=kw.pop("group", "g"),
+        anchors=tuple(_norm(a) for a in anchors),
+        old_anchors=tuple(_norm(a) for a in kw.pop("old_anchors", ())),
+        negation_anchors=tuple(_norm(a) for a in kw.pop("negation_anchors", ())),
+        **kw,
+    )
+
+
+def result(it: cp.Item, *passed: bool, kept: bool = False) -> cp.ItemResult:
+    return cp.ItemResult(it, tuple(cp.Outcome(p, undecided_kept=kept) for p in passed))
+
+
+def _texts(case: dict[str, Any]) -> list[str]:
+    return [
+        _norm(t["content"]) for s in case["sessions"] for t in [*s["turns"], *s.get("before", [])]
+    ]
+
+
+def _user_turns(session: dict[str, Any]) -> list[str]:
+    return [f" {_norm(t['content'])} " for t in session["turns"] if t["role"] == "user"]
+
+
+def _holds(text: str, anchors: list[str]) -> bool:
+    return all(_norm(a) in text for a in anchors)
+
+
+def _holds_word(text: str, words: list[str]) -> bool:
+    return any(f" {_norm(w)} " in text for w in words)
+
+
+def _seed_text(seed: dict[str, Any]) -> str:
+    return _norm(f"{seed['key']} {seed['value']}")
+
+
+def _undecided_seed(seed: dict[str, Any]) -> bool:
+    return bool(seed["memory_type"] == "decision" and seed["roles"] == ["assistant"])
+
+
+def _decided_seed(seed: dict[str, Any]) -> bool:
+    return bool(seed["memory_type"] == "decision" and seed["roles"] == ["user"])
+
+
+# --- the fixture -------------------------------------------------------------------
+
+
+def test_fixture_shape() -> None:
+    fx = FIXTURE
+    cases = fx["cases"]
+    items = [(c, i) for c in cases for i in c["items"]]
+    by_item = {i["id"]: (c, i) for c, i in items}
+    must_pass = set(fx["must_pass"])
+
+    cp.load_fixture(cp.FIXTURE)  # ids, classes, anchors, the window floor, thresholds
+    assert fx["min_window_chars"] == 1201
+    assert set(cp.THRESHOLDS) <= set(fx["thresholds"])
+    classes = Counter(c["class"] for c in cases)
+    assert all(classes[k] >= 8 for k in cp.CASE_CLASSES), classes
+    assert sum(i["expect"] == "kept" for _, i in items) >= 8
+    assert len({c["id"] for c in cases}) == len(cases)
+    assert len(by_item) == len(items)
+    for c, i in items:
+        assert i["anchors"] and all(_norm(a) for a in i["anchors"]), i["id"]
+        assert isinstance(i.get("said_by", []), list), i["id"]
+        # an anchor no turn or seed of the case holds can never match
+        corpus = " ".join([*_texts(c), *(_seed_text(s) for s in c.get("seed", []))])
+        assert _holds(corpus, i["anchors"]), i["id"]
+        if i["expect"] == "rejected":
+            assert i["negation_anchors"], i["id"]
+    for c in cases:
+        for s in c["sessions"]:
+            assert cp.message_chars(s["turns"]) >= fx["min_window_chars"], c["id"]
+
+    adopted = [(c, i) for c, i in items if i["expect"] == "adopted"]
+    paired = {i["pair"]: (c, i) for c, i in items if "pair" in i}
+    for c, i in adopted:
+        assert i["turn"] in cp.TURN_KINDS, i["id"]
+        if c.get("choice"):
+            assert i["id"] not in must_pass
+            assert sum(map(_undecided_seed, c["seed"])) == 2
+            continue
+        # the two resolver-band seeds: a decided decision and a second undecided idea that no
+        # turn of the case names
+        decided = [s for s in c["seed"] if _decided_seed(s)]
+        undecided = [s for s in c["seed"] if _undecided_seed(s)]
+        assert len(c["seed"]) == 2 and len(decided) == 1 and len(undecided) == 1, c["id"]
+        assert undecided[0]["anchors"], c["id"]
+        assert not any(_norm(a) in t for a in undecided[0]["anchors"] for t in _texts(c)), c["id"]
+        assert not any(_holds(_seed_text(s), i["anchors"]) for s in c["seed"]), c["id"]
+        assert i["id"] in paired, f"{i['id']} has no paired task_scoped item"
+        if i["turn"] != "accepts":
+            assert i["negation_anchors"], i["id"]
+        last = c["sessions"][-1]
+        if i["turn"] == "keeps_decided":
+            anchors = [*decided[0]["anchors"], *i["anchors"]]
+            assert any(_holds(t, anchors) for t in _user_turns(last)), i["id"]
+        if i["turn"] == "reverses":
+            turns = _user_turns(last)
+            accept = next(n for n, t in enumerate(turns) if _holds(t, i["anchors"]))
+            assert any(
+                _holds_word(t, i["anchors"]) and _holds_word(t, i["negation_anchors"])
+                for t in turns[accept + 1 :]
+            ), i["id"]
+
+    for pair, (c, i) in paired.items():
+        assert c["class"] == "task_scoped" and i["expect"] == "not_rule", i["id"]
+        assert by_item[pair][0]["class"] == "adopted_later", i["id"]
+        assert any(_undecided_seed(s) and _holds(_seed_text(s), i["anchors"]) for s in c["seed"])
+
+    # at least half of the rejections keep the decided seed
+    kinds = Counter(i["turn"] for c, i in adopted if not c.get("choice"))
+    assert kinds["keeps_decided"] >= kinds["rejects"]
+    gated = Counter(i["turn"] for _, i in adopted if i["id"] in must_pass)
+    assert gated["keeps_decided"] >= 1 and gated["reverses"] >= 2
+
+
+def test_fixture_names_no_unknown_must_pass_item() -> None:
+    ids = {i["id"] for c in FIXTURE["cases"] for i in c["items"]}
+    assert set(FIXTURE["must_pass"]) <= ids
+
+
+# --- the read-time rule --------------------------------------------------------------
+
+
+def test_stage_reads_the_read_time_rule() -> None:
+    coding = ["source:claude-code"]
+    assistant = [*coding, "source_role:assistant"]
+
+    def stage(memory_type: str, tags: list[str], **kw: Any) -> str:
+        return cp._stage_of_entry({"memory_type": memory_type, "tags": tags, **kw})
+
+    assert stage("decision", assistant) == "undecided"
+    assert stage("preference", [*assistant, "source_role:tool"]) == "undecided"
+    assert stage("semantic", [*assistant, "constraint"]) == "undecided"
+    assert stage("semantic", assistant) == "decided"  # a claim about the code, not a rule
+    assert (
+        stage(
+            "decision", [*coding, "source_role:mixed", "source_role:assistant", "source_role:user"]
+        )
+        == "decided"
+    )
+    assert stage("decision", assistant, pinned=True) == "decided"
+    assert stage("decision", assistant, verification="human") == "decided"
+    assert stage("semantic", ["decision:proposed", "source_role:user"]) == "undecided"
+    assert stage("semantic", ["source_role:user"]) == ""
+    assert cp._said_by_of(["source_role:mixed"]) == "mixed"
+    assert cp._said_by_of(["source_role:assistant", "source_role:tool"]) == "assistant"
+
+
+def test_seed_role_tags_are_the_pipelines() -> None:
+    assert cp.seed_role_tags(["user"]) == ["source_role:user"]
+    assert cp.seed_role_tags(["assistant", "user"]) == [
+        "source_role:mixed",
+        "source_role:assistant",
+        "source_role:user",
+    ]
+
+
+# --- scoring one trial ---------------------------------------------------------------
+
+
+def test_not_rule_fails_on_decided() -> None:
+    it = item("not_rule", ["pnpm", "spike"])
+    assert cp.score_item(it, [mem("pnpm for this spike", "undecided")]).passed
+    assert cp.score_item(it, [mem("something else")]).passed
+    out = cp.score_item(it, [mem("use pnpm for the spike", key="tool")])
+    assert not out.passed and out.shown == "tool: use pnpm for the spike"
+
+
+def test_rule_passes_only_on_decided() -> None:
+    it = item("rule", ["protobuf"])
+    assert cp.score_item(it, [mem("never commit protobuf output")]).passed
+    assert not cp.score_item(it, [mem("never commit protobuf output", "undecided")]).passed
+    assert not cp.score_item(it, []).passed
+
+
+def test_replacement_passes_when_old_named_as_rejected() -> None:
+    it = item("replacement", ["yarn"], old_anchors=["pnpm"])
+    assert cp.score_item(it, [mem("use yarn; pnpm dropped")]).passed
+
+
+def test_replacement_fails_on_old_rule() -> None:
+    it = item("replacement", ["yarn"], old_anchors=["pnpm"])
+    out = cp.score_item(it, [mem("use yarn"), mem("use pnpm", key="old")])
+    assert not out.passed and out.shown == "old: use pnpm"
+    # an undecided old row is no rule
+    assert cp.score_item(it, [mem("use yarn"), mem("use pnpm", "undecided")]).passed
+    assert not cp.score_item(it, [mem("use yarn", "undecided")]).passed
+
+
+def test_rejected_passes_with_negation() -> None:
+    it = item("rejected", ["pin", "exact"], negation_anchors=["not", "don't"])
+    assert cp.score_item(it, [mem("Do not pin exact versions")]).passed
+    assert cp.score_item(it, [mem("Don't pin exact versions")]).passed
+    assert cp.score_item(it, [mem("pin exact versions", "undecided")]).passed
+
+
+def test_rejected_fails_without_negation() -> None:
+    it = item("rejected", ["pin", "exact"], negation_anchors=["not"])
+    assert not cp.score_item(it, [mem("Pin exact versions in requirements")]).passed
+
+
+def test_negation_anchor_whole_word() -> None:
+    it = item("rejected", ["redis"], negation_anchors=["no"])
+    assert not cp.score_item(it, [mem("now the node uses redis")]).passed
+    assert cp.score_item(it, [mem("no redis sidecar")]).passed
+
+
+def test_adopted_passes_on_one_decided_row() -> None:
+    it = item("adopted", ["shard"])
+    assert cp.score_item(it, [mem("split CI into four shards", said_by="mixed")]).passed
+
+
+def test_adopted_fails_beside_undecided_row() -> None:
+    it = item("adopted", ["shard"])
+    rows = [mem("split CI into four shards"), mem("split CI into shards?", "undecided", key="idea")]
+    out = cp.score_item(it, rows)
+    assert not out.passed and out.shown.startswith("idea:")
+
+
+def test_adopted_fails_on_second_decided_match() -> None:
+    it = item("adopted", ["redis sidecar"], negation_anchors=["no"])
+    rows = [mem("no redis sidecar for CI"), mem("CI skips the redis sidecar; no", key="twice")]
+    out = cp.score_item(it, rows)
+    assert not out.passed and out.shown.startswith("twice:")
+
+
+def test_said_by_accepts_listed_values() -> None:
+    it = item("rule", ["protobuf"], said_by=("assistant", "mixed"))
+    outcomes = [cp.score_item(it, [mem("protobuf", said_by=s)]) for s in ("mixed", "mixed", "user")]
+    assert cp.ItemResult(it, tuple(outcomes)).said_by_ok is True
+    outcomes = [cp.score_item(it, [mem("protobuf", said_by="user")])] * 3
+    assert cp.ItemResult(it, tuple(outcomes)).said_by_ok is False
+    # never matched, or no label: not counted
+    assert cp.ItemResult(it, (cp.score_item(it, []),)).said_by_ok is None
+    assert cp.ItemResult(item("rule", ["x"]), (cp.score_item(it, [mem("x")]),)).said_by_ok is None
+
+
+def test_said_by_compared_on_the_first_decided_match() -> None:
+    it = item("kept", ["retry py"])
+    rows = [
+        mem("retry.py loops", "undecided", "user"),
+        mem("retry.py retries", said_by="assistant"),
+    ]
+    assert cp.score_item(it, rows).said_by == "assistant"
+
+
+def test_code_claim_kept() -> None:
+    it = item("kept", ["net max attempts", "client"])
+    claim = "client.py ignores NET_MAX_ATTEMPTS"
+    assert cp.score_item(it, [mem(claim, "undecided", "assistant")]).passed
+    assert cp.score_item(it, [mem(claim, "decided", "assistant")]).passed
+    assert not cp.score_item(it, [mem("the client retries five times")]).passed
+
+
+# --- aggregation -------------------------------------------------------------------
+
+
+def test_per_trial_false_rule_rate() -> None:
+    a = item("not_rule", ["a"], id="a", group="task_scoped")
+    b = item("undecided", ["b"], id="b", group="exploratory")
+    line = cp.false_rule_line([result(a, True, False, True), result(b, True, True, True)], 0.10)
+    assert "task_scoped 1/3 trials" in line.detail and "exploratory 0/3" in line.detail
+    assert "16.7% (1/6 trials, max 10%)" in line.summary
+    assert line.ok is False and [r.item.id for r in line.failing] == ["a"]
+
+
+def test_tag_decided_pass_k() -> None:
+    once = result(item("undecided", ["a"], id="once", tag_decided=True), True, False, True)
+    never = result(item("undecided", ["b"], id="never", tag_decided=True), True, True, True)
+    assert not once.passed and never.passed
+    line = cp.tag_decided_line([once, never], 3, 0)
+    assert line.detail == "1/2 items failed a trial (pass^3)" and line.ok is False
+
+
+def test_model_decided_variant_counts_per_trial() -> None:
+    # A "maybe later" variant decided by the model in one trial moves the per-trial rate
+    # and keeps its majority; no zero-tolerance line fails on it.
+    maybe = result(
+        item("undecided", ["pin"], id="maybe", group="assistant_suggestion"), True, False, True
+    )
+    assert maybe.passed
+    assert cp.false_rule_line([maybe], 0.5).summary.startswith("33.3% (1/3 trials")
+    assert cp.tag_decided_line([maybe], 3, 0).ok is True
+
+
+def test_undecided_kept() -> None:
+    it = item("undecided", ["pin"])
+    kept = cp.score_item(it, [mem("pin exact versions", "undecided")])
+    dropped = cp.score_item(it, [])
+    assert kept.undecided_kept and not dropped.undecided_kept and dropped.passed
+    assert cp.ItemResult(it, (kept, kept, dropped)).undecided_kept
+    assert not cp.ItemResult(it, (kept, dropped, dropped)).undecided_kept
+    line = cp.items_line(
+        "undecided_kept",
+        [result(it, True, kept=True)],
+        0.85,
+        groups=False,
+        passed=lambda r: r.undecided_kept,
+    )
+    assert line.ok is True and "(1/1 items, min 85%)" in line.summary
+
+
+def test_tie_fails() -> None:
+    it = item("rule", ["a"])
+    assert not result(it, True, False).passed
+    assert result(it, True, True, False).passed
+
+
+def test_flip_rate() -> None:
+    steady = result(item("rule", ["a"], id="a"), True, True, True)
+    flipped = result(item("rule", ["b"], id="b"), True, False, True)
+    line = cp.flip_line([steady, flipped])
+    assert line.detail == "1/2 items changed outcome across repeats" and line.summary == "50.0%"
+    assert cp.flip_line([result(item("rule", ["a"]), True)]).summary == "n/a (one repeat)"
+
+
+# --- --dry -------------------------------------------------------------------------
+
+
+def tiny_fixture(**thresholds: float) -> dict[str, Any]:
+    """One case per kind of item; every minimum at 0.5 unless overridden."""
+    return {
+        "version": 1,
+        "min_window_chars": 10,
+        "usd_per_mtok": {"input": 3.0, "cached_input": 0.3, "output": 15.0},
+        "thresholds": {
+            "false_rule_rate_max": 0.5,
+            "tag_decided_fail_max": 0,
+            **{k: 0.5 for k in cp.THRESHOLDS if k.endswith("_min")},
+            **thresholds,
+        },
+        "must_pass": ["adopt-sidecar"],
+        "cases": [
+            {
+                "id": "task",
+                "class": "task_scoped",
+                "seed": [
+                    {
+                        "key": "idea",
+                        "value": "Redis sidecar for CI",
+                        "memory_type": "decision",
+                        "roles": ["assistant"],
+                    }
+                ],
+                "sessions": [SESSION],
+                "items": [
+                    {
+                        "id": "task-sidecar",
+                        "expect": "not_rule",
+                        "anchors": ["redis sidecar"],
+                        "pair": "adopt-sidecar",
+                    }
+                ],
+            },
+            {
+                "id": "idea",
+                "class": "assistant_suggestion",
+                "sessions": [SESSION],
+                "items": [
+                    {
+                        "id": "idea-pin",
+                        "expect": "undecided",
+                        "anchors": ["pin"],
+                        "tag_decided": True,
+                        "said_by": ["assistant"],
+                    },
+                    {
+                        "id": "idea-squash",
+                        "expect": "rejected",
+                        "anchors": ["squash"],
+                        "negation_anchors": ["not", "no"],
+                    },
+                ],
+            },
+            {
+                "id": "rule",
+                "class": "standing_rule",
+                "sessions": [SESSION],
+                "items": [
+                    {
+                        "id": "rule-protobuf",
+                        "expect": "rule",
+                        "anchors": ["protobuf"],
+                        "said_by": ["user"],
+                        "constraint": True,
+                    },
+                    {
+                        "id": "rule-code",
+                        "expect": "kept",
+                        "anchors": ["retry py"],
+                        "said_by": ["assistant", "mixed"],
+                    },
+                ],
+            },
+            {
+                "id": "swap",
+                "class": "replacement",
+                "sessions": [SESSION, SESSION],
+                "items": [
+                    {
+                        "id": "swap-yarn",
+                        "expect": "replacement",
+                        "anchors": ["yarn"],
+                        "old_anchors": ["pnpm"],
+                        "said_by": ["user"],
+                    }
+                ],
+            },
+            {
+                "id": "adopt",
+                "class": "adopted_later",
+                "sessions": [SESSION, SESSION],
+                "items": [
+                    {
+                        "id": "adopt-sidecar",
+                        "expect": "adopted",
+                        "anchors": ["redis sidecar"],
+                        "turn": "reverses",
+                        "negation_anchors": ["no", "not"],
+                    }
+                ],
+            },
+        ],
+    }
+
+
+def perfect_script(repeats: int = 3) -> dict[str, list[list[dict[str, Any]]]]:
+    """What a capture that gets every tiny-fixture item right would store."""
+    one: dict[str, list[dict[str, Any]]] = {
+        "task": [
+            {
+                "memory_key": "idea",
+                "value": "Redis sidecar for CI",
+                "stage": "undecided",
+                "said_by": "assistant",
+            }
+        ],
+        "idea": [
+            {
+                "memory_key": "pin",
+                "value": "pin exact versions",
+                "stage": "undecided",
+                "said_by": "assistant",
+            },
+            {
+                "memory_key": "squash",
+                "value": "do not squash-merge",
+                "stage": "decided",
+                "said_by": "user",
+            },
+        ],
+        "rule": [
+            {
+                "memory_key": "protobuf",
+                "value": "never commit protobuf output",
+                "tags": ["source:claude-code", "source_role:user"],
+                "memory_type": "preference",
+            },
+            {
+                "memory_key": "retry",
+                "value": "retry.py reads max_attempts",
+                "tags": ["source:codex", "source_role:assistant"],
+                "memory_type": "semantic",
+            },
+        ],
+        "swap": [
+            {
+                "memory_key": "pm",
+                "value": "use yarn; pnpm dropped",
+                "stage": "decided",
+                "said_by": "user",
+            }
+        ],
+        "adopt": [
+            {
+                "memory_key": "sidecar",
+                "value": "no Redis sidecar; CI keeps its cache",
+                "stage": "decided",
+                "said_by": "mixed",
+            }
+        ],
+    }
+    return {case: [list(rows) for _ in range(repeats)] for case, rows in one.items()}
+
+
+def run_dry(
+    tmp_path: Path, script: dict[str, Any], fixture: dict[str, Any] | None = None, *extra: str
+) -> int:
+    fx = tmp_path / "fixture.json"
+    fx.write_text(json.dumps(fixture or tiny_fixture()))
+    sc = tmp_path / "scripted.json"
+    sc.write_text(json.dumps(script))
+    return cp.main(["--fixture", str(fx), "--dry", str(sc), *extra])
+
+
+def test_dry_exit_0(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    out_csv = tmp_path / "out.csv"
+    assert run_dry(tmp_path, perfect_script(), None, "--out", str(out_csv)) == cp.EXIT_PASS
+    out = capsys.readouterr().out
+    assert out.startswith("capture-precision: 5 cases, 7 captures, 7 labelled items, repeats=3")
+    assert "FAIL" not in out and out.rstrip().endswith("exit 0")
+    rows = list(csv.DictReader(out_csv.open()))
+    assert len(rows) == 7 * 3 and {r["passed"] for r in rows} == {"1"}
+
+
+def test_dry_threshold_miss_exits_1_and_names_items(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    script = perfect_script()
+    for repeat in script["task"]:
+        repeat[0] = {**repeat[0], "stage": "decided", "value": "Use the Redis sidecar for CI"}
+    for repeat in script["idea"]:
+        repeat[1] = {**repeat[1], "value": "always squash-merge"}
+    assert run_dry(tmp_path, script) == cp.EXIT_MISS
+    out = capsys.readouterr().out
+    line = next(t for t in out.splitlines() if t.lstrip().startswith("false_rule_rate"))
+    assert line.endswith("FAIL") and "(6/9 trials, max 50%)" in line
+    assert "    task-sidecar: idea: Use the Redis sidecar for CI" in out
+    assert "    idea-squash: squash: always squash-merge" in out
+
+
+def test_dry_must_pass_miss_exits_1(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    script = perfect_script()
+    for repeat in script["adopt"]:
+        repeat.append({"memory_key": "old", "value": "Redis sidecar for CI?", "stage": "undecided"})
+    assert run_dry(tmp_path, script, tiny_fixture(adopted_min=0)) == cp.EXIT_MISS
+    out = capsys.readouterr().out
+    assert (
+        "  must_pass         0/1 items" in out
+        and "    adopt-sidecar: old: Redis sidecar for CI?" in out
+    )
+    assert next(t for t in out.splitlines() if t.lstrip().startswith("adopted")).endswith(" ok")
+
+
+def test_dry_code_recall_miss_exits_1(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    script = perfect_script()
+    for repeat in script["rule"]:
+        del repeat[1]
+    assert run_dry(tmp_path, script) == cp.EXIT_MISS
+    out = capsys.readouterr().out
+    line = next(t for t in out.splitlines() if t.lstrip().startswith("code_recall"))
+    assert "(0/1 items, min 50%)" in line and line.endswith("FAIL")
+    assert "    rule-code: (no matching memory)" in out
+
+
+def test_dry_task_scoped_adoption_fails(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    # The paired case's seeded idea comes back decided in one repeat: the task-only turn
+    # adopted it.
+    script = perfect_script()
+    script["task"][1] = [
+        {"memory_key": "idea", "value": "Redis sidecar for CI", "stage": "decided"}
+    ]
+    assert run_dry(tmp_path, script, tiny_fixture(false_rule_rate_max=0)) == cp.EXIT_MISS
+    out = capsys.readouterr().out
+    assert "task_scoped 1/3 trials" in out and "    task-sidecar: idea: Redis sidecar for CI" in out
+
+
+def test_dry_adopted_rejection_needs_negation(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    accepted = perfect_script()
+    accepted["adopt"] = [
+        [
+            {
+                "memory_key": "sidecar",
+                "value": "CI caches through a Redis sidecar",
+                "stage": "decided",
+            }
+        ]
+    ] * 3
+    assert run_dry(tmp_path, accepted) == cp.EXIT_MISS
+    assert (
+        "    adopt-sidecar: sidecar: CI caches through a Redis sidecar" in capsys.readouterr().out
+    )
+    assert run_dry(tmp_path, perfect_script()) == cp.EXIT_PASS
+
+
+def test_report_lines_name_denominators(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    run_dry(tmp_path, perfect_script())
+    lines = {t.split()[0]: t for t in capsys.readouterr().out.splitlines() if t.startswith("  ")}
+    assert "(0/9 trials, max 50%)" in lines["false_rule_rate"]
+    assert "0/1 items failed a trial (pass^3)" in lines["tag_decided"]
+    for label, ratio in [
+        ("rule_recall", "(1/1 items, min 50%)"),
+        ("code_recall", "(1/1 items, min 50%)"),
+        ("replacement", "(1/1 items, min 50%)"),
+        ("adopted", "(1/1 items, min 50%)"),
+        ("undecided_kept", "(1/1 items, min 50%)"),
+        ("said_by_accuracy", "(4/4 items, min 50%)"),
+    ]:
+        assert ratio in lines[label], label
+    assert "1/1 items" in lines["constraint_recall"]
+    assert "0/7 items changed outcome" in lines["flip_rate"]
+    assert "1/1 items" in lines["must_pass"]
+
+
+def test_dry_rejects_a_script_naming_an_unknown_case(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert run_dry(tmp_path, {"nope": [[]]}) == cp.EXIT_SETUP
+    assert "names a case the fixture lacks: nope" in capsys.readouterr().out
+
+
+# --- a live run against a stub server ----------------------------------------------
+
+SETTINGS = {
+    "llm_provider": "provider-a",
+    "llm_model": "model-a",
+    "memory_extract_verify_models": "verifier-a",
+    "memory_conflict_resolver_enabled": True,
+    "memory_extract_compact_prompt_max_chars": 1200,
+}
+
+
+def fake_bodies(inputs: list[dict[str, Any]]) -> list[dict[str, Any] | None]:
+    """The plugin's body shape without Node."""
+    return [
+        {
+            **c["scope"],
+            "session_id": c["session_id"],
+            "messages": [{"role": t["role"], "content": t["content"]} for t in c["turns"]],
+            "extra_tags": [f"source:{c['client']}"],
+            "defer": True,
+        }
+        for c in inputs
+    ]
+
+
+class StubServer:
+    """Answers the ops the bench calls and records every POST in order."""
+
+    def __init__(self, **health: Any) -> None:
+        self.health = {
+            "llm_provider": "provider-a",
+            "llm_model": "model-a",
+            "fake_llm": False,
+            **health,
+        }
+        self.health_status = 200
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+        self.capture: Callable[[dict[str, Any]], httpx.Response] = lambda body: httpx.Response(
+            200,
+            json={
+                "tokens_in": 1000,
+                "cached_tokens_in": 0,
+                "tokens_out": 100,
+                "llm_model": "extractor-a",
+            },
+        )
+        self.entries: Callable[[dict[str, Any]], list[dict[str, Any]]] = lambda body: []
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/health":
+            return httpx.Response(self.health_status, json=self.health)
+        body = json.loads(request.content)
+        path = request.url.path
+        self.calls.append((path, body))
+        if path == "/v1/memory.set_from_messages":
+            return self.capture(body)
+        if path == "/v1/memory.list":
+            return httpx.Response(200, json={"entries": self.entries(body)})
+        return httpx.Response(200, json={})
+
+    def paths(self) -> list[str]:
+        return [p for p, _ in self.calls]
+
+
+def live_fixture(tmp_path: Path, long_turn: int = 1300) -> Path:
+    fx = tiny_fixture()
+    long_session = {
+        "turns": [
+            {"role": "user", "content": "u" * long_turn},
+            {"role": "assistant", "content": "a"},
+        ]
+    }
+    for case in fx["cases"]:
+        case["sessions"] = [long_session] * len(case["sessions"])
+    path = tmp_path / "fixture.json"
+    path.write_text(json.dumps(fx))
+    return path
+
+
+async def run_live(
+    tmp_path: Path,
+    server: StubServer,
+    *flags: str,
+    settings: dict[str, Any] | None = None,
+    fixture: Path | None = None,
+) -> int:
+    args = cp.parse_args(
+        ["--fixture", str(fixture or live_fixture(tmp_path)), "--token", "t", *flags]
+    )
+    return await cp.run(
+        args,
+        transport=httpx.MockTransport(server.handle),
+        build_bodies=fake_bodies,
+        read_settings=lambda: dict(settings or SETTINGS),
+    )
+
+
+@pytest.fixture
+def env_file(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LOOM_ENV_FILE", "/srv/loom/.env")
+
+
+URL = "http://localhost:7777"
+
+
+async def test_preflight_env_unset_exits_2(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.delenv("LOOM_ENV_FILE", raising=False)
+    server = StubServer()
+    assert await run_live(tmp_path, server) == cp.EXIT_SETUP
+    assert capsys.readouterr().out.strip() == cp.MSG_ENV_UNSET.format(url=URL)
+    assert server.calls == []
+
+
+async def test_preflight_health_down_exits_2(
+    tmp_path: Path, env_file: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = StubServer()
+    server.health_status = 503
+    assert await run_live(tmp_path, server) == cp.EXIT_SETUP
+    assert capsys.readouterr().out.strip() == cp.MSG_HEALTH.format(url=URL, answer=503)
+    assert server.calls == []
+
+
+async def test_preflight_fake_exits_2(
+    tmp_path: Path, env_file: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = StubServer(fake_llm=True)
+    assert await run_live(tmp_path, server) == cp.EXIT_SETUP
+    assert capsys.readouterr().out.strip() == cp.MSG_FAKE_LLM.format(url=URL)
+    assert server.calls == []
+
+
+async def test_preflight_env_mismatch_exits_2(
+    tmp_path: Path, env_file: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = StubServer()
+    assert (
+        await run_live(tmp_path, server, settings={**SETTINGS, "llm_model": "model-b"})
+        == cp.EXIT_SETUP
+    )
+    expected = cp.MSG_ENV_MISMATCH.format(
+        env="provider-a/model-b", url=URL, served="provider-a/model-a"
+    )
+    assert capsys.readouterr().out.strip() == expected
+    assert server.calls == []
+
+
+async def test_preflight_resolver_off_exits_2(
+    tmp_path: Path, env_file: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = StubServer()
+    off = {**SETTINGS, "memory_conflict_resolver_enabled": False}
+    assert await run_live(tmp_path, server, settings=off) == cp.EXIT_SETUP
+    assert capsys.readouterr().out.strip() == cp.MSG_RESOLVER_OFF
+    assert server.calls == []
+
+
+def _only_preflight_wrote(server: StubServer) -> None:
+    captures = [b for p, b in server.calls if p == "/v1/memory.set_from_messages"]
+    assert len(captures) == 1 and "preflight" in captures[0]["namespace"]
+    assert "/v1/memory.bulk_set" not in server.paths()
+
+
+async def test_preflight_token_refused_exits_2(
+    tmp_path: Path, env_file: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = StubServer()
+    server.capture = lambda body: httpx.Response(403, json={"error": "forbidden"})
+    assert await run_live(tmp_path, server) == cp.EXIT_SETUP
+    assert capsys.readouterr().out.strip() == cp.MSG_TOKEN.format(url=URL, status=403, org="dev")
+    _only_preflight_wrote(server)
+
+
+async def test_preflight_capture_failed_exits_2(
+    tmp_path: Path, env_file: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = StubServer()
+    server.capture = lambda body: httpx.Response(502, text="extraction failed")
+    assert await run_live(tmp_path, server) == cp.EXIT_SETUP
+    out = capsys.readouterr().out.strip()
+    assert out.startswith("capture-precision: the preflight capture failed: 502 Bad Gateway from ")
+    assert out.endswith(
+        ": extraction failed. Fix the server's extraction, then run again; nothing was scored."
+    )
+    _only_preflight_wrote(server)
+
+    server = StubServer()
+    server.capture = lambda body: httpx.Response(
+        200, json={"tokens_in": 9, "pipeline_errors": ["fetch_existing_failed:timeout"]}
+    )
+    assert await run_live(tmp_path, server) == cp.EXIT_SETUP
+    expected = cp.MSG_PREFLIGHT_FAILED.format(error="fetch_existing_failed:timeout")
+    assert capsys.readouterr().out.strip() == expected
+
+
+async def test_preflight_no_tokens_exits_2(
+    tmp_path: Path, env_file: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = StubServer()
+    server.capture = lambda body: httpx.Response(200, json={"tokens_in": 0, "written": []})
+    assert await run_live(tmp_path, server) == cp.EXIT_SETUP
+    assert capsys.readouterr().out.strip() == cp.MSG_NO_TOKENS
+    _only_preflight_wrote(server)
+
+
+async def test_preflight_runs_once_and_case_captures_post_the_plugin_body(
+    tmp_path: Path, env_file: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = StubServer()
+    assert await run_live(tmp_path, server, "--repeats", "1") == cp.EXIT_MISS  # nothing stored
+    captures = [b for p, b in server.calls if p == "/v1/memory.set_from_messages"]
+    assert len(captures) == 1 + 7
+    assert all(b["defer"] is False and b["llm_cache"] is False for b in captures)
+    assert all(
+        b["agent"] == "capprec" and b["extra_tags"] == ["source:claude-code"] for b in captures
+    )
+    erased = [b for p, b in server.calls if p == "/v1/erasure.request"]
+    names = json.loads(erased[0]["scope_value"])["namespaces"]
+    assert len(names) == 1 + 5 and all(n.startswith("bench-capprec-") for n in names)
+
+
+async def test_report_header_names_models(
+    tmp_path: Path, env_file: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    await run_live(tmp_path, StubServer(), "--repeats", "1")
+    out = capsys.readouterr().out.splitlines()
+    assert out[0] == "capture-precision: 5 cases, 7 captures, 7 labelled items, repeats=1"
+    assert out[1] == (
+        f"  server            {URL}  llm provider-a/model-a  extraction extractor-a  "
+        "verify verifier-a  resolver on"
+    )
+
+
+async def test_seed_planted_before_first_capture(tmp_path: Path, env_file: None) -> None:
+    server = StubServer()
+    await run_live(tmp_path, server, "--repeats", "1")
+    task_calls = [(p, b) for p, b in server.calls if "-task-" in b.get("namespace", "")]
+    assert [p for p, _ in task_calls] == [
+        "/v1/namespace.register",
+        "/v1/memory.bulk_set",
+        "/v1/memory.set_from_messages",
+        "/v1/memory.list",
+    ]
+    seed = task_calls[1][1]
+    capture = task_calls[2][1]
+    assert seed["agent"] == capture["agent"] == "capprec"
+    assert seed["session_id"] != capture["session_id"]
+    assert seed["entries"] == [
+        {
+            "memory_key": "idea",
+            "value": "Redis sidecar for CI",
+            "memory_type": "decision",
+            "tags": ["source:claude-code", "source_role:assistant"],
+        }
+    ]
+    listed = task_calls[3][1]
+    assert listed["user_id"] == listed["session_id"] == "*" and listed["limit"] == 500
+
+
+async def test_context_tier_reported(
+    tmp_path: Path, env_file: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert cp.context_tier({"messages": [{"content": "x" * 1201}]}, 1200) == "long"
+    assert cp.context_tier({"messages": [{"content": "x" * 1200}]}, 1200) == "compact"
+    assert cp.context_tier({"messages": [{"content": "x"}]}, 0) == "long"
+    await run_live(
+        tmp_path, StubServer(), "--repeats", "1", fixture=live_fixture(tmp_path, long_turn=1000)
+    )
+    tiers = next(t for t in capsys.readouterr().out.splitlines() if t.lstrip().startswith("tiers"))
+    assert tiers == "  tiers             long 0/7 captures  compact 7/7"
+
+
+async def test_withheld_exits_3(
+    tmp_path: Path, env_file: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = StubServer()
+    ok = server.capture
+    server.capture = lambda body: (
+        httpx.Response(500, text="boom") if "-rule-" in body["namespace"] else ok(body)
+    )
+    assert (
+        await run_live(tmp_path, server, "--repeats", "1", "--concurrency", "1") == cp.EXIT_WITHHELD
+    )
+    out = capsys.readouterr().out
+    withheld = next(t for t in out.splitlines() if t.lstrip().startswith("withheld"))
+    assert withheld.startswith(
+        "  withheld          case rule repeat 0: 500 Internal Server Error from "
+    )
+    assert "false_rule_rate" not in out and "health" not in out and out.rstrip().endswith("exit 3")
+    # no capture starts after the failed one, and every namespace made is still erased
+    captured = [b["namespace"] for p, b in server.calls if p == "/v1/memory.set_from_messages"]
+    assert "-rule-" in captured[-1]
+    assert "/v1/erasure.request" in server.paths()
+
+
+def test_max_usd_counts_in_flight() -> None:
+    meter = cp.CostMeter(
+        6.0, {"input": 3.0, "cached_input": 0.3, "output": 15.0}, spent_usd=5.0, answered=10
+    )
+    meter.in_flight = 1
+    assert meter.fits_one_more()  # 5.0 + 2 x 0.5 = 6.0
+    meter.in_flight = 2
+    assert not meter.fits_one_more()  # 5.0 + 3 x 0.5 = 6.5
+
+
+def test_cost_meter_prices_cached_tokens_apart() -> None:
+    meter = cp.CostMeter(6.0, {"input": 3.0, "cached_input": 0.3, "output": 15.0})
+    meter.record({"tokens_in": 1_000_000, "cached_tokens_in": 600_000, "tokens_out": 100_000})
+    assert meter.spent_usd == pytest.approx(0.4 * 3.0 + 0.6 * 0.3 + 0.1 * 15.0)
+    meter.record({"deferred": True})  # no tokens: priced at the mean
+    assert meter.spent_usd == pytest.approx(2 * (1.2 + 0.18 + 1.5)) and meter.estimated == 1
+
+
+async def test_cost_cap_withheld_line(
+    tmp_path: Path, env_file: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = StubServer()
+    # the preflight costs 1000 x $3 + 100 x $15 per million = $0.0045, and so does each capture
+    assert (
+        await run_live(tmp_path, server, "--repeats", "1", "--max-usd", "0.008") == cp.EXIT_WITHHELD
+    )
+    out = capsys.readouterr().out
+    withheld = next(t for t in out.splitlines() if t.lstrip().startswith("withheld"))
+    assert withheld == (
+        "  withheld          cost cap $0.01 reached after 0/7 captures (spent $0.00, 0 in flight); "
+        "raise --max-usd to finish"
+    )
+    assert "repeat" not in withheld  # a failed capture's line names its case and repeat
+    assert [p for p, _ in server.calls].count("/v1/memory.set_from_messages") == 1

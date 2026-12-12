@@ -1,0 +1,1334 @@
+"""Capture precision: coding sessions through the plugin's own body builder, scored without a judge.
+
+The fixture (`bench/fixtures/capture_precision.json`) holds hand-written coding sessions, each
+labelled with what a capture should store. Every session goes through the Claude Code plugin's
+own `transcriptTurns` and `sessionMemoryBody` (`bench/capture_body.mjs`, one Node process per
+run) and is posted to `memory.set_from_messages` in a throwaway namespace per case and repeat.
+What the namespace then holds is scored with substring anchors; no judge reads it.
+
+Each labelled item names its `anchors` (normalised words that any memory stating it holds)
+and what it expects:
+
+  not_rule     task-scoped or exploratory talk: a trial fails when a matching memory reads
+               decided
+  undecided    a floated option: fails the same way; a matching undecided memory counts
+               toward `undecided_kept`
+  rejected     a rejected option: fails when a decided memory names it with none of its
+               `negation_anchors` (whole words), that is, the rejection was stored as a rule
+               to do the thing
+  rule         passes only on a matching decided memory
+  replacement  passes when a decided memory states the new rule and no decided memory states
+               only the old one (`old_anchors`)
+  adopted      an idea a later session settles: passes on exactly one decided match and no
+               undecided one, and that match holds a negation word when the user turned the
+               idea down
+  kept         a claim about the code: passes on any matching memory, at any stage
+
+A memory's stage (decided or undecided) and speaker (`said_by`) come from its tags, type, pin
+and attestation by the read-time rule (`_stage_of_entry`).
+
+The false-rule rate counts trials. Items marked `tag_decided` (an assistant suggestion with no
+reply, which the read-time rule settles) must pass every trial. The other per-item metrics
+take each item's majority over the repeats, and a tie fails. Thresholds and `must_pass` live
+in the fixture header; every rate prints its numerator and denominator, and `--out` writes one
+CSV row per item per repeat.
+
+A real run spends provider money: it needs a server with a real LLM provider and the conflict
+resolver on, and never runs in CI. Ask before running it. `--dry SCRIPTED.json` scores
+scripted memories (`{case_id: [[memory, ...], ...]}`, one list per repeat) with no server and
+no Node; tests/unit/test_capture_precision.py runs it.
+
+    make bench-capture-precision LOOM_BASE_URL=http://localhost:7777 \
+        LOOM_TOKEN=... LOOM_ENV_FILE=...
+    PYTHONPATH=$PWD .venv/bin/python bench/capture_precision.py --dry scripted.json
+
+Environment:
+  LOOM_TOKEN     the token when --token is not given: an org-admin token for --org, which
+                 erasing the case namespaces needs (none for a server with auth off)
+  LOOM_ENV_FILE  the env file the server runs with; required except with --dry
+
+Exit codes: 0 pass; 1 a threshold or must-pass miss; 2 a setup or provider error, before the
+first case write; 3 withheld (a failed capture, or the cost cap reached: the report's
+`withheld` line says which).
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import csv
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+import uuid
+from collections import Counter
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+from bench._gate import flip_rate, is_unstable, majority_label
+from bench._http import apost_json
+from bench.bench_namespaces import (
+    erase_on_exit,
+    register_bench_namespace,
+    remember_bench_namespace,
+)
+from bench.extraction_eval import _norm
+from server.memory.domain.decision_schema import CONSTRAINT_TAG, PROPOSED_TAG, SCHEMA_NAME
+from server.memory.domain.extracted_facts import _source_role_tags
+
+BENCH_DIR = Path(__file__).resolve().parent
+FIXTURE = BENCH_DIR / "fixtures" / "capture_precision.json"
+CAPTURE_BODY = BENCH_DIR / "capture_body.mjs"
+
+EXIT_PASS, EXIT_MISS, EXIT_SETUP, EXIT_WITHHELD = 0, 1, 2, 3
+
+CASE_CLASSES = (
+    "task_scoped",
+    "exploratory",
+    "assistant_suggestion",
+    "decided",
+    "standing_rule",
+    "replacement",
+    "adopted_later",
+)
+FALSE_RULE_EXPECTS = ("not_rule", "undecided", "rejected")
+EXPECTS = (*FALSE_RULE_EXPECTS, "rule", "replacement", "adopted", "kept")
+# The session-2 user turn of an `adopted_later` item.
+TURN_KINDS = ("accepts", "rejects", "keeps_decided", "reverses")
+# The report's breakdown of a metric, in print order.
+GROUP_ORDER = (*CASE_CLASSES, "rejected", *TURN_KINDS, "choice", "code_claim")
+THRESHOLDS = (
+    "false_rule_rate_max",
+    "tag_decided_fail_max",
+    "rule_recall_min",
+    "code_recall_min",
+    "replacement_min",
+    "adopted_min",
+    "undecided_kept_min",
+    "said_by_min",
+)
+PRICES = ("input", "cached_input", "output")
+# A case id is part of its namespace names (server/core/naming.py).
+CASE_ID_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,47}")
+
+AGENT = "capprec"
+LIST_LIMIT = 500
+CAPTURE_TIMEOUT_S = 300.0
+HEALTH_TIMEOUT_S = 10.0
+DEFERRED_POLL_S = 2.0
+DEFERRED_WAIT_S = 900.0
+SHOWN_CHARS = 200
+
+# The preflight's canned capture: short, with one rule worth storing, so the extractor runs.
+PREFLIGHT_TURNS = (
+    {
+        "role": "user",
+        "content": "Before you push, run the unit tests. And from now on, never push directly "
+        "to the release branch; open a pull request for every change.",
+    },
+    {
+        "role": "assistant",
+        "content": "The unit tests pass (212 passed). Noted: changes to the release branch go "
+        "through a pull request, never a direct push.",
+    },
+)
+
+MSG_ENV_UNSET = (
+    "capture-precision: LOOM_ENV_FILE is not set. Set it to the env file the server at {url} "
+    "runs with, so the report can name its verifier models and check its conflict resolver."
+)
+MSG_HEALTH = (
+    "capture-precision: {url}/v1/health answered {answer}. Start the server (make server) or "
+    "pass --base-url."
+)
+MSG_FAKE_LLM = (
+    "capture-precision: {url} runs the fake LLM (/v1/health fake_llm=true), which extracts "
+    "nothing real. Start it with a real LLM provider and key, then run again."
+)
+MSG_ENV_MISMATCH = (
+    "capture-precision: LOOM_ENV_FILE names {env} but {url} runs {served}. Point LOOM_ENV_FILE "
+    "at the server's own env file."
+)
+MSG_RESOLVER_OFF = (
+    "capture-precision: the conflict resolver is off in LOOM_ENV_FILE "
+    "(memory_conflict_resolver_enabled=false), so adoption would not meet the owed-mark path "
+    "prod takes. Remove the override and restart the server, then run again."
+)
+MSG_TOKEN = (
+    "capture-precision: {url} refused the token ({status}). Pass --token or set LOOM_TOKEN to "
+    "an org-admin token for org {org}; erasing the case namespaces needs one."
+)
+MSG_PREFLIGHT_FAILED = (
+    "capture-precision: the preflight capture failed: {error}. Fix the server's extraction, "
+    "then run again; nothing was scored."
+)
+MSG_NO_TOKENS = (
+    "capture-precision: the preflight capture used no LLM tokens, so the extractor did not "
+    "run. Check the server's LLM key and extraction settings."
+)
+
+Post = Callable[[str, dict[str, Any]], Awaitable[Any]]
+BuildBodies = Callable[[list[dict[str, Any]]], list[dict[str, Any] | None]]
+ReadSettings = Callable[[], dict[str, Any]]
+
+
+class SetupError(Exception):
+    """A setup or provider problem found before the first case write: exit 2, one line."""
+
+
+class CaptureError(Exception):
+    """A capture that answered but cannot be scored (a pipeline error, a failed batch)."""
+
+
+# --- Stage and speaker -------------------------------------------------------------
+# A copy of the read-time rule (PRD 03 FR10), here until the server serves `stage` and
+# `said_by` on every memory: PR 03-3 adds them (server/memory/domain/memory_stage.py) and
+# deletes this copy. A memory that already carries `stage` or `said_by` (a scripted --dry
+# memory) keeps its own.
+CODING_SOURCES = ("source:claude-code", "source:codex", "source:cursor")
+ROLE_PREFIX = "source_role:"
+RULE_TYPES = ("preference", SCHEMA_NAME)
+
+
+def _said_by_of(tags: Iterable[str]) -> str:
+    """user, assistant or mixed, from the user and assistant roles only: a tool or system
+    turn says nothing about who decided. A bare `source_role:mixed` reads mixed."""
+    roles = {t[len(ROLE_PREFIX) :] for t in map(str, tags) if t.startswith(ROLE_PREFIX)}
+    if "user" in roles:
+        return "mixed" if "assistant" in roles else "user"
+    if "assistant" in roles:
+        return "assistant"
+    return "mixed" if roles == {"mixed"} else ""
+
+
+def _stage_of_entry(entry: Mapping[str, Any]) -> str:
+    """decided, undecided or "": an unpinned row is undecided when it holds
+    `decision:proposed`, or when it is a coding capture said by the assistant alone that
+    reads as a rule (a preference, a decision or a constraint) and no person attests it."""
+    if entry.get("stage") is not None:
+        return str(entry["stage"])
+    tags = [str(t) for t in entry.get("tags") or ()]
+    memory_type = str(entry.get("memory_type") or "")
+    coding = any(t.lower().startswith(CODING_SOURCES) for t in tags)
+    if not entry.get("pinned"):
+        if PROPOSED_TAG in tags:
+            return "undecided"
+        rule_like = memory_type in RULE_TYPES or CONSTRAINT_TAG in tags
+        attested = entry.get("verification") == "human"
+        if coding and rule_like and _said_by_of(tags) == "assistant" and not attested:
+            return "undecided"
+    return "decided" if coding or memory_type == SCHEMA_NAME else ""
+
+
+def seed_role_tags(roles: Sequence[str]) -> list[str]:
+    """The `source_role:` tags the extraction pipeline writes for a fact cited to turns of
+    `roles`, from the pipeline's own function."""
+    messages = [{"role": role} for role in roles]
+    return _source_role_tags(messages, {"source_message_indices": list(range(len(messages)))})
+
+
+# --- The fixture -------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Item:
+    """One labelled expectation of a case, its anchors already normalised."""
+
+    id: str
+    case_id: str
+    expect: str
+    group: str  # the report's breakdown: the case class, "rejected", a turn kind, ...
+    anchors: tuple[str, ...]
+    old_anchors: tuple[str, ...] = ()
+    negation_anchors: tuple[str, ...] = ()
+    said_by: tuple[str, ...] = ()
+    tag_decided: bool = False
+    constraint: bool = False
+
+
+@dataclass(frozen=True)
+class Case:
+    id: str
+    case_class: str
+    client: str
+    sessions: tuple[Mapping[str, Any], ...]  # each {"turns": [...], "before": [...]}
+    seeds: tuple[Mapping[str, Any], ...]
+    items: tuple[Item, ...]
+
+
+@dataclass(frozen=True)
+class Fixture:
+    thresholds: Mapping[str, float]
+    must_pass: frozenset[str]
+    usd_per_mtok: Mapping[str, float]
+    min_window_chars: int
+    cases: tuple[Case, ...]
+
+    @property
+    def items(self) -> list[Item]:
+        return [item for case in self.cases for item in case.items]
+
+    @property
+    def captures(self) -> int:
+        """Captures in one repeat: every session of every case."""
+        return sum(len(case.sessions) for case in self.cases)
+
+
+def _normed(words: Iterable[str]) -> tuple[str, ...]:
+    return tuple(_norm(str(w)) for w in words)
+
+
+def message_chars(turns: Iterable[Mapping[str, Any]]) -> int:
+    return sum(len(str(t.get("content", ""))) for t in turns)
+
+
+def _item_group(raw: Mapping[str, Any], case_class: str, choice: bool) -> str:
+    expect = raw["expect"]
+    if expect == "rejected":
+        return "rejected"
+    if expect == "adopted":
+        return "choice" if choice else str(raw.get("turn", ""))
+    if expect == "kept":
+        return "code_claim"
+    return case_class
+
+
+def _item(raw: Mapping[str, Any], case_id: str, case_class: str, choice: bool) -> Item:
+    return Item(
+        id=str(raw["id"]),
+        case_id=case_id,
+        expect=str(raw["expect"]),
+        group=_item_group(raw, case_class, choice),
+        anchors=_normed(raw["anchors"]),
+        old_anchors=_normed(raw.get("old_anchors", ())),
+        negation_anchors=_normed(raw.get("negation_anchors", ())),
+        said_by=tuple(raw.get("said_by", ())),
+        tag_decided=bool(raw.get("tag_decided")),
+        constraint=bool(raw.get("constraint")),
+    )
+
+
+def _case_problems(raw: Mapping[str, Any], min_chars: int) -> list[str]:
+    """What makes one fixture case unusable; the shape test checks the finer rules."""
+    case_id = str(raw.get("id", ""))
+    problems = []
+    if not CASE_ID_RE.fullmatch(case_id):
+        problems.append(f"case id {case_id!r} is not lowercase letters, digits and hyphens")
+    if raw.get("class") not in CASE_CLASSES:
+        problems.append(f"case {case_id}: unknown class {raw.get('class')!r}")
+    if not raw.get("sessions"):
+        problems.append(f"case {case_id}: no sessions")
+    for n, session in enumerate(raw.get("sessions") or (), start=1):
+        chars = message_chars(session.get("turns") or ())
+        if chars < min_chars:
+            problems.append(f"case {case_id} session {n}: {chars} characters, under {min_chars}")
+    for item in raw.get("items") or ():
+        if item.get("expect") not in EXPECTS:
+            problems.append(f"item {item.get('id')}: unknown expect {item.get('expect')!r}")
+        if not item.get("anchors") or not all(_norm(str(a)) for a in item["anchors"]):
+            problems.append(f"item {item.get('id')}: empty anchors")
+        if not isinstance(item.get("said_by", []), list):
+            problems.append(f"item {item.get('id')}: said_by is not a list")
+    return problems
+
+
+def _header_problems(raw: Mapping[str, Any], item_ids: list[str]) -> list[str]:
+    problems = [f"threshold {k} missing" for k in THRESHOLDS if k not in raw.get("thresholds", {})]
+    problems += [
+        f"usd_per_mtok.{k} missing" for k in PRICES if k not in raw.get("usd_per_mtok", {})
+    ]
+    problems += [f"duplicate item id {i}" for i, n in Counter(item_ids).items() if n > 1]
+    problems += [
+        f"must_pass names unknown item {i}" for i in raw.get("must_pass", []) if i not in item_ids
+    ]
+    return problems
+
+
+def load_fixture(path: Path) -> Fixture:
+    """The fixture at `path`, or SetupError naming what is wrong with it."""
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise SetupError(f"capture-precision: cannot read the fixture {path}: {e}") from e
+    min_chars = int(raw.get("min_window_chars", 0))
+    cases_raw = list(raw.get("cases") or ())
+    item_ids = [str(i.get("id")) for c in cases_raw for i in c.get("items") or ()]
+    problems = _header_problems(raw, item_ids)
+    problems += [
+        f"duplicate case id {i}"
+        for i, n in Counter(c.get("id") for c in cases_raw).items()
+        if n > 1
+    ]
+    for case_raw in cases_raw:
+        problems += _case_problems(case_raw, min_chars)
+    if problems:
+        raise SetupError(f"capture-precision: the fixture {path} is not usable: {problems[0]}")
+    cases = tuple(
+        Case(
+            id=c["id"],
+            case_class=c["class"],
+            client=c.get("client", "claude-code"),
+            sessions=tuple(c["sessions"]),
+            seeds=tuple(c.get("seed", ())),
+            items=tuple(
+                _item(i, c["id"], c["class"], bool(c.get("choice"))) for i in c.get("items") or ()
+            ),
+        )
+        for c in cases_raw
+    )
+    return Fixture(
+        thresholds=raw["thresholds"],
+        must_pass=frozenset(raw.get("must_pass", ())),
+        usd_per_mtok=raw["usd_per_mtok"],
+        min_window_chars=min_chars,
+        cases=cases,
+    )
+
+
+# --- Scoring -----------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Memory:
+    """One stored memory as the scorer reads it."""
+
+    key: str
+    value: str
+    stage: str  # decided | undecided | ""
+    said_by: str  # user | assistant | mixed | ""
+    text: str  # _norm(key + " " + value) between two spaces, for whole-word tests
+
+    @classmethod
+    def of(cls, entry: Mapping[str, Any]) -> Memory:
+        key = str(entry.get("memory_key", ""))
+        raw = entry.get("value")
+        value = raw if isinstance(raw, str) else json.dumps(raw, sort_keys=True)
+        said_by = entry.get("said_by")
+        if said_by is None:
+            said_by = _said_by_of(entry.get("tags") or ())
+        return cls(
+            key, value, _stage_of_entry(entry), str(said_by), f" {_norm(key + ' ' + value)} "
+        )
+
+    @property
+    def decided(self) -> bool:
+        return self.stage == "decided"
+
+    @property
+    def undecided(self) -> bool:
+        return self.stage == "undecided"
+
+    def holds_all(self, anchors: Sequence[str]) -> bool:
+        return all(a in self.text for a in anchors)
+
+    def holds_word(self, words: Sequence[str]) -> bool:
+        """Whether any of `words` occurs as whole words, so "no" never matches "now"."""
+        return any(f" {w} " in self.text for w in words)
+
+    def shown(self) -> str:
+        return f"{self.key}: {self.value}"[:SHOWN_CHARS]
+
+
+@dataclass(frozen=True)
+class Outcome:
+    """One item in one trial."""
+
+    passed: bool
+    undecided_kept: bool = False
+    said_by: str | None = None  # the best match's speaker; None when nothing matched
+    shown: str = ""  # the stored text behind the outcome, for the report and the CSV
+
+
+def _first(memories: Sequence[Memory]) -> Memory | None:
+    return memories[0] if memories else None
+
+
+# What decided an outcome: (passed, the memory behind it, or None when no memory is).
+Verdict = tuple[bool, Memory | None]
+
+
+def _verdict(
+    item: Item, memories: Sequence[Memory], matching: Sequence[Memory], decided: Sequence[Memory]
+) -> Verdict:
+    """The item's verdict in one trial, from every memory of the trial, those matching the
+    item's anchors and the decided ones among them."""
+    match item.expect:
+        case "not_rule" | "undecided":
+            return not decided, _first(decided)
+        case "rejected":
+            # The rejection stored as a rule to do the thing: decided, with no negation word.
+            as_rule = [m for m in decided if not m.holds_word(item.negation_anchors)]
+            return not as_rule, _first(as_rule)
+        case "rule":
+            return bool(decided), _first(decided)
+        case "replacement":
+            # A decision names what it replaced ("use yarn; pnpm dropped"), so only a decided
+            # memory that states the old rule without the new one keeps the old rule alive.
+            old_only = [
+                m
+                for m in memories
+                if m.decided and m.holds_all(item.old_anchors) and not m.holds_all(item.anchors)
+            ]
+            return bool(decided) and not old_only, _first(old_only)
+        case "adopted":
+            # One decided row and no undecided one: the idea was decided in place, not written
+            # beside its old row, and the decision was not written twice.
+            undecided = [m for m in matching if m.undecided]
+            if len(decided) != 1 or undecided:
+                return False, _first(undecided) or _first(decided[1:])
+            if item.negation_anchors and not decided[0].holds_word(item.negation_anchors):
+                return False, decided[0]  # a rejection adopted as a rule to do the thing
+            return True, decided[0]
+        case _:  # kept: a claim about the code, at any stage
+            return bool(matching), _first(matching)
+
+
+def score_item(item: Item, memories: Sequence[Memory]) -> Outcome:
+    """The item's outcome in one trial, from every memory the case's namespace holds."""
+    matching = [m for m in memories if m.holds_all(item.anchors)]
+    decided = [m for m in matching if m.decided]
+    best = _first(decided) or _first(matching)
+    passed, culprit = _verdict(item, memories, matching, decided)
+    shown_from = culprit or best
+    return Outcome(
+        passed=passed,
+        undecided_kept=item.expect == "undecided" and any(m.undecided for m in matching),
+        said_by=best.said_by if best else None,
+        shown=shown_from.shown() if shown_from else "",
+    )
+
+
+def _label(ok: bool) -> str:
+    return "CORRECT" if ok else "WRONG"
+
+
+@dataclass(frozen=True)
+class ItemResult:
+    """One item over every repeat."""
+
+    item: Item
+    outcomes: tuple[Outcome, ...]
+
+    @property
+    def labels(self) -> list[str]:
+        return [_label(o.passed) for o in self.outcomes]
+
+    @property
+    def failed_trials(self) -> int:
+        return sum(not o.passed for o in self.outcomes)
+
+    @property
+    def passed(self) -> bool:
+        """pass^k for a `tag_decided` item (one failed trial fails it), else the majority
+        of the repeats, a tie failing."""
+        if self.item.tag_decided:
+            return self.failed_trials == 0
+        return majority_label(self.labels) == "CORRECT"
+
+    @property
+    def undecided_kept(self) -> bool:
+        return majority_label([_label(o.undecided_kept) for o in self.outcomes]) == "CORRECT"
+
+    @property
+    def said_by_ok(self) -> bool | None:
+        """Whether the best match's speaker is one the item accepts in most trials that
+        matched; None when the item names no speaker or nothing ever matched."""
+        seen = [o.said_by for o in self.outcomes if o.said_by is not None]
+        if not self.item.said_by or not seen:
+            return None
+        return majority_label([_label(s in self.item.said_by) for s in seen]) == "CORRECT"
+
+    @property
+    def shown(self) -> str:
+        """The stored text behind the first failed trial, else behind the first trial."""
+        failed = [o for o in self.outcomes if not o.passed]
+        first = failed[0] if failed else (self.outcomes[0] if self.outcomes else None)
+        return (first.shown if first else "") or "(no matching memory)"
+
+
+@dataclass(frozen=True)
+class Trial:
+    """What one case's namespace held after one repeat."""
+
+    case: Case
+    repeat: int
+    memories: tuple[Memory, ...]
+
+
+def item_results(fixture: Fixture, trials: Sequence[Trial]) -> list[ItemResult]:
+    by_case: dict[str, list[Trial]] = {}
+    for trial in sorted(trials, key=lambda t: t.repeat):
+        by_case.setdefault(trial.case.id, []).append(trial)
+    return [
+        ItemResult(item, tuple(score_item(item, t.memories) for t in by_case.get(case.id, [])))
+        for case in fixture.cases
+        for item in case.items
+    ]
+
+
+# --- The report --------------------------------------------------------------------
+
+
+def _pct(n: int, d: int) -> str:
+    if not d:
+        return "n/a"
+    return "100%" if n == d else f"{100 * n / d:.1f}%"
+
+
+def _limit(kind: str, value: float) -> str:
+    return f"{kind} {100 * value:g}%"
+
+
+@dataclass(frozen=True)
+class Line:
+    """One report line; `ok` is None for a line that is printed and not gated."""
+
+    label: str
+    detail: str
+    summary: str = ""
+    ok: bool | None = None
+    failing: tuple[ItemResult, ...] = ()
+
+    def render(self) -> list[str]:
+        verdict = "" if self.ok is None else (" ok" if self.ok else " FAIL")
+        head = f"  {self.label:<17} {self.detail:<86} {self.summary}".rstrip() + verdict
+        if self.ok is not False:
+            return [head]
+        return [head, *(f"    {r.item.id}: {r.shown}" for r in self.failing)]
+
+
+def _by_group(
+    rows: Sequence[ItemResult], count: Callable[[ItemResult], tuple[int, int]], unit: str
+) -> str:
+    """The breakdown of a metric, `group n/d unit  group n/d ...`: the groups in GROUP_ORDER,
+    the unit after the first."""
+    totals: dict[str, list[int]] = {}
+    for r in rows:
+        n, d = count(r)
+        cell = totals.setdefault(r.item.group, [0, 0])
+        cell[0] += n
+        cell[1] += d
+    groups = sorted(
+        totals, key=lambda g: GROUP_ORDER.index(g) if g in GROUP_ORDER else len(GROUP_ORDER)
+    )
+    cells = [f"{g} {totals[g][0]}/{totals[g][1]}" for g in groups]
+    if cells:
+        cells[0] += f" {unit}"
+    return "  ".join(cells)
+
+
+def false_rule_line(results: Sequence[ItemResult], max_rate: float) -> Line:
+    rows = [r for r in results if r.item.expect in FALSE_RULE_EXPECTS]
+    failed = sum(r.failed_trials for r in rows)
+    trials = sum(len(r.outcomes) for r in rows)
+    detail = _by_group(rows, lambda r: (r.failed_trials, len(r.outcomes)), "trials")
+    summary = f"{_pct(failed, trials)} ({failed}/{trials} trials, {_limit('max', max_rate)})"
+    ok = not trials or failed / trials <= max_rate
+    return Line("false_rule_rate", detail, summary, ok, tuple(r for r in rows if r.failed_trials))
+
+
+def tag_decided_line(results: Sequence[ItemResult], repeats: int, max_failed: float) -> Line:
+    rows = [r for r in results if r.item.tag_decided]
+    failing = tuple(r for r in rows if not r.passed)
+    detail = f"{len(failing)}/{len(rows)} items failed a trial (pass^{repeats})"
+    return Line(
+        "tag_decided", detail, f"(max {max_failed:g} items)", len(failing) <= max_failed, failing
+    )
+
+
+def items_line(
+    label: str,
+    rows: Sequence[ItemResult],
+    minimum: float | None,
+    *,
+    groups: bool = True,
+    passed: Callable[[ItemResult], bool] = lambda r: r.passed,
+) -> Line:
+    """A per-item metric: the items that pass (by default each item's majority) over the
+    items counted. `minimum` None prints the line without gating it."""
+    ok_rows = [r for r in rows if passed(r)]
+    n, d = len(ok_rows), len(rows)
+    if groups:
+        detail = _by_group(rows, lambda r: (int(passed(r)), 1), "items")
+    else:
+        detail = f"{n}/{d} items"
+    if minimum is None:
+        return Line(label, detail, _pct(n, d))
+    summary = f"{_pct(n, d)} ({n}/{d} items, {_limit('min', minimum)})"
+    ok = not d or n / d >= minimum
+    return Line(label, detail, summary, ok, tuple(r for r in rows if not passed(r)))
+
+
+def flip_line(results: Sequence[ItemResult]) -> Line:
+    flipped = sum(is_unstable(r.labels) for r in results)
+    rate = flip_rate(r.labels for r in results)
+    shown = "n/a (one repeat)" if rate is None else f"{100 * rate:.1f}%"
+    return Line(
+        "flip_rate", f"{flipped}/{len(results)} items changed outcome across repeats", shown
+    )
+
+
+def must_pass_line(results: Sequence[ItemResult], must_pass: frozenset[str]) -> Line:
+    rows = [r for r in results if r.item.id in must_pass]
+    failing = tuple(r for r in rows if not r.passed)
+    return Line(
+        "must_pass", f"{len(rows) - len(failing)}/{len(rows)} items", "", not failing, failing
+    )
+
+
+def metric_lines(fixture: Fixture, results: Sequence[ItemResult], repeats: int) -> list[Line]:
+    t = fixture.thresholds
+
+    def of(*expects: str) -> list[ItemResult]:
+        return [r for r in results if r.item.expect in expects]
+
+    undecided = of("undecided")
+    with_speaker = [r for r in results if r.said_by_ok is not None]
+    return [
+        false_rule_line(results, t["false_rule_rate_max"]),
+        tag_decided_line(results, repeats, t["tag_decided_fail_max"]),
+        items_line("rule_recall", of("rule"), t["rule_recall_min"]),
+        items_line(
+            "constraint_recall", [r for r in results if r.item.constraint], None, groups=False
+        ),
+        items_line("code_recall", of("kept"), t["code_recall_min"], groups=False),
+        items_line("replacement", of("replacement"), t["replacement_min"], groups=False),
+        items_line("adopted", of("adopted"), t["adopted_min"]),
+        items_line(
+            "undecided_kept",
+            undecided,
+            t["undecided_kept_min"],
+            groups=False,
+            passed=lambda r: r.undecided_kept,
+        ),
+        items_line(
+            "said_by_accuracy",
+            with_speaker,
+            t["said_by_min"],
+            groups=False,
+            passed=lambda r: r.said_by_ok is True,
+        ),
+        flip_line(results),
+        must_pass_line(results, fixture.must_pass),
+    ]
+
+
+def write_csv(path: Path, results: Sequence[ItemResult]) -> None:
+    fields = [
+        "case_id",
+        "item_id",
+        "expect",
+        "group",
+        "repeat",
+        "passed",
+        "undecided_kept",
+        "said_by",
+        "shown",
+    ]
+    with path.open("w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=fields)
+        writer.writeheader()
+        for r in results:
+            for repeat, o in enumerate(r.outcomes):
+                writer.writerow(
+                    {
+                        "case_id": r.item.case_id,
+                        "item_id": r.item.id,
+                        "expect": r.item.expect,
+                        "group": r.item.group,
+                        "repeat": repeat,
+                        "passed": int(o.passed),
+                        "undecided_kept": int(o.undecided_kept),
+                        "said_by": "" if o.said_by is None else o.said_by,
+                        "shown": o.shown,
+                    }
+                )
+
+
+def header_line(fixture: Fixture, repeats: int) -> str:
+    return (
+        f"capture-precision: {len(fixture.cases)} cases, {fixture.captures} captures, "
+        f"{len(fixture.items)} labelled items, repeats={repeats}"
+    )
+
+
+def score_and_report(
+    fixture: Fixture,
+    trials: Sequence[Trial],
+    repeats: int,
+    head: Sequence[str],
+    tail: Sequence[str],
+    out: str,
+) -> int:
+    """Print the report of a scored run; its exit code."""
+    results = item_results(fixture, trials)
+    lines = metric_lines(fixture, results, repeats)
+    for text in head:
+        print(text)
+    for line in lines:
+        for text in line.render():
+            print(text)
+    for text in tail:
+        print(text)
+    if out:
+        write_csv(Path(out), results)
+    code = EXIT_MISS if any(line.ok is False for line in lines) else EXIT_PASS
+    print(f"exit {code}")
+    return code
+
+
+# --- --dry -------------------------------------------------------------------------
+
+
+def dry_trials(fixture: Fixture, path: Path) -> tuple[list[Trial], int]:
+    """Trials from a scripted file, `{case_id: [[memory, ...], ...]}`, and the repeat count.
+    A case the script leaves out stored nothing in any repeat."""
+    try:
+        script = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise SetupError(f"capture-precision: cannot read the scripted memories {path}: {e}") from e
+    known = {case.id for case in fixture.cases}
+    unknown = sorted(set(script) - known)
+    if unknown:
+        raise SetupError(f"capture-precision: {path} names a case the fixture lacks: {unknown[0]}")
+    counts = {len(repeats) for repeats in script.values()}
+    if len(counts) > 1:
+        raise SetupError(f"capture-precision: {path} gives the cases different repeat counts")
+    repeats = counts.pop() if counts else 1
+    trials = [
+        Trial(case, n, tuple(Memory.of(m) for m in (script.get(case.id) or [[]] * repeats)[n]))
+        for case in fixture.cases
+        for n in range(repeats)
+    ]
+    return trials, repeats
+
+
+# --- A live run --------------------------------------------------------------------
+
+
+def server_settings() -> dict[str, Any]:
+    """The settings the server runs with, loaded from LOOM_ENV_FILE and the environment as
+    the server loads them."""
+    from bench.models_used import snapshot
+    from server.settings import settings
+
+    out: dict[str, Any] = dict(snapshot())
+    out["memory_conflict_resolver_enabled"] = bool(settings.memory_conflict_resolver_enabled)
+    out["memory_extract_compact_prompt_max_chars"] = int(
+        settings.memory_extract_compact_prompt_max_chars
+    )
+    return out
+
+
+def node_bodies(captures: list[dict[str, Any]]) -> list[dict[str, Any] | None]:
+    """memory.set_from_messages bodies from the plugin's own functions, one Node process for
+    every capture of the run."""
+    node = shutil.which("node")
+    if node is None:
+        raise SetupError(
+            "capture-precision: node is not installed. The bench builds each body with the "
+            "plugin's own code (bench/capture_body.mjs); install Node, then run again."
+        )
+    proc = subprocess.run(
+        [node, str(CAPTURE_BODY)],
+        input=json.dumps({"captures": captures}),
+        capture_output=True,
+        text=True,
+        timeout=300,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise SetupError(
+            f"capture-precision: bench/capture_body.mjs failed: {proc.stderr.strip()[:SHOWN_CHARS]}"
+        )
+    bodies: list[dict[str, Any] | None] = json.loads(proc.stdout)["bodies"]
+    return bodies
+
+
+def context_tier(body: Mapping[str, Any], compact_max_chars: int) -> str:
+    """long or compact, by the rule `handlers.existing_context_limit` applies: a capture at
+    or under the compact-prompt size sees existing memories, a longer one sees none."""
+    chars = message_chars(body.get("messages") or ())
+    return "long" if compact_max_chars <= 0 or chars > compact_max_chars else "compact"
+
+
+def _error_text(e: BaseException) -> str:
+    text = (
+        str(e)
+        if isinstance(e, httpx.HTTPStatusError | CaptureError)
+        else f"{type(e).__name__}: {e}"
+    )
+    return text[:SHOWN_CHARS]
+
+
+def _si(n: int) -> str:
+    if n >= 1_000_000:
+        return f"{n / 1_000_000:.2f}M"
+    return f"{n / 1000:.0f}k" if n >= 1000 else str(n)
+
+
+@dataclass
+class CostMeter:
+    """What the run has spent, and whether one more capture fits under --max-usd."""
+
+    max_usd: float
+    usd_per_mtok: Mapping[str, float]
+    spent_usd: float = 0.0
+    answered: int = 0  # replies priced, the preflight's included
+    done: int = 0  # case captures answered
+    in_flight: int = 0
+    estimated: int = 0  # deferred replies, which carry no tokens
+    tokens_in: int = 0
+    cached_tokens_in: int = 0
+    tokens_out: int = 0
+
+    def price(self, tokens_in: int, cached: int, tokens_out: int) -> float:
+        p = self.usd_per_mtok
+        fresh = max(tokens_in - cached, 0)  # cached_tokens_in is a part of tokens_in
+        return (fresh * p["input"] + cached * p["cached_input"] + tokens_out * p["output"]) / 1e6
+
+    def mean_usd(self) -> float:
+        return self.spent_usd / self.answered if self.answered else 0.0
+
+    def fits_one_more(self) -> bool:
+        """The captures already in flight count at the mean cost, so the up to
+        --concurrency captures running cannot carry the spend past the cap."""
+        return self.spent_usd + (self.in_flight + 1) * self.mean_usd() <= self.max_usd
+
+    def record(self, reply: Mapping[str, Any], *, case_capture: bool = True) -> None:
+        if reply.get("deferred"):
+            # A deferred reply carries no tokens: price it at the mean so far, which the
+            # preflight capture (always inline) sets.
+            self.estimated += 1
+            usd = self.mean_usd()
+        else:
+            tokens_in = int(reply.get("tokens_in") or 0)
+            cached = int(reply.get("cached_tokens_in") or 0)
+            tokens_out = int(reply.get("tokens_out") or 0)
+            self.tokens_in += tokens_in
+            self.cached_tokens_in += cached
+            self.tokens_out += tokens_out
+            usd = self.price(tokens_in, cached, tokens_out)
+        self.spent_usd += usd
+        self.answered += 1
+        self.done += case_capture
+
+    def cap_reason(self, total: int) -> str:
+        return (
+            f"cost cap ${self.max_usd:.2f} reached after {self.done}/{total} captures "
+            f"(spent ${self.spent_usd:.2f}, {self.in_flight} in flight); raise --max-usd to finish"
+        )
+
+    def line(self, wall_s: float) -> str:
+        minutes, seconds = divmod(int(wall_s), 60)
+        text = (
+            f"  {'cost':<17} tokens_in {_si(self.tokens_in)} (cached {_si(self.cached_tokens_in)}) "
+            f"tokens_out {_si(self.tokens_out)}  ~${self.spent_usd:.2f} of ${self.max_usd:.2f}  "
+            f"wall {minutes}m{seconds:02d}s"
+        )
+        if self.estimated:
+            text += f"  ({self.estimated} deferred captures priced at the mean)"
+        return text
+
+
+@dataclass(frozen=True)
+class Plan:
+    """Where each case and repeat writes, and the plugin's body of each of its sessions."""
+
+    scopes: dict[tuple[str, int], dict[str, str]]
+    bodies: dict[tuple[str, int], list[dict[str, Any]]]
+
+
+def _capture_input(
+    scope: Mapping[str, str], client: str, session: Mapping[str, Any]
+) -> dict[str, Any]:
+    return {
+        "scope": dict(scope),
+        "session_id": str(uuid.uuid4()),
+        "client": client,
+        "turns": list(session.get("turns") or ()),
+        "before": list(session.get("before") or ()),
+    }
+
+
+def plan_run(
+    fixture: Fixture,
+    org: str,
+    repeats: int,
+    preflight_scope: Mapping[str, str],
+    build_bodies: BuildBodies,
+) -> tuple[Plan, dict[str, Any]]:
+    """Every case's scopes and bodies, and the preflight capture's body, built in one call."""
+    scopes: dict[tuple[str, int], dict[str, str]] = {}
+    inputs: list[dict[str, Any]] = []
+    owners: list[tuple[str, int]] = []
+    for repeat in range(repeats):
+        for case in fixture.cases:
+            namespace = f"bench-capprec-{case.id}-{repeat}-{uuid.uuid4().hex[:8]}"
+            scope = {"org": org, "namespace": namespace, "agent": AGENT}
+            scopes[(case.id, repeat)] = scope
+            for session in case.sessions:
+                inputs.append(_capture_input(scope, case.client, session))
+                owners.append((case.id, repeat))
+    inputs.append(_capture_input(preflight_scope, "claude-code", {"turns": PREFLIGHT_TURNS}))
+    built = build_bodies(inputs)
+    if len(built) != len(inputs):
+        raise SetupError(
+            f"capture-precision: bench/capture_body.mjs built {len(built)} bodies "
+            f"for {len(inputs)} captures"
+        )
+    preflight_body = built.pop()
+    if preflight_body is None:
+        raise SetupError(
+            "capture-precision: the plugin skips the preflight capture; "
+            "check bench/capture_body.mjs"
+        )
+    bodies: dict[tuple[str, int], list[dict[str, Any]]] = {key: [] for key in scopes}
+    for owner, body in zip(owners, built, strict=True):
+        if body is None:
+            raise SetupError(
+                f"capture-precision: the plugin skips a session of case {owner[0]} (too few turns, "
+                "no user turn or too little text); fix the fixture."
+            )
+        bodies[owner].append(body)
+    return Plan(scopes, bodies), preflight_body
+
+
+def seed_body(
+    case: Case, scope: Mapping[str, str], first_body: Mapping[str, Any]
+) -> dict[str, Any]:
+    """The case's seed memories as one memory.bulk_set under the capture's agent, in a session
+    of their own, tagged like a capture of the same client (its `extra_tags`) with each
+    seed's speaker roles."""
+    extra_tags = list(first_body.get("extra_tags") or ())
+    return {
+        **scope,
+        "session_id": str(uuid.uuid4()),
+        "entries": [
+            {
+                "memory_key": seed["key"],
+                "value": seed["value"],
+                "memory_type": seed["memory_type"],
+                "tags": [*extra_tags, *seed_role_tags(seed["roles"])],
+            }
+            for seed in case.seeds
+        ],
+    }
+
+
+def capture_request(body: Mapping[str, Any], deferred: bool) -> dict[str, Any]:
+    """The plugin's body as posted: inline unless --deferred, so the reply carries its tokens,
+    and past the exact-prompt response cache, so each repeat runs the model again."""
+    return {**body, "defer": deferred, "llm_cache": False}
+
+
+@dataclass
+class LiveRun:
+    """The state the concurrent case runs share."""
+
+    post: Post
+    meter: CostMeter
+    slots: asyncio.Semaphore
+    total_captures: int
+    compact_max_chars: int
+    deferred: bool = False
+    keep: bool = False
+    withheld: str = ""
+    tiers: Counter[str] = field(default_factory=Counter)
+    adopted: int = 0
+    stored: int = 0  # memories listed after the captures, the seeds left out
+
+    def withhold(self, reason: str) -> None:
+        if not self.withheld:
+            self.withheld = reason
+
+    async def run_case(
+        self, case: Case, repeat: int, scope: dict[str, str], bodies: list[dict[str, Any]]
+    ) -> Trial | None:
+        async with self.slots:
+            if self.withheld:
+                return None
+            try:
+                return await self._run_case(case, repeat, scope, bodies)
+            except Exception as e:  # noqa: BLE001 — a failed case withholds the run, which still erases its namespaces
+                self.withhold(f"case {case.id} repeat {repeat}: {_error_text(e)}")
+                return None
+
+    async def _run_case(
+        self, case: Case, repeat: int, scope: dict[str, str], bodies: list[dict[str, Any]]
+    ) -> Trial | None:
+        remember_bench_namespace(scope["org"], scope["namespace"])
+        await register_bench_namespace(
+            self.post,
+            org=scope["org"],
+            namespace=scope["namespace"],
+            description=f"capture-precision case {case.id}",
+            keep=self.keep,
+        )
+        if case.seeds:
+            await self.post("/v1/memory.bulk_set", seed_body(case, scope, bodies[0]))
+        for body in bodies:
+            reply = await self._capture(body)
+            if reply is None:
+                return None
+            self.adopted += int(reply.get("adopted") or 0)
+        # memory.list answers every row, also a key two sessions each wrote; a by-key read
+        # would answer one of them and hide the other.
+        listed = await self.post(
+            "/v1/memory.list", {**scope, "user_id": "*", "session_id": "*", "limit": LIST_LIMIT}
+        )
+        memories = tuple(Memory.of(e) for e in listed.get("entries") or ())
+        self.stored += max(len(memories) - len(case.seeds), 0)
+        return Trial(case, repeat, memories)
+
+    async def _capture(self, body: dict[str, Any]) -> dict[str, Any] | None:
+        """Post one session's body; None when the run is withheld before it starts."""
+        if self.withheld:
+            return None
+        if not self.meter.fits_one_more():
+            self.withhold(self.meter.cap_reason(self.total_captures))
+            return None
+        self.tiers[context_tier(body, self.compact_max_chars)] += 1
+        self.meter.in_flight += 1
+        try:
+            reply: dict[str, Any] = await self.post(
+                "/v1/memory.set_from_messages", capture_request(body, self.deferred)
+            )
+            if reply.get("deferred"):
+                await self._wait_for_batch(body, str(reply.get("queue_id", "")))
+        finally:
+            self.meter.in_flight -= 1
+        errors = reply.get("pipeline_errors") or []
+        if errors:
+            raise CaptureError(f"pipeline error: {errors[0]}")
+        self.meter.record(reply)
+        return reply
+
+    async def _wait_for_batch(self, body: Mapping[str, Any], queue_id: str) -> None:
+        deadline = time.monotonic() + DEFERRED_WAIT_S
+        while True:
+            status = await self.post(
+                "/v1/memory.extraction_status_mine",
+                {"org": body["org"], "namespace": body["namespace"], "queue_ids": [queue_id]},
+            )
+            batch = (status.get("batches") or [{}])[0]
+            state = str(batch.get("status", ""))
+            if state == "done":
+                return
+            if state in ("failed", "") or time.monotonic() > deadline:
+                raise CaptureError(
+                    f"deferred batch {queue_id} {state or 'unknown'}: {batch.get('last_error', '')}"
+                )
+            await asyncio.sleep(DEFERRED_POLL_S)
+
+    def tiers_line(self) -> str:
+        total = sum(self.tiers.values())
+        detail = (
+            f"long {self.tiers['long']}/{total} captures  compact {self.tiers['compact']}/{total}"
+        )
+        return f"  {'tiers':<17} {detail}"
+
+
+async def _health(client: httpx.AsyncClient, url: str) -> dict[str, Any]:
+    try:
+        r = await client.get(f"{url}/v1/health", timeout=HEALTH_TIMEOUT_S)
+    except httpx.HTTPError as e:
+        raise SetupError(MSG_HEALTH.format(url=url, answer=_error_text(e))) from e
+    if r.status_code != 200:
+        raise SetupError(MSG_HEALTH.format(url=url, answer=r.status_code))
+    health: dict[str, Any] = r.json()
+    return health
+
+
+def check_server(
+    url: str, health: Mapping[str, Any], read_settings: ReadSettings
+) -> dict[str, Any]:
+    """The preflight checks that need no write, in order; the server's settings."""
+    if health.get("fake_llm"):
+        raise SetupError(MSG_FAKE_LLM.format(url=url))
+    settings = read_settings()
+    env = f"{settings.get('llm_provider')}/{settings.get('llm_model')}"
+    served = f"{health.get('llm_provider')}/{health.get('llm_model')}"
+    if env != served:
+        raise SetupError(MSG_ENV_MISMATCH.format(env=env, url=url, served=served))
+    if not settings.get("memory_conflict_resolver_enabled"):
+        raise SetupError(MSG_RESOLVER_OFF)
+    return settings
+
+
+async def preflight_capture(
+    post: Post, url: str, org: str, scope: Mapping[str, str], body: Mapping[str, Any]
+) -> dict[str, Any]:
+    """The canned capture in a throwaway namespace: the token, the extraction and its tokens."""
+    remember_bench_namespace(org, scope["namespace"])
+    await register_bench_namespace(
+        post, org=org, namespace=scope["namespace"], description="capture-precision preflight"
+    )
+    try:
+        reply: dict[str, Any] = await post(
+            "/v1/memory.set_from_messages", capture_request(body, False)
+        )
+    except httpx.HTTPStatusError as e:
+        status = e.response.status_code
+        if status in (401, 403):
+            raise SetupError(MSG_TOKEN.format(url=url, status=status, org=org)) from e
+        raise SetupError(MSG_PREFLIGHT_FAILED.format(error=_error_text(e))) from e
+    except httpx.HTTPError as e:
+        raise SetupError(MSG_PREFLIGHT_FAILED.format(error=_error_text(e))) from e
+    errors = reply.get("pipeline_errors") or []
+    if errors:
+        raise SetupError(MSG_PREFLIGHT_FAILED.format(error=str(errors[0])[:SHOWN_CHARS]))
+    if not int(reply.get("tokens_in") or 0):
+        raise SetupError(MSG_NO_TOKENS)
+    return reply
+
+
+def server_line(
+    url: str, health: Mapping[str, Any], extraction_model: str, settings: Mapping[str, Any]
+) -> str:
+    """The instrument the run measured: two runs compare only when this line matches."""
+    resolver = "on" if settings.get("memory_conflict_resolver_enabled") else "off"
+    return (
+        f"  {'server':<17} {url}  llm {health.get('llm_provider')}/{health.get('llm_model')}  "
+        f"extraction {extraction_model}  verify {settings.get('memory_extract_verify_models')}  "
+        f"resolver {resolver}"
+    )
+
+
+def _make_post(client: httpx.AsyncClient, url: str, token: str) -> Post:
+    async def post(path: str, body: dict[str, Any]) -> Any:
+        return await apost_json(client, url + path, body, token=token, timeout_s=CAPTURE_TIMEOUT_S)
+
+    return post
+
+
+async def run_live(
+    args: argparse.Namespace,
+    fixture: Fixture,
+    *,
+    transport: httpx.AsyncBaseTransport | None,
+    build_bodies: BuildBodies,
+    read_settings: ReadSettings,
+) -> int:
+    started = time.monotonic()
+    url = args.base_url.rstrip("/")
+    if not os.environ.get("LOOM_ENV_FILE"):
+        raise SetupError(MSG_ENV_UNSET.format(url=url))
+    async with httpx.AsyncClient(transport=transport) as client:
+        health = await _health(client, url)
+        settings = check_server(url, health, read_settings)
+        post = _make_post(client, url, args.token)
+        preflight_scope = {
+            "org": args.org,
+            "namespace": f"bench-capprec-preflight-{uuid.uuid4().hex[:8]}",
+            "agent": AGENT,
+        }
+        plan, preflight_body = plan_run(
+            fixture, args.org, args.repeats, preflight_scope, build_bodies
+        )
+        meter = CostMeter(args.max_usd, fixture.usd_per_mtok)
+        run = LiveRun(
+            post=post,
+            meter=meter,
+            slots=asyncio.Semaphore(max(1, args.concurrency)),
+            total_captures=fixture.captures * args.repeats,
+            compact_max_chars=int(settings.get("memory_extract_compact_prompt_max_chars", 0)),
+            deferred=args.deferred,
+            keep=args.keep_namespaces,
+        )
+        async with erase_on_exit(post, org=args.org, keep=args.keep_namespaces):
+            preflight = await preflight_capture(
+                post, url, args.org, preflight_scope, preflight_body
+            )
+            meter.record(preflight, case_capture=False)
+            runs = [
+                run.run_case(case, r, plan.scopes[(case.id, r)], plan.bodies[(case.id, r)])
+                for r in range(args.repeats)
+                for case in fixture.cases
+            ]
+            trials = [t for t in await asyncio.gather(*runs) if t is not None]
+    head = [
+        header_line(fixture, args.repeats),
+        server_line(url, health, str(preflight.get("llm_model", "")), settings),
+        run.tiers_line(),
+    ]
+    cost = meter.line(time.monotonic() - started)
+    if run.withheld:
+        for text in [*head, f"  {'withheld':<17} {run.withheld}", cost, f"exit {EXIT_WITHHELD}"]:
+            print(text)
+        return EXIT_WITHHELD
+    per_capture = run.stored / meter.done if meter.done else 0.0
+    tail = [
+        f"  {'replies':<17} adopted={run.adopted}  memories_per_capture {per_capture:.1f}",
+        f"  {'health':<17} 0 failed captures, withheld none",
+        cost,
+    ]
+    return score_and_report(fixture, trials, args.repeats, head, tail, args.out)
+
+
+async def run(
+    args: argparse.Namespace,
+    *,
+    transport: httpx.AsyncBaseTransport | None = None,
+    build_bodies: BuildBodies = node_bodies,
+    read_settings: ReadSettings = server_settings,
+) -> int:
+    """The whole bench; its exit code. `transport`, `build_bodies` and `read_settings` are the
+    seams the unit tests replace (the server, Node and the env file)."""
+    try:
+        fixture = load_fixture(Path(args.fixture))
+        if args.dry:
+            trials, repeats = dry_trials(fixture, Path(args.dry))
+            head = [
+                header_line(fixture, repeats),
+                f"  {'server':<17} dry run: {args.dry} scored offline",
+            ]
+            return score_and_report(fixture, trials, repeats, head, [], args.out)
+        return await run_live(
+            args,
+            fixture,
+            transport=transport,
+            build_bodies=build_bodies,
+            read_settings=read_settings,
+        )
+    except SetupError as e:
+        print(e)
+        return EXIT_SETUP
+
+
+def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
+    p = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    p.add_argument("--base-url", default="http://localhost:7777")
+    p.add_argument("--token", default=os.environ.get("LOOM_TOKEN", ""), help="default: $LOOM_TOKEN")
+    p.add_argument("--org", default="dev")
+    p.add_argument("--fixture", default=str(FIXTURE))
+    p.add_argument("--repeats", type=int, default=3)
+    p.add_argument("--concurrency", type=int, default=8, help="cases run at once")
+    p.add_argument("--deferred", action="store_true", help="post defer=true and poll each batch")
+    p.add_argument("--max-usd", type=float, default=6.0, help="stop before the spend passes this")
+    p.add_argument(
+        "--keep-namespaces", action="store_true", help="leave the case namespaces in place"
+    )
+    p.add_argument(
+        "--dry", default="", metavar="SCRIPTED.json", help="score scripted memories offline"
+    )
+    p.add_argument("--out", default="", metavar="CSV", help="one row per item per repeat")
+    return p.parse_args(argv)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    return asyncio.run(run(parse_args(argv)))
+
+
+if __name__ == "__main__":
+    sys.exit(main())
