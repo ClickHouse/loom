@@ -954,12 +954,14 @@ the set with 503 `OVERLOADED` until every running build takes the field. The sta
 there: run it once the upgrade is over.
 
 The stage has one limit: no token of the example is a service account that holds
-`admin`, so it sends neither that account's set of the policy nor its promotion of a
-proposal. The server refuses both.
+`admin`, so it sends neither that account's set of the policy nor its `memory.promote`.
+The server refuses both ([the review rule](../features/memory/writing.md#the-review-rule)).
 
 The policy stays on after the stage: no later call of the run writes to the team
-namespace as a service account. `cleanup` is the one of the default case and erases the
-namespace with its registration, so the policy goes with it.
+namespace as a service account. `cleanup` is the one of the default case: it erases the
+namespace's rows, the two notes among them. The namespace's registry row outlives the
+cleanup and keeps the policy; its name is spent
+([what remains](knowledge-factory-workflow.md#clean-up-and-what-remains)).
 
 `tests/unit/test_sdk_example_knowledge_factory_stage_review_policy.py` runs the stage
 against a scripted server, and `tests/integration/test_sdk_example_knowledge_factory_stages.py`
