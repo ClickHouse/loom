@@ -35,7 +35,9 @@ SAGA = {
         "memory_embeddings.tombstone"
     ),
     # `memory.retire` runs it again after the drop, and finds only what this step retired.
-    ("server/erasure/store/steps_graph.py", "_retire_summaries"): "consolidated.tombstone",
+    ("server/erasure/store/steps_graph.py", "delete_summary_embeddings_by_user"): (
+        "consolidated.tombstone"
+    ),
 }
 # A delete followed by a purge request: (file, function holding the statement) -> the
 # function that sends it and the request.

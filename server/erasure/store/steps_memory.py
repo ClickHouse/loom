@@ -105,10 +105,16 @@ async def delete_embeddings_by_user(
     org: str,
     user_id: str,
     *,
+    tombstoned_by: datetime | None = None,
     ch: _CHClient | None = None,
 ) -> int:
     return await delete_scoped(
-        "loom.memory_embeddings", org=org, scope_where=UID, params={"uid": user_id}, ch=ch
+        "loom.memory_embeddings",
+        org=org,
+        scope_where=UID,
+        params={"uid": user_id},
+        tombstoned_by=tombstoned_by,
+        ch=ch,
     )
 
 
@@ -116,10 +122,16 @@ async def delete_working_memory_by_user(
     org: str,
     user_id: str,
     *,
+    tombstoned_by: datetime | None = None,
     ch: _CHClient | None = None,
 ) -> int:
     return await delete_scoped(
-        "loom.working_memory", org=org, scope_where=UID, params={"uid": user_id}, ch=ch
+        "loom.working_memory",
+        org=org,
+        scope_where=UID,
+        params={"uid": user_id},
+        tombstoned_by=tombstoned_by,
+        ch=ch,
     )
 
 
@@ -261,6 +273,7 @@ async def delete_shared_by_user(
     org: str,
     user_id: str,
     *,
+    tombstoned_by: datetime | None = None,
     ch: _CHClient | None = None,
 ) -> int:
     """Delete loom.shared rows whose `promoted_from` includes a
@@ -276,7 +289,12 @@ async def delete_shared_by_user(
     total = 0
     for params in await _promoted_slices(org, user_id, ch=ch):
         total += await delete_scoped(
-            "loom.shared", org=org, scope_where=_PROMOTED_FROM, params=params, ch=ch
+            "loom.shared",
+            org=org,
+            scope_where=_PROMOTED_FROM,
+            params=params,
+            tombstoned_by=tombstoned_by,
+            ch=ch,
         )
     return total
 
@@ -318,6 +336,7 @@ async def delete_shared_embeddings_by_user(
     org: str,
     user_id: str,
     *,
+    tombstoned_by: datetime | None = None,
     ch: _CHClient | None = None,
 ) -> int:
     """Delete the scope='shared' embedding rows that back any shared
@@ -345,6 +364,7 @@ async def delete_shared_embeddings_by_user(
             org=org,
             scope_where=f"scope = 'shared' AND {PARENT_KEYS_IN}",
             params={"keys": part},
+            tombstoned_by=tombstoned_by,
             ch=ch,
         )
     return total
@@ -692,6 +712,7 @@ async def delete_memory_chunks_by_user(
     org: str,
     user_id: str,
     *,
+    tombstoned_by: datetime | None = None,
     ch: _CHClient | None = None,
 ) -> int:
     """Delete the verbatim chunks of a user: the chunks stamped with the
@@ -708,6 +729,7 @@ async def delete_memory_chunks_by_user(
             org=org,
             scope_where=CHUNK_KEYS_IN,
             params={"uid": user_id, "keys": part},
+            tombstoned_by=tombstoned_by,
             ch=ch,
         )
     identities = (await user_summary_rows(org, user_id, ch=ch)).identities
@@ -719,6 +741,7 @@ async def delete_memory_chunks_by_user(
             org=org,
             scope_where=SUMMARY_CHUNKS_IN,
             params={"rows": rows},
+            tombstoned_by=tombstoned_by,
             ch=ch,
         )
     return total

@@ -201,7 +201,10 @@ the ledger kept a census, which recorded the `purge` asked for and tombstoned an
 `--completed-since` it takes only those whose census ran since then. For each it counts, in
 the tables the census counts, the rows of the scope stamped (`tombstoned_at`, a document's
 `superseded_at`, a chunk's `doc_superseded_at`) at or before the saga's census, and with
-`--resume` deletes them: what the saga hid. A row written since, served or stamped later,
+`--resume` deletes them: what the saga hid. A user's scope also takes the shared copies
+promoted from the user's memories or from a summary of them, and the search rows of those
+copies and of the summaries, which a user saga stamped too; the user steps delete them as
+they find them, limited to those stamps. A row written since, served or stamped later,
 stays, so a scope used again after its erasure is cleaned too. Postgres needs nothing, as
 its steps always deleted. The orphan links and late read receipts are `--completed-since`'s.
 The ledger keeps a saga for 90 days, so an erasure older than that is not found.

@@ -315,8 +315,9 @@ async def test_the_consolidated_step_binds_its_pairs_on_replicated_tables(
             f"INSERT INTO {db}.memory_event_refs (org, namespace, memory_id, code_namespace,"
             f" ref, memory_key) VALUES ('{org}', '{ns}', '{mid}', 'code', '12', 'profile')"
         )
-    # the summary's search row, its memory row, its code link and its event ref
-    assert await steps_graph.tombstone_consolidated_dependents_by_user(org, USER, ch=ch) == 4
+    # the summary's search row, its code link and its event ref; its memory row is stamped,
+    # and `memory.retire` counts it at its delete
+    assert await steps_graph.tombstone_consolidated_dependents_by_user(org, USER, ch=ch) == 3
     live = {
         table: raw.query(
             f"SELECT namespace FROM {db}.{table} FINAL WHERE org = %(o)s"
@@ -353,7 +354,9 @@ async def test_the_purge_of_what_an_older_saga_stamped_binds_its_keys(
     raw: Any, db: str, ch: Any
 ) -> None:
     """`loom erasure-re-verify --purge` deletes a user's rows an older build's saga stamped,
-    found through the user's keys and record ids, which it binds as the steps do."""
+    found through the user's keys and record ids, which it binds as the steps do: the
+    summary of the user's memory and its search row, and the shared copies promoted from
+    either and their search rows, which the census does not count in a user's scope."""
     from datetime import datetime
 
     from server.erasure.store import stamped
@@ -386,17 +389,56 @@ async def test_the_purge_of_what_an_older_saga_stamped_binds_its_keys(
         f"INSERT INTO {db}.memory_record_fields (org, namespace, field_name, record_id,"
         f" version, tombstoned_at) VALUES ('{org}', '{NS}', 'city', '{record}', 1, {stamp})"
     )
+    # a summary of k1 under '-' and its search row
+    tags = "['consolidated', 'src:k1']"
+    raw.command(
+        f"INSERT INTO {db}.memory (org, namespace, agent, user_id, session_id, memory_key,"
+        f" version, memory_id, tags, tombstoned_at) VALUES ('{org}', '{NS}', 'a', '-', '-',"
+        f" 'topic', 1, '{_SUMMARY_ID}', {tags}, {stamp})"
+    )
+    raw.command(
+        f"INSERT INTO {db}.memory_embeddings (org, namespace, agent, user_id, session_id,"
+        " memory_key, version, embedding, memory_key_embedding, tags, tombstoned_at)"
+        f" SELECT '{org}', '{NS}', 'a', '-', '-', 'topic', 1, {_VECTOR}, {_VECTOR}, {tags},"
+        f" {stamp}"
+    )
+    # shared copies of k1 and of the summary, each with its search row, and another user's
+    # copy, which stays
+    for key, source in (
+        ("team-k1", f"{org}/{NS}/a/{USER}/s1/k1"),
+        ("team-topic", f"{org}/{NS}/a/-/-/topic"),
+        ("team-u2", f"{org}/{NS}/a/u2/s1/k9"),
+    ):
+        raw.command(
+            f"INSERT INTO {db}.shared (org, namespace, memory_key, value, memory_type,"
+            " confidence, promoted_from, promotion_event, promoted_by, reversible_until,"
+            f" version, tombstoned_at) VALUES ('{org}', '{NS}', '{key}', 'v', 'fact', 1,"
+            f" ['{source}'], generateUUIDv4(), 'explicit', now(), 1, {stamp})"
+        )
+        raw.command(
+            f"INSERT INTO {db}.memory_embeddings (org, namespace, agent, user_id, session_id,"
+            " memory_key, scope, version, embedding, memory_key_embedding, tombstoned_at)"
+            f" SELECT '{org}', '{NS}', '_shared', '-', '-', '{key}', 'shared', 1, {_VECTOR},"
+            f" {_VECTOR}, {stamp}"
+        )
     found = await stamped.count_stamped(org, "user_id", USER, before=cut, ch=ch)
     assert {t: n for t, n in found.items() if n} == {
-        "loom.memory": 1,
+        "loom.memory": 2,
+        "loom.shared": 2,
+        "loom.memory_embeddings": 3,
         "loom.memory_chunks": 1,
         "loom.memory_belief_sources": 1,
         "loom.memory_records": 1,
         "loom.memory_record_fields": 1,
     }
-    assert await stamped.delete_stamped(org, "user_id", USER, before=cut, ch=ch) == 5
+    assert await stamped.delete_stamped(org, "user_id", USER, before=cut, ch=ch) == 11
     found = await stamped.count_stamped(org, "user_id", USER, before=cut, ch=ch)
     assert sum(found.values()) == 0
+    for table in ("shared", "memory_embeddings"):
+        left = raw.query(
+            f"SELECT memory_key FROM {db}.{table} WHERE org = %(o)s", parameters={"o": org}
+        ).result_rows
+        assert left == [("team-u2",)], table
 
 
 async def test_a_clear_past_one_mutations_worth_of_locks_keeps_every_locked_row_live(

@@ -4219,8 +4219,10 @@ full stop covers it.
      with `--resume`: for every completed saga that may have tombstoned (its row records
      `purge` false, or it erased a single namespace before the ledger kept a census) it
      counts and deletes the rows of its scope stamped at or before its census, in the tables
-     the census counts. A row written since, served or stamped later, stays. A
-     `memory.delete` tombstones its row on both builds. `tests/integration/test_erasure.py`,
+     the census counts, and for a user the shared copies promoted from the user's memories
+     or from a summary of them, and the search rows of those copies and of the summaries. A
+     row written since, served or stamped later, stays. A `memory.delete` tombstones its row
+     on both builds. `tests/integration/test_erasure.py`,
      `tests/integration/test_erasure_re_verify_completed_ch.py`,
      `tests/unit/test_erasure_census_tail.py` and `tests/unit/test_erasure_detached.py`
      check it, and the mixed-version gate does not check this rule.

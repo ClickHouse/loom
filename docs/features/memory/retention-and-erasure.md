@@ -418,16 +418,23 @@ flowchart TD
   worker's queue lease, so no pass publishes a cursor it read before the erasure: across
   hosts with Keeper, within one process without it. It waits up to 15 minutes for a pass
   to finish; past that the step fails with `LeaseBusy` and `erasure_recovery` retries it.
-- **Deleted, never tombstoned.** Every row in scope is deleted, a tombstoned one too: an
-  `ALTER TABLE … DELETE` on the narrow tables, a lightweight `DELETE FROM` on the wide and
-  large ones, whose bytes leave at the part's next merge or the reclaim worker's pass. A
-  tombstone would keep the content in its part, in every merge and backup. A user erasure
-  finds what the user's memories fed through their keys, so its `loom.memory` rows, and the
-  consolidated summaries built from them, are tombstoned first, so no read serves them, and
-  deleted in `memory.retire`, after every step that reads those keys. Refusal fingerprints
-  are recorded before this content is removed and survive the erasure. An erasure an older
-  build completed may have tombstoned its rows instead: `loom erasure-re-verify --purge`
-  counts the rows of each one's scope stamped by its census and, with `--resume`, deletes
+- **Deleted, never tombstoned.** Every row in scope is deleted, a tombstoned one too. A
+  tombstone would keep the content in its part, in every merge and backup. On the wide
+  tables, and on those partitioned by month, by org or not at all (`loom.memory`,
+  `loom.documents`, `loom.conversations` and the record and link tables among them), the
+  delete is a lightweight `DELETE FROM`: the rows leave every read at once, and their bytes
+  stay in the part, and in every backup taken meanwhile, until a merge rewrites the part or
+  the reclaim worker applies the mask, which it does on a table once its masked rows pass
+  `LOOM_ERASURE_RECLAIM_MIN_DEAD_FRACTION` (0.3) and `LOOM_ERASURE_RECLAIM_MIN_DEAD_BYTES`
+  (1 GiB). A part no merge picks keeps them until then. The other tables take an
+  `ALTER TABLE … DELETE`, whose bytes leave when it finishes: `loom.shared` and
+  `loom.working_memory` among them, partitioned by namespace. A user erasure finds what the
+  user's memories fed through their keys, so its `loom.memory` rows, and the consolidated
+  summaries built from them, are tombstoned first, so no read serves them, and deleted in
+  `memory.retire`, after every step that reads those keys. Refusal fingerprints are recorded
+  before this content is removed and survive the erasure. An erasure an older build
+  completed may have tombstoned its rows instead: `loom erasure-re-verify --purge` counts
+  the rows of each one's scope stamped at or before its census and, with `--resume`, deletes
   them ([maintenance](../../operations/maintenance.md#erasure)).
 - **The history of shared copies** (`loom.shared_versions`, every row written to
   `loom.shared`): a namespace erasure deletes the namespace's rows, and a user erasure
@@ -586,9 +593,9 @@ written by a build that keeps no census. The receipt's fields:
   no org column). A count is every row of the scope, a tombstoned one too ([the census
   rules](../../architecture/memory-architecture.md#erasure-saga)).
   `objects.document_originals` counts a first listing page, so it reads as "at least".
-- `purge`: true, as every saga deletes its scope's rows; the bytes stay on disk until a
-  merge or the reclaim worker removes them. False on a row an older build wrote, whose
-  saga may have tombstoned them.
+- `purge`: true, as every saga deletes its scope's rows; a lightweight delete's bytes stay
+  on disk until a merge or the reclaim worker removes them (see "Deleted, never tombstoned"
+  above). False on a row an older build wrote, whose saga may have tombstoned them.
 - The subject and the time are the status's `org`, `scope_type`, `scope_value` and
   `verified_at`.
 

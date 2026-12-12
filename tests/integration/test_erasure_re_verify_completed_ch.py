@@ -4,7 +4,8 @@ leaves orphan row links, and a read receipt can land after any saga's census. On
 those are deleted. Data written after the erasure finished is not touched.
 
 `--purge`: a saga an older build completed by stamping its scope's rows leaves them in
-the tables; those stamped by its census are deleted, and what was written since stays."""
+the tables; those stamped at or before its census are deleted, and what was written since
+stays."""
 
 from __future__ import annotations
 
@@ -173,6 +174,31 @@ async def _memory_keys(ch: Any, org: str) -> set[str]:
     """Every row's key, a stamped one too: what a delete took is gone."""
     rows = await ch.query_all(
         "SELECT memory_key FROM loom.memory WHERE org = {org:String}", params={"org": org}
+    )
+    return {str(r["memory_key"]) for r in rows}
+
+
+def _shared_row(org: str, key: str, source: str, tombstoned_at: datetime) -> dict[str, Any]:
+    """A shared copy promoted from `source` (`org/namespace/agent/user/session/key`)."""
+    return {
+        "org": org,
+        "namespace": NS,
+        "memory_key": key,
+        "value": "the team lives in rome",
+        "memory_type": "semantic",
+        "confidence": 1.0,
+        "promoted_from": [source],
+        "promotion_event": str(uuid.uuid4()),
+        "promoted_by": "explicit",
+        "reversible_until": tombstoned_at,
+        "tombstoned_at": tombstoned_at,
+        "version": 1,
+    }
+
+
+async def _shared_keys(ch: Any, org: str) -> set[str]:
+    rows = await ch.query_all(
+        "SELECT memory_key FROM loom.shared WHERE org = {org:String}", params={"org": org}
     )
     return {str(r["memory_key"]) for r in rows}
 
@@ -391,8 +417,8 @@ def _purge_args(org: str, erasure_id: str) -> argparse.Namespace:
 async def test_purge_deletes_what_an_older_namespace_saga_stamped(
     ch: Any, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """The rows the saga stamped by its census go; a row written since, live or stamped
-    by its own writer later, stays."""
+    """The rows the saga stamped at or before its census go; a row written since, live or
+    stamped by its own writer later, stays."""
     from server.cli import hygiene
 
     org = unique_org("re-verify")
@@ -419,7 +445,7 @@ async def test_purge_deletes_what_an_older_namespace_saga_stamped(
     args = _purge_args(org, erasure_id)
     # Read-only: the stamped row is counted, and nothing is deleted.
     assert await hygiene._re_verify_run(ch, args) == 1
-    assert 'stamped by the census 1 {"memory": 1}' in capsys.readouterr().out
+    assert f'completed: 1 stamped by {verified} {{"memory": 1}}' in capsys.readouterr().out
     assert await _memory_keys(ch, org) == kept | {"erased"}
 
     args.resume = True
@@ -452,15 +478,26 @@ async def test_purge_deletes_what_an_older_user_saga_stamped(
             _memory_row(org, "another-user", str(uuid.uuid4()), tombstoned_at=stamp),
         ],
     )
+    # a shared copy promoted from the erased row, which the user saga stamped too, and one
+    # of another user's
+    await ch.insert(
+        "loom.shared",
+        [
+            _shared_row(org, "team-erased", f"{org}/{NS}/a/{user}/-/erased", stamp),
+            _shared_row(org, "team-other", f"{org}/{NS}/a/u1/-/another-user", stamp),
+        ],
+    )
     kept = {"later", "another-user"}
     args = _purge_args(org, erasure_id)
     assert await hygiene._re_verify_run(ch, args) == 1
-    assert 'stamped by the census 1 {"memory": 1}' in capsys.readouterr().out
+    counted = f'completed: 2 stamped by {verified} {{"memory": 1, "shared": 1}}'
+    assert counted in capsys.readouterr().out
 
     args.resume = True
     assert await hygiene._re_verify_run(ch, args) == 0
-    assert "    deleted 1; left 0\n" in capsys.readouterr().out
+    assert "    deleted 2; left 0\n" in capsys.readouterr().out
     assert await _memory_keys(ch, org) == kept
+    assert await _shared_keys(ch, org) == {"team-other"}
 
 
 async def test_purge_leaves_a_saga_this_build_ran_alone(ch: Any) -> None:

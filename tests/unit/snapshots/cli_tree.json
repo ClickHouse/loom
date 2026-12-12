@@ -16977,7 +16977,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "Re-verify the completed sagas an older build may have tombstoned (with --completed-since, those whose census ran since then): count the rows of each one's scope stamped by its census; --resume deletes them, and nothing written since",
+       "help": "Re-verify the completed sagas an older build may have tombstoned (with --completed-since, those whose census ran since then): count the rows of each one's scope stamped at or before its census; --resume deletes them, and nothing written since",
        "metavar": null
       },
       {

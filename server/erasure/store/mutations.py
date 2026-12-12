@@ -288,15 +288,17 @@ async def kill_mutation(table: str, mutation_id: str, *, ch: _CHClient | None = 
     )
 
 
-# An erasure's delete of a wide or large table is a lightweight DELETE, not a part rewrite.
+# An erasure's delete of a table here is a lightweight DELETE, not a part rewrite.
 # `ALTER TABLE … DELETE` rewrites every column of every part the predicate touches and
 # rebuilds its skip indexes (a minute per mutation on a large `memory_embeddings`).
 # `DELETE FROM` writes only the `_row_exists` mask: the rows vanish from every read (FINAL
-# included) at once and the bytes leave at the part's next merge or the reclaim worker's
-# `APPLY DELETED MASK`. One user's rows sit in every monthly part of a large table
-# (`read_receipts`, `memory`, `conversations`), so a mutation there rewrites most of the
-# table for one erasure, where the mask writes one column per touched part, as the tombstone
-# an erasure once stamped did. The narrow tables keep the mutation: their rewrite is cheap.
+# included) at once, and their bytes stay in the part until a merge rewrites it or the
+# reclaim worker applies the mask. The tables here are wide, or partitioned by month, by org
+# or not at all, so one user's or one namespace's rows sit in most of their parts and a
+# mutation would rewrite most of the table for one erasure. A table partitioned by namespace
+# (`shared`, `working_memory`) keeps the mutation: a namespace's rows fill whole parts, and
+# a user's rows touch only the parts of their namespaces, so the rewrite stays small and the
+# bytes leave when it finishes.
 # No table here may carry a projection (tests/unit/test_clickhouse_mutation_inventory.py).
 LIGHTWEIGHT_PURGE_TABLES: frozenset[str] = frozenset(
     {
@@ -314,10 +316,8 @@ LIGHTWEIGHT_PURGE_TABLES: frozenset[str] = frozenset(
         "loom.embedding_cache",
         "loom.instance_transfer_parts",  # rows of up to 4 MiB of a bundle's tar
         "loom.instance_transfers",  # a deleted transfer's older versions
-        # the tables an erasure once tombstoned
+        # one scope's rows in most parts
         "loom.memory",
-        "loom.shared",
-        "loom.working_memory",
         "loom.documents",
         "loom.conversations",
         "loom.conversation_threads",
@@ -534,6 +534,11 @@ async def tombstone_scoped(
     )
 
 
+# A row tombstoned at or before `{cut}`: what an older build's erasure stamped
+# (`stamped.py`).
+TOMBSTONED_BY = "tombstoned_at <= {cut:DateTime}"
+
+
 async def delete_scoped(
     table: str,
     *,
@@ -541,10 +546,14 @@ async def delete_scoped(
     scope_where: str,
     params: dict[str, Any],
     ch: _CHClient | None,
+    tombstoned_by: datetime | None = None,
 ) -> int:
     """Delete every row of the scope, a tombstoned one too: counted without FINAL, as
-    the census counts them."""
+    the census counts them. With `tombstoned_by`, only the rows tombstoned by then."""
     where = f"org = {{org:String}} AND {scope_where}"
+    if tombstoned_by is not None:
+        where += f" AND {TOMBSTONED_BY}"
+        params = {**params, "cut": tombstoned_by}
     return await count_then_mutate(
         table,
         count_where=where,

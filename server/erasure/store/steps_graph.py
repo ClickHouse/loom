@@ -93,7 +93,7 @@ async def delete_source_links_by_namespace(
 
 
 async def delete_source_links_by_user(
-    org: str, user_id: str, *, ch: _CHClient | None = None
+    org: str, user_id: str, *, tombstoned_by: datetime | None = None, ch: _CHClient | None = None
 ) -> int:
     ch = ch or _default_client()
     keys = await user_key_pairs(org, user_id, ch=ch)
@@ -101,7 +101,12 @@ async def delete_source_links_by_user(
     for t in _SOURCE_LINK_TABLES:
         for part in chunks(keys):
             total += await delete_scoped(
-                t, org=org, scope_where=PARENT_KEYS_IN, params={"keys": part}, ch=ch
+                t,
+                org=org,
+                scope_where=PARENT_KEYS_IN,
+                params={"keys": part},
+                tombstoned_by=tombstoned_by,
+                ch=ch,
             )
     return total
 
@@ -394,13 +399,80 @@ async def delete_summaries_by_namespace(
     return total
 
 
-async def delete_summaries_by_user(org: str, user_id: str, *, ch: _CHClient | None = None) -> int:
+async def delete_summaries_by_user(
+    org: str, user_id: str, *, tombstoned_by: datetime | None = None, ch: _CHClient | None = None
+) -> int:
     total = 0
     for t in _SUMMARY_TABLES:
         total += await delete_scoped(
-            t, org=org, scope_where="user_id = {uid:String}", params={"uid": user_id}, ch=ch
+            t,
+            org=org,
+            scope_where=UID,
+            params={"uid": user_id},
+            tombstoned_by=tombstoned_by,
+            ch=ch,
         )
     return total
+
+
+async def delete_summary_embeddings_by_user(
+    org: str,
+    user_id: str,
+    *,
+    slices: list[dict[str, Any]] | None = None,
+    tombstoned_by: datetime | None = None,
+    ch: _CHClient | None = None,
+) -> int:
+    """Delete the search rows of the summaries built from the user's memories, by the
+    bound `slices` of `CONSOLIDATED_IN` (read when not given)."""
+    ch = ch or _default_client()
+    if slices is None:
+        slices = await consolidated_slices(org, user_id, ch=ch)
+    total = 0
+    for params in slices:
+        total += await delete_scoped(
+            "loom.memory_embeddings",
+            org=org,
+            scope_where=CONSOLIDATED_IN,
+            params=params,
+            tombstoned_by=tombstoned_by,
+            ch=ch,
+        )
+    return total
+
+
+async def delete_memory_by_user(
+    org: str,
+    user_id: str,
+    *,
+    slices: list[dict[str, Any]] | None = None,
+    tombstoned_by: datetime | None = None,
+    ch: _CHClient | None = None,
+) -> int:
+    """Delete the loom.memory rows of the summaries built from the user's memories, by the
+    bound `slices` of `CONSOLIDATED_IN` (read when not given), then the user's own: last,
+    as every other step finds rows through them."""
+    ch = ch or _default_client()
+    if slices is None:
+        slices = await consolidated_slices(org, user_id, ch=ch)
+    total = 0
+    for params in slices:
+        total += await delete_scoped(
+            "loom.memory",
+            org=org,
+            scope_where=CONSOLIDATED_IN,
+            params=params,
+            tombstoned_by=tombstoned_by,
+            ch=ch,
+        )
+    return total + await delete_scoped(
+        "loom.memory",
+        org=org,
+        scope_where=UID,
+        params={"uid": user_id},
+        tombstoned_by=tombstoned_by,
+        ch=ch,
+    )
 
 
 async def _retire_summaries(
@@ -410,16 +482,12 @@ async def _retire_summaries(
     and event refs: a link's `suggestion` holds a rewrite of the row's text, a ref the
     summary's key, and this is a mutation, so the link queue never sees it. The
     loom.memory rows are only tombstoned here, so no new link or read finds them live
-    while the steps that read their keys still can; `memory.retire` deletes them.
-    Returns the count and the bound slices."""
+    while the steps that read their keys still can; `memory.retire` deletes and counts
+    them. Returns the count and the bound slices."""
     slices = await consolidated_slices(org, user_id, ch=ch)
-    total = 0
+    total = await delete_summary_embeddings_by_user(org, user_id, slices=slices, ch=ch)
     for params in slices:
-        total += await delete_scoped(
-            "loom.memory_embeddings", org=org, scope_where=CONSOLIDATED_IN, params=params, ch=ch
-        )
-    for params in slices:
-        total += await tombstone_scoped(
+        await tombstone_scoped(
             "loom.memory", org=org, scope_where=CONSOLIDATED_IN, params=params, ch=ch
         )
     # after the tombstones, as every link delete: a link written meanwhile for a row read
@@ -437,7 +505,7 @@ async def tombstone_consolidated_dependents_by_user(
 ) -> int:
     """The consolidated rows the user's memories fed, under another identity. Their
     loom.memory rows are only tombstoned: the cache steps read their keys, and
-    `memory.retire` deletes them."""
+    `memory.retire` deletes and counts them."""
     total, _ = await _retire_summaries(org, user_id, ch=ch or _default_client())
     return total
 
@@ -466,15 +534,7 @@ async def retire_memory_by_user(org: str, user_id: str, *, ch: _CHClient | None 
     total += await delete_code_answers_by_user(org, user_id, ch=ch)
     for step in _SUMMARY_DERIVED_STEPS:
         total += await step(org, user_id, ch=ch)
-    for params in slices:
-        # counted at their tombstone in this saga; one tombstoned before it is not
-        await delete_scoped(
-            "loom.memory", org=org, scope_where=CONSOLIDATED_IN, params=params, ch=ch
-        )
-    total += await delete_scoped(
-        "loom.memory", org=org, scope_where=UID, params={"uid": user_id}, ch=ch
-    )
-    return total
+    return total + await delete_memory_by_user(org, user_id, slices=slices, ch=ch)
 
 
 async def delete_records_by_namespace(
@@ -495,10 +555,13 @@ async def delete_records_by_namespace(
     return total
 
 
-async def delete_records_by_user(org: str, user_id: str, *, ch: _CHClient | None = None) -> int:
+async def delete_records_by_user(
+    org: str, user_id: str, *, tombstoned_by: datetime | None = None, ch: _CHClient | None = None
+) -> int:
     """Records carry user_id; their fields and conflicts do not — reach them
     through the record ids, read before the records are deleted. The records'
-    version history (loom.memory_record_versions) goes with them."""
+    version history (loom.memory_record_versions) goes with them, but not with
+    `tombstoned_by`: an erasure that tombstoned the records deleted their history."""
     ch = ch or _default_client()
     rows = await ch.query_all(
         f"SELECT DISTINCT toString(record_id) AS id FROM {USER_RECORDS_SUBQ}",
@@ -511,14 +574,24 @@ async def delete_records_by_user(org: str, user_id: str, *, ch: _CHClient | None
         ("loom.memory_record_conflicts", CONFLICT_RECORD_IDS_IN),
     ):
         for part in chunks(ids):
-            total += await delete_scoped(t, org=org, scope_where=scope, params={"ids": part}, ch=ch)
+            total += await delete_scoped(
+                t,
+                org=org,
+                scope_where=scope,
+                params={"ids": part},
+                tombstoned_by=tombstoned_by,
+                ch=ch,
+            )
     total += await delete_scoped(
         "loom.memory_records",
         org=org,
-        scope_where="user_id = {uid:String}",
+        scope_where=UID,
         params={"uid": user_id},
+        tombstoned_by=tombstoned_by,
         ch=ch,
     )
+    if tombstoned_by is not None:
+        return total
     total += await delete_scoped(
         "loom.memory_record_versions",
         org=org,

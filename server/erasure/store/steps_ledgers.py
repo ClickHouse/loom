@@ -105,22 +105,18 @@ _CONVERSATION_TABLES = (
 )
 
 
-async def _conversations_scoped(
-    org: str, scope_where: str, params: dict[str, Any], ch: _CHClient | None
-) -> int:
-    return await _delete_many(_CONVERSATION_TABLES, org, scope_where, params, ch)
-
-
 async def delete_conversations_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
-    return await _conversations_scoped(org, NS_EQ, {"ns": namespace}, ch)
+    return await _delete_many(_CONVERSATION_TABLES, org, NS_EQ, {"ns": namespace}, ch)
 
 
 async def delete_conversations_by_user(
-    org: str, user_id: str, *, ch: _CHClient | None = None
+    org: str, user_id: str, *, tombstoned_by: datetime | None = None, ch: _CHClient | None = None
 ) -> int:
-    return await _conversations_scoped(org, UID, {"uid": user_id}, ch)
+    return await _delete_many(
+        _CONVERSATION_TABLES, org, UID, {"uid": user_id}, ch, tombstoned_by=tombstoned_by
+    )
 
 
 async def delete_context_blobs_by_namespace(
@@ -134,10 +130,15 @@ async def delete_context_blobs_by_namespace(
 
 
 async def delete_context_blobs_by_user(
-    org: str, user_id: str, *, ch: _CHClient | None = None
+    org: str, user_id: str, *, tombstoned_by: datetime | None = None, ch: _CHClient | None = None
 ) -> int:
     return await delete_scoped(
-        "loom.context_blobs", org=org, scope_where=UID, params={"uid": user_id}, ch=ch
+        "loom.context_blobs",
+        org=org,
+        scope_where=UID,
+        params={"uid": user_id},
+        tombstoned_by=tombstoned_by,
+        ch=ch,
     )
 
 
@@ -171,11 +172,24 @@ async def delete_session_briefs_by_user(
 
 
 async def _delete_many(
-    tables: Sequence[str], org: str, scope_where: str, params: dict[str, Any], ch: _CHClient | None
+    tables: Sequence[str],
+    org: str,
+    scope_where: str,
+    params: dict[str, Any],
+    ch: _CHClient | None,
+    *,
+    tombstoned_by: datetime | None = None,
 ) -> int:
     total = 0
     for table in tables:
-        total += await delete_scoped(table, org=org, scope_where=scope_where, params=params, ch=ch)
+        total += await delete_scoped(
+            table,
+            org=org,
+            scope_where=scope_where,
+            params=params,
+            tombstoned_by=tombstoned_by,
+            ch=ch,
+        )
     return total
 
 

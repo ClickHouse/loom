@@ -92,17 +92,6 @@ def may_cover(scope_type: str, scope_value: str, namespace: str) -> bool:
     return names_namespace(scope_type, scope_value, namespace) is not False
 
 
-def may_have_tombstoned(scope_type: str, purge: bool, census: str, *, completed: bool) -> bool:
-    """Whether an older build may have tombstoned, rather than deleted, the rows of the saga
-    a ledger row records. Every saga this build runs deletes and records `purge` true. An
-    older build recorded false where it tombstoned, except before the ledger kept a census:
-    a single namespace's saga then recorded the `purge` asked for, tombstoned anyway and
-    completed with no census."""
-    if not purge:
-        return True
-    return completed and scope_type == "namespace" and not census
-
-
 def _scope_object(scope_value: str) -> dict[str, Any] | None:
     """A `namespace_list` scope_value written as an object; None for a bare array or
     text that is not JSON."""

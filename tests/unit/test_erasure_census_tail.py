@@ -1789,7 +1789,7 @@ def _purge_world(monkeypatch, *, stamped: dict[str, int]) -> tuple[list[Any], li
     """Four completed sagas: one an older build tombstoned (its row says no delete), one
     that deleted, a single-namespace one an older build recorded as deleting but
     tombstoned (no census column), and a single-namespace one this build ran. Each scope
-    holds `stamped` rows stamped by its census until a delete takes them."""
+    holds `stamped` rows stamped at or before its census until a delete takes them."""
     cut = datetime(2026, 1, 2, 3, 4, 5)
     tombstoned = _ledger_row(
         id="t1", steps_completed=["memory.tombstone"], failure_reason="", verified_at=cut
@@ -1850,7 +1850,8 @@ async def test_purge_deletes_what_the_sagas_an_older_build_tombstoned_stamped(
     assert counted == [("namespace", ["lme-1"], cut), ("namespace", "lme-9", cut)]
     out = capsys.readouterr().out
     assert "2 completed saga(s) an older build may have tombstoned" in out
-    assert 'stamped by the census 8 {"memory": 4, "memory_embeddings": 4}' in out
+    line = 'completed: 8 stamped by 2026-01-02 03:04:05 {"memory": 4, "memory_embeddings": 4}'
+    assert line in out
     assert "d1" not in out and "n2" not in out
     # resumed: each saga's own id names its deletes, bounded by its census time
     assert await hygiene._re_verify_run(object(), _purge_args(resume=True)) == 0

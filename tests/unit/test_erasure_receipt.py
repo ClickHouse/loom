@@ -223,9 +223,10 @@ def test_the_re_verify_reads_an_older_bare_array_namespace_list() -> None:
 def test_the_purge_re_verify_takes_the_sagas_an_older_build_may_have_tombstoned(
     scope_type: str, purge: bool, census: str, completed: bool, may_have: bool
 ) -> None:
-    from server.erasure.domain.scopes import may_have_tombstoned
+    from server.erasure.store.stamped import may_have_tombstoned
 
-    assert may_have_tombstoned(scope_type, purge, census, completed=completed) is may_have
+    row = {"scope_type": scope_type, "purge": purge, "census": census}
+    assert may_have_tombstoned(row, completed=completed) is may_have
 
 
 def test_the_read_window_ends_a_day_before_the_ledger_ttl() -> None:

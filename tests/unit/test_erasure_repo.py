@@ -218,7 +218,7 @@ async def test_working_memory_by_user_deletes() -> None:
     assert "user_id = {uid:String}" in sel_sql
     assert sel_params["uid"] == "alice"
     mut_sql, _ = ch.execute_calls[0]
-    assert " ".join(mut_sql.split()).startswith("DELETE FROM loom.working_memory WHERE")
+    assert " ".join(mut_sql.split()).startswith("ALTER TABLE loom.working_memory DELETE WHERE")
 
 
 @pytest.mark.asyncio
@@ -237,7 +237,7 @@ async def test_working_memory_by_namespace_deletes() -> None:
     assert "namespace = {ns:String}" in sel_sql
     assert sel_params["ns"] == "ns"
     mut_sql, _ = ch.execute_calls[0]
-    assert " ".join(mut_sql.split()).startswith("DELETE FROM loom.working_memory WHERE")
+    assert " ".join(mut_sql.split()).startswith("ALTER TABLE loom.working_memory DELETE WHERE")
 
 
 @pytest.mark.asyncio
@@ -274,10 +274,9 @@ async def test_delete_shared_by_user_uses_arrayexists_on_promoted_from() -> None
     assert "splitByChar('/', x)[4]" in sel_sql
     assert sel_params["uid"] == "alice"
     assert sel_params["org"] == "clickhouse"
-    # the lightweight delete fires
+    # the mutation fires: the table's partitions follow the namespace
     mut_sql, _ = ch.execute_calls[0]
-    assert " ".join(mut_sql.split()).startswith("DELETE FROM loom.shared WHERE")
-    assert "lightweight_deletes_sync = 0" in mut_sql
+    assert " ".join(mut_sql.split()).startswith("ALTER TABLE loom.shared DELETE WHERE")
 
 
 @pytest.mark.asyncio
@@ -346,7 +345,7 @@ async def test_consolidated_dependents_of_an_erased_user_leave_both_tables() -> 
     ch.reads.append(("toString(memory_id) AS id FROM (SELECT", [_summary_row(topic)]))
     ch.query_one_returns.extend([{"n": 2}, {"n": 2}, {"n": 1}])
     n = await graph_steps.tombstone_consolidated_dependents_by_user("o", "alice", ch=ch)
-    assert n == 5
+    assert n == 3  # the search rows and the link; `memory.retire` counts the memory rows
     keys_sql, keys_params = ch.read_calls[0]
     assert "namespace, memory_key FROM" in keys_sql
     assert keys_params == {"org": "o", "uid": "alice"}
@@ -409,8 +408,8 @@ async def test_a_user_erasure_deletes_the_memory_rows_after_the_steps_that_read_
     ch.query_one_returns.extend(
         [one, one, one, one, none, keys, one, keys, one, keys, one, one, {"n": 2}]
     )
-    # each row counts once: the summary's at its stamp, the user's at their delete
-    # here (memory.tombstone counts none, the late stamp neither)
+    # each row counts once, at its delete (memory.tombstone, the summaries' stamp and the
+    # late stamp count none)
     assert await graph_steps.retire_memory_by_user("o", "alice", ch=ch) == 8
     calls = [(" ".join(sql.split()), params) for sql, params in ch.execute_calls]
     stamp, embeddings, summaries, (links, link_params), cache, precedents, code, *rest = calls
@@ -490,14 +489,19 @@ async def test_the_delete_of_a_wide_table_is_a_lightweight_delete() -> None:
     assert "ALTER TABLE loom.memory_code_links DELETE" in " ".join(ch.execute_calls[0][0].split())
 
 
-@pytest.mark.parametrize(
-    "table", ["loom.memory", "loom.shared", "loom.documents", "loom.conversations"]
-)
-def test_a_table_an_erasure_once_tombstoned_takes_a_lightweight_delete(table: str) -> None:
+@pytest.mark.parametrize("table", ["loom.memory", "loom.documents", "loom.conversations"])
+def test_a_table_partitioned_by_month_takes_a_lightweight_delete(table: str) -> None:
     """A user's rows sit in every monthly part of these tables: an `ALTER … DELETE`
-    would rewrite every column of each part, where the mask writes one column, as
-    the tombstone did."""
+    would rewrite every column of each part, where the mask writes one column."""
     assert table in erasure_mutations.LIGHTWEIGHT_PURGE_TABLES
+
+
+@pytest.mark.parametrize("table", ["loom.shared", "loom.working_memory"])
+def test_a_table_partitioned_by_namespace_takes_the_mutation(table: str) -> None:
+    """A namespace's rows fill whole parts there, so the mutation's rewrite stays small,
+    and the bytes leave when it finishes, where a masked part no merge picks would keep
+    them."""
+    assert table not in erasure_mutations.LIGHTWEIGHT_PURGE_TABLES
 
 
 @pytest.mark.asyncio

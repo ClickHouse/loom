@@ -34,8 +34,6 @@ from server.erasure.store.predicates import (
     NS_EQ,
     ORPHAN_LEARNINGS,
     PAYLOAD_UID,
-    PROMOTED_FROM_USER,
-    PROMOTED_FROM_USER_SUMMARY,
     RECEIPT_READER_UP_TO,
     REMINDER_ACCOUNTS,
     REPORT_PERSON,
@@ -48,6 +46,7 @@ from server.erasure.store.predicates import (
     USER_MEMORY_KEYS,
     USER_PARENT_KEYS,
     USER_PRECEDENT_KEYS,
+    USER_PROMOTED,
     USER_RECORD_IDS,
     USER_SUMMARIES,
     USER_SUMMARY_CHUNKS,
@@ -136,7 +135,7 @@ _CENSUS: tuple[Substrate, ...] = (
     # `USER_CHUNKS` does.
     Substrate(
         "loom.shared_versions",
-        f"({PROMOTED_FROM_USER} OR {PROMOTED_FROM_USER_SUMMARY})",
+        USER_PROMOTED,
         "shared_versions.delete",
         "shared_versions.delete",
     ),

@@ -41,7 +41,6 @@ from server.erasure.app.saga import audit_namespace, begin_erasure, run_saga, sa
 from server.erasure.domain.failure_reason import caller_audit_subject, shown_reason
 from server.erasure.domain.receipts import codes_only
 from server.erasure.domain.scopes import (
-    may_have_tombstoned,
     names_purge,
     names_reserved,
     only_reserved,
@@ -50,6 +49,7 @@ from server.erasure.domain.scopes import (
 from server.erasure.store import exports as erasure_exports
 from server.erasure.store import ledger as erasure_ledger
 from server.erasure.store.rows import RequestStatusRow
+from server.erasure.store.stamped import may_have_tombstoned
 from server.knowledge.app.sources_unread import sources_without_reader
 from server.memory.app.copy_rule_audit import readable_sources
 from server.memory.app.provenance import writer_actor
@@ -489,12 +489,7 @@ async def handle_erasure_status(input: ErasureStatusInput) -> ErasureStatusOutpu
         residue=_parse_counts(row.get("residue")) or {},
         verified_at=row.get("verified_at"),
         census=_parse_counts(row.get("census")),
-        purge=not may_have_tombstoned(
-            str(row["scope_type"]),
-            bool(row.get("purge")),
-            str(row.get("census") or ""),
-            completed=row["status"] == "completed",
-        ),
+        purge=not may_have_tombstoned(row, completed=row["status"] == "completed"),
     )
     if str(row["scope_type"]) == "user_id":
         out.sources_without_reader, out.sources_without_reader_truncated = await _sources_left(

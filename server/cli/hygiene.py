@@ -479,8 +479,8 @@ def _cmd_erasure_re_verify(args: argparse.Namespace) -> int:
     refs and the rows of the history of shared copies a rollout left (rules 14, 158 and
     202 of docs/architecture/rolling-upgrades.md) and the read receipts that landed after their
     census (docs/architecture/read-receipts.md). With `--purge`, the completed sagas an
-    older build may have tombstoned: the rows each one's scope holds stamped by its
-    census (rule 213).
+    older build may have tombstoned: the rows each one's scope holds stamped at or before
+    its census (rule 214).
 
     Read-only by default: for every such saga, print the last step-named
     reason and a fresh residue census over its scope. `--resume` re-runs each
@@ -626,8 +626,8 @@ async def _re_verify_purge(ch: Any, row: Mapping[str, Any], *, resume: bool) -> 
         found = await stamped.count_stamped(org, scope_type, scope, before=cut, ch=ch)
         left = {t.removeprefix("loom."): n for t, n in found.items() if n}
         print(
-            f"  {row['id']} {org}/{row['scope_type']} completed: stamped by the census "
-            f"{sum(left.values())} {json.dumps(left, sort_keys=True)}"
+            f"  {row['id']} {org}/{row['scope_type']} completed: {sum(left.values())} "
+            f"stamped by {cut} {json.dumps(left, sort_keys=True)}"
         )
         if not left or not resume:
             return 1 if left else 0
@@ -758,11 +758,11 @@ async def _late_read_receipts_left(
 
 async def _re_verify_run(ch: Any, args: argparse.Namespace) -> int:
     from server.erasure.app.saga_steps import erased_scope
-    from server.erasure.domain.scopes import may_have_tombstoned
     from server.erasure.store import census as erasure_census
     from server.erasure.store import health as erasure_health
     from server.erasure.store import ledger as erasure_ledger
     from server.erasure.store import mutations as erasure_mutations
+    from server.erasure.store import stamped
 
     rc = 0
     # --completed-since and --purge take the completed sagas instead of the failed ones.
@@ -778,16 +778,7 @@ async def _re_verify_run(ch: Any, args: argparse.Namespace) -> int:
         rows = await erasure_ledger.list_completed_requests(
             since=args.completed_since or datetime(1970, 1, 1), org=args.org or None, ch=ch
         )
-        rows = [
-            r
-            for r in rows
-            if may_have_tombstoned(
-                str(r["scope_type"]),
-                bool(r.get("purge")),
-                str(r.get("census") or ""),
-                completed=True,
-            )
-        ]
+        rows = [r for r in rows if stamped.may_have_tombstoned(r, completed=True)]
         label = "completed saga(s) an older build may have tombstoned"
     elif completed:
         rows = await erasure_ledger.list_completed_requests(
@@ -1039,8 +1030,8 @@ def _add_namespace_hygiene_parsers(sub: Any) -> None:
         action="store_true",
         help="Re-verify the completed sagas an older build may have tombstoned (with "
         "--completed-since, those whose census ran since then): count the rows of each "
-        "one's scope stamped by its census; --resume deletes them, and nothing written "
-        "since",
+        "one's scope stamped at or before its census; --resume deletes them, and nothing "
+        "written since",
     )
     p_erv.add_argument(
         "--orphan-graph",
