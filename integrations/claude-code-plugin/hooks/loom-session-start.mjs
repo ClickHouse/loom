@@ -8,7 +8,8 @@
 // whose prompt recall is ahead gets the pinned and newest memories instead,
 // listed with no search: `recallFollows` in lib/session-start.mjs), plus the
 // checkout's
-// line (its code namespace and memory tag), the task inbox line, the recording
+// line (its code namespace and memory tag), the task inbox line, the line for
+// the tools left out of the project's sessions (lib/tool-trim.mjs), the recording
 // line where the toolset lists the conversation tools, first-session notices,
 // and last the "needs attention" section with at most one notice for the
 // person (lib/attention.mjs). Each part is one plane's (`planeEnabled`): the code
@@ -99,6 +100,7 @@ import { listBody, listsCollections, renderCollectionsLine } from "../lib/collec
 import { briefPrimerEnabled, primerLine } from "../lib/session-brief.mjs";
 import { startFlags } from "../lib/command-flags.mjs";
 import { startReport } from "../lib/test-report.mjs";
+import { trimAtStart, trimLine } from "../lib/tool-trim.mjs";
 import { readJsonFile, sweepStaleStateFiles, tmpStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
 
 /** Where another plane adds items to the "needs attention" section: each
@@ -140,6 +142,10 @@ async function main() {
   // earlier part learned. Before the sign-up below: a session it signs up
   // started with no credential, and its commands so far were not noted.
   if (payload.session_id) startFlags(payload.session_id, payload.source);
+  // The tools Loom's names in the project's deny list leave out, and for the
+  // Stop recorder whether this session started with them. Read here, before
+  // the returns below: the recorder runs for a session with no primer too.
+  const leftOut = claudeCodeHooks() ? trimAtStart(payload) : [];
   // Default ON; opt out with LOOM_INJECT_CONTEXT=false (see header).
   if (!envSwitch("LOOM_INJECT_CONTEXT", true)) {
     scheduleExit(0);
@@ -263,7 +269,7 @@ async function main() {
     repo: memory && !codeIndex?.bound ? scope.repo : null,
     rendered: result && typeof result.rendered === "string" ? result.rendered : "",
     codeBlock: codeIndex?.text || "",
-    lines: [taskLine, briefsLine, collectionsText],
+    lines: [taskLine, briefsLine, collectionsText, trimLine(leftOut)],
     // Without a namespace.get answer, the flusher's last append verdict.
     recordingLine: conversationTools
       ? recordingPrimerLine(nsState?.on ?? readRecording(serverUrl, scope.org, scope.namespace), scope.namespace)

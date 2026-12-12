@@ -533,6 +533,37 @@ test("one Stop hand-off carries every recording script's write", async () => {
   }
 });
 
+test("with the tool trim on, a Stop's copy keeps the session's tool calls on this machine and sends nothing more", async () => {
+  const box = sandbox();
+  const loom = await heldLoom();
+  const record = path.join(box.home, ".loom", "state", "tool-trim.json");
+  const off = { LOOM_NAMESPACE_HEALTH: "off", CLAUDE_PROJECT_DIR: box.cwd };
+  try {
+    loom.release();
+    assert.deepEqual(await runHook("Stop", box, loom.url, off), { code: 0, stdout: "", stderr: "" });
+    await arrived(loom, ["cost.record_turns"]);
+    assert.ok(await quiet(box), `left behind: ${fs.readdirSync(box.tmp)}`);
+    assert.equal(fs.existsSync(record), false);
+    const sent = new Set(loom.ops);
+    const on = { ...off, CLAUDE_PLUGIN_OPTION_TOOL_TRIM: "true" };
+    assert.deepEqual(await runHook("Stop", box, loom.url, on), { code: 0, stdout: "", stderr: "" });
+    assert.ok(await until(() => fs.existsSync(record)), "the copy keeps the record");
+    assert.ok(await quiet(box), `left behind: ${fs.readdirSync(box.tmp)}`);
+    // The transcript's one tool call is an edit: no candidate, and a request of ten tokens.
+    const [repo] = Object.values(JSON.parse(fs.readFileSync(record, "utf8")).repos);
+    assert.deepEqual(repo.sessions, [{ id: SESSION, called: [], first: 10, version: "" }]);
+    // One session decides nothing: the project's settings are not written.
+    assert.equal(fs.existsSync(path.join(box.cwd, ".claude")), false);
+    assert.deepEqual(
+      loom.ops.filter((op) => !sent.has(op)),
+      [],
+    );
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
 const SEARCH = {
   abstain: false,
   retrieval_confidence: 0.6,

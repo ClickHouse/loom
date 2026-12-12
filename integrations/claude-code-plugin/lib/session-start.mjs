@@ -123,8 +123,8 @@ export function repoTagLine(repo, { ownEntry = false } = {}) {
  * with no memory to prime):
  * first-session, server-version and duplicate-mount notices, the checkout's
  * line (its code namespace, then its memory tag), the memory primer under a
- * heading when context.pack rendered one, then the task, brief, collections
- * and recording lines, and last the "needs attention" section
+ * heading when context.pack rendered one, then the task, brief, collections,
+ * left-out tools and recording lines, and last the "needs attention" section
  * (lib/attention.mjs). What holds in every session (how to route a lookup,
  * which tool does what) is in the MCP instructions and the tool descriptions,
  * and is not repeated here: the host re-reads this text on every request.

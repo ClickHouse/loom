@@ -128,7 +128,9 @@ is JSON on stdin.
   newline is still being written and is never consumed.
 - **It keeps its state in `$TMPDIR`** (`lib/tmp-state.mjs`,
   `loom-<kind>-<sha1(key)[0:12]>`). Losing a state file only makes the next
-  run behave like the first.
+  run behave like the first. What has to outlive a reboot is under
+  `~/.loom/state/`: the needs-attention markers and the tool trim's record
+  (**loom-tool-trim**, below).
 - **It does not recurse.** A Stop gate blocks at most once per distinct
   state and never when `stop_hook_active` is set. No hook calls a tool, and
   the PostToolUse capture skips Loom's own tools.
@@ -176,6 +178,7 @@ receives on stdout.
 | Stop, detached                                                | loom-capture          | session_id                             | none                                                | observe.crystallize                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | no token                           |
 | Stop, detached                                                | loom-conversation     | transcript, last_assistant_message     | none                                                | conversation.append via the flusher                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | `LOOM_CAPTURE_CONVERSATIONS=false` |
 | Stop, detached                                                | loom-usage            | transcript                             | none                                                | cost.record_turns                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | `LOOM_USAGE=off`                   |
+| Stop, detached                                                | loom-tool-trim        | transcript, session_id, cwd            | none                                                | no request. With the `tool_trim` option: reads the transcript's new lines, keeps the repository's last five sessions in ~/.loom/state/tool-trim.json and edits `permissions.deny` in the project's `.claude/settings.local.json`. Without it: removes the names Loom added there                                                                                                                                                                                                                                                                                                                                           | off unless asked for               |
 | Stop, in loom-record                                          | loom-test-gate        | transcript, cwd                        | JSON block once                                     | only with the `stop_test_gate` option or LOOM_TEST_GATE=stop: code.test_gate, when the transcript shows no test run since the last code change (`testedSince`); with LOOM_TEST_GATE=block, unless the named tests ran                                                                                                                                                                                                                                                                                                                                                                                                      | off unless asked for               |
 | Stop, in loom-record                                          | loom-validate-gate    | transcript                             | JSON block once                                     | namespace.validate                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | `LOOM_VALIDATE_GATE=off`           |
 | Stop, in loom-record                                          | loom-namespace-health | cwd, session_id                        | JSON block once                                     | none: tells the stored verdict once (namespace.audit is asked here by a wiring with no detached process, on the first Stop, and when the prompt's ask is overdue)                                                                                                                                                                                                                                                                                                                                                                                                                                                          | `LOOM_NAMESPACE_HEALTH=off`        |
@@ -284,6 +287,7 @@ record: the run and its usage counters.
 | loom-test-gate        | code                                                                                                                        |
 | loom-test-limit       | memory: reads the test cost row the session's prompt kept and sends nothing                                                 |
 | loom-test-report      | ledger: reads the session's own test report in every mode and sends nothing; memory: notes what a run of one test file cost |
+| loom-tool-trim        | ledger: reads the session's own transcript in every mode and sends nothing                                                  |
 | loom-usage            | ledger                                                                                                                      |
 | loom-validate-gate    | memory                                                                                                                      |
 | loom-working-memory   | memory                                                                                                                      |
@@ -465,7 +469,9 @@ in.
   `LOOM_CODE_MAP_TOKEN_BUDGET` of 100 or more, the repo map; the task inbox line
   (`LOOM_TASK_INBOX_LINE=off`); the saved-briefs line (only with
   `LOOM_SESSION_BRIEF_PRIMER=on`); the collections line
-  (`LOOM_COLLECTIONS_LINE=off`); the setup line (`LOOM_SETUP_LINE=off`); for
+  (`LOOM_COLLECTIONS_LINE=off`); the setup line (`LOOM_SETUP_LINE=off`); under
+  Claude Code, the left-out tools line where the project's deny list holds
+  names Loom added (**loom-tool-trim**, below); for
   a wiring whose MCP entry may list the
   conversation tools, the recording line, which states the owner's Record
   conversations switch; and a once-a-day notice when
@@ -2320,6 +2326,83 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
   by message id (sidechains skipped) and posts their raw usage counters to
   cost.record_turns; the server prices them. Not wired for Codex, whose
   transcript carries no per-turn usage.
+- **loom-tool-trim.** Off unless the `tool_trim` option or `LOOM_TOOL_TRIM`
+  turns it on, and Claude Code only: the list it edits is that client's
+  setting. A session's first model request carries the description of every
+  built-in tool the client lists, and each later request reads them again. A
+  bare tool name in `permissions.deny` of the project's
+  `.claude/settings.local.json` takes that tool's description out of the
+  sessions started there afterwards, and the skill and agent listings go with
+  `Skill` and `Agent`. Measured on Claude Code 2.1.332, the first request of a
+  bare session is 17,093 tokens, and 8,234 with these twelve denied:
+  `Workflow`, `SendMessage`, `Agent`, `CronCreate`, `CronDelete`, `CronList`,
+  `EnterWorktree`, `ExitWorktree`, `ReportFindings`, `ListAgents`, `Skill` and
+  `NotebookEdit`. On that version a name the running client does not list is
+  harmless in the list, and a skill typed as a slash command still loads with
+  `Skill` denied. The script names there the ones a repository's recent
+  sessions did not call. It sends nothing to the server.
+  - **What a Stop reads.** The transcript from the byte offset the session's
+    last Stop kept, never the whole file again, and at most 64 MB at one
+    Stop: the `tool_use` blocks of main-thread assistant lines (a subagent's
+    calls are in its own transcript). The session's state keeps the
+    candidates it called (`Task` counts as `Agent`), whether it called any
+    tool, the size in tokens of its first request (`input_tokens`,
+    `cache_creation_input_tokens` and `cache_read_input_tokens` of the first
+    main-thread assistant line that carries usage), the client version the
+    transcript names and whether the session started with Loom's names in the
+    deny list. SessionStart writes that last one, where the option is on or
+    a name is in place, for a session the host names `startup`: a resumed or
+    cleared session's first request may be older than the file. A session
+    without it counts on neither side of the comparison below.
+  - **What it keeps.** One file, `~/.loom/state/tool-trim.json`, mode 0600,
+    replaced by a rename: for each repository (the id of its remote; a
+    checkout with no remote is its own) the last five sessions that called a
+    tool, and for each project directory the names Loom added to its deny
+    list and the names the person took back. It holds tool names, request
+    sizes, session ids, client versions and directory paths, and no prompt,
+    reply or tool input.
+  - **What it writes.** With five such sessions recorded, the candidates none
+    of them called go into `permissions.deny` of
+    `.claude/settings.local.json` under `CLAUDE_PROJECT_DIR`, else under the
+    payload's `cwd`. `Skill` goes only into a list that holds `Workflow`:
+    with `Skill` denied and `Workflow` listed the request is larger, since
+    the `Workflow` description then carries its authoring reference (measured
+    on Claude Code 2.1.332). Every other key and entry of the file stays, a
+    name the list already held is not recorded as Loom's, and the file is
+    written 0600 by a rename. The file is left alone when it is a symlink,
+    is not a JSON object with an object `permissions` and a list `deny`, or
+    is tracked by git. In a git work tree that does not ignore the path, the
+    path is first appended to the repository's `info/exclude`, which
+    `git rev-parse --git-path info/exclude` locates (a linked worktree's is
+    in the common directory); where that fails, no name is added. A change
+    applies from the next session start, and the file is per checkout: a new
+    worktree starts without it, and the first Stop there writes it.
+  - **What it takes out.** A recorded name the file no longer holds was
+    removed by the person and is never added again in that project; a file
+    that is gone took no name back. A recorded name that a later session of
+    the repository called is removed. The tool set and its descriptions
+    change with the client, so the saving is read: after three sessions of
+    one client version that started with Loom's names in place, when the
+    median size of their first request is not at least 1,000 tokens below
+    the median of the repository's recorded sessions that started without
+    them, Loom's names leave each project of the repository at its next
+    Stop, and none is added until a transcript names another client version.
+    The comparison reads the five recorded sessions, so it is made while one
+    that started without the names is among them. With the option off, the
+    names Loom added leave the file at the next Stop and the project's record
+    is cleared, but for the names the person took back. Nothing else in the
+    file is ever removed.
+  - **The line at session start.** Where the project's deny list holds names
+    Loom added, the primer of a Claude Code session carries one line
+    (`trimLine`): the tools sessions started there leave out, and that
+    turning `tool_trim` off, or removing a name from `permissions.deny` in
+    `.claude/settings.local.json`, brings one back from the next session.
+    `LOOM_INJECT_CONTEXT=false` turns it off with the primer.
+  - **Limits.** The launcher starts the detached process only for a session
+    with a credential, so one without it records nothing and removes
+    nothing. The record has no lock: of two Stops that end together the
+    later write stands, and the other session's row comes back at its next
+    Stop. An entry stays after its checkout is removed.
 - **loom-working-memory.** The session's "where was I" note: one
   working_memory.set per project (block session:<project>) with the goal,
   `git status --short --branch`, the files edited this session and the last
@@ -2475,7 +2558,8 @@ Install-time options (`claude plugin install clickhouse-loom@loom --config key=v
 reach the hooks as `CLAUDE_PLUGIN_OPTION_<KEY>`: `server_url`, `token`,
 `local_first`, `prompt_pack`, `prompt_recall`, `prompt_context` ([what a prompt
 gets](#what-a-prompt-gets)), `stop_test_gate` (**loom-test-gate**, above),
-`test_report` (**loom-test-report**, above) and `code_repo`
+`test_report` (**loom-test-report**, above), `tool_trim` (**loom-tool-trim**,
+above) and `code_repo`
 (`CLAUDE_PLUGIN_OPTION_CODE_REPO`). Choose the listing and mode in the complete
 `server_url` query, for example `?toolset=coding+tracker&schema_profile=plugin`.
 
@@ -2546,6 +2630,7 @@ Switches read on/true/1/yes and off/false/0/no. Defaults in parentheses.
 | `LOOM_OBSERVE_SKIP_TOOLS`, `LOOM_OBSERVE_DEDUPE_S` (60)                                                                                       | capture                                                             | tools never observed; read dedupe window                                                                                                        |
 | `LOOM_CAPTURE_CONVERSATIONS` (on), `LOOM_CONV_SETTLE_MS` (350)                                                                                | conversation                                                        | capture; wait for the last reply to flush                                                                                                       |
 | `LOOM_USAGE` (on)                                                                                                                             | usage                                                               | usage counters                                                                                                                                  |
+| `LOOM_TOOL_TRIM` (off)                                                                                                                        | tool-trim, session-start                                            | on: the built-in tools a repository's sessions do not call are named in the project's deny list                                                 |
 | `LOOM_WORKING_MEMORY` (on), `LOOM_PLUGIN_SCRATCHPAD` (off)                                                                                    | working-memory                                                      | the note; the per-turn scratchpad                                                                                                               |
 | `LOOM_SESSION_MEMORY` (on), `LOOM_SESSION_MEMORY_EVERY_TURNS` (40), `LOOM_SESSION_MEMORY_IDLE_MINUTES` (30)                                   | session-memory, test-report, loom-record, session-start             | the session hand-off and when a Stop makes one (0 turns a rule off); the test cost note, the command conventions note and the command cost note |
 | `LOOM_MENTOR_HINTS` (on)                                                                                                                      | mentor-hint                                                         | mentor hints                                                                                                                                    |

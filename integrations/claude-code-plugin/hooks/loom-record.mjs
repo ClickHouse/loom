@@ -2,9 +2,10 @@
 // One process per event: the host starts this launcher, and it runs the
 // event's scripts. A script that only sends data (a tool observation, the
 // conversation, usage, the working-memory note, the run's open and close,
-// the namespace audit, the session's hand-offs) prints nothing the host
-// reads, so one process runs an event's recording scripts, and the host
-// waits for it only before a compaction, whose primer reads what they write.
+// the namespace audit, the session's hand-offs), or only keeps a local
+// record (the tools a session called), prints nothing the host reads, so
+// one process runs an event's recording scripts, and the host waits for it
+// only before a compaction, whose primer reads what they write.
 // The scripts whose answer the host does wait for (a prompt's two lookups, a
 // bug report's test cost, command conventions and command cost lines, the
 // context and the test line after a tool call, the gates at Stop) run in the
@@ -97,7 +98,14 @@ export const RECORDERS = {
   PostToolUse: ["loom-capture"],
   PostToolUseFailure: ["loom-capture"],
   PreCompact: ["loom-capture", "loom-working-memory", "loom-session-memory", "loom-session-brief", "loom-file-context"],
-  Stop: ["loom-capture", "loom-conversation", "loom-usage", "loom-working-memory", "loom-session-memory"],
+  Stop: [
+    "loom-capture",
+    "loom-conversation",
+    "loom-usage",
+    "loom-tool-trim",
+    "loom-working-memory",
+    "loom-session-memory",
+  ],
   SessionEnd: ["loom-capture", "loom-conversation", "loom-run", "loom-session-memory", "loom-session-brief"],
 };
 

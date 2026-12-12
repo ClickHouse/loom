@@ -9,6 +9,7 @@ import path from "node:path";
 import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { hostEnv } from "./host-env.mjs";
+import { readSessionState, sessionStatePath } from "../lib/tmp-state.mjs";
 import {
   bookmarkBranch,
   buildingLine,
@@ -684,6 +685,32 @@ test("the Claude Code plugin's session in an indexed checkout hears one line; an
       /\n\n# Loom memory primer: Repository x\/y — hook captures carry the tag `repo:[0-9a-f]+`; pass tags: \["repo:[0-9a-f]+"\] to loom_search[^\n]*\n\n# Loom: the Stop hook records this conversation[^\n]*\n$/,
     );
   }
+});
+
+test("a project whose deny list holds names Loom added is told the tools left out in one line, under Claude Code alone", async (t) => {
+  const { home, dir } = checkout(t);
+  const loom = await fakeLoom();
+  t.after(loom.close);
+  const state = path.join(home, ".loom", "state", "tool-trim.json");
+  fs.mkdirSync(path.dirname(state), { recursive: true });
+  fs.writeFileSync(state, JSON.stringify({ projects: { [dir]: { added: ["Agent", "CronList"], taken: [] } } }));
+  fs.mkdirSync(path.join(dir, ".claude"));
+  fs.writeFileSync(
+    path.join(dir, ".claude", "settings.local.json"),
+    JSON.stringify({ permissions: { deny: ["Bash(rm *)", "Agent"] } }),
+  );
+  const line = String.raw`Loom: sessions started here leave out the tools Agent, which this repository's recent sessions did not call\. Turning \`tool_trim\` off, or removing a name from \`permissions\.deny\` in \`\.claude/settings\.local\.json\`, brings one back from the next session\.`;
+  const out = await startSession(loom.url, dir, home, { env: PLUGIN, source: "startup" });
+  assert.match(out, new RegExp(`^${SCOPE_OWN} ${TAG_OWN}\n\n${line}\n$`));
+  // Kept for the Stop recorder: this session started with the names in place.
+  assert.deepEqual(readSessionState("tool-trim", "s1", { tmp: home }), { trimmed: true });
+  // With the primer off the session is still known to have started with them.
+  fs.rmSync(sessionStatePath("tool-trim", "s1", { tmp: home }));
+  const silent = { env: { ...PLUGIN, LOOM_INJECT_CONTEXT: "false" }, source: "startup" };
+  assert.equal(await startSession(loom.url, dir, home, silent), "");
+  assert.deepEqual(readSessionState("tool-trim", "s1", { tmp: home }), { trimmed: true });
+  // The deny list is Claude Code's setting: a Codex session reads no line.
+  assert.doesNotMatch(await startSession(loom.url, dir, home, { client: "codex" }), /tool_trim/);
 });
 
 test("the owned endpoint selects the SessionStart plane even when LOOM_MODE differs", async (t) => {
