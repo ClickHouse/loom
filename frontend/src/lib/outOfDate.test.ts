@@ -80,6 +80,10 @@ describe("eventPhrase", () => {
     expect(eventPhrase(event({ ref: "#4090", kind: "issue", state: "closed", state_reason: "not_planned" }))).toBe(
       "issue #4090 closed as not planned 2026-12-09",
     );
+    expect(eventPhrase(event({ ref: "feat/auth-tokens", kind: "branch", pr: 41 }))).toBe(
+      "branch feat/auth-tokens merged in PR #41 2026-12-09",
+    );
+    // a server a release behind serves no `pr`
     expect(eventPhrase(event({ ref: "feat/auth-tokens", kind: "branch" }))).toBe(
       "branch feat/auth-tokens merged 2026-12-09",
     );

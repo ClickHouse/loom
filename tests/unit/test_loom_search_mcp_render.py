@@ -14,7 +14,7 @@ import asyncio
 import copy
 import json
 import sys
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -51,24 +51,45 @@ _PROFILE = {
         {"label": "home_city", "value": "Lives in\nBerlin", "namespace": "alice", "score": 0.7}
     ]
 }
-_CONVERSATIONS = {
-    "results": [
-        {
-            "thread_id": "4ab6",
-            "msg_id": "8a46",
-            "role": "user",
-            "content": "which location\nare you on?",
-            "ts": datetime(2026, 7, 14, 11, 7, 12),
-            "namespace": "alice",
-        },
-        {
-            "thread_id": "9c01",
-            "content_excerpt": "the other thread",
-            "created_at": datetime(2026, 7, 15, 8, 0, 0),
-            "namespace": "team",
-        },
-    ]
-}
+
+
+def _conversations() -> dict[str, Any]:
+    """The conversation section as the fan-out serves it: a turn of the addressed
+    namespace `alice`, and a teammate's turn kept for memories in `team`."""
+    from server.knowledge.api.models_conversations import (
+        ConversationSearchOutput,
+        _ConversationHit,
+    )
+    from server.memory.app.loom_search.fanout import _conversations_section
+
+    found = ConversationSearchOutput(
+        hits=[
+            _ConversationHit(
+                ref="session:4ab6#3",
+                thread_id="4ab6",
+                msg_id="8a46",
+                said="user",
+                ts=datetime(2026, 7, 14, 11, 7, 12, tzinfo=UTC),
+                title="Where to go",
+                content_excerpt="which location are you on?",
+                match="both",
+            ),
+            _ConversationHit(
+                ref="session:9c01#1",
+                thread_id="9c01",
+                said="assistant",
+                ts=datetime(2026, 7, 15, 8, 0, 0, tzinfo=UTC),
+                by="bob",
+                content_excerpt="the other thread",
+                namespace="team",
+                source="evidence",
+                match="lexical",
+            ),
+        ]
+    )
+    return _conversations_section(found)
+
+
 _TRACKER = {
     "verdict": "duplicate_of",
     "namespaces": ["qa-acme"],
@@ -195,7 +216,7 @@ def _payload(kind: str) -> dict[str, Any]:
         "memory": copy.deepcopy(_SEARCH["memory"]),
         "knowledge": copy.deepcopy(_KNOWLEDGE),
         "profile": copy.deepcopy(_PROFILE),
-        "conversations": copy.deepcopy(_CONVERSATIONS),
+        "conversations": _conversations(),
     }
     if kind == "empty":
         return {

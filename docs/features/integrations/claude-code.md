@@ -2822,9 +2822,10 @@ searchable until you import it
    `conversations` section of that result is `conversation.search`: the turns ranked by
    their words (BM25) and by meaning, fused. A hit is an excerpt, 200 characters centred
    on the match unless `LOOM_CONVERSATION_SEARCH_EXCERPT_CHARS` is changed. For an exact
-   error or phrase, or a time window, the agent calls `conversation.search` through
-   `loom_op` with `phrase`, `since` or `until`. Read the whole turn with
-   `conversation.get` through `loom_op`
+   error or phrase the agent passes `phrase` to `loom_search`, which then lists the turns
+   that hold it, newest first. For a time window it calls `conversation.search` through
+   `loom_op` with `since` or `until`, the call the section's last line names. Read the
+   whole turn with `conversation.get` through `loom_op`
    (`{"op": "conversation.get", "arguments": {"thread_id": "<id>", "include_messages": true, ...}}`).
    `conversation.get` is not on the default tool list.
 3. Pass `agent` `*` on `conversation.threads` and `conversation.search` when the

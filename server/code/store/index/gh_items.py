@@ -245,6 +245,31 @@ class GhItemsMixin(CodeRepoBase):
                 out.setdefault(int(r["number"]), []).append(r)
         return out
 
+    async def branch_states(self, org: str, ns: str, names: list[str]) -> dict[str, dict[str, Any]]:
+        """branch name -> the newest merged PR opened from it (`head_ref`): `pr` its number
+        and `last_merged_at` its merge time. A branch no merged PR came from is absent. A
+        thousand names a statement, one row per name, over one trunk's merged PRs."""
+        out: dict[str, dict[str, Any]] = {}
+        # '' is what a row written before the column holds, never a branch
+        for part in batched(sorted({n for n in names if n}), 1000):
+            # The alias is not `merged_at`: ClickHouse would read the `merged_at` inside
+            # argMax as the alias, an aggregate inside an aggregate (ILLEGAL_AGGREGATION).
+            rows = await self._ch.query_all(
+                """
+                SELECT head_ref, argMax(pr_number, merged_at) AS pr,
+                       max(merged_at) AS last_merged_at
+                FROM loom.code_pr_history FINAL
+                WHERE org = {org:String} AND namespace = {ns:String}
+                  AND head_ref IN {names:Array(String)} AND tombstoned_at IS NULL
+                GROUP BY head_ref
+                LIMIT {lim:UInt32}
+                """,
+                {"org": org, "ns": ns, "names": list(part), "lim": len(part)},
+            )
+            for r in rows:
+                out[str(r["head_ref"])] = r
+        return out
+
     async def merged_past_head(self, org: str, ns: str, pr_number: int) -> bool:
         """Whether the ledger or the items sync records the PR as merged after the
         namespace's indexed head: two point reads on the tables' sort keys. A PR

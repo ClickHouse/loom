@@ -39,7 +39,7 @@ from server.memory.domain.delete_marks import copy_rule_of
 from server.memory.domain.proposal_policy import ProposalPolicy
 from server.memory.domain.trust import hash_is_set
 from server.memory.store import proposals as proposals_repo
-from server.memory.store.usage import used_harm_totals
+from server.memory.store.usage import usage_totals
 from server.observability import degradations
 from server.settings import settings
 
@@ -161,6 +161,9 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
         return MemoryProposalsOutput()
     ch = get_client()
     scope = request_scope()
+    # A capture waits for its own writer's review: it is hidden from anyone else, unless
+    # the namespace is the caller's own.
+    visible_to = await capture_review.visible_to(input.org, input.namespace)
     if input.count_only:
         return MemoryProposalsOutput(
             total=await proposals_repo.count_pending(
@@ -172,6 +175,7 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
                 keys=asked_keys,
                 scope=scope,
                 captures_of=await _captures(input, me),
+                visible_to=visible_to,
             ),
             policy=await _p.policy_for(input.org, input.namespace, ch=ch),
         )
@@ -191,6 +195,7 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
         oldest_first=input.order == "oldest",
         after=after,
         captures_of=await _captures(input, me),
+        visible_to=visible_to,
     )
     policy = await _p.policy_for(input.org, input.namespace, ch=ch)
     rows, counts, left_over = await _page_rows(ch, input, located, policy, scope)
@@ -205,7 +210,7 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
     for r in rows:
         key, mid = str(r["memory_key"]), str(r["mid"])
         c = counts.get(key, _p.GradedCounts())
-        used, harm = (usage or {}).get(mid, (0, 0))
+        used, harm, evidence = (usage or {}).get(mid, (0, 0, 0))
         sensitivity = str(r.get("sensitivity") or "")
         copied_from, copy_rule = _copy_origin(r)
         stored[mid] = hash_text(r.get("content_sha256"))
@@ -227,6 +232,8 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
             graded_set_aside=c.set_aside,
             used_count=used,
             harm_count=harm,
+            # Said once when written, then once for each repeat folded into it; 0 unread.
+            seen_count=0 if usage is None else 1 + evidence,
             ready=_p.policy_verdict(policy, c) or "",
             conflict_with=[str(x) for x in (r.get("conflict_with") or []) if x],
             copied_from=copied_from,
@@ -277,13 +284,11 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
         p.source = source
     # As the sources: the keys that hold the same text are read for the rows this answer
     # returns, across the caller's scope and not the page or the listing's filter.
-    await _name_same_text(ch, input.org, input.namespace, page, scope)
+    await _name_same_text(ch, input.org, input.namespace, page, scope, visible_to)
     await _keep_visible_conflicts(ch, input.org, input.namespace, page, scope)
     # Last, from the fields this answer serves: a conflict outside the caller's scope
     # gives no reason, and a row beyond the page is not advised.
-    now = _now()
-    for p in page:
-        _advise(p, usage_read=usage is not None, now=now)
+    _advise_page(page, usage_read=usage is not None)
     return MemoryProposalsOutput(
         proposals=page,
         total=len(located),
@@ -315,6 +320,13 @@ def _copy_origin(row: Mapping[str, Any]) -> tuple[str, str]:
     the restorer's import. The marker on a row that names no source is not a rule's."""
     source, rule = str(row.get("copied_from") or ""), copy_rule_of(row.get("source_trace"))
     return (source, rule) if source and rule else ("", "")
+
+
+def _advise_page(page: list[MemoryProposal], *, usage_read: bool) -> None:
+    """Sets the advice on each proposal of `page`, judged at one instant."""
+    now = _now()
+    for p in page:
+        _advise(p, usage_read=usage_read, now=now)
 
 
 def _advise(p: MemoryProposal, *, usage_read: bool, now: datetime) -> None:
@@ -359,16 +371,22 @@ _SAME_TEXT_KEYS = 5
 
 
 async def _name_same_text(
-    ch: Any, org: str, namespace: str, page: list[MemoryProposal], scope: ReadFilters
+    ch: Any,
+    org: str,
+    namespace: str,
+    page: list[MemoryProposal],
+    scope: ReadFilters,
+    visible_to: str | None,
 ) -> None:
     """Sets `same_text_keys` and `same_text_total` on each row of `page` whose stored
-    hash another key's pending proposal inside `scope` holds too: one read for the rows
-    this answer returns, by the hashes it serves. A `high` row serves none, so it is
-    never compared, and neither is a row whose hash is unset. Unread, no row is marked:
-    the listing never fails on a comparison."""
+    hash another key's pending proposal inside `scope` holds too, leaving out the
+    captures `visible_to` hides: one read for the rows this answer returns, by the
+    hashes it serves. A `high` row serves none, so it is never compared, and neither is
+    a row whose hash is unset. Unread, no row is marked: the listing never fails on a
+    comparison."""
     hashes = sorted({p.content_sha256 for p in page if hash_is_set(p.content_sha256)})
     try:
-        groups = await proposals_repo.same_text(ch, org, namespace, hashes, scope)
+        groups = await proposals_repo.same_text(ch, org, namespace, hashes, scope, visible_to)
     except Exception as e:  # noqa: BLE001 — the listing never fails on a comparison
         degradations.partial("memory.proposals", "same_text_unread", e)
         log.warning("memory.proposals: same text unreadable for %s: %s", namespace, e)
@@ -385,11 +403,11 @@ async def _name_same_text(
 
 async def _usage_counts(
     ch: Any, org: str, namespace: str, memory_ids: list[str]
-) -> dict[str, tuple[int, int]] | None:
-    """(used, harm) per memory id from the usage totals; None when unreadable (the
-    listing never fails on a counter, and an unread counter is not a zero)."""
+) -> dict[str, tuple[int, int, int]] | None:
+    """(used, harm, evidence) per memory id from the usage totals; None when unreadable
+    (the listing never fails on a counter, and an unread counter is not a zero)."""
     try:
-        return await used_harm_totals(org, namespace, memory_ids, ch=ch)
+        return await usage_totals(org, namespace, memory_ids, ch=ch)
     except Exception as e:  # noqa: BLE001 — proposals list without usage
         degradations.partial("memory.proposals", "usage_unread", e)
         log.warning("memory.proposals: usage counts unreadable for %s: %s", namespace, e)

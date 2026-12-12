@@ -1014,6 +1014,15 @@ sign-in, every session memory there. Each proposal of a `mine` page carries
 it as it is sends them with its `memory.set`. A cursor of a `mine` listing pages only
 for the caller that asked for it.
 
+A session memory waits for its own writer's review. In a namespace that is not the
+caller's own, the listing, its `count_only` total, its `same_text_keys` and the
+**Review queue** badge leave out the session memories another writer's token wrote; a
+caller to whom the namespace is its own sees every one, as an agent sign-up's claiming
+person sees its agent's. Each listed proposal carries `seen_count`: 1, plus each time a
+later extraction by the same identity found its exact text again, which is folded into
+it ([held for the writer's review](./extraction.md#held-for-the-writers-review)); 0
+when the usage counts could not be read.
+
 ```console
 $ loom call memory.proposals memory_keys:='["deploy_window"]'
 {

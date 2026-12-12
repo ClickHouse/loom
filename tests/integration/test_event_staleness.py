@@ -2,10 +2,11 @@
 through memory.set that names a PR in in-flight wording gets a ref in its repository's
 trunk, a memory of a repository not indexed here keeps its numbers under its `repo:`
 tag, one of no repository any more loses its refs, and a procedure gets none. Once the
-item merges or closes, memory.get, namespace.validate and memory.health read the memory
-as out of date until its writer keeps it with memory.verify, again after a reopen and a
-second close, and every read that serves it labels it: search, the loom_search text,
-context.pack, memory.stack and memory.for_file.
+item merges or closes, or a PR from a branch the text names merges, memory.get,
+namespace.validate and memory.health read the memory as out of date until its writer
+keeps it with memory.verify, again after a reopen and a second close, and every read that
+serves it labels it: search, the loom_search text, context.pack, memory.stack and
+memory.for_file.
 
 Handlers run in-process; skips without LOOM_CH_HOST (house rule).
 """
@@ -265,6 +266,43 @@ async def test_a_merge_marks_the_memory_until_its_writer_keeps_it(env) -> None:
         "events": [("#4127", "merged", False)],
         "validate": [],
         "health": 0,
+    }
+
+
+async def test_a_memory_naming_a_branch_is_marked_when_its_pr_merges(env) -> None:
+    """No number in the text: the PR opened from the branch merging marks the memory."""
+    from server.code.store.index.rows import pr_history_row
+    from server.core.ch import get_client
+
+    key = "tokens-status"
+    text = "Auth tokens work in progress on branch feat/auth-tokens."
+    await _remember(env["mem"], key, text)
+    await _pass(env["start"])
+    assert await _out_of_date(env["mem"], key) == {
+        "events": [("feat/auth-tokens", "unknown", False)],
+        "validate": [],
+        "health": 0,
+    }
+
+    await asyncio.sleep(1.1)
+    now = datetime.now(UTC).replace(microsecond=0)
+    row = pr_history_row(
+        org=ORG,
+        namespace=env["trunk"],
+        pr_number=4127,
+        title="Auth tokens",
+        body_excerpt="",
+        author="ana",
+        files=[],
+        merged_at=now,
+        opened_at=now - timedelta(days=1),
+        head_ref="feat/auth-tokens",
+    )
+    await get_client().insert("loom.code_pr_history", [row])
+    assert await _out_of_date(env["mem"], key) == {
+        "events": [("feat/auth-tokens", "merged", True)],
+        "validate": [key],
+        "health": 1,
     }
 
 

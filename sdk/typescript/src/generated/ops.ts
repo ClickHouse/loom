@@ -8458,6 +8458,7 @@ export interface EventRef {
   at?: string | null;
   cue?: string;
   marks?: boolean;
+  pr?: number;
 }
 
 export interface InstructionRef {
@@ -9784,7 +9785,7 @@ export interface InstructionLine {
 
 export interface InstructionRefusal {
   memory_id: string;
-  reason: "not_found" | "not_tagged_for_repo" | "said_by_assistant" | "undecided" | "not_active" | "expired" | "declined" | "sensitive" | "another_user" | "procedural" | "not_text" | "multi_line" | "too_long" | "has_html_comment" | "id_prefix_collision" | "ambiguous_prefix" | "past_32_kib";
+  reason: "not_found" | "not_tagged_for_repo" | "said_by_assistant" | "undecided" | "not_active" | "expired" | "out_of_date" | "declined" | "sensitive" | "another_user" | "procedural" | "not_text" | "multi_line" | "too_long" | "has_html_comment" | "id_prefix_collision" | "ambiguous_prefix" | "past_32_kib";
   detail?: string;
 }
 
@@ -9822,7 +9823,7 @@ export interface MemoryInstructionsPlanOutput {
   refused_namespace?: string;
   scanned?: InstructionsScanned;
   unavailable?: string[];
-  notes?: Array<"over_200_lines" | "over_32_kib" | "cut_at_32_kib">;
+  notes?: Array<"over_200_lines" | "over_32_kib" | "cut_at_32_kib" | "out_of_date_unread">;
   lines_after?: number;
 }
 
@@ -10392,6 +10393,7 @@ export interface MemoryProposal {
   graded_set_aside?: number;
   used_count?: number;
   harm_count?: number;
+  seen_count?: number;
   ready?: "" | "accept" | "reject";
   conflict_with?: string[];
   advice?: "" | "accept" | "reject";
@@ -11059,6 +11061,7 @@ export interface MemorySetFromMessagesInput {
   extraction_instructions?: string;
   coverage_sweep?: boolean | null;
   agent_learnings?: boolean | null;
+  proposed?: boolean;
   pipeline_steps?: Array<Record<string, unknown>>;
   valid_at?: string | null;
   defer?: boolean;
@@ -13860,6 +13863,7 @@ export interface SearchQueryInput {
   namespace: string;
   agent?: string;
   query: string;
+  phrase?: string | null;
   top_k?: number;
   tags?: string[];
   kinds_first?: string[];

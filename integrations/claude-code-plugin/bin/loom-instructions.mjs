@@ -19,7 +19,8 @@
 //
 // Exit codes: 0 done (nothing to change included); 2 configuration or a wrong
 // request; 3 the target changed meanwhile or cannot be edited safely; 1
-// anything else (no answer, a server error).
+// anything else (no answer, a server error, and under --ci a plan that could
+// not read the out-of-date check).
 
 import { chmodSync, existsSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
@@ -65,6 +66,9 @@ const GIT_TIMEOUT_MS = 15_000;
 const NO_NAMESPACE = "Loom: this token has no namespace to read rules from; pass --namespace.";
 const OLD_SERVER = "Loom: this server does not have repository rules yet; it needs an update.";
 const TOO_MANY_NAMESPACES = "Loom: this token writes more than 16 namespaces; pass --namespace.";
+const OUT_OF_DATE_UNREAD =
+  "Loom: the out-of-date check could not be read, so this plan is incomplete; nothing was written. " +
+  "Run the workflow again in a few minutes.";
 const writerLine = (ns) =>
   `Loom: this token can read ${ns} but not write it; declines and syncs need writer access. ` +
   `Ask its admin, or in CI give LOOM_API_KEY writer on ${ns}.`;
@@ -542,6 +546,11 @@ async function plan(args) {
   const out = await call("memory.instructions_plan", body, PLAN_TIMEOUT_MS);
   const words = { target, slug: scope.repo.slug, canonical: scope.repo.canonical, ci: args.ci };
   if (out.reason === "no_namespace" || out.reason === "not_readable") throw stop(2, reasonLine(out, words));
+  // The plan left out a namespace's rules: in CI it would cut an open rules PR down
+  // or close it, so nothing is written there. A local plan goes on and says so.
+  if (args.ci && list(out.notes).includes("out_of_date_unread")) {
+    throw stop(1, ...list(out.unavailable), OUT_OF_DATE_UNREAD);
+  }
 
   const edits = list(out.edits);
   const current = targetText(root, target);
