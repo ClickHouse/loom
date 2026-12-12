@@ -5,8 +5,8 @@ and how often. This module finds its clusters — deterministic weighted
 label propagation, pure Python, no networkx — and writes one row per
 entity to `loom.entity_communities` with a community id, its size and a
 human-readable label (the highest-degree member). Readers use the latest
-pass per namespace. A namespace where no live row names a pair any more keeps
-no pass: the next one removes its rows.
+pass per namespace. Once the relink pass has gone past a namespace, a pass
+that finds no pair a live row names removes the namespace's rows.
 
 Why label propagation and not Girvan–Newman or Leiden: Girvan–Newman is
 O(m²·n) and only works on toy graphs; Leiden needs a native dependency for one algorithm. Weighted
