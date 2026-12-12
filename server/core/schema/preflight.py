@@ -18,6 +18,7 @@ from server.core.ch_names import SCHEMA, TELEMETRY, NamedClient, quote, telemetr
 from server.core.ch_names import database as database_name
 from server.core.paths import MIGRATIONS_DIR
 from server.core.schema.migrate_lease import RUNNER_TABLES
+from server.core.schema.replicated_mergetree import resolve_replicated_mergetree
 
 if TYPE_CHECKING:
     from clickhouse_connect.driver.client import Client
@@ -379,6 +380,19 @@ def _refuse_moved_schema(ch: Client) -> None:
     )
 
 
+def _check_ledger_setting(ch: Client, configured: bool) -> None:
+    """Report a setting conflict before suggesting how to set up a fresh install."""
+    # Preflight connects without selecting the Loom database.
+    rows = ch.query(
+        "SELECT engine FROM system.tables WHERE database = {db:String} AND name = '_migrations'",
+        parameters={"db": database_name()},
+    ).result_rows
+    try:
+        resolve_replicated_mergetree(rows[0][0] if rows else None, configured)
+    except ValueError as e:
+        raise PreflightError(str(e)) from e
+
+
 def require_replicated_databases(ch: Client) -> None:
     """Check both databases before any migration can create local telemetry storage."""
     names = [database_name(), telemetry_database()]
@@ -438,6 +452,8 @@ def check(
     if need == "server":
         _refuse_moved_schema(ch)
     if migrates and settings.ch_replicated_mergetree:
+        if database:
+            _check_ledger_setting(ch, settings.ch_replicated_mergetree)
         require_replicated_databases(ch)
     elif not database:
         if not migrates:
