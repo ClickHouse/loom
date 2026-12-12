@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-_DAY_S = 86_400
+_DAY_S = 86_400  # not a setting: the seconds in a day
 
 
 @dataclass(frozen=True, slots=True)

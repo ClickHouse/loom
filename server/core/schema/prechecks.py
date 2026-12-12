@@ -87,10 +87,12 @@ def _listed(found: dict[str, list[str]]) -> str:
 # `--backfill` filled every one. No statistics read names it.
 BACKFILLED = "backfilled"
 # The most rows the session_term_backfill migration takes on at boot, in both tables
-# together: about what it aggregates in 120 s, half its statements' max_execution_time,
-# on a busy four-thread server with turns of about 800 characters.
+# together: below what it aggregated in 120 s, half its statements' max_execution_time,
+# on a busy two-CPU, 3 GiB server with turns of about 900 characters, one word in ten
+# unique to its turn (1.5 million).
 SESSION_BACKFILL_MAX_ROWS = 1_000_000  # not a setting: a measured bound
-# Minutes `loom lexical-stats-rebuild --backfill` took per 100M turns on that server.
+# Minutes `loom lexical-stats-rebuild --backfill` takes per 100M turns: that server took
+# 150, and a turn with more unique words (paths, hashes, ids) takes longer.
 SESSION_BACKFILL_MIN_PER_100M = 180  # not a setting: a measured rate
 
 

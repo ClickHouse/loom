@@ -4065,6 +4065,21 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      namespace brought back does. `tests/integration/test_soft_deleted_reach.py` checks N's side, and the
      mixed-version gate does not check this rule.
 
+210. **Session word search** (migrations `197_session_lexical.sql` and
+     `198_session_term_backfill.sql`): nothing is gated. N-1's inserts into
+     `loom.conversations` and `loom.memory_evidence` feed N's two term views and build the
+     text indexes into their parts, so the word statistics stay complete while N-1 serves,
+     and N-1 reads none of the new objects. N-1's namespace erasure does not know
+     `loom.session_term_freq` and leaves its rows, which hold hashed terms and turn counts,
+     no words; run the erasure again once N serves
+     ([rollback note](../operations/upgrades.md#rollback)). On the wire, an N hit of
+     `conversation.search` names its speaker `said` where N-1's names it `role`: N's
+     dashboard shows an N-1 hit with no speaker label and no ref, and N-1's dashboard shows
+     an N hit with an empty label. N-1 names `phrase`, `search_mode`, `since`, `until`,
+     `mine` and `order` in `ignored_args` and answers by meaning, and refuses a call with
+     no `query`, which its model requires. A rollback leaves the indexes, the table and
+     its views in place, and N-1 keeps feeding them.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

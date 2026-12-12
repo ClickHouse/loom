@@ -38,6 +38,7 @@ class World:
     ranked: list[S.TurnFilter] = field(default_factory=list)
     counted: list[S.TurnFilter] = field(default_factory=list)
     vector_keys: list[Any] = field(default_factory=list)
+    vector_namespaces: list[str] = field(default_factory=list)
 
 
 @pytest.fixture
@@ -100,6 +101,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
 
     async def vectors(q: Any) -> list[ConversationHit]:
         w.vector_keys.append(q.keys)
+        w.vector_namespaces.append(q.namespace)
         said = {(t[1], t[2]): (t[3], t[4]) for t in w.turns}
         return [
             ConversationHit(
@@ -242,6 +244,19 @@ async def test_a_phrase_narrows_alone_and_the_query_ranks(world: World) -> None:
     # the meaning leg reads only the turns holding the phrase's words
     [keys] = world.vector_keys
     assert sorted(keys) == [("t1", "m1"), ("t2", "m1")]
+
+
+async def test_a_phrase_bounds_the_meaning_leg_to_each_namespaces_own_turns(
+    world: World,
+) -> None:
+    world.turns = [
+        ("ns", "t1", "m1", "user", 1, "connection reset by peer"),
+        ("team", "t2", "m1", "user", 2, "lunch at noon"),
+    ]
+    world.stats = _stats(100, peer=1)
+    await ss.search(_q("peer", phrase="connection reset", mode="hybrid", namespaces=["ns", "team"]))
+    # no turn of "team" holds the phrase: its embeddings are not read
+    assert world.vector_namespaces == ["ns"] and world.vector_keys == [[("t1", "m1")]]
 
 
 async def test_a_phrase_no_turn_holds_skips_the_meaning_leg(world: World) -> None:

@@ -114,10 +114,13 @@ async def search(q: SessionQuery) -> SessionPage:
         words_wanted = q.mode != "semantic" or q.phrase is not None
         meaning_wanted = q.mode != "lexical" and bool(q.query.strip())
         if meaning_wanted and q.phrase is not None:
-            # The meaning leg reads only the turns that hold the phrase.
+            # The meaning leg reads only the turns that hold the phrase, in their namespace.
             lexical, truncated = await _words(q, turns, reach, window)
-            keys = [(h.session_id, h.msg_id) for h in lexical]
-            semantic = await _meaning(q, reach, reachable, window, keys) if keys else []
+            keys: dict[str, list[tuple[str, str]]] = {}
+            for h in lexical:
+                keys.setdefault(h.namespace, []).append((h.session_id, h.msg_id))
+            holding = [ns for ns in reachable if ns in keys]
+            semantic = await _meaning(q, reach, holding, window, keys) if keys else []
         else:
             (lexical, truncated), semantic = await asyncio.gather(
                 _words(q, turns, reach, window) if words_wanted else _no_words(),
@@ -247,11 +250,11 @@ async def _meaning(
     reach: Reach,
     namespaces: list[str],
     window: int,
-    keys: list[tuple[str, str]] | None,
+    keys: dict[str, list[tuple[str, str]]] | None,
 ) -> list[SessionHit]:
     """The meaning leg: the `window` nearest turns over `namespaces`, by cosine
-    similarity; only the `keys` (thread_id, msg_id) when a phrase bounds it. An embedder
-    that fails leaves the words leg to answer alone."""
+    similarity; when a phrase bounds it, only each namespace's `keys` (thread_id, msg_id).
+    An embedder that fails leaves the words leg to answer alone."""
     embedder = get_embedder()
     try:
         vector = await embedder.embed(q.query[:EMBEDDED_EXCERPT_CHARS])
@@ -281,7 +284,7 @@ async def _meaning(
             named_session=True,
             since=q.since,
             until=q.until,
-            keys=keys,
+            keys=None if keys is None else keys[namespace],
         )
 
     found = await asyncio.gather(*(vector_search(query_in(ns)) for ns in namespaces))

@@ -624,8 +624,7 @@ async def _store_embedding(msg: MessageInsert, embedded: EmbeddedTurn) -> None:
         "thread_id": msg.thread_id,
         "msg_id": msg.msg_id,
         "role": msg.role,
-        # The text the vector was built from, which a re-embed starts from again;
-        # search hits show its first conversation_search_excerpt_chars characters.
+        # The text the vector was built from, which a re-embed starts from again.
         "content_excerpt": embedded.excerpt,
         "embedding_model": embedded.model,
         "embedding_dim": embedded.dim,

@@ -20,7 +20,7 @@ from server.memory.domain.context_layout import label_part
 from server.memory.domain.trust import subject_of
 
 REF_PREFIX = "session:"
-MAX_SESSION_ID = 256
+MAX_SESSION_ID = 256  # not a setting: a ref longer than any stored session id is malformed
 # Reciprocal-rank fusion constant: score = weight / (rank + RRF_K), ranks from 1.
 RRF_K = 60.0
 NO_SESSION = '"-" means no session; there is no session to read or delete'
