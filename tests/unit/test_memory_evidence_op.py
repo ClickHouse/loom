@@ -44,14 +44,34 @@ class _FakeCH:
         links: list[dict[str, Any]],
         evidence: list[dict[str, Any]],
         memories: list[dict[str, Any]] | None = None,
+        conversations: list[dict[str, Any]] | None = None,
     ) -> None:
         self.links, self.evidence, self.memories = links, evidence, memories or []
+        # loom.conversations: one {thread_id, msg_id} per live message.
+        self.conversations = conversations or []
         self.calls: list[dict[str, Any]] = []
 
     async def query_all(
         self, sql: str, params: dict[str, Any] | None = None
     ) -> list[dict[str, Any]]:
         self.calls.append(dict(params or {}))
+        if "FROM loom.conversations" in sql:
+            assert params is not None and "tombstoned_at IS NULL" in sql
+            pairs = set(params["pairs"])
+            threads = {
+                c["thread_id"] for c in self.conversations if c["thread_id"] in params["tids"]
+            }
+            return [
+                {
+                    "thread_id": t,
+                    "live_msgs": [
+                        c["msg_id"]
+                        for c in self.conversations
+                        if c["thread_id"] == t and (t, c["msg_id"]) in pairs
+                    ],
+                }
+                for t in sorted(threads)
+            ]
         if "memory_belief_sources" in sql:
             assert ("tombstoned_at IS NULL" in sql or "tomb_latest IS NULL" in sql) and params
             return self.links
@@ -230,3 +250,92 @@ async def test_an_evidence_read_is_held_to_the_audited_budget_only_when_it_audit
         MemoryEvidenceInput(org="o", namespace="ns", agent="a", memory_key="vault")
     )
     assert current_budget_shape() == shape
+
+
+# --- the turn each evidence item opens ------------------------------------------------
+
+
+def _turn_ch(conversations: list[dict[str, Any]], **evidence: Any) -> _FakeCH:
+    """One cited link to one captured turn of session `s1`, whose metadata names `u-1`."""
+    row = {
+        "eid": "e1",
+        "role": "user",
+        "observed_at": datetime(2026, 9, 12, 10, 0),
+        "content": "Fix the flaky test in ingest.",
+        "ev_session": "s1",
+        "turn_id": "u-1",
+        **evidence,
+    }
+    link = {"eid": "e1", "support_type": "extracted_from", "char_start": 0, "char_end": 0}
+    return _FakeCH(links=[link], evidence=[row], conversations=conversations)
+
+
+async def _evidence_item(monkeypatch: pytest.MonkeyPatch, ch: _FakeCH) -> Any:
+    async def fake_get_by_key(identity: Any, key: str, **kw: Any) -> Any:
+        return _Row()
+
+    monkeypatch.setattr(memory_repo, "get_by_key", fake_get_by_key)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    out = await handle_memory_evidence(
+        MemoryEvidenceInput(org="o", namespace="ns", agent="a", memory_key="flaky_test")
+    )
+    (item,) = out.items
+    return item
+
+
+@pytest.mark.asyncio
+async def test_evidence_item_carries_thread_and_msg(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The thread is the evidence row's own session_id, the turn its metadata msg_id.
+    ch = _turn_ch([{"thread_id": "s1", "msg_id": "u-1"}, {"thread_id": "s1", "msg_id": "a-2"}])
+    item = await _evidence_item(monkeypatch, ch)
+    assert (item.thread_id, item.msg_id, item.recorded) == ("s1", "u-1", True)
+    assert item.content == "Fix the flaky test in ingest."
+    probe = ch.calls[-1]
+    assert probe["org"] == "o" and probe["ns"] == "ns"
+    assert probe["tids"] == ["s1"] and probe["pairs"] == [("s1", "u-1")]
+
+
+@pytest.mark.asyncio
+async def test_unrecorded_thread_no_link(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Not recorded, deleted, or another session's thread: the excerpt only.
+    item = await _evidence_item(monkeypatch, _turn_ch([{"thread_id": "s2", "msg_id": "u-1"}]))
+    assert (item.thread_id, item.msg_id, item.recorded) == ("", "", False)
+    assert item.content == "Fix the flaky test in ingest."
+
+
+@pytest.mark.asyncio
+async def test_tombstoned_message_keeps_thread_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    item = await _evidence_item(monkeypatch, _turn_ch([{"thread_id": "s1", "msg_id": "a-2"}]))
+    assert (item.thread_id, item.msg_id, item.recorded) == ("s1", "", True)
+
+
+@pytest.mark.asyncio
+async def test_n1_row_without_metadata(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A row an older build wrote names no turn: the thread alone, probed with no pair.
+    ch = _turn_ch([{"thread_id": "s1", "msg_id": "u-1"}], turn_id="")
+    item = await _evidence_item(monkeypatch, ch)
+    assert (item.thread_id, item.msg_id, item.recorded) == ("s1", "", True)
+    assert ch.calls[-1]["pairs"] == []
+
+
+@pytest.mark.asyncio
+async def test_sessionless_row_probes_no_thread(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The identity default '-' names no conversation, even one recorded under that id.
+    ch = _turn_ch([{"thread_id": "-", "msg_id": "u-1"}], ev_session="-")
+    item = await _evidence_item(monkeypatch, ch)
+    assert (item.thread_id, item.msg_id, item.recorded) == ("", "", False)
+    assert not any("tids" in call for call in ch.calls)
+
+
+@pytest.mark.asyncio
+async def test_narrowed_scope_no_link(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A token bounded below the namespace cannot open Conversations, so no item names one.
+    from server.identity.domain.read_scope import ReadFilters
+    from server.memory.app import evidence_reads
+
+    narrowed = ReadFilters(scope="user", user_id="u1", session_id=None)
+    monkeypatch.setattr(evidence_reads, "request_scope", lambda: narrowed)
+    ch = _turn_ch([{"thread_id": "s1", "msg_id": "u-1"}])
+    item = await _evidence_item(monkeypatch, ch)
+    assert (item.thread_id, item.msg_id, item.recorded) == ("", "", False)
+    assert not any("tids" in call for call in ch.calls)

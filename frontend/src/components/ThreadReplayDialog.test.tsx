@@ -174,6 +174,74 @@ describe("ThreadReplayDialog", () => {
   });
 });
 
+// A memory's evidence opens the replay at its turn: the turn is highlighted where it loads,
+// up to five pages in, and past them a status line says it is further down.
+describe("ThreadReplayDialog opened at a turn", () => {
+  const turn = (msg_id: string) => ({ msg_id, agent: "planner", role: "user", content: `turn ${msg_id}`, ts: now });
+  const page = (ids: string[], next_cursor: string | null) => ({ rows: ids.map(turn), next_cursor }) as never;
+  const NOTE = "The turn this memory came from is further down: use Load more.";
+  const highlighted = () =>
+    [...document.querySelectorAll<HTMLElement>("[data-highlighted]")].map((t) => t.dataset.msgId);
+
+  function openAt(focusMsgId: string, firstPage: string[], next_cursor: string | null) {
+    getConversationThread.mockResolvedValue({
+      ...detail,
+      msg_count: 2000,
+      messages: firstPage.map(turn),
+      next_cursor,
+    } as ConversationThreadDetail);
+    render(
+      <ThreadReplayDialog
+        identity={identity}
+        thread={{ thread_id: "t-1", namespace: "ns", focusMsgId }}
+        onClose={() => {}}
+      />,
+    );
+  }
+
+  it("highlights the turn on the first page and reads no other", async () => {
+    openAt("p1-b", ["p1-a", "p1-b"], "c1");
+    await screen.findByText("turn p1-b");
+    expect(highlighted()).toEqual(["p1-b"]);
+    expect(listConversationMessages).not.toHaveBeenCalled();
+    expect(screen.queryByText(NOTE)).toBeNull();
+  });
+
+  it("reads on to the turn on page 3 and highlights it", async () => {
+    vi.mocked(listConversationMessages)
+      .mockResolvedValueOnce(page(["p2-a"], "c2"))
+      .mockResolvedValueOnce(page(["p3-a", "p3-b"], "c3"));
+    openAt("p3-b", ["p1-a"], "c1");
+    await waitFor(() => expect(highlighted()).toEqual(["p3-b"]));
+    expect(vi.mocked(listConversationMessages).mock.calls.map((c) => c[3]?.cursor)).toEqual(["c1", "c2"]);
+    expect(screen.queryByText(NOTE)).toBeNull();
+    // Load more stays for the rest of the thread.
+    expect(screen.getByRole("button", { name: /^Load more/ })).toBeInTheDocument();
+  });
+
+  it("stops after five pages and says the turn is further down", async () => {
+    vi.mocked(listConversationMessages).mockImplementation(async (_id, _agent, _thread, opts) => {
+      const n = Number(String(opts?.cursor).slice(1));
+      return page([`p${n + 1}-a`], `c${n + 1}`);
+    });
+    openAt("p9-a", ["p1-a"], "c1");
+    expect(await screen.findByText(NOTE)).toHaveAttribute("role", "status");
+    expect(listConversationMessages).toHaveBeenCalledTimes(4);
+    expect(highlighted()).toEqual([]);
+    expect(screen.getByText("turn p5-a")).toBeInTheDocument();
+  });
+
+  it("shows no note when the thread ends without the turn", async () => {
+    vi.mocked(listConversationMessages).mockResolvedValueOnce(page(["p2-a"], null));
+    openAt("gone", ["p1-a"], "c1");
+    await screen.findByText("turn p2-a");
+    expect(highlighted()).toEqual([]);
+    expect(screen.queryByText(NOTE)).toBeNull();
+    // A page read on opening moves no focus.
+    expect(screen.getByLabelText("Transcript")).not.toHaveFocus();
+  });
+});
+
 // A thread is named by its title, else by the user's first message on one
 // line; never by its id.
 describe("threadTitle", () => {

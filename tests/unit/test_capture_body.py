@@ -41,12 +41,16 @@ def _node(args: list[str], stdin: str, home: Path, client: str = "") -> str:
     ).stdout
 
 
-def _transcript_row(turn: dict[str, str]) -> dict[str, object]:
+def _transcript_row(turn: dict[str, str], uuid: str) -> dict[str, object]:
     """A turn as a Claude Code transcript row."""
     if turn["role"] == "user":
-        return {"type": "user", "message": {"role": "user", "content": turn["content"]}}
+        return {
+            "type": "user",
+            "uuid": uuid,
+            "message": {"role": "user", "content": turn["content"]},
+        }
     content = [{"type": "text", "text": turn["content"]}]
-    return {"type": "assistant", "message": {"role": "assistant", "content": content}}
+    return {"type": "assistant", "uuid": uuid, "message": {"role": "assistant", "content": content}}
 
 
 def _plugin_body(turns: list[dict[str, str]], session_id: str, client: str, home: Path) -> object:
@@ -57,9 +61,8 @@ def _plugin_body(turns: list[dict[str, str]], session_id: str, client: str, home
         f"const body = m.sessionMemoryBody({json.dumps(SCOPE)}, payload, m.transcriptTurns(rows), {{ before: [] }});"
         "process.stdout.write(JSON.stringify(body)); })"
     )
-    return json.loads(
-        _node(["-e", script], json.dumps([_transcript_row(t) for t in turns]), home, client)
-    )
+    rows = [_transcript_row(t, f"{session_id}-t{i}") for i, t in enumerate(turns)]
+    return json.loads(_node(["-e", script], json.dumps(rows), home, client))
 
 
 def test_body_equals_plugin(tmp_path: Path) -> None:
@@ -90,3 +93,26 @@ def test_body_equals_plugin(tmp_path: Path) -> None:
         )
         assert body == expected
         assert body["extra_tags"] == [f"source:{capture['client']}"]
+
+
+def test_rows_carry_their_uuid_as_msg_id(tmp_path: Path) -> None:
+    # Each window turn and context turn names its transcript row, as the plugin's capture
+    # does, so the evidence of a captured turn opens that turn in Conversations.
+    turns = FIXTURE["cases"][0]["sessions"][0]["turns"]
+    before = [
+        {"role": "user", "content": "Earlier turn the window refers back to."},
+        {"role": "assistant", "content": "Its reply."},
+    ]
+    capture = {
+        "scope": SCOPE,
+        "session_id": "s-ids",
+        "turns": turns,
+        "before": before,
+        "ended_at": ENDED_AT,
+    }
+    (body,) = json.loads(_node([str(CAPTURE_BODY)], json.dumps({"captures": [capture]}), tmp_path))[
+        "bodies"
+    ]
+    ids = [m["msg_id"] for m in body["messages"]]
+    assert ids == [f"s-ids-t{i}" for i in range(len(turns))][-len(ids) :]
+    assert [m["msg_id"] for m in body["last_messages"]] == ["s-ids-b0", "s-ids-b1"]

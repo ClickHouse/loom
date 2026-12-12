@@ -174,6 +174,9 @@ class _Message(BaseModel):
     # `[user Priya]`; a fact cited to one speaker's turns gets a
     # `speaker:<name>` tag and the name as an entity.
     name: str = Field(default="", max_length=80)
+    # The turn's id in its recorded conversation (`conversation.append` msg_id, the thread
+    # being the request's session_id), so the turn's evidence opens it. Default "": none.
+    msg_id: str = Field(default="", max_length=200)
 
 
 class _ChangedFile(BaseModel):

@@ -9717,6 +9717,9 @@ type MemoryEvidenceItem struct {
 	CharStart   *int64           `json:"char_start,omitempty"`
 	CharEnd     *int64           `json:"char_end,omitempty"`
 	Span        *string          `json:"span,omitempty"`
+	ThreadID    *string          `json:"thread_id,omitempty"`
+	MsgID       *string          `json:"msg_id,omitempty"`
+	Recorded    *bool            `json:"recorded,omitempty"`
 }
 
 // MemoryEvidenceOutput is the response from memory.evidence.
@@ -12108,6 +12111,7 @@ type Message struct {
 	Content   string           `json:"content"`
 	Timestamp Optional[string] `json:"timestamp,omitempty"`
 	Name      *string          `json:"name,omitempty"`
+	MsgID     *string          `json:"msg_id,omitempty"`
 }
 
 // MineEntry is a model used by Loom operations.

@@ -260,21 +260,24 @@ export function transcriptTurns(objs) {
     const msg = o.message;
     if (!msg) continue;
     const ts = typeof o.timestamp === "string" ? o.timestamp : "";
+    // The row's uuid is the turn's msg_id in Conversations (loom-conversation.mjs), so the
+    // evidence row of a captured turn opens that turn.
+    const id = typeof o.uuid === "string" && o.uuid ? { msg_id: o.uuid } : {};
     if (o.type === "user") {
       if (Array.isArray(msg.content) && msg.content.some((b) => b && b.type === "tool_result")) {
         const img = toolImageTurn(msg.content);
-        if (img) out.push({ ...img, timestamp: ts });
+        if (img) out.push({ ...img, timestamp: ts, ...id });
         continue;
       }
       const content = contentText(msg.content).trim();
       if (!content || content.startsWith("<")) continue;
       if (o.isMeta && HOOK_FEEDBACK_RE.test(content)) continue;
-      out.push({ role: "user", content, timestamp: ts });
+      out.push({ role: "user", content, timestamp: ts, ...id });
       continue;
     }
     if (o.type === "assistant" && Array.isArray(msg.content)) {
       const text = contentText(msg.content).trim();
-      if (text) out.push({ role: "assistant", content: text, timestamp: ts });
+      if (text) out.push({ role: "assistant", content: text, timestamp: ts, ...id });
     }
   }
   return out;
@@ -430,6 +433,7 @@ export function sessionMemoryBody(scope, payload, turns, opts = {}) {
   const message = (t) => {
     const m = { role: t.role, content: t.content };
     if (t.timestamp) m.timestamp = t.timestamp;
+    if (t.msg_id) m.msg_id = t.msg_id;
     return m;
   };
   const messages = tail.map(message);

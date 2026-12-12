@@ -1228,6 +1228,41 @@ async def live_threads(
     return {str(r["thread_id"]) for r in rows}
 
 
+async def live_turns(
+    org: str,
+    namespace: str,
+    turns: dict[str, set[str]],
+    *,
+    ch: _CHClient | None = None,
+) -> dict[str, set[str]]:
+    """Of `turns` ({thread_id: msg_ids}), each thread that holds a live message in the
+    namespace, with those of its msg_ids that are live. A thread whose named messages were
+    all deleted maps to an empty set. The caller binds lists that fit one parameter."""
+    if not turns:
+        return {}
+    ch = ch or _default_client()
+    rows = await ch.query_all(
+        """
+        SELECT thread_id,
+               groupUniqArrayIf(msg_id, (thread_id, msg_id) IN {pairs:Array(Tuple(String, String))})
+                   AS live_msgs
+        FROM loom.conversations
+        WHERE org = {org:String} AND namespace = {ns:String}
+          AND thread_id IN {tids:Array(String)} AND tombstoned_at IS NULL
+        GROUP BY thread_id
+        LIMIT {n:UInt32}
+        """,
+        params={
+            "org": org,
+            "ns": namespace,
+            "tids": list(turns),
+            "pairs": [(t, m) for t, ids in turns.items() for m in ids],
+            "n": len(turns),
+        },
+    )
+    return {str(r["thread_id"]): {str(m) for m in r.get("live_msgs") or ()} for r in rows}
+
+
 async def live_messages(
     org: str,
     namespace: str,

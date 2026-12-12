@@ -4203,6 +4203,16 @@ full stop covers it.
      `tests/unit/test_sdk_example_knowledge_factory.py` the example's failed check; the
      mixed-version gate does not check this rule.
 
+214. **Evidence links come from captures N extracts** (no migration): N reads a
+     message's `msg_id` on `memory.set_from_messages` and keeps it in the evidence row's
+     metadata. N-1 drops the nested field, so a capture N-1 extracts, a queued N request
+     it replays included, stores none; N's `memory.evidence` then links such a turn to its
+     session alone, or to nothing when the session holds no live recorded turn. N-1's
+     `memory.evidence` answers no link fields, and N's dashboard shows those items with
+     no link and no note. A rollback changes no data: N-1 reads no `msg_id` in the
+     metadata. `tests/unit/test_memory_evidence_op.py` checks the link without `msg_id`,
+     and the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

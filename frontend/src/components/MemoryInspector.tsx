@@ -1691,7 +1691,16 @@ export function MemoryInspector({
                     <SectionEmpty>No source turn is linked to this memory.</SectionEmpty>
                   ) : (
                     <>
-                      <EvidenceList items={evidence} />
+                      <EvidenceList
+                        items={evidence}
+                        onOpenTurn={(threadId, msgId) =>
+                          setSourceThread({
+                            thread_id: threadId,
+                            namespace: identity.namespace,
+                            focusMsgId: msgId || undefined,
+                          })
+                        }
+                      />
                       {evidenceCut && (
                         <p className="mt-2 text-xs text-text-muted">The first {evidence.length} turns.</p>
                       )}
@@ -2549,20 +2558,52 @@ const EVIDENCE_SCOPE: Record<MemoryEvidenceItem["scope"], string> = {
   other: "Other",
 };
 
-/** The source turns behind a memory (memory.evidence): who said it, when, and the span. */
-function EvidenceList({ items }: { items: MemoryEvidenceItem[] }) {
+/** The source turns behind a memory (memory.evidence): who said it, when, and the span,
+ *  and the recorded turn it opens, or why there is none. */
+function EvidenceList({
+  items,
+  onOpenTurn,
+}: {
+  items: MemoryEvidenceItem[];
+  onOpenTurn: (threadId: string, msgId: string) => void;
+}) {
   return (
     <ul className="space-y-2">
-      {items.map((e) => (
-        <li key={e.evidence_id} className="rounded-md bg-surface-2 px-2 py-1.5 text-xs">
-          <div className="flex items-center gap-2 text-text-muted">
-            <Badge text={EVIDENCE_SCOPE[e.scope] ?? e.scope} state="neutral" size="sm" />
-            <span>{e.role}</span>
-            {e.observed_at && <span className="ml-auto tabular">{relativeTime(e.observed_at)}</span>}
-          </div>
-          <p className="mt-1 text-text line-clamp-3 [overflow-wrap:anywhere]">{e.span || e.content}</p>
-        </li>
-      ))}
+      {items.map((e) => {
+        const textId = `evidence-${e.evidence_id}`;
+        return (
+          <li key={e.evidence_id} className="rounded-md bg-surface-2 px-2 py-1.5 text-xs">
+            <div className="flex items-center gap-2 text-text-muted">
+              <Badge text={EVIDENCE_SCOPE[e.scope] ?? e.scope} state="neutral" size="sm" />
+              <span>{e.role}</span>
+              {e.observed_at && <span className="ml-auto tabular">{relativeTime(e.observed_at)}</span>}
+            </div>
+            <p id={textId} className="mt-1 text-text line-clamp-3 [overflow-wrap:anywhere]">
+              {e.span || e.content}
+            </p>
+            {e.recorded && e.thread_id ? (
+              <Link
+                component="button"
+                size="sm"
+                className="mt-1"
+                aria-describedby={textId}
+                onClick={() => onOpenTurn(e.thread_id ?? "", e.msg_id ?? "")}
+              >
+                {e.msg_id ? "Open turn" : "Open session"}
+              </Link>
+            ) : (
+              // One text for an unrecorded, deleted or unreadable session, so it never says
+              // which. A memory a derived row cites is no turn.
+              e.recorded === false &&
+              e.scope !== "derived" && (
+                <p className="mt-1 text-text-muted">
+                  Not in Conversations for you: the session was not recorded, was deleted, or is outside your access.
+                </p>
+              )
+            )}
+          </li>
+        );
+      })}
     </ul>
   );
 }

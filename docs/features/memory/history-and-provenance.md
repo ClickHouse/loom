@@ -425,6 +425,19 @@ The response counts links by scope, so a check can tell a cited fact from a loos
 one. For a conversation's exact wording, `memory.recall` searches the stored turns
 ([extraction](./extraction.md)).
 
+An item also names the recorded turn it came from. A capture may send each message's
+`msg_id`, its id in the conversation recorded under the request's `session_id`; the Claude
+Code and Codex plugins send the transcript row's id, or the turn journal's, which their
+conversation capture records the turn under. The evidence row keeps it in its metadata.
+`thread_id` is the row's `session_id` when that conversation holds a live turn in the
+namespace, `msg_id` is the turn while it is live, and `recorded` says whether there is a
+conversation to open. A token bounded below the namespace gets no link, as
+`conversation.get` refuses it ([conversations](../conversations-and-sessions.md)). In the
+memory drawer's Evidence section, **Open turn** opens the replay at the turn, reading up
+to five pages of turns to reach it, and **Open session** opens the conversation when the
+turn is gone. Otherwise the item says the session is not in Conversations for the reader,
+in one text whether it was not recorded, was deleted or is out of reach.
+
 ## Lineage
 
 - `memory.consolidate` and period digests write one `derived_from` link per source into

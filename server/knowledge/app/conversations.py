@@ -1254,6 +1254,19 @@ async def readable_threads(
     return await conversation_repo.live_threads(org, namespace, thread_ids)
 
 
+async def readable_turns(
+    org: str, namespace: str, turns: dict[str, set[str]], scope: ReadFilters
+) -> dict[str, set[str]]:
+    """`readable_threads` for turns: of `turns` ({thread_id: msg_ids}), each thread a caller
+    of `scope` can read in the namespace, with those of its msg_ids that are live. {} under a
+    scope bounded below the namespace."""
+    from server.knowledge.store import conversations as conversation_repo
+
+    if scope.narrowed:
+        return {}
+    return await conversation_repo.live_turns(org, namespace, turns)
+
+
 async def handle_conversation_search(
     input: ConversationSearchInput,
 ) -> ConversationSearchOutput:

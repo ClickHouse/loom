@@ -116,10 +116,13 @@ function windowSince(transcript, sessionId, from) {
   const journal = readJournal(sessionId);
   const after = rowsSince(journal, from);
   return {
-    turns: journalTurns(after),
+    turns: journalTurns(after, sessionId),
     next: after.length ? after[after.length - 1].i + 1 : from,
     session: () => ({
-      before: journalTurns(journal.filter((r) => r.i < from)),
+      before: journalTurns(
+        journal.filter((r) => r.i < from),
+        sessionId,
+      ),
       objs: size ? parseLines(readTail(transcript, MAX_TRANSCRIPT_BYTES)) : [],
     }),
   };
