@@ -3,9 +3,10 @@ served text, and the legend of a reply's labels."""
 
 from __future__ import annotations
 
+import json
 import re
 
-from server.memory.domain import served_label
+from server.memory.domain import memory_stage, served_label
 
 UNDECIDED = "(undecided)"
 SAID = "(undecided, said=assistant)"
@@ -62,32 +63,36 @@ def test_text_drops_hedge_when_decided() -> None:
     value = (
         "Move CI caching to a Redis sidecar — floated by the assistant; the user said maybe later"
     )
-    assert served_label.text(value, "decided") == "Move CI caching to a Redis sidecar"
+    assert (
+        served_label.text(value, "decided", json_text=False) == "Move CI caching to a Redis sidecar"
+    )
 
 
 def test_text_keeps_hedge_when_undecided() -> None:
     value = "Move CI caching to a Redis sidecar — floated by the assistant"
-    assert served_label.text(value, "undecided", "preference") == value
+    assert served_label.text(value, "undecided", "preference", json_text=False) == value
 
 
 def test_text_drops_proposed_verb() -> None:
     statement = "Pick a store. Proposed postgres because it is there."
-    assert served_label.text(statement, "undecided", "decision") == (
+    assert served_label.text(statement, "undecided", "decision", json_text=False) == (
         "Pick a store. Postgres because it is there."
     )
-    assert served_label.text(statement, "undecided", "preference") == statement
+    assert served_label.text(statement, "undecided", "preference", json_text=False) == statement
 
 
 def test_text_leaves_unstaged_rows() -> None:
     value = "notes — floated by the assistant"
-    assert served_label.text(value, "") == value
+    assert served_label.text(value, "", json_text=False) == value
 
 
 def test_undecided_line_one_parenthetical() -> None:
     value = (
         "Move CI caching to a Redis sidecar — floated by the assistant; the user said maybe later"
     )
-    line = served_label.lead(SAID) + served_label.text(value, "undecided", "decision")
+    line = served_label.lead(SAID) + served_label.text(
+        value, "undecided", "decision", json_text=False
+    )
     assert len(re.findall(r"\(", line)) == 1
 
 
@@ -109,13 +114,38 @@ def test_legend_once() -> None:
 
 
 def test_text_serves_json_excerpts() -> None:
-    import json
-
     # memory.set stores a string as JSON text; a search excerpt adds the key after it
     hedged = json.dumps("Pin exact versions — floated by the assistant") + " (#pin)"
-    assert served_label.text(hedged, "decided") == '"Pin exact versions" (#pin)'
-    assert served_label.text(hedged, "undecided", "preference") == hedged
+    assert served_label.text(hedged, "decided", json_text=True) == '"Pin exact versions" (#pin)'
+    assert served_label.text(hedged, "undecided", "preference", json_text=True) == hedged
     proposed = json.dumps("Proposed postgres because it is there.") + " (#store)"
-    assert served_label.text(proposed, "undecided", "decision") == (
+    assert served_label.text(proposed, "undecided", "decision", json_text=True) == (
         '"Postgres because it is there." (#store)'
     )
+
+
+def test_plain_text_opening_with_a_quote_is_no_json() -> None:
+    """Fails when a decided row's plain text that opens with a quoted phrase is read as
+    JSON: the hedge must be cut from its end and the rest left as written."""
+    value = '"pnpm" for every package — floated by the assistant'
+    assert served_label.text(value, "decided", json_text=False) == '"pnpm" for every package'
+
+
+def test_served_json() -> None:
+    cut = memory_stage.decided_value
+    hedged = json.dumps("Redis sidecar — floated by the assistant")
+    assert served_label.served_json(hedged, cut) == json.dumps("Redis sidecar")
+    # a search excerpt: the JSON text, then the key
+    assert (
+        served_label.served_json(hedged + " (#k1)", cut) == json.dumps("Redis sidecar") + " (#k1)"
+    )
+    plain = json.dumps("use yarn")
+    assert served_label.served_json(plain, cut) is plain
+    assert served_label.served_json('{"a": "x, floated by the user"}', cut) == (
+        '{"a": "x, floated by the user"}'
+    )
+    assert served_label.served_json("not json, floated by the user", cut) == "not json"
+    assert served_label.served_json("2024 plan, floated by the user", cut) == "2024 plan"
+    # a JSON text an excerpt cut short is served as it is
+    assert served_label.served_json('"Redis sidecar, floated by the user', cut) == '"Redis sidecar'
+    assert served_label.served_json("", cut) == ""

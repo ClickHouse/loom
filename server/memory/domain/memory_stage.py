@@ -13,9 +13,8 @@ this module's as `memory_stage.stage_of`.
 
 from __future__ import annotations
 
-import json
 import re
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Iterable, Mapping
 from typing import Any, Final, Literal
 
 from server.core.hashing import hash_text
@@ -123,27 +122,6 @@ def decided_value(value: str) -> str:
     all hedge is kept whole."""
     head = _HEDGE.sub("", value, count=1).rstrip()
     return head or value
-
-
-_JSON: Final = json.JSONDecoder()
-
-
-def served_json(stored: str, serve: Callable[[str], str]) -> str:
-    """`serve` applied to the text a stored value holds. memory.set stores a string value as
-    JSON text, and a search excerpt is that text with ` (#key)` after it (`build_excerpt`):
-    the JSON string it opens with is decoded, served, and encoded again only when `serve`
-    changed it, the rest kept. An object or a list is unchanged, and any other text (one
-    that is no JSON, or a JSON text an excerpt cut short) is served as it is."""
-    try:
-        decoded, end = _JSON.raw_decode(stored) if stored[:1] in ('"', "{", "[") else ("", 0)
-    except ValueError:
-        decoded, end = "", 0
-    if not end:
-        return serve(stored)
-    if not isinstance(decoded, str):
-        return stored
-    served = serve(decoded)
-    return stored if served == decoded else json.dumps(served) + stored[end:]
 
 
 def canonical_hedge(value: str) -> str:

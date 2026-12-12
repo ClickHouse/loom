@@ -1056,7 +1056,9 @@ async def _pack_decisions_from_hits(
         stage = str(getattr(h, "stage", "") or "") or record_stage
         label = served_label.label(stage, str(getattr(h, "said_by", "") or ""))
         labels.append(label)
-        served = served_label.text(excerpt, stage, str(getattr(h, "memory_type", "") or ""))
+        served = served_label.text(
+            excerpt, stage, str(getattr(h, "memory_type", "") or ""), json_text=True
+        )
         scenario = str(rec.get("scenario") or "").strip() or served
         made = str(rec.get("made_at") or "")[:10]
         author = _hit_author(actors, input, h)
@@ -1117,7 +1119,9 @@ def _hit_evidence(
     session-change comparison applies. The hit's stage labels the line and serves its
     text (`served_label`)."""
     stage = str(getattr(h, "stage", "") or "")
-    served = served_label.text(_line_text(h), stage, str(getattr(h, "memory_type", "") or ""))
+    served = served_label.text(
+        _line_text(h), stage, str(getattr(h, "memory_type", "") or ""), json_text=True
+    )
     return EvidenceItem(
         citation=_hit_citation(h, home),
         text=_code_now(h) + served,

@@ -223,7 +223,7 @@ async def _no_marks() -> dict[int, Mark]:
     return {}
 
 
-def _attach_stage(hit: _MemorySearchHit, row: dict[str, Any]) -> None:
+def attach_stage(hit: _MemorySearchHit, row: dict[str, Any]) -> None:
     """Set the hit's `said_by` and `stage` from the head read (`row`), or, when no head was
     read, from the tags the hit's leg read. Without a head the pin and the attestation are
     unknown, so an attested or pinned assistant-only row reads undecided for that read."""
@@ -331,7 +331,7 @@ async def attach_search_guidance(
             continue
         if _fact_row(hit):
             row = usable.get(i, {"status": hit.status, "source_class": hit.source_class})
-            _attach_stage(hit, row)
+            attach_stage(hit, row)
             hit.use_guidance = guidance_for_row(
                 row,
                 code_state=code_states.get(i, "unknown"),

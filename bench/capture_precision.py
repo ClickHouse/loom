@@ -448,7 +448,7 @@ class Memory:
         if self.undecided:
             v = self.value
             return memory_stage.decided_value(v) == v or memory_stage.canonical_hedge(v) != v
-        served = served_label.text(self.value, self.stage, self.memory_type)
+        served = served_label.text(self.value, self.stage, self.memory_type, json_text=False)
         return self.decided and HEDGE_MARK in served.lower()
 
 

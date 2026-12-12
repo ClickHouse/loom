@@ -3881,9 +3881,14 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      derives a memory's speaker and stage from its tags, type, pin and attestation on each
      read and stores them in no row, blob or parked page. N-1 serves neither field and
      no `kept_tags` on `memory.get`, and its `memory.list` entries carry neither field;
-     `stage` rides every projected list entry of N unnamed, as `sensitivity` does, so a
-     reader that never names it in `fields` gets no 422 from N-1. A `memory.list` with
-     `undecided_only` sent to N-1 names the field in `ignored_args` and lists every row.
+     `said_by` and `stage` ride every projected list entry of N unnamed, as `sensitivity`
+     does, so a reader that never names them in `fields` gets no 422 from N-1. A
+     `memory.list` with `undecided_only` sent to N-1 names the field in `ignored_args` and
+     lists every row. A past-time `memory.list` cursor binds `undecided_only` into its
+     filter digest only when the request sets it, so a cursor of a request without it
+     reads back on either build, and a cursor of one with it only on the build that issued
+     it: N-1 ignores the field, so the builds digest the request apart and the other
+     answers the cursor with a 422.
      The use guidance reason `stage_undecided` is derived per read; a client built from a
      closed enum of reasons reads it once regenerated, and an older Rust client fails to
      parse a hit that carries it. The startup primer, the memory stack, the profile, a

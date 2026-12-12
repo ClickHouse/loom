@@ -123,7 +123,9 @@ def render_reader_block(
         stage = str(_get(h, "stage") or "")
         lbl = served_label.label(stage, str(_get(h, "said_by") or ""))
         labels.append(lbl)
-        excerpt = served_label.text(str(_get(h, "content_excerpt") or ""), stage, raw_type)
+        excerpt = served_label.text(
+            str(_get(h, "content_excerpt") or ""), stage, raw_type, json_text=True
+        )
         text = excerpt[:READER_EXCERPT_CHARS]
         guidance = _get(h, "use_guidance")
         step = _get(guidance, "next_step") if guidance and not lbl else ""

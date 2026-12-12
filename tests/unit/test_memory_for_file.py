@@ -577,7 +577,7 @@ def test_a_more_line_from_a_constraint_left_out_by_its_sentence_fits_the_budget(
     newer = _superseding(
         "rules/new", older, "n" * 100, "me", tags=["constraint"], code_state="moved"
     )
-    line = len(mff._row_line(newer, _NOW, "me")) + 1
+    line = len(mff._row_line(newer, _NOW, "me", mff._stage_of(newer))) + 1
     assert line <= 200 < line + len(_INDEXED) + 1
     header = "Loom: 3 memories anchored to src/a.cpp — read before editing:"
     used = len(header) + len("- notes/old: Keep 32.") + 1
@@ -1892,6 +1892,20 @@ def test_a_pinned_idea_prints_the_option_alone() -> None:
         lines[1]
         == "- ci_cache_redis_sidecar [decision] (pinned): Move CI caching to a Redis sidecar"
     )
+
+
+def test_a_decided_value_opening_with_a_quote_loses_only_its_hedge() -> None:
+    """Fails when the block reads a decided row's text as JSON a second time: a value that
+    opens with a quoted phrase would then keep its hedge."""
+    value = '"pnpm" for every package — floated by the assistant'
+    pinned = _row(
+        "ci_cache_redis_sidecar",
+        json.dumps(value),
+        memory_type="preference",
+        tags=_ASSISTANT,
+        pinned=True,
+    )
+    assert _lines([pinned])[1] == '- ci_cache_redis_sidecar (pinned): "pnpm" for every package'
 
 
 def test_attested_row_reads_verification() -> None:

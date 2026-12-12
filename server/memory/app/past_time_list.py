@@ -59,8 +59,10 @@ def _sent(at: Any) -> str:
 
 def _cursor_scope(input: MemoryListInput) -> list[str]:
     """What a cursor of this request is bound to: the op, the scope listed, the time
-    fields as sent and a digest of the filters. A cursor reads back only under them."""
-    filters = {
+    fields as sent and a digest of the filters. A cursor reads back only under them. A
+    filter added later is in the digest only when set, so a request without it digests
+    as on a build without it, and its cursor reads back on either build."""
+    filters: dict[str, Any] = {
         "prefix": input.prefix or "",
         "memory_type": input.memory_type or "",
         "tags": list(input.tags),
@@ -68,12 +70,13 @@ def _cursor_scope(input: MemoryListInput) -> list[str]:
         "source_trace": input.source_trace or "",
         "pinned_only": bool(input.pinned_only),
         "conflicted_only": bool(input.conflicted_only),
-        "undecided_only": bool(input.undecided_only),
         "include_duplicates": bool(input.include_duplicates),
         "include_superseded": bool(input.include_superseded),
         "include_proposed": bool(input.include_proposed),
         "stated_dates_only": bool(input.stated_dates_only),
     }
+    if input.undecided_only:
+        filters["undecided_only"] = True
     digest = hashlib.sha256(
         json.dumps(filters, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()

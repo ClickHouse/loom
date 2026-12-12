@@ -10,7 +10,8 @@ final period and names its label word.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+import json
+from collections.abc import Callable, Iterable, Sequence
 from typing import Final
 
 from server.memory.domain import decision_statement, memory_stage
@@ -43,17 +44,44 @@ def lead(text: str) -> str:
     return f"{text} " if text else ""
 
 
-def text(value: str, stage: str, memory_type: str = "") -> str:
+def text(value: str, stage: str, memory_type: str = "", *, json_text: bool) -> str:
     """A memory's text as a printed line serves it. An undecided decision loses the
     "Proposed" verb a proposed decision record's statement opens with: its label already
     says so. A decided row loses the hedge it was stored with while nobody had decided it
-    (`memory_stage.decided_value`). Every other text is unchanged. A stored value's JSON
-    text, or an excerpt of it, is served as the text it encodes (`memory_stage.served_json`)."""
+    (`memory_stage.decided_value`). Every other text is unchanged. `json_text` says
+    `value` is a stored value's JSON text or a search excerpt of it, whose encoded text is
+    served (`served_json`); otherwise `value` is the plain text, served as it is."""
+    serve: Callable[[str], str]
     if stage == "undecided" and memory_type == SCHEMA_NAME:
-        return memory_stage.served_json(value, decision_statement.unproposed)
-    if stage == "decided":
-        return memory_stage.served_json(value, memory_stage.decided_value)
-    return value
+        serve = decision_statement.unproposed
+    elif stage == "decided":
+        serve = memory_stage.decided_value
+    else:
+        return value
+    return served_json(value, serve) if json_text else serve(value)
+
+
+_JSON: Final = json.JSONDecoder()
+
+
+def served_json(stored: str, serve: Callable[[str], str]) -> str:
+    """`serve` applied to the text a stored value holds. memory.set stores a string value as
+    JSON text, and a search excerpt is that text with ` (#key)` after it (`build_excerpt`):
+    the JSON string it opens with is decoded, served, and encoded again only when `serve`
+    changed it, the rest kept. An object or a list is unchanged, and any other text (one
+    that is no JSON, or a JSON text an excerpt cut short) is served as it is. Only for a
+    text that is a stored value or an excerpt of one: plain text opening with a quote
+    would be read as JSON."""
+    try:
+        decoded, end = _JSON.raw_decode(stored) if stored[:1] in ('"', "{", "[") else ("", 0)
+    except ValueError:
+        decoded, end = "", 0
+    if not end:
+        return serve(stored)
+    if not isinstance(decoded, str):
+        return stored
+    served = serve(decoded)
+    return stored if served == decoded else json.dumps(served) + stored[end:]
 
 
 def legend(labels: Iterable[str], *, writer_shown: bool = False) -> str:

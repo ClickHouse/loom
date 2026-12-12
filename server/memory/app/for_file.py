@@ -305,21 +305,30 @@ def _fix_lead(hit: dict[str, Any], text: str) -> str:
     return _one_line(said, _FIX_LEAD_CHARS - len(before) - 1) + before
 
 
-def _label(hit: dict[str, Any]) -> str:
-    """The one parenthetical the row's line carries (`served_label.label`), or "". A served
-    row holds its `verification`, which stands for its attestation columns."""
-    stage = memory_stage.row_stage(hit)
-    return served_label.label(stage, memory_stage.said_by_of(hit.get("tags") or ()))
+class _Stage(NamedTuple):
+    """A row's stage (`memory_stage.row_stage`) and the one parenthetical its line carries
+    (`served_label.label`), "" for none: read once per row (`_stage_of`), where the row is
+    first laid out, and handed to what prints its line and its legend."""
+
+    stage: str
+    label: str
 
 
-def _body(hit: dict[str, Any], *, decision: bool, whole: bool = True) -> str:
-    """The row's label (`_label`) and its served text (`served_label.text`) on one line,
-    the text capped unless the row prints whole (`whole` lets a decision or constraint do
-    so), a fix record's capped line behind its lead (`_fix_lead`); a decision's source
-    follows it whole, so the citation still resolves through knowledge.get. The label is
-    added after the cut, so no cut takes it."""
+def _stage_of(hit: dict[str, Any]) -> _Stage:
+    """The row's `_Stage`. A served row holds its `verification`, which stands for its
+    attestation columns."""
     stage = memory_stage.row_stage(hit)
-    value = served_label.text(value_text(hit), stage, str(hit.get("memory_type") or ""))
+    return _Stage(stage, served_label.label(stage, memory_stage.said_by_of(hit.get("tags") or ())))
+
+
+def _body(hit: dict[str, Any], st: _Stage, *, decision: bool, whole: bool = True) -> str:
+    """The row's label and its served text (`served_label.text` of the decoded value) on
+    one line, the text capped unless the row prints whole (`whole` lets a decision or
+    constraint do so), a fix record's capped line behind its lead (`_fix_lead`); a
+    decision's source follows it whole, so the citation still resolves through
+    knowledge.get. The label is added after the cut, so no cut takes it."""
+    mtype = str(hit.get("memory_type") or "")
+    value = served_label.text(value_text(hit), st.stage, mtype, json_text=False)
     if whole and _is_whole(hit):
         text = " ".join(value.split())
     else:
@@ -328,7 +337,7 @@ def _body(hit: dict[str, Any], *, decision: bool, whole: bool = True) -> str:
     source = " ".join(str(hit.get("source_resource_id") or "").splitlines())
     if decision and source:
         text += f" — source: {source}"
-    return served_label.lead(_label(hit)) + text
+    return served_label.lead(st.label) + text
 
 
 def _shown_state(hit: dict[str, Any]) -> str:
@@ -368,7 +377,7 @@ def _marker(hit: dict[str, Any], *, show_decision: bool) -> str:
     return f" [{', '.join(kinds)}]" if kinds else ""
 
 
-def _team_line(hit: dict[str, Any], now: datetime, *, decision: bool) -> str:
+def _team_line(hit: dict[str, Any], now: datetime, st: _Stage, *, decision: bool) -> str:
     """`- Team rule (by alice, 3 days ago) [constraint]: … [id: key]`
     — who wrote it and when, so a wrong rule is attributable and removable;
     a newer rule that contradicts an older one says which it supersedes.
@@ -395,13 +404,13 @@ def _team_line(hit: dict[str, Any], now: datetime, *, decision: bool) -> str:
         sup = f"superseded by {_key_named(newer)}"
         sup += f", by {_author(newer)}" if _author(newer) else ""
         who = f"{who}; {sup}" if who else sup
-    if _label(hit):
+    if st.label:
         kind = "Team memory"
     else:
         kind = "Decision" if decision else "Team rule"
     head = f"{kind} ({who})" if who else kind
     marks = _marker(hit, show_decision=False) + _status_notes(hit, decision=decision)
-    body = _body(hit, decision=decision, whole=not named)
+    body = _body(hit, st, decision=decision, whole=not named)
     return f"- {head}{marks}: {body} [id: {hit['memory_key']}]"
 
 
@@ -470,17 +479,19 @@ def _whole_left_out_line(left: list[dict[str, Any]], home: str) -> str:
     )
 
 
-def _row_line(h: dict[str, Any], now: datetime, home: str, *, whole: bool = True) -> str:
+def _row_line(
+    h: dict[str, Any], now: datetime, home: str, st: _Stage, *, whole: bool = True
+) -> str:
     decision = _is_decision(h)
     if _is_team(h, home):
-        return _team_line(h, now, decision=decision)
+        return _team_line(h, now, st, decision=decision)
     # A labelled row prints no `[decision]` marker: its label says what it is.
-    marks = _marker(h, show_decision=decision and not _label(h))
+    marks = _marker(h, show_decision=decision and not st.label)
     marks += _status_notes(h, decision=decision)
     # A row of the caller's that a taken-up line supersedes (`_tied`) names that row.
     if newer := h.get("superseded_there"):
         marks += f" (superseded by {_key_named(newer)})"
-    return f"- {_own_name(h, home)}{marks}: {_body(h, decision=decision, whole=whole)}"
+    return f"- {_own_name(h, home)}{marks}: {_body(h, st, decision=decision, whole=whole)}"
 
 
 def _key_named(hit: dict[str, Any]) -> str:
@@ -500,19 +511,16 @@ def _own_name(hit: dict[str, Any], home: str) -> str:
 def listing_line(hit: dict[str, Any]) -> str:
     """A row as the block prints it, its value cut at the line length even for a decision
     or constraint: for a listing over several files that keeps its own budget."""
-    return _row_line(hit, naive_utc_now(), str(hit.get("namespace") or ""), whole=False)
+    home = str(hit.get("namespace") or "")
+    return _row_line(hit, naive_utc_now(), home, _stage_of(hit), whole=False)
 
 
 class _RowMark(NamedTuple):
     """What a printed row adds to the lines after the block's header."""
 
     state: str  # the code state its line shows (`_shown_state`)
-    label: str  # its label (`_label`), "" for none
+    label: str  # its label (`_Stage.label`), "" for none
     team: bool  # a team row: its line names its writer
-
-
-def _row_mark(hit: dict[str, Any], home: str) -> _RowMark:
-    return _RowMark(_shown_state(hit), _label(hit), _is_team(hit, home))
 
 
 @dataclass(frozen=True)
@@ -674,11 +682,12 @@ def render_block(
     taken = []
     for h in hits:
         if h.get("taken_up"):
-            taken.append(_team_line(h, now, decision=_is_decision(h)))
+            st = _stage_of(h)
+            taken.append(_team_line(h, now, st, decision=_is_decision(h)))
             printed.append(h | {"line": taken[-1]})
             # Outside the budget and the sentence on what was compared, but its label is
             # explained as any other's.
-            opening = opening.with_row(_RowMark("", _label(h), True))
+            opening = opening.with_row(_RowMark("", st.label, True))
     footer = _removal_footer(hits, home)
     text = _block_text(path, lines, taken, left_out, whole_left, opening, footer, home)
     # Truncated when a row is left out: one from elsewhere is counted on no line of the text.
@@ -707,9 +716,13 @@ def _laid_out(
     footer = _removal_footer(hits, home)
     # Each line after the header adds its length and the newline before it.
     used = len(_header(path, first)) + (len(footer) + 1 if footer else 0)
-    rows = [_row_line(h, now, home, whole=i < first) for i, h in enumerate(hits)]
+    stages = [_stage_of(h) for h in hits]
+    rows = [_row_line(h, now, home, stages[i], whole=i < first) for i, h in enumerate(hits)]
     budgeted = [i >= first or not _is_whole(h) for i, h in enumerate(hits)]
-    marks = [_row_mark(h, home) for h in hits]
+    marks = [
+        _RowMark(_shown_state(h), st.label, _is_team(h, home))
+        for h, st in zip(hits, stages, strict=True)
+    ]
     # No "… more" line can appear when every budgeted row fits, with the lines they need
     # after the header, and no decision or constraint left out at the ceiling takes older
     # rows with it, so then nothing is reserved for one.

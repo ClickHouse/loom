@@ -47,9 +47,9 @@ async def handle_memory_brief(input: MemoryBriefInput) -> MemoryBriefOutput:
             verified=bool(getattr(h, "verified", False)),
             when=(getattr(h, "temporal_anchor", "") or getattr(h, "valid_at", "") or ""),
             session_id=getattr(h, "session_id", "") or "",
-            excerpt=served_label.text(h.content_excerpt or "", h.stage, h.memory_type or "")[
-                :_EXCERPT_CAP
-            ],
+            excerpt=served_label.text(
+                h.content_excerpt or "", h.stage, h.memory_type or "", json_text=True
+            )[:_EXCERPT_CAP],
             said_by=h.said_by,
             stage=h.stage,
         )

@@ -614,7 +614,9 @@ async def _inject_memory_context(question: str, asking_org: str) -> MemoryContex
     for r in one_per_key(hits, mem_ns, shown):
         excerpt = getattr(r, "content_excerpt", "") or ""
         stage = getattr(r, "stage", "") or ""
-        text = served_label.text(excerpt, stage, getattr(r, "memory_type", "") or "")
+        text = served_label.text(
+            excerpt, stage, getattr(r, "memory_type", "") or "", json_text=True
+        )
         text = text.strip()[:400]
         if text:
             label = str(getattr(r, "memory_key", "") or "")

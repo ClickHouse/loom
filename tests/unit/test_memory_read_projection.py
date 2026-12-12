@@ -159,10 +159,11 @@ def test_list_entry_projection_always_keeps_memory_key_sensitivity_and_stage() -
         _MemoryListEntry, ["value", "tags"], always=read_projection.LIST_ENTRY_ALWAYS
     )
     # `sensitivity` too: a reader never names it, so it never 422s on an older replica;
-    # `stage` too, so a projected list still says which rows nobody decided
+    # `said_by` and `stage` too, so a projected list still says which rows nobody decided
     assert e.model_dump(mode="json") == {
         "memory_key": "lesson_1",
         "sensitivity": "",
+        "said_by": "",
         "stage": "",
         "tags": ["kind:false_positive"],
         "value": "never flag X",
@@ -170,7 +171,7 @@ def test_list_entry_projection_always_keeps_memory_key_sensitivity_and_stage() -
     # through the envelope too
     out = MemoryListOutput(entries=[e], truncated=False)
     entry = out.model_dump(mode="json")["entries"][0]
-    assert set(entry) == {"memory_key", "sensitivity", "stage", "tags", "value"}
+    assert set(entry) == {"memory_key", "sensitivity", "said_by", "stage", "tags", "value"}
 
 
 def test_stage_always_on_list_entries() -> None:
@@ -191,7 +192,8 @@ def test_stage_always_on_list_entries() -> None:
     e._projection = read_projection.resolve(
         _MemoryListEntry, ["value"], always=read_projection.LIST_ENTRY_ALWAYS
     )
-    assert e.model_dump(mode="json")["stage"] == "undecided"
+    dumped = e.model_dump(mode="json")
+    assert (dumped["said_by"], dumped["stage"]) == ("assistant", "undecided")
     assert entry(pinned=True).stage == "decided"
     assert entry(verification="human").stage == "decided"
 
@@ -434,7 +436,13 @@ async def test_list_tags_filter_is_the_any_case_predicate_on_both_paths(monkeypa
     assert len(score) == 2 and all(_ANY_CASE_TAGS in s for s, _ in score)
     dumped = out.model_dump(mode="json")
     assert dumped["entries"] == [
-        {"memory_key": "lesson_1", "value": "never flag X", "sensitivity": "", "stage": ""}
+        {
+            "memory_key": "lesson_1",
+            "value": "never flag X",
+            "sensitivity": "",
+            "said_by": "",
+            "stage": "",
+        }
     ]
 
     # no tags, no fields: no predicate, the whole entry
@@ -618,6 +626,36 @@ async def test_undecided_only_reaches_every_list_path(monkeypatch) -> None:
     assert past_time_list._cursor_scope(listing()) != past_time_list._cursor_scope(
         listing().model_copy(update={"undecided_only": False})
     )
+
+
+def test_a_list_without_undecided_only_binds_its_cursor_as_before() -> None:
+    """Fails when a past-time list that does not set `undecided_only` digests its filters
+    otherwise than a build without the field: during a rolling upgrade its cursor would
+    then be refused by the other build. Setting the flag changes the digest."""
+    import hashlib
+
+    from server.memory.app import past_time_list
+
+    before = {
+        "prefix": "",
+        "memory_type": "",
+        "tags": [],
+        "tags_every": False,
+        "source_trace": "",
+        "pinned_only": False,
+        "conflicted_only": False,
+        "include_duplicates": False,
+        "include_superseded": False,
+        "include_proposed": False,
+        "stated_dates_only": False,
+    }
+    digest = hashlib.sha256(
+        json.dumps(before, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    request = MemoryListInput(org="o", namespace="n", agent="a", as_of=datetime(2026, 9, 1))
+    assert past_time_list._cursor_scope(request)[-1] == digest
+    flagged = request.model_copy(update={"undecided_only": True})
+    assert past_time_list._cursor_scope(flagged)[-1] != digest
 
 
 def _no_rows_count(ch: Any) -> Any:

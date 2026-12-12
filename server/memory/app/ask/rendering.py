@@ -113,7 +113,7 @@ def _memory_text(m: Any) -> str:
     """The row's served text (`served_label.text`), capped."""
     excerpt = getattr(m, "content_excerpt", "") or ""
     stage = getattr(m, "stage", "") or ""
-    served = served_label.text(excerpt, stage, getattr(m, "memory_type", "") or "")
+    served = served_label.text(excerpt, stage, getattr(m, "memory_type", "") or "", json_text=True)
     return served[:_EXCERPT_CHAR_LIMIT]
 
 

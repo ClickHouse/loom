@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -179,3 +180,230 @@ def test_loom_search_lines_print_one_label_under_one_legend() -> None:
     assert sum(served_label.SAID_PART in line for line in lines) == 1
     # no label, no legend
     assert not any("undecided" in line for line in _plain_lines(hits[1:2]))
+
+
+# --- the rendered examples of the design ----------------------------------------------
+# The Redis-sidecar idea a Claude Code session stored in namespace `app`, and the
+# surfaces that print it, word for word. Two departures from the design's text: a line
+# printed from a search hit shows its excerpt, the stored JSON text with the key after it
+# (`build_excerpt`), as before labels; and a decisions line always names its writer
+# (`by=`), so that section's legend carries the writer clause, which the raw reply keeps
+# after the memories section's legend.
+
+_REDIS = "ci_cache_redis_sidecar"
+_IDEA = "Move CI caching to a Redis sidecar — floated by the assistant; the user said maybe later"
+_IDEA_TAGS = ["source:claude-code", "decision", "decision:proposed", "source_role:assistant"]
+_RUN = "Run the unit suite with pytest -x -q before each commit"
+_SAID = "(undecided, said=assistant)"
+L = (
+    "undecided: put forward, never decided; said=assistant: said by the assistant, adopted "
+    "by no user turn; lines marked undecided are not rules: ask the user before acting on one."
+)
+L_WRITER = L.replace(
+    "adopted by no user turn;",
+    "adopted by no user turn (by names whose session saved it, not who said it);",
+)
+CI = ".github/workflows/ci.yml"
+_CI_HEAD = f"Loom: 1 memory anchored to {CI} — read before editing:"
+
+
+def _excerpt(value: str, key: str) -> str:
+    """A search hit's excerpt of a string value: its JSON text, then the key."""
+    return f"{json.dumps(value)} (#{key})"
+
+
+def _hit(key: str, memory_type: str, value: str, said_by: str = "assistant") -> Any:
+    return SimpleNamespace(
+        namespace="app",
+        memory_key=key,
+        memory_type=memory_type,
+        content_excerpt=_excerpt(value, key),
+        source="fact",
+        source_resource_id="",
+        rank_score=0.9,
+        temporal_anchor="2026-12-09",
+        valid_at="",
+        stage="undecided",
+        said_by=said_by,
+    )
+
+
+def _alice() -> Any:
+    from tests.unit.principals import principal
+
+    return principal(
+        "writer", namespaces=("app",), subject="alice@example.com", service_account=False
+    )
+
+
+async def _task_pack(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """context.pack (`mode=task`) over a search that answers the idea and an assistant-only
+    preference, both written by the reader; the idea has no decision record."""
+    from server.memory.api.models_context import ContextPackInput
+    from server.memory.app.context_pack import handle_context_pack
+    from server.memory.app.provenance import writer_actor
+    from tests.unit.checked_pack_fakes import install_pack_target
+    from tests.unit.principals import acting_as
+
+    async def _empty(*a: Any, **k: Any) -> Any:
+        return SimpleNamespace(rendered="", blocks=[], entries=[], matches=[], truncated=False)
+
+    for target in (
+        "server.memory.app.working_memory.handle_working_memory_render",
+        "server.memory.app.stack.handle_memory_stack",
+        "server.memory.app.profile.handle_profile_render",
+        "server.memory.app.procedure.handle_procedure_match",
+    ):
+        install_pack_target(monkeypatch, target, _empty)
+    hits = [
+        _hit("test_run_before_commit", "preference", _RUN),
+        _hit(_REDIS, "decision", _IDEA),
+    ]
+
+    async def _search(*a: Any, **k: Any) -> Any:
+        return SimpleNamespace(
+            results=hits,
+            abstain=False,
+            abstain_reason="",
+            retrieval_confidence=0.9,
+            retrieval_risk="low",
+            route_agreement=1.0,
+        )
+
+    async def _no_records(*a: Any, **k: Any) -> dict[str, Any]:
+        return {}
+
+    monkeypatch.setattr("server.memory.app.search.handle_memory_search", _search)
+    monkeypatch.setattr("server.memory.app.decision._decision_records", _no_records)
+    with acting_as(_alice()):
+        mine = writer_actor()
+
+        async def _actors(org: str, keys: Any, **kw: Any) -> Any:
+            row = {"agent": "a", "user_id": "-", "session_id": "-", "actor": mine}
+            return {("app", h.memory_key): [row] for h in hits}
+
+        monkeypatch.setattr("server.memory.store.actors_by_key", _actors)
+        return await handle_context_pack(
+            ContextPackInput(org="o", namespace="app", agent="a", query="ci cache", mode="task")
+        )
+
+
+async def test_rendered_examples(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.memory.app import for_file
+    from server.memory.app.ask.reader_render import render_reader_block
+
+    assert served_label.legend([_SAID]) == L
+    assert served_label.legend([_SAID], writer_shown=True) == L_WRITER
+
+    # 1 and 2: the task pack's decisions and memories sections
+    out = await _task_pack(monkeypatch)
+    decision = f"- [app/{_REDIS} by=human:alice@example.com] {_SAID} {_excerpt(_IDEA, _REDIS)}"
+    assert out.sections["decisions"] == f"{L_WRITER}\n{decision}"
+    memory = f"- [memory:app/test_run_before_commit date=2026-12-09] {_SAID} {json.dumps(_RUN)}"
+    assert out.sections["memories"] == f"{L}\n{memory}"
+    # the raw reply prints each legend part once: the decisions section keeps only the
+    # said part with the writer clause, which the memories legend did not print
+    said_writer = served_label.SAID_PART + served_label.WRITER_CLAUSE
+    assert f"<memories>\n{L}\n{memory}\n</memories>" in out.rendered
+    assert f"<decisions>\n{said_writer}.\n{decision}\n</decisions>" in out.rendered
+
+    # 3 and 8: loom_search plain lines
+    redis = {
+        "memory_key": _REDIS,
+        "namespace": "app",
+        "memory_type": "decision",
+        "content_excerpt": _excerpt(_IDEA, _REDIS),
+        "created_at": "2026-12-09",
+        "stage": "undecided",
+        "said_by": "assistant",
+        "use_guidance": {"next_step": "validate_lead"},
+    }
+    assert _plain_lines([redis]) == [
+        "\nMemory hits:",
+        L,
+        f"  - [{_REDIS}] (ns=app) {_SAID} {_excerpt(_IDEA, _REDIS)}",
+    ]
+    squash = "Squash-merge every pull request — floated by the user"
+    user_idea = redis | {
+        "memory_key": "merge_squash_all",
+        "memory_type": "preference",
+        "content_excerpt": _excerpt(squash, "merge_squash_all"),
+        "said_by": "user",
+    }
+    assert _plain_lines([user_idea]) == [
+        "\nMemory hits:",
+        "undecided: put forward, never decided; lines marked undecided are not rules: ask the "
+        "user before acting on one.",
+        f"  - [merge_squash_all] (ns=app) (undecided) {_excerpt(squash, 'merge_squash_all')}",
+    ]
+
+    # 4: the reader block
+    assert render_reader_block([redis]) == (
+        f"{L}\n\n[2026-12-09] [{_REDIS}] (decision) {_SAID} {_excerpt(_IDEA, _REDIS)}"
+    )
+
+    # 5 and 6: the pre-edit block, an own row and a teammate's
+    row = {
+        "memory_key": _REDIS,
+        "namespace": "app",
+        "memory_type": "decision",
+        "tags": _IDEA_TAGS,
+        "value": json.dumps(_IDEA),
+        "source_resource_id": "",
+        "actor": "human:dana",
+        "updated_at": datetime(2026, 12, 9, 12),
+    }
+    now = datetime(2026, 12, 12, 12)
+    own, _, _ = for_file.render_block(CI, [row], 10_000, home="app", now=now)
+    assert own == f"{_CI_HEAD}\n{L}\n- {_REDIS}: {_SAID} {_IDEA}"
+    team, _, _ = for_file.render_block(
+        CI, [row | {"namespace": "code-repo"}], 10_000, home="app", now=now
+    )
+    assert team.splitlines()[:3] == [
+        _CI_HEAD,
+        L_WRITER,
+        f"- Team memory (by dana, 3 days ago): {_SAID} {_IDEA} [id: {_REDIS}]",
+    ]
+    assert team.splitlines()[3].startswith("- A team decision wrong or outdated?")
+
+
+@needs_clickhouse
+@pytest.mark.parametrize("pinned", [False, True])
+async def test_rendered_examples_at_session_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pinned: bool
+) -> None:
+    """Session start prints no line for the idea; pinned, it prints the option alone (9)."""
+    from server.memory import store as memory_repo
+    from server.memory.api.models_context import ContextPackInput
+    from server.memory.app.context_pack import handle_context_pack
+    from server.memory.app.provenance import writer_actor
+    from tests.unit.principals import acting_as
+
+    class _DeadCH:
+        def __getattr__(self, _n: str) -> Any:
+            async def _boom(*a: Any, **k: Any) -> Any:
+                raise RuntimeError("no ClickHouse in a unit test")
+
+            return _boom
+
+    monkeypatch.setattr("server.core.ch._ch", _DeadCH())
+    kept = KeptCH(tmp_path, ddl("memory"))
+    listing = memory_repo.list_by_namespace
+
+    async def _list(ident: Any, **kw: Any) -> list[Any]:
+        return await listing(ident, ch=kept, **kw)
+
+    monkeypatch.setattr(memory_repo, "list_by_namespace", _list)
+    with acting_as(_alice()):
+        await kept.execute(
+            "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+            "memory_type, value, tags, version, status, pinned, created_at, actor) VALUES "
+            f"('o', 'app', 'a', '-', '-', '{_REDIS}', 'decision', '{json.dumps(_IDEA)}', "
+            f"{_IDEA_TAGS}, 1, 'active', {int(pinned)}, '2026-12-09 10:00:00', "
+            f"'{writer_actor()}')"
+        )
+        out = await handle_context_pack(
+            ContextPackInput(org="o", namespace="app", agent="a", mode="startup", top_k=5)
+        )
+    expected = f"- [memory:app/{_REDIS} date=2026-12-09] Move CI caching to a Redis sidecar"
+    assert out.sections.get("memories", "") == (expected if pinned else "")

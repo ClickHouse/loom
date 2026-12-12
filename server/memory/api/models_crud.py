@@ -944,7 +944,7 @@ class MemoryListInput(_Identity):
     # search.
     undecided_only: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # Whitelist of entry field names; every entry carries only
-    # those plus `memory_key`, `sensitivity` and `stage`. Empty = every field. See
+    # those plus `memory_key`, `sensitivity`, `said_by` and `stage`. Empty = every field. See
     # MemoryGetInput.fields.
     fields: list[str] = Field(default_factory=list, max_length=64)
     # The `namespace_version` a previous answer

@@ -24,7 +24,7 @@ from server.memory.app.for_file import current_file_rows
 from server.memory.app.read_receipts import document_item, note_document, note_selected
 from server.memory.app.stack_knowledge import StackKnowledge
 from server.memory.app.use_guidance import guidance_source_states, procedure_status_for_row
-from server.memory.domain import memory_stage
+from server.memory.domain import memory_stage, served_label
 from server.memory.domain.use_guidance import (
     UseGuidance,
     document_guidance,
@@ -56,7 +56,7 @@ def _value_str(v: Any) -> str:
 def _served_value(v: Any) -> str:
     """A stored value as a stack entry prints it (`_value_str`), without the hedge an idea
     was stored with while nobody had decided it (`memory_stage.decided_value`)."""
-    return memory_stage.served_json(_value_str(v), memory_stage.decided_value)
+    return served_label.served_json(_value_str(v), memory_stage.decided_value)
 
 
 def _est_tokens(s: str) -> int:

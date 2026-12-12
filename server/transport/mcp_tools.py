@@ -1012,7 +1012,10 @@ def _memory_section_lines(
         shown, labels, leads, under, unshown_notes(disputes), strict=True
     ):
         served = served_label.text(
-            h.get("content_excerpt") or "", h.get("stage") or "", h.get("memory_type") or ""
+            h.get("content_excerpt") or "",
+            h.get("stage") or "",
+            h.get("memory_type") or "",
+            json_text=True,
         )
         excerpt = served.replace("\n", " ").strip()
         ns_label = h.get("namespace") or "-"

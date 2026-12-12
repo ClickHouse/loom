@@ -3,7 +3,6 @@ hedge an undecided value carries, and the SQL twin of the rule."""
 
 from __future__ import annotations
 
-import json
 from types import SimpleNamespace
 from typing import Any
 
@@ -195,26 +194,6 @@ def test_decided_value(value: str) -> None:
 )
 def test_decided_value_keeps_other_text(value: str) -> None:
     assert memory_stage.decided_value(value) == value
-
-
-def test_served_json() -> None:
-    cut = memory_stage.decided_value
-    hedged = json.dumps("Redis sidecar — floated by the assistant")
-    assert memory_stage.served_json(hedged, cut) == json.dumps("Redis sidecar")
-    # a search excerpt: the JSON text, then the key
-    assert (
-        memory_stage.served_json(hedged + " (#k1)", cut) == json.dumps("Redis sidecar") + " (#k1)"
-    )
-    plain = json.dumps("use yarn")
-    assert memory_stage.served_json(plain, cut) is plain
-    assert memory_stage.served_json('{"a": "x, floated by the user"}', cut) == (
-        '{"a": "x, floated by the user"}'
-    )
-    assert memory_stage.served_json("not json, floated by the user", cut) == "not json"
-    assert memory_stage.served_json("2024 plan, floated by the user", cut) == "2024 plan"
-    # a JSON text an excerpt cut short is served as it is
-    assert memory_stage.served_json('"Redis sidecar, floated by the user', cut) == '"Redis sidecar'
-    assert memory_stage.served_json("", cut) == ""
 
 
 @pytest.mark.parametrize(
