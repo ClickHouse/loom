@@ -14,7 +14,9 @@ from server.memory.domain.instruction_lines import NIL_ID
 from server.memory.store import instructions as store
 from server.memory.store.instructions import LocateTooBroad, MemoryRef, RefRow
 from server.observability import degradations
+from server.settings import settings
 from tests.unit.ch_fake import RecordingCH, server_error
+from tests.unit.schema_ddl import column_names
 
 ORG, REPO, TAG = "acme", "0123456789", "repo:0123456789"
 MID = "00000001-aaaa-4bbb-8ccc-dddddddddddd"
@@ -119,7 +121,9 @@ async def test_insert_refs_adds_the_org_and_repository() -> None:
     (inserted,) = ch.inserted("loom.memory_instruction_refs")
     assert inserted["org"] == ORG and inserted["repo_id"] == REPO
     assert inserted["loaded_by"] == ["codex"] and inserted["state"] == "synced"
-    assert "observed_at" not in inserted
+    # Under FINAL a row replaces its key's whole row: each write carries every column but
+    # the time it was observed.
+    assert set(inserted) == set(column_names("memory_instruction_refs")) - {"observed_at"}
 
 
 OTHER = "00000002-aaaa-4bbb-8ccc-dddddddddddd"
@@ -164,7 +168,10 @@ async def test_insert_refs_of_watermarks_alone_reads_nothing() -> None:
     assert ch.statements() == []
 
 
-async def test_locate_reads_tagged_keys_under_a_row_ceiling() -> None:
+async def test_locate_reads_tagged_keys_under_a_row_ceiling(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "memory_instructions_locate_max_rows_to_read", 1234)
     ceilings: list[Any] = []
 
     def answer(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
@@ -201,7 +208,7 @@ async def test_locate_reads_tagged_keys_under_a_row_ceiling() -> None:
     assert "substring(toString(memory_id), 1, 13) IN {prefixes:Array(String)}" in scoped.sql
     assert "user_id = {scope_uid:String}" in scoped.sql
     assert scoped.params["prefixes"] == ["00000001-aaaa"] and scoped.params["scope_uid"] == "u"
-    assert ceilings == [{"max_rows_to_read": store.LOCATE_MAX_ROWS}] * 2
+    assert ceilings == [{"max_rows_to_read": 1234}] * 2
 
 
 async def test_locate_past_its_ceiling_is_too_broad_and_other_errors_propagate() -> None:

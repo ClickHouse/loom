@@ -340,6 +340,11 @@ address and the unkeyed SHA-256 of one revision's title and text, and no title o
 a `namespace` erasure removes it
 ([regression suites](../../architecture/regression-suites.md#erasure)).
 
+Session search's word statistics (`loom.session_term_freq`) carry no user either, so a
+`user_id` erasure leaves them, and a `namespace` erasure removes them. They hold, per
+namespace and month, hashed terms and turn counts, no words; an erased user's turns stop
+counting once `loom lexical-stats-rebuild` rebuilds the namespace.
+
 A `user_id` erasure removes the verbatim chunks stamped with the user, and the chunks
 stamped with no user (`-`) under one of the user's `(namespace, key)` pairs, whoever's
 memory they belong to: a `-` chunk can hold the user's text, and the write path retires

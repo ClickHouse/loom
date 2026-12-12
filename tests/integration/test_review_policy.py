@@ -53,6 +53,10 @@ from tests.integration._spawn import loom_server
 from tests.integration.test_memory_code_links import (  # noqa: F401 — `env`: a fixture
     env,
 )
+from tests.integration.test_structured_value_strings import (
+    _store_with_inference,
+    _stored_types,
+)
 
 pytestmark = pytest.mark.lite_zero_server_uuid  # the module starts a second Loom server
 
@@ -271,6 +275,41 @@ def test_a_persons_write_and_a_private_scope_write_are_stored_as_before(space: _
     assert space.get("facts/owned")["value"] == "revised by a person"
     # A pin that brings another value is new content over a fact.
     _over_fact(space.post("memory.pin", {**same, "value": "pinned by a bot"}, "bot"))
+
+
+def test_a_rewrite_of_a_row_stored_with_date_inference_on_keeps_the_served_content(
+    space: _Space, ch_client: Any
+) -> None:
+    """Fails when the commit check reads the object of a version written without a new
+    value from its JSON column: the column of a row stored with date inference on renders
+    `2024-1-1` as `2024-01-01`, so a service account's new expiry reads as new content
+    and is refused with 403. A promotion of the row shares the value as it was written."""
+    if space.http.get(f"{space.main}/v1/health").json().get("storage_authority") == "postgres":
+        pytest.skip("the JSON column serves no read under the Postgres authority")
+    space.turn("independent")
+    written = {"day": "2024-1-1", "plain": "written by a person"}
+    assert space.set("facts/period", written, "alice").status_code == 200
+    served = space.serves("facts/period", written)
+    me = {"org": space.org, "namespace": NS}
+    _store_with_inference(ch_client, me, "facts/period")
+    types, rendered = _stored_types(ch_client, me, "facts/period")
+    assert "Date" in types and json.loads(rendered)["day"] == "2024-01-01", (types, rendered)
+
+    same = {"agent": AGENT, "memory_key": "facts/period"}
+    touched = space.post("memory.touch", {**same, "ttl_seconds": 86400}, "bot")
+    assert touched.status_code == 200, touched.text
+    got = space.get("facts/period")
+    assert (got["value"], got["content_sha256"]) == (written, served["content_sha256"])
+    assert got["expires_at"] is not None, got
+
+    promoted = space.post("memory.promote", {**same, "target_key": "shared/period"}, "alice")
+    assert promoted.status_code == 200, promoted.text
+    shared = ch_client.query(
+        "SELECT value FROM loom.shared FINAL WHERE org = {org:String} "
+        "AND namespace = {ns:String} AND memory_key = 'shared/period'",
+        parameters={"org": space.org, "ns": NS},
+    ).result_rows
+    assert [json.loads(row[0]) for row in shared] == [written]
 
 
 def test_after_one_process_turns_the_policy_on_the_next_write_through_another_is_not_served(
@@ -2132,6 +2171,86 @@ async def test_no_route_serves_a_non_persons_new_shared_content(
         await call(space, connected, owned)
     assert await asyncio.to_thread(_marks_served, space, ch_client) == []
     assert space.get("facts/owned")["value"] == PERSONS
+
+
+# ------------------------------------ a write the rule and a deletion both refuse
+
+DELETED = (
+    "The quarterly forecast for the northern depot was revised downward after the audit "
+    "found the pallet counts overstated by a fifth in the second week of the month."
+)
+
+
+def _forgotten(r: httpx.Response) -> None:
+    assert r.status_code == 422, f"{r.status_code} {r.text[:400]}"
+    detail = r.json()["detail"]
+    assert detail["code"] == "VALIDATION_FAILED", detail
+    assert detail["reason"] == "forgotten", detail
+
+
+async def _refusal_rows(ch: Any, org: str) -> int:
+    """How many refusal rows the storage authority holds for the org."""
+    if pg.enabled():
+        async with pg.transaction() as conn:
+            held = await conn.fetchval(
+                "SELECT count(*) FROM loom.memory_refusals WHERE org = $1", org
+            )
+        return int(held)
+    rows = await ch.query_all(
+        "SELECT count() AS held FROM loom.memory_refusals WHERE org = {org:String}",
+        params={"org": org},
+    )
+    return int(rows[0]["held"])
+
+
+async def test_a_write_the_rule_forbids_answers_403_when_its_text_is_refused_too(
+    space: _Space, connected: Any
+) -> None:
+    """A person deletes two facts, which refuses their text in the namespace. The text
+    is then sent into the shared scope twice: as the new value of another fact
+    (`memory.update`) and by serving a duplicate that restates a deleted fact
+    (`memory.resolve_orphan_duplicates`). Fails when the service account is answered
+    anything but the review rule's 403 (a commit that tells the refused value first
+    answers it 422 `forgotten`), when a person is not told 422 `forgotten`, or when a
+    refused call stores a row or a refusal."""
+    owned = await asyncio.to_thread(_staged, space)
+    space.turn("off")
+    assert space.set("facts/doomed", DELETED, "alice").status_code == 200
+    await asyncio.to_thread(space.serves, "facts/doomed", DELETED)
+    _canonical, duplicate = await asyncio.to_thread(_duplicate, space)
+    for key in ("facts/doomed", "facts/train"):
+        deleted = space.post("memory.delete", {"agent": AGENT, "memory_key": key}, "alice")
+        assert deleted.status_code == 200, deleted.text
+        await asyncio.to_thread(
+            wait_until,
+            lambda key=key: not space.get(key)["found"],
+            description=f"the deletion of {key}",
+        )
+
+    def _scanned() -> bool:
+        found = _bot(space, "memory.resolve_orphan_duplicates", {"dry_run": True})
+        assert found.status_code == 200, found.text[:400]
+        return bool(found.json()["memory_ids"] == [duplicate["memory_id"]])
+
+    await asyncio.to_thread(
+        wait_until, _scanned, max_wait=15, description="the scan to list the orphan"
+    )
+    await asyncio.to_thread(space.landed)
+    restated = space.get("facts/train-restated")
+    held = await _refusal_rows(connected, space.org)
+    assert held > 0, "the deletions recorded no refusal"
+
+    update = {**OWNED, "value": DELETED}
+    _review_required(_bot(space, "memory.update", update))
+    _review_required(_bot(space, "memory.resolve_orphan_duplicates", {}))
+    _forgotten(_bot(space, "memory.update", update, "alice"))
+    _forgotten(_bot(space, "memory.resolve_orphan_duplicates", {}, "alice"))
+
+    await asyncio.to_thread(space.landed)
+    assert space.get("facts/owned") == owned
+    assert space.get("facts/train-restated") == restated
+    assert restated["status"] == "duplicate", restated
+    assert await _refusal_rows(connected, space.org) == held
 
 
 # ------------------------------------------------------------------ the shared tier

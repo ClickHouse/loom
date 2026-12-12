@@ -243,7 +243,7 @@ describe("AddDocumentDialog", () => {
     expect(within(dialog).getByRole("alert")).toHaveTextContent(sha);
     act(() => useStore.setState({ whoami: { authenticated: true, subject: "ann", org: "o", roles: ["admin"] } }));
     expect(within(dialog).getByRole("alert")).toHaveTextContent(
-      "Record passing results for this hash with knowledge.suites.submit_results (source_uri), then add again.",
+      "Record passing results for this hash from a runner, under the document's address, then add again.",
     );
     expect(within(dialog).getByRole("link", { name: "Open suite finance" })).toBeInTheDocument();
     // A later Add that fails for another reason clears the notice and shows that error.

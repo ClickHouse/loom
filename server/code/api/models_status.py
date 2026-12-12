@@ -7,6 +7,7 @@ from __future__ import annotations
 from pydantic import BaseModel, Field
 
 from server.code.api.models_common import _CodeIdentity
+from server.code.domain.event_coverage import EventCoverage
 
 # ============================================================
 # code.index_status
@@ -247,6 +248,9 @@ class CodeIndexStatusOutput(BaseModel):
     chunks_embedded: int = 0
     # Embedded share of the embeddable chunks (0..1); 1.0 when the counts do not carry it.
     embedding_coverage: float = 1.0
+    # Whether memories that name this repository's PRs and issues are checked for being out
+    # of date, and if not why and who fixes it (`line`); null for a namespace no entry indexes.
+    event_coverage: EventCoverage | None = None
 
 
 # ============================================================

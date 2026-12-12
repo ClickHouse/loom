@@ -1952,9 +1952,10 @@ def test_sections_follow_the_kind_table_and_a_row_is_listed_once_per_kind(
         "conflicts.resolve",
         "admin",
     )
+    # A writer decides the session memories it wrote where the namespace is its own.
     assert (by_kind["proposal"].settle_op, by_kind["proposal"].settle_role) == (
         "memory.proposal_decide",
-        "admin",
+        "writer",
     )
     stale = by_kind["stale_verification"]
     assert (stale.settle_op, stale.settle_role) == ("memory.verify", "writer")

@@ -60,6 +60,9 @@ async def _ann_entity_boosts(
         # per entity-edge in one namespace, small enough that no index is
         # warranted, and correctness of the candidate set matters more than a
         # rewrite that would never fire on this table anyway.
+        codes = vector_search_settings(
+            limit=max_pairs, table="loom.entity_vectors", column="entity_embedding"
+        )
         sql = f"""
             WITH top_ents AS (
                 SELECT entity_text
@@ -89,7 +92,7 @@ async def _ann_entity_boosts(
               AND entity_text IN (SELECT entity_text FROM top_ents)
             ORDER BY distance ASC
             LIMIT {max_pairs}
-            {vector_search_settings(table="loom.entity_vectors", column="entity_embedding")}
+            {codes}
         """
         # The boost runs as a task beside the vector legs, so it is charged to no `stage_ms`
         # stage; this span is the only place its wall is attributable.

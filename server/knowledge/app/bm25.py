@@ -12,12 +12,18 @@ and summed over the namespaces a search reads; a search with more (namespace,
 term) pairs than the cache keeps sums them in ClickHouse and stores none.
 Tokenisation here must match the views: lower-cased `splitByNonAlpha` runs,
 digits included, of at least `bm25.MIN_TERM_LEN` bytes.
+
+Session search reads its own statistics, `loom.session_term_freq` (`session_stats`): per
+namespace, corpus (recorded conversations, kept evidence) and month, a term's document
+frequency and the corpus size and summed length, keyed by the term's hash. Each
+(namespace, corpora, first month, term) answer is cached the same way.
 """
 
 from __future__ import annotations
 
 import time
 from collections import OrderedDict
+from dataclasses import dataclass
 from typing import Any, Protocol
 
 from server.core import bm25
@@ -41,15 +47,16 @@ MIN_TOKEN_LEN = bm25.MIN_TERM_LEN
 _CORPUS_CACHE: OrderedDict[tuple[str, str, str], tuple[float, int, float]] = OrderedDict()
 # (org, namespace, term) -> (read at, document frequency)
 _DF_CACHE: OrderedDict[tuple[str, str, str], tuple[float, int]] = OrderedDict()
+# (org, namespace, corpora, first month, term) -> (read at, df, rows, dl_sum); the term ''
+# is the corpus row, whose df is the number of turns
+_SESSION_CACHE: OrderedDict[tuple[str, ...], tuple[float, int, int, int]] = OrderedDict()
 # Entries each cache keeps; the oldest go past this many.
 _CACHE_MAX = 50_000  # not a setting: an in-process cache's memory bound
 # Characters of a term a frequency key holds, at most; a longer term is read on each search.
 _CACHED_TERM_CHARS = 64  # not a setting: bounds the bytes one cache key holds
 
 
-def _remember[V](
-    cache: OrderedDict[tuple[str, str, str], V], key: tuple[str, str, str], value: V
-) -> None:
+def _remember[K: tuple[str, ...], V](cache: OrderedDict[K, V], key: K, value: V) -> None:
     """Store `value` as the cache's newest entry and drop the oldest past the bound."""
     cache[key] = value
     cache.move_to_end(key)
@@ -186,16 +193,159 @@ async def lexical_stats(
         return 0.0, []
 
 
+# Query tokens whose document frequency a session search reads, at most; a long prompt's
+# later words are left out.
+MAX_STAT_TOKENS = 48  # not a setting: bounds the statistics read
+# The rarest of them that narrow and score the words ranking, at most.
+MAX_LEXICAL_TOKENS = 16  # not a setting: bounds the ranking's per-turn work
+
+
+@dataclass(frozen=True, slots=True)
+class SessionStats:
+    # Distinct turns over the namespaces, corpora and months read.
+    n: int
+    avgdl: float
+    # Per query token, summed over the namespaces.
+    df: dict[str, int]
+
+
+_SESSION_STATS_SQL = """
+WITH {terms:Array(String)} AS ts, arrayMap(t -> cityHash64(t), ts) AS hs
+SELECT namespace,
+       if(term_hash = 0, '', ts[indexOf(hs, term_hash)]) AS term,
+       uniqCombined64Merge(12)(df_state) AS df,
+       sum(rows) AS turns, sum(dl_sum) AS length_sum
+FROM loom.session_term_freq
+WHERE org = {org:String} AND namespace IN {nss:Array(String)}
+  AND corpus IN {corpora:Array(String)}
+  AND term_hash IN (SELECT arrayJoin(arrayPushFront(
+          arrayMap(t -> cityHash64(t), {terms:Array(String)}), toUInt64(0))))
+"""
+# Only the months inside each namespace's retention window; a namespace without one reads
+# from month 0.
+_FLOOR_SQL = """
+  AND month >= transform(toString(namespace), {floor_ns:Array(String)},
+                         {floor_m:Array(UInt32)}, toUInt32(0))
+"""
+
+
+async def session_stats(
+    ch: _StatsClient,
+    *,
+    org: str,
+    namespaces: list[str],
+    corpora: tuple[str, ...],
+    floor_months: dict[str, int],
+    tokens: list[str],
+) -> SessionStats | None:
+    """The word statistics of `corpora` in `namespaces` for `tokens`: the number of turns,
+    their average length and each token's document frequency, summed over the namespaces.
+    `floor_months` holds, for each namespace with a retention window, the first month
+    (YYYYMM) inside it. Each (namespace, term) answer is cached for
+    `knowledge_bm25_corpus_ttl_s`, a zero frequency included; a term longer than
+    `_CACHED_TERM_CHARS` is read every time, and a read of more pairs than the cache keeps
+    stores none. None when the read fails: the words leg then runs without scores."""
+    try:
+        return await _session_stats(
+            ch,
+            org=org,
+            namespaces=namespaces,
+            corpora=corpora,
+            floor_months=floor_months,
+            tokens=tokens,
+        )
+    except Exception as e:  # noqa: BLE001 — statistics only order the words leg, which runs without them
+        degradations.partial("sessions", "bm25_stats_dropped", e)
+        bm25.record_stats_failure("sessions", e)
+        return None
+
+
+async def _session_stats(
+    ch: _StatsClient,
+    *,
+    org: str,
+    namespaces: list[str],
+    corpora: tuple[str, ...],
+    floor_months: dict[str, int],
+    tokens: list[str],
+) -> SessionStats:
+    now = time.time()
+    terms = ["", *dict.fromkeys(tokens)]  # '' is the corpus row
+    sources = ",".join(corpora)
+
+    def key(ns: str, term: str) -> tuple[str, ...]:
+        return (org, ns, sources, str(floor_months.get(ns, 0)), term)
+
+    # (namespace, term) -> (df, rows, dl_sum)
+    found: dict[tuple[str, str], tuple[int, int, int]] = {}
+    for ns in namespaces:
+        for term in terms:
+            cached = _SESSION_CACHE.get(key(ns, term))
+            if cached and now - cached[0] < settings.knowledge_bm25_corpus_ttl_s:
+                found[ns, term] = cached[1:]
+    missing_nss = [ns for ns in namespaces if any((ns, t) not in found for t in terms)]
+    missing_terms = [t for t in terms if any((ns, t) not in found for ns in namespaces)]
+    if missing_nss:
+        params: dict[str, Any] = {
+            "org": org,
+            "nss": missing_nss,
+            "corpora": list(corpora),
+            "terms": [t for t in missing_terms if t],
+        }
+        sql = _SESSION_STATS_SQL
+        floors = {ns: floor_months[ns] for ns in missing_nss if ns in floor_months}
+        if floors:
+            sql += _FLOOR_SQL
+            params.update(floor_ns=list(floors), floor_m=list(floors.values()))
+        rows = await ch.query_all(sql + "GROUP BY namespace, term_hash", params=params)
+        read = {
+            (str(r["namespace"]), str(r["term"])): (
+                int(r["df"] or 0),
+                int(r["turns"] or 0),
+                int(r["length_sum"] or 0),
+            )
+            for r in rows
+        }
+        keep = len(missing_nss) * len(missing_terms) <= _CACHE_MAX
+        for ns in missing_nss:
+            for term in missing_terms:
+                found[ns, term] = read.get((ns, term), (0, 0, 0))
+                if keep and len(term) <= _CACHED_TERM_CHARS:
+                    _remember(_SESSION_CACHE, key(ns, term), (now, *found[ns, term]))
+    turns = sum(found[ns, ""][1] for ns in namespaces)
+    length = sum(found[ns, ""][2] for ns in namespaces)
+    return SessionStats(
+        n=sum(found[ns, ""][0] for ns in namespaces),
+        avgdl=length / turns if turns else 0.0,
+        df={t: sum(found[ns, t][0] for ns in namespaces) for t in terms[1:]},
+    )
+
+
+def rarest(tokens: list[str], stats: SessionStats | None) -> list[str]:
+    """The `MAX_LEXICAL_TOKENS` tokens with the lowest document frequency, ties in query
+    order; without statistics, the first ones in query order."""
+    if stats is None:
+        return tokens[:MAX_LEXICAL_TOKENS]
+    by_rarity = sorted(range(len(tokens)), key=lambda i: (stats.df.get(tokens[i], 0), i))
+    return [tokens[i] for i in by_rarity[:MAX_LEXICAL_TOKENS]]
+
+
 def reset_cache() -> None:
     _CORPUS_CACHE.clear()
     _DF_CACHE.clear()
+    _SESSION_CACHE.clear()
 
 
 __all__: list[str] = [
+    "MAX_LEXICAL_TOKENS",
+    "MAX_STAT_TOKENS",
     "MIN_TOKEN_LEN",
-    "tokenize",
+    "SessionStats",
     "corpus_stats",
     "idfs_for",
     "lexical_stats",
+    "rarest",
     "reset_cache",
+    "session_stats",
+    "tokenize",
 ]

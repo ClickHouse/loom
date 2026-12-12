@@ -1006,6 +1006,7 @@ Health of the code index: indexed head commit, compiler-tier commit, row counts,
 | `chunks_total` | `int` | Live chunks, those carrying a vector, and their ratio (0..1; rows unembedded by design, reference fixtures and `embed_exclude` paths, are outside the denominator). |
 | `chunks_embedded` | `int` | Live chunks that carry an embedding vector. |
 | `embedding_coverage` | `float` | Embedded share of the embeddable chunks (0..1); 1.0 when the counts do not carry it. |
+| `event_coverage` | `EventCoverage \| None` | Whether memories that name this repository's PRs and issues are checked for being out of date, and if not why and who fixes it (`line`); null for a namespace no entry indexes. |
 
 ## `code.map`
 

@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import dataclasses
+import json
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
@@ -24,6 +25,9 @@ from server.memory.app.entity_communities import (
     summarize_communities,
 )
 from server.workers import pass_context
+from server.workers import supervisor as sup
+from server.workers.registry import WorkerSpec
+from tests.unit.supervisor_fake import Passes
 from tests.unit.test_entity_communities_walked import _fused_graph
 
 
@@ -119,12 +123,11 @@ async def test_worker_pass_writes_one_row_per_entity_and_truncates_oversized() -
     )
     assert res.namespaces == 2 and res.rows_written == 3 + 6
     assert res.truncated == {"o/huge": True}
-    table, rows = ch.inserted[0]
-    assert table == "loom.entity_communities"
-    assert {r["entity"] for r in rows} == {"a", "b", "c"}
+    assert {table for table, _rows in ch.inserted} == {"loom.entity_communities"}
+    written = {rows[0]["namespace"]: {r["entity"] for r in rows} for _table, rows in ch.inserted}
+    assert written["small"] == {"a", "b", "c"}
     # huge: six pairs read, the weakest (e5–e6) cut → entities e0..e5
-    _table, huge_rows = ch.inserted[1]
-    assert {r["entity"] for r in huge_rows} == {f"e{i}" for i in range(6)}
+    assert written["huge"] == {f"e{i}" for i in range(6)}
     assert res.per_namespace == {"o/small": 1, "o/huge": 1}
     # the edge scan is current-edges-only and weight-summed
     edge_sql = [q for q, _ in ch.queries if "sum(co_occur)" in q][0]
@@ -226,13 +229,199 @@ async def test_a_failing_namespace_does_not_skip_the_rest_of_the_pass(
     assert ctx.count == 1 and ctx.failures[0][:2] == ("o/a", "RuntimeError")
 
 
+class _CutCH(_FailingCH):
+    """Cancels the pass, as its deadline does, at the edge read of `cut_at`."""
+
+    def __init__(self, cut_at: str = "", fail_ns: str = "", **kw: Any) -> None:
+        super().__init__(fail_ns, "read", **kw)
+        self.cut_at = cut_at
+
+    async def query_all(self, sql, params=None):
+        if "sum(co_occur)" in sql and params["ns"] == self.cut_at:
+            raise asyncio.CancelledError
+        return await super().query_all(sql, params)
+
+    def written(self) -> list[str]:
+        return [rows[0]["namespace"] for _table, rows in self.inserted]
+
+
+async def _pass(passes: Passes, ch: _CutCH) -> None:
+    """One pass as the supervisor runs it; a cut pass still leaves its cursor."""
+    with contextlib.suppress(asyncio.CancelledError):
+        await passes.run(
+            lambda: run_entity_communities(EntityCommunitiesConfig(walked_days=0), ch=ch)
+        )
+
+
+_NAMES = ["a", "b", "c", "d", "e"]
+# The selection is not one sorted list: the walked namespaces follow the opt-ins.
+_SELECTED = [{"org": "o", "namespace": n} for n in ("c", "a", "e", "b", "d")]
+_EDGES = {n: [{"entity_a": f"{n}1", "entity_b": f"{n}2", "w": 1}] for n in _NAMES}
+
+
+@pytest.mark.asyncio
+async def test_a_pass_cut_at_its_deadline_resumes_where_it_stopped() -> None:
+    """A pass cut at its deadline must not start again from the first namespace, or the
+    namespaces late in the order never get communities. The next pass starts at the
+    namespace the cut pass was in and goes to the end, and the walk after that starts at
+    the first, so each is computed once a walk."""
+    passes = Passes("entity_communities")
+    first = _CutCH("c", namespaces=_SELECTED, edges=_EDGES)
+    await _pass(passes, first)
+    assert first.written() == ["a", "b"]
+    second = _CutCH(namespaces=_SELECTED, edges=_EDGES)
+    await _pass(passes, second)
+    assert second.written() == ["c", "d", "e"]
+    # The finished walk leaves no namespace to start after, so a new one that sorts past
+    # the last does not start the next walk at itself.
+    grown = _CutCH(
+        namespaces=[*_SELECTED, {"org": "o", "namespace": "f"}],
+        edges={**_EDGES, "f": [{"entity_a": "f1", "entity_b": "f2", "w": 1}]},
+    )
+    await _pass(passes, grown)
+    assert grown.written() == [*_NAMES, "f"]
+
+
+@pytest.mark.asyncio
+async def test_the_cursor_passes_a_failed_namespace_and_survives_a_retired_one() -> None:
+    """A namespace whose read raises moves the cursor like a finished one, so it cannot hold
+    every later pass at its start. A cursor naming a namespace no longer selected resumes at
+    the next one in order."""
+    passes = Passes("entity_communities")
+    ch = _CutCH("c", fail_ns="b", namespaces=_SELECTED, edges=_EDGES)
+    await _pass(passes, ch)
+    assert ch.written() == ["a"] and json.loads(passes.cursor) == ["o", "b"]
+    ch = _CutCH(namespaces=_SELECTED, edges=_EDGES)
+    await _pass(Passes("entity_communities", cursor=json.dumps(["o", "bb"])), ch)
+    assert ch.written() == ["c", "d", "e"]
+    # Past the last namespace there is nothing left of the walk: a new one starts.
+    ch = _CutCH(namespaces=_SELECTED, edges=_EDGES)
+    await _pass(Passes("entity_communities", cursor=json.dumps(["o", "z"])), ch)
+    assert ch.written() == _NAMES
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cursor", ["not a cursor", "5", '["o"]', '{"org": "o", "ns": "b"}'])
+async def test_a_cursor_that_is_not_an_org_namespace_pair_starts_at_the_first(
+    cursor: str,
+) -> None:
+    """A stored cursor this build cannot read starts the walk at the first namespace instead
+    of failing every pass."""
+    ch = _CutCH(namespaces=_SELECTED, edges=_EDGES)
+    await _pass(Passes("entity_communities", cursor=cursor), ch)
+    assert ch.written() == _NAMES
+
+
+class _SlowCH(_CutCH):
+    """Each namespace's edge read takes 40 s on `clock`."""
+
+    def __init__(self, clock: list[float], **kw: Any) -> None:
+        super().__init__(**kw)
+        self.clock = clock
+
+    async def query_all(self, sql, params=None):
+        if "sum(co_occur)" in sql:
+            self.clock[0] += 40
+        return await super().query_all(sql, params)
+
+
+@pytest.mark.asyncio
+async def test_a_walk_longer_than_the_pass_budget_is_finished_by_passes_marked_behind(
+    monkeypatch,
+) -> None:
+    """A walk that outlasts the pass deadline must not have every pass cut (a cut pass
+    counts as failed), nor wait a whole interval for its rest. A pass starts no namespace
+    once its budget has passed and is marked behind, so the next follows soon, even after
+    a failed namespace the cursor has passed; the pass that reaches the end is not."""
+    clock = [0.0]
+    monkeypatch.setattr(ec, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    passes = Passes("entity_communities")
+    behind: list[tuple[bool, bool]] = []
+
+    async def walk(ch: _SlowCH) -> EntityCommunitiesResult:
+        cfg = EntityCommunitiesConfig(walked_days=0)
+        res = await run_entity_communities(cfg, ch=ch, seconds=90)
+        ctx = pass_context.current()
+        assert ctx is not None
+        behind.append((ctx.behind, ctx.behind_despite_failures))
+        return res
+
+    first = _SlowCH(clock, fail_ns="b", namespaces=_SELECTED, edges=_EDGES)
+    res = await passes.run(lambda: walk(first))
+    # a, b and c start at 0, 40 and 80 s; d would start at 120 s, past the 90 s budget
+    assert first.written() == ["a", "c"] and res.failed == ["o/b"]
+    assert json.loads(passes.cursor) == ["o", "c"]
+    second = _SlowCH(clock, namespaces=_SELECTED, edges=_EDGES)
+    await passes.run(lambda: walk(second))
+    assert second.written() == ["d", "e"]
+    assert behind == [(True, True), (False, False)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fail_ns", ["b", "e"])
+async def test_a_namespace_that_fails_waits_for_the_next_walk_wherever_it_sorts(
+    monkeypatch, fail_ns: str
+) -> None:
+    """In a walk of several passes, a failed namespace waits an interval after the walk
+    ends, in the first pass as in the last. A sooner retry after the last pass would rerun
+    the whole walk at the same short wait every time, since the walk's clean passes reset
+    the failure streak it backs off by. A walk of one pass keeps the sooner retry."""
+    from server.settings import settings
+
+    clock = [0.0]
+    monkeypatch.setattr(ec, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+
+    async def _noop() -> None:
+        pass
+
+    spec = WorkerSpec("entity_communities", 6 * 3600, _noop, behind_interval_seconds=60)
+    waits: list[float] = []
+
+    async def walk(seconds: float | None) -> EntityCommunitiesResult:
+        ch = _SlowCH(clock, fail_ns=fail_ns, namespaces=_SELECTED, edges=_EDGES)
+        res = await run_entity_communities(EntityCommunitiesConfig(walked_days=0), ch, seconds)
+        ctx = pass_context.current()
+        assert ctx is not None
+        waits.append(sup.next_interval_seconds(spec, ctx, partial=bool(ctx.count)))
+        return res
+
+    passes = Passes("entity_communities")
+    # a, b and c in the first pass, d and e in the second
+    await passes.run(lambda: walk(90))
+    await passes.run(lambda: walk(90))
+    assert waits == [60.0, 6 * 3600.0]
+    waits.clear()
+    await Passes("entity_communities").run(lambda: walk(None))
+    assert waits == [settings.worker_partial_retry_s]
+
+
+@pytest.mark.asyncio
+async def test_the_worker_gives_its_pass_three_quarters_of_the_deadline(monkeypatch) -> None:
+    from server.memory.workers import entity_communities as worker
+    from server.workers import registry
+
+    budgets: list[float | None] = []
+
+    async def run(cfg, seconds=None):
+        budgets.append(seconds)
+        return EntityCommunitiesResult()
+
+    monkeypatch.setattr(registry, "pass_deadline_seconds", lambda name: 900.0)
+    monkeypatch.setattr(
+        worker, "record_pass", lambda name: contextlib.nullcontext(SimpleNamespace())
+    )
+    monkeypatch.setattr(worker, "run_entity_communities", run)
+    await worker.run_pass()
+    assert budgets == [675.0]
+
+
 @pytest.mark.asyncio
 async def test_the_worker_outcome_counts_failed_namespaces(monkeypatch) -> None:
     from server.memory.workers import entity_communities as worker
 
     rec = SimpleNamespace()
 
-    async def run(cfg):
+    async def run(cfg, seconds=None):
         return EntityCommunitiesResult(namespaces=1, failed=["o/a"])
 
     monkeypatch.setattr(worker, "record_pass", lambda name: contextlib.nullcontext(rec))

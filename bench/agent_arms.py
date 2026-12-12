@@ -7,27 +7,41 @@ the calls over HTTP with those fields forced, and renders each result as the MCP
 transport renders it for a model (the lean shape), so an arm sees what an MCP client
 sees. A tool outside the arm is refused before anything is sent.
 
-The text probes at the end read refs, memory keys and chunk ids out of the text the
-model read; the treatment proofs and the decomposition count them.
+The text probes read refs, memory keys and chunk ids out of the text the model read;
+the treatment proofs and the decomposition count them.
+
+A shipped arm is Claude Code's own Loom surface instead: the plugin's MCP listing behind
+Claude Code's tool search, served by `McpDispatcher`, and the context the plugin's hooks
+add, which the hook runner gets by running the hooks themselves.
 """
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import functools
 import hashlib
 import json
+import os
 import re
+import shutil
+import signal
+import time
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import httpx
 
 from bench._gate import measurement_fields
 from bench._http import apost
-from bench.agent_loop import ToolOutcome
+from bench.agent_loop import TOOL_SEARCH, ToolOutcome
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport.lean_results import keep_coverage, mcp_op_result
-from server.transport.mcp_op import _purpose
+from server.transport.mcp_op import _purpose, op_of
 from server.transport.mcp_schemas import (
     _shape_schema,
     _strip_blob_fields_from_knowledge,
@@ -229,8 +243,12 @@ def _refused_fields(response: httpx.Response) -> list[str]:
         detail = response.json().get("detail")
     except (ValueError, AttributeError):
         return []
-    errors = detail.get("errors") if isinstance(detail, dict) else detail
-    fields = []
+    return _loc_fields(detail.get("errors") if isinstance(detail, dict) else detail)
+
+
+def _loc_fields(errors: Any) -> list[str]:
+    """The field names of pydantic validation errors' `loc` entries, each once."""
+    fields: list[str] = []
     for err in errors if isinstance(errors, list) else []:
         loc = [p for p in (err.get("loc") or []) if isinstance(p, str) and p != "body"]
         if loc and loc[0] not in fields:
@@ -278,3 +296,580 @@ def hit_kinds(op: str, result: Any) -> Counter[str]:
         key = str(hit.get("memory_key") or "")
         kinds["chunk" if hit.get("source") == "chunk" else key_kind(key)] += 1
     return kinds
+
+
+# ---------------------------------------------------------------- shipped arms
+#
+# A shipped arm is Claude Code's Loom surface: the plugin's MCP listing behind Claude
+# Code's tool search, and the context the plugin's SessionStart and UserPromptSubmit
+# hooks add. Everything Claude Code itself decides (the tool search tool, where the hook
+# context and the MCP instructions sit, the request headers, how a tool result is
+# rendered, the hooks' environment, how a long hook text is cut) is read from a recording
+# of a real Claude Code run, `bench/fixtures/claude_code_request.json`
+# (`bench/record_claude_code_request.py`).
+
+REPO = Path(__file__).resolve().parents[1]
+FIXTURE_PATH = REPO / "bench" / "fixtures" / "claude_code_request.json"
+PLUGIN_ROOT = REPO / "integrations" / "claude-code-plugin"
+# Names no tool: whether the model reaches for Loom is what the shipped arms measure.
+SHIPPED_SYSTEM_PROMPT = (
+    "Answer the user's question in one or two sentences. If you do not know, say that "
+    "you do not know."
+)
+WRITE_REFUSAL = "This session is read-only: nothing was saved."
+TOOL_SEARCH_DESCRIPTION_CHARS = 4096  # the part of a description a keyword search reads
+EVENT_TIMEOUT_S = {"SessionStart": 600.0, "UserPromptSubmit": 30.0}  # Claude Code's defaults
+HOOK_PREVIEW_CHARS = 10_000  # Claude Code shows a longer hook text as a preview
+HOOK_PREVIEW_KEPT = 2_000  # the preview's length, ended at a newline past half of it
+# Variables Claude Code gave the hooks that the runner leaves out: a secret and process
+# handles of the recorded Claude Code process, which no other run can reuse.
+HOOK_VARIABLES_LEFT_OUT = frozenset(
+    {
+        "CLAUDE_CODE_MESSAGING_TOKEN",
+        "CLAUDE_CODE_MESSAGING_SOCKET",
+        "CLAUDE_CODE_CHILD_NOTES_DIR",
+        "CLAUDE_PID",
+    }
+)
+# Fields the shipped dispatcher sets on every call whose op reads them.
+SHIPPED_FORCED = ("namespace", "namespace_scope")
+
+
+@functools.cache
+def claude_code() -> dict[str, Any]:
+    """The recorded Claude Code request (read once)."""
+    data: dict[str, Any] = json.loads(FIXTURE_PATH.read_text())
+    return data
+
+
+def fixture_sha256() -> str:
+    return hashlib.sha256(FIXTURE_PATH.read_bytes()).hexdigest()
+
+
+def anthropic_tools(descriptors: Sequence[Mapping[str, Any]], prefix: str) -> list[dict[str, Any]]:
+    """MCP descriptors as Claude Code sends them: the prefixed name, the description, the
+    input schema, and `defer_loading` unless the server marks the tool to load upfront."""
+    tools = []
+    for d in descriptors:
+        tool: dict[str, Any] = {
+            "name": prefix + str(d["name"]),
+            "description": str(d.get("description") or ""),
+            "input_schema": d.get("inputSchema") or {"type": "object", "properties": {}},
+        }
+        if not (d.get("_meta") or {}).get("anthropic/alwaysLoad"):
+            tool["defer_loading"] = True
+        tools.append(tool)
+    return tools
+
+
+@dataclass(frozen=True)
+class Listing:
+    """A shipped arm's Loom tools, in the form Claude Code sends them."""
+
+    tools: list[dict[str, Any]]
+    instructions: str = ""  # the initialize result's instructions ("" offline)
+
+    @property
+    def tool_hashes(self) -> dict[str, str]:
+        """Tool name -> sha256 of the tool: the plan's `listing_tools`."""
+        return {
+            t["name"]: hashlib.sha256(canonical_json(t).encode()).hexdigest() for t in self.tools
+        }
+
+    @property
+    def sha256(self) -> str:
+        return tools_sha256(self.tools)
+
+    def with_tool(self, op_name: str) -> Listing:
+        """The same listing plus one op's listed descriptor, deferred."""
+        added = anthropic_tools([listed_descriptor(op_name)], claude_code()["tool_prefix"])
+        return Listing([*self.tools, *added], self.instructions)
+
+    def offered(self) -> list[dict[str, Any]]:
+        """The tools of the first request: the tool search tool, the tools the server marks
+        to load upfront, and Claude Code's placeholder that keeps deferred loading on."""
+        request = claude_code()["request"]
+        upfront = [t for t in self.tools if not t.get("defer_loading")]
+        return [request["tool_search_tool"], *upfront, request["placeholder_tool"]]
+
+    def deferred_names(self) -> list[str]:
+        return [t["name"] for t in self.tools if t.get("defer_loading")]
+
+
+def listing_diff(planned: Mapping[str, str], live: Mapping[str, str]) -> str:
+    """Which tools moved between two `tool_hashes` maps, "" when they are equal."""
+    prefix = claude_code()["tool_prefix"]
+    parts = [
+        (word, sorted(n.removeprefix(prefix) for n in names))
+        for word, names in (
+            ("changed", [n for n in planned.keys() & live.keys() if planned[n] != live[n]]),
+            ("added", live.keys() - planned.keys()),
+            ("removed", planned.keys() - live.keys()),
+        )
+    ]
+    return ", ".join(f"{word} {', '.join(names)}" for word, names in parts if names)
+
+
+def plugin_descriptors() -> list[dict[str, Any]]:
+    """The MCP `tools/list` this checkout's server answers the plugin with, built without a
+    server. It reads the server's settings, so it needs the server's env file
+    (LOOM_ENV_FILE)."""
+    from server.transport.mcp_schemas import set_tool_loading
+    from server.transport.mcp_tools import _tools_descriptor
+
+    def build() -> list[dict[str, Any]]:
+        set_tool_loading("on-demand")  # a new thread's context: the setting does not leak
+        return asyncio.run(_tools_descriptor(schema_profile="plugin", toolset="coding"))
+
+    # A thread of its own, so a caller inside an event loop (a paid run's plan check) can
+    # build it too.
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(build).result()
+
+
+def render_listing_offline() -> Listing:
+    """The plugin listing as Claude Code would send it, built without a server."""
+    return Listing(anthropic_tools(plugin_descriptors(), claude_code()["tool_prefix"]))
+
+
+def tool_search_result(args: Mapping[str, Any], tools: Sequence[Mapping[str, Any]]) -> ToolOutcome:
+    """Claude Code's tool search over the deferred tools. `select:a,b` names tools, with or
+    without the MCP prefix; any other query ranks the tools by its words found in the
+    name, then in the first 4,096 characters of the description. Found tools come back
+    as `tool_reference` blocks and are loaded for the next request; nothing found is the
+    recorded no-match text, which Claude Code does not mark as an error."""
+    recorded = claude_code()
+    prefix = recorded["tool_prefix"]
+    query = str(args.get("query") or "").strip()
+    by_name = {str(t["name"]): t for t in tools}
+    if query.startswith("select:"):
+        wanted = [n.strip() for n in query.removeprefix("select:").split(",") if n.strip()]
+        hits = [by_name.get(n) or by_name.get(prefix + n) for n in wanted]
+        found = [t for t in hits if t]
+        kind = "select"
+    else:
+        words = re.findall(r"\w+", query.lower())
+
+        def score(t: Mapping[str, Any]) -> tuple[int, int]:
+            name = str(t["name"]).lower()
+            text = str(t.get("description") or "")[:TOOL_SEARCH_DESCRIPTION_CHARS].lower()
+            return sum(w in name for w in words), sum(w in text for w in words)
+
+        found = sorted((t for t in tools if any(score(t))), key=score, reverse=True)
+        found = found[: _max_results(args.get("max_results"))]
+        kind = "keyword"
+    trace = {"tool_search": kind, "found": len(found)}
+    if not found:
+        return ToolOutcome(recorded["tool_search"]["no_match_text"], is_error=False, trace=trace)
+    references = [{"type": "tool_reference", "tool_name": t["name"]} for t in found]
+    return ToolOutcome(
+        references,
+        is_error=False,
+        loads=[dict(t) for t in found],
+        note=recorded["tool_search"]["loaded_note"],
+        trace=trace,
+    )
+
+
+def _max_results(value: Any) -> int:
+    schema = claude_code()["request"]["tool_search_tool"]["input_schema"]
+    default = int(schema["properties"]["max_results"].get("default", 5))
+    try:
+        return max(1, int(value)) if value is not None else default
+    except (TypeError, ValueError):
+        return default
+
+
+def as_claude_code_json(value: Any) -> str:
+    """Compact JSON as Claude Code writes an MCP result for the model: JavaScript's
+    `JSON.stringify`, which prints a whole float without its `.0`."""
+    return json.dumps(_js_numbers(value), separators=(",", ":"), ensure_ascii=False)
+
+
+def _js_numbers(value: Any) -> Any:
+    if isinstance(value, float) and value.is_integer() and abs(value) < 1e21:
+        return int(value)
+    if isinstance(value, dict):
+        return {k: _js_numbers(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_js_numbers(v) for v in value]
+    return value
+
+
+class McpError(Exception):
+    """A JSON-RPC error answer."""
+
+
+class McpSession:
+    """One MCP connection to the plugin endpoint, opened as Claude Code opens it."""
+
+    def __init__(self, client: httpx.AsyncClient, base_url: str, token: str, *, name: str) -> None:
+        self.client = client
+        recorded = claude_code()["mcp"]
+        self.url = f"{base_url.rstrip('/')}/mcp?{recorded['endpoint_query']}"
+        # The plugin's own headers (its loading header and the tool-call headers).
+        self.plugin_headers = {
+            k: v for k, v in recorded["headers"].items() if k.lower().startswith("x-loom-")
+        }
+        self.token = token
+        self.name = name  # clientInfo.name: the server reads it as the caller's agent
+        self.session_id = ""
+        self.instructions = ""
+        self._next_id = 0
+
+    async def open(self) -> str:
+        """`initialize` (keeping the Mcp-Session-Id) and `notifications/initialized`;
+        returns the server's instructions."""
+        params = dict(claude_code()["mcp"]["initialize"])
+        params["clientInfo"] = {**params["clientInfo"], "name": self.name}
+        result = await self.rpc("initialize", params)
+        self.instructions = str(result.get("instructions") or "")
+        await self._post({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        return self.instructions
+
+    async def rpc(self, method: str, params: Mapping[str, Any]) -> dict[str, Any]:
+        self._next_id += 1
+        answer = await self._post(
+            {"jsonrpc": "2.0", "id": self._next_id, "method": method, "params": dict(params)}
+        )
+        if "error" in answer:
+            error = answer["error"] or {}
+            raise McpError(f"{error.get('code')}: {error.get('message')}")
+        result: dict[str, Any] = answer.get("result") or {}
+        return result
+
+    async def list_tools(self) -> list[dict[str, Any]]:
+        descriptors: list[dict[str, Any]] = []
+        cursor = None
+        while True:
+            page = await self.rpc("tools/list", {"cursor": cursor} if cursor else {})
+            descriptors += page.get("tools") or []
+            cursor = page.get("nextCursor")
+            if not cursor:
+                return descriptors
+
+    async def close(self) -> None:
+        """End the session with `DELETE`, as the Streamable HTTP transport lets a client
+        do, so the server closes the session's run now instead of when it goes idle."""
+        if self.session_id:
+            with contextlib.suppress(httpx.HTTPError):
+                await self.client.delete(self.url, headers=self._headers(), timeout=30.0)
+
+    def _headers(self) -> dict[str, str]:
+        headers = {
+            **self.plugin_headers,
+            "Accept": "application/json, text/event-stream",
+            "Authorization": f"Bearer {self.token}",
+        }
+        if self.session_id:
+            headers["Mcp-Session-Id"] = self.session_id
+            headers["MCP-Protocol-Version"] = claude_code()["mcp"]["initialize"]["protocolVersion"]
+        return headers
+
+    async def _post(self, message: Mapping[str, Any]) -> dict[str, Any]:
+        r = await self.client.post(
+            self.url, json=dict(message), headers=self._headers(), timeout=120.0
+        )
+        r.raise_for_status()
+        self.session_id = r.headers.get("mcp-session-id") or self.session_id
+        if not r.content:
+            return {}
+        if r.headers.get("content-type", "").startswith("text/event-stream"):
+            data = [line[5:].strip() for line in r.text.splitlines() if line.startswith("data:")]
+            return json.loads(data[-1]) if data else {}
+        answer: dict[str, Any] = r.json()
+        return answer
+
+
+async def fetch_listing(session: McpSession) -> Listing:
+    """The live plugin listing: `initialize`, then every page of `tools/list`."""
+    instructions = await session.open()
+    tools = anthropic_tools(await session.list_tools(), claude_code()["tool_prefix"])
+    return Listing(tools, instructions)
+
+
+class McpDispatcher:
+    """Serves a shipped arm's Loom calls over MCP, as Claude Code does. Never raises.
+
+    A write is refused before anything is sent: it would land in the item's namespace and
+    change what later arms read. Every op that reads `namespace` or `namespace_scope` gets
+    the item's namespace and `this`, which is what a token whose default namespace is the
+    item's would get, without minting a token per item."""
+
+    def __init__(self, session: McpSession, *, namespace: str) -> None:
+        self.session = session
+        self.namespace = namespace
+        self.writes_refused = 0
+
+    async def call(self, name: str, args: dict[str, Any]) -> ToolOutcome:
+        tool = name.removeprefix(claude_code()["tool_prefix"])
+        op, target = op_of({"params": {"name": tool, "arguments": args}})
+        op_name = op.name if op else ""
+        trace: dict[str, Any] = {}
+        if op is not None and not op.read_only:
+            self.writes_refused += 1
+            trace["write_refused"] = True
+            return ToolOutcome(WRITE_REFUSAL, is_error=True, op=op_name, trace=trace)
+        sent = dict(args)
+        forced_fields: list[str] = []
+        # The server reads an empty `arguments` as none; a `loom_op` whose `arguments` is
+        # any other non-object goes as sent, and the server refuses it.
+        target = target or {}
+        if op is not None and isinstance(target, dict):
+            forced = self._forced(op, target, trace)
+            forced_fields = [f for f in SHIPPED_FORCED if f in op.input_model.model_fields]
+            if tool == "loom_op":
+                sent["arguments"] = forced
+            else:
+                sent = forced
+        try:
+            result = await self.session.rpc("tools/call", {"name": tool, "arguments": sent})
+        except McpError as e:
+            return self._error(op_name, "jsonrpc", str(e), trace)
+        except httpx.HTTPStatusError as e:
+            return self._error(op_name, str(e.response.status_code), e.response.text, trace)
+        except (httpx.HTTPError, ValueError) as e:
+            return self._error(op_name, "transport", f"{type(e).__name__}: {e}", trace)
+        structured = result.get("structuredContent")
+        if result.get("isError") or structured is None:
+            text = "\n".join(
+                str(c.get("text") or "")
+                for c in result.get("content") or []
+                if c.get("type") == "text"
+            )
+            if result.get("isError"):
+                # A validation refusal names its fields; one the dispatcher forced is the
+                # harness's fault, never the model's.
+                errors = structured.get("errors") if isinstance(structured, dict) else None
+                trace["refused_fields"] = _loc_fields(errors)
+                trace["forced_field_refused"] = bool(
+                    set(trace["refused_fields"]) & set(forced_fields)
+                )
+                return self._error(op_name, "isError", text, trace)
+            return ToolOutcome(text, is_error=False, op=op_name, trace=trace)
+        return ToolOutcome(as_claude_code_json(structured), is_error=False, op=op_name, trace=trace)
+
+    def _forced(self, op: Any, target: Mapping[str, Any], trace: dict[str, Any]) -> dict[str, Any]:
+        fields = op.input_model.model_fields
+        forced = dict(target)
+        if "namespace" in fields:
+            if target.get("namespace") not in (None, self.namespace):
+                trace["namespace_overridden"] = True
+            forced["namespace"] = self.namespace
+        if "namespace_scope" in fields:
+            forced["namespace_scope"] = "this"
+        return forced
+
+    def _error(self, op: str, code: str, text: str, trace: dict[str, Any]) -> ToolOutcome:
+        excerpt = text[:ERROR_EXCERPT_CHARS]
+        trace.update(error_code=code, excerpt=excerpt)
+        return ToolOutcome(excerpt or f"{op or 'call'} failed", is_error=True, op=op, trace=trace)
+
+
+class ShippedDispatcher:
+    """Claude Code's client side: `ToolSearch` is answered here, every other call goes to
+    Loom over MCP."""
+
+    def __init__(self, mcp: McpDispatcher, listing: Listing) -> None:
+        self.mcp = mcp
+        self.listing = listing
+
+    async def call(self, name: str, args: dict[str, Any]) -> ToolOutcome:
+        if name == TOOL_SEARCH:
+            return tool_search_result(
+                args, [t for t in self.listing.tools if t.get("defer_loading")]
+            )
+        return await self.mcp.call(name, args)
+
+
+def context_message(*, primer: str, listing: Listing, recall: str) -> dict[str, Any]:
+    """The message Claude Code sends after the question, with only its Loom parts (the
+    SessionStart context, the deferred tool names, the MCP instructions and the
+    UserPromptSubmit context) in the recorded order and wrapping; an empty part is left
+    out, as Claude Code leaves out a hook that printed nothing."""
+    recorded = claude_code()["context_message"]
+    deferred = next(s for s in recorded["sections"] if s["kind"] == "deferred_tools")
+    texts = {
+        "session_start": primer,
+        # Claude Code lists the deferred tools by name, in sorted order.
+        "deferred_tools": deferred["joiner"].join(sorted(listing.deferred_names())),
+        "mcp_instructions": listing.instructions,
+        "prompt_submit": recall,
+    }
+    parts = [
+        s["prefix"] + texts[s["kind"]]
+        for s in recorded["sections"]
+        if s["kind"] in texts and texts[s["kind"]]
+    ]
+    return {
+        "role": recorded["role"],
+        "content": [{"type": "text", "text": recorded["joiner"].join(parts)}],
+    }
+
+
+# ---------------------------------------------------------------- hook runner
+
+
+@dataclass(frozen=True)
+class HookEnv:
+    home: Path  # a fresh, empty developer machine per question
+    base_url: str
+    token: str
+    org: str
+    namespace: str
+    agent: str  # the harness's writer label (LOOM_AGENT)
+    session_id: str
+
+    @property
+    def work(self) -> Path:
+        """The project folder Claude Code runs in; its name is the primer's project."""
+        return self.home / "work"
+
+
+@dataclass
+class HookOutput:
+    text: str = ""
+    ms: int = 0
+    timed_out: bool = False
+    previewed: bool = False  # longer than Claude Code shows whole (HOOK_PREVIEW_CHARS)
+
+
+def fresh_home(root: Path, name: str) -> Path:
+    home = root / name
+    shutil.rmtree(home, ignore_errors=True)
+    for folder in (home / "work", home / "tmp"):
+        folder.mkdir(parents=True)
+    return home
+
+
+def hook_commands(event: str) -> list[tuple[list[str], float]]:
+    """The command lines `hooks/hooks.json` registers for `event`, read now, so a hook the
+    plugin adds reaches the bench unchanged; each with its timeout."""
+    spec = json.loads((PLUGIN_ROOT / "hooks" / "hooks.json").read_text())
+    commands = []
+    for entry in spec["hooks"].get(event, []):
+        for hook in entry["hooks"]:
+            argv = (
+                [hook["command"], *hook["args"]]
+                if "args" in hook
+                else ["sh", "-c", hook["command"]]
+            )
+            argv = [a.replace("${CLAUDE_PLUGIN_ROOT}", str(PLUGIN_ROOT)) for a in argv]
+            commands.append((argv, float(hook.get("timeout") or EVENT_TIMEOUT_S[event])))
+    return commands
+
+
+def hook_variables(env: HookEnv, event: str) -> dict[str, str]:
+    """What the hooks of `event` start with: the variables Claude Code gave them in the
+    recording (paths moved into this home, the session id replaced), then the bench's
+    own. Nothing else: in particular no Anthropic key."""
+    fill = {
+        "<home>": str(env.home),
+        "<plugin_root>": str(PLUGIN_ROOT),
+        "<session_id>": env.session_id,
+    }
+    variables = {}
+    for name, value in claude_code()["hooks"][event]["values"].items():
+        for marker, real in fill.items():
+            value = value.replace(marker, real)
+        variables[name] = value
+        if value.startswith(str(env.home)):  # Claude Code creates these before a hook runs
+            folder = Path(value).parent if name.endswith("_FILE") else Path(value)
+            folder.mkdir(parents=True, exist_ok=True)
+    return {
+        **variables,
+        "PATH": os.environ.get("PATH", ""),
+        "HOME": str(env.home),
+        "TMPDIR": str(env.home / "tmp"),
+        "LOOM_BASE_URL": env.base_url,
+        "LOOM_API_KEY": env.token,
+        "LOOM_ORG": env.org,
+        "LOOM_NAMESPACE": env.namespace,
+        "LOOM_AGENT": env.agent,
+        "LOOM_CLIENT": "claude-code",
+        "LOOM_RUN_LEDGER": "off",  # the run ledger hook writes; off, it does nothing
+    }
+
+
+def hook_text(stdout: str) -> str:
+    """The context a hook's stdout adds: `hookSpecificOutput.additionalContext` of a JSON
+    answer (a `systemMessage` is shown to the person, never to the model), else the text."""
+    text = stdout.strip()
+    try:
+        answer = json.loads(text)
+    except ValueError:
+        return text
+    if not isinstance(answer, dict):
+        return text
+    return str((answer.get("hookSpecificOutput") or {}).get("additionalContext") or "")
+
+
+async def run_event(
+    env: HookEnv, event: str, payload: Mapping[str, Any], sem: asyncio.Semaphore
+) -> HookOutput:
+    """Run every hook registered for `event` side by side, as Claude Code does, and join
+    their texts in registration order. A hook past its timeout is killed and adds nothing."""
+    variables = hook_variables(env, event)
+    body = json.dumps({"session_id": env.session_id, "cwd": str(env.work), **payload}).encode()
+    start = time.perf_counter()
+    async with sem:
+        outs = await asyncio.gather(
+            *(
+                _run_hook(argv, timeout, variables, env.work, body)
+                for argv, timeout in hook_commands(event)
+            )
+        )
+    texts = [t for t, _ in outs if t]
+    return HookOutput(
+        text="\n".join(hook_preview(t, env, event) for t in texts),
+        ms=round((time.perf_counter() - start) * 1000),
+        timed_out=any(late for _, late in outs),
+        previewed=any(len(t) > HOOK_PREVIEW_CHARS for t in texts),
+    )
+
+
+def hook_preview(text: str, env: HookEnv, event: str) -> str:
+    """One hook's text as Claude Code shows it: whole up to HOOK_PREVIEW_CHARS, else the
+    recorded pointer to the file it saved the text in, then the text's first
+    HOOK_PREVIEW_KEPT characters, ended at the last newline when that is past half."""
+    if len(text) <= HOOK_PREVIEW_CHARS:
+        return text
+    recorded = claude_code()["hook_preview"]
+    kept = text[:HOOK_PREVIEW_KEPT]
+    newline = kept.rfind("\n")
+    if newline > HOOK_PREVIEW_KEPT // 2:
+        kept = kept[:newline]
+    fill = {
+        "<size>": f"{len(text) / 1024:.1f}KB",
+        "<home>": str(env.home),
+        "<project>": re.sub(r"[^A-Za-z0-9]", "-", os.path.realpath(env.work)),
+        "<session_id>": env.session_id,
+        "<event>": event,
+    }
+    head = str(recorded["head"])
+    for marker, real in fill.items():
+        head = head.replace(marker, real)
+    return f"{head}{kept}{recorded['closing']}"
+
+
+async def _run_hook(
+    argv: list[str], limit_s: float, variables: Mapping[str, str], cwd: Path, body: bytes
+) -> tuple[str, bool]:
+    proc = await asyncio.create_subprocess_exec(
+        *argv,
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+        env=dict(variables),
+        cwd=cwd,
+        start_new_session=True,  # its own process group, so a timeout ends its children too
+    )
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(body), limit_s)
+    except TimeoutError:
+        # A child still holding stdout would keep the wait open: end the whole group.
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        await proc.wait()
+        return "", True
+    return hook_text(out.decode("utf-8", "replace")), False

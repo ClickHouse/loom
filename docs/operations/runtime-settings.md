@@ -143,6 +143,22 @@ curl -s "$LOOM_BASE_URL/v1/admin/settings.set" -H "Authorization: Bearer $TOKEN"
 has `agent.deployment.settings()`, `set_setting(name, value, expected=...)`,
 `reset_setting(name, expected=...)` and `setting_history(name)`.
 
+## Settings out-of-date checks depend on
+
+Out-of-date checks compare a memory that calls a PR or issue unfinished with the item's
+state in the PR-history mirror. Three settings decide whether they can run:
+
+- `code_pr_history_enabled` (off by default): without the merged-PR history no memory is
+  checked.
+- `memory_code_links_enabled`: the link worker keeps the PRs and issues each memory names,
+  so with it off no memory is checked.
+- `code_gh_items_enabled`: without the issue and PR mirror only merged PRs are checked,
+  not closed issues or PRs closed without merging.
+
+`code.index_status` reports each repository's coverage as `event_coverage`, and
+`/v1/health` and `loom doctor` list the `out_of_date_checks_<cause>` problems
+([monitoring](monitoring.md)).
+
 ## During a rolling upgrade
 
 A build that does not have a setting, does not read it live, or whose field refuses the

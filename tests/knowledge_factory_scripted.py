@@ -924,6 +924,10 @@ class ScriptedLoom:
         if accept and who["sa"]:
             # A person accepts a proposal: the role alone does not admit a service account.
             return 403, refusal("AUTH_INSUFFICIENT")
+        admitted = "memory.proposal_decide" in self.wrong
+        if not admitted and self.role(who, body["namespace"]) < RANK["admin"]:
+            # No namespace here is a writer's own, where it would decide its captures.
+            return 403, refusal("AUTH_INSUFFICIENT")
         results = []
         for key, row in self.state["rows"].items():
             name = row["memory_key"]
@@ -1019,6 +1023,12 @@ class ScriptedLoom:
     def on_grants_create(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
         self.state["grants"].setdefault(body["namespace"], {})[body["subject"]] = body["role"]
         return 200, {name: body[name] for name in ("org", "namespace", "subject", "role")}
+
+    def on_grants_revoke(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
+        """The subject's grant on the namespace goes; `revoked` says whether it held one."""
+        held = self.state["grants"].get(body["namespace"], {}).pop(body["subject"], None)
+        at = "2000-01-01T00:00:00Z" if held else None
+        return 200, {"revoked": held is not None, "revoked_at": at}
 
     # ---- reports -----------------------------------------------------------------------
 

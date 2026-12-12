@@ -3,11 +3,15 @@
 //
 //   Stop        → write the note after each assistant turn (deduped)
 //   PreCompact  → write it right before the context window is dropped
+//   SessionEnd  → write it when the session ended inside a turn just now (a
+//                 turn limit, a signal, a failed request), which had no
+//                 Stop; nothing otherwise
 //
 // One `working_memory.set` per project (block `session:<project>`, agent
 // scope): the goal (first prompt), the working tree (`git status --short
-// --branch`), the files edited this session (from the transcript), and the
-// last assistant text. `context.pack` loads working memory FIRST in the
+// --branch`), the files edited this session (from the transcript), the last
+// check the session ran with its result, and the last assistant text.
+// `context.pack` loads working memory FIRST in the
 // SessionStart primer, and Claude Code fires SessionStart again after a
 // compaction (`source: "compact"`) and on resume, so the note the hook wrote
 // a moment before the drop is the first thing the agent reads after it.
@@ -31,12 +35,14 @@ import {
   scheduleExit,
 } from "../lib/loom-client.mjs";
 import { lastAssistantText, sessionRunId } from "../lib/run-hook.mjs";
+import { lastCheck } from "../lib/session-brief.mjs";
 import { readJsonFile, sessionStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
-import { TAIL_BYTES, parseLines, readHeadTail } from "../lib/transcript.mjs";
+import { TAIL_BYTES, parseLines, readHeadTail, readTail } from "../lib/transcript.mjs";
 import { firstUser, lastAssistant, readJournal } from "../lib/turn-journal.mjs";
 import {
   buildSessionState,
   editedFiles,
+  endedInsideTurn,
   firstUserPrompt,
   parseGitStatus,
   scratchpadAppendBody,
@@ -54,7 +60,7 @@ const SCRATCHPAD = envSwitch("LOOM_PLUGIN_SCRATCHPAD", false);
 const HEAD_BYTES = 256 * 1024;
 
 function gitStatus(cwd) {
-  return parseGitStatus(git(["status", "--short", "--branch"], cwd, { raw: true }));
+  return parseGitStatus(git(["--no-optional-locks", "status", "--short", "--branch"], cwd, { raw: true }));
 }
 
 async function main() {
@@ -75,6 +81,14 @@ async function main() {
     scheduleExit(0);
     return;
   }
+  // The transcript's last MiB: it reaches the session's end unbroken.
+  const tail = transcript ? parseLines(readTail(transcript)) : [];
+  // Asked before the scope and git: a session that did not end inside a turn
+  // just now costs that read and nothing else.
+  if (event === "SessionEnd" && !endedInsideTurn(tail)) {
+    scheduleExit(0);
+    return;
+  }
 
   const cwd = String(payload.cwd || process.cwd());
   const scope = resolveScope(cwd);
@@ -88,6 +102,9 @@ async function main() {
     goal: firstUserPrompt(objs) || firstUser(journal),
     files: editedFiles(objs),
     git: gitStatus(cwd),
+    // From the tail alone: a run in the head of a long transcript has the
+    // unread middle after it.
+    check: lastCheck(tail),
     lastText,
     cwd,
     reason: event,

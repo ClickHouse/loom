@@ -2,8 +2,11 @@
 
 One httpx.MockTransport serves both. The Loom side keeps what each namespace was sent and
 answers every op the stage calls; `cost.summary` reports each op at the count it received,
-so an item's charge settles. The Anthropic side scripts the agent (it calls every search
-tool its arm has, then answers), the official judge (yes when the answer says RIGHT), the
+so an item's charge settles. Its MCP endpoint serves the shipped arms: the plugin listing
+this checkout builds, and `loom_search` / `loom_conversation_search` answered with the
+namespace's turns. The Anthropic side scripts the agent (an isolated arm calls every
+search tool it has, then answers; a shipped arm selects `loom_search` with tool search,
+calls it, then answers), the official judge (yes when the answer says RIGHT), the
 full-history reader and the token counter. `log` keeps every request in order, so a test
 reads what was sent and when.
 """
@@ -21,6 +24,8 @@ from typing import Any
 
 import httpx
 
+from bench.agent_arms import claude_code, plugin_descriptors
+from bench.agent_loop import TOOL_SEARCH
 from bench.raw_sessions import DatasetItem, JudgeOut, Question, Thread, Turn
 from server.operations.registry import OPERATIONS_BY_NAME
 
@@ -35,6 +40,8 @@ CLAIMS = {
 MEMORY_SEARCH = OPERATIONS_BY_NAME["memory.search"].mcp_tool_name
 CONVERSATION_SEARCH = OPERATIONS_BY_NAME["conversation.search"].mcp_tool_name
 JUDGE_MARK = "Answer yes or no only."
+MCP_INSTRUCTIONS = "`loom_search` recalls saved memory."
+MCP_SESSION = "mcp-session-1"
 # Latencies in the yielding world.
 MODEL_CALL_S = 0.005
 EXTRACTION_CALL_S = 0.05
@@ -98,7 +105,9 @@ class FakeAdapter:
     prefix: str = "lme"
     writer_agent: str = "lme-bench"
     ingest_sequential: bool = False
-    questions_per_namespace: int = 1
+    scale: str = ""
+    gate_kind: str = "majority"
+    margin_pp: float | None = -3.0
     expectations: Mapping[str, str] = field(
         default_factory=lambda: {"single-session-user": "raw>=extracted"}
     )
@@ -157,6 +166,10 @@ class FakeWorld:
         self.wrong_arms = set(wrong_arms)  # arms whose agent answers MISS
         self.server_model = server_model
         self.yields = yields  # each request yields to the event loop, as a network call does
+        self.mcp_errors: set[str] = set()  # MCP tools that answer isError
+        self.mcp_refused: dict[str, str] = {}  # MCP tool -> the field its validation refuses
+        self.anthropic_headers: list[dict[str, str]] = []
+        self.refuse_tool_references = False  # count_tokens answers 400 to a tool_reference
 
     def transport(self) -> httpx.MockTransport:
         return httpx.MockTransport(self.handle_async if self.yields else self.handle)
@@ -178,6 +191,8 @@ class FakeWorld:
     def handle(self, request: httpx.Request) -> httpx.Response:
         if request.url.host == "api.anthropic.com":
             return self._anthropic(request)
+        if request.url.path == "/mcp":
+            return self._mcp(request)
         if request.method == "GET":
             self.log.append(("health", {}))
             return httpx.Response(200, json={"status": "ok"})
@@ -274,20 +289,77 @@ class FakeWorld:
         self.erased += json.loads(body["scope_value"])["namespaces"]
         return {"request_id": f"er-{len(self.erased)}"}
 
+    # ------------------------------------------------------------ MCP (shipped arms)
+
+    def _mcp(self, request: httpx.Request) -> httpx.Response:
+        if request.method == "DELETE":
+            self.log.append(("mcp.delete", {"session": request.headers.get("mcp-session-id")}))
+            return httpx.Response(200)
+        message = json.loads(request.content)
+        method, params = message["method"], message.get("params") or {}
+        self.log.append((f"mcp.{method}", {"headers": dict(request.headers), "params": params}))
+        if "id" not in message:  # a notification
+            return httpx.Response(202)
+        if method == "initialize":
+            result: dict[str, Any] = {"protocolVersion": params["protocolVersion"]}
+            result["instructions"] = MCP_INSTRUCTIONS
+            headers = {"Mcp-Session-Id": MCP_SESSION}
+        elif method == "tools/list":
+            result, headers = {"tools": plugin_descriptors()}, {}
+        else:
+            result, headers = self._mcp_call(params["name"], params["arguments"]), {}
+        answer = {"jsonrpc": "2.0", "id": message["id"], "result": result}
+        # Streamable HTTP answers a request as one server-sent event.
+        body = f"event: message\ndata: {json.dumps(answer)}\n\n"
+        return httpx.Response(
+            200, text=body, headers={**headers, "content-type": "text/event-stream"}
+        )
+
+    def _mcp_call(self, tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        if tool in self.mcp_errors:
+            return {"content": [{"type": "text", "text": f"{tool} failed"}], "isError": True}
+        if tool in self.mcp_refused:
+            # The server's answer to arguments that failed validation (`arg_feedback`).
+            field = self.mcp_refused[tool]
+            error = {"type": "literal_error", "loc": [field], "msg": "Input should be 'this'"}
+            data = {"code": "VALIDATION_FAILED", "errors": [error]}
+            text = f"{tool}: invalid arguments.\n{field}: Input should be 'this'"
+            return {
+                "content": [{"type": "text", "text": text}],
+                "isError": True,
+                "structuredContent": data,
+            }
+        op = "conversation.search" if tool == CONVERSATION_SEARCH else "search.query"
+        self.received[args["namespace"]][op] += 1
+        hits = self._conversation_search({"namespace": args["namespace"], "top_k": 5})["hits"]
+        turns = [{"ref": h["ref"], "said": h["content"]} for h in hits]
+        found = {"conversations": {"results": turns}, "retrieval_confidence": 1.0}
+        return {"content": [{"type": "text", "text": "found"}], "structuredContent": found}
+
     # ------------------------------------------------------------ Anthropic
 
     def _anthropic(self, request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
+        self.anthropic_headers.append(dict(request.headers))
         if request.url.path.endswith("/count_tokens"):
             self.log.append(("anthropic.count_tokens", body))
+            if self.refuse_tool_references and "tool_reference" in json.dumps(body):
+                error = {"type": "invalid_request_error", "message": "unknown block type"}
+                return httpx.Response(400, json={"type": "error", "error": error})
             return httpx.Response(200, json={"input_tokens": 1500})
         self.log.append(("anthropic.messages", body))
         usage = {"input_tokens": 2000, "output_tokens": 40}
-        if "tools" not in body:  # the judge or the full-history reader
+        if "tools" not in body:  # a judge or the full-history reader
             prompt = str(body["messages"][0]["content"])
             text = ("yes" if "RIGHT" in prompt else "no") if JUDGE_MARK in prompt else "RIGHT"
+            if "RUBRIC CRITERION" in prompt:  # BEAM's rubric judge
+                text = json.dumps({"score": 1.0 if "RIGHT" in prompt else 0.0})
+            elif "REFERENCE:" in prompt:  # BEAM's event-order alignment
+                text = '{"order": [1, 2], "extra": 0}'
             return _reply([{"type": "text", "text": text}], usage)
         names = {t["name"] for t in body["tools"]}
+        if TOOL_SEARCH in names:
+            return _shipped_turn(body, usage)
         if len(body["messages"]) == 1:
             uses = [
                 {"type": "tool_use", "id": f"u{i}", "name": name, "input": {"query": "tea"}}
@@ -297,6 +369,19 @@ class FakeWorld:
         arm = "extracted" if names == {MEMORY_SEARCH} else "other"
         answer = "MISS" if arm in self.wrong_arms else "RIGHT: tea"
         return _reply([{"type": "text", "text": answer}], usage)
+
+
+def _shipped_turn(body: dict[str, Any], usage: dict[str, int]) -> httpx.Response:
+    """A shipped arm's agent: tool search for `loom_search`, one search, then the answer."""
+    prefix = claude_code()["tool_prefix"]
+    asked = sum(1 for m in body["messages"] if m["role"] == "assistant")
+    if asked == 0:
+        use = {"name": TOOL_SEARCH, "input": {"query": "select:loom_search"}}
+    elif asked == 1:
+        use = {"name": f"{prefix}loom_search", "input": {"query": "tea"}}
+    else:
+        return _reply([{"type": "text", "text": "RIGHT: tea"}], usage)
+    return _reply([{"type": "tool_use", "id": f"s{asked}", **use}], usage, stop="tool_use")
 
 
 def _reply(

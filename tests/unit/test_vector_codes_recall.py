@@ -567,6 +567,29 @@ def test_without_an_override_the_catalog_multiplier_is_sent(capsys: Any) -> None
     assert fact["multiplier"] == 3.0 and fact["multiplier_source"] == "default"
 
 
+def test_a_short_limit_is_probed_at_the_shortlist_floor(
+    capsys: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """LIMIT 3 at x3 would rescore 9 rows; the server sends 90.5 / 3 for the 90-row
+    floor, and so does the probe, under the floor in force."""
+    ch = FakeCH()
+    counting(ch)
+    rc, out = run(ch, "--read", "derived_date_seed", capsys=capsys)
+    seed = lines(out)["derived_date_seed"]
+    assert seed["multiplier"] == 3.0 and seed["sent_multiplier"] == 90.5 / 3
+    assert {c[2]["vector_search_index_fetch_multiplier"] for c in ch.probes(1)} == {90.5 / 3}
+    assert rc == 0
+
+    settings_overrides.reset()
+    monkeypatch.setattr(
+        runtime_overrides, "load", _snapshot({"vector_search_quantized_min_shortlist": 0})
+    )
+    ch = FakeCH()
+    counting(ch)
+    run(ch, "--read", "derived_date_seed", capsys=capsys)
+    assert {c[2]["vector_search_index_fetch_multiplier"] for c in ch.probes(1)} == {3.0}
+
+
 # -- read sets and probes ------------------------------------------------------------
 
 
@@ -896,7 +919,8 @@ def _canonical(text: str) -> str:
 
 
 def _calls() -> list[tuple[str, str, str, str, str]]:
-    """(file, enclosing function, resolution, table, column) of each call."""
+    """(file, enclosing function, resolution, table, column) of each call. Each call
+    passes its statement's `limit`, which sets the shortlist floor's multiplier."""
     found = []
     for path in sorted((ROOT / "server").rglob("*.py")):
         rel = path.relative_to(ROOT).as_posix()
@@ -934,6 +958,7 @@ def _calls() -> list[tuple[str, str, str, str, str]]:
                 ):
                     continue
                 kw = {k.arg: k.value for k in call.keywords}
+                assert "limit" in kw, f"{rel}:{fn.name} passes no limit"
                 column = kw["column"].value if "column" in kw else "embedding"  # type: ignore[attr-defined]
                 table = kw.get("table")
                 if table is None:
@@ -1208,7 +1233,7 @@ def test_the_knowledge_code_and_tracker_limits_are_the_ones_the_sites_bind() -> 
     from server.code.app.search import cards, state
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
     from server.knowledge.api.models_conversations import ConversationSearchInput
-    from server.knowledge.app import conversation_search, knowledge_search
+    from server.knowledge.app import conversation_search, knowledge_search, session_search
     from server.tracker.store.embed import TrackerEmbedRepo
     from tests.unit.session_reach_fakes import everyone
 
@@ -1221,7 +1246,7 @@ def test_the_knowledge_code_and_tracker_limits_are_the_ones_the_sites_bind() -> 
         agent="*",
         embedding_model="m",
         query_vec=[0.1],
-        top_k=ConversationSearchInput.model_fields["top_k"].default,
+        top_k=session_search.leg_window(ConversationSearchInput.model_fields["top_k"].default),
         scope=WHOLE_NAMESPACE,
         reach=everyone("n"),
     )

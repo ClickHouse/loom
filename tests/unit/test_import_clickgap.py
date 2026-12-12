@@ -312,6 +312,54 @@ def test_rerun_keeps_loom_side_columns_of_an_imported_lesson(
     assert row["content_sha256"] == fresh["content_sha256"]
 
 
+def _rerun_over_rejected(
+    monkeypatch: pytest.MonkeyPatch, stored_text: str, *, hashed: bool = True
+) -> dict:
+    """The version a re-run writes for lesson 7 over a rejected row that holds
+    `stored_text`, under its hash or under none, with a reason that quotes it."""
+    from server.core.hashing import sha256_value
+    from server.memory.store import MemoryRow
+
+    (fresh,), _ = _map_lesson(monkeypatch, {})
+    prior = MemoryRow.from_snapshot(
+        fresh,
+        version=1,
+        value=json.dumps(stored_text),
+        content_sha256=sha256_value(stored_text) if hashed else "",
+        status="rejected",
+        rejection_reason=f"wrong: {stored_text}",
+    )
+    key = ("o", "n", "clickgap", "-", fresh["session_id"], "lesson_7")
+    (row,), _ = _map_lesson(monkeypatch, {key: prior})
+    assert row["value"] == fresh["value"] and row["content_sha256"] == fresh["content_sha256"]
+    return row
+
+
+@pytest.mark.parametrize(
+    ("stored_text", "hashed"),
+    [("never run OPTIMIZE without EXPLAIN", True), (_LESSON["text"], False)],
+    ids=["other-text", "no-stored-hash"],
+)
+def test_rerun_with_other_text_over_a_rejected_lesson_stores_no_reason(
+    monkeypatch: pytest.MonkeyPatch, stored_text: str, hashed: bool
+) -> None:
+    """Fails when a re-run carries a rejection's reason onto text the reason
+    was not given for: the lesson stays rejected and its new version stores no
+    reason. A stored row with no hash counts as other text."""
+    row = _rerun_over_rejected(monkeypatch, stored_text, hashed=hashed)
+    assert (row["status"], row["rejection_reason"]) == ("rejected", "")
+
+
+def test_rerun_with_the_same_text_over_a_rejected_lesson_keeps_the_reason(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a re-run over the text that was rejected drops the reason
+    given for it."""
+    text = str(_LESSON["text"])
+    row = _rerun_over_rejected(monkeypatch, text)
+    assert (row["status"], row["rejection_reason"]) == ("rejected", f"wrong: {text}")
+
+
 def test_first_import_row_is_a_full_version_row(monkeypatch: pytest.MonkeyPatch) -> None:
     """A new lesson's row carries every persisted column, so the checked
     insert funnel accepts it; the export's own columns are kept."""

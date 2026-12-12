@@ -20,8 +20,9 @@ meaning. Where a trade-off is measured, the page names the command that measures
 > retrieval. The quality gates are kept out of CI for that reason. Run them against a
 > server with the providers you will deploy, and re-baseline after any embedder change.
 
-For a single slow request, read its `Server-Timing` header (`app` against `ch` and `pg`)
-and its `system.query_log` rows before touching a setting ([debugging](debugging.md)).
+For a single slow request, read its `Server-Timing` header (`app` against `handler`, `ch`
+and `pg`) and its `system.query_log` rows before touching a setting
+([debugging](debugging.md)).
 Per-operation cost across the deployment is one query over `log_comment`:
 
 ```sql
@@ -66,11 +67,11 @@ deployment and overridden per request, so a change can be A/B-tested on one call
 Vector columns are `Array(BFloat16)`; where `enable_quantized_codec` can be on the migrator
 creates them coded ([ClickHouse](../architecture/clickhouse.md#gated-clickhouse-settings)).
 
-| Lever                      | Setting                                                                                           | Trade                                                                                                                                                          |
-| -------------------------- | ------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Codes-first scan           | `LOOM_VECTOR_SEARCH_QUANTIZED_CODES` (default on), `LOOM_MEMORY_SEARCH_FACT_CODES_FIRST` (`auto`) | Reads the quantized codes, then rescores at full precision. `auto` turns it off while `memory_embeddings` has patch parts, where the rescore would be skipped. |
-| Codes over-fetch           | `LOOM_VECTOR_SEARCH_QUANTIZED_FETCH_MULTIPLIER`, `LOOM_MEMORY_SEARCH_FACT_CODES_FETCH_MULTIPLIER` | Rows kept by code distance before the rescore. Lower is cheaper and changes the top hits more often.                                                           |
-| Threads per fact statement | `LOOM_MEMORY_SEARCH_FACT_LEG_MAX_THREADS` (0 = unpinned)                                          | Pinning bounds CPU and peak memory per statement at some latency.                                                                                              |
+| Lever                      | Setting                                                                                                                                                   | Trade                                                                                                                                                          |
+| -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Codes-first scan           | `LOOM_VECTOR_SEARCH_QUANTIZED_CODES` (default on), `LOOM_MEMORY_SEARCH_FACT_CODES_FIRST` (`auto`)                                                         | Reads the quantized codes, then rescores at full precision. `auto` turns it off while `memory_embeddings` has patch parts, where the rescore would be skipped. |
+| Codes over-fetch           | `LOOM_VECTOR_SEARCH_QUANTIZED_FETCH_MULTIPLIER`, `LOOM_MEMORY_SEARCH_FACT_CODES_FETCH_MULTIPLIER`, `LOOM_VECTOR_SEARCH_QUANTIZED_MIN_SHORTLIST` (90 rows) | Rows kept by code distance before the rescore: `LIMIT` × the multiplier, at least the floor. Lower is cheaper and changes the top hits more often.             |
+| Threads per fact statement | `LOOM_MEMORY_SEARCH_FACT_LEG_MAX_THREADS` (0 = unpinned)                                                                                                  | Pinning bounds CPU and peak memory per statement at some latency.                                                                                              |
 
 To move an existing table onto a codec or layout, use `scripts/ops/vector_codec_rebuild.py`
 (twin table, consistency and recall gates, `EXCHANGE`;

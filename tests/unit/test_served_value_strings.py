@@ -42,6 +42,31 @@ ROWS: dict[str, tuple[str, str]] = {
     "string": (json.dumps("2024-1-1"), "{}"),
     "raw text": ("{placeholder} is filled in later", "{}"),
     "object, empty column": (json.dumps(DATES), "{}"),
+    # Strings the column spells otherwise: under a key that holds a dot, which the JSON
+    # type reads as a path, inside arrays, and beside a text the JSON type refuses.
+    "dotted keys": (
+        '{"a.b": "2024-1-1", "c": {"d.e": "2024-2-2"}}',
+        '{"a.b": "2024-1-1", "c": {"d.e": "2024-2-2"}}',
+    ),
+    "strings in arrays": (
+        '{"days": ["2024-1-1", null], "rows": [{"day": "2024-2-2", "none": null}, {}]}',
+        '{"days": ["2024-1-1", null], "rows": [{"day": "2024-2-2", "none": null}, {}]}',
+    ),
+    "twice the same key, a date": ('{"day": "x", "day": "2024-1-1"}', '{"day": "2024-1-1"}'),
+    # A column that holds another object than the text, as a restore stores a payload's
+    # `value` beside its `value_json`: a read serves the text's object.
+    "another object in the column": ('{"a": "x", "n": 2}', '{"b": "y", "n": 1}'),
+    "another number in the column": ('{"n": 2}', '{"n": 1}'),
+    # What the column renders otherwise beside a date: an integer past 64 bits and a
+    # boolean beside a string as strings, a boolean beside a number as a number, a float
+    # from 2**53 up as an integer of its shortest digits, and an integer beside a float in
+    # an array as a double.
+    "renderings": (
+        '{"big": 12345678901234567890123, "flags": [true, "x"], "bits": [true, 2], '
+        '"wide": 1.8446744073709552e+19, "mixed": [9007199254740993, 0.5], "day": "2024-1-1"}',
+        '{"big": 12345678901234567890123, "flags": [true, "x"], "bits": [true, 2], '
+        '"wide": 1.8446744073709552e+19, "mixed": [9007199254740993, 0.5], "day": "2024-1-1"}',
+    ),
 }
 
 
@@ -98,7 +123,12 @@ def test_a_row_whose_text_is_no_object_is_served_as_before() -> None:
     an object kept beside a string value is no longer served, or when a value that is no
     object is served as anything but its stored text."""
     rows = _read()
-    for key in ("string beside an object", "unparsed text beside an object", "twice the same key"):
+    for key in (
+        "string beside an object",
+        "unparsed text beside an object",
+        "twice the same key",
+        "twice the same key, a date",
+    ):
         assert rows[key]["served"] == rows[key]["column"], key
     for key in ("string", "raw text", "object, empty column"):
         assert rows[key]["served"] == rows[key]["text"], key

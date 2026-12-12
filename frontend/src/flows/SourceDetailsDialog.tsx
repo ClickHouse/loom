@@ -190,8 +190,8 @@ export function SourceDetailsDialog({
                 <p className="mt-1 text-xs text-text-muted">and {fmtInt(heldTotal - held.length)} more</p>
               )}
               <p className="mt-1 text-xs text-text-muted">
-                An administrator of the namespace records passing results for a hash with
-                knowledge.suites.submit_results; the next sync writes the file.
+                An administrator of the namespace records passing results for a hash from a runner, under the document's
+                address; the next sync writes the file.
               </p>
             </section>
           )}

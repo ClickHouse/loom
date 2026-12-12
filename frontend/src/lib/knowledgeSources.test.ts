@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   accessRuleWords,
+  CAPABILITY_ROWS,
+  capabilityWord,
   copiesWords,
   copiesWithheld,
   outsideBound,
@@ -911,11 +913,16 @@ describe("sourceActions", () => {
     // refuses its pause and its refresh, and removes it.
     expect(names({ ...registered, worker: null }, admin)).toEqual(["retire"]);
     // An assigned source: the subject that assigned it retires it, pauses it with the
-    // writer role and resumes it with the admin role; any writer asks for a sync, and a
-    // platform admin retires only.
+    // writer role, and edits and resumes it with the admin role; any writer asks for a
+    // sync, and a platform admin retires only.
     expect(names(assigned, registrant)).toEqual(["pause", "sync", "retire"]);
     expect(names({ ...assigned, paused: true }, registrant)).toEqual(["sync", "retire"]);
-    expect(names({ ...assigned, paused: true }, { ...registrant, admin: true })).toEqual(["resume", "sync", "retire"]);
+    expect(names({ ...assigned, paused: true }, { ...registrant, admin: true })).toEqual([
+      "edit-assignment",
+      "resume",
+      "sync",
+      "retire",
+    ]);
     expect(names(assigned, { ...registrant, writer: false })).toEqual(["retire"]);
     expect(names(assigned, admin)).toEqual(["sync"]);
     expect(names(assigned, writer)).toEqual(["sync"]);
@@ -973,12 +980,36 @@ describe("sourceActions", () => {
       "retire",
     ]);
     expect(names(owned, { ...writer, closed: true })).toEqual(["retire"]);
-    // An assigned source is changed where it was assigned, whatever its entry carries.
+    // An assigned source has no selection to replace, whatever its entry carries.
     expect(names({ ...assigned, owned_by_caller: true, worker: held.worker }, registrant)).toEqual([
       "pause",
       "sync",
       "retire",
     ]);
+  });
+
+  // Fails when a caller the server refuses (anyone but the subject that assigned the source,
+  // or that subject without the admin role the assignment asks) is offered the edit, when a
+  // closed place offers it, or when it is not the menu's first item.
+  it("edit is offered to the registrant only", () => {
+    const assigner = { ...admin, subject: "sa:host-control" };
+    expect(names(assigned, assigner)).toEqual(["edit-assignment", "pause", "sync", "retire"]);
+    expect(names({ ...assigned, paused: true }, assigner)).toEqual(["edit-assignment", "resume", "sync", "retire"]);
+    // An entry of a server that pauses no source still names who manages it.
+    const { paused: _paused, ...older } = assigned;
+    expect(names(older, assigner)).toEqual(["edit-assignment", "sync", "retire"]);
+    // A writer, the place's administrator and a platform admin who did not assign it.
+    expect(names(assigned, writer)).toEqual(["sync"]);
+    expect(names(assigned, admin)).toEqual(["sync"]);
+    expect(names(assigned, { ...admin, platformAdmin: true })).toEqual(["sync", "retire"]);
+    // The assignment asks the admin role of the subject that assigned it too.
+    expect(names(assigned, registrant)).not.toContain("edit-assignment");
+    // A caller with no subject matches no entry.
+    expect(names(assigned, { ...admin, subject: undefined })).toEqual(["sync"]);
+    // A closed place takes no assignment.
+    expect(names(assigned, { ...assigner, closed: true })).toEqual(["retire"]);
+    // A registration is not assigned: its owner edits its selection.
+    expect(names({ ...registered, owned_by_caller: true }, assigner)).not.toContain("edit-assignment");
   });
 
   // Fails when a paused source's Sync now is offered with no reason, when the reason of a
@@ -1035,5 +1066,32 @@ describe("syncRequestWords", () => {
     expect(syncRequestWords({ ...out, enabled: false })).toBe(
       "Requested. Sync is off on this deployment: nothing runs until it is on.",
     );
+  });
+});
+
+describe("capabilityWord", () => {
+  // Fails when a word reads as another, when a value the dashboard cannot place (a later
+  // server's word, an absent key, a word that names an object member) reads as support, or
+  // when the panel's rows change their order.
+  it("each capability word has its text and an unknown one reads Not known", () => {
+    expect(capabilityWord("supported")).toEqual({ text: "Yes", tone: "ok" });
+    expect(capabilityWord("unsupported")).toEqual({ text: "No", tone: "muted" });
+    expect(capabilityWord("unknown")).toEqual({ text: "Not known", tone: "muted" });
+    for (const value of ["partial", "Supported", "toString", "", null, undefined, true, 1])
+      expect(capabilityWord(value)).toEqual({ text: "Not known", tone: "muted" });
+    expect(CAPABILITY_ROWS.map((row) => row.key)).toEqual([
+      "listing",
+      "search",
+      "revisions",
+      "subscriptions",
+      "list_changes",
+      "complete_enumeration",
+      "removal_evidence",
+      "document_permissions",
+    ]);
+    for (const row of CAPABILITY_ROWS) {
+      expect(row.label).not.toBe("");
+      expect(row.sentence.endsWith(".")).toBe(true);
+    }
   });
 });

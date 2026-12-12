@@ -7,6 +7,7 @@ from datetime import datetime
 
 from pydantic import BaseModel, Field
 
+from server.code.domain.event_coverage import EventCoverage
 from server.memory.api.models_common import IdentityName, _Identity
 
 
@@ -252,6 +253,9 @@ class MemoryHealthInput(_Identity):
     silent_after_days: int = Field(default=30, ge=1, le=3650)
     # How many entries `top_recalled` lists.
     top_k: int = Field(default=10, ge=1, le=50)
+    # True skips the scan of the live rows: only `staleness.event_*` is filled, and every
+    # other count is 0.
+    events_only: bool = False
 
 
 class MemoryHealthTypeRow(BaseModel):
@@ -270,6 +274,21 @@ class MemoryHealthTopRow(BaseModel):
     last_recalled_at: datetime | None = None
 
 
+class EventStaleSample(BaseModel):
+    """One out-of-date memory and the event that makes it so."""
+
+    memory_key: str
+    memory_id: str
+    ref: str  # "#4127", or a branch name
+    kind: str  # pr | issue | branch
+    state: str  # merged | closed
+    state_reason: str = ""  # "not_planned" for an issue closed as not planned
+    event_at: datetime  # when the item merged or closed
+    cue: str  # the in-flight wording's class, such as `waiting`
+    by: str  # the memory's writer, as its actor names it
+    phrase: str  # "PR #4127 merged 2026-12-09"
+
+
 class MemoryHealthStaleness(BaseModel):
     """Staleness distribution of the live rows: how old they are, how many carry a
     validity end or an expiry, how many are pinned, and how long since ranking last saw
@@ -283,6 +302,17 @@ class MemoryHealthStaleness(BaseModel):
     pinned: int = 0
     days_since_reinforced_p50: int = 0
     days_since_reinforced_p90: int = 0
+    # Memories out of date: one names a PR or issue as unfinished that merged or closed
+    # after it was written. Only repositories the caller may read are counted.
+    event_flagged: int = 0
+    # True when `event_flagged` is a lower bound: the namespace holds 10,000 references
+    # or more, or more than 1,000 out-of-date memories.
+    event_flagged_lower_bound: bool = False
+    # The out-of-date memories, newest event first, at most 50.
+    event_flagged_rows: list[EventStaleSample] = Field(default_factory=list)
+    # Whether out-of-date checks run for each repository the namespace's memories name
+    # that the caller may read, and for the request's X-Loom-Repo repository; at most 20.
+    event_coverage: list[EventCoverage] = Field(default_factory=list)
 
 
 class MemoryHealthFootprint(BaseModel):
@@ -331,16 +361,23 @@ class MemoryReindexInput(BaseModel):
     org: str
     namespace: str
     # Max rows per call (bounded to avoid spiking the embedder / holding CH locks).
-    # Caller pages by re-running until processed < limit.
     limit: int = Field(default=200, ge=1, le=2000)
     # Also re-embed rows already matching the current model (force a clean rebuild).
     force: bool = False
+    # The previous call's next_cursor, to go on below the memories it read; omit to
+    # start at the newest memory.
+    cursor: str | None = None
 
 
 class MemoryReindexOutput(BaseModel):
-    # Rows re-embedded in this call; call again until it is below `limit`.
+    # Rows re-embedded in this call.
     processed: int
-    # Always 0: rows already on the current model are not read unless `force`.
+    # Rows read but left as they were: their text is too long for the embedding model by
+    # Loom's count, or the provider refused it with a 400, 413 or 422.
+    left_out: int = 0
+    # Pass as cursor to go on; null once the namespace was read to its oldest memory.
+    next_cursor: str | None = None
+    # Always 0: rows with a vector of the current model are not read unless `force`.
     skipped_already_current: int
     # The embedding model the rows were re-embedded under (the current one).
     target_model: str

@@ -298,7 +298,7 @@ def test_the_op_s_audit_row_names_the_single_user(
     ]
     monkeypatch.setattr(http_mod, "ALL_OPERATIONS", ops)
     monkeypatch.setattr(http_mod, "_emit_event", lambda *a, **k: None)
-    monkeypatch.setattr(budgets, "effective_budget_ms", lambda op, b: None)
+    monkeypatch.setattr(budgets, "judged_budget_ms", lambda op, b: None)
 
     async def audited(**kw: Any) -> None:
         _AUDITED.append(kw["actor"])

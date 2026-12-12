@@ -64,13 +64,32 @@ test("the hook asks for the team namespace when the cached repo entry has one", 
     include_taken_up: true,
     extra_namespaces: ["code-clickhouse"],
   });
-  assert.deepEqual(calls[0].bound, { token: "t" });
+  // The scope names no repository, so the request names none either.
+  assert.deepEqual(calls[0].bound, { token: "t", headers: {} });
   assert.match(
     out.rendered,
     /^- Team rule \(by alice, 3 days ago\) \[constraint\]: .* \[id: rules\/join\/bucket_count\]$/m,
   );
   assert.match(out.rendered, /^- my\/grace_notes:/m);
   assert.deepEqual(out.rows, [], "this answer names no rows");
+});
+
+test("each lookup names its own scope's repository: nothing is left over from another directory", async () => {
+  const sent = [];
+  const post = async (_op, _body, opts) => {
+    sent.push(opts.headers);
+    return null;
+  };
+  const ask = (repo) =>
+    lookupFileContext({ scope: { ...scope, repo }, rel: "a.cpp", tokenBudget: 300, entry: null, repoIds, post });
+  await ask({ id: "0123456789", slug: "o/a" });
+  await ask(null);
+  await ask({ id: "abcdefabcd", slug: "o/b" });
+  assert.deepEqual(sent, [
+    { "X-Loom-Repo": "repo:0123456789", "X-Loom-Client": "claude-code" },
+    {},
+    { "X-Loom-Repo": "repo:abcdefabcd", "X-Loom-Client": "claude-code" },
+  ]);
 });
 
 test("no team namespace: the body names only the caller's namespace; no answer injects nothing", async () => {

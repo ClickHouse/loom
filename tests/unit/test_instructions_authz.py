@@ -1,10 +1,12 @@
-"""memory.instructions_sync through the transport's gates, with minted tokens.
+"""memory.instructions_sync and memory.instructions_plan through the transport's gates,
+with minted tokens.
 
 The op names no single namespace, so the transport only asks that the token read
 somewhere in the org (`row_scoped`); the handler checks writer on each namespace it records
 in, and answers a token that writes none of them `not_writable`. A token narrowed to one
 user is refused: a sync writes refs for every user's memories in the namespace and moves the
-namespace's watermark.
+namespace's watermark. A plan is a read: it reads where the token reads, and a token
+narrowed to one user plans from that user's memories alone.
 """
 
 from __future__ import annotations
@@ -17,8 +19,10 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from server.auth.jwt import mint_token
-from server.memory.app import instructions
+from server.memory.app import instructions, instructions_plan
 from server.settings import settings
+from tests.unit.test_instructions_plan import World as PlanWorld
+from tests.unit.test_instructions_plan import mid
 from tests.unit.test_instructions_sync import ORG, TAG, World
 
 _BODY = {
@@ -106,3 +110,76 @@ def test_user_pinned_sync_refused(http: TestClient, world: World) -> None:
     assert r.status_code == 403, r.text
     assert "read scope" in r.text
     assert world.table == []
+
+
+# ---- memory.instructions_plan: a read at viewer, scoped by the token
+
+
+@pytest.fixture
+def plan_world(monkeypatch: pytest.MonkeyPatch) -> PlanWorld:
+    """The plan's memories in memory; the namespace checks and the read scope stay real."""
+    w = PlanWorld()
+    for name, fake in {
+        "store": w,
+        "heads_by_ids": w.heads_by_ids,
+        "memory_rows_by_identity_keys": w.rows_by_keys,
+        "served_days_of": w.served_days_of,
+        "embedder_is_fake": lambda: True,
+    }.items():
+        monkeypatch.setattr(instructions_plan, name, fake)
+
+    async def own(org: str, ns: str) -> bool:
+        return False
+
+    monkeypatch.setattr(instructions_plan, "namespace_is_own", own)
+    return w
+
+
+def _plan(c: TestClient, token: str, body: dict[str, Any]) -> Any:
+    return c.post(
+        "/v1/memory.instructions_plan",
+        json={"org": ORG, "repo": TAG, "include_taken_up": False} | body,
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+
+def test_scoped_token_plan(http: TestClient, plan_world: PlanWorld) -> None:
+    """A token with per-namespace roles reaches the handler, which reads where the token
+    reads and names the namespace it cannot."""
+    plan_world.memory(1, ns="app")
+    token = mint_token(
+        subject="sa:ci",
+        org=ORG,
+        namespaces=["app"],
+        roles=[],
+        ns_roles={"app": "viewer"},
+        ttl_seconds=300,
+        is_service_account=True,
+    )
+    r = _plan(http, token, {"namespaces": ["app"]})
+    assert r.status_code == 200, r.text
+    assert [a["memory_id"] for a in r.json()["added"]] == [mid(1)]
+    r = _plan(http, token, {"namespaces": ["app", "team"]})
+    assert r.status_code == 200, r.text
+    assert (r.json()["reason"], r.json()["refused_namespace"]) == ("not_readable", "team")
+
+
+def test_user_pinned_plan_reads_own_rows(http: TestClient, plan_world: PlanWorld) -> None:
+    """A token narrowed to one user is served, and the locate carries its scope: another
+    user's memory is neither added nor counted."""
+    plan_world.memory(1, ns="app", user_id="u1")
+    plan_world.memory(2, "Keep migrations additive.", ns="app", user_id="u2")
+    token = mint_token(
+        subject="sa:dev",
+        org=ORG,
+        namespaces=["app"],
+        roles=["viewer"],
+        ttl_seconds=300,
+        is_service_account=True,
+        read_scope="own_user",
+        read_user_id="u1",
+    )
+    r = _plan(http, token, {"namespaces": ["app"], "user_id": "u1"})
+    assert r.status_code == 200, r.text
+    assert [a["memory_id"] for a in r.json()["added"]] == [mid(1)]
+    assert r.json()["scanned"]["repo_tagged"] == 1

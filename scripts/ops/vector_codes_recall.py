@@ -2,13 +2,15 @@
 quantized codes keep.
 
 Each read in CODED_READS is run twice over the cell's largest namespaces: once exact
-(`vector_search_use_quantized_codes = 0`) and once codes-first at its served fetch
-multiplier, with the LIMIT the read binds by default. By default the query vectors are
-cached query embeddings of the namespace's own org (`loom.embedding_cache`): a stored
-row as the query would find itself through the codes. The two reads that serve with a
-stored row's own vector as the query, its row left out, are probed with sampled stored
-rows and the same exclusion. A read passes when each of at least PROBES counting
-probes keeps MIN_RECALL of the exact top hits and their mean is at least MEAN_RECALL.
+(`vector_search_use_quantized_codes = 0`) and once codes-first with the shortlist the
+server sends (its fetch multiplier, raised to rescore at least
+`vector_search_quantized_min_shortlist` rows), with the LIMIT the read binds by default.
+By default the query vectors are cached query embeddings of the namespace's own org
+(`loom.embedding_cache`): a stored row as the query would find itself through the codes.
+The two reads that serve with a stored row's own vector as the query, its row left out,
+are probed with sampled stored rows and the same exclusion. A read passes when each of
+at least PROBES counting probes keeps MIN_RECALL of the exact top hits and their mean is
+at least MEAN_RECALL.
 
     uv run python -P -m scripts.ops.vector_codes_recall --cache-model <label>
     …  --cache-model <label> --org <org> --namespace <ns>     # one namespace
@@ -52,6 +54,7 @@ from server.core.ch_names import database
 from server.core.schema.vector_codec_ddl import codec_width
 from server.core.vectors import code_tables
 from server.core.vectors.codes_state import CODED_COLUMNS_SQL
+from server.core.vectors.search_settings import shortlist_multiplier
 from server.settings import settings
 
 # not a setting: the gate's bar. A read set at or under a shortlist reads the same rows
@@ -300,7 +303,8 @@ CODED_READS: tuple[Read, ...] = (
         function="vector_search",
         table="loom.conversation_embeddings",
         final=True,
-        limit=22,
+        # the meaning leg of a default page of 20 (`session_search.leg_window`)
+        limit=82,
         multiplier=_MULTIPLIER,
         read_filter=_MODEL_ROWS,
     ),
@@ -812,6 +816,7 @@ class Probe:
     def measure(self, read: Read) -> tuple[dict[str, Any], list[ReadSet] | None]:
         table = read.table_for(self.rows_label)
         multiplier = float(getattr(settings, read.multiplier))
+        sent = shortlist_multiplier(read.limit, multiplier)
         line: dict[str, Any] = {
             "read": read.name,
             "table": table,
@@ -820,6 +825,7 @@ class Probe:
             "multiplier": multiplier,
             "multiplier_name": read.multiplier,
             "multiplier_source": settings_overrides.row(read.multiplier)["source"],
+            "sent_multiplier": sent,
         }
         codec = self.codec_of(table, read.column)
         if not codec:
@@ -835,7 +841,7 @@ class Probe:
             self.check_label_mismatch(read, table)
         sets = self.read_sets(read, table)
         for read_set in sets:
-            self.probe(read, table, read_set, multiplier)
+            self.probe(read, table, read_set, sent)
         recalls = [r for read_set in sets for r in read_set.recalls]
         return {
             **line,

@@ -143,8 +143,11 @@ def plan(
         read(descriptor["paths"][name])
         for name in ("suite_lock", "scenario_manifest", "memory_catalog")
     )
-    task_ids = {row["task_id"] for row in locked["tasks"]}
-    history_ids = {row["case_id"] for row in histories["cases"]}
+    # The suite lock may hold more tasks than the five-arm study runs: the corrections
+    # study's series reads them all.
+    primary = set(locked["primary_tasks"])
+    task_ids = {row["task_id"] for row in locked["tasks"]} & primary
+    history_ids = {row["case_id"] for row in histories["cases"]} & primary
     if pilot_task is not None:
         if pilot_task not in task_ids | history_ids:
             raise LaunchError("The pilot task must name a frozen evaluation scenario")

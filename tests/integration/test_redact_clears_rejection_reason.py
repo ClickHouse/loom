@@ -1,6 +1,7 @@
 """`memory.redact` clears the reason a version was rejected for with the version's text:
 in `loom.memory` and in `loom.memory_versions`, and `memory.history` serves none. The
-row stays `rejected`."""
+row stays `rejected`. Under the Postgres authority the heads and the revision journal,
+which hold live memory there, are cleared too."""
 
 from __future__ import annotations
 
@@ -12,6 +13,8 @@ import pytest
 from server.memory.domain.redaction_lineage import REDACTED_VALUE
 from tests.integration._resources import unique_org
 from tests.integration.past_time_scenarios._harness import AGENT, Place, Store, insert_version
+from tests.integration.test_pg_authority import pg_authority as pg_authority
+from tests.integration.test_pg_authority import pg_conn as pg_conn
 
 TEXT = "the travel budget is fifty thousand euros"
 OTHER = "the travel budget is under review"
@@ -51,6 +54,21 @@ def _reasons(stored: dict[str, Stored]) -> dict[str, list[str]]:
     return {
         table: [row[1] for _, row in sorted(rows.items()) if row[1]]
         for table, rows in stored.items()
+    }
+
+
+async def _authority_reasons(pg_conn: Any, org: str) -> dict[str, list[str]]:
+    """The rejection reasons the org's heads and revision journal hold, in version order."""
+    return {
+        table: [
+            row["reason"]
+            for row in await pg_conn.fetch(
+                f"SELECT row->>'rejection_reason' AS reason FROM loom.{table} WHERE org = $1 "
+                "AND coalesce(row->>'rejection_reason', '') <> '' ORDER BY version",
+                org,
+            )
+        ]
+        for table in ("memory_current", "memory_revisions")
     }
 
 
@@ -149,6 +167,41 @@ async def test_a_redaction_of_one_rejection_keeps_the_reason_of_another(
     assert again["redacted"], again
     repeated = _stored(ch_client, store.org)["loom.memory_versions"]
     assert repeated[version] == ("rejected", "", "named again|", True), repeated
+
+
+async def test_a_redaction_clears_the_reason_in_the_postgres_heads_and_journal(
+    control_plane_url: str, pg_conn: Any
+) -> None:
+    """Under the Postgres authority the heads and the revision journal hold live memory:
+    a redaction clears the reason of the versions it redacts in both and leaves the
+    reason of the others. Fails when a redacted head or journal row keeps its reason,
+    which no read of ClickHouse shows: its scrub is a statement of its own."""
+    store = Store(control_plane_url, unique_org("redact-reason"))
+    wrote = await store.set(PLACE, KEY, TEXT)
+    await store.ok("memory.reject", **store.key(PLACE, KEY), rejection_reason=REASON)
+    await store.set(PLACE, KEY, OTHER)
+    await store.ok("memory.reject", **store.key(PLACE, KEY), rejection_reason=OTHER_REASON)
+    await store.ok("memory.delete", **store.key(PLACE, KEY))
+    history = await _history(store)
+    first, second = _rejected(history, TEXT), _rejected(history, OTHER)
+    assert await _authority_reasons(pg_conn, store.org) == {
+        "memory_current": [OTHER_REASON],
+        "memory_revisions": [REASON, OTHER_REASON, OTHER_REASON],
+    }
+
+    named = {"memory_id": wrote["memory_id"], "version": first["version_text"]}
+    assert (await store.ok("memory.redact", **named, reason="quoted a figure"))["redacted"]
+    assert await _authority_reasons(pg_conn, store.org) == {
+        "memory_current": [OTHER_REASON],
+        "memory_revisions": [OTHER_REASON, OTHER_REASON],
+    }
+
+    named["version"] = second["version_text"]
+    assert (await store.ok("memory.redact", **named, reason="quoted a figure"))["redacted"]
+    assert await _authority_reasons(pg_conn, store.org) == {
+        "memory_current": [],
+        "memory_revisions": [],
+    }
 
 
 async def test_a_redacted_rejected_proposal_holds_no_reason(

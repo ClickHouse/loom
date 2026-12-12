@@ -44,16 +44,18 @@ class FactsListInput(BaseModel):
     limit: int = Field(default=_DEFAULT_LIMIT, ge=1, le=_MAX_LIMIT)
     # `co_occur` ranks by observation count, then recency; `recency` by `last_seen` first.
     sort_by: Literal["co_occur", "recency"] = "co_occur"
-    # Fan out each triple to source memory_keys — extra CH round-trip, off by default.
+    # Add each triple's `source_keys`: the keys of the memories that state it now, or
+    # with `as_of` of the memories that stated it. Off by default.
     include_sources: bool = False
-    # With the keys, read each source row's status (one more round-trip) and
-    # flag a triple that is open while every row behind it is superseded —
-    # the triple plane lagging a row update (writes close these at write time;
-    # this read shows any that remain).
+    # Add each triple's `sources` (every source key with its row's status, one more
+    # read) and `stale`. Off by default.
     include_source_status: bool = False
     # Drop triples observed fewer than this many times (summed over their rows).
     min_co_occur: int = Field(default=1, ge=1)
-    # Only triples whose (valid_from, valid_to) interval contains this timestamp.
+    # Only triples whose interval holds this time: from `valid_from` up to, not
+    # including, `valid_to`. A triple with a recorded end is served while a memory that
+    # stated it is not deleted, rejected or `high` and the version that stated it is
+    # not redacted; one with no recorded end, while a live memory states it now.
     as_of: datetime | None = None
     # Provenance tiers to keep: any of "extracted", "inferred",
     # "facet". None = every tier. Older rows carry ''
@@ -75,24 +77,32 @@ class FactRow(BaseModel):
     # "inferred", or "facet" (a loom-minted navigation edge); "" when no tier
     # was recorded. The strongest tier among the rows behind this triple.
     provenance: str = ""
-    # Only when include_sources=True; bounded to ~10 keys per triple.
+    # Only when include_sources=True: the keys of the memories behind the triple, at
+    # most 10. A key whose memory no longer states the triple is not listed.
     source_keys: list[str] = Field(default_factory=list)
-    # Only when include_source_status=True: each source key's row status
-    # ("active", "superseded", "duplicate", …) and whether the triple is open
-    # with no active row behind it.
+    # Only when include_source_status=True: each source key with its row's status.
     sources: list[SourceRef] = Field(default_factory=list)
+    # True when the triple is served on its interval alone and none of its `sources` is
+    # live: in a namespace whose memories are not linked to their triples yet, and for
+    # a triple stored only as facet edges.
     stale: bool = False
 
 
 class SourceRef(BaseModel):
     memory_key: str
+    # The status of the key's row: "active", "conflicted", "superseded", "duplicate",
+    # "deleted" for a deleted memory, or "" when no row was found. A key with several
+    # rows reads as its live one.
     status: str
 
 
 class FactsListOutput(BaseModel):
-    # The matching triples in `sort_by` order. Without `as_of`, only triples still valid now.
+    # The matching triples in `sort_by` order. Without `as_of`, only the triples a live
+    # memory's current value states and whose interval has not ended.
     rows: list[FactRow]
-    # True when more triples matched than `limit`.
+    # True when more triples matched than `limit`, and when a list with no `subject`,
+    # `object`, `entity` or `relation` stopped after testing 50 times `limit`
+    # candidates with fewer than `limit` found: filter by a name for the exact list.
     truncated: bool = False
     # Set when `as_of` was sent: the graph is today's, filtered by that date, and keeps
     # no history, so the block is at level `today_only` and never complete.
@@ -113,7 +123,8 @@ class FactsRelatedInput(BaseModel):
     entity: str
     # At most this many neighbours; the server caps it at 200.
     top_k: int = Field(default=20, ge=1, le=200)
-    # Only edges valid at this time; `None` keeps the edges still valid now.
+    # Only triples whose interval holds this time, as `facts.list` reads `as_of`;
+    # `None` keeps the triples a live memory states now.
     as_of: datetime | None = None
 
 
@@ -130,7 +141,8 @@ class FactsRelatedOutput(BaseModel):
     # Its type among the namespace's accepted entity types: the one the most rows gave
     # it, of at most 256 rows. "" when it has none.
     entity_type: str = ""
-    # Neighbours of `entity` over any relation, by summed `co_occur` descending.
+    # Neighbours of `entity` over any relation a live memory states, by summed
+    # `co_occur` descending.
     related: list[_RelatedEntity]
     # Set when `as_of` was sent: the graph is today's, filtered by that date, and keeps
     # no history, so the block is at level `today_only` and never complete.
@@ -179,7 +191,8 @@ class FactsTraverseInput(BaseModel):
     # the subject, "in" = seed side is the object). Default off: the
     # co-occurrence walk.
     relations: list[str] = Field(default_factory=list, max_length=20)
-    # True walks every typed edge (see `relations` above); False walks co-occurrence.
+    # True walks every typed edge a live memory states (see `relations` above); False
+    # walks co-occurrence.
     labeled: bool = False
     # Hub-expansion policy. A reached entity whose total
     # co-occurrence degree (loom.entity_degree) is at or above this value is

@@ -961,6 +961,39 @@ async def test_an_orphan_older_than_the_grace_is_stubbed_and_embedded(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("scan", ["walk", "window"])
+async def test_an_orphan_whose_object_holds_a_null_member_is_stubbed_and_embedded(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, scan: str
+) -> None:
+    """A memory stored without its embedding row is repaired when its value is an object
+    the JSON column does not render as written. Fails when the embeddings insert admits a
+    row only under the hash of the object as a read serves it: the stub carries the hash
+    the write stored, of the value sent, and is refused on every pass."""
+    import json
+
+    from server.memory import store as memory_repo
+
+    ns = f"emb-shape-{uuid.uuid4().hex[:6]}"
+    grace = settings.orphan_vector_reconcile_grace_seconds
+    old = memory_repo.next_version() - (grace + 5) * _NS_PER_S
+    sent = {"note": None, "topic": "the stub of this write was never stored"}
+    text = json.dumps(sent)
+    # The row as `memory.set` stores an object: its text in both columns, the hash of
+    # the value sent.
+    await _seed_memory_row(
+        ns, "lost", "", value=text, value_json=text, content_sha256=sha256_value(sent), version=old
+    )
+    _orphan_scan(monkeypatch, scan)
+
+    result = await run_pass(EmbeddingWorkerConfig(org_filter=ORG, namespace_filter=ns))
+
+    assert result.reconciled == [{"namespace": ns, "memory_key": "lost"}]
+    vectors = _rows(ch_client, _VECTORS, ORG, ns)
+    assert [(v["memory_key"], v["embedding_dim"] > 0) for v in vectors] == [("lost", True)]
+    assert vectors[0]["content_sha256"] == sha256_value(sent) and text in vectors[0]["value"]
+
+
+@pytest.mark.asyncio
 async def test_a_revision_written_during_a_pass_keeps_its_mark(
     ch_client: Any,
     judged_across_sessions: None,

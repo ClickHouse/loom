@@ -632,12 +632,14 @@ Start Loom again after cleanup; each process reads the codec settings when it st
 ### Measure codes-first recall
 
 `scripts/ops/vector_codes_recall.py` reads each codes-first read twice on the cell's largest
-namespaces, exact and codes-first, with the model, width, tables and fetch multipliers the
-cell serves. A read passes when each of at least 20 probes keeps at least 0.95 of the exact
-top hits and their mean is at least 0.99; a namespace under 25,000 rows does not count. Like
-the rebuild tool, it runs from a clone at the deployed version with the deployment's
-`LOOM_*` environment, and it sends only reads. Name the query cache's label of the served
-embedder; without `--cache-model` the tool lists the labels:
+namespaces, exact and codes-first, with the model, width, tables and shortlists the cell
+serves: each read's `LIMIT` × its fetch multiplier, at least
+`LOOM_VECTOR_SEARCH_QUANTIZED_MIN_SHORTLIST` rows. A read passes when each of at least 20
+probes keeps at least 0.95 of the exact top hits and their mean is at least 0.99; a
+namespace under 25,000 rows does not count. Like the rebuild tool, it runs from a clone at
+the deployed version with the deployment's `LOOM_*` environment, and it sends only reads.
+Name the query cache's label of the served embedder; without `--cache-model` the tool lists
+the labels:
 
 ```bash
 uv run python -P -m scripts.ops.vector_codes_recall --cache-model <label>
@@ -1513,8 +1515,10 @@ of a stop. `LOOM_PUBLIC_HEALTH_URL`, when set, is probed last.
 Rollback needs no schema step because every migration is additive
 ([upgrades](./upgrades.md#rollback)). The stopped colour is the rollback: never run
 `docker container prune` on the host
-([backup and recovery](./backup-and-recovery.md#the-rollback-colour)). The new colour's
-workers take the supervisor lease within seconds of the old one stopping.
+([backup and recovery](./backup-and-recovery.md#the-rollback-colour)). Across
+[the full stop from 1.4](./upgrades.md#the-full-stop-from-14) the pair does not swap, and
+the stopped 1.4 colour starts again only on the restored backup the stop took. The new
+colour's workers take the supervisor lease within seconds of the old one stopping.
 
 To adopt the pair from a single container: `redeploy.sh` refuses to start while
 `loom-server` holds `:7777`. Bring up `loom-blue`, stop `loom-server`, then start the

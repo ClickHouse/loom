@@ -50,14 +50,18 @@ log = logging.getLogger(__name__)
 _REQUEST_REJECTED_STATUS = frozenset({400, 413, 422})
 
 
+def request_rejected(exc: BaseException) -> bool:
+    """True when the provider rejected the request for what it carries (400, 413, 422)."""
+    return (
+        isinstance(exc, httpx.HTTPStatusError)
+        and exc.response.status_code in _REQUEST_REJECTED_STATUS
+    )
+
+
 def hands_over(exc: BaseException) -> bool:
     """True when the secondary should answer: an outage, or a request the
     primary's provider rejected outright."""
-    if is_provider_outage(exc):
-        return True
-    if isinstance(exc, httpx.HTTPStatusError):
-        return exc.response.status_code in _REQUEST_REJECTED_STATUS
-    return False
+    return is_provider_outage(exc) or request_rejected(exc)
 
 
 class FallbackLLMClient:

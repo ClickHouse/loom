@@ -494,7 +494,12 @@ async def test_clear_refuses_a_scope_that_names_nobody(
     assert exc.value.detail["code"] == "MISSING_SCOPE"
 
 
-def _clear_ch(monkeypatch: pytest.MonkeyPatch, tombstoned: list[dict]):
+def _clear_ch(monkeypatch: pytest.MonkeyPatch, tombstoned: list[dict], rendered: str = ""):
+    """A ClickHouse that holds `tombstoned` (two rows when empty) as the heads of the scope.
+    The page's `SELECT *` answers each row with its stored text; the read by identity
+    answers the same, or with `rendered` as the full projection does: `value` the
+    rendering and `value_text` the text."""
+    from collections import Counter
     from unittest.mock import AsyncMock
 
     from server.memory.store import lifecycle
@@ -519,8 +524,14 @@ def _clear_ch(monkeypatch: pytest.MonkeyPatch, tombstoned: list[dict]):
         for row in supplied
     ]
 
+    asked: Counter[tuple | None] = Counter()
+
     def page(sql, params):
         after = params.get("after")
+        # A clear whose write is refused reads its page again: bounded here, since the
+        # loop awaits nothing but this client.
+        asked[after] += 1
+        assert asked[after] < 3, f"the clear read the page after {after} a third time"
         return [r for r in rows if after is None or lifecycle.key_in_namespace(r) > after][
             : params["clear_limit"]
         ]
@@ -541,7 +552,13 @@ def _clear_ch(monkeypatch: pytest.MonkeyPatch, tombstoned: list[dict]):
             key = lifecycle.identity_key(row)
             if key not in current or row["version"] >= current[key]["version"]:
                 current[key] = row
-        return [current[key] for key in params["keys"] if key in current]
+        found = [current[key] for key in params["keys"] if key in current]
+        if rendered:
+            return [
+                {**r, "value": rendered, "value_text": r["value"], "value_json": rendered}
+                for r in found
+            ]
+        return found
 
     ch.on("PREWHERE (org, namespace, agent, user_id, session_id, memory_key)", heads)
     monkeypatch.setattr(lifecycle, "reemit_embedding_rows_for_keys", AsyncMock(return_value=0))
@@ -563,6 +580,28 @@ async def test_clear_without_subscribers_still_writes_complete_versions(
     assert out.rows_affected == {"loom.memory": 2, "loom.memory_embeddings": 2}
     assert len(ch.inserted("memory")) == 2
     assert len(ch.statements("ALTER TABLE", kind="execute")) == 1
+
+
+@pytest.mark.asyncio
+async def test_clear_tombstones_an_object_whose_rendering_is_not_its_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the clear compares the stored text of its page's row with the rendering
+    the read under the fence serves: a whole float, a null member and an empty object
+    member make the two differ, the write is refused as contended, and the clear reads
+    the same page again."""
+    from server.memory.api.models_crud import MemoryClearInput
+    from server.memory.app.handlers import handle_memory_clear
+
+    text = '{"a": 1.0, "b": null, "c": {}}'
+    ch = _clear_ch(monkeypatch, [{"memory_key": "a", "value": text}], rendered='{"a":1}')
+    out = await handle_memory_clear(
+        MemoryClearInput(org="acme", namespace="chat", user_id="u1", confirm_subject="u1")
+    )
+    assert out.rows_affected["loom.memory"] == 1
+    written = ch.inserted("memory")
+    assert [(r["memory_key"], r["value"]) for r in written] == [("a", text)]
+    assert written[0]["tombstoned_at"] is not None and written[0]["version"] > 7
 
 
 async def test_clear_reads_copied_and_protected_heads_under_sequential_consistency(
