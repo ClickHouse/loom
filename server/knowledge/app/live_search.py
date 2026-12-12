@@ -156,7 +156,13 @@ def _skip(source: KnowledgeSource, subject: str) -> str:
 
 
 async def _ask(
-    org: str, source: KnowledgeSource, query: str, *, top_k: int, deadline: float
+    org: str,
+    source: KnowledgeSource,
+    query: str,
+    *,
+    top_k: int,
+    deadline: float,
+    search_deadline: float | None = None,
 ) -> Contribution | None:
     """The source's native answer of at most `top_k` hits; None when its registration
     changed under the read."""
@@ -172,7 +178,11 @@ async def _ask(
 
     async def native(access: CheckedAccess) -> list[live_provider_search.LiveProviderHit]:
         return await live_provider_search.search(
-            authority.source, access, query, top_k=top_k, deadline=deadline
+            authority.source,
+            access,
+            query,
+            top_k=top_k,
+            deadline=deadline if search_deadline is None else search_deadline,
         )
 
     return Contribution(authority, tuple(await authority.run(native))[:top_k])
@@ -221,16 +231,33 @@ async def search(
                     return None
                 # Real opt-in work activates the same durable protection as mirrored sources.
                 await session_admission.require(auth)
-                contributions = []
-                remaining = min(top_k, settings.knowledge_live_search_max_hits)
-                for source in selected:
-                    part = await _ask(org, source, query, top_k=remaining, deadline=deadline)
-                    if part is not None and part.hits:
-                        contributions.append(part)
-                        remaining -= len(part.hits)
-                    if not remaining:
-                        break
-                return LiveResult(tuple(contributions), deadline) if contributions else None
+            # Reserve time to revalidate hits after the provider search ends.
+            search_deadline = (time.monotonic() + deadline) / 2
+            contributions: list[Contribution] = []
+            remaining = min(top_k, settings.knowledge_live_search_max_hits)
+            for i, source in enumerate(selected):
+                if remaining <= 0 or time.monotonic() >= search_deadline:
+                    break
+                sources_left = len(selected) - i
+                quota = (remaining + sources_left - 1) // sources_left
+                try:
+                    async with asyncio.timeout_at(search_deadline):
+                        part = await _ask(
+                            org,
+                            source,
+                            query,
+                            top_k=quota,
+                            deadline=deadline,
+                            search_deadline=search_deadline,
+                        )
+                except TimeoutError:
+                    if time.monotonic() < search_deadline:
+                        raise
+                    break
+                if part is not None and part.hits:
+                    contributions.append(part)
+                    remaining -= len(part.hits)
+            return LiveResult(tuple(contributions), deadline) if contributions else None
         except Exception:  # noqa: BLE001 — optional private search never exposes account/provider detail
             degradations.partial("knowledge", "live_results_dropped")
             return None

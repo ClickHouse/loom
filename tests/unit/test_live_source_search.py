@@ -60,6 +60,8 @@ def native(monkeypatch, request):
         auth=auth,
         source=source,
         sources=[source],
+        registrations={(source.namespace, source.name, source.source_id): source},
+        hits={},
         events=[],
         resolutions=[],
         authorities=[],
@@ -82,6 +84,8 @@ def native(monkeypatch, request):
         kind,
         "private excerpt",
     )
+
+    state.hits[source.source_id] = [hit]
 
     def private(stage):
         state.events.append(stage)
@@ -106,11 +110,14 @@ def native(monkeypatch, request):
         private("latch")
 
     class Authority:
-        def __init__(self, selected):
+        def __init__(self, selected, deadline):
             self.source = selected
+            self.deadline = deadline
 
         async def run(self, callback):
             private("authority")
+            if asyncio.get_running_loop().time() >= self.deadline:
+                raise TimeoutError("authority expired")
             if state.revoked:
                 state.revocation_seen = True
                 raise RuntimeError("authority revoked")
@@ -118,11 +125,11 @@ def native(monkeypatch, request):
 
     async def resolve(org, namespace, name, *, deadline, expected_source_id):
         private("resolve")
-        assert (org, namespace, name) == ("org", "allowed", "personal")
-        assert expected_source_id == source.source_id
+        assert org == "org"
+        matched = state.registrations[namespace, name, expected_source_id]
         state.resolutions.append((namespace, name, expected_source_id, deadline))
         state.deadline = deadline
-        authority = Authority(source)
+        authority = Authority(matched, deadline)
         state.authorities.append(authority)
         return authority
 
@@ -130,7 +137,7 @@ def native(monkeypatch, request):
         private("provider")
         assert selected is source and access is state.access
         assert query == "question" and top_k == 2
-        assert deadline == state.deadline
+        assert deadline <= state.deadline
         state.started.set()
         try:
             if state.block:
@@ -141,7 +148,11 @@ def native(monkeypatch, request):
 
     async def revalidate(selected, access, actual_hit, *, deadline):
         private("membership")
-        assert selected is source and access is state.access and actual_hit is hit
+        assert (
+            selected is state.registrations[selected.namespace, selected.name, selected.source_id]
+        )
+        assert access is state.access
+        assert any(actual_hit is hit for hit in state.hits[selected.source_id])
         assert deadline == state.deadline
         return True
 
@@ -222,9 +233,10 @@ async def test_linear_source_without_a_project_id_does_not_take_a_search_slot(
 
 async def test_live_search_expiry_joins_the_started_native_call(native, monkeypatch):
     native.block = True
-    monkeypatch.setattr(live_search.settings, "knowledge_live_search_timeout_s", 0)
+    monkeypatch.setattr(live_search.settings, "knowledge_live_search_timeout_s", 0.4)
     async with _request(native.auth) as bag:
         task = asyncio.create_task(live_search.search("org", ["allowed"], "question", top_k=2))
+        await asyncio.wait_for(native.started.wait(), 1)
         assert await task is None
         assert task.done()
         assert native.started.is_set() and native.closed.is_set()
@@ -408,6 +420,68 @@ async def test_default_filtered_and_page_calls_do_not_start_live_work(native, in
     assert output.live is None
     assert native.events == []
     assert not native.started.is_set()
+
+
+@pytest.mark.parametrize("second_times_out", [False, True])
+async def test_live_search_rebalances_quota_and_publishes_earlier_hits(
+    native, indexed, monkeypatch, second_times_out
+):
+    source_two = SimpleNamespace(
+        **{
+            **vars(native.source),
+            "name": "workspace",
+            "source_id": "second-source",
+            "kind": "notion",
+        }
+    )
+    native.sources.append(source_two)
+    native.registrations[source_two.namespace, source_two.name, source_two.source_id] = source_two
+    native.hits[source_two.source_id] = [
+        live_search.live_provider_search.LiveProviderHit(
+            f"hit-2-{i}", f"Second {i}", f"https://notion.so/{i}", "notion", "second"
+        )
+        for i in range(3)
+    ]
+    seen_top_k = []
+    second_started = asyncio.Event()
+    second_closed = asyncio.Event()
+
+    async def two_source_search(source, access, query, *, top_k, deadline):
+        assert access is native.access and query == "question"
+        assert deadline < native.deadline
+        seen_top_k.append((source.source_id, top_k))
+        if source is source_two:
+            second_started.set()
+            try:
+                if second_times_out:
+                    await asyncio.Event().wait()
+            finally:
+                second_closed.set()
+        return native.hits[source.source_id]
+
+    if second_times_out:
+        monkeypatch.setattr(live_search.settings, "knowledge_live_search_timeout_s", 0.5)
+        revalidate = live_search.live_provider_search.revalidate
+
+        async def delayed_revalidate(source, access, hit, *, deadline):
+            assert second_closed.is_set()
+            await asyncio.sleep(0.04)
+            return await revalidate(source, access, hit, deadline=deadline)
+
+        monkeypatch.setattr(live_search.live_provider_search, "revalidate", delayed_revalidate)
+
+    monkeypatch.setattr(live_search.live_provider_search, "search", two_source_search)
+    request = SearchInput(org="org", namespace="allowed", query="question", top_k=4, live=True)
+    async with _request(native.auth):
+        output = await indexed.handle_search(request)
+
+    assert second_started.is_set() and second_closed.is_set()
+    assert seen_top_k == [("original-source", 2), ("second-source", 3)]
+    assert output.live is not None
+    expected = (
+        ["private-id"] if second_times_out else ["private-id", "hit-2-0", "hit-2-1", "hit-2-2"]
+    )
+    assert [hit.id for hit in output.live.results] == expected
 
 
 # --- named sources: `search(..., selection=[(namespace, name), ...])` ---
