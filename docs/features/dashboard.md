@@ -137,8 +137,9 @@ In the Library, **Add document** with pasted text that a required regression sui
 refuses keeps the form open with the title, the address and the text as typed, and shows
 the same notice above its buttons, with the document's address in place of a key. An
 administrator of the place the document goes to, when the pages show that place, reads
-there to record passing results for the hash with `knowledge.suites.submit_results`
-(`source_uri`) and gets the link to the suite's page; anyone else reads that an
+there to record passing results for the hash from a runner, under the document's address
+(`knowledge.suites.submit_results` with `source_uri`), and gets the link to the suite's
+page; anyone else reads that an
 administrator records them. The notice stays while the person types. Each **Add** starts
 without it, so a second refusal is announced again, and it is never drawn beside an
 error line: a link refused before sending or an error from another tab shows alone.
