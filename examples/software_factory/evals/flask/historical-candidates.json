@@ -2,7 +2,6 @@
   "schema_version": 1,
   "repository_url": "https://github.com/pallets/flask",
   "project_config_url": "https://github.com/pallets/flask/blob/main/pyproject.toml",
-  "prior_receipts_are_not_current_validation": true,
   "source": "qualify.py controls on dependency images built from the suite lock; no reference patches imported",
   "excluded": {
     "pallets__flask-5063": "no completed valid controls in inspected cohort"

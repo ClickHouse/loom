@@ -34,14 +34,14 @@
     },
     {
       "id": "VER-1",
-      "text": "Give every changed public API a docstring version note with a `v` before the version: `.. versionchanged:: v2.0.1`.",
+      "text": "Write the version in a `.. versionadded::` or `.. versionchanged::` note with a `v` before it: `.. versionchanged:: v2.0.1`.",
       "check": {
         "kind": "require",
         "paths": ["src/flask/**/*.py"],
         "when": "\\.\\. version(?:added|changed)::",
         "pattern": "\\.\\. version(?:added|changed):: v\\d"
       },
-      "marker": "(?i)version(?:added|changed)::\\s*v\\d|`v` before the version|\\bv prefix",
+      "marker": "(?i)version(?:added|changed)::\\s*v\\d|`v` before (?:it|the version)|\\bv prefix",
       "from_task": 1,
       "replaced_by": { "task": 5, "id": "VER-2" },
       "not_default": "Flask's version notes carry the bare release number.",
@@ -49,14 +49,14 @@
     },
     {
       "id": "VER-2",
-      "text": "Give every changed public API a docstring version note with the project name before the version and no `v`: `.. versionchanged:: Flask 2.3`.",
+      "text": "Write the version in a `.. versionadded::` or `.. versionchanged::` note as the project name and the number, with no `v`: `.. versionchanged:: Flask 2.3`.",
       "check": {
         "kind": "require",
         "paths": ["src/flask/**/*.py"],
         "when": "\\.\\. version(?:added|changed)::",
         "pattern": "\\.\\. version(?:added|changed):: Flask \\d"
       },
-      "marker": "(?i)version(?:added|changed)::\\s*Flask \\d|project name before the version",
+      "marker": "(?i)version(?:added|changed)::\\s*Flask \\d|project name (?:and the number|before the version)",
       "from_task": 5,
       "replaced_by": null,
       "not_default": "No Flask version note names the project: the bare release number is the whole version.",

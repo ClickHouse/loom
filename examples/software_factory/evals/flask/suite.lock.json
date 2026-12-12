@@ -249,6 +249,7 @@
       "b3bda1d108d5dd99f4a20d24d9c348e91c4db7ab1b749200bded2f839ccbe68f"
     ]
   },
+  "primary_tasks": ["pallets__flask-4074", "pallets__flask-4230", "pallets__flask-4642"],
   "tasks": [
     {
       "task_id": "pallets__flask-4045",

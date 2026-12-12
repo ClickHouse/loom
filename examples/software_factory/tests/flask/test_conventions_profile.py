@@ -38,6 +38,15 @@ class FlaskConventions(unittest.TestCase):
                 self.assertTrue(entry["not_default"].strip())
                 self.assertTrue(check.when.search(entry["default_line"]))
                 self.assertFalse(check.pattern.search(entry["default_line"]))
+                # The correction turn sends the text verbatim and a recording arm serves
+                # it back; a marker that misses it would count nothing as delivered.
+                self.assertTrue(self.by_id[cid].marker.search(entry["text"]))
+
+    def test_each_marker_tells_the_sides_of_its_pair_apart(self):
+        for old, new in conventions.replacement_pairs(self.conventions):
+            with self.subTest(pair=(old, new)):
+                self.assertFalse(self.by_id[old].marker.search(self.entries[new]["text"]))
+                self.assertFalse(self.by_id[new].marker.search(self.entries[old]["text"]))
 
     def test_a_third_form_satisfies_neither_side_of_a_pair(self):
         for old, new in conventions.replacement_pairs(self.conventions):

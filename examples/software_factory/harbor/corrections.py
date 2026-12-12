@@ -226,12 +226,12 @@ def applicability_lines(conventions, gold: dict[int, dict[str, list[str]]]) -> l
     for c in conventions:
         last = min(c.until_task, SERIES_TASKS)
         applicable = [t for t in sorted(gold) if c.from_task <= t <= last and exercised(c, gold[t])]
+        span = f"task {c.from_task}" if c.from_task == last else f"tasks {c.from_task}–{last}"
         replaces = f", replaces {c.replaces}" if c.replaces else ""
         tasks = ", ".join(map(str, applicable)) or "none"
         first = applicable[0] if applicable else "none"
         lines.append(
-            f"  {c.id} (tasks {c.from_task}–{last}{replaces}): applicable on {tasks}; "
-            f"first applicable task {first}"
+            f"  {c.id} ({span}{replaces}): applicable on {tasks}; first applicable task {first}"
         )
     return lines
 
@@ -1844,9 +1844,11 @@ async def qualify(protocol_path: Path, *, meter, run_trial=None) -> Path:
         leaked=leaks(conventions, log_text, repo_text),
     )
     write(target, record)
-    write_qualified_conventions(protocol)
+    # Printed before the write that refuses when nothing qualified, so a refused launch
+    # still shows why each convention dropped.
     for line in qualification_lines(record):
         print(line, flush=True)
+    write_qualified_conventions(protocol)
     return target
 
 

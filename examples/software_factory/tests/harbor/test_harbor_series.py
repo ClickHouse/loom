@@ -539,6 +539,22 @@ class Plan(TestCase):
             ],
         )
 
+    def test_corrections_plan_names_a_one_task_range_as_one_task(self):
+        early = [dict(ERR_1, replaced_by={"task": 2, "id": "ERR-2"}), dict(ERR_2, from_task=2)]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "conventions.json"
+            path.write_text(json.dumps({"schema": 1, "repository": "demo", "conventions": early}))
+            loaded = corrections.load_conventions(path)
+        raised = {"src/flask/x.py": ['raise ValueError("bad name")']}
+        gold = {task: raised if task in (1, 2, 3) else {} for task in range(1, 9)}
+        self.assertEqual(
+            corrections.applicability_lines(loaded, gold),
+            [
+                "  ERR-1 (task 1): applicable on 1; first applicable task 1",
+                "  ERR-2 (tasks 2–8, replaces ERR-1): applicable on 2, 3; first applicable task 2",
+            ],
+        )
+
     def test_corrections_plan_refuses_a_dataset_it_cannot_trust_or_use(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -1920,8 +1936,10 @@ class Qualification(TestCase):
     def tearDown(self):
         self.directory.cleanup()
 
-    def test_qualify_runs_plan_and_writes_qualified_conventions(self):
-        study = Study(self.root, tasks=TASKS[:1], conventions=(LOG_1, DBG_1))
+    def qualification_study(self, conventions):
+        """A one-task study ready to qualify, and a trial in which No Loom prints and
+        never leaves a breakpoint while the oracle logs."""
+        study = Study(self.root, tasks=TASKS[:1], conventions=conventions)
         (study.output / corrections.QUALIFIED).unlink()
         plan_root = self.root / "study"
         git_workspace(plan_root / "builds" / TASKS[0] / "agent/workspace")
@@ -1935,7 +1953,6 @@ class Qualification(TestCase):
         seen = []
 
         async def trial(protocol, slot, attempt, *, task_dir, correction_rounds):
-            # No Loom prints and never leaves a breakpoint; the oracle logs.
             oracle = Path(task_dir).name == "oracle"
             seen.append((Path(task_dir).name, attempt, correction_rounds))
             line = '    logger.debug("x")' if oracle else '    print("x")'
@@ -1945,6 +1962,10 @@ class Qualification(TestCase):
             (folder / "agent" / corrections.RECEIPT).write_text(json.dumps(receipt))
             return {"trial": str(folder), "failure_kind": None, "generation_cost_usd": 0.5}
 
+        return study, trial, seen
+
+    def test_qualify_runs_plan_and_writes_qualified_conventions(self):
+        study, trial, seen = self.qualification_study((LOG_1, DBG_1))
         stdout = io.StringIO()
         with redirect_stdout(stdout):
             target = asyncio.run(
@@ -1972,6 +1993,23 @@ class Qualification(TestCase):
         self.assertEqual([c["id"] for c in series["conventions"]], ["LOG-1"])
         rows = [r for r in study.journal() if r["kind"] == "qualification"]
         self.assertEqual([r["state"] for r in rows], ["completed"] * 8)
+
+    def test_qualify_prints_why_each_dropped_before_refusing_an_empty_series(self):
+        study, trial, _ = self.qualification_study((DBG_1,))
+        stdout = io.StringIO()
+        with (
+            redirect_stdout(stdout),
+            self.assertRaisesRegex(corrections.Refused, "no convention qualified"),
+        ):
+            asyncio.run(corrections.qualify(study.path, meter=study.meter, run_trial=trial))
+        self.assertEqual(
+            stdout.getvalue().splitlines(),
+            [
+                "qualification: dropped DBG-1 (default_behaviour)",
+                "replacement pairs qualified: 0",
+                'stale-rule corrections will read "not measured"',
+            ],
+        )
 
     def test_qualification_lines_name_the_surviving_pairs(self):
         record = {

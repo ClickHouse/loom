@@ -22,8 +22,8 @@ The output directory contains:
   Spend per verified solve adds Claude Code's reported session costs, including failed attempts, and divides by the number of hidden-test passes.
 - `reporting-manifest.json`: source job, derived jobs and report locations.
 
-With eight scenarios, three repeats and five arms, the primary comparison has
-120 attempts in 24 task/repeat rows and five columns. Each attempt starts a
+With three scenarios, three repeats and five arms, the primary comparison has
+45 attempts in nine task/repeat rows and five columns. Each attempt starts a
 fresh Claude Code session with normal provider caching. Missing attempts have
 null metrics and explicit pending counts.
 Observed successes are reported immediately; a final success rate is available
@@ -169,6 +169,7 @@ evals/<eval>/conventions.json not found; the corrections study needs a profile w
 conventions (flask has one)`.
 
 ```bash
+curl -L -o tasks.parquet https://huggingface.co/datasets/princeton-nlp/SWE-bench/resolve/e48e2bd1e9fecd5bbd641e9414ac59da9f2e69f6/data/test-00000-of-00001.parquet
 PYTHONPATH=$PWD .venv/bin/python -m examples.software_factory.harbor.corrections plan \
   --eval flask --repeats 1 --max-spend-usd 300 --dataset tasks.parquet
 ANTHROPIC_API_KEY=… python3 -m examples.software_factory run --eval flask \
@@ -179,10 +180,9 @@ PYTHONPATH=$PWD .venv/bin/python -m examples.software_factory.harbor.corrections
 
 - **Plan.** `corrections plan` prints the attempts and the spend at the high figure,
   and the conventions file's replacement pairs. `--dataset` names the suite lock's
-  pinned dataset file ([the runbook](../../../docs/benchmarks/running.md#the-corrections-study-harbor)
-  downloads it); the plan then reads the reference patches, prints each convention's
-  applicable tasks and the exact qualification attempts, and refuses a replacement pair
-  they cannot test.
+  pinned dataset file, which the `curl` line downloads; the plan then reads the
+  reference patches, prints each convention's applicable tasks and the exact
+  qualification attempts, and refuses a replacement pair they cannot test.
 - **Flags.** `--max-spend-usd` (required) is a controller stop between attempts:
   metered Loom spend, reservations in flight and the solver's receipts, plus one more
   attempt at $3.60, or a whole repeat (32 attempts) before a repeat's first attempt.

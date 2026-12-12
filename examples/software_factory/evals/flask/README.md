@@ -1,18 +1,19 @@
 # Python E2E evaluation: Flask
 
-The factory solves the same eight public historical Flask issues across five
+The factory solves the same three public historical Flask issues across five
 arms: no Loom, Tree-sitter, tree-sitter with historical memory, SCIP, and SCIP with historical memory.
 Claude chooses every Loom call. Source revisions, issue text, model, ordinary
 source tools, resource limits and independent tests match across the arms.
 
-The three harder issues (4074, 4230, 4642) were selected before measuring their
-solver outcomes. The five others (4045, 4575, 4935, 4992, 5014) complete the
-corrections study's eight-task series and were chosen by their base commits and
-what their reference patches add, also before any solver outcome. Earlier
-development results informed harness changes. Seven tasks come from the pinned
+These harder issues (4074, 4230, 4642, the suite lock's `primary_tasks`) were
+selected before measuring their solver outcomes. The suite lock holds five more
+(4045, 4575, 4935, 4992, 5014) that only the [corrections study](#conventions)'s
+eight-task series runs; they were chosen by their base commits and what their
+reference patches add, also before any solver outcome. Earlier development results
+informed harness changes. Seven of the eight locked tasks come from the pinned
 SWE-bench dataset; callback-order task 4230 uses the original upstream issue and
 regression test. The source and test patches remain unchanged.
-Eight task clusters and repeated attempts cannot establish a general Flask win.
+Three task clusters and repeated attempts cannot establish a general Flask win.
 
 ## Run
 
@@ -25,7 +26,7 @@ ANTHROPIC_API_KEY=... python3 -m examples.software_factory run --eval flask --ou
 ```
 
 The launcher prepares isolated services, source indexes, dependency images and
-verifiers. Eight issues, five arms and three repeats produce 120 coding attempts. Twenty-four blind
+verifiers. Three issues, five arms and three repeats produce 45 coding attempts. Nine blind
 fixed-only judgments use the same Opus 5.5 model. Harbor retries are disabled. Each attempt
 uses a fresh native Claude Code session. Claude chooses when to stop; no extra
 review turn is supplied by the evaluator.
@@ -66,7 +67,7 @@ tokens, test runs, Loom selections and persisted memory writes. Setup, judging a
 unpriced infrastructure are reported separately. Failed attempts remain included;
 unknown values remain unknown. Zero optional Loom calls is valid.
 
-The targets are 24/24 hidden successes per arm and at least 20% lower agent time and
+The targets are 9/9 hidden successes per arm and at least 20% lower agent time and
 provider cost than the paired baseline. They are hypotheses, not measured claims.
 Read [PILOT.md](PILOT.md) for the comparison policy and
 [the architecture](../../../../docs/architecture/software-factory-evaluation.md)
@@ -111,5 +112,7 @@ Rules for editing the file:
 `python -m examples.software_factory.harbor.corrections plan --eval flask --dataset
 <file> …` reads the reference patches from the suite lock's pinned dataset, prints each
 convention's applicable tasks and refuses a pair they cannot test. The qualification
-phase prints `replacement pairs qualified: <n>`; with n = 0 the stale-rule row reads
-"not measured".
+phase prints each dropped convention with its reason and `replacement pairs qualified:
+<n>`. Every flask convention belongs to a pair, so n = 0 means nothing qualified: the
+launch stops at qualify with `qualify: no convention qualified; the series would
+correct nothing`.

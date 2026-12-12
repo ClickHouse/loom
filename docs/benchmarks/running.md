@@ -947,9 +947,11 @@ decision rows.
      --eval flask --repeats 1 --max-spend-usd 300 --dataset tasks.parquet
    ```
 
-2. Run qualification and one series per arm. Qualification prints
-   `replacement pairs qualified: <n>`; with n = 0 the stale-rule row reads "not
-   measured". The launch prints the failure rate per arm and the relaunch command:
+2. Run qualification and one series per arm. Qualification prints each dropped
+   convention with its reason and `replacement pairs qualified: <n>`. Every flask
+   convention is in a pair, so for flask n = 0 means nothing qualified and the launch
+   stops at qualify with `qualify: no convention qualified`. The launch prints the
+   failure rate per arm and the relaunch command:
 
    ```bash
    ANTHROPIC_API_KEY=… python3 -m examples.software_factory run --eval flask \

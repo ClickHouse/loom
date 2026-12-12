@@ -52,8 +52,8 @@ Harbor scores every completed attempt, including sessions that receive no Loom
 source. The comparison reports source delivery and selected tool calls alongside
 the outcome. Local search remains available to every arm.
 
-Eight public issues, five arms and three repeats produce 120 coding sessions.
-Sixteen base/reference controls qualify the grader without model calls. Twenty-four blind
+Three public issues, five arms and three repeats produce 45 coding sessions.
+Six base/reference controls qualify the grader without model calls. Nine blind
 judgments assess submitted fixes after coding. Each attempt starts a fresh
 Claude Code session. The report averages the session cost and agent time and
 retains Anthropic’s cache token counts.

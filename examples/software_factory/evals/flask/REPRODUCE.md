@@ -46,9 +46,11 @@ strings in the original CLI record without dropping cases.
 | `pallets__flask-5014` | `7ee9ceb71e868944a46e1ff00b506772a53a4f1d` |
 
 The suite lock lists the tasks in base-commit order, the order the corrections study
-runs them in. Each was qualified with [qualify.py](qualify.py): its visible tests pass
-at the base, its failing tests fail there, and the reference patch makes every selected
-test pass ([historical-candidates.json](historical-candidates.json)).
+runs them in; the five-arm study runs only its `primary_tasks`, 4074, 4230 and 4642.
+The five tasks added for the corrections series (4045, 4575, 4935, 4992, 5014) were
+qualified with [qualify.py](qualify.py): each one's visible tests pass at the base,
+its failing tests fail there, and the reference patch makes every selected test pass
+([historical-candidates.json](historical-candidates.json)).
 
 [Historical cases](memory/historical_cases.json) pair those exact issues with
 [the historical corpus](memory/historical_memories.json). Every note names its
@@ -72,7 +74,7 @@ coverage defines a separate cohort from implementation-only indexes.
 
 ## Execution and artifacts
 
-Eight issues, five arms and three repeats produce 120 coding attempts. Each
+Three issues, five arms and three repeats produce 45 coding attempts. Each
 attempt starts a fresh Claude Code session with normal provider caching. Reports
 show the mean session cost and agent time across repeats. Anthropic’s usage
 counters include observed cache token reads and writes.
@@ -118,7 +120,7 @@ overrides are supplied. Each attempt has separate credentials and each memory
 attempt has separate writable state. Base/reference controls must qualify the
 same frozen protocol before inference. Harbor retries are disabled; Claude Code
 keeps its native provider behavior. Blind fixed judgments run after coding without
-sending feedback to the solver. The default schedule uses twenty-four judgments.
+sending feedback to the solver. The default schedule uses nine judgments.
 
 Native MCP connections send `Connection: close`. The pinned egress proxy can reuse
 an upstream HTTP connection after the server has closed it, causing the next tool
@@ -149,7 +151,7 @@ Every issue was selected before its solver outcomes were measured: three harder
 issues for the five-arm comparison, then five more to give the corrections study an
 eight-task series. Earlier development outcomes informed harness changes. Five arms
 run under one frozen implementation; older scores are not current controls.
-Repeated attempts are not independent tasks, and eight issues cannot establish
+Repeated attempts are not independent tasks, and three issues cannot establish
 a general result across repositories.
 
 The memory contrast adds historical information as well as retrieval. It tests

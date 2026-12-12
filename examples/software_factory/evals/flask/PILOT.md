@@ -5,7 +5,7 @@ Compare five arms on the same historical Flask issue and base revision:
 `loom-scip-memory`. Claude chooses every Loom call. Baseline has no Loom client or
 schemas. Every arm uses the same native coding agent, issue, model and test capabilities.
 
-Eight issues, five arms and three repeats produce 120 attempts. Seed 741 fixes
+Three issues, five arms and three repeats produce 45 attempts. Seed 741 fixes
 the issue order. Each round runs all five arms for each issue in the order above.
 Each attempt starts a fresh Claude Code session. Set `--disable-prompt-caching`
 to measure uncached requests. Retain nonuse, failures, invalid rewards and
@@ -19,7 +19,7 @@ descriptive results. Keep
 all pilot outcomes and hold the full matrix until the development target is met.
 These reused development issues are not held-out confirmation data.
 
-Task selection preceded solver outcomes on all eight issues. Earlier
+Task selection preceded solver outcomes on these three harder issues. Earlier
 development outcomes informed the harness. The report discloses both facts.
 Historical notes must have independent public provenance and precede the task's
 cutoff. Target discussions, fixing PRs, reference patches, hidden requirements and
@@ -50,7 +50,7 @@ Loom requests and persisted memory writes. Judge and setup costs are separate.
 Setup writes are not agent writes. Missing billing evidence is unknown. All chart
 bars retain the scheduled denominator and distinguish pending cells.
 
-The targets are all 24 primary attempts solved per arm and at least 20% lower
-provider cost and agent time than paired baseline. Eight task clusters cannot
+The targets are all nine primary attempts solved per arm and at least 20% lower
+provider cost and agent time than paired baseline. Three task clusters cannot
 establish a general win. Historical results and the current frozen run remain
 separate. Follow [REPRODUCE.md](REPRODUCE.md) for the executable route.
