@@ -165,7 +165,7 @@ def _shell_words(argv: list[str]) -> str:
 
 
 # Claude Code expands `${VAR}` in an HTTP server's headers at launch, from its
-# own environment including ~/.claude/settings.json `env` (verified on 2.1.283),
+# own environment including its settings.json `env` (verified on 2.1.283),
 # which `_install_claude_code_capture` fills with LOOM_API_KEY. So the header it
 # stores names the variable and the token never rides `claude mcp add`'s argv
 # (visible in `ps`) or a printed command line.

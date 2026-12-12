@@ -574,6 +574,9 @@ def test_the_start_dir_and_the_managed_settings_decide(
     assert grade() == "PASS"  # every admin source applies: the profile turns it on
     remote.write_text(json.dumps({**off, "managedSourcesBehavior": "merge"}))
     assert grade() == "WARN"  # merged, the server-managed off wins over the profile's on
+    remote.write_text(json.dumps({"managedSourcesBehavior": "merge"}))
+    mdm.write_bytes(plistlib.dumps(other))
+    assert grade() == "PASS"  # a top source of control keys still decides: the files' on
     # Windows: HKLM ranks with the profiles; HKCU applies only alone.
     remote.unlink()
     mdm.unlink()
@@ -587,6 +590,10 @@ def test_the_start_dir_and_the_managed_settings_decide(
     shutil.rmtree(tmp_path / "managed")
     (project / ".claude" / "settings.json").write_text(json.dumps(on))
     assert grade() == "WARN"  # no admin source sets a key: HKCU applies
+    (tmp_path / "managed").mkdir()
+    control_only = {"managedSourcesBehavior": "first-wins"}
+    (tmp_path / "managed" / "managed-settings.json").write_text(json.dumps(control_only))
+    assert grade() == "WARN"  # control keys are no policy: HKCU still applies
 
 
 def test_claude_config_dir_moves_the_settings_the_record_and_claude_json(tmp_path: Path) -> None:
@@ -622,6 +629,13 @@ def test_claude_config_dir_moves_the_settings_the_record_and_claude_json(tmp_pat
     )
     assert details()["client:claude-code:plugin"].startswith("WARN")
     assert str(config / ".claude.json") in details()["client:claude-code:mcp"]
+    # The server-managed settings are cached there too.
+    (config / "settings.json").write_text("{}")
+    assert details()["client:claude-code:plugin"].startswith("PASS")
+    (config / "remote-settings.json").write_text(
+        json.dumps({"enabledPlugins": {"clickhouse-loom@loom": False}})
+    )
+    assert details()["client:claude-code:plugin"].startswith("WARN")
 
 
 @pytest.mark.parametrize(

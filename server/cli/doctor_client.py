@@ -1076,7 +1076,7 @@ def _claude_admin_sources(claude: Path) -> list[AdminSource]:
 
 def _claude_managed_docs(claude: Path) -> AdminSource:
     """The managed settings Claude Code applies, lowest first, which override
-    every other file and only whoever manages the machine can change. The
+    every other file and only an administrator can change. The
     highest admin source that sets any key decides how they combine: by
     default only the highest one that sets a policy key applies; with
     `managedSourcesBehavior: "merge"` every admin source does, a higher one

@@ -261,10 +261,10 @@ reproduction with its queries, symbols and file names.
   That `PATH` is Claude Code's own: started from a terminal it is the shell's, but
   started from the Dock or a desktop launcher on macOS it is only
   `/usr/bin:/bin:/usr/sbin:/sbin`, which holds no Node from Homebrew, the nodejs.org
-  installer or a version manager. Then set `PATH` in the `env` block of
-  `~/.claude/settings.json` (in the folder `CLAUDE_CONFIG_DIR` names, when set) to the
-  whole search path with that Node's directory first,
-  such as `"PATH": "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"`.
+  installer or a version manager. Then set `PATH` in the `env` block of the
+  `settings.json` in `~/.claude`, or in the folder `CLAUDE_CONFIG_DIR` names, to the
+  whole search path with that Node's directory first, such as
+  `"PATH": "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"`.
   The `env` block applies to every Claude Code session, terminal ones too, so it needs
   the whole path, not only Node's directory.
   If a hook says `node` was not found, run the `loom-status` skill; it diagnoses

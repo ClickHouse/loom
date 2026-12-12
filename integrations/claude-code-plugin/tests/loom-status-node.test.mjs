@@ -298,6 +298,12 @@ test("loom-status Node check applies the settings of the directory Claude Code s
       assert.match(at(project), /Found only/);
       plist(profile(os.userInfo().username), { PATH: f.bin });
       assert.doesNotMatch(at(project), /Found only/);
+      // A top source of control keys still decides: merged, the drop-in's PATH applies.
+      fs.writeFileSync(remote, JSON.stringify({ managedSourcesBehavior: "merge" }));
+      plist(profile(), { OTHER: "x" });
+      plist(profile(os.userInfo().username), { OTHER: "x" });
+      write(path.join(f.dir, "managed", "managed-settings.d"), "10-path.json", { PATH: "/nowhere" });
+      assert.match(at(project), /Found only.*managed-settings\.d\/10-path\.json/);
     }
   } finally {
     fs.rmSync(f.dir, { recursive: true, force: true });
@@ -407,6 +413,11 @@ test("loom-status Node check knows Claude Code by where it is installed", NEEDS_
     );
     settings(f.env.CLAUDE_CONFIG_DIR, { LOOM_NODE_SYSTEM_DIRS: "", PATH: f.bin });
     assert.doesNotMatch(f.runAt(custom, "--check").stdout, /Found only/);
+    // The server-managed settings are cached there too.
+    const remote = path.join(f.env.CLAUDE_CONFIG_DIR, "remote-settings.json");
+    fs.writeFileSync(remote, JSON.stringify({ env: { PATH: "/nowhere" } }));
+    assert.match(f.runAt(custom, "--check").stdout, /Found only.*remote-settings\.json/);
+    fs.rmSync(remote);
     // A Linux desktop session's PATH is not the bare system one: no warning.
     settings(f.env.CLAUDE_CONFIG_DIR, { LOOM_NODE_SYSTEM_DIRS: "" });
     f.put("uname", "echo Linux");
