@@ -1950,10 +1950,11 @@ class CodeSettings(BaseModel):
     code_search_memo_max_payload_bytes: int = 200_000
     # Seconds the BM25 corpus statistics (term df, chunk count, mean length)
     # are cached per process; 0 = no cache. Bounded by
-    # `code_corpus_stats_max_terms`, oldest out.
+    # `code_corpus_stats_max_terms`, least recently read out.
     code_corpus_stats_ttl_s: int = 300
-    # Max terms whose df the per-process cache holds; the oldest goes first.
-    code_corpus_stats_max_terms: int = 50_000
+    # Max terms whose df the per-process cache holds, at least 1; the least recently read
+    # goes first.
+    code_corpus_stats_max_terms: int = Field(default=50_000, ge=1)
     # A computed code.search / code.grep stores its ranked pool (no bodies)
     # in loom.code_search_memo and issues `next_cursor`; the next page is a
     # point read. The pool size is `code_search_cursor_pool`.
@@ -2709,7 +2710,8 @@ class KnowledgeSettings(BaseModel):
     # Sources one pass reads, at most; each turn is separately time bounded.
     knowledge_query_history_max_sources: Annotated[int, LIVE] = Field(default=100, ge=1, le=1000)
 
-    # Query-history circuit states kept per process, at most; older sources are evicted first.
+    # Query-history circuit states kept per process, at most; the source read least recently
+    # goes first.
     knowledge_query_history_max_breakers: int = Field(default=1000, ge=1, le=100000)
 
     # ---- chunking ----
@@ -3625,7 +3627,7 @@ class MemorySettings(BaseModel):
     namespace_scan_size_ttl_s: Annotated[int, LIVE] = Field(default=300, gt=0)
     # Namespaces whose vector row count each process keeps for the
     # `namespace_scan_ceiling_rows` flag and the `search_scope_ceiling_rows` bound; past it
-    # the oldest count goes.
+    # the count read least recently goes.
     namespace_scan_size_max_namespaces: Annotated[int, LIVE] = Field(default=4096, gt=0)
     # Vector row counts for the `namespace_scan_ceiling_rows` flag and the
     # `search_scope_ceiling_rows` bound running at once per process; a write or search that
@@ -6073,8 +6075,10 @@ class RuntimeSettings(BaseModel):
     # uvicorn processes per container (the image's default: server.core.web_workers);
     # the rate limiter counts N workers as N replicas.
     web_workers: int = Field(default=1, ge=1)
-    # JSON map {cache name: entries}, each replacing the cap of the process cache it
-    # names (the `cache` attribute of loom.cache.evictions); "" keeps every default.
+    # JSON map {cache name: entries}, each replacing the cap of the process cache it names
+    # (the `cache` attribute of loom.cache.evictions); "" keeps every default. A value that
+    # is not a positive integer stops startup. A name no cache has, or that of a cache sized
+    # by its own setting, is logged and ignored.
     process_cache_entries: Annotated[str, JsonObject, ProcessCacheEntries] = ""
     # Directory of the files one server's web processes share (the rate-limit
     # table); "" = chosen per process by server/core/runtime_files.py.
@@ -6408,8 +6412,8 @@ class StorageSettings(BaseModel):
     # reads to clear them; a longer gap sends the write back to its check.
     pg_admission_gap_rows: int = Field(default=200, ge=1)
     # Vectors of this process's recent writes kept to rule out a commit landing
-    # in another write's check without reading ClickHouse.
-    pg_admission_recent_vectors: int = Field(default=4096, ge=0)
+    # in another write's check without reading ClickHouse; at least 1.
+    pg_admission_recent_vectors: int = Field(default=4096, ge=1)
     # Seconds before its lease ends that a publisher stops sending, for clock drift
     # and the time a send takes to leave the process; under Postgres, shorter than both
     # leases (`LOOM_PG_REQUEST_LEASE_SECONDS`, `LOOM_PG_DELIVERY_LEASE_SECONDS`).
