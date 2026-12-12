@@ -2954,13 +2954,76 @@ async def test_a_trace_leaves_out_the_candidates_the_authority_no_longer_serves(
             content_excerpt=k,
             distance=0.1,
             version=7,
+            content_sha256="c" * 64,
             identity=("a", "u", "s"),
         )
         for k in ("kept", "gone")
     ]
     out = await trace._served(SimpleNamespace(org="o", namespace="n"), hits)
     assert [h.memory_key for h in out] == ["kept"]
-    assert [(h._row_identity, h.version) for h in seen] == [(("a", "u", "s"), 7)] * 2
+    assert [(h._row_identity, h.version, h._row_content_sha256) for h in seen] == [
+        (("a", "u", "s"), 7, "c" * 64)
+    ] * 2
+
+
+@pytest.mark.asyncio
+async def test_a_trace_leaves_out_the_document_of_a_rewrite_the_authority_lost(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The trace's statement reads each candidate's content hash and the check sends it
+    to the authority, so ClickHouse's document of a lost rewrite is left out though the
+    journal holds an older revision under its version."""
+    from server.memory.app.retrieval import SearchQuery, vector_search_trace
+    from server.memory.app.search import trace
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    head, lost = "a" * 64, "b" * 64
+    asked: list[Any] = []
+
+    async def _live(org: str, ids: list[Any]) -> set[Any]:
+        asked.extend(ids)
+        return {i for i in ids if i[7] != lost}
+
+    async def _heads(org: str, ids: list[Any]) -> dict[Any, Any]:
+        return {}
+
+    monkeypatch.setattr(pg_memory, "live_versions", _live)
+    monkeypatch.setattr(pg_memory, "chunk_heads", _heads)
+
+    class _Ch:
+        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+            return [
+                {
+                    "memory_key": key,
+                    "memory_type": "semantic",
+                    "content_excerpt": key,
+                    "status": "active",
+                    "version": 7,
+                    "content_sha256": sha,
+                    "agent": "a",
+                    "user_id": "u",
+                    "session_id": "s",
+                    "distance": 0.1,
+                    "entity_boost": 0.0,
+                    "rank_score": 0.9,
+                }
+                for key, sha in (("held", head), ("rewritten", lost))
+            ]
+
+    q = SearchQuery(
+        org="o",
+        namespace="n",
+        scope="private",
+        agent="a",
+        embedding_model="m",
+        query_vec=[0.1] * 8,
+        top_k=10,
+    )
+    hits = await vector_search_trace(q, ch=_Ch())
+    out = await trace._served(SimpleNamespace(org="o", namespace="n"), hits)
+    assert [h.memory_key for h in out] == ["held"]
+    assert {i[4]: i[6:] for i in asked} == {"held": (7, head), "rewritten": (7, lost)}
 
 
 @pytest.mark.asyncio

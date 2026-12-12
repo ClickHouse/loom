@@ -461,19 +461,18 @@ async def _citable_reads(loss: _Loss) -> dict[str, Any]:
     keys: every agent's rows, proposals included."""
     o = loss.o
     row = {"namespace": o.ns, "agent": "a", "user_id": "-"}
+    search = {
+        "namespace": o.ns,
+        "agent": "*",
+        "query": f"when does the harbour office open {loss.nonce}",
+        "top_k": 10,
+        "include_proposed": True,
+    }
     return {
         "memory.get kept": await o.call("memory.get", {**row, "memory_key": loss.kept}),
         "memory.get gone": await o.call("memory.get", {**row, "memory_key": loss.gone}),
-        "memory.search": await o.call(
-            "memory.search",
-            {
-                "namespace": o.ns,
-                "agent": "*",
-                "query": f"when does the harbour office open {loss.nonce}",
-                "top_k": 10,
-                "include_proposed": True,
-            },
-        ),
+        "memory.search": await o.call("memory.search", search),
+        "memory.search_trace": await o.call("memory.search_trace", search),
         "memory.list": await o.call("memory.list", {**row, "include_proposed": True}),
         "memory.inspect": await o.call(
             "memory.inspect", {"namespace": o.ns, "subject": "agent", "id": "a"}
@@ -490,10 +489,10 @@ async def test_a_point_read_a_search_a_listing_a_history_and_an_inspection_retur
     it: `memory.get` serves the head the authority holds and finds nothing under the
     lost key, `memory.list` and `memory.inspect` return no row of a lost revision,
     `memory.history` lists the one version the authority holds of the kept key, as its
-    newest, and none of the lost key, and `memory.search` returns no hit of the key the
-    authority no longer holds and none showing the lost rewrite of the key it still
-    holds: ClickHouse's document of that rewrite does not hold the head's text, so the
-    hit is dropped and counted."""
+    newest, and none of the lost key, and `memory.search` and `memory.search_trace`
+    return no hit of the key the authority no longer holds and none showing the lost
+    rewrite of the key it still holds: ClickHouse's document of that rewrite does not
+    hold the head's text, so the hit is dropped and counted."""
     from server.cli import restore as cli_restore
 
     loss = await _revisions_to_lose(control_plane_url, mint_test_token, ch_client)
@@ -501,7 +500,8 @@ async def test_a_point_read_a_search_a_listing_a_history_and_an_inspection_retur
     control = await _citable_reads(loss)
     assert control["memory.get kept"]["version"] == loss.lost
     assert control["memory.get gone"]["version"] == loss.born
-    assert {h["memory_key"] for h in control["memory.search"]["results"]} == {loss.kept, loss.gone}
+    for op in ("memory.search", "memory.search_trace"):
+        assert {h["memory_key"] for h in control[op]["results"]} == {loss.kept, loss.gone}, op
     history = [int(r["version"]) for r in control["memory.history kept"]["rows"]]
     assert history == [loss.lost, loss.first], history
     # The first version's period ended at the rewrite.
@@ -528,11 +528,12 @@ async def test_a_point_read_a_search_a_listing_a_history_and_an_inspection_retur
         named = {read: loss.named_in(reads[read]) for read in whole}
         named["memory.list"] = loss.named_in(listed)
         assert not any(named.values()), {r: n for r, n in named.items() if n}
-        found = reads["memory.search"]
-        assert not loss.named_in(found["results"]), found["results"]
-        # ClickHouse holds one document of the kept key, the lost rewrite's.
-        assert loss.kept not in [h["memory_key"] for h in found["results"]], found["results"]
-        assert found["stale_dropped"] >= 1, found
+        for op in ("memory.search", "memory.search_trace"):
+            found = reads[op]
+            assert not loss.named_in(found["results"]), (op, found["results"])
+            # ClickHouse holds one document of the kept key, the lost rewrite's.
+            assert loss.kept not in [h["memory_key"] for h in found["results"]], (op, found)
+            assert found["stale_dropped"] >= 2, (op, found)  # the lost key's hit and the kept key's
         # The history is read around the lost rewrite: the version the authority holds
         # is the newest, and nothing ended its period.
         (row,) = reads["memory.history kept"]["rows"]

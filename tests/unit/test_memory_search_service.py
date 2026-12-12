@@ -417,6 +417,7 @@ async def test_vector_search_trace_exposes_entity_boost_and_rank_score() -> None
                 "entity_boost": 0.5,
                 "rank_score": 1.62,
                 "version": 7,
+                "content_sha256": "c" * 64,
                 "agent": "a",
                 "user_id": "u",
                 "session_id": "s",
@@ -430,9 +431,9 @@ async def test_vector_search_trace_exposes_entity_boost_and_rank_score() -> None
     assert h.entity_boost == 0.5
     assert h.rank_score == 1.62
     # What the Postgres authority's check reads (`trace._served`).
-    assert (h.version, h.identity) == (7, ("a", "u", "s"))
+    assert (h.version, h.content_sha256, h.identity) == (7, "c" * 64, ("a", "u", "s"))
     sql = " ".join(ch.query_all_calls[0][0].split())
-    for column in ("agent", "user_id", "session_id"):
+    for column in ("version", "content_sha256", "agent", "user_id", "session_id"):
         assert f"e.{column} AS {column}" in sql
 
 
