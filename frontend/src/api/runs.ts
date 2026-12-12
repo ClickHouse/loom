@@ -187,6 +187,9 @@ export interface RunRelianceItem {
   // decimal text: a memory's is above 2^53.
   revisions: RunRelianceRevision[];
   last_served_at: string; // "" for a report with no record
+  // The version the agent's report named for the item, as decimal text; "" when it named
+  // none. Absent from a server a release behind.
+  reported_version?: string;
   // With the text: what the item says today.
   now?: { found: boolean; value?: unknown; withheld?: string } | null;
 }

@@ -316,7 +316,16 @@ What an agent framework holds between turns:
   its `run_id` on the writes inside and labels every call inside with it (the
   `X-Loom-Run-Id` header, not a filter, so a call to an op whose input has no `run_id`
   is recorded under the run too), and on exit credits the keys a
-  non-abstained `memory.ask` cited as the run's `memories_used`. A run id that is not a
+  non-abstained `memory.ask` cited as the run's `memories_used`. The scope keeps the
+  version of each key where it knows one: the one the answer named for a cited key
+  (`memory_key_versions`), or the `version` of a hit passed to `used()`, which takes a
+  key or a hit (a mapping with `memory_key` and `version`). The first version recorded
+  for a key stays, and an absent, zero or non-numeric version is unknown. On exit it
+  sends `used_versions` as decimal text beside the keys it sends, `"0"` for a key with
+  no version, and leaves the field out when no key has one.
+  `bot.run.complete(run_id, memories_used=[...], used_versions=[...])` sends the same
+  list for a run closed by hand: one entry for each key, 0 for unknown
+  ([the version a report names](../features/runs.md#the-version-a-report-names)). A run id that is not a
   header value (a character outside printable ASCII) is not sent as the header, and a
   call whose body carries no `run_id` goes out unlabelled. Once the scope's
   `delivered(*keys)` names the keys the client put in front of the model, only the used

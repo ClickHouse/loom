@@ -16,6 +16,7 @@ from typing import Any
 from server.core.naming import named
 from server.core.past_time import Instants, bound_time
 from server.memory.api.models_ask import MemoryAskInput, MemoryAskOutput
+from server.memory.app.read_receipts import cited_versions
 from server.memory.app.search.past_time import search_at
 from server.observability import degradations
 
@@ -42,9 +43,11 @@ async def ask_at(input: MemoryAskInput, instants: Instants) -> MemoryAskOutput:
         sid=named(input.session_id),
     ).model_copy(update={"stated_dates_only": input.stated_dates_only})
     found = await search_at(search_input, instants)
+    keys = [h.memory_key for h in found.results]
     served: dict[str, Any] = {
         "results": found.results,
-        "memory_keys": [h.memory_key for h in found.results],
+        "memory_keys": keys,
+        "memory_key_versions": cited_versions(keys, found.results, input.namespace),
         "coverage": found.coverage,
     }
     if not found.results:

@@ -21,6 +21,7 @@ from server.memory.api.models_ask import MemoryAskInput, MemoryAskOutput
 from server.memory.api.models_common import run_next_hint
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app import after_write
+from server.memory.app.read_receipts import cited_versions
 from server.memory.app.search import past_time as past_time_search
 from server.observability import degradations
 
@@ -354,6 +355,7 @@ async def _handle_prepared_ask(
         abstain=res.abstain,
         abstain_reason=res.abstain_reason,
         memory_keys=res.memory_keys,
+        memory_key_versions=cited_versions(res.memory_keys, res.results, input.namespace),
         results=res.results,
         next=run_next_hint(rid) if res.memory_keys else "",
         synth_model=res.synth_model,

@@ -70,9 +70,13 @@ RUN_COLUMNS = (
     # later write of the row like the grade columns.
     "budget_usd",
     "budget_seconds",
+    # The version the client named beside each key of `memories_used`, in the keys'
+    # order (0 = none named); empty when it named none. Every write of the row carries
+    # the two lists together.
+    "used_versions",
 )
 _RUN_SELECT = ", ".join(RUN_COLUMNS)
-# A row read without a column (a replica behind the grade or budget migration, a fake)
+# A row read without a column (a replica behind the migration that adds it, a fake)
 # still writes it: the columns' own defaults, never a KeyError on close.
 _COLUMN_DEFAULTS: dict[str, Any] = {
     "grade": "",
@@ -82,12 +86,13 @@ _COLUMN_DEFAULTS: dict[str, Any] = {
     "graded_at": None,
     "budget_usd": 0.0,
     "budget_seconds": 0,
+    "used_versions": [],
 }
 _SYNC_INSERT = {"async_insert": 0, "wait_for_async_insert": 1}
 
 
 def run_row(row: RunLedgerRow) -> dict[str, Any]:
-    """Every agent_runs column of `row`, the grade and budget columns defaulted."""
+    """Every agent_runs column of `row`, the grade, budget and version columns defaulted."""
     cols: dict[str, Any] = dict(row)
     out = {c: cols[c] if c in cols else _COLUMN_DEFAULTS[c] for c in RUN_COLUMNS}
     if "version" in cols:

@@ -135,6 +135,14 @@ moves the row and its search document to different versions, and the version his
   member or an empty nested object, a float with no fraction, a dotted key, an ISO
   timestamp string.
 
+`memory.ask` answers the version its receipt records for each key it cites
+(`memory_key_versions`, parallel to `memory_keys`, as decimal text): the value a client
+sends beside the key in `run.complete`'s `used_versions`. It is read from the same hit
+the receipt is built from (`cited_versions` beside `hit_item` in
+`server/memory/app/read_receipts.py`), so it is the stored row's version where the
+answer's text came from a row other than the hit's own, and `"0"` for a key cited from a
+passage of its row or from a hit of another namespace.
+
 The hash is left empty, and the version still recorded, for:
 
 - a high-sensitivity row, and a version that a read at another time serves of a key
@@ -653,6 +661,15 @@ LIMIT {lim:UInt32}
 ```
 
 `{ns}` is the run's namespace and `{nss}` holds it and the others the call named.
+
+The report is read from the run's row: `memories_used` with `used_versions`, the version
+the client named beside each key (`reported_entries` in
+`server/tasks/domain/reliance.py`). The row stores no versions or one for each key; a
+row whose two lists have different lengths is read as one that names no version. A
+reported key reads `reported_and_served` only when the version it names is among the
+versions of a revision this statement returned for the item, so the state is derived
+from the record and never from the report alone. The answer carries the named version
+as `reported_version`, and no content hash.
 
 - **The named namespaces are checked before anything is read.** The handler passes the
   run's namespace and every name to `readable_namespaces`, the check a document search

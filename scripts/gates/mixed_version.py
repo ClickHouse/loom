@@ -19,6 +19,12 @@ Then it writes from each build and reads from the other, and checks:
   build; the same reads served by a base build without passage receipts list the
   run's memory and no document (what a run lists is skipped where N-1 has no receipt
   table: N writes no receipt while such a replica serves);
+- a `run.complete` that names the version of each memory it relied on
+  (`used_versions`) is served by a base build that does not know the field, which
+  stores the keys and names the field in `ignored_args`, from the op and from the
+  Python run scope; a run N closes with the version it was served reads
+  `reported_and_served`, and after a grade by such a base build reads `reported` with
+  no version (what the run reads is skipped where N-1 has no receipt table);
 - a document N deleted and the base build restored reads on N, at a time between the
   two, as deleted then, or, when the base build's record of the restore keeps no
   delete time, as restored since with the gap `not_recorded`;
@@ -506,6 +512,7 @@ class Scenario:
         self.past_time_skills_across()
         self.past_time_documents_across()
         self.passage_receipts_across()
+        self.reported_versions_across()
         self.base_restore_read_at_a_time()
         self.memory_changes_across()
         self.memory_amend_across()
@@ -760,6 +767,108 @@ class Scenario:
                     not listed("N", runs["N-1"], "document", uri, wait=False),
                     f"{what} N-1 served leaves no passage receipt",
                 )
+
+    def reported_versions_across(self) -> None:
+        """A report that names the version it relied on (`used_versions` on
+        `run.complete`). A base build that does not know the field stores the keys,
+        ignores the versions and names the field in `ignored_args`, from the op and from
+        the Python run scope. A run N closes with the version it was served reads
+        `reported_and_served`; a grade by such a base build writes the row again without
+        the column, and N then reads the report as `reported` with no version. A base
+        build that knows the field keeps the versions in each. What the run reads is
+        skipped where N-1 has no receipt table: N writes no receipt while it serves."""
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        key = "facts/reported-version"
+        text = f"the gate reports relying on {uuid.uuid4().hex[:8]}"
+        self.call("N", "memory.set", {**self.ident, "memory_key": key, "value": text})
+        tree = self.builds["N-1"].tree
+        models = tree / "server" / "tasks" / "api" / "models_run.py"
+        knows = models.is_file() and "used_versions" in models.read_text()
+        recorded = any((tree / "schemas" / "migrations").glob("*_read_receipts.sql"))
+
+        def row(run_id: str) -> dict[str, Any]:
+            out = self.call("N", "run.get", {**self.ident, "run_id": run_id})
+            return dict(out.get("run") or out)
+
+        def kept(run_id: str, versions: list[str]) -> bool:
+            """Whether N reads the run as closed with the key and `versions`."""
+            run = row(run_id)
+            return (
+                run.get("status") == "completed"
+                and run.get("memories_used") == [key]
+                and list(run.get("used_versions") or []) == versions
+            )
+
+        version = str(self.get("N", key).get("version"))
+        stored = [version] if knows else []
+        run_id = str(
+            self.call("N-1", "run.begin", {**self.ident, "goal": "closed on N-1"})["run_id"]
+        )
+        report = {"run_id": run_id, "memories_used": [key], "used_versions": [version]}
+        closed = self.call("N-1", "run.complete", {**self.ident, "status": "completed", **report})
+        named = "used_versions" in (closed.get("ignored_args") or [])
+        self.check(
+            kept(run_id, stored) and named != knows,
+            "N-1 serves a complete that carries versions and "
+            + ("stores them" if knows else "names them ignored"),
+        )
+        scoped = asyncio.run(self.closed_by_run_scope(key, int(version)))
+        self.check(kept(scoped, stored), "the Python run scope closes a run on N-1 with a version")
+        if not recorded:
+            print("  skip  a reported version read on N: N-1 has no receipt table")
+            return
+        run_id = str(self.call("N", "run.begin", {**self.ident, "goal": "closed on N"})["run_id"])
+        under = {"X-Loom-Run-Id": run_id}
+        read = self.builds["N"].call(
+            self.token, "memory.get", {**self.ident, "memory_key": key}, under
+        )
+        version = str(dict(read.get("memory") or read).get("version"))
+        report = {"run_id": run_id, "memories_used": [key], "used_versions": [version]}
+        self.call("N", "run.complete", {**self.ident, "status": "completed", **report})
+
+        def reads(state: str, reported_version: str) -> bool:
+            """Whether `run.reliance` on N reads the key so, within LINK_WAIT_S: a
+            receipt is written after its answer."""
+            deadline = time.monotonic() + LINK_WAIT_S
+            while True:
+                items = self.call("N", "run.reliance", {**scope, "run_id": run_id}).get("items")
+                item = next((i for i in items or [] if i.get("key") == key), {})
+                held = (item.get("state"), item.get("reported_version")) == (
+                    state,
+                    reported_version,
+                )
+                if held or time.monotonic() > deadline:
+                    return held
+                time.sleep(0.5)
+
+        self.check(
+            reads("reported_and_served", version),
+            "a run completed on N with the version it was served reads reported_and_served",
+        )
+        self.call("N-1", "run.grade", {**self.ident, "run_id": run_id, "grade": "pass"})
+        graded = row(run_id).get("grade") == "pass" and kept(run_id, stored)
+        if knows:
+            self.check(
+                graded and reads("reported_and_served", version),
+                "a grade by N-1 keeps the version the run reported",
+            )
+        else:
+            self.check(
+                graded and reads("reported", ""),
+                "a grade by N-1 leaves the run reading reported, with no version",
+            )
+
+    async def closed_by_run_scope(self, key: str, version: int) -> str:
+        """The run the Python SDK's run scope opened and closed on N-1, naming `key` at
+        `version` as a hit it relied on."""
+        sys.path.insert(0, str(ROOT / "sdk" / "python"))
+        from loom import Agent
+
+        base = self.builds["N-1"].url
+        async with Agent(**self.ident, base_url=base, api_key=self.token) as agent:
+            async with agent.run.scope(goal="closed by the run scope on N-1") as run:
+                run.used({"memory_key": key, "version": version})
+            return str(run.run_id)
 
     def base_restore_read_at_a_time(self) -> None:
         """A document N deleted and N-1 restored, read on N at a time between the two. A
