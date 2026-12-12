@@ -5219,6 +5219,19 @@ type EventCoverage struct {
 	Line    *string `json:"line,omitempty"`
 }
 
+// EventFlag is a model used by Loom operations.
+type EventFlag struct {
+	Ref         string  `json:"ref"`
+	Kind        string  `json:"kind"`
+	State       string  `json:"state"`
+	StateReason *string `json:"state_reason,omitempty"`
+	At          string  `json:"at"`
+	Title       *string `json:"title,omitempty"`
+	Cue         string  `json:"cue"`
+	Pr          *int64  `json:"pr,omitempty"`
+	Writer      *string `json:"writer,omitempty"`
+}
+
 // EventRef is a model used by Loom operations.
 type EventRef struct {
 	Ref         string           `json:"ref"`
@@ -5790,8 +5803,9 @@ type GrepDependency struct {
 
 // GuidanceFreshness is a model used by Loom operations.
 type GuidanceFreshness struct {
-	Source string `json:"source"`
-	Code   string `json:"code"`
+	Source string  `json:"source"`
+	Code   string  `json:"code"`
+	Event  *string `json:"event,omitempty"`
 }
 
 // GuidanceLifecycle is a model used by Loom operations.
@@ -9878,6 +9892,7 @@ type MemoryForFileHit struct {
 	CodeState        json.RawMessage       `json:"code_state,omitempty"`
 	UseGuidance      Optional[UseGuidance] `json:"use_guidance,omitempty"`
 	CodeMoved        *[]CodeLink           `json:"code_moved,omitempty"`
+	Event            Optional[EventFlag]   `json:"event,omitempty"`
 }
 
 // MemoryForFileInput is the request to memory.for_file.
@@ -11335,6 +11350,7 @@ type MemorySearchHit struct {
 	SourceClass        *string               `json:"source_class,omitempty"`
 	Verified           *bool                 `json:"verified,omitempty"`
 	UseGuidance        Optional[UseGuidance] `json:"use_guidance,omitempty"`
+	Event              Optional[EventFlag]   `json:"event,omitempty"`
 	Explanation        *string               `json:"explanation,omitempty"`
 	SessionID          *string               `json:"session_id,omitempty"`
 	Speaker            *string               `json:"speaker,omitempty"`
@@ -16190,6 +16206,7 @@ type StackEntry struct {
 	LastRecalledAt Optional[string]      `json:"last_recalled_at,omitempty"`
 	Actor          *string               `json:"actor,omitempty"`
 	Namespace      *string               `json:"namespace,omitempty"`
+	Event          Optional[EventFlag]   `json:"event,omitempty"`
 }
 
 // StewardshipAssignInput is the request to stewardship.assign.

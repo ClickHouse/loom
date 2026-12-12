@@ -4,7 +4,8 @@ trunk, a memory of a repository not indexed here keeps its numbers under its `re
 tag, one of no repository any more loses its refs, and a procedure gets none. Once the
 item merges or closes, memory.get, namespace.validate and memory.health read the memory
 as out of date until its writer keeps it with memory.verify, again after a reopen and a
-second close.
+second close, and every read that serves it labels it: search, the loom_search text,
+context.pack, memory.stack and memory.for_file.
 
 Handlers run in-process; skips without LOOM_CH_HOST (house rule).
 """
@@ -63,7 +64,9 @@ async def env(ch_client, tmp_path, monkeypatch):
     set_registry_repos([], frozenset())
 
 
-async def _remember(namespace: str, key: str, value: str, remote: str | None = REMOTE) -> str:
+async def _remember(
+    namespace: str, key: str, value: str, remote: str | None = REMOTE, **more: Any
+) -> str:
     from server.code.domain.index.remote import repo_tag
     from server.memory.api.models_crud import MemorySetInput
     from server.memory.app.write import handle_memory_set
@@ -76,6 +79,7 @@ async def _remember(namespace: str, key: str, value: str, remote: str | None = R
             memory_key=key,
             value=value,
             tags=[repo_tag(remote)] if remote else [],
+            **more,
         )
     )
     return str(out.memory_id)
@@ -287,3 +291,144 @@ async def test_same_actor_reverify_after_reclose_clears(env) -> None:
         "validate": [],
         "health": 0,
     }
+
+
+# --- every read labels it ---------------------------------------------------------------
+
+AUTH_FILE = "src/widgets/auth.py"
+
+
+async def _labels(namespace: str, key: str, label: str) -> dict[str, bool]:
+    """Whether each read that serves `key` labels it out of date (`label` on its line, or
+    its `event` on the wire)."""
+    from server.memory.api.models_context import ContextPackInput
+    from server.memory.api.models_for_file import MemoryForFileInput
+    from server.memory.api.models_lifecycle import MemoryStackInput
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app.context_pack import handle_context_pack
+    from server.memory.app.for_file import handle_memory_for_file
+    from server.memory.app.search.handler import handle_memory_search
+    from server.memory.app.stack import handle_memory_stack
+    from server.transport.mcp_tools import _memory_section_lines
+
+    def line_of(text: str) -> str:
+        return next((ln for ln in text.splitlines() if key in ln), "")
+
+    query = "auth refactor waiting on the PR"
+    found = await handle_memory_search(
+        MemorySearchInput(org=ORG, namespace=namespace, agent="*", query=query, render="reader")
+    )
+    hit = next(h for h in found.results if h.memory_key == key)
+    plain = await handle_memory_search(
+        MemorySearchInput(org=ORG, namespace=namespace, agent="*", query=query)
+    )
+    payload = plain.model_dump(mode="json")
+    search_text = "\n".join(_memory_section_lines(payload, payload["results"], 5))
+    pack = {"org": ORG, "namespace": namespace, "agent": "claude-code"}
+    task = await handle_context_pack(ContextPackInput(**pack, mode="task", query=query))
+    startup = await handle_context_pack(ContextPackInput(**pack, mode="startup"))
+    stack = await handle_memory_stack(MemoryStackInput(**pack))
+    entry = next(e for e in stack.entries if e.memory_key == key)
+    hook = await handle_memory_for_file(
+        MemoryForFileInput(org=ORG, namespace=namespace, path=AUTH_FILE)
+    )
+    (row,) = [h for h in hook.hits if h.memory_key == key]
+    return {
+        "search": hit.event is not None,
+        "reader": label in next(p for p in found.reader_block.split("\n\n") if key in p),
+        "loom_search": label in line_of(search_text),
+        "pack_query": label in line_of(task.sections.get("memories", "")),
+        "startup_listing": label in line_of(startup.sections.get("memories", "")),
+        "memory_stack_section": label in line_of(startup.sections.get("memory_stack", "")),
+        "memory_stack": entry.event is not None,
+        "for_file": row.event is not None and label in line_of(hook.rendered),
+    }
+
+
+async def test_every_read_labels_the_out_of_date_memory(env) -> None:
+    """A pinned memory naming a file, whose PR merged after it was written: every read
+    labels it, a pin keeps the label, and its writer's keep lifts it."""
+    from server.code.domain.index.remote import repo_tag
+    from server.memory.api.models_crud import MemorySetInput
+    from server.memory.app.handlers import handle_memory_pin
+
+    key = "auth-pinned"
+    text = f"Auth refactor in progress in {AUTH_FILE}, waiting on PR #4200 to land."
+    await _remember(env["mem"], key, text, files=[AUTH_FILE], pinned=True)
+    await _pass(env["start"])
+    await asyncio.sleep(1.1)
+    await _item(env["trunk"], 4200, closed=True, is_pr=True)
+    label = "(out of date: PR #4200 merged "
+    everywhere = {
+        "search": True,
+        "reader": True,
+        "loom_search": True,
+        "pack_query": True,
+        "startup_listing": True,
+        "memory_stack_section": True,
+        "memory_stack": True,
+        "for_file": True,
+    }
+    assert await _labels(env["mem"], key, label) == everywhere
+
+    pinned = await handle_memory_pin(
+        MemorySetInput(
+            org=ORG,
+            namespace=env["mem"],
+            agent="claude-code",
+            memory_key=key,
+            value=text,
+            tags=[repo_tag(REMOTE)],
+            files=[AUTH_FILE],
+        )
+    )
+    await _pass(env["start"])
+    assert await _labels(env["mem"], key, label) == everywhere
+
+    await _keep(str(pinned.memory_id))
+    assert await _labels(env["mem"], key, label) == dict.fromkeys(everywhere, False)
+
+
+async def test_keep_by_memory_id_reaches_another_agents_row(env) -> None:
+    """A memory written under agent `claude-code`, as the hook client writes it: over MCP
+    with the token's own agent, memory.get by key finds it, memory.verify by key answers
+    `found: false`, and memory.verify by the `memory_id` memory.get returned, with its
+    sha, lifts the mark."""
+    from server.auth.context import set_current_auth
+    from server.auth.jwt import AuthInfo
+    from server.operations.base import Role
+    from server.transport.mcp_call import _call_tool
+
+    key = "deploy-status"
+    await _remember(env["mem"], key, "Deploy freeze until PR #4300 is merged.")
+    await _pass(env["start"])
+    await asyncio.sleep(1.1)
+    await _item(env["trunk"], 4300, closed=True, is_pr=True)
+    assert (await _out_of_date(env["mem"], key))["validate"] == [key]
+
+    auth = AuthInfo(
+        subject="keeper",
+        org=ORG,
+        namespaces=(env["mem"], env["trunk"]),
+        roles=(Role.WRITER,),
+        is_service_account=True,
+    )
+
+    async def call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        try:
+            response = await _call_tool(1, {"name": name, "arguments": arguments}, auth=auth)
+        finally:
+            set_current_auth(None)
+        assert "error" not in response and not response["result"].get("isError"), response
+        out: dict[str, Any] = response["result"]["structuredContent"]
+        return out
+
+    got = await call("loom_memory_get", {"org": ORG, "namespace": env["mem"], "memory_key": key})
+    assert got["found"] and got["agent"] == "claude-code"
+    # the tool `loom_op {op: "memory.verify"}` is rewritten into
+    by_key = {"org": ORG, "namespace": env["mem"], "memory_key": key}
+    assert (await call("loom_memory_verify", by_key))["found"] is False
+    by_id = {"org": ORG, "memory_id": got["memory_id"], "if_match_sha256": got["content_sha256"]}
+    kept = await call("loom_memory_verify", by_id)
+    assert kept["found"] and kept["changed"]
+    assert (await _out_of_date(env["mem"], key))["validate"] == []

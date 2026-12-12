@@ -646,3 +646,70 @@ async def test_stage_from_row_tags_without_head(monkeypatch: pytest.MonkeyPatch)
     hit = _hit()
     await guidance.attach_search_guidance(_INPUT, [hit])
     assert (hit.said_by, hit.stage) == ("", "")
+
+
+_FLAG = {"ref": "#12", "kind": "pr", "state": "merged", "at": "2026-12-09T10:00:00Z", "cue": "w"}
+
+
+@pytest.mark.asyncio
+async def test_an_out_of_date_hit_carries_its_event_and_asks_for_a_recheck(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.memory.domain.event_refs import EventFlag
+
+    flag = EventFlag.model_validate(_FLAG)
+
+    async def heads(keys: list[tuple[str, ...]]) -> dict[tuple[str, ...], dict[str, Any]]:
+        return {_KEY: _head()}
+
+    async def flagged(org: str, rows: list[Any], **_: Any) -> list[Any]:
+        return [flag] * len(rows)
+
+    async def changed(org: str, rows: list[Any]) -> list[str]:
+        return ["changed"] * len(rows)
+
+    monkeypatch.setattr(guidance, "guidance_heads", heads)
+    monkeypatch.setattr(guidance, "guidance_event_flags", flagged)
+    hit = _hit()
+    await guidance.attach_search_guidance(_INPUT, [hit])
+    assert hit.event == flag
+    assert hit.use_guidance is not None and hit.use_guidance.next_step == "recheck_source"
+    assert hit.use_guidance.reasons[0] == "event_recheck_needed"
+    wire = hit.model_dump(mode="json")
+    assert wire["event"]["ref"] == "#12" and wire["use_guidance"]["freshness"]["event"] == "closed"
+
+    # a code recheck is named first, the event's after it
+    monkeypatch.setattr(guidance, "guidance_code_states", changed)
+    hit = _hit()
+    await guidance.attach_search_guidance(_INPUT, [hit])
+    assert hit.use_guidance is not None
+    assert hit.use_guidance.reasons[:2] == ["code_recheck_needed", "event_recheck_needed"]
+
+
+@pytest.mark.asyncio
+async def test_a_hit_no_event_marks_keeps_todays_bytes(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def heads(keys: list[tuple[str, ...]]) -> dict[tuple[str, ...], dict[str, Any]]:
+        return {_KEY: _head()}
+
+    monkeypatch.setattr(guidance, "guidance_heads", heads)
+    hit = _hit()
+    await guidance.attach_search_guidance(_INPUT, [hit])
+    wire = hit.model_dump(mode="json")
+    assert "event" not in wire
+    assert "event" not in wire["use_guidance"]["freshness"]
+    assert "event_recheck_needed" not in wire["use_guidance"]["reasons"]
+
+
+def test_rebuilt_guidance_keeps_the_event() -> None:
+    from server.memory.domain.use_guidance import at_code_state, guidance_for_row, with_dispute
+
+    base = guidance_for_row(_head(), code_state="fresh", event_state="closed")
+    assert base.freshness.event == "closed" and base.next_step == "recheck_source"
+    moved = at_code_state(base, "changed")
+    assert moved.freshness.event == "closed"
+    assert moved.reasons[:2] == ["code_recheck_needed", "event_recheck_needed"]
+    disputed = with_dispute(base, "none", None)
+    assert disputed.freshness.event == "closed" and disputed.next_step == "recheck_source"
+    # an event never makes the guidance uncertain: it is no evidence the read lacks
+    unread = guidance_for_row(_head(), code_state="fresh", event_state="unknown")
+    assert unread.freshness.event == "not_applicable"

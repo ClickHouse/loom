@@ -8,11 +8,18 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, PrivateAttr
+from pydantic import (
+    BaseModel,
+    Field,
+    PrivateAttr,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+)
 
 from server.core.past_time import Coverage
 from server.memory.api.models_common import IdentityName, _Identity
 from server.memory.domain.definition_check import LapseReason
+from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.use_guidance import UseGuidance
 
 # ============================================================
@@ -575,6 +582,16 @@ class _StackEntry(BaseModel):
     # The namespace the row lives in, when it is not the request's: a procedure matched
     # in another of the caller's namespaces. "" = the request's.
     namespace: str = ""
+    # The PR or issue whose merge or close makes a pinned or recent entry out of date; off
+    # the wire when none does.
+    event: EventFlag | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_no_event(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data: dict[str, Any] = handler(self)
+        if self.event is None:
+            data.pop("event", None)
+        return data
 
 
 class MemoryStackOutput(BaseModel):
