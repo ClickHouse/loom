@@ -279,11 +279,10 @@ SET = "memory.set"
 
 @dataclass(frozen=True)
 class Gap:
-    """A known server gap a row fails on: why, and text of the one problem it leaves, as
-    `answer_problems` words it."""
+    """A known server gap a row fails on."""
 
-    reason: str
-    problem: str
+    reason: str  # why the row fails, printed as "known gap: ..."
+    problem: str  # text every problem the gap leaves contains, as answer_problems words it
 
 
 # A provider failure on a set or on an ask's synthesis reaches the transport as an unhandled
