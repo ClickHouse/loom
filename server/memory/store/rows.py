@@ -921,6 +921,15 @@ def _bound_capture(row: Mapping[str, Any]) -> dict[str, str]:
     return {"capture_origin": "", "capture_sha256": ""}
 
 
+def _json_column_text(column: Any) -> str:
+    """A `value_json` cell as the JSON text an insert parses. A statement that selects
+    the column as `toString(value_json)` hands the text; the client decodes the bare JSON
+    column into a dict, whose `str()` is no JSON."""
+    if isinstance(column, dict):
+        return json.dumps(column, default=str)
+    return str(column or "{}")
+
+
 def _hydrate(row: dict[str, Any]) -> MemoryRow:
     """Convert a CH row dict into a typed MemoryRow."""
     value = parse_memory_value(row.get("value"))
@@ -972,7 +981,7 @@ def _hydrate(row: dict[str, Any]) -> MemoryRow:
         entities=list(row.get("entities") or []),
         recall_count=int(row.get("recall_count") or 0),
         last_recalled_at=row.get("last_recalled_at"),
-        value_json=str(row.get("value_json") or "{}"),
+        value_json=_json_column_text(row.get("value_json")),
         redacted_at=row.get("redacted_at"),
         redaction_reason=row.get("redaction_reason", "") or "",
         conflict_with=[str(x) for x in (row.get("conflict_with") or [])],
