@@ -1,4 +1,6 @@
 {
+  "observation": "The definition names a column the numbers source does not have.",
+  "problem_turn": "The weekly report came without the active account rate. The definition of an active account is wrong: it counts from a column the numbers source does not have.",
   "supporting_sentence": "The column `active_users` is retired and `active_accounts` replaces it.",
   "source_addition": "The source is refreshed after each reporting week closes.",
   "candidate": {

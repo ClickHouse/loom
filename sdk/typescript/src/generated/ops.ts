@@ -101,6 +101,8 @@ export interface AuditListInput {
   org: string;
   namespace?: string | null;
   event_type?: string | null;
+  /** Only rows whose actor is exactly one of these, at most 20. A principal has two spellings: the token's subject, and `human:<subject>` or `process:<subject>` on a */
+  actor?: string[] | null;
   since?: string | null;
   limit?: number;
   cursor?: string | null;
