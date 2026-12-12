@@ -41,6 +41,7 @@ _TABLES = (
 )
 _DELETED = "the vault code is 4417"
 _PATTERN = "forbidden-phrase-carried"
+_HEAD_SECRET = "the gate code is 9921"
 
 
 @pytest.fixture
@@ -145,6 +146,9 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
         {"agent": "a", "user_id": "u2", "memory_key": "k7", "value": f"a draft: {_DELETED}"},
     )
     await o.set("u2", "k7", "the draft, rewritten")  # its first version is history
+    # The copy's head of k8 is the version redacted after the backup.
+    k8 = {"agent": "a", "user_id": "u2", "memory_key": "k8"}
+    first = await o.call("memory.set", {**k8, "value": f"the first head: {_HEAD_SECRET}"})
     k6 = {"agent": "a", "user_id": "u2", "memory_key": "k6"}
     assert (await o.call("memory.lock", {**k6, "mode": "no_delete", "reason": "hold"}))["locked"]
     await o.call("grants.create", {"subject": "carol", "role": "writer"})
@@ -161,6 +165,9 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
     assert (await o.call("memory.delete", k6))["tombstoned"]
     scrub = {"memory_id": draft["memory_id"], "version": str(draft["version"]), "reason": "leak"}
     assert (await o.call("memory.redact", scrub))["redacted"]
+    await o.set("u2", "k8", "the head written after the backup")
+    head = {"memory_id": first["memory_id"], "version": str(first["version"]), "reason": "leak"}
+    assert (await o.call("memory.redact", head))["redacted"]
     clear = {"agent": "b", "user_id": "u2", "confirm_subject": "u2"}
     assert (await o.call("memory.clear", clear))["total"] >= 1
     pattern = {"pattern": _PATTERN, "reason": "carried", "sweep": True}
@@ -202,6 +209,7 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
     )
     version = {"id": draft["memory_id"], "v": int(draft["version"])}
     assert _count(ch_client, unscrubbed, o.org, **version)  # the scrubbed text is back
+    assert _HEAD_SECRET in json.dumps(await o.call("memory.get", k8))
 
     with pipeline_actor(cli_actor("restore-carry")):
         rc = await restore_carry.apply_record(record, point, apply=False, ch=store)
@@ -234,6 +242,18 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
     await eventually(removed, description="no carried removal is served")
     assert await o.served("u2", "k4") and await o.served("u2", "k2")
     assert not _count(ch_client, unscrubbed, o.org, **version)
+    # The redacted version, the copy's head, is scrubbed in place with its search rows.
+    assert _HEAD_SECRET not in json.dumps(await o.call("memory.get", k8))
+    head_sql = (
+        "SELECT count() FROM loom.memory FINAL WHERE org = {o:String} AND user_id = 'u2' "
+        "AND memory_key = 'k8' AND redacted_at IS NOT NULL AND tombstoned_at IS NULL"
+    )
+    assert _count(ch_client, head_sql, o.org)
+
+    async def head_unsearched() -> bool:
+        return ("u2", "k8") not in await o.found_by_search("first head")
+
+    await eventually(head_unsearched, description="search drops the scrubbed head")
     # The swept row's tombstone keeps the sweep's marker, which a later export reads.
     swept = (
         "SELECT count() FROM loom.memory FINAL WHERE org = {o:String} AND user_id = 'u2' "

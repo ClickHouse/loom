@@ -746,12 +746,15 @@ async def redact_version(
     reason: str,
     redacted_by: str,
     gated: bool = True,
+    scrub_head: bool = False,
 ) -> MemoryRedactOutput:
     """`memory.redact` of `target`'s `version` once the caller may: the scrub of the
     version, its copies on the key and the profile versions built from it, their derived
     rows, and the caches and precedents quoting them. With `gated` False (`loom reconcile`
     running a recorded redaction again) no lock refuses it: the redaction was allowed
-    when it was made. The live head is refused either way."""
+    when it was made. The live head is refused, unless `scrub_head`: `loom restore-carry`
+    in a restored copy whose head is the redacted version again, the write that replaced
+    it lost with the restore, scrubs it in place with its derived rows."""
     import server.memory.store as memory_repo
 
     # All versions of a memory share one memory_id, so "is this the live head"
@@ -774,7 +777,7 @@ async def redact_version(
         strong=True,  # ... and so must its latest version
         scope=WHOLE_NAMESPACE,
     )
-    if head is not None and head.version == version:
+    if head is not None and head.version == version and not scrub_head:
         return MemoryRedactOutput(redacted=False, refused_head=True)
     if head is not None and gated:
         # Scrubbing a historical version of a locked key is a deletion of its

@@ -17410,6 +17410,7 @@
             "help",
             "file",
             "point",
+            "other_deployment",
             "dry_run",
             "dry_run"
            ]
@@ -17473,6 +17474,21 @@
           },
           {
            "option_strings": [
+            "--other-deployment"
+           ],
+           "dest": "other_deployment",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "apply although the copy records another deployment id than the record, or none: a copy taken before its deployment recorded one. Check first that the copy is this deployment's",
+           "metavar": null
+          },
+          {
+           "option_strings": [
             "--apply"
            ],
            "dest": "dry_run",
@@ -17511,12 +17527,12 @@
        "choices_help": [
         {
          "dest": "export",
-         "help": "Write the record of removals from the current store into a new owner-only file. It holds no memory value, but keys, user ids, erasure scopes and blacklist patterns in clear. Reads only.",
+         "help": "Write the record of removals from the current store into a new owner-only file. It holds no memory value, but SHA-256 digests of deleted values, which give away a short or guessable one to enumeration, and keys, user ids, erasure scopes and blacklist patterns in clear. Reads only.",
          "metavar": "export"
         },
         {
          "dest": "apply",
-         "help": "Issue again in the restored copy every removal of the record from the backup's time on. Stop every server and worker first. Dry run by default.",
+         "help": "Issue again in the restored copy every removal of the record it lacks, and every erasure completed from the backup's time on. Stop every server and worker first. Dry run by default.",
          "metavar": "apply"
         }
        ]
@@ -24091,7 +24107,7 @@
     },
     {
      "dest": "restore-carry",
-     "help": "On a ClickHouse-only deployment or a Loom Lite directory: record the deletes, refusals, erasures and grant revocations before a restore, and issue them again in the restored copy.",
+     "help": "On a ClickHouse-only deployment or a Loom Lite directory: record the deletes, sweeps, redactions, refusals, erasures, blacklist patterns and grant revocations before a restore, and issue them again in the restored copy.",
      "metavar": "restore-carry"
     },
     {

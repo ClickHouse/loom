@@ -5,13 +5,15 @@ issued again in the restored copy (docs/operations/backup-and-recovery.md).
 `export` reads the current store and writes the record: the refusal fingerprints of every
 delete and erasure, the tombstones of the deletes a writer asked for and of blacklist
 sweeps, the redactions, the live blacklist patterns, the completed erasures and the grant
-revocations, each with its time. It holds
-no memory value; it holds keys, user ids, erasure scopes and blacklist patterns in clear,
-because issuing them again needs them, so it is written owner-only.
+revocations, each with its time. It holds no memory value, but unsalted SHA-256 digests of
+deleted values, which give away a short or guessable one to enumeration, and keys, user
+ids, erasure scopes and blacklist patterns in clear, because issuing them again needs
+them: it is written owner-only.
 
 `apply`, run with every server and worker stopped, issues again in the restored copy each
-entry from the backup's time on, after reading what the copy holds: a second run issues
-nothing. Under the Postgres authority `loom reconcile` does this from the other store.
+entry the copy lacks, after reading what it holds, and each erasure completed from the
+backup's time on: a second run issues nothing. Under the Postgres authority `loom
+reconcile` does this from the other store.
 """
 
 from __future__ import annotations
@@ -78,8 +80,15 @@ _UNHASHED = (
     "AND (namespace, agent, user_id, session_id) IN (SELECT scope_value, agent, user_id, "
     "session_id FROM loom.memory_refusals WHERE org = {{org:String}} "
     "AND scope_kind = 'identity' AND kind = 'value') "
-    "ORDER BY tombstoned_at LIMIT 1 BY namespace, agent, user_id, session_id, memory_key, version"
+    "AND (namespace, agent, user_id, session_id, memory_key, version) > "
+    "{{after:Tuple(String, String, String, String, String, UInt64)}} "
+    "ORDER BY namespace, agent, user_id, session_id, memory_key, version "
+    "LIMIT 1 BY namespace, agent, user_id, session_id, memory_key, version "
+    "LIMIT {{page:UInt32}}"
 )
+# Rows of `_UNHASHED` a page: each carries its value, read whole, until it is hashed.
+_UNHASHED_PAGE = 500
+_UNHASHED_KEY = ("namespace", "agent", "user_id", "session_id", "memory_key")
 # A redaction's scrub of a version, which records no refusal.
 _REDACTIONS = (
     "SELECT namespace, memory_id, version, redaction_reason, redacted_at FROM loom.memory_versions "
@@ -97,12 +106,19 @@ _BLACKLIST = (
 # Read `WHERE` the live ledger (`LIVE_LEDGER`).
 _ERASURES = (
     "SELECT id, org, scope_type, scope_value, purge, requester, urgency, mirror_marked, "
-    "requested_at, status, failure_reason, completed_at FROM loom.erasure_requests FINAL WHERE "
+    "requested_at, status, completed_at FROM loom.erasure_requests FINAL WHERE "
 )
 # A later grant replaces the revoked head: FINAL reads only the head.
 _REVOKED = (
     "SELECT org, namespace, subject, role, status, revoked_at FROM loom.namespace_grants FINAL "
     "WHERE revoked_at IS NOT NULL ORDER BY revoked_at"
+)
+# The carried erasures the copy holds a checkpoint of later than the point, one an apply
+# wrote aside.
+_LATER_CHECKPOINTS = (
+    "SELECT toString(id) AS erasure_id, max(last_checkpoint_at) AS at FROM loom.erasure_requests "
+    "WHERE id IN {ids:Array(UUID)} AND actor != {actor:String} GROUP BY id "
+    "HAVING max(last_checkpoint_at) > {point:DateTime}"
 )
 _COPY_GRANT = (
     "SELECT granted_at, revoked_at FROM loom.namespace_grants FINAL WHERE org = {org:String} "
@@ -125,22 +141,24 @@ def _add_restore_carry_parser(sub: Any) -> None:
     p = sub.add_parser(
         "restore-carry",
         help="On a ClickHouse-only deployment or a Loom Lite directory: record the deletes, "
-        "refusals, erasures and grant revocations before a restore, and issue them again in "
-        "the restored copy.",
+        "sweeps, redactions, refusals, erasures, blacklist patterns and grant revocations "
+        "before a restore, and issue them again in the restored copy.",
     )
     csub = p.add_subparsers(dest="subcommand", required=True)  # tags cli.restore-carry.<cmd>
     e = csub.add_parser(
         "export",
         help="Write the record of removals from the current store into a new owner-only "
-        "file. It holds no memory value, but keys, user ids, erasure scopes and blacklist "
-        "patterns in clear. Reads only.",
+        "file. It holds no memory value, but SHA-256 digests of deleted values, which give "
+        "away a short or guessable one to enumeration, and keys, user ids, erasure scopes "
+        "and blacklist patterns in clear. Reads only.",
     )
     e.add_argument("--out", required=True, type=Path, help="the file to write; must not exist")
     e.set_defaults(func=_cmd_export)
     a = csub.add_parser(
         "apply",
-        help="Issue again in the restored copy every removal of the record from the "
-        "backup's time on. Stop every server and worker first. Dry run by default.",
+        help="Issue again in the restored copy every removal of the record it lacks, and "
+        "every erasure completed from the backup's time on. Stop every server and worker "
+        "first. Dry run by default.",
     )
     a.add_argument(
         "--file", required=True, type=Path, help="the record `restore-carry export` wrote"
@@ -151,6 +169,13 @@ def _add_restore_carry_parser(sub: Any) -> None:
         help="the time the restored backup started, from the backup's own metadata (ISO "
         "8601, UTC when no offset); an earlier time runs again an erasure that completed "
         "in between",
+    )
+    a.add_argument(
+        "--other-deployment",
+        action="store_true",
+        help="apply although the copy records another deployment id than the record, or "
+        "none: a copy taken before its deployment recorded one. Check first that the copy "
+        "is this deployment's",
     )
     add_apply_flags(a, writes="issue the removals again")
     a.set_defaults(func=_cmd_apply)
@@ -200,7 +225,13 @@ def _cmd_apply(args: argparse.Namespace) -> int:
         return 2  # an erasure lists the document bucket
 
     async def _go(ch: Any) -> int:
-        return await apply_record(args.file, point, apply=not args.dry_run, ch=ch)
+        return await apply_record(
+            args.file,
+            point,
+            apply=not args.dry_run,
+            ch=ch,
+            other_deployment=args.other_deployment,
+        )
 
     return run_connected(_go, org_free=_apply_org_free(args))
 
@@ -258,7 +289,7 @@ async def _entries(
             yield {"kind": "blacklist", "at": _when(r.pop("created_at")), **r}
     for r in erasures:
         if r["status"] == "completed":
-            left = ("status", "failure_reason", "completed_at")
+            left = ("status", "completed_at")
             scope = {c: v for c, v in r.items() if c not in left}
             scope["requested_at"] = _when(r["requested_at"])
             yield {"kind": "erasure", "at": _when(r["completed_at"]), **scope}
@@ -268,8 +299,8 @@ async def _entries(
 
 
 async def _unhashed(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]:
-    """The tombstones `_UNHASHED` reads whose value a point refusal of its scope holds."""
-    from server.cli.instance_export import stream_rows
+    """The tombstones `_UNHASHED` reads whose value a point refusal of its scope holds, a
+    page at a time, each page's refusals read in one call once the page is read."""
     from server.core.hashing import served_row_value, sha256_value
     from server.memory.store.refusals import held_refusals
     from server.memory.store.sql import SERVED_VALUE
@@ -278,25 +309,20 @@ async def _unhashed(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]:
         digest = sha256_value(served_row_value({"value": r.pop("served")}))
         return ("identity", str(r["namespace"]), str(r["user_id"]), "value", "0", digest)
 
-    # Read whole before the refusals are: one statement at a time.
     sql = _UNHASHED.format(served=SERVED_VALUE)
-    rows = [(key(r), r) async for r in stream_rows(ch, sql, {"org": org})]
-    held = await held_refusals(ch, org, [k for k, _ in rows]) if rows else set()
-    for k, r in rows:
-        if k in held:
-            yield r
-
-
-def _unended(row: dict[str, Any]) -> bool:
-    """An erasure that has not ended: queued, running, or failed and not abandoned. Its
-    refusals may be recorded while its deletes are not, and the copy holds no ledger row
-    for the recovery worker to finish it from."""
-    from server.erasure.domain.failure_reason import ABANDONED_REASON_PREFIX
-
-    status = str(row["status"])
-    if status == "failed":
-        return not str(row["failure_reason"]).startswith(ABANDONED_REASON_PREFIX)
-    return status != "completed"
+    after: tuple[str | int, ...] = ("", "", "", "", "", 0)
+    while True:
+        params = {"org": org, "after": after, "page": _UNHASHED_PAGE}
+        page = [(key(r), r) for r in await ch.query_all(sql, params=params)]
+        held = await held_refusals(ch, org, [k for k, _ in page]) if page else set()
+        for k, r in page:
+            if k in held:
+                when = as_aware_utc(r["tombstoned_at"]).isoformat()
+                yield {**r, "memory_id": str(r["memory_id"]), "tombstoned_at": when}
+        if len(page) < _UNHASHED_PAGE:
+            return
+        last = page[-1][1]
+        after = (*(str(last[c]) for c in _UNHASHED_KEY), int(last["version"]))
 
 
 def _created(out: Path) -> TextIO:
@@ -319,22 +345,21 @@ async def export(ch: Any, out: Path, *, orgs: Collection[str] | None = None) -> 
     with sequential_reads():
         ledger = f"{_ERASURES}{LIVE_LEDGER} ORDER BY requested_at"
         erasures = [r async for r in stream_rows(ch, ledger, {}) if kept(r["org"])]
-        if unended := [r for r in erasures if _unended(r)]:
-            listed = ", ".join(f"{r['id']} ({r['org']} {r['scope_type']})" for r in unended)
+        # An erasure that has not completed, abandoned ones included, may have recorded
+        # its refusals and not its deletes, and a copy from before its request holds no
+        # ledger row to finish it from.
+        if open_ := [r for r in erasures if r["status"] != "completed"]:
+            listed = ", ".join(
+                f"{r['id']} ({r['org']} {r['scope_type']}, {r['status']})" for r in open_
+            )
             print(
-                f"loom restore-carry: refused: erasures have not ended: {listed}. Start the "
-                "deployment until the recovery worker ends each, or run a failed one again "
-                "with `loom erasure-re-verify --resume`, then stop it and export again",
+                f"loom restore-carry: refused: erasures have not completed: {listed}. Start "
+                "the deployment until the recovery worker completes a queued or running one, "
+                "run a failed one with `loom erasure-re-verify --resume` until it completes, "
+                "then stop it and export again",
                 file=sys.stderr,
             )
             return 2
-        for r in erasures:
-            if r["status"] == "failed":
-                print(
-                    f"loom restore-carry: erasure {r['id']} ({r['org']} {r['scope_type']}) "
-                    "was abandoned and is not recorded; `loom erasure-re-verify` lists it",
-                    file=sys.stderr,
-                )
         now = datetime.now(UTC)
         header = {
             "format": FORMAT,
@@ -388,6 +413,9 @@ def _checked(path: Path) -> dict[str, Any]:
             )
         try:
             _instant(header, "erasures_from", f"{path}:1")
+            _instant(header, "exported_at", f"{path}:1")
+            if not isinstance(header["deployment_id"], str):
+                raise TypeError("deployment_id")
         except (KeyError, TypeError):
             raise ValueError(f"{path}:1 is not the header of a record") from None
         n, entries, last = 1, 0, None
@@ -401,8 +429,13 @@ def _checked(path: Path) -> dict[str, Any]:
                     entries += 1
             except (ValueError, KeyError, TypeError):
                 raise ValueError(f"{path}:{n} is not an entry of the record") from None
-    if not isinstance(last, dict) or last["kind"] != END or last.get("entries") != entries:
+    if not isinstance(last, dict) or last["kind"] != END:
         raise ValueError(f"{path} ends at line {n} without its end line: export again")
+    if last.get("entries") != entries:
+        raise ValueError(
+            f"{path}'s end line counts {last.get('entries')!r} entries, the file holds "
+            f"{entries}: export again"
+        )
     return header
 
 
@@ -423,14 +456,17 @@ def _read(path: Path, kind: str) -> Iterator[dict[str, Any]]:
                 yield entry
 
 
-async def _apply_refusal(header: dict[str, Any], point: datetime, *, ch: Any) -> str:
+async def _apply_refusal(
+    header: dict[str, Any], point: datetime, *, ch: Any, other_deployment: bool
+) -> str:
     """Why the apply may not run, or ''."""
     now = datetime.now(UTC)
     held = await _deployment_id(ch)
-    if header.get("deployment_id") != held:
+    if header["deployment_id"] != held and not other_deployment:
         return (
-            f"the record is of deployment {header.get('deployment_id')!r}, this store is "
-            f"deployment {held!r}"
+            f"the record is of deployment {header['deployment_id']!r}, this store records "
+            f"{held or 'none'!r}; for a copy taken before its deployment recorded one, check "
+            "it is this deployment's and pass --other-deployment"
         )
     if point > now:
         return f"the point {point.isoformat()} is later than now ({now.isoformat()})"
@@ -454,14 +490,16 @@ async def _apply_refusal(header: dict[str, Any], point: datetime, *, ch: Any) ->
     return ""
 
 
-async def apply_record(path: Path, point: datetime, *, apply: bool, ch: Any) -> int:
+async def apply_record(
+    path: Path, point: datetime, *, apply: bool, ch: Any, other_deployment: bool = False
+) -> int:
     """The apply's body; returns its exit code."""
     try:
         header = _checked(path)
     except (OSError, ValueError) as e:
         print(f"loom restore-carry: refused: {e}", file=sys.stderr)
         return 2
-    if why := await _apply_refusal(header, point, ch=ch):
+    if why := await _apply_refusal(header, point, ch=ch, other_deployment=other_deployment):
         print(f"loom restore-carry: refused: {why}", file=sys.stderr)
         return 2
     if apply:
@@ -474,21 +512,30 @@ async def apply_record(path: Path, point: datetime, *, apply: bool, ch: Any) -> 
                 file=sys.stderr,
             )
             return 2
-    # A removal draws its time before its write lands, and times are kept to the second:
-    # every step reads the copy first, so the entries of that span are checked too.
+    # Every entry but an erasure is checked against the copy whatever its time: a write
+    # lands long after it draws its time (a delete waits for its fences, a redaction for
+    # its mutations), and each such step reads the copy before it writes. An erasure that
+    # completed before `since` is in the copy, and run again it would delete what its
+    # user wrote after it. Lines are printed from `since` on, and for any earlier entry
+    # issued or failed.
     since = (point - margin()).replace(microsecond=0)
     run = _Apply(ch, apply, point, f"{ACTOR}/{header['exported_at']}")
-    await _open_erasures(path, ch)
-    before = failed = 0
+    await _ledger_notes(path, run)
+    before = earlier = failed = 0
     for kind, carry in _STEPS:
         for entry in _read(path, kind):
-            if datetime.fromisoformat(entry["at"]) < since:
+            early = datetime.fromisoformat(entry["at"]) < since
+            if early and kind == "erasure":
                 before += 1
                 continue
             status = await _run(carry(run, entry))
+            if early and status.startswith("skipped"):
+                earlier += 1
+                continue
             print(f"  {kind} {_ids(entry)} at {entry['at']}: {status}")
             failed += status.startswith("failed")
-    print(f"  skipped: before {since.isoformat()}: {before}")
+    print(f"  erasures completed before {since.isoformat()}, in the copy: {before}")
+    print(f"  earlier entries the copy holds: {earlier}")
     if failed:
         print(f"loom restore-carry: {failed} entries failed; run again", file=sys.stderr)
         return 1
@@ -496,25 +543,44 @@ async def apply_record(path: Path, point: datetime, *, apply: bool, ch: Any) -> 
 
 
 def margin() -> timedelta:
-    """How long before the point a removal may draw its time and still land after it: the
-    wait for its write fences and its insert, each bounded by the write limit."""
+    """How long before the point an erasure's completion may be stamped while its ledger
+    row lands after it: the wait and the insert, each bounded by the write limit. Every
+    step of the erasure landed before the stamp."""
     from server.core.ch import write_limit_s
 
     return timedelta(seconds=2 * write_limit_s())
 
 
-async def _open_erasures(path: Path, ch: Any) -> None:
-    """Name each erasure the copy holds unfinished that the record does not carry: a
-    carried delete in its scope waits for it and fails, as every memory write there does."""
+async def _ledger_notes(path: Path, run: _Apply) -> None:
+    """Name each erasure the copy holds unfinished that the record does not carry (a
+    carried delete in its scope waits for it and fails, as every memory write there
+    does), and each carried erasure the copy holds a checkpoint of later than the point:
+    the point is earlier than the backup's start, or the backup ran while the saga did."""
+    from server.core.ch_params import chunks
     from server.erasure.store.ledger import still_open
 
-    carried = {str(e["id"]) for e in _read(path, "erasure")}
-    for row in await still_open(ch=ch):
+    carried = [str(e["id"]) for e in _read(path, "erasure")]
+    for row in await still_open(ch=run.ch):
         if str(row["id"]) not in carried:
             print(
                 f"  the copy holds erasure {row['id']} ({row['org']} {row['scope_type']}) "
                 "unfinished: a carried delete in its scope fails until it ends "
                 "(`loom erasure-re-verify --resume`)"
+            )
+    for part in chunks(carried):
+        for row in await run.ch.query_all(
+            _LATER_CHECKPOINTS,
+            params={
+                "ids": part,
+                "point": to_naive_utc(run.point).replace(microsecond=0),
+                "actor": run.actor,
+            },
+        ):
+            print(
+                f"  the copy holds a checkpoint of erasure {row['erasure_id']} at "
+                f"{as_aware_utc(row['at']).isoformat()}, "
+                "after the point: if the backup started later, give that start as --point; "
+                "this one runs the erasure again from the steps done before it"
             )
 
 
@@ -600,9 +666,12 @@ async def _memory_delete(run: _Apply, e: dict[str, Any]) -> str:
 
 async def _redaction(run: _Apply, e: dict[str, Any]) -> str:
     """The version scrubbed again with the reason and actor it was scrubbed with, past the
-    op's gates, as `loom reconcile` replays a redaction."""
+    op's gates, as `loom reconcile` replays a redaction. When the copy serves it as the
+    key's head, the write that replaced it lost with the restore, it is scrubbed in place
+    with its derived rows."""
+    import server.memory.store as memory_repo
     from server.memory.api.models_crud import MemoryRedactInput
-    from server.memory.app.restore_reconcile import replay_redaction
+    from server.memory.app.curation import redact_version
 
     where = {c: e[c] for c in ("org", "memory_id", "version")}
     held = await run.ch.query_one(_COPY_VERSION, params=where)
@@ -612,11 +681,25 @@ async def _redaction(run: _Apply, e: dict[str, Any]) -> str:
         return "skipped: redacted in the copy"
     if not run.apply:
         return WOULD
-    if (state := await replay_redaction(e, "clickhouse")) != "redacted":
-        return f"skipped: {state}"
+    org, memory_id, version = str(e["org"]), str(e["memory_id"]), int(e["version"])
+    target = await memory_repo.find_history_target(org, memory_id, version, ch=run.ch)
+    if target is None:
+        return "skipped: the copy does not hold the version"
     reason, _, by = str(e["redaction_reason"]).rpartition("|")
+    out = await redact_version(
+        org,
+        target,
+        version,
+        memory_id=memory_id,
+        reason=reason,
+        redacted_by=by,
+        gated=False,
+        scrub_head=True,
+    )
+    if not out.redacted:
+        return "failed: the copy's version was not scrubbed"
     input_obj = MemoryRedactInput(**where, reason=reason, redacted_by=by)
-    await _audit("memory.redact", str(e["org"]), str(e["namespace"]), input_obj)
+    await _audit("memory.redact", org, str(e["namespace"]), input_obj)
     return ISSUED
 
 
@@ -664,11 +747,11 @@ async def _blacklist(run: _Apply, e: dict[str, Any]) -> str:
 
 
 async def _erasure(run: _Apply, e: dict[str, Any]) -> str:
-    """The erasure run again under its own id and request time: from the steps the copy's
-    ledger shows done before the point, the time the backup started. A table copied
-    before the backup reached the ledger may lack the deletes of a step checkpointed after
-    the point (`ledger.trusted_row`). Its ledger row in the copy then reads completed, with
-    a census of the copy, and a second apply trusts it."""
+    """The erasure run again under its own id and request time. It skips the steps the
+    copy's ledger shows done in a row checkpointed before the point or written by an
+    earlier apply of this record (`ledger.trusted_row`), and no others: a table the backup
+    copied before it reached the ledger may lack a later step's deletes. The copy's ledger
+    row then reads completed, with a census of the copy."""
     from server.erasure.app.saga import audit_namespace, input_from_ledger_row
     from server.erasure.store.ledger import trusted_row
 

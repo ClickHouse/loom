@@ -542,31 +542,40 @@ worker stopped ([connected-account authority after a
 restore](#connected-account-authority-after-a-restore), [restoring Lite](#restoring-lite)):
 
 - `loom restore-carry export --out <file>` reads the current store and writes a new file,
-  readable by its owner only. It refuses while an erasure has not ended (queued, running,
-  or failed and due a retry): start the deployment until the recovery worker ends it, or
-  run a failed one again with `loom erasure-re-verify --resume`, then stop it and export
-  again. An abandoned erasure is named and left out. The file holds every refusal
+  readable by its owner only. It refuses while an erasure has not completed, an abandoned
+  one included: start the deployment until the recovery worker completes a queued or
+  running one, run a failed one with `loom erasure-re-verify --resume` until it
+  completes, then stop the deployment and export again. The file holds every refusal
   fingerprint, the tombstone of each delete, clear and blacklist sweep, each redaction,
   the live blacklist patterns, the completed erasures of the ledger's last 89 days and
   the grant revocations, each with its time. An erasure requested before those 89 days is
   not in it: restore a backup younger than that less the longest an erasure runs. It
-  holds no memory value, but it holds keys, user ids, erasure scopes and blacklist
-  patterns in clear: keep it as you keep the blacklist, off the machine with the backup.
+  holds no memory value, but it holds unsalted SHA-256 digests of the deleted values,
+  which give away a short or guessable value to anyone who hashes the candidates, and
+  keys, user ids, erasure scopes and blacklist patterns in clear: keep it as you keep the
+  blacklist, off the machine with the backup.
 - `loom restore-carry apply --file <file> --point <time>` issues again in the restored
-  copy each entry from `--point` on, a dry run unless `--apply`. `--point` is the time
-  the backup started, from the backup's own metadata, in UTC when it carries no offset:
-  an earlier time runs again an erasure that completed in between, which deletes what its
-  user wrote after it. Each entry is checked against the copy first, and one the copy
-  holds is skipped; the apply starts twice the write limit (`LOOM_CH_TIMEOUT_WRITE_S`)
-  before the point, since a removal draws its time before its write lands. It refuses a
-  file of another deployment, one cut off before its last line, a point later than now or
-  older than the erasures the file holds, and a run while a worker reported a pass within
-  two lease terms (a minute by default).
+  copy each entry the copy lacks, a dry run unless `--apply`. Every entry but an erasure
+  is checked against the copy whatever its time: a write lands a while after it draws its
+  time, and a step writes only what the copy does not hold. An erasure is run again when
+  it completed from twice the write limit (`LOOM_CH_TIMEOUT_WRITE_S`) before `--point`
+  on. `--point` is the time the backup started, in UTC when it carries no offset; an
+  earlier time runs again an erasure that completed in between, which deletes what its
+  user wrote after it. Take it from the backup's own metadata: for a ClickHouse `BACKUP`,
+  `SELECT formatDateTime(start_time, '%FT%TZ', 'UTC') FROM system.backups WHERE id = '<backup id>'`
+  prints it in UTC (the column reads in the server's time zone, with no offset). The dry
+  run names a carried erasure whose checkpoint in the copy is later than the point. The
+  apply refuses a file of another deployment, one cut off or unread, a point later than
+  now or older than the erasures the file holds, and a run while a worker reported a pass
+  within two lease terms (a minute by default). A copy taken before its deployment
+  recorded an id records none, or another once a start records one: check it is this
+  deployment's and pass `--other-deployment`.
 
 The apply runs an erasure again under its own id, tombstones a key the copy still serves
 at a version older than its delete or sweep, over a lock the copy holds (the delete came
 after its unlock, which the restore lost), scrubs again a version the copy holds
-unredacted, writes each refusal fingerprint the copy does not hold, adds a pattern the
+unredacted, in place when it is the copy's head (the write that replaced it was lost with
+the restore), writes each refusal fingerprint the copy does not hold, adds a pattern the
 copy does not hold under its own id and author, and revokes a grant the copy holds live.
 The erasure runs past the steps the copy's ledger shows done before the point, and leaves
 out the external backends and a pre-copy of `loom authority migrate`, which the restore
@@ -578,10 +587,11 @@ granted after the backup: start the server with its workers off
 (`LOOM_BACKGROUND_WORKERS=off`) on an address no client is configured for, grant one
 again with `grants.create`, stop it, and run the apply again. Each delete, redaction,
 pattern, erasure and revocation the apply issues leaves the audit row its op writes, with
-`restore_carry: true`. It prints one line per entry (a pattern by its id, never its text)
-and exits 1 when one failed, after running the rest; run again, it issues only what the
-copy still lacks. The erasure's receipt, from `erasure.status` of the same id, is then a
-census of the restored copy.
+`restore_carry: true`. It prints one line per entry from twice the write limit before the
+point, and one for each earlier entry it issues or that fails, with a count of the rest;
+a pattern is named by its id, never its text. It exits 1 when one failed, after running
+the rest; run again, it issues only what the copy still lacks. The erasure's receipt,
+from `erasure.status` of the same id, is then a census of the restored copy.
 
 The file does not carry knowledge document deletes, `loom.shared` rows, blacklist
 removals, copy rules and webhooks removed since, token revocations, signing keys or bots,
@@ -783,11 +793,17 @@ local embedding model in `~/.loom/models` does not: a start fetches it again.
    that check: it waits for a start in progress, and on a free directory it starts Lite,
    which writes to it.
 3. Copy the directory with its modes, and the settings with it, to storage off the
-   machine:
+   machine, naming the copy with the UTC time it was taken at:
 
    ```bash
-   cp -a ~/.loom/lite ~/loom-lite-backup-$(date +%F)
+   cp -a ~/.loom/lite ~/loom-lite-backup-$(date -u +%Y-%m-%dT%H-%M-%SZ)
    ```
+
+   That time is the copy's point for a restore (`loom restore-carry apply --point`,
+   [below](#restoring-lite)), with colons in its time: `T09-15-00Z` is `T09:15:00Z`. Lite
+   writes nothing from its stop to the end of the copy, so any instant in between is
+   exact. For a copy named by its date alone, the newest modification time of its files
+   is exact too: `cp -a` keeps them, and Lite wrote nothing after it.
 
    `lite.json`, `lite.lock`, the logs and `tmp/` may come along: a start ignores a
    `lite.json` that names no running server and empties `tmp/`. `var/code_repos` is a
@@ -807,7 +823,8 @@ removed since. The restore ends both before any client reaches it:
 1. Stop Lite and check that no process holds the directory, as for a backup. Then record
    on the directory what the restore would lose, with the settings file Lite reads (a
    `LOOM_ENV_FILE` you set in place of `loom.env`), into a file outside the directory:
-   the deletes, refusals, erasures and grant revocations made since the backup
+   the deletes, sweeps, redactions, refusals, erasures, blacklist patterns and grant
+   revocations made since the backup
    ([a backup from before a delete](#a-backup-from-before-a-delete)). With sign-in on,
    record the token revocations, the signing keys and the bots too:
    `loom revoke-token --list --json` prints every unexpired revocation,
@@ -891,8 +908,9 @@ removed since. The restore ends both before any client reaches it:
    holders get new ones.
 
 4. With Lite still stopped, issue again on the directory the removals step 1 recorded, a
-   dry run first, under the same settings. `--point` is the time the backup started: when
-   its `cp -a` began. When the settings set no `LOOM_JWT_SECRET`, pass
+   dry run first, under the same settings. `--point` is the UTC time in the backup's name
+   ([backing up Lite](#backing-up-lite), step 3). When the settings set no
+   `LOOM_JWT_SECRET`, pass
    `LOOM_JWT_SECRET="$(cat ~/.loom/lite/loom.key)"`, as for a key retire:
 
    ```bash
