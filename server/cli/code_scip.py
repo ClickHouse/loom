@@ -73,12 +73,12 @@ async def _scip_full(args: argparse.Namespace) -> int:
     cfg = _local_entry(_repo_cfg(args))
     await connect_code_plane(get_client(), args)
     org, ns = _identity(args)
-    # scip-full runs scip-clang, only for an entry that runs the clang tier: the
-    # same ownership test the delta pass applies.
+    # scip-full runs scip-clang, only for an entry that runs the clang tier at the
+    # `git_head` it builds, not the branch tip a worker indexes.
     from server.code.app.index.producer_inference import worker_owns
     from server.code.store.index import CodeRepo
 
-    if not await worker_owns(CodeRepo(), cfg, "clang"):
+    if not await worker_owns(CodeRepo(), cfg, "clang", at_head=True):
         print(
             f"skip {ns}: the entry does not run the clang tier "
             "(not named, excluded, or no root CMakeLists.txt in its tree)"

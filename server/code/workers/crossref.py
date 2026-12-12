@@ -38,7 +38,7 @@ async def run_pass() -> CodeCrossrefResult:
         for cfg in org_registry.taken(configured_repos(), refused, lambda c: c.org):
             try:
                 # in the try: a failed read of one entry's tree fails that entry only
-                if not await worker_owns(repo, cfg, "clang"):
+                if not await worker_owns(repo, cfg, "clang", at_head=True):
                     continue
                 result.repos_checked += 1
                 pass_context.set_namespace(cfg.namespace)
