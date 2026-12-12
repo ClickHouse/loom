@@ -49,9 +49,10 @@ own (`loom.cli`; `python -m loom …` with only the SDK installed), so `loom`
 needs `pip install clickhouse-loom` for them. `loom login [--server URL]
 [--profile NAME] [--no-browser] [--org ORG [--wait S]]` signs in with a one-time code,
 with `--org` at that org's [cell](../architecture/cells.md), as the router's lookup names it;
-`loom call <op|/path> [key=text|key:=json …] [--data JSON] [--org] [--namespace] [--run-id ID]` reaches
+`loom call <op|/path> [key=text|key:=json …] [--data JSON] [--org] [--namespace] [--run-id ID] [--show-request-id]` reaches
 any operation or route with that session (`--run-id` labels an op call with a
-[run](../features/runs.md#what-is-listed)), and `loom token create|list|revoke`
+[run](../features/runs.md#what-is-listed); `--show-request-id` prints the call's request
+id on stderr as `request-id: <id>` and leaves stdout as it is), and `loom token create|list|revoke`
 makes, lists and revokes your own tokens for CI and agents. See
 [use Loom without the dashboard](../guides/without-the-dashboard.md).
 

@@ -3040,6 +3040,7 @@ async def test_named_versions_are_read_whole_in_the_one_read_of_their_keys() -> 
     list would then come back twice, or a named version without its text."""
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
     from server.memory.store import past_time as store
+    from server.memory.store.sql import SERVED_VALUE
     from tests.unit.ch_fake import RecordingCH
 
     other = ("a", "-", "-", "k2")
@@ -3051,7 +3052,7 @@ async def test_named_versions_are_read_whole_in_the_one_read_of_their_keys() -> 
     sql = " ".join(call.sql.split())
     named = "IN {named:Array(Tuple(String, String, String, String, UInt64))}"
     only = f"if((agent, user_id, session_id, memory_key, version) {named}, "
-    assert f"{only}if(length(toString(value_json)) > 2, toString(value_json), value), '')" in sql
+    assert f"{only}{SERVED_VALUE}, '') AS value," in sql
     assert f"{only}value, '') AS value_text" in sql
     assert f"{only}toString(value_json), '') AS value_json" in sql
     assert sql.count(named) == 3

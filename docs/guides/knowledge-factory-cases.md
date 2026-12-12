@@ -402,10 +402,69 @@ compare the answer with the HTTP one on `disputes`, `compared`, `skipped`, `capp
 `unread_names`. An MCP answer leaves out empty values and writes a large integer as
 decimal text, so both answers are compared without them. The check is
 `mcp_read_equals_http_suspected`, `_allowed` or `_reopened`, and the stage's entry gains
-`mcp_session_id` and `mcp_read_equals_http`. The allow is sent over HTTP. The result's
-`reach` then holds `mcp`: the stage `dispute`, the first to read over MCP, and the
-operation `memory.definitions.disputes` with the tool `loom_op`; without the flag it
-holds `role` alone.
+`mcp_session_id` and `mcp_read_equals_http`. The allow is sent over HTTP.
+
+### On a search hit
+
+An agent meets a definition in a search, not in the dispute read. Each of the three
+stages therefore ends with two searches of the question by the reporter: `memory.search`
+with the run's search fields, and `search.query` with `namespace_scope: "this"`,
+`recipe: "fast"` and `bodies: "unit"`. Neither calls a model. The hit of the published
+definition carries `use_guidance`
+([using retrieved guidance](../features/memory/history-and-provenance.md#using-retrieved-guidance)):
+
+| Stage        | `next_step`               | `dispute`    | `definition_dispute.state` | The one claim in `others`                           |
+| ------------ | ------------------------- | ------------ | -------------------------- | --------------------------------------------------- |
+| `dispute`    | `clarify_dispute`         | `unresolved` | `suspected`                | the second definition, as the dispute read lists it |
+| `resolution` | any but `clarify_dispute` | `none`       | `allowed`                  | a text whose hash the allow named                   |
+| `reopen`     | `clarify_dispute`         | `unresolved` | `suspected`                | the edited text, whose hash the allow did not name  |
+
+In `dispute` the other claim's `memory_key`, `version`, `content_sha256` and
+`applies_to` equal the claim of the dispute read. The checks are
+`dispute_hit_reads_unresolved_with_the_other_claim`,
+`resolution_hit_reads_no_dispute_and_carries_the_allowed_claim` and
+`reopen_hit_reads_unresolved_with_the_edited_claim`. The `search.query` hit carries the
+same `use_guidance` object as the `memory.search` hit:
+`<stage>_hit_agrees_on_both_http_reads`.
+
+Loom derives a hit's dispute on each request under a short deadline, and a hit whose
+dispute was late reads `dispute: unknown`. Both searches are repeated for up to 10 s
+until the hit reads the value of its state. A hit that still reads `unknown` fails its
+check with `unknown` and is never read as `none`; no hit fails it with
+`not_visible_in_time`, and a hit without the dispute object with `not_recorded`, which
+is what a server that does not serve the object answers. A search answer that names a
+sent field in `ignored_args` ends the stage `unavailable`.
+
+The definition labelled `high` is on no hit: in `dispute` neither whole answer holds
+its key, its content hash or its text (`withheld_claim_in_no_hit_and_no_guidance`).
+
+With `--transport mcp` the reporter also searches with the `loom_search` tool in each of
+the three stages, in a session of its own, with the same question and fields. The step,
+the dispute and the state are read from the definition's hit in the structured content.
+Where that hit carries no `use_guidance` they are read from the text: the step from
+`[use: <step>]` on the definition's line, and the dispute from the lead on that line or
+on an item printed under it, where `DISPUTED with` is `unresolved` and
+`BOTH APPLY with` is `none` with the state `allowed`. The three must equal the HTTP
+`search.query` hit's: `<stage>_hit_agrees_over_mcp`. In `dispute` the tool result,
+structured content and text, holds nothing of the definition labelled `high`
+(`withheld_claim_in_no_mcp_result`). A tool result with the error flag fails the stage
+with its code.
+
+Each of the three stages' entries holds `hit`: under `http` the `next_step`, the
+`dispute`, the `state` and `others`, each with its `memory_key`, `version`, `sha256` and
+`applies_to`; with `--transport mcp` also `mcp`, with `next_step`, `dispute`, `state`
+and `read`, which is `structured` or `text`. A value a hit does not hold reads
+`not_recorded`.
+
+The result's `reach` lists what the reporter's token called in the three stages. Under
+`http`: `memory.definitions.disputes`, `memory.get`, `memory.search`, `search.query`,
+`run.begin`, `run.complete` and `run.reliance`. With `--transport mcp`, under `mcp`:
+`memory.definitions.disputes` with the tool `loom_op` and `search.query` with the tool
+`loom_search`. Each names `dispute` as its stage, the first to call. An operation Loom
+refuses reads `answered: false` with its code, and its stage fails. A dispute read that
+answers 503 is read again and its stage can pass: `memory.definitions.disputes` then
+still reads `answered: false` with that code. No call of the reviewer or the curator is
+listed.
 
 ### What the dispute result holds
 
@@ -426,30 +485,35 @@ The result holds, beside the fields of the
 | `exception`    | In `resolution`: `keys`, the `sha256` of each text the allow named, `allowed_by` and `current`; in `reopen`: `current` alone |
 | `served`       | In `resolution`: the revisions `before` and `after` the allow                                                                |
 | `note`         | In `resolution`: `the allow changes no served text`                                                                          |
+| `hit`          | In `dispute`, `resolution` and `reopen`: what the search hit of the published definition reads ([above](#on-a-search-hit))   |
+| `reach`        | What the reporter's token called in those three stages, per transport                                                        |
 
 `tests/unit/test_sdk_example_knowledge_factory_dispute.py` runs the case against a
 scripted server, and `tests/integration/test_sdk_example_knowledge_factory_dispute.py`
 against a live one, where it also compares the result with the fixture's
-`dispute/expected.json` and sends both writes twenty times in parallel.
+`dispute/expected.json`, sends both writes twenty times in parallel, and has two
+readers, one over HTTP and one over MCP, search while ten allows and edits land: no hit
+reads the pair as allowed beside a text no allow named.
 
 `cleanup` is the one of the default case. The definitions, the allow and the two runs
 are rows of the team namespace and are erased with it.
 
 On each surface:
 
-| Operation                                                                                                                         | MCP                                               | SDK                                             | CLI                                     | Dashboard                                             |
-| --------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- | ----------------------------------------------- | --------------------------------------- | ----------------------------------------------------- |
-| `memory.definitions.disputes` with `term`                                                                                         | `loom_op`                                         | `agent.client.memory.definitions_disputes(...)` | `loom call memory.definitions.disputes` | Review queue, Definitions tab (`/admin/review_queue`) |
-| `conflicts.resolve` with `memory_id`, `peer_id`, `decision`, `reason`, `approved_sha256`, `peer_approved_sha256`                  | `loom_op`                                         | `agent.client.conflicts.resolve(...)`           | `loom call conflicts.resolve`           | Review queue, Definitions tab (`/admin/review_queue`) |
-| `memory.set` with `memory_key`, `value`, `memory_type`, `if_match_sha256`, `sensitivity`                                          | `loom_op`                                         | `agent.client.memory.set(...)`                  | `loom call memory.set`                  | Memories (`/memories`)                                |
-| `memory.get` with `memory_key`                                                                                                    | `loom_op`                                         | `agent.client.memory.get(...)`                  | `loom call memory.get`                  | Memories (`/memories`)                                |
-| `memory.promote` with `memory_key`, `approved_sha256`, `rationale`                                                                | `loom_op`                                         | `agent.client.memory.promote(...)`              | `loom call memory.promote`              | Memories (`/memories`)                                |
-| `memory.definitions.list`                                                                                                         | `loom_op`                                         | `agent.client.memory.definitions_list(...)`     | `loom call memory.definitions.list`     | Review queue, Definitions tab (`/admin/review_queue`) |
-| `memory.lineage` with `memory_key`, `scope`                                                                                       | `loom_op`                                         | `agent.client.memory.lineage(...)`              | `loom call memory.lineage`              | Memories (`/memories`)                                |
-| `memory.search` with `query`, `namespace_scope`, `search_mode`, `rerank`, `bodies`, `retrieval_budget`, `scope`, `min_body_chars` | none: an agent searches memory with `loom_search` | `agent.client.memory.search(...)`               | `loom call memory.search`               | Memories (`/memories`)                                |
-| `run.begin` with `goal`                                                                                                           | `loom_op`                                         | `agent.client.run.begin(...)`                   | `loom call run.begin`                   | none: an agent's own step                             |
-| `run.complete` with `run_id`, `status`, `outcome`, `memories_used`                                                                | `loom_op`                                         | `agent.client.run.complete(...)`                | `loom call run.complete`                | none: an agent's own step                             |
-| `run.reliance` with `run_id`                                                                                                      | `loom_op`                                         | `agent.client.run.reliance(...)`                | `loom call run.reliance`                | Runs (`/runs`)                                        |
+| Operation                                                                                                                         | MCP                                               | SDK                                             | CLI                                                                                            | Dashboard                                             |
+| --------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- | ----------------------------------------------- | ---------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
+| `memory.definitions.disputes` with `term`                                                                                         | `loom_op`                                         | `agent.client.memory.definitions_disputes(...)` | `loom call memory.definitions.disputes`                                                        | Review queue, Definitions tab (`/admin/review_queue`) |
+| `conflicts.resolve` with `memory_id`, `peer_id`, `decision`, `reason`, `approved_sha256`, `peer_approved_sha256`                  | `loom_op`                                         | `agent.client.conflicts.resolve(...)`           | `loom call conflicts.resolve`                                                                  | Review queue, Definitions tab (`/admin/review_queue`) |
+| `memory.set` with `memory_key`, `value`, `memory_type`, `if_match_sha256`, `sensitivity`                                          | `loom_op`                                         | `agent.client.memory.set(...)`                  | `loom call memory.set`                                                                         | Memories (`/memories`)                                |
+| `memory.get` with `memory_key`                                                                                                    | `loom_op`                                         | `agent.client.memory.get(...)`                  | `loom call memory.get`                                                                         | Memories (`/memories`)                                |
+| `memory.promote` with `memory_key`, `approved_sha256`, `rationale`                                                                | `loom_op`                                         | `agent.client.memory.promote(...)`              | `loom call memory.promote`                                                                     | Memories (`/memories`)                                |
+| `memory.definitions.list`                                                                                                         | `loom_op`                                         | `agent.client.memory.definitions_list(...)`     | `loom call memory.definitions.list`                                                            | Review queue, Definitions tab (`/admin/review_queue`) |
+| `memory.lineage` with `memory_key`, `scope`                                                                                       | `loom_op`                                         | `agent.client.memory.lineage(...)`              | `loom call memory.lineage`                                                                     | Memories (`/memories`)                                |
+| `memory.search` with `query`, `namespace_scope`, `search_mode`, `rerank`, `bodies`, `retrieval_budget`, `scope`, `min_body_chars` | none: an agent searches memory with `loom_search` | `agent.client.memory.search(...)`               | `loom call memory.search`, or `loom memory-search`, which prints the other claim under the hit | Memories (`/memories`)                                |
+| `search.query` with `query`, `namespace_scope`, `recipe`, `bodies`                                                                | `loom_search`                                     | `agent.client.search.query(...)`                | `loom call search.query`                                                                       | none: no page sends this search                       |
+| `run.begin` with `goal`                                                                                                           | `loom_op`                                         | `agent.client.run.begin(...)`                   | `loom call run.begin`                                                                          | none: an agent's own step                             |
+| `run.complete` with `run_id`, `status`, `outcome`, `memories_used`                                                                | `loom_op`                                         | `agent.client.run.complete(...)`                | `loom call run.complete`                                                                       | none: an agent's own step                             |
+| `run.reliance` with `run_id`                                                                                                      | `loom_op`                                         | `agent.client.run.reliance(...)`                | `loom call run.reliance`                                                                       | Runs (`/runs`)                                        |
 
 The example makes these calls over HTTP with the Python SDK's `call_with_meta`. Over
 MCP a definition that the read compares is saved by a call that names `agent: "-"`,
