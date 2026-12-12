@@ -148,17 +148,18 @@ async def _wait(work: _Pass) -> None:
 
 
 async def _pg_batches(work: _Pass) -> None:
-    """Step 3 for each org in it, in bounded transactions, until the pass's time runs out."""
+    """Step 3 for each org in it, in bounded transactions, until the pass's time runs out.
+    An org asks its workers for an even share of the time left, and at least REVOKE_WAIT_S:
+    a share for each org from it on, and one for the orgs at the erase and delete steps."""
     limit = settings.org_delete_batch_rows
     due = work.due(PG_BATCHES)
-    to_ask = sum(r.cursor is None for r in due)  # the orgs still to ask their workers
-    for record in due:
+    later = 1 if work.due(ERASE) or work.due(DELETE) else 0
+    for i, record in enumerate(due):
         if work.left_s() <= 0:
             return
         if record.cursor is None:
-            share_s = work.left_s() / to_ask
-            to_ask -= 1
-            if not await _revoked(record, work, share_s):
+            wait_s = max(REVOKE_WAIT_S, work.left_s() / (len(due) - i + later))
+            if not await _revoked(record, work, wait_s):
                 continue
         place = record.cursor or {"table": 0, "after": None}
         while place["table"] < len(org_scope.PG_ORG_BATCHES):
@@ -183,19 +184,17 @@ async def _pg_batches(work: _Pass) -> None:
         await store.save(record)
 
 
-async def _revoked(record: Deletion, work: _Pass, share_s: float) -> bool:
+async def _revoked(record: Deletion, work: _Pass, wait_s: float) -> bool:
     """Whether every worker account of the org is settled before any batch runs: its source
     worker confirmed the token deleted, and its row went then, or no worker can be asked
     about it, and its batch deletes it. The row is the only record of where the token is.
-    While one is unconfirmed the org stays at this step, and a pass that confirmed none
-    counts as a round. The workers are asked for `share_s`, the org's even share of the time
-    left, and at least REVOKE_WAIT_S, so a worker that never answers leaves the other orgs
-    their share. With less than REVOKE_WAIT_S left in the pass the org waits for the next
-    pass, and no round is counted."""
+    The workers are asked for `wait_s`. While one is unconfirmed the org stays at this step,
+    and a pass that confirmed none counts as a round. With less than REVOKE_WAIT_S left in
+    the pass the org waits for the next pass, and no round is counted."""
     if work.left_s() < REVOKE_WAIT_S:
         return False
     try:
-        await revoke_for_org(record.org, wait_s=max(REVOKE_WAIT_S, share_s))
+        await revoke_for_org(record.org, wait_s=wait_s)
     except CleanupProgressed:
         return False  # each pass that deletes rows leaves fewer accounts
     except CleanupIncomplete:

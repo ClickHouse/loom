@@ -766,7 +766,7 @@ async def test_on_a_cell_a_worker_that_never_answers_counts_no_round_for_another
 async def test_on_a_cell_the_orgs_share_the_pass_for_their_workers(
     job: tuple[_Store, _Tables], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Each org still to ask its workers asks for an even share of what is left of the pass:
+    """Each org at the step asks its workers for an even share of what is left of the pass:
     a lone org takes the whole pass, and time an org's workers did not need goes to the orgs
     after it."""
     _Accounts(monkeypatch)
@@ -797,6 +797,48 @@ async def test_on_a_cell_the_orgs_share_the_pass_for_their_workers(
     asked.clear()
     await org_delete._pg_batches(org_delete._Pass([beta], 300, NOW))
     assert asked == [("beta", 300)]
+
+
+async def test_on_a_cell_a_slow_worker_leaves_the_other_steps_of_the_pass_their_share(
+    job: tuple[_Store, _Tables], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An org whose workers take all the time they are given asks for one share of the
+    pass, and the orgs mid-batch and at the erase step share the rest: in the same pass
+    beta walks its batches, and beta and gamma reach their delete."""
+    from server.memory.app import pg_delivery
+
+    store, chs = job
+    accounts = _Accounts(monkeypatch)
+    clock = [0.0]
+    asked: list[tuple[str, float]] = []
+
+    async def _slow(org: str, *, wait_s: float) -> int:
+        asked.append((org, wait_s))
+        clock[0] += wait_s  # the worker confirms a few accounts a pass, and leaves more
+        raise CleanupProgressed("worker-credential cleanup is incomplete; retry", retry_after_s=1)
+
+    async def _none(*_a: Any, **_k: Any) -> int:
+        return 0
+
+    monkeypatch.setattr(org_delete, "serves", lambda: True)
+    monkeypatch.setattr(org_delete, "revoke_for_org", _slow)
+    monkeypatch.setattr(org_delete, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(pg_delivery, "publish_audit_outbox", _none)
+    monkeypatch.setattr(org_scope, "outbox_pending", _none)
+    store.states = dict.fromkeys(("acme", "beta", "gamma"), "deleting")
+    mid_batch = {"table": 1, "after": None}
+    store.records = {
+        "acme": Deletion(org="acme", stop_from=NOW, d_s=0.0, step="pg"),
+        "beta": Deletion(org="beta", stop_from=NOW, d_s=0.0, step="pg", cursor=mid_batch),
+        "gamma": Deletion(org="gamma", stop_from=NOW, d_s=0.0, step="erase"),
+    }
+    chs.rows["loom.memory"] = {"beta": 1, "gamma": 1}
+    await org_delete.run(600)
+    assert asked == [("acme", 200)]  # a share each for acme, beta and the steps after
+    assert accounts.walked == [b.table for b in org_scope.PG_ORG_BATCHES[1:]]
+    assert chs.deletes == [("loom.memory", ["beta", "gamma"])]
+    steps = [(r.org, r.step, r.rounds) for r in store.records.values()]
+    assert steps == [("acme", "pg", 0), ("beta", "count", 0), ("gamma", "count", 0)]
 
 
 async def test_one_orgs_failed_erase_stops_no_other_org(

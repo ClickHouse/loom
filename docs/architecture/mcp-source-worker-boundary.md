@@ -1286,16 +1286,18 @@ worker rows, sources and copies, and a namespace erasure records the step as fai
 a checkpoint, so the recovery worker runs it again. The namespace step stops asking after 30
 seconds (`mcp_worker_credentials.REVOKE_WAIT_S`), and the owner pass one second before the
 owner erasure's window (`knowledge_connected_stop_timeout_s`) ends, or halfway through a
-window shorter than two seconds. An `org_delete` pass gives each org whose accounts it still
-has to ask about an even share of the time left, and at least the namespace step's 30
-seconds, so a lone org can take the whole pass and one org's slow worker leaves the other
-orgs their share. An org the pass reaches with less than 30 seconds left waits for the next
-pass and counts no round. A namespace pass that deleted rows and left more does not count
-against the erasure's attempts (`CleanupProgressed`), so a namespace that needs more passes
-than the attempts budget still ends; a pass that deleted none counts, so a worker that never
-confirms ends the erasure abandoned. A process whose routes file is configured and not
-loaded fails the same way and asks nobody. The step runs only under the Postgres authority,
-and a restore replay never runs it: a worker's secret mount is not a restored store.
+window shorter than two seconds. An `org_delete` pass asks an org's workers for an even
+share of the time left, and at least the namespace step's 30 seconds: one share for each org
+at the Postgres step from that org on, asked or mid-batch, and one for the orgs at the erase
+and delete steps. A lone org can take the whole pass, and one org's slow worker takes no
+more than its share, or 30 seconds where the share is shorter, from the other orgs' steps.
+An org the pass reaches with less than 30 seconds left waits for the next pass and counts no
+round. A namespace pass that deleted rows and left more does not count against the erasure's
+attempts (`CleanupProgressed`), so a namespace that needs more passes than the attempts
+budget still ends; a pass that deleted none counts, so a worker that never confirms ends the
+erasure abandoned. A process whose routes file is configured and not loaded fails the same
+way and asks nobody. The step runs only under the Postgres authority, and a restore replay
+never runs it: a worker's secret mount is not a restored store.
 
 Three kinds of account are skipped, and the delete that follows removes their rows: an
 account on a profile no person authorizes, whose record is the operator's; an account
