@@ -37,7 +37,7 @@ UNKNOWN_DATABASE_CODE = 81
 # A read past its `max_rows_to_read`, `max_bytes_to_read` or `max_execution_time`.
 TOO_MANY_ROWS_CODE = 158
 TOO_MANY_BYTES_CODE = 307
-TIMEOUT_EXCEEDED_CODE = 159
+TIMEOUT_EXCEEDED_CODE = 159  # not a setting: ClickHouse's error code
 # The server, the user or the query ran out of memory (MEMORY_LIMIT_EXCEEDED).
 MEMORY_LIMIT_EXCEEDED_CODE = 241  # not a setting: ClickHouse's error code
 

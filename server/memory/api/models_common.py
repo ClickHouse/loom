@@ -204,10 +204,13 @@ class PastTimeItem(BaseModel):
     verdict: Verdict | None = None
     # When the version served was committed.
     recorded_at: datetime | None = None
-    # When the version's content starts to hold.
+    # When the version's content starts to hold; null when it held from an unknown time
+    # until its `valid_to` (no stated start, and its anchor and first write not before
+    # that end).
     valid_from: datetime | None = None
     # Where `valid_from` came from: `stated` by the writer, the time the text is
-    # `anchor`ed to, or the key's `first_write`.
+    # `anchor`ed to, or the key's `first_write`; with a null `valid_from`, where it would
+    # have come from.
     valid_basis: StartBasis | None = None
     # What happened to the key after the version served: `current` (its content and
     # status are still the key's), `changed`, or `deleted`.

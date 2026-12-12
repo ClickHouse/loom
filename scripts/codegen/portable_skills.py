@@ -89,6 +89,12 @@ EDITS: dict[str, tuple[Edit, ...]] = {
             '(the primer\'s "Team file rules" line)',
             "(`primary_namespace` on `code.repos`)",
         ),
+        # Without the plugin no capture runs: a user's answer in a session decides nothing.
+        Edit(
+            "The user decides it\n  by saying so, which the session's capture adopts, or by"
+            " pinning it.",
+            "The user decides it\n  by pinning it.",
+        ),
     ),
     "loom-memory/reference.md": (
         Edit(
@@ -172,6 +178,11 @@ EDITS: dict[str, tuple[Edit, ...]] = {
         Edit(
             "and one next action from\n[reference.md](reference.md).",
             "and one next action, from the\nstep that failed.",
+        ),
+        Edit(
+            "The user decides it by saying so\nin a session, which the capture adopts, or by"
+            " pinning it.",
+            "The user decides it by pinning it.",
         ),
     ),
 }

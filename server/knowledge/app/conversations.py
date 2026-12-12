@@ -63,12 +63,9 @@ from server.knowledge.api.models_conversations import (
     _ConversationHit,
     _SavedMessageHit,
 )
-from server.knowledge.app.conversation_search import (
-    ConversationHit,
-    ConversationVectorQuery,
-    vector_search,
-)
+from server.knowledge.app import session_search
 from server.knowledge.app.session_reach import session_reach
+from server.knowledge.app.session_search import SessionQuery
 from server.knowledge.domain.conversations import (
     EMBEDDED_EXCERPT_CHARS,
     LISTED_MARGIN_CHARS,
@@ -77,12 +74,9 @@ from server.knowledge.domain.conversations import (
 )
 from server.memory.app.provenance import session_owner
 from server.memory.domain.sensitivity import (
-    HELD_MARGIN,
     listed_text,
     reads_high,
-    without_high,
 )
-from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
 from server.observability.genai import staged
 from server.observability.otel import traced
@@ -90,7 +84,7 @@ from server.operations.read_projection import project_rows
 from server.settings.budgets import llm_max_tokens
 
 if TYPE_CHECKING:
-    from server.knowledge.domain.session_reach import Reach
+    from server.knowledge.domain.session_refs import SessionHit
     from server.knowledge.store.conversations import (
         ConversationEmbeddingRow,
         MessageInsert,
@@ -633,8 +627,7 @@ async def _store_embedding(msg: MessageInsert, embedded: EmbeddedTurn) -> None:
         "thread_id": msg.thread_id,
         "msg_id": msg.msg_id,
         "role": msg.role,
-        # The text the vector was built from, which a re-embed starts from again;
-        # search hits show its first conversation_search_excerpt_chars characters.
+        # The text the vector was built from, which a re-embed starts from again.
         "content_excerpt": embedded.excerpt,
         "embedding_model": embedded.model,
         "embedding_dim": embedded.dim,
@@ -1264,273 +1257,98 @@ async def readable_threads(
 async def handle_conversation_search(
     input: ConversationSearchInput,
 ) -> ConversationSearchOutput:
-    # The identity sentinel "-" the SDKs stamp filters nothing here. The saved-message
-    # search shares `_search_conversations` and keeps its user_id exact: it is the owner.
-    input = input.model_copy(
-        update={"run_id": named(input.run_id), "user_id": named(input.user_id)}
-    )
-    return await _search_conversations(input, saved_only=False)
-
-
-async def _search_conversations(
-    input: ConversationSearchInput,
-    *,
-    saved_only: bool,
-) -> ConversationSearchOutput:
-    """Hybrid semantic + filter search.
-
-    Embed the query, rank `loom.conversation_embeddings` by cosine
-    distance with recency tiebreak. Falls back to substring search when
-    the embedder is unavailable so the endpoint never 5xx's, and names it in
-    `degraded`.
-    """
-    import asyncio
-
-    from server.settings import settings
-
-    embedder = get_embedder()
-    max_distance = 1.0 - settings.conversation_search_min_similarity
-    query_vec: list[float] | None
-    try:
-        query_vec = await embedder.embed(input.query[:EMBEDDED_EXCERPT_CHARS])
-    except Exception as e:  # noqa: BLE001 — embed failure falls back to substring search
-        log.warning("conversation embed query failed; falling back to substring: %s", e)
-        degradations.partial("embedder", "conversation_substring_fallback", e)
-        query_vec = None
-
+    """Recorded turns by words, phrase or meaning (`session_search`). The identity sentinel
+    "-" the SDKs stamp on run_id and user_id filters nothing here."""
     scope = _conversation_read_scope()
     namespaces, skipped = await namespaces_to_search(
         input.org, input.namespace, input.namespace_scope
     )
-    reach = await session_reach(input.org, namespaces)
-    if query_vec is None:
-        return await _search_substring_fallback(
-            input, namespaces, skipped, scope=scope, saved_only=saved_only, reach=reach
+    has_query = bool(input.query.strip())
+    page = await session_search.search(
+        SessionQuery(
+            org=input.org,
+            namespace=input.namespace,
+            agent=input.agent,
+            namespaces=namespaces,
+            query=input.query,
+            phrase=input.phrase,
+            mode=input.search_mode,
+            order=input.order or ("relevance" if has_query else "recent"),
+            since=input.since,
+            until=input.until,
+            mine=input.mine,
+            thread_id=input.thread_id or None,
+            role=input.role or None,
+            run_id=named(input.run_id),
+            user_id=named(input.user_id),
+            top_k=input.top_k,
+            lexical_weight=input.lexical_weight,
+            scope=scope,
         )
-
-    async def _search_one(ns: str) -> tuple[str, list[ConversationHit]]:
-        return ns, await vector_search(
-            ConversationVectorQuery(
-                org=input.org,
-                namespace=ns,
-                agent=input.agent,
-                embedding_model=embedder.model_name,
-                query_vec=query_vec,
-                top_k=input.top_k,
-                scope=scope,
-                thread_id=input.thread_id or None,
-                role=input.role or None,
-                run_id=input.run_id,
-                user_id=input.user_id,
-                saved_only=saved_only,
-                max_distance=max_distance,
-                reach=reach,
-            )
-        )
-
-    results_per_ns = await asyncio.gather(*[_search_one(ns) for ns in namespaces])
-    # Carry similarity so the cross-namespace merge ranks by cosine, not
-    # insertion order.
-    scored: list[tuple[float, _ConversationHit]] = []
-    for ns, results in results_per_ns:
-        for r in results:
-            similarity = 1.0 - r.distance
-            scored.append(
-                (
-                    similarity,
-                    _ConversationHit(
-                        thread_id=r.thread_id,
-                        msg_id=r.msg_id,
-                        role=r.role,
-                        content_excerpt=r.content_excerpt,
-                        ts=r.ts,
-                        namespace=ns,
-                    ),
-                )
-            )
-    scored.sort(key=lambda pair: pair[0], reverse=True)
+    )
     return ConversationSearchOutput(
-        hits=[h for _, h in scored[: input.top_k]], namespaces_skipped=skipped
+        hits=[_wire_hit(h, home=input.namespace) for h in page.hits],
+        namespaces_skipped=skipped,
+        lexical_truncated=page.lexical_truncated,
     )
 
 
-async def _search_substring_fallback(
-    input: ConversationSearchInput,
-    namespaces: list[str],
-    skipped: list[str],
-    *,
-    scope: ReadFilters,
-    saved_only: bool,
-    reach: Reach,
-) -> ConversationSearchOutput:
-    """Lexical fallback used when the embedder is unavailable: the same
-    namespaces and reach, newest match first."""
-    from server.knowledge.store import conversations as conversation_repo
-    from server.settings import settings
-
-    rows = await conversation_repo.search_substring(
-        input.org,
-        namespaces,
-        input.agent,
-        input.query,
-        scope=scope,
-        thread_id=input.thread_id or None,
-        role=input.role or None,
-        run_id=input.run_id,
-        user_id=input.user_id,
-        saved_only=saved_only,
-        # Spare rows, so the turns held back below do not leave the page short.
-        limit=input.top_k + HELD_MARGIN,
-        reach=reach,
+def _wire_hit(hit: SessionHit, *, home: str) -> _ConversationHit:
+    return _ConversationHit(
+        ref=hit.ref,
+        thread_id=hit.session_id,
+        msg_id=hit.msg_id,
+        said=hit.said,
+        ts=hit.ts,
+        title=hit.title,
+        by=hit.by,
+        content_excerpt=hit.excerpt,
+        namespace="" if hit.namespace == home else hit.namespace,
+        source=hit.source,
+        match=hit.match,
     )
-    # The fallback checks each matched turn's whole text and drops one that reads as
-    # high. A matched turn can be megabytes long, so the check runs off the event loop.
-    rows = await asyncio.to_thread(without_high, rows, lambda r: r.content, input.top_k)
-    hits = [
-        _ConversationHit(
-            thread_id=r.thread_id,
-            msg_id=r.msg_id,
-            role=r.role,
-            content_excerpt=r.content[: settings.conversation_search_excerpt_chars],
-            ts=r.ts,
-            namespace=r.namespace,
-        )
-        for r in rows
-    ]
-    return ConversationSearchOutput(hits=hits, namespaces_skipped=skipped)
 
 
 async def handle_conversation_search_saved_messages(
     input: ConversationSearchSavedMessagesInput,
 ) -> ConversationSearchSavedMessagesOutput:
-    """Search only messages this user explicitly saved through save_message.
-
-    The vector leg embeds each message's opening characters; the BM25 leg reads
-    its whole text, so an exact term (an id, a table name) or a phrase deep in a
-    long saved answer still ranks. `hybrid` fuses the two by reciprocal rank."""
-    from server.knowledge.app import bm25 as knowledge_bm25
-    from server.knowledge.store import conversations as conversation_repo
-
-    scope = _conversation_read_scope()
-    # The internal fusion pool may exceed the 200-hit wire limit.
-    candidate_limit = max(input.top_k * 3, 20) if input.search_mode == "hybrid" else input.top_k
-    semantic: list[_SavedMessageHit] = []
-    lexical: list[_SavedMessageHit] = []
-    if input.search_mode != "lexical":
-        result = await _search_conversations(
-            ConversationSearchInput(
-                org=input.org,
-                namespace=input.namespace,
-                agent=input.agent,
-                query=input.query,
-                thread_id=input.conversation_id,
-                role=input.role,
-                user_id=input.user_id,
-                top_k=input.top_k,
-                namespace_scope="this",
-            ).model_copy(update={"top_k": candidate_limit}),
+    """Search only the messages this user saved through save_message, in one namespace:
+    session search over the saved turns, its `user_id` kept exact (it is the owner)."""
+    page = await session_search.search(
+        SessionQuery(
+            org=input.org,
+            namespace=input.namespace,
+            agent=input.agent,
+            namespaces=[input.namespace],
+            query=input.query,
+            phrase=None,
+            mode=input.search_mode,
+            order="relevance",
+            since=None,
+            until=None,
+            mine=False,
+            thread_id=input.conversation_id,
+            role=input.role,
+            run_id=None,
+            user_id=input.user_id,
+            top_k=input.top_k,
+            lexical_weight=input.lexical_weight,
+            scope=_conversation_read_scope(),
             saved_only=True,
         )
-        semantic = [
-            _SavedMessageHit(
-                conversation_id=hit.thread_id,
-                message_id=hit.msg_id,
-                role=hit.role,
-                content_excerpt=hit.content_excerpt,
-                ts=hit.ts,
-            )
-            for hit in result.hits
-            if hit.role in ("user", "assistant")
-        ]
-    if input.search_mode != "semantic":
-        tokens = knowledge_bm25.tokenize(input.query)
-        # The vector leg's reach, so every mode reads the same messages.
-        reach = await session_reach(input.org, [input.namespace])
-        with traced("ch.query.conversation_saved_lexical", tokens=len(tokens)):
-            rows = await conversation_repo.lexical_saved_messages(
-                input.org,
-                input.namespace,
-                input.agent,
-                tokens,
-                scope=scope,
-                user_id=input.user_id,
-                conversation_id=input.conversation_id,
-                role=input.role,
-                # Spare rows, for the messages held back below.
-                limit=candidate_limit + HELD_MARGIN,
-                reach=reach,
-            )
-        # A message that reads as high is never a keyword hit either: one saved
-        # by an earlier build is held back here, as the vector leg holds it back.
-        # The check reads each message whole, so it runs in a thread, off the event loop.
-        plain = await asyncio.to_thread(
-            without_high,
-            [r for r in rows if r["role"] in ("user", "assistant")],
-            lambda r: str(r["content"]),
-            candidate_limit,
-        )
-        lexical = [
-            _SavedMessageHit(
-                conversation_id=r["thread_id"],
-                message_id=r["msg_id"],
-                role=r["role"],
-                content_excerpt=_snippet(r["content"], tokens),
-                ts=r["saved_at"],
-            )
-            for r in plain
-        ]
-    if input.search_mode == "semantic":
-        return ConversationSearchSavedMessagesOutput(hits=semantic)
-    if input.search_mode == "lexical":
-        return ConversationSearchSavedMessagesOutput(hits=lexical)
-    return ConversationSearchSavedMessagesOutput(
-        hits=_fuse_saved(semantic, lexical, top_k=input.top_k, w_lex=input.lexical_weight)
     )
-
-
-# Reciprocal-rank constant, as knowledge.search fuses its legs.
-_RRF_K = 60.0
-
-
-def _fuse_saved(
-    semantic: list[_SavedMessageHit],
-    lexical: list[_SavedMessageHit],
-    *,
-    top_k: int,
-    w_lex: float,
-) -> list[_SavedMessageHit]:
-    """score = 1/(k + rank_sem) + w_lex/(k + rank_lex) over the union, keyed by
-    (conversation, message). A lexical hit's excerpt is kept: it is centred on
-    the matched terms. Ties keep the semantic leg's order."""
-
-    def key(h: _SavedMessageHit) -> tuple[str, str]:
-        return (h.conversation_id, h.message_id)
-
-    hits: dict[tuple[str, str], _SavedMessageHit] = {key(h): h for h in semantic}
-    hits.update({key(h): h for h in lexical})
-    score: dict[tuple[str, str], float] = dict.fromkeys(hits, 0.0)
-    for rank, h in enumerate(semantic, start=1):
-        score[key(h)] += 1.0 / (_RRF_K + rank)
-    for rank, h in enumerate(lexical, start=1):
-        score[key(h)] += w_lex / (_RRF_K + rank)
-    order = {k: i for i, k in enumerate(hits)}
-    ranked = sorted(hits, key=lambda k: (-score[k], order[k]))
-    return [hits[k] for k in ranked[:top_k]]
-
-
-def _snippet(content: str, tokens: list[str]) -> str:
-    """An excerpt around the first query term the content contains, so a match
-    deep in a long message shows the matching words; the opening otherwise."""
-    from server.settings import settings
-
-    size = settings.conversation_search_excerpt_chars
-    lowered = content.lower()
-    hits = [p for p in (lowered.find(t) for t in tokens) if p >= 0]
-    if not hits or min(hits) < size // 2:
-        return _excerpt(content, size)
-    start = max(min(hits) - size // 3, 0)
-    window = content[start : start + size]
-    return "…" + window + ("…" if start + size < len(content) else "")
+    return ConversationSearchSavedMessagesOutput(
+        hits=[
+            _SavedMessageHit(
+                conversation_id=h.session_id,
+                message_id=h.msg_id,
+                role=h.said,
+                content_excerpt=h.excerpt,
+                ts=h.ts,
+            )
+            for h in page.hits
+        ]
+    )
 
 
 async def handle_conversation_list_saved_messages(

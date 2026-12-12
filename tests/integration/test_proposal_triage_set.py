@@ -70,8 +70,10 @@ _CASE = {
 # the correction.
 _LABELS = ("code", "replayed", "corrected")
 
-# The one `needs` of the fixture: a conflict recorded by a write to ClickHouse.
+# The `needs` of the fixture: a conflict recorded by a write to ClickHouse, and a server
+# without sign-in, where every namespace is the caller's own.
 _CONFLICT_WRITE = "clickhouse_conflict_write"
+_NO_SIGN_IN = "no_sign_in"
 # The conflict mark's write: the proposal's next version, still `proposed`, with the
 # contradicting fact's id in `conflict_with`.
 _RECORD_CONFLICT = """
@@ -93,15 +95,23 @@ Row = tuple[str, str]  # (memory_key, agent): one identity's row under a key
 def _unmet(case: dict[str, Any]) -> str:
     """Why this server cannot hold `case`; empty when it can. A proposal with no recorded
     proposer is written with no token, which a server that requires one refuses. A
-    conflict is recorded by a write to ClickHouse, which the rows of the Postgres memory
-    authority lack."""
-    assert case.get("needs", _CONFLICT_WRITE) == _CONFLICT_WRITE, case["needs"]
+    decision answered in a namespace that is the caller's own needs a server without
+    sign-in, where every namespace is. A conflict is recorded by a write to ClickHouse,
+    which the rows of the Postgres memory authority lack."""
+    needs = case.get("needs", "")
+    assert needs in ("", _CONFLICT_WRITE, _NO_SIGN_IN), needs
     if settings.auth_required and any(s.get("as") == "nobody" for s in case["seed"]):
         return (
             "Its proposal is written with no token and this server requires one; run the "
             "set against a server with LOOM_AUTH_REQUIRED=false"
         )
-    if "needs" in case and os.environ.get("LOOM_PG_DSN"):
+    if settings.auth_required and needs == _NO_SIGN_IN:
+        return (
+            "Its answer is given where every namespace is the caller's own, and with "
+            "sign-in on the call is refused whole; run the set against a server with "
+            "LOOM_AUTH_REQUIRED=false"
+        )
+    if needs == _CONFLICT_WRITE and os.environ.get("LOOM_PG_DSN"):
         return (
             "Its conflict is recorded by a write to ClickHouse, which the rows of the "
             "Postgres memory authority lack"
@@ -342,7 +352,9 @@ class _Queue:
         results = r.json()["results"]
         assert [result["memory_key"] for result in results] == keys, results
         assert r.json()["decided"] == sum(result["decided"] for result in results), r.text
-        landed = {"accept": "active", "reject": "rejected"}[cases[0]["decision"]]
+        landed = {"accept": "active", "reject": "rejected", "reopen": "proposed"}[
+            cases[0]["decision"]
+        ]
         for result in results:
             assert result["decided"] == (not result["code"]), result
             assert not result["decided"] or result["status"] == landed, result

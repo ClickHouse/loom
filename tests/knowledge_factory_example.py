@@ -30,9 +30,9 @@ RUN = frozenset(
 # revision a report was resolved with, waits, the ids of its correction's attempts with
 # the hash of each plan, and over MCP the session's id and the run a read was filed
 # under. The two-source case adds the names of the collections a run created, the ids of
-# its two runs and each document revision. The dispute case loads no document and adds
-# the versions and hashes of its definitions, the promotion, the ids of its two runs
-# and the actor an allow is recorded under.
+# its runs, each document revision and the wait after a revoke. The dispute case loads
+# no document and adds the versions and hashes of its definitions, the promotion, the ids
+# of its two runs and the actor an allow is recorded under.
 VOLATILE = {
     "correction": RUN
     | {
@@ -51,7 +51,7 @@ VOLATILE = {
         "mcp_session_id",
         "filed_under",
     },
-    "two-source": RUN | {"collections", "run_id", "revision"},
+    "two-source": RUN | {"collections", "run_id", "revision", "wait_ms"},
     "dispute": (RUN - {"doc_id"})
     | {"version", "sha256", "run_id", "promotion_event", "allowed_by"},
 }
@@ -84,7 +84,7 @@ OVERLAYS: dict[str, dict[str, str]] = {
         "--stage required-suite": "stage-required-suite/expected.json",
         "--stage review-policy": "stage-review-policy/expected.json",
     },
-    "two-source": {},
+    "two-source": {"--stage revoked-access": "two-source/expected-revoked-access.json"},
     "dispute": {},
 }
 

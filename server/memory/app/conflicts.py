@@ -543,8 +543,9 @@ async def check_on_commit(
     blocks it, and so does a shared one (`user_id` '-'), unless the write restates
     its value under a namespace-wide token.
 
-    `new_valid_at`: the new row's validity date when the writer supplied one; it decides
-    which side of a templated substitution `newest_wins` retires.
+    `new_valid_at`: the new row's date (`conflict_date`: its `valid_at`, else a second
+    before the `valid_to` of a fact that ended with no start); it decides which side of
+    a templated substitution `newest_wins` retires.
 
     `candidate_rows`: the peers a caller already read (`peer_rows` under the Postgres
     authority), pinned arm included; the peer and pinned statements are skipped.

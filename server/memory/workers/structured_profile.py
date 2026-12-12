@@ -308,15 +308,6 @@ def refused_at(org: str, namespace: str, schema_sha256: str) -> dict[str, tuple[
     }
 
 
-def _cursor() -> tuple[str, str] | None:
-    """The (org, namespace) the last pass stopped at; None for the first pass."""
-    try:
-        cursor = json.loads(pass_context.resume_cursor() or "[]")
-    except ValueError:
-        return None
-    return (str(cursor[0]), str(cursor[1])) if len(cursor) == 2 else None
-
-
 def _out_of_time(stop_at: float) -> bool:
     return time.monotonic() >= stop_at
 
@@ -466,7 +457,7 @@ async def run_pass(cfg: StructuredProfileConfig | None = None) -> StructuredProf
         # Namespaces that used their whole share: the budget others left goes to them,
         # from the users their scan already found.
         hungry: list[ActiveSchema] = []
-        after = _cursor()
+        after = pass_context.resume_pair()
         wrapped = False
         while budget > 0 and not wrapped and not _out_of_time(stop_at):
             # Backing-off namespaces are left out in SQL so the limit counts only runnable ones.

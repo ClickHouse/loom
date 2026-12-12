@@ -9,7 +9,6 @@ import pytest
 
 from server.core.ch_writes import batched_insert_settings, committed_insert_settings
 from server.core.vectors import codes_state
-from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.knowledge.store import conversations
 from server.knowledge.store.conversations import (
     MessageInsert,
@@ -17,7 +16,6 @@ from server.knowledge.store.conversations import (
     append,
     embedding_insert_settings,
     list_thread,
-    search_substring,
 )
 from server.settings import settings
 from tests.unit.session_reach_fakes import everyone
@@ -276,28 +274,3 @@ async def test_list_thread_no_cursor_no_run_id_omits_clauses() -> None:
     sql, _ = ch.query_all_calls[0]
     assert "(ts, msg_id) > " not in sql
     assert "run_id = " not in sql
-
-
-@pytest.mark.asyncio
-async def test_search_substring_uses_positioncaseinsensitive() -> None:
-    """The lexical fallback emits CH's positionCaseInsensitive predicate
-    and orders by recency (no cosineDistance — that's the vector path)."""
-    ch = StubCH()
-    ch.query_all_returns.append([_msg_row()])
-    rows = await search_substring(
-        "clickhouse",
-        ["ns"],
-        "bot",
-        "deploy",
-        scope=WHOLE_NAMESPACE,
-        thread_id="t-1",
-        reach=REACH,
-        ch=ch,
-    )
-    sql, params = ch.query_all_calls[0]
-    assert "positionCaseInsensitive(content, {q:String}) > 0" in sql
-    assert "ORDER BY ts DESC" in sql
-    assert "thread_id = {thread_id:String}" in sql
-    assert params["q"] == "deploy"
-    assert params["thread_id"] == "t-1"
-    assert len(rows) == 1 and isinstance(rows[0], MessageRow)

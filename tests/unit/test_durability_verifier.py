@@ -237,6 +237,265 @@ def test_the_prompt_names_the_fail_safes_and_the_three_tasks() -> None:
     assert "When unsure, do not list it" in p and '"stored"' in p
 
 
+# --- Part D: a user's decision of a stored idea nobody decided ------------------------
+
+_IDEA = ("m-idea", "Move CI caching to a Redis sidecar — floated by the assistant")
+_DECIDED = ("m-decided", "CI caches dependencies with the Actions cache.")
+_IDEA2 = ("m-idea2", "Run the test job as four shards — floated by the assistant")
+_UNDECIDED = frozenset({_IDEA[0], _IDEA2[0]})
+# Every fact's nearest stored rows, nearest first: S0 the idea, S1 the decided row, S2 a
+# second idea.
+_NEAR = [_IDEA, _DECIDED, _IDEA2]
+
+
+def _listed(
+    n: int,
+    *,
+    drop: list[int] = (),
+    groups: list[tuple[list[int], int]] = (),
+    superseded: list[tuple[int, int]] = (),
+    stored: list[tuple[int, int]] = (),
+    decides: list[tuple[int, int]] = (),
+) -> dict:
+    """A verifier answer with its Part C (`stored`) and Part D (`decides`) listings."""
+    return {
+        **_answer(drop, groups, superseded, n),
+        "stored": [{"i": i, "s": s} for i, s in stored],
+        "decides": [{"i": i, "s": f"S{s}"} for i, s in decides],
+    }
+
+
+async def _verify_listed(
+    answers: list[dict], n: int = 2, own: list[list[tuple[str, str]]] | None = None
+) -> tuple[list[dict], dv.VerifyResult]:
+    facts = _facts(*(f"fact {i}" for i in range(n)))
+    res = await dv.verify(
+        facts,
+        [_Scripted(a) for a in answers],
+        stored=own or [_NEAR] * n,
+        undecided_ids=_UNDECIDED,
+    )
+    return facts, res
+
+
+def _routed(res: dv.VerifyResult) -> list[tuple[str, str, bool]]:
+    return [(d.fact["key"], d.memory_id, d.inherited) for d in res.decides]
+
+
+def _verdicts(fs: list[dict]) -> list[tuple[str, str]]:
+    return [(f["key"], f["_verify"].split(":", 1)[0]) for f in fs]
+
+
+def test_parsing_reads_every_decides_listing_of_a_fact_in_order() -> None:
+    text = json.dumps(
+        {
+            "verdicts": [],
+            "decides": [
+                {"i": 0, "s": "S1"},
+                {"i": 0, "s": 0},
+                {"i": 0, "s": "S1"},  # listed once
+                {"i": 1, "s": 9},  # not shown
+                {"i": 9, "s": 0},  # no such fact
+                "S0",
+            ],
+        }
+    )
+    v = dv.parse_verdicts(text, 2, 2)
+    assert v.ok and v.decides == {0: [1, 0]}
+    assert dv.parse_verdicts(json.dumps({"verdicts": [], "decides": "S0"}), 2, 2).decides == {}
+
+
+def test_the_prompt_marks_each_facts_speaker_and_a_proposed_option() -> None:
+    assert dv._role({"source_role": "user"}) == "[user] "
+    assert dv._role({"source_role": "assistant", "stage": "proposed"}) == "[assistant] [proposed] "
+    assert dv._role({"stage": "proposed"}) == "[proposed] "
+    assert dv._role({"tags": ["source_role:assistant"], "stage": ""}) == "[assistant] "
+
+
+def test_the_stored_block_names_undecided_rows_outside_the_fences() -> None:
+    block = dv._stored_block([v for _, v in _NEAR], frozenset({0, 2}))
+    fenced, _, after = block.rpartition(">>")
+    assert after.strip() == "Undecided (floated earlier, decided by no one): S0, S2"
+    assert "Undecided" not in fenced
+    assert "Undecided" not in dv._stored_block([v for _, v in _NEAR])
+
+
+@pytest.mark.asyncio
+async def test_only_the_primary_is_shown_which_stored_rows_are_undecided() -> None:
+    primary, other = _Scripted(_listed(2)), _Scripted(_listed(2))
+    await dv.verify(
+        _facts("a", "b"), [primary, other], stored=[_NEAR, _NEAR], undecided_ids=_UNDECIDED
+    )
+    assert "decided by no one): S0, S2" in primary.calls[0]
+    assert "decided by no one" not in other.calls[0]
+
+
+@pytest.mark.asyncio
+async def test_decides_listing_routes_fact() -> None:
+    facts, res = await _verify_listed([_listed(2, decides=[(0, 0)])])
+    assert _routed(res) == [("k0", "m-idea", False)]
+    assert res.decides[0].fact is facts[0] and res.decides[0].fallback is None
+    assert res.kept == [facts[1]] and not res.dropped
+
+
+@pytest.mark.asyncio
+async def test_stored_listing_on_undecided_row_routes_to_decides() -> None:
+    """A Part C listing on an undecided row is a candidate too; without adoption it is
+    the restatement it was listed as."""
+    _, res = await _verify_listed([_listed(2, stored=[(0, 0)])])
+    assert _routed(res) == [("k0", "m-idea", False)]
+    fallback = res.decides[0].fallback
+    assert fallback is not None
+    assert (fallback["_verify"], fallback["_stored"]) == (dv.ALREADY_STORED, "m-idea")
+
+
+@pytest.mark.asyncio
+async def test_decides_on_decided_row_ignored() -> None:
+    facts, res = await _verify_listed([_listed(2, decides=[(0, 1)])])
+    assert not res.decides and res.kept == facts and not res.dropped
+
+
+@pytest.mark.asyncio
+async def test_decides_needs_row_among_facts_own() -> None:
+    facts, res = await _verify_listed([_listed(2, decides=[(1, 0)])], own=[_NEAR, [_DECIDED]])
+    assert not res.decides and res.kept == facts
+
+
+@pytest.mark.asyncio
+async def test_decides_wins_over_non_durable_drop() -> None:
+    _, res = await _verify_listed([_listed(2, drop=[0], decides=[(0, 0)]), _listed(2, drop=[0])])
+    assert _routed(res) == [("k0", "m-idea", False)]
+    fallback = res.decides[0].fallback
+    assert fallback is not None and fallback["_verify"].startswith("non_durable")
+
+
+@pytest.mark.asyncio
+async def test_stored_listing_on_dropped_fact_still_dropped() -> None:
+    _, res = await _verify_listed([_listed(2, drop=[0], stored=[(0, 0)])])
+    assert not res.decides and _verdicts(res.dropped) == [("k0", "non_durable")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("order", [[0, 2], [2, 0]])
+async def test_decides_listed_twice_keeps_nearest(order: list[int]) -> None:
+    near = [_IDEA2, _DECIDED, _IDEA]  # for fact 0, the second idea is the nearer
+    _, res = await _verify_listed([_listed(1, decides=[(0, s) for s in order])], 1, [near])
+    assert _routed(res) == [("k0", "m-idea2", False)]
+
+
+@pytest.mark.asyncio
+async def test_decides_folded_member_moves_to_rep() -> None:
+    _, res = await _verify_listed([_listed(2, groups=[([0, 1], 1)], decides=[(0, 0)])])
+    assert _routed(res) == [("k1", "m-idea", True)]
+    assert _verdicts(res.dropped) == [("k0", "same_claim")]
+
+
+@pytest.mark.asyncio
+async def test_decides_superseded_fact_never_adopts() -> None:
+    """The old fact of a `superseded` pair never adopts: its listing is the new fact's,
+    whose own Part C listing on a decided row is its fallback."""
+    _, res = await _verify_listed(
+        [_listed(2, superseded=[(0, 1)], decides=[(0, 0)], stored=[(1, 1)])]
+    )
+    assert _routed(res) == [("k1", "m-idea", True)]
+    fallback = res.decides[0].fallback
+    assert fallback is not None
+    assert (fallback["_verify"], fallback["_stored"]) == (dv.ALREADY_STORED, "m-decided")
+    assert _verdicts(res.dropped) == [("k0", "same_claim")]
+
+
+@pytest.mark.asyncio
+async def test_decides_dropped_and_superseded_never_adopts() -> None:
+    _, res = await _verify_listed(
+        [_listed(2, drop=[0], superseded=[(0, 1)], decides=[(0, 0)], stored=[(1, 1)])]
+    )
+    assert _routed(res) == [("k1", "m-idea", True)]
+    assert _verdicts(res.dropped) == [("k0", "non_durable")]
+
+
+@pytest.mark.asyncio
+async def test_decides_dropped_member_moves_to_kept_rep() -> None:
+    _, res = await _verify_listed([_listed(2, drop=[0], groups=[([0, 1], 1)], decides=[(0, 0)])])
+    assert _routed(res) == [("k1", "m-idea", True)] and res.decides[0].fallback is None
+    assert _verdicts(res.dropped) == [("k0", "non_durable")]
+
+
+@pytest.mark.asyncio
+async def test_decides_both_dropped_moves_to_rep() -> None:
+    _, res = await _verify_listed([_listed(2, drop=[0, 1], superseded=[(0, 1)], decides=[(0, 0)])])
+    assert _routed(res) == [("k1", "m-idea", True)]
+    fallback = res.decides[0].fallback
+    assert fallback is not None and fallback["_verify"].startswith("non_durable")
+    assert _verdicts(res.dropped) == [("k0", "non_durable")]
+
+
+@pytest.mark.asyncio
+async def test_decides_kept_member_of_dropped_rep_keeps_listing() -> None:
+    """Part A kept the member and dropped the fact carrying its claim, which has no
+    listing: `decide` records no fold, so the member keeps its own listing, and
+    `standing` names the pair."""
+    facts, res = await _verify_listed([_listed(2, drop=[1], superseded=[(0, 1)], decides=[(0, 0)])])
+    assert _routed(res) == [("k0", "m-idea", False)] and res.decides[0].fallback is None
+    assert _verdicts(res.dropped) == [("k1", "non_durable")]
+    assert res.standing == [(facts[0], facts[1])]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("listed", "shared_key"),
+    [([1], False), ([0, 1], False), ([1], True)],
+    ids=["B only", "A and B", "B only, one key"],
+)
+async def test_decides_standing_member_of_routed_rep(listed: list[int], shared_key: bool) -> None:
+    """A (kept) is replaced by B (dropped under Part A); Part D revives B. B lands in
+    `decides`, `standing` names (A, B) as the slice's own dicts, and a kept A with B's
+    key does not contest it."""
+    facts = _facts("fact 0", "fact 1")
+    if shared_key:
+        facts[1]["key"] = facts[0]["key"]
+    answer = _listed(
+        2, drop=[1], superseded=[(0, 1)], stored=[(1, 1)], decides=[(i, 0) for i in listed]
+    )
+    res = await dv.verify(
+        facts, [_Scripted(answer)], stored=[_NEAR, _NEAR], undecided_ids=_UNDECIDED
+    )
+    (b,) = [d for d in res.decides if d.fact is facts[1]]
+    assert (b.memory_id, b.inherited) == ("m-idea", False)
+    assert b.fallback is not None and b.fallback["_verify"].startswith("non_durable")
+    ((member, rep),) = res.standing
+    assert member is facts[0] and rep is facts[1]
+
+
+@pytest.mark.asyncio
+async def test_decides_rep_keeps_own_listing() -> None:
+    _, res = await _verify_listed([_listed(2, groups=[([0, 1], 1)], decides=[(0, 0), (1, 2)])])
+    assert _routed(res) == [("k1", "m-idea2", False)]
+
+
+@pytest.mark.asyncio
+async def test_decides_carries_fallback() -> None:
+    """Each entry carries the verdict it had without Part D: None for a kept fact, the
+    non-durable copy for a Part A drop, and for an inherited representative its Part C
+    restatement of a decided row of its own."""
+    facts, res = await _verify_listed(
+        [
+            _listed(
+                4, drop=[1], decides=[(0, 0), (1, 2), (2, 0)], groups=[([2, 3], 3)], stored=[(3, 1)]
+            ),
+            _listed(4, drop=[1]),
+        ],
+        n=4,
+    )
+    by_key = {d.fact["key"]: d for d in res.decides}
+    assert by_key["k0"].fallback is None
+    dropped = by_key["k1"].fallback
+    assert dropped is not None and dropped["_verify"].startswith("non_durable")
+    restated = by_key["k3"].fallback
+    assert by_key["k3"].inherited and restated is not None
+    assert (restated["_verify"], restated["_stored"]) == (dv.ALREADY_STORED, "m-decided")
+    assert set(by_key) == {"k0", "k1", "k3"} and facts[2] not in res.kept
+
+
 # --- the pipeline step ---------------------------------------------------------
 
 
