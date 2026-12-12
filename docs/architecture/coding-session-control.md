@@ -477,15 +477,29 @@ server.
 ### The client registry
 
 `server/cli/_transcripts/` holds one `TranscriptClient` per tool (`claude_code.py`,
-`codex.py`, `gemini.py`, `opencode.py`), registered in `CLIENTS`. A client's `scan` yields
-one `SessionInfo` per session (id, project, store path, size, first and last time) and
-loads no turns from a database; `turns` reads one session's turns when it is listed or
+`codex.py`, `gemini.py`, `opencode.py`, `vscode_copilot.py`, `copilot_cli.py`,
+`cursor.py`), registered in `CLIENTS`; `vscode_layout.py` finds the user folder VS Code
+and Cursor share and the folder a workspace storage folder belongs to. A client's `scan`
+yields one `SessionInfo` per session (id, project, store path, size, first and last time)
+and loads no turns from a database; `turns` reads one session's turns when it is listed or
 imported, so one session's turns are in memory at a time. `scan_sessions` keeps one copy
 of a `(client, session id)` (the later last turn, then the larger), and `select_sessions`
 matches a project by path or last path component, or a checkout and its subfolders; a
 Gemini CLI chat known only by its project hash matches the hash of the exact root. A file
 or store that cannot be read or is in an unknown format is reported by path and the scan
 goes on.
+
+A parser keeps what the person and the assistant said: it leaves out subagent sessions
+and events, requests the tool hides from its own transcript, an answer still being
+written, tool calls and reasoning. VS Code's `.jsonl` session is a mutation log replayed
+from its first line (set, push after cutting an array, delete), and a line whose path does
+not resolve makes the file unknown. Copilot CLI's rewind events remove the events they
+name, or the event they rewind to and every later one. Cursor's IDE store can be tens of
+gigabytes: a scan reads its `composerData:` rows and its composer headers by a range of
+the unique key, and a conversation's `bubbleId:<composer id>:` rows the same way only when
+it is listed or imported. A cursor-agent store's root blob is a protobuf list of message
+blob ids, read with a small varint reader; any wire type but 0, 1, 2 and 5 makes the store
+unknown.
 
 ### Reading a store without writing it
 
@@ -513,9 +527,12 @@ A turn's `msg_id` decides whether a re-import stores it again. Claude Code and C
 `turn_msg_ids`, a hash of the role, the content and how many identical turns came before,
 taken over the redacted turn list before switch lines or off turns are removed, so ids
 match those of earlier imports. The other clients hash `client`, the tool's own message id
-and the role, so a message the tool edits in place keeps its id. The thread is the session
-id, and each turn keeps the time the tool recorded, made strictly increasing and clamped to
-now.
+(VS Code's request id, Copilot CLI's message id, Cursor's bubble id) and the role, so a
+message the tool edits in place keeps its id; cursor-agent messages carry no id and take
+`turn_msg_ids`. The thread is the session id (Cursor's composer or agent id, never the
+Cursor hook's `cursor-<id>`), and each turn keeps the time the tool recorded, made strictly
+increasing and clamped to now. cursor-agent records no time per message: its turns start
+at the chat's creation time, one millisecond apart.
 
 ### Off-the-record turns
 

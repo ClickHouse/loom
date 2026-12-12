@@ -39,16 +39,27 @@ from server.cli.dispatch import dry_run_hint
 from tests.unit.transcript_fakes import Server
 from tests.unit.transcript_source_fixtures import (
     clean_client_env,
+    copilot_events,
+    cursor_agent_messages,
+    cursor_composer,
     gemini_messages,
     ms,
     oc_session,
     times,
+    vscode_requests,
+    vscode_state,
+    vscode_user,
     write_claude_session,
     write_codex_session,
+    write_copilot_cli_events,
+    write_cursor_agent_store,
+    write_cursor_state_db,
     write_gemini_json,
     write_gemini_registry,
     write_opencode_db,
     write_session_record,
+    write_vscode_json,
+    write_vscode_jsonl,
 )
 
 TOKEN = "tok-12345678"
@@ -530,11 +541,29 @@ def _opencode(home: Path, turns: Sequence[tuple[str, str]], start: datetime) -> 
     return times(len(turns), start)
 
 
+def _vscode(home: Path, turns: Sequence[tuple[str, str]], start: datetime) -> list[datetime]:
+    write_vscode_json(vscode_user(home), "ws1", "s1", vscode_requests(turns, start))
+    return times(len(turns), start)
+
+
+def _copilot(home: Path, turns: Sequence[tuple[str, str]], start: datetime) -> list[datetime]:
+    write_copilot_cli_events(home, "s1", copilot_events("s1", turns, start=start))
+    return times(len(turns) + 1, start)[1:]
+
+
+def _cursor(home: Path, turns: Sequence[tuple[str, str]], start: datetime) -> list[datetime]:
+    write_cursor_state_db(vscode_user(home, "Cursor"), [cursor_composer("s1", turns, start=start)])
+    return times(len(turns), start)
+
+
 WRITERS: dict[str, Callable[[Path, Sequence[tuple[str, str]], datetime], list[datetime]]] = {
     "claude-code": _claude,
     "codex": _codex,
     "gemini": _gemini,
     "opencode": _opencode,
+    "vscode": _vscode,
+    "copilot-cli": _copilot,
+    "cursor": _cursor,
 }
 THREE = [("user", "plan the change"), ("assistant", "here is a plan"), ("user", "go ahead")]
 
@@ -581,6 +610,26 @@ def test_jsonl_file_import_sends_source_timestamps(
         out[1]
         == f"undo: loom ingest-transcript --undo {bodies[0]['metadata']['import_batch']} --namespace n"
     )
+
+
+def test_cursor_thread_is_the_composer_id(home: Path, srv: Server) -> None:
+    """Not the Cursor hook's `cursor-<id>` thread: an import never collides with what the
+    hook captured under another agent."""
+    write_cursor_state_db(vscode_user(home, "Cursor"), [cursor_composer("c-7f3a", THREE)])
+    assert _run("--discover", "--client", "cursor", *APPLY) == 0
+    bodies = srv.posted("conversation.import")
+    assert [b["thread_id"] for b in bodies] == ["c-7f3a"] * 3
+    assert {b["agent"] for b in bodies} == {"ingest-cli"}
+
+
+def test_cursor_agent_turns_keep_order_from_the_session_start(home: Path, srv: Server) -> None:
+    [start] = times(1, datetime.now(UTC) - timedelta(days=2))
+    write_cursor_agent_store(home, "agent-1", cursor_agent_messages(THREE), created_ms=ms(start))
+    assert _run("--discover", "--client", "cursor", *APPLY) == 0
+    bodies = srv.posted("conversation.import")
+    assert [(b["role"], b["content"]) for b in bodies] == THREE
+    step = timedelta(milliseconds=1)
+    assert [datetime.fromisoformat(b["ts"]) for b in bodies] == [start + i * step for i in range(3)]
 
 
 # ---- off the record ---------------------------------------------------------------------
@@ -1307,8 +1356,16 @@ def test_nothing_in_a_tool_directory_changes(home: Path, srv: Server) -> None:
     write_opencode_db(
         data / "opencode.db", v2=[oc_session("o2", FOUR)], v1=[oc_session("o1", FOUR)]
     )
+    code = vscode_user(home)
+    write_vscode_json(code, "ws1", "v1", vscode_requests(FOUR))
+    write_vscode_jsonl(
+        code, "ws2", "v2", [{"kind": 0, "v": vscode_state("v2", vscode_requests(FOUR))}]
+    )
+    write_copilot_cli_events(home, "p1", copilot_events("p1", FOUR))
+    write_cursor_state_db(vscode_user(home, "Cursor"), [cursor_composer("k1", FOUR)])
+    write_cursor_agent_store(home, "a1", cursor_agent_messages(FOUR))
     before = _state(home)
     assert _run("--discover", *LISTED) == 0
     assert _run("--discover", *APPLY) == 0
-    assert len(srv.posted("conversation.import")) == 5 * 4
+    assert len(srv.posted("conversation.import")) == 10 * 4
     assert _state(home) == before

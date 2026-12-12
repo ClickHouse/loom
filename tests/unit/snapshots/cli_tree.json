@@ -22746,7 +22746,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "Path to one transcript file: a Claude Code or Codex .jsonl session, markdown (`# user` / `# assistant`), a JSON array of {role, content} objects, or a Claude/ChatGPT export .zip. Gemini CLI and opencode sessions are found by --project, --client and --discover.",
+       "help": "Path to one transcript file: a Claude Code or Codex .jsonl session, markdown (`# user` / `# assistant`), a JSON array of {role, content} objects, or a Claude/ChatGPT export .zip. The other clients' sessions are found by --project, --client and --discover.",
        "metavar": null
       },
       {
@@ -22761,7 +22761,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "List local sessions of every client (Claude Code, Codex, Gemini CLI, opencode) by project; with --apply, import them all.",
+       "help": "List local sessions of every client (Claude Code, Codex, Gemini CLI, opencode, VS Code chat, Copilot CLI, Cursor) by project; with --apply, import them all.",
        "metavar": null
       },
       {
@@ -22776,7 +22776,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "Project name or path whose Claude Code, Codex, Gemini CLI and opencode sessions to import (repeatable; default: the checkout of the current folder).",
+       "help": "Project name or path whose Claude Code, Codex, Gemini CLI, opencode, VS Code chat, Copilot CLI and Cursor sessions to import (repeatable; default: the checkout of the current folder).",
        "metavar": null
       },
       {
@@ -22791,12 +22791,15 @@
         "claude-code",
         "codex",
         "gemini",
-        "opencode"
+        "opencode",
+        "vscode",
+        "copilot-cli",
+        "cursor"
        ],
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "Only sessions of this client (repeatable): claude-code, codex, gemini, opencode.",
+       "help": "Only sessions of this client (repeatable): claude-code, codex, gemini, opencode, vscode, copilot-cli, cursor.",
        "metavar": null
       },
       {
@@ -24155,7 +24158,7 @@
     },
     {
      "dest": "ingest-transcript",
-     "help": "Import into Loom's conversation record the sessions coding tools keep on this machine, a transcript file, or a Claude or ChatGPT export .zip. Sessions of Claude Code, Codex, Gemini CLI and opencode are listed unless --apply; --undo removes what one earlier run wrote.",
+     "help": "Import into Loom's conversation record the sessions coding tools keep on this machine, a transcript file, or a Claude or ChatGPT export .zip. Sessions of Claude Code, Codex, Gemini CLI, opencode, GitHub Copilot (VS Code chat and Copilot CLI) and Cursor are listed unless --apply; --undo removes what one earlier run wrote.",
      "metavar": "ingest-transcript"
     },
     {

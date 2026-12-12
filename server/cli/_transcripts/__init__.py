@@ -10,7 +10,15 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from server.cli._transcripts import claude_code, codex, gemini, opencode
+from server.cli._transcripts import (
+    claude_code,
+    codex,
+    copilot_cli,
+    cursor,
+    gemini,
+    opencode,
+    vscode_copilot,
+)
 from server.cli._transcripts.model import (
     ScanContext,
     SessionInfo,
@@ -26,6 +34,9 @@ CLIENTS: tuple[TranscriptClient, ...] = (
     codex.CLIENT,
     gemini.CLIENT,
     opencode.CLIENT,
+    vscode_copilot.CLIENT,
+    copilot_cli.CLIENT,
+    cursor.CLIENT,
 )
 CLIENT_IDS: tuple[str, ...] = tuple(c.id for c in CLIENTS)
 _BY_ID = {c.id: c for c in CLIENTS}
