@@ -16,6 +16,7 @@ from server.cli._paths import write_private
 from server.cli.jsonc_edit import JsoncEditError, upsert_nested_key
 from server.code.domain.units import LARGE_REPLY_TOOLS
 from server.identity.app.token_clients import (
+    CODEX_TOKEN_ENV,
     CODING_CLIENTS,
     CODING_TOOLSET,
     CONFIG_PATHS,
@@ -270,12 +271,6 @@ def _install_claude_code_mcp(
     return ok
 
 
-# Codex reads the bearer for a streamable-HTTP server from an environment
-# variable it is told the NAME of (`bearer_token_env_var`); the token itself
-# never sits in config.toml. LOOM_API_KEY is the name the hooks already read.
-_CODEX_TOKEN_ENV = "LOOM_API_KEY"
-
-
 def _codex_mcp_add_argv(*, name: str, mcp_url: str) -> list[str]:
     """`codex mcp add` for a streamable-HTTP server — the form Codex stores as
     `[mcp_servers.<name>]` in ~/.codex/config.toml."""
@@ -287,7 +282,7 @@ def _codex_mcp_add_argv(*, name: str, mcp_url: str) -> list[str]:
         "--url",
         mcp_url,
         "--bearer-token-env-var",
-        _CODEX_TOKEN_ENV,
+        CODEX_TOKEN_ENV,
     ]
 
 
@@ -374,8 +369,8 @@ def _install_codex_mcp(*, server_url: str, name: str, dry_run: bool, toolset: st
         print(f"    {line}\n{then_append}")
     print(f"  or put this in {path}:")
     print(_indented(codex_config_toml(name=name, url=mcp_url)))
-    print(f"  Codex reads the token from ${_CODEX_TOKEN_ENV} at launch; add to your shell profile:")
-    print(f'    export {_CODEX_TOKEN_ENV}="<token>"')
+    print(f"  Codex reads the token from ${CODEX_TOKEN_ENV} at launch; add to your shell profile:")
+    print(f'    export {CODEX_TOKEN_ENV}="<token>"')
     print("  Replace <token> with your Loom token before saving.")
     return ok
 
