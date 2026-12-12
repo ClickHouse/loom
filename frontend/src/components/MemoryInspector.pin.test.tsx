@@ -186,10 +186,11 @@ describe("MemoryInspector on an undecided memory", () => {
     await userEvent.click(screen.getByRole("button", { name: "Edit" }));
     await screen.findByRole("button", { name: "Save new version" });
   };
-  const save = async () => {
+  // Saves the edit and answers the tags it wrote.
+  const saveTags = async () => {
     await userEvent.click(screen.getByRole("button", { name: "Save new version" }));
     await waitFor(() => expect(setMemory).toHaveBeenCalledTimes(1));
-    return vi.mocked(setMemory).mock.calls[0]![3];
+    return vi.mocked(setMemory).mock.calls[0]![3]?.tags;
   };
 
   it("offers Pin and decide, says where the memory now loads, and shows it decided", async () => {
@@ -230,7 +231,7 @@ describe("MemoryInspector on an undecided memory", () => {
     await edit();
     expect(screen.getByText(SHARED_LINE)).toBeInTheDocument();
     expect(screen.getByRole("checkbox", { name: "Keep it undecided" })).not.toBeChecked();
-    expect((await save()).tags).toEqual(IDEA.kept_tags);
+    expect(await saveTags()).toEqual(IDEA.kept_tags);
   });
 
   it("says the memory loads for your sessions in your own namespace", async () => {
@@ -248,7 +249,7 @@ describe("MemoryInspector on an undecided memory", () => {
     await edit();
     await userEvent.click(screen.getByRole("checkbox", { name: "Keep it undecided" }));
     expect(screen.queryByText(SHARED_LINE)).toBeNull();
-    expect((await save()).tags).toEqual(IDEA.tags);
+    expect(await saveTags()).toEqual(IDEA.tags);
   });
 
   it("shows no line on a pinned idea, whose edit still sends its kept tags", async () => {
@@ -258,7 +259,7 @@ describe("MemoryInspector on an undecided memory", () => {
     await edit();
     expect(screen.queryByText(SHARED_LINE)).toBeNull();
     expect(screen.queryByRole("checkbox", { name: "Keep it undecided" })).toBeNull();
-    expect((await save()).tags).toEqual(IDEA.kept_tags);
+    expect(await saveTags()).toEqual(IDEA.kept_tags);
   });
 
   it("sends the row's own tags on a tag edit: changing a tag decides nothing", async () => {
