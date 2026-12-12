@@ -612,15 +612,18 @@ async function readJson<T>(r: Response): Promise<T> {
 
 /** POST an op's JSON body and parse the answer. `idempotencyKey` goes as the
  *  `Idempotency-Key` header: a call sent again with the same key and body answers what the
- *  first one did, so a retry after a lost answer writes nothing twice. */
+ *  first one did, so a retry after a lost answer writes nothing twice. `onRequestId` hears
+ *  the answer's `X-Request-Id`, "" without the header: a report of a search names it. */
 export async function post<T>(
   path: string,
   body: unknown,
   signal?: AbortSignal,
-  opts: { idempotencyKey?: string } = {},
+  opts: { idempotencyKey?: string; onRequestId?: (id: string) => void } = {},
 ): Promise<T> {
   const headers = opts.idempotencyKey ? { "Idempotency-Key": opts.idempotencyKey } : undefined;
-  return readJson(await request("POST", path, body, signal, headers));
+  const r = await request("POST", path, body, signal, headers);
+  opts.onRequestId?.(r.headers.get("X-Request-Id") ?? "");
+  return readJson(r);
 }
 
 /** POST JSON and answer the ok Response unread, for a body that streams (the assistant's

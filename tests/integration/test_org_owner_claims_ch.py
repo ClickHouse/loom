@@ -349,3 +349,43 @@ async def test_a_role_read_after_a_removal_mints_a_writer_issued_before_its_cuto
     # Had the read found the row live, the token it made would end with the removal.
     with pytest.raises(TokenError, match="org_admin role in its org was removed"):
         verify_token(mint_token("john", org, ["john"], ["org_admin"], issued_at=issued_at))
+
+
+async def test_a_suspended_org_is_refused_by_every_call_and_pass_until_it_is_active(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.auth import tenancy
+    from server.core import instances, org_registry
+    from server.core.errors import BackendUnavailableError, OrgSuspendedError
+
+    org = unique_org("suspend")
+    made = await _created(org)
+    monkeypatch.setattr(instances, "every_live_replica_at", lambda m: False)
+    with acting_as(ADMIN), pytest.raises(BackendUnavailableError, match="rollout"):
+        await handlers.handle_update(
+            OrgUpdateInput(name=org, version=made.version, state="suspended")
+        )
+    monkeypatch.setattr(instances, "every_live_replica_at", lambda m: True)
+    with acting_as(ADMIN):
+        held = await handlers.handle_update(
+            OrgUpdateInput(name=org, version=made.version, state="suspended")
+        )
+        assert (held.state, held.version) == ("suspended", made.version + 1)
+        got = await handlers.handle_get(OrgGetInput(name=org))
+        assert (got.state, got.suspended_at) == ("suspended", held.suspended_at)
+        listed = await handlers.handle_list(
+            OrgListInput(cursor=org[:-1], limit=500, state="suspended")
+        )
+        assert org in [o.name for o in listed.orgs]
+    # The process that wrote it refuses at once; the stored row is what every process reads.
+    with pytest.raises(OrgSuspendedError):
+        await tenancy.ensure_held(org, None)
+    assert org in (await org_registry.work_refused() or [])
+    assert (await org_registry._read_local_states())[org] == "suspended"
+    with acting_as(ADMIN):
+        back = await handlers.handle_update(
+            OrgUpdateInput(name=org, version=held.version, state="active")
+        )
+    assert (back.state, back.suspended_at) == ("active", None)
+    await tenancy.ensure_held(org, None)
+    assert org not in await org_registry._read_local_states()

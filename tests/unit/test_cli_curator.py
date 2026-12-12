@@ -483,6 +483,54 @@ def test_no_questions_line_for_a_pass_that_decided_none(
     assert "questions:" not in out and out.splitlines()[3:] == REPORT
 
 
+# The words the server sends for a namespace with a mirrored source; the command prints
+# what it is sent.
+NOTE = "Searches that read the mirrored source are not counted. Only memory.search is."
+OLDER = {"code": "older_misses", "title": "Asked before the mirror rule", "count": 2}
+
+
+def _mirrored_lines(answer: dict[str, Any]) -> list[str]:
+    """The lines the command prints between the last pass's lines and the budget's."""
+    lines = cli_curator.render(answer, "loom curator status", "support").split("\n")
+    return [line for line in lines if not line.startswith(("curator:", "last pass:", "model:"))]
+
+
+def test_a_mirrored_namespace_prints_the_note_and_the_waiting_line() -> None:
+    """Fails when an admin of a namespace with a mirrored source is not told which
+    searches count, when the note is the command's own words, when the waiting line is
+    missing, printed at 0 or miscounted, or when either line is printed outside
+    `assist` mode or for a namespace without a mirrored source."""
+    waiting = {**ASSIST["last_pass"], "questions": [QUESTIONS[0], OLDER]}
+    mirrored = {**ASSIST, "mirrored_source": True, "mirrored_source_note": NOTE}
+    assert _mirrored_lines({**mirrored, "last_pass": waiting}) == [
+        "questions: 1 draftable (A shared document could answer it), "
+        "2 older_misses (Asked before the mirror rule)",
+        NOTE,
+        "Waiting for 2 questions recorded before this rule to expire.",
+    ]
+    one = {**waiting, "questions": [{**OLDER, "count": 1}]}
+    assert _mirrored_lines({**mirrored, "last_pass": one})[1:] == [
+        NOTE,
+        "Waiting for 1 question recorded before this rule to expire.",
+    ]
+    # No question waits: the note alone, also for a namespace with no pass yet.
+    for last in ({**waiting, "questions": [{**OLDER, "count": 0}]}, ASSIST["last_pass"], None):
+        printed = _mirrored_lines({**mirrored, "last_pass": last})
+        assert [line for line in printed if not line.startswith("questions:")] == [NOTE], last
+    # Neither line outside `assist`, without a mirrored source, or with no note sent.
+    for other in (
+        {**mirrored, "mode": "findings"},
+        {**mirrored, "mirrored_source": False, "mirrored_source_note": ""},
+        {**mirrored, "mirrored_source_note": ""},
+        ASSIST,
+    ):
+        printed = "\n".join(_mirrored_lines({**other, "last_pass": waiting}))
+        assert NOTE not in printed and "Waiting for" not in printed, other
+    # A note is the server's text: a control character in it stays on its line.
+    broken = {**mirrored, "mirrored_source_note": "one\ntwo", "last_pass": ASSIST["last_pass"]}
+    assert _mirrored_lines(broken) == ["one\\ntwo"]
+
+
 def _need(code: str, needed_for: str, changed_by: str, met: bool) -> dict[str, Any]:
     return {
         "code": code,

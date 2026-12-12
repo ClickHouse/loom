@@ -64,6 +64,7 @@ _memory_build_tokens: Any = None
 _memory_extraction_yield: Any = None
 _extract_cost_per_row: Any = None
 _memory_drops: Any = None
+_instruction_plans: Any = None
 _enumeration_shaped: Any = None
 _attribute_tagged: Any = None
 _graph_support_rereads: Any = None
@@ -218,7 +219,7 @@ def _init_search_instruments(meter: Any) -> None:
 def _init_memory_instruments(meter: Any) -> None:
     """The memory lifecycle instruments."""
     global _paid_errors, _memory_writes, _policy_decisions, _memory_drops
-    global _enumeration_shaped, _attribute_tagged, _graph_support_rereads
+    global _enumeration_shaped, _attribute_tagged, _graph_support_rereads, _instruction_plans
     # --- Memory lifecycle --------------------------------------------
     # Belief revision outcomes. `outcome` is a closed enum, so this stays
     # low-cardinality while answering "are writes being merged, flagged as
@@ -280,13 +281,26 @@ def _init_memory_instruments(meter: Any) -> None:
         unit="1",
     )
 
-    # A walk or a path tests live support for the pairs a parent can keep; a parent
-    # whose strongest pairs lost their rows makes the read test every pair instead.
+    # A walk, a path, a list of relations and a read of neighbours test live support for
+    # the facts the read can keep; where the strongest of them lost their rows the read
+    # is made again over more candidates.
     _graph_support_rereads = meter.create_counter(
         name="loom.memory.graph.support_rereads",
         description=(
-            "Hops of facts.traverse and frontiers of facts.path read a second time "
-            "with every pair tested for a live row, by operation"
+            "Hops of facts.traverse, frontiers of facts.path, pages of facts.list and "
+            "neighbour reads of facts.related read a second time under the support test, "
+            "by operation"
+        ),
+        unit="1",
+    )
+
+    # How often a plan for a repository's instruction file adds a rule, only edits the
+    # file, counts for the offer, or answers empty and why.
+    _instruction_plans = meter.create_counter(
+        name="loom.memory.instruction_plans",
+        description=(
+            "memory.instructions_plan answers by outcome: added, changed, counted, or "
+            "the reason nothing was added"
         ),
         unit="1",
     )
@@ -959,6 +973,19 @@ def record_memory_drop(*, stage: str, reason: str, n: int = 1) -> None:
 
 
 @public_only
+def record_instruction_plan(*, outcome: str) -> None:
+    """Count one memory.instructions_plan answer: "added" (a rule added), "changed" (lines
+    only rewritten, removed or marked), "counted" (count_only), or the reason nothing was
+    added ("no_namespace", …, "all_stated"). A bounded enum of ten values."""
+    if _instruction_plans is None:
+        return
+    try:
+        _instruction_plans.add(1, attributes={"outcome": str(outcome)[:32]})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
 def record_attribute_tagged(*, attribute: str) -> None:
     """Count one attribute:<class> label written."""
     if _attribute_tagged is None:
@@ -971,8 +998,9 @@ def record_attribute_tagged(*, attribute: str) -> None:
 
 @public_only
 def record_graph_support_reread(*, op: str) -> None:
-    """Count one hop or path frontier of `op` read a second time with every pair tested
-    for a live row (`server.memory.app.facts._supported_rows`)."""
+    """Count one hop of `facts.traverse`, frontier of `facts.path`, page of `facts.list`
+    or neighbour read of `facts.related` (`op`) read a second time under the support
+    test (`server.memory.app.facts._supported_rows`)."""
     if _graph_support_rereads is None:
         return
     try:

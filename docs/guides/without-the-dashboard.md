@@ -83,6 +83,7 @@ are on `agent.account` and `agent.deployment`.
 | Approve join requests             | `grants.pending_for_me`, then `grants.approve namespace=… subject=… decision=approve` (or `reject`)                                                                                                                              | `agent.client.grants.pending_for_me()`, `agent.client.grants.approve(...)`                                                                               |
 | Members and grants                | `grants.list`, `grants.invite` (a person), `grants.create` (anyone else), `grants.revoke`                                                                                                                                        | `agent.grants.*`, `agent.client.grants.invite(...)`                                                                                                      |
 | Invitations                       | `grants.list_invites`, `grants.cancel_invite`; the person opens the link and `grants.accept_invite` runs signed in                                                                                                               | `agent.client.grants.list_invites(...)`, `.cancel_invite(...)`                                                                                           |
+| SQL read access of a namespace    | `loom call insights.sql_access org=<org> namespace=<ns>` ([who can see a grant](../reference/sql-surface.md#who-can-see-a-grant)); an operator grants and revokes with `loom sql-access`                                         | `agent.client.insights.sql_access()`                                                                                                                     |
 | Who maintains what                | `stewardship.list namespace=<ns>`, `stewardship.assign`, `stewardship.get` ([stewardship](../features/memory/history-and-provenance.md#stewardship))                                                                             | `agent.client.stewardship.list(...)`, `.assign(...)`, `.get(...)`                                                                                        |
 | Review what you answer for        | `stewardship.list mine:=true`, `memory.get`, `stewardship.review` ([a review](../features/memory/history-and-provenance.md#recording-a-review))                                                                                  | `agent.client.stewardship.review(...)`, as a signed-in person                                                                                            |
 | Review a document you answer for  | `stewardship.list mine:=true`, `knowledge.get`, `stewardship.review` ([a review](../features/memory/history-and-provenance.md#recording-a-review))                                                                               | `agent.client.stewardship.review(...)`, as a signed-in person                                                                                            |
@@ -409,6 +410,17 @@ last pass: cur-1799999940, started 2027-01-15T07:59:00.000Z, completed (ok), 150
 model: no_provider; the deployment has no model provider; 0 calls, $0.0000
 questions: 1 draftable (A shared document could answer it), 2 no_evidence (No shared document answers it)
 budget: the curator spent $0.0000 of its $1.2500 share in 24 hours; the namespace $0.4000 of its $5.0000 daily cost cap
+```
+
+In a namespace with a mirrored document source, a line after the questions line says
+which searches the curator counts there. When the newest pass counted questions that
+wait for searches recorded without that rule to leave the count, a second line says
+how many
+([questions in a mirrored namespace](../architecture/curator.md#questions-in-a-mirrored-namespace)):
+
+```console
+Questions asked through the MCP search tool, a document search or the assistant read the mirrored source and are not counted. Drafts come from memory searches made over HTTP, an SDK or the CLI.
+Waiting for 2 questions recorded before this rule to expire.
 ```
 
 `--json` prints every entry, met or not, under `setup`.

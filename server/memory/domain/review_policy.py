@@ -376,6 +376,12 @@ ROUTES: tuple[Route, ...] = (
         "tombstones the head version it names and serves no earlier version in its place: allowed",
     ),
     Route(
+        ADDS_NOTHING,
+        ("memory.instructions_sync",),
+        "records which memories a repository's instruction files carry, so a session in that "
+        "repository is served them through its file instead of recall: allowed",
+    ),
+    Route(
         PERSON_ONLY,
         ("knowledge.corrections.apply", "memory.proposal_decide"),
         "accepts a proposal or a correction plan: taken only from a signed-in person",
@@ -420,6 +426,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "knowledge.query_history.list",
             "knowledge.reports.list",
             "knowledge.source.push_status",
+            "knowledge.source.worker_assign_preview",
             "knowledge.source.worker_preview",
             "knowledge.source.worker_profiles",
             "knowledge.source.worker_resources",

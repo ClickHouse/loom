@@ -632,12 +632,14 @@ Start Loom again after cleanup; each process reads the codec settings when it st
 ### Measure codes-first recall
 
 `scripts/ops/vector_codes_recall.py` reads each codes-first read twice on the cell's largest
-namespaces, exact and codes-first, with the model, width, tables and fetch multipliers the
-cell serves. A read passes when each of at least 20 probes keeps at least 0.95 of the exact
-top hits and their mean is at least 0.99; a namespace under 25,000 rows does not count. Like
-the rebuild tool, it runs from a clone at the deployed version with the deployment's
-`LOOM_*` environment, and it sends only reads. Name the query cache's label of the served
-embedder; without `--cache-model` the tool lists the labels:
+namespaces, exact and codes-first, with the model, width, tables and shortlists the cell
+serves: each read's `LIMIT` × its fetch multiplier, at least
+`LOOM_VECTOR_SEARCH_QUANTIZED_MIN_SHORTLIST` rows. A read passes when each of at least 20
+probes keeps at least 0.95 of the exact top hits and their mean is at least 0.99; a
+namespace under 25,000 rows does not count. Like the rebuild tool, it runs from a clone at
+the deployed version with the deployment's `LOOM_*` environment, and it sends only reads.
+Name the query cache's label of the served embedder; without `--cache-model` the tool lists
+the labels:
 
 ```bash
 uv run python -P -m scripts.ops.vector_codes_recall --cache-model <label>

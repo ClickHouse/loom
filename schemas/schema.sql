@@ -4267,7 +4267,9 @@ CREATE TABLE IF NOT EXISTS loom.org_directory
     `claimed_at` Nullable(DateTime64(3)),
     `created_at` DateTime64(3),
     `updated_at` DateTime64(3),
-    `version` UInt64
+    `version` UInt64,
+    `state` LowCardinality(String) DEFAULT 'active',
+    `suspended_at` Nullable(DateTime64(3))
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY org
@@ -4766,7 +4768,8 @@ CREATE TABLE IF NOT EXISTS loom.search_misses
     `user_id` String DEFAULT '-',
     `session_id` String DEFAULT '-',
     `asker` String,
-    `normalized` String
+    `normalized` String,
+    `recorded_rule` UInt8 DEFAULT 0
 )
 ENGINE = MergeTree
 PARTITION BY toYYYYMM(ts)
