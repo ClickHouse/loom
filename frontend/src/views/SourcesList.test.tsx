@@ -244,7 +244,8 @@ describe("SourcesList", () => {
     expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(1);
     await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(await screen.findByRole("button", { name: "Add a source" })).toBeDisabled();
-  });
+    // The file's first draw of the add dialog, then ten typed keys, each a redraw of it.
+  }, 15_000);
 
   it("reads the list again for a reader who signs in after the session ended", async () => {
     sources.listKnowledgeSources
@@ -2193,8 +2194,11 @@ describe("SourcesList", () => {
         [...document.querySelectorAll<HTMLElement>("[cui-select-item]")].find((i) => i.textContent === label);
       await waitFor(() => expect(item()).toBeTruthy());
       await userEvent.click(item() as HTMLElement);
-      await userEvent.type(screen.getByLabelText(/^Name/), "design-docs");
-      await userEvent.type(screen.getByLabelText(/^Folders/), "1AbCdEfGhIjKlMnOp");
+      // One input event a field: each typed key would draw the dialog again.
+      await userEvent.click(screen.getByLabelText(/^Name/));
+      await userEvent.paste("design-docs");
+      await userEvent.click(screen.getByLabelText(/^Folders/));
+      await userEvent.paste("1AbCdEfGhIjKlMnOp");
       await userEvent.click(screen.getByLabelText(/^Service account key/));
       await userEvent.paste('{"type": "service_account"}');
       await waitFor(() => expect(screen.getByRole("button", { name: "Check" })).toBeEnabled());
@@ -2232,7 +2236,8 @@ describe("SourcesList", () => {
     await addTo("Team library");
     expect(added().message).toBe(ADDED_IN_VIEW);
     await waitFor(() => expect(listed("col-team")).toBe(2));
-  });
+    // Two passes through the add dialog.
+  }, 15_000);
 
   it("the Added toast offers Sync now for a shared source in view, and not beside Open or for a connected one", async () => {
     const answers = { enabled: true, policy: "collection_wide" };
@@ -2269,7 +2274,7 @@ describe("SourcesList", () => {
     answers.policy = "source_permission_checked";
     await addTo("Team library");
     expect(added()).toEqual({ message: ADDED_IN_VIEW, action: undefined });
-    // Three passes through the add dialog, typed key by key.
+    // Three passes through the add dialog.
   }, 15_000);
 
   it("says nothing of a first sync, and offers no Sync now, while sync is off", async () => {

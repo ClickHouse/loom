@@ -1,5 +1,5 @@
 """The saga's steps: the ordered (step name, store function) tables of the
-user and namespace sagas, the few steps with logic of their own (the code
+user, namespace and session sagas, the few steps with logic of their own (the code
 index purge, the documents and their blobs), and the residue census that ends
 every saga. `server.erasure.app.saga` runs them in order and checkpoints
 each."""
@@ -536,6 +536,8 @@ async def delete_memory_vector_build_row(org: str, namespace: str) -> None:
 
 UserStep = tuple[str, Callable[[str, str], Awaitable[int]]]
 NamespaceStep = tuple[str, Callable[[str, _NS], Awaitable[int]]]
+# A session step takes (org, namespace, session id).
+SessionStep = tuple[str, Callable[[str, str, str], Awaitable[int]]]
 
 
 async def _step_forget_copy_by_ns(org: str, namespace: _NS) -> int:
@@ -790,4 +792,22 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("knowledge_mirrors.forget", _step_forget_mirrors_by_ns),
     # Last: a rule saved while the saga ran is deleted by it.
     ("copy_rules.delete", ledger_steps.delete_copy_rules_by_namespace),
+)
+
+
+async def _step_drop_transfers_of_session(org: str, namespace: str, session_id: str) -> int:
+    """The org's stored instance-transfer bundles, as every erasure drops them: a bundle is
+    one tar of the org's rows, this session's turns among them."""
+    del session_id  # a bundle is dropped whole
+    return await ledger_steps.drop_instance_transfers(org, namespace)
+
+
+# The steps of a session erasure over (org, namespace, session id), in saga order. The
+# names are those the namespace and user scopes use for the same tables, so a census row
+# has one owner name in every scope. None is an authority's own step: a session's raw
+# turns are only in ClickHouse, under either authority.
+SESSION_STEPS: tuple[SessionStep, ...] = (
+    ("conversations.tombstone", ledger_steps.tombstone_conversations_by_session),
+    ("raw_evidence.delete", memory_steps.delete_raw_evidence_by_session),
+    ("instance_transfers.drop", _step_drop_transfers_of_session),
 )

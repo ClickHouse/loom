@@ -2219,7 +2219,7 @@ CREATE TABLE IF NOT EXISTS loom.erasure_requests
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY id
-TTL requested_at + toIntervalDay(90)
+TTL requested_at + toIntervalDay(90), requested_at + toIntervalDay(7) WHERE scope_type = 'session'
 SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000, deduplicate_merge_projection_mode = 'rebuild', lightweight_mutation_projection_mode = 'rebuild';
 
 -- loom.erasure_reversals
@@ -3332,7 +3332,8 @@ CREATE TABLE IF NOT EXISTS loom.memory_evidence
     `metadata` String DEFAULT '{}',
     `tombstoned_at` Nullable(DateTime) DEFAULT NULL,
     `writer` LowCardinality(String) DEFAULT '',
-    INDEX content_lc_text content_lc TYPE text(tokenizer = splitByNonAlpha) GRANULARITY 100000000
+    INDEX content_lc_text content_lc TYPE text(tokenizer = splitByNonAlpha) GRANULARITY 100000000,
+    INDEX session_id_bloom session_id TYPE bloom_filter(0.01) GRANULARITY 4
 )
 ENGINE = ReplacingMergeTree(created_at)
 PARTITION BY toYYYYMM(created_at)

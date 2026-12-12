@@ -18,11 +18,11 @@ import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { claudeEndpoint, claudeEndpointOrNull, EndpointError, parseEndpoint } from "./mcp-endpoint.mjs";
 
+import { hookClient } from "./hook-client.mjs";
 import {
   agentMode,
   claudeEntryInUse,
   envSwitch,
-  hookClient,
   loomConfigPath,
   loomTokenPath,
   MODES,
