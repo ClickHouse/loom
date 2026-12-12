@@ -204,7 +204,7 @@ func (s *storedSession) token(ctx context.Context, refused string) (string, erro
 			if readErr != nil {
 				// The owner can still be exchanging while this caller's
 				// lock wait expires. Preserve the retryable wait failure.
-				if data != nil {
+				if data != nil && latest.RefreshToken == "" {
 					return "", answer.err
 				}
 				return "", readErr

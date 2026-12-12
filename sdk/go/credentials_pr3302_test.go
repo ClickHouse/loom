@@ -19,7 +19,7 @@ import (
 func TestCredentialWaitTimeoutPreservesRetryabilityDuringRefresh(t *testing.T) {
 	for _, test := range []struct{ route, state string }{
 		{"json", "in progress"}, {"upload", "in progress"}, {"download", "in progress"},
-		{"json", "malformed"}, {"json", "missing"},
+		{"json", "malformed"}, {"json", "missing"}, {"json", "invalid refresh"},
 	} {
 		t.Run(test.route+"/"+test.state, func(t *testing.T) {
 			path := credentialHome(t)
@@ -49,6 +49,9 @@ func TestCredentialWaitTimeoutPreservesRetryabilityDuringRefresh(t *testing.T) {
 				t.Fatal(err)
 			}
 			fields["refresh_token"] = json.RawMessage(`""`)
+			if test.state == "invalid refresh" {
+				fields["refresh_token"] = json.RawMessage(`"invalid\nrefresh"`)
+			}
 			data.profiles["work"], _ = json.Marshal(fields)
 			if test.state == "missing" {
 				delete(data.profiles, "work")
