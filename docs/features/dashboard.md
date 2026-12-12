@@ -541,6 +541,37 @@ the org or the platform rather than a namespace is left out: the platform pages,
 Workers, Operation mix and Projection failures tabs, Settings › Models & keys and the
 admin drawer's navigation.
 
+### Undecided memories
+
+A memory a coding session stored from an idea nobody decided reads `stage=undecided`
+([stage and speaker](memory/extraction.md#stage-and-speaker)). In Memories its card shows
+an **Undecided** badge and leads its tags with an **undecided** chip, and its drawer shows
+the badge beside the key with **About undecided**. The chip and that button say:
+"Undecided: put forward in a session, never decided. Left out of session start and the
+profile; search still finds it, labelled. To decide it, pin it or edit it."
+
+The chip filters the list by **Status → Undecided**, and a second press goes back to
+**Live**. The server applies that status over the whole namespace
+(`memory.list undecided_only`). A replica a release behind, during an upgrade, sends no
+stage, so the status shows no memory until the list's next refresh reaches an upgraded
+one. Two tags print in words: `decision:proposed` has no chip of its own (the
+**undecided** chip stands for it), and `source_role:assistant` reads **said=assistant**
+unless a `source_role:user` tag is beside it. A tag's chip still filters by the stored
+tag.
+
+A person's pin or edit decides an undecided memory. In a namespace named `team`:
+
+- **Pin.** The drawer's **More** menu offers **Pin and decide**, and the message after it
+  reads "Pinned and decided: it loads at session start for everyone using team."
+- **Edit.** Under **Save new version** the form reads "Saving marks this memory decided:
+  it will load at session start for everyone using team." Tick **Keep it undecided** to
+  reword the idea without deciding it.
+
+In your own namespace both sentences end "for your sessions." instead.
+
+Both write the tags `memory.get` serves as `kept_tags`, so the memory reads decided whether
+or not it is pinned. Adding or removing a tag, or changing the expiry, decides nothing.
+
 ### Skills
 
 **Skills** (`/skills`) lists the [skills](skills.md) the server holds and the ones your

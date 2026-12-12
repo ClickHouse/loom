@@ -77,7 +77,8 @@ import { CopyToNamespaceDialog } from "../flows/CopyToNamespaceDialog";
 import { SchemaCheckSection } from "../flows/SchemaCheckSection";
 import { AskAboutThis, exact, quoted } from "./AskAboutThis";
 import { ThreadReplayDialog, type ReplayThread } from "./ThreadReplayDialog";
-import { absoluteTime, relativeTime, formatValue, parseChTime, SENTINEL_AGENTS } from "../lib/format";
+import { absoluteTime, relativeTime, formatValue, parseChTime, SENTINEL_AGENTS, UNDECIDED_TIP } from "../lib/format";
+import { isOwnPlace } from "../lib/namespace";
 import { detectEncodedValue } from "../lib/encoded";
 import { useNamespaceRoleRead } from "../lib/namespaceRole";
 import { canCall } from "../lib/canCall";
@@ -269,6 +270,9 @@ export function MemoryInspector({
   const editOpen = useRef(false);
   editOpen.current = editing;
   const [draft, setDraft] = useState("");
+  // "Keep it undecided" on the edit of an undecided row: the save rewords the idea and
+  // leaves it undecided. Unticked whenever the form opens.
+  const [keepUndecided, setKeepUndecided] = useState(false);
   // Save refused the draft as no JSON over a stored object; cleared by the next keystroke.
   const [draftRefused, setDraftRefused] = useState(false);
   const [diffVersion, setDiffVersion] = useState<number | null>(null);
@@ -714,6 +718,13 @@ export function MemoryInspector({
     };
   }, [identity, memoryKey, conflictsReadable]);
 
+  // A row that reads undecided by its tags: a person's pin or text edit writes its
+  // `kept_tags`, which decide it. A server a release behind sends neither field.
+  const deciding = detail?.stage === "undecided" && !!detail.kept_tags?.length;
+  // Where a decided memory loads, by the dashboard's own-place rule. A namespace the rule
+  // cannot tell is the person's own gets the shared words, which are still true.
+  const reach = isOwnPlace(identity.namespace) ? "for your sessions" : `for everyone using ${identity.namespace}`;
+
   const onPin = async () => {
     if (!detail || pinReason) return;
     const wasPinned = detail.pinned;
@@ -728,14 +739,20 @@ export function MemoryInspector({
       } else {
         await pinMemory(identity, memoryKey, detail);
       }
-      toast(wasPinned ? "Unpinned" : "Pinned", "ok");
+      toast(
+        wasPinned ? "Unpinned" : deciding ? `Pinned and decided: it loads at session start ${reach}.` : "Pinned",
+        "ok",
+      );
     } catch (e) {
       if (!committedAnyway("Pin failed", e)) {
         setDetail((d) => (d ? { ...d, pinned: wasPinned } : d));
         return;
       }
     }
-    onChanged();
+    // A row whose tags read undecided changes stage on a pin or an unpin, and a pin writes
+    // its kept tags: read it again to show both.
+    if (detail.kept_tags?.length) await reread();
+    else onChanged();
   };
 
   // Attest (or revoke). The server picks the actor from the token and binds
@@ -959,6 +976,7 @@ export function MemoryInspector({
     if (!detail || setReason) return;
     formSession.current += 1;
     setDraft(formatValue(detail.value));
+    setKeepUndecided(false);
     setDraftRefused(false);
     setEditHold(null);
     setEditing(true);
@@ -1039,7 +1057,9 @@ export function MemoryInspector({
       }
       await setMemory(rowIdentity(identity, detail), memoryKey, nextValue, {
         memoryType: detail.memory_type || "semantic",
-        tags: detail.tags,
+        // The person read the text and saved it: that decides a row that reads undecided by
+        // its tags, unless they kept it undecided to reword the idea only.
+        tags: detail.kept_tags?.length && !keepUndecided ? detail.kept_tags : detail.tags,
         charLimit: detail.char_limit ?? undefined,
       });
       toast("Saved", "ok");
@@ -1172,7 +1192,7 @@ export function MemoryInspector({
   const moreEntries: (MoreItem | false)[] = detail
     ? [
         {
-          label: detail.pinned ? "Unpin" : "Pin",
+          label: detail.pinned ? "Unpin" : deciding ? "Pin and decide" : "Pin",
           icon: detail.pinned ? "unpin" : "pin",
           reason: pinReason,
           onSelect: onPin,
@@ -1302,6 +1322,7 @@ export function MemoryInspector({
                 <h2 className="font-mono text-text truncate m-0">{memoryKey}</h2>
               </Dialog.Title>
               <LifecycleBadge status={detail?.status} pinned={!!detail?.pinned} />
+              {detail?.stage === "undecided" && <UndecidedBadge />}
               {detail?.status === "duplicate" && detail.canonical_key && (
                 <RedirectBadge canonicalKey={detail.canonical_key} onFollow={openMemory} />
               )}
@@ -1366,6 +1387,20 @@ export function MemoryInspector({
                           Save new version
                         </Button>
                       </div>
+                      {deciding && (
+                        <>
+                          <Checkbox
+                            label="Keep it undecided"
+                            checked={keepUndecided}
+                            onCheckedChange={(c) => setKeepUndecided(c === true)}
+                          />
+                          {!keepUndecided && (
+                            <p className="text-xs text-text-muted">
+                              Saving marks this memory decided: it will load at session start {reach}.
+                            </p>
+                          )}
+                        </>
+                      )}
                     </div>
                   ) : detail.memory_type === "procedural" ? (
                     <ProcedureValue
@@ -2808,6 +2843,17 @@ function LifecycleBadge({ status, pinned }: { status?: string; pinned: boolean }
     <span className="inline-flex items-center gap-0.5">
       <Badge size="sm" state={info.state} text={info.text} />
       <IconButton icon="info-in-circle" size="sm" label={`About ${info.text.toLowerCase()}`} tooltip={info.about} />
+    </span>
+  );
+}
+
+/** The Undecided badge for the Inspector header (the server's `stage`), with what it means
+ *  and how to decide it on an info button beside it. */
+function UndecidedBadge() {
+  return (
+    <span className="inline-flex items-center gap-0.5">
+      <Badge size="sm" state="neutral" text="Undecided" />
+      <IconButton icon="info-in-circle" size="sm" label="About undecided" tooltip={UNDECIDED_TIP} />
     </span>
   );
 }

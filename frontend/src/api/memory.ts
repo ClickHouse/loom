@@ -43,6 +43,8 @@ export async function listMemories(
     pinnedOnly?: boolean;
     // Only rows whose status is `conflicted`.
     conflictedOnly?: boolean;
+    // Only rows whose stage is `undecided`.
+    undecidedOnly?: boolean;
     // A list at another time: the record time, the world time, and the cursor of the page
     // after the first. Such a list is in key order and takes no offset.
     knownAsOf?: string;
@@ -71,6 +73,7 @@ export async function listMemories(
       ...(opts.contains ? { contains: opts.contains } : {}),
       ...(opts.pinnedOnly ? { pinned_only: true } : {}),
       ...(opts.conflictedOnly ? { conflicted_only: true } : {}),
+      ...(opts.undecidedOnly ? { undecided_only: true } : {}),
       ...(opts.knownAsOf ? { known_as_of: opts.knownAsOf } : {}),
       ...(opts.asOf ? { as_of: opts.asOf } : {}),
       ...(opts.cursor ? { cursor: opts.cursor } : {}),
@@ -284,7 +287,9 @@ export function rowFields(row: MemoryDetail): Record<string, unknown> {
   return body;
 }
 
-/** Pin a row read with `getMemory`, at `rowIdentity`, with its value and `rowFields`. */
+/** Pin a row read with `getMemory`, at `rowIdentity`, with its value and `rowFields`. A row
+ *  that reads undecided by its tags is written with its `kept_tags`, so it stays decided
+ *  after a later unpin. */
 export async function pinMemory(
   id: Identity,
   key: string,
@@ -296,6 +301,7 @@ export async function pinMemory(
     value: row.value,
     ...rowFields(row),
   };
+  if (row.kept_tags?.length) body.tags = row.kept_tags;
   // A change to the value since the read answers 409 instead of being reverted.
   if (row.content_sha256) body.if_match_sha256 = row.content_sha256;
   return post<{ version: number; pinned: boolean }>("/v1/memory.pin", body);
