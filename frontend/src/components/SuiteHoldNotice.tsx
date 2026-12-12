@@ -1,6 +1,7 @@
 // What a write refused by a required regression suite (409 `CHECKS_REQUIRED`) shows beside
-// the form that sent it: the held key, the suite, its state and the content hash results
-// are recorded under. Every value shown is the refusal's; the notice reads nothing more.
+// the form that sent it: the held key or document address, the suite, its state and the
+// content hash results are recorded under. Every value shown is the refusal's; the notice
+// reads nothing more.
 import type { MouseEvent } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Link } from "@clickhouse/click-ui/Link";
@@ -10,14 +11,18 @@ import { fmtInt } from "../lib/format";
 import { isModifiedClick } from "../lib/graphLink";
 import { isRecord } from "../lib/guards";
 import { navigationHref, useStore } from "../lib/state";
-import { checksWords } from "../views/admin/ProposalChecksCell";
+import { heldWords } from "../views/admin/ProposalChecksCell";
 import { CopyButton } from "./CopyButton";
 import { Alert } from "./ui/Alert";
 import { ExternalLink } from "./ui/ExternalLink";
 
-/** The first key a refusal holds, as `server/core/errors.py::ChecksRequiredError` serves it. */
+/** The first key or document a refusal holds, as `server/core/errors.py::ChecksRequiredError`
+ *  serves it. */
 export interface SuiteHold {
+  /** "" for a held document. */
   memoryKey: string;
+  /** The held document's address; "" for a memory key. */
+  sourceUri: string;
   suite: string;
   revision: number;
   /** "" for a token narrowed below the namespace, which is served no state. */
@@ -26,7 +31,7 @@ export interface SuiteHold {
   counts: { passed: number; failed: number; unavailable: number } | null;
   /** "" when the refusal served no hash: `message` then names the read that answers it. */
   contentSha256: string;
-  /** Every key the write held, the first included. */
+  /** Every key or document the write held, the first included. */
   total: number;
   /** The server's sentence. */
   message: string;
@@ -35,17 +40,19 @@ export interface SuiteHold {
 const text = (v: unknown): string => (typeof v === "string" ? v : "");
 
 /** The hold a failed write answered with, or null for any other failure and for a refusal
- *  whose `held` list does not start with a held key: the caller then shows the error line. */
+ *  whose `held` list does not start with a held key or document: the caller then shows the
+ *  error line. */
 export function suiteHold(err: unknown): SuiteHold | null {
   if (!(err instanceof ApiError) || err.code !== "CHECKS_REQUIRED") return null;
   const { held, held_total: total } = err.detail;
   const first: unknown = Array.isArray(held) ? held[0] : null;
   if (!isRecord(first)) return null;
-  const { memory_key, suite, revision, state, passed, failed, unavailable, content_sha256 } = first;
-  if (!text(memory_key) || !text(suite)) return null;
+  const { memory_key, source_uri, suite, revision, state, passed, failed, unavailable, content_sha256 } = first;
+  if (!(text(memory_key) || text(source_uri)) || !text(suite)) return null;
   const counted = typeof passed === "number" && typeof failed === "number" && typeof unavailable === "number";
   return {
     memoryKey: text(memory_key),
+    sourceUri: text(source_uri),
     suite: text(suite),
     revision: typeof revision === "number" ? revision : 0,
     state: text(state),
@@ -58,8 +65,9 @@ export function suiteHold(err: unknown): SuiteHold | null {
 
 const MONO = "break-all font-mono text-text";
 
-/** The refusal beside its form. `admin`: the reader administers the key's namespace, so the
- *  next act is theirs and the suite's page opens for them. `retry` names the form's act. */
+/** The refusal beside its form. `admin`: the reader administers the namespace of the key or
+ *  document, so the next act is theirs and the suite's page opens for them. `retry` names
+ *  the form's act. */
 export function SuiteHoldNotice({
   hold,
   admin,
@@ -67,13 +75,13 @@ export function SuiteHoldNotice({
 }: {
   hold: SuiteHold;
   admin: boolean;
-  retry: "save" | "restore";
+  retry: "save" | "restore" | "add";
 }) {
   const navigate = useStore((s) => s.navigate);
-  const { suite, state, counts } = hold;
-  // A state served without its counts shows as the server's word for it.
-  const words = !state ? null : counts ? checksWords({ state, ...counts }) : { text: state, state: "neutral" as const };
+  const { suite, sourceUri } = hold;
+  const words = heldWords({ state: hold.state, ...hold.counts });
   const more = hold.total - 1;
+  const [one, many] = sourceUri ? ["document is", "documents are"] : ["key is", "keys are"];
   return (
     <Alert
       role="alert"
@@ -83,7 +91,7 @@ export function SuiteHoldNotice({
         <div className="flex flex-col gap-1.5">
           <strong>Held by a required regression suite</strong>
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-            <span className={MONO}>{hold.memoryKey}</span>
+            <span className={MONO}>{sourceUri || hold.memoryKey}</span>
             <span>
               Suite <span className={MONO}>{suite}</span>, revision {fmtInt(hold.revision)}
             </span>
@@ -100,13 +108,15 @@ export function SuiteHoldNotice({
           )}
           {more > 0 && (
             <p className="m-0">
-              {fmtInt(more)} more {more === 1 ? "key is" : "keys are"} held
+              {fmtInt(more)} more {more === 1 ? one : many} held
             </p>
           )}
           {admin ? (
             // A div: Click UI draws the external link's icon as one.
             <div>
-              Record passing results for this hash from a runner, then {retry} again.{" "}
+              {/* Results for a document are recorded with its address in place of a key. */}
+              Record passing results for this hash{" "}
+              {sourceUri ? "with knowledge.suites.submit_results (source_uri)" : "from a runner"}, then {retry} again.{" "}
               <Link
                 href={navigationHref("admin:suites", { suite })}
                 size="sm"

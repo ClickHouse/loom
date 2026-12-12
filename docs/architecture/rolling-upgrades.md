@@ -3692,7 +3692,8 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      (`REPO_EXISTS`, `NAMESPACE_TAKEN`), which N-1 takes back, so during the rollout such
      an add succeeds on an N-1 replica and is refused on an N one. N-1 leaves the row
      soft-deleted, so a name taken back on an N-1 replica stays out of `namespace.browse`
-     and `namespace.list`, and a restricted one out of every sign-in's claim, and no pass
+     and `namespace.list`, and a restricted one out of every sign-in's claim but its
+     admins' (rule 209), and no pass
      of either build brings it back later. After the rollout or a rollback its admin
      registers it with `namespace.register` and `active: true`. A restricted name an N-1
      replica took back as standard then keeps a standard entry or source under its
@@ -4037,6 +4038,25 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      upgrade. `tests/integration/test_erasure_re_verify_completed_ch.py` checks the
      re-verify, `tests/unit/test_event_refs_leg.py` the backfill's restart and catch-up,
      and the mixed-version gate does not check this rule.
+
+209. **A soft-deleted namespace reaches only a call that names it** (no migration): N's
+     sign-in (a password, OIDC, the OAuth authorize form or the device grant) also names a
+     soft-deleted restricted namespace where the person holds a live direct `admin` grant,
+     which N-1 never names. Both builds honour the claim, and the restricted gate both run
+     still asks for the grant on every call. N's `all_mine` fan-out, its
+     `tracker.duplicate_check` sweep, the namespace a call that names none lands in,
+     `memory.instructions_sync` without namespaces and `namespace.list_mine` skip every soft-deleted namespace, standard or restricted, where
+     N-1 reads or lists the ones a claim names. So during the rollout an N-1 replica still
+     reads a soft-deleted namespace the caller's claim or grants reach in those places, a
+     restricted one an N sign-in names included, and its `namespace.list_mine` offers that
+     one to the dashboard; once every replica runs N, none of this happens. An N dashboard
+     lands only on a claim `namespace.list_mine` lists, so served by N-1 it may open on
+     such a namespace. After a rollback N-1 serves those reads again, and a token N minted
+     keeps the name until it expires, as a token minted before the delete does. A delete
+     or a claim release reaches N's reads at once in the server process that served it
+     and within 30 seconds in every other process (`namespace_kinds._TTL_S`), as a
+     namespace brought back does. `tests/integration/test_soft_deleted_reach.py` checks N's side, and the
+     mixed-version gate does not check this rule.
 
 ## What checks them
 

@@ -45,35 +45,60 @@ async def delete_miss(
 
 
 async def namespaces_to_build(
-    days: int, limit: int, *, refused: Sequence[str], ch: _CHClient | None = None
-) -> list[tuple[str, str]]:
+    days: int,
+    limit: int,
+    *,
+    refused: Sequence[str],
+    last: Sequence[str] = (),
+    ch: _CHClient | None = None,
+) -> tuple[list[tuple[str, str]], int]:
     """The (org, namespace) pairs with a miss in the last `days` days or whose latest
-    finished build still holds a gap, at most `limit`, those with the most misses first.
-    A namespace whose misses left the window gets passes until an empty build replaces
-    its gaps, and then drops out. The `refused` orgs' namespaces wait and take no slot."""
+    finished build still holds a gap, at most `limit`, and how many qualify in all. The ones
+    never built come first, the most asked of them first, then the ones whose latest build
+    is oldest, so when more than `limit` qualify, each still gets a turn. A namespace whose
+    misses left the window gets passes until an empty build replaces its gaps, and then
+    drops out. The `refused` orgs' namespaces wait and take no slot; the `last` orgs' come
+    after every other namespace."""
     params: dict[str, Any] = {"days": days, "lim": limit}
     left_out = org_registry.ch_refused_sql("org", refused, params)
+    # ifNull: with join_use_nulls a namespace never built reads NULL, which sorts last.
+    order = (
+        "ifNull(latest.last_build, 0), candidates.misses DESC, candidates.org, candidates.namespace"
+    )
+    if last:
+        # True for an org not in `last`, so DESC puts those first.
+        not_last = org_registry.ch_refused_sql("candidates.org", last, params, "last")
+        order = f"({not_last.removeprefix(' AND ')}) DESC, {order}"
     rows = await (ch or _default_client()).query_all(
         f"""
-        SELECT org, namespace, sum(n) AS misses
-        FROM (
-            SELECT org, namespace, count() AS n FROM {MISSES}
-            WHERE ts > now() - toIntervalDay({{days:UInt32}}){left_out}
+        WITH latest AS (
+            SELECT org, namespace, max(build) AS last_build FROM {GAPS} WHERE gap_id = ''
             GROUP BY org, namespace
-            UNION ALL
-            SELECT DISTINCT org, namespace, toUInt64(0) AS n FROM {GAPS}
-            WHERE gap_id != ''{left_out} AND (org, namespace, build) IN (
-                SELECT org, namespace, max(build) FROM {GAPS} WHERE gap_id = ''
-                GROUP BY org, namespace
-            )
         )
-        GROUP BY org, namespace
-        ORDER BY misses DESC, org, namespace
+        SELECT candidates.org AS org, candidates.namespace AS namespace,
+               count() OVER () AS total
+        FROM (
+            SELECT org, namespace, sum(n) AS misses
+            FROM (
+                SELECT org, namespace, count() AS n FROM {MISSES}
+                WHERE ts > now() - toIntervalDay({{days:UInt32}}){left_out}
+                GROUP BY org, namespace
+                UNION ALL
+                SELECT DISTINCT org, namespace, toUInt64(0) AS n FROM {GAPS}
+                WHERE gap_id != ''{left_out}
+                  AND (org, namespace, build) IN (SELECT org, namespace, last_build FROM latest)
+            )
+            GROUP BY org, namespace
+        ) AS candidates
+        LEFT JOIN latest
+            ON candidates.org = latest.org AND candidates.namespace = latest.namespace
+        ORDER BY {order}
         LIMIT {{lim:UInt32}}
         """,
         params,
     )
-    return [(str(r["org"]), str(r["namespace"])) for r in rows]
+    total = int(rows[0]["total"]) if rows else 0
+    return [(str(r["org"]), str(r["namespace"])) for r in rows], total
 
 
 async def seconds_since_last_build(*, ch: _CHClient | None = None) -> int | None:
