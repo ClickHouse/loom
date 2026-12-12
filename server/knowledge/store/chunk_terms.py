@@ -188,7 +188,9 @@ def _age_ms(key: str) -> str:
 
 # One row per namespace that holds a chunk of the model the view would write, or a row
 # of either slot: its chunks, the newest row of each slot, and every age by ClickHouse's
-# own clock. The namespaces with no `terms` row come first, then the largest.
+# own clock. The namespaces with no `terms` row come first, then the largest: the side
+# of the join a namespace lacks reads as empty, not NULL, whatever the server's profile
+# says, since NULL would sort those namespaces last.
 _STATES = (
     "SELECT org, namespace, chunks, terms, terms_detail, terms_age_ms, reset, "
     + ", ".join(f"{key}_age_ms" for key in TERMS_TIMES)
@@ -203,7 +205,7 @@ _STATES = (
     "dateDiff('millisecond', written_at, now64(3)) AS age_ms "
     f"FROM loom.chunk_vector_state FINAL WHERE slot IN ('{TERMS}', '{TERMS_RESET}')<of>) "
     "GROUP BY org, namespace) AS state USING (org, namespace) "
-    "ORDER BY terms != '', chunks DESC, org, namespace"
+    "ORDER BY terms != '', chunks DESC, org, namespace SETTINGS join_use_nulls = 0"
 )
 STATES = _STATES.replace("<of>", "")
 STATE = _STATES.replace("<of>", f" AND {_NAMESPACE}")

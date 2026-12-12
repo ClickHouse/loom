@@ -51,6 +51,8 @@ class _Kept(KeptCH):
         super().__init__(path, *setup)
         self.sent: list[tuple[str, Any]] = []
         self.later_s = 0
+        # Settings of the server's profile: what a statement that names none runs under.
+        self.profile: dict[str, Any] = {}
         # A statement that starts with this text raises once it was sent `fail_after` times.
         self.fail_on, self.fail_after = "", 0
 
@@ -68,7 +70,7 @@ class _Kept(KeptCH):
         self.sent.append((sql, params))
         # The server's session is in the `loom` database, which `currentDatabase()` names.
         rows = await super().query_all(
-            sql, params, settings={**(settings or {}), "database": "loom"}
+            sql, params, settings={**self.profile, **(settings or {}), "database": "loom"}
         )
         if sql != store.STATE:
             return rows
@@ -591,6 +593,28 @@ async def test_a_pass_takes_the_namespaces_without_a_row_first_then_the_largest(
     # postings are checked, and removed, by the passes that follow.
     other = await store.states(model="another-model", ch=ch)  # type: ignore[arg-type]
     assert [(s.namespace, s.chunks, s.value) for s in other] == [("n", 0, terms.COMPLETE)]
+
+
+@needs_clickhouse
+async def test_the_order_of_a_pass_holds_on_a_profile_that_joins_with_nulls(
+    tmp_path: Path,
+) -> None:
+    """A server profile with `join_use_nulls = 1` reads the state of a namespace that
+    holds no row as NULL, and NULL sorts last. The read names the setting, so the
+    namespaces that wait for their first fill still come first. Fails when the read
+    leaves the setting to the profile: hourly checks of complete namespaces would use
+    a pass's budget before a namespace with no posting is filled."""
+    chunks = (*DOCS, *(_chunk(f"d{i}", "many chunks", namespace="large") for i in range(4)))
+    ch = _db(tmp_path, after=chunks)
+    assert await _step(ch) == "complete"  # o/n holds a row; `large` does not
+    ch.profile = {"join_use_nulls": 1}
+    states = await store.states(model=MODEL, ch=ch)  # type: ignore[arg-type]
+    assert [(s.namespace, s.chunks, s.value) for s in states] == [
+        ("large", 4, ""),
+        ("n", 3, terms.COMPLETE),
+    ]
+    held = await store.state("o", "large", model=MODEL, ch=ch)  # type: ignore[arg-type]
+    assert (held.value, held.reset, held.age_ms, held.ages_ms) == ("", 0, 0, {})
 
 
 class _NoDocuments:
