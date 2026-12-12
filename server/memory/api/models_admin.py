@@ -344,7 +344,7 @@ class MemoryReindexOutput(BaseModel):
     processed: int
     # Pass as cursor to go on; null once the namespace was read to its oldest memory.
     next_cursor: str | None = None
-    # Always 0: rows already on the current model are not read unless `force`.
+    # Always 0: rows with a vector of the current model are not read unless `force`.
     skipped_already_current: int
     # The embedding model the rows were re-embedded under (the current one).
     target_model: str

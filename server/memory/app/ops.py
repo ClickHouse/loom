@@ -323,12 +323,19 @@ async def _recheck_reindexed_heads(
         await memory_repo.retire_copies_under_unembedded_heads(out, ch=ch)
 
 
+# What the identity in a reindex cursor is sealed for.
+_REINDEX_POSITION = "memory.reindex position"
+
+
 def _reindex_cursor(p: ReindexPosition, scope: tuple[str, ...]) -> str:
-    """The bound cursor of a reindex position."""
+    """The bound cursor of a reindex position, its identity sealed: a cursor names no
+    key or user."""
     from server.core.cursors import encode_bound_cursor
+    from server.core.secrets_at_rest import seal
 
     at = datetime.fromtimestamp(p.at, UTC)
-    return encode_bound_cursor(scope, at, json.dumps([p.agent, p.user, p.session, p.key]))
+    identity = json.dumps([p.agent, p.user, p.session, p.key])
+    return encode_bound_cursor(scope, at, seal(_REINDEX_POSITION, identity))
 
 
 def _reindex_position(cursor: str, scope: tuple[str, ...]) -> ReindexPosition:
@@ -336,13 +343,56 @@ def _reindex_position(cursor: str, scope: tuple[str, ...]) -> ReindexPosition:
     namespace is the caller's error (422)."""
     import server.memory.store as memory_repo
     from server.core.cursors import decode_bound_cursor, not_issued
+    from server.core.secrets_at_rest import open_sealed
 
     at, extra = decode_bound_cursor(cursor, scope)
     try:
-        agent, user, session, key = (str(v) for v in json.loads(extra))
+        agent, user, session, key = (
+            str(v) for v in json.loads(open_sealed(_REINDEX_POSITION, extra) or "")
+        )
     except (ValueError, TypeError):
         raise not_issued() from None
     return memory_repo.ReindexPosition(int(at.timestamp()), agent, user, session, key)
+
+
+async def _page_vectors(
+    embedder: Any, texts: list[tuple[str, str, str]]
+) -> list[tuple[list[float], list[float]] | None]:
+    """Each row's (vector, key-axis vector) of a reindex page, from its
+    `_reindex_texts`: one batch of the value texts, then the key texts that exist
+    (memory.set embeds both), strictly paired back. On a failed batch, one call per row,
+    so a text the provider refuses leaves only its row out (None): a memory the
+    embedding worker marked failed may be refused again. A refused key or a held call is
+    every row's and propagates."""
+    from server.clients._http_errors import refused_key
+    from server.core.error_summary import error_summary
+    from server.llm import customer
+
+    keyed = [i for i, (_e, _t, key) in enumerate(texts) if key]
+    batch = [t for _e, t, _k in texts] + [texts[i][2] for i in keyed]
+    try:
+        vectors = await document_vectors(embedder, batch)
+        key_vecs = {i: vectors[len(texts) + j] for j, i in enumerate(keyed)}
+        return [(vectors[i], key_vecs.get(i, [])) for i in range(len(texts))]
+    except customer.HOLDS:
+        raise
+    except Exception as e:  # one refused text must not fail the page
+        if refused_key(e):
+            raise
+        log.warning("memory.reindex: the page's batch failed (%s); per row", error_summary(e))
+    out: list[tuple[list[float], list[float]] | None] = []
+    for _e, text, key in texts:
+        try:
+            got = await document_vectors(embedder, [text, key] if key else [text])
+            out.append((got[0], got[1] if key else []))
+        except customer.HOLDS:
+            raise
+        except Exception as e:  # the row stays as it is; the walk goes on
+            if refused_key(e):
+                raise
+            log.warning("memory.reindex: a row was not embedded (%s)", error_summary(e))
+            out.append(None)
+    return out
 
 
 async def handle_memory_reindex(input: MemoryReindexInput) -> MemoryReindexOutput:
@@ -378,12 +428,9 @@ async def handle_memory_reindex(input: MemoryReindexInput) -> MemoryReindexOutpu
         )
 
     texts = [_reindex_texts(r) for r in rows]
-    # One batch: every value text, then the key texts that exist (memory.set
-    # embeds both), strictly paired back.
-    keyed = [i for i, (_e, _t, key) in enumerate(texts) if key]
-    batch = [t for _e, t, _k in texts] + [texts[i][2] for i in keyed]
-    vectors = await document_vectors(embedder, batch)
-    key_vecs: dict[int, list[float]] = {i: vectors[len(rows) + j] for j, i in enumerate(keyed)}
+    paired = await _page_vectors(embedder, texts)
+    embedded = [(r, t, v) for r, t, v in zip(rows, texts, paired, strict=True) if v is not None]
+    rows = [r for r, _t, _v in embedded]
 
     # The embedding row mirrors its memory row (status, validity, provenance,
     # facets): a row built from defaults would serve a superseded fact as
@@ -391,10 +438,9 @@ async def handle_memory_reindex(input: MemoryReindexInput) -> MemoryReindexOutpu
     # memory.set's, so a reindexed row sits where the same row written fresh
     # would; a key without axis text gets memory.set's zero vector at dim 0.
     embedding_rows = []
-    for i, r in enumerate(rows):
+    for r, (excerpt, _t, _k), (vec, key_vec) in embedded:
         from server.core.hashing import hash_text, served_row_value, sha256_value
 
-        key_vec = key_vecs.get(i, [])
         canonical_hash = sha256_value(served_row_value({"value": r["content_excerpt"]}))
         embedding_rows.append(
             memory_repo.build_embedding_row(
@@ -407,10 +453,10 @@ async def handle_memory_reindex(input: MemoryReindexInput) -> MemoryReindexOutpu
                 verified=int(
                     bool(r.get("verified")) and hash_text(r.get("content_sha256")) == canonical_hash
                 ),
-                content_excerpt=texts[i][0],
+                content_excerpt=excerpt,
                 embedding_model=target_model,
                 embedding_dim=embedder.dim,
-                embedding=vectors[i],
+                embedding=vec,
                 memory_key_embedding=list(key_vec) or [0.0] * embedder.dim,
                 memory_key_embedding_dim=embedder.dim if key_vec else 0,
                 embed_attempts=1,

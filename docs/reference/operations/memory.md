@@ -2076,7 +2076,7 @@ Re-embed a namespace's memories with no vector of the current embedding model (a
 | --- | --- | --- |
 | `processed` | `int` | Rows re-embedded in this call. |
 | `next_cursor` | `str \| None` | Pass as cursor to go on; null once the namespace was read to its oldest memory. |
-| `skipped_already_current` | `int` | Always 0: rows already on the current model are not read unless `force`. |
+| `skipped_already_current` | `int` | Always 0: rows with a vector of the current model are not read unless `force`. |
 | `target_model` | `str` | The embedding model the rows were re-embedded under (the current one). |
 | `target_dim` | `int` | The vector dimension of that model. |
 

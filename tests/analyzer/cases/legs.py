@@ -758,10 +758,12 @@ async def _memory_workers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await M.slice_end(ORG, after, rows=50_000, namespace_filter=ns, ch=ch)
     await key_slices.agent_keys_through(ORG, after, (NS, AGENT, "-", "-", "k9"), ch=ch)
     await key_slices.agent_key_at(ORG, NS, AGENT, 7, ch=ch)
-    # memory.reindex's read, with and without the missing-model filter
-    await M.find_memories_to_reindex(
-        ORG, NS, embedding_model="m", force=not c["filters"], limit=10, ch=ch
-    )
+    # memory.reindex's read, with and without the missing-model filter, from the
+    # newest memory and below a cursor's position
+    for below in (None, M.ReindexPosition(1_700_000_000, AGENT, "-", "-", "k9")):
+        await M.find_memories_to_reindex(
+            ORG, NS, embedding_model="m", force=not c["filters"], limit=10, after=below, ch=ch
+        )
     await M.find_unentitied_keys(
         batch_size=10,
         org_filter=org,

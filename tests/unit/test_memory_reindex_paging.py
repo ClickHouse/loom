@@ -71,3 +71,74 @@ def test_a_cursor_of_another_namespace_or_edited_is_refused(monkeypatch: Any) ->
         _reindex_position(cursor, ("memory.reindex", "o", "other"))
     with pytest.raises(ValidationError):
         _run(monkeypatch, _PagingCH(_memories(3)), cursor=cursor[:-4] + "AAAA")
+
+
+def _walk(monkeypatch: Any, ch: _CH, **inp: Any) -> list[int]:
+    pages, cursor = [], None
+    for _ in range(10):
+        out = _run(monkeypatch, ch, **inp, **({"cursor": cursor} if cursor else {}))
+        pages.append(out.processed)
+        cursor = out.next_cursor
+        if cursor is None:
+            return pages
+    raise AssertionError("the walk did not end")
+
+
+def test_memories_of_one_second_split_by_a_page_are_each_read_once(monkeypatch: Any) -> None:
+    base = _memory_mirror_row()
+    tied = [{**base, "memory_key": f"k{i}"} for i in range(5)]  # one created_at
+    ch = _PagingCH(tied)
+    assert _walk(monkeypatch, ch, force=True, limit=2) == [2, 2, 1]
+    assert _keys(ch) == ["k4", "k3", "k2", "k1", "k0"]  # the identity breaks the tie
+
+
+def test_a_page_whose_inserts_are_withheld_still_goes_on(monkeypatch: Any) -> None:
+    from server.memory import store as mr
+
+    async def withheld(rows: list[dict[str, Any]], **_k: Any) -> list[dict[str, Any]]:
+        return []
+
+    async def index(_rows: list[dict[str, Any]], **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(mr, "insert_embedding_rows", withheld)
+    monkeypatch.setattr(mr, "index_late_rows", index)
+    ch = _PagingCH(_memories(3))
+    assert _walk(monkeypatch, ch, force=True, limit=2) == [0, 0]
+    pages = [s for s in ch.sql if "AS created_at_s" in s]
+    assert len(pages) == 2 and "< ({at:Int64}" in pages[1]  # the second read is below
+
+
+class _RefusesOneText:
+    """A provider that refuses one text: the batch holding it fails, each other text embeds."""
+
+    model_name, dim = "fake-model", 3
+
+    def __init__(self, error: Exception | None = None) -> None:
+        self.error = error
+
+    async def embed_many(self, texts: list[str]) -> list[list[float]]:
+        if any(t.startswith("refused") for t in texts):
+            raise self.error or RuntimeError("input rejected")
+        return [[0.1, 0.2, 0.3] for _ in texts]
+
+
+def test_a_text_the_provider_refuses_leaves_only_its_row_out(monkeypatch: Any) -> None:
+    from tests.unit.test_memory_reindex_mirror import _run_with
+
+    rows = _memories(3)
+    rows[1] = {**rows[1], "content_excerpt": "refused " + rows[1]["content_excerpt"]}
+    ch = _PagingCH(rows)
+    out = _run_with(monkeypatch, ch, _RefusesOneText(), force=True, limit=3)
+    assert out.processed == 2 and sorted(_keys(ch)) == ["k0", "k2"]
+
+
+def test_a_refused_key_fails_the_call(monkeypatch: Any) -> None:
+    import httpx
+
+    from tests.unit.test_code_embed_credentials import _status
+    from tests.unit.test_memory_reindex_mirror import _run_with
+
+    rows = [{**r, "content_excerpt": "refused"} for r in _memories(2)]
+    with pytest.raises(httpx.HTTPStatusError):
+        _run_with(monkeypatch, _PagingCH(rows), _RefusesOneText(_status(401)), force=True)

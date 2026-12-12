@@ -82,14 +82,15 @@ export function RepairsPanel({ unavailable = null }: { unavailable?: string | nu
   const reembed = () =>
     run(async () => {
       const ok = await confirmAction({
-        title: `Re-embed the memories in ${identity.namespace} made by another embedding model?`,
+        title: `Re-embed the memories in ${identity.namespace} with no vector of the current embedding model?`,
         message: `Up to ${REEMBED_LIMIT} memories a run.`,
         confirmLabel: "Re-embed",
       });
       if (!ok) return;
       const r = await reembedMemories(identity);
-      if (r.processed === 0) return toast(`No memory here needs re-embedding with ${r.target_model}.`, "info");
-      const rest = r.processed === REEMBED_LIMIT ? "; run it again for the rest" : "";
+      // A next_cursor means the run stopped at its limit; a row whose embed failed is not counted.
+      const rest = r.next_cursor ? "; run it again for the rest" : "";
+      if (r.processed === 0 && !rest) return toast(`No memory here needs re-embedding with ${r.target_model}.`, "info");
       toast(`Re-embedded ${r.processed} with ${r.target_model}${rest}`, "ok");
     });
 

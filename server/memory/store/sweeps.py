@@ -363,19 +363,19 @@ async def find_memories_to_reindex(
     """memory.reindex's input: the namespace's live memories, newest first, below
     `after`, as embedding-mirror rows (`_EMBEDDING_MIRROR_COLUMNS`), and the position
     of the last one when the page is full (None once the oldest was read). Without
-    `force`, only keys with no vector under `embedding_model`: no live embedding row
-    of the model (the model is part of the embeddings sort key, so an old-model row
-    coexists with the new one), or only a stub, waiting or marked failed. The rows
-    memory.set never embeds are never returned: a 'high'-sensitivity row stays out of
-    every search leg by having no embedding row, and episodic/profile rows are
-    unsearchable."""
+    `force`, only memories (by the whole identity: one key is often written per user)
+    with no vector under `embedding_model`: no live embedding row of the model (the
+    model is part of the embeddings sort key, so an old-model row coexists with the new
+    one), or only a stub, waiting or marked failed. The rows memory.set never embeds
+    are never returned: a 'high'-sensitivity row stays out of every search leg by having
+    no embedding row, and episodic/profile rows are unsearchable."""
     ch = ch or _default_client()
     missing_only = (
         ""
         if force
         else """
-          AND m.memory_key NOT IN (
-              SELECT memory_key FROM loom.memory_embeddings FINAL
+          AND (m.agent, m.user_id, m.session_id, m.memory_key) NOT IN (
+              SELECT agent, user_id, session_id, memory_key FROM loom.memory_embeddings FINAL
               WHERE org = {org:String} AND namespace = {ns:String}
                 AND embedding_model = {model:String}
                 AND tombstoned_at IS NULL
