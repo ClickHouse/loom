@@ -140,6 +140,7 @@ def booting(monkeypatch, tmp_path):
         state.leases.append(state.lease)
         return state.lease
 
+    monkeypatch.setattr(mig, "FAILED_MIGRATION", "")
     monkeypatch.setattr(mig, "MIGRATIONS_DIR", tmp_path)
     monkeypatch.setattr(mig, "client", lambda: object())
     monkeypatch.setattr(mig, "applied_migrations", lambda ch: {})
