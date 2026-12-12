@@ -478,10 +478,16 @@ sequenceDiagram
    - before the namespace generation is taken, which every commit to the namespace
      queues on: a row of a memory erased since its read answers 404
      ([erasure](#erasure)), then a verdict that links one sends the write back to its
-     check, then an unfinished erasure that may reach the namespace answers 503, then a
-     value a forget or an erasure refused answers 422 `forgotten`. An erasure's Postgres
-     step and a forget take the refusal locks exclusively before they write what these
-     reads see, so those locks order the reads and no generation lock is needed;
+     check. The refused-value check reads here too and its answer is held
+     (`pg_memory._held_refusal`): 503 for an unfinished erasure that may reach the
+     namespace, else 422 `forgotten` for a value a forget or an erasure refused. A
+     commit that holds an answer takes no generation and checks no gap: it locks its
+     heads, is admitted over them (below) and is then told the held answer, so a write
+     the review rule forbids answers the rule's 403 whether or not its value is refused,
+     as `checked_write` orders the two under the ClickHouse authority. An erasure's
+     Postgres step and a forget take the refusal locks exclusively before they write
+     what these reads see, so those locks order the reads and no generation lock is
+     needed;
    - the namespace generation is advanced by the number of rows, which locks it; when
      it had moved past the captured one, the rows committed in the gap are read in
      this transaction and the admission's gap check runs on them
