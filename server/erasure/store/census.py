@@ -169,6 +169,7 @@ _CENSUS: tuple[Substrate, ...] = (
     Substrate("loom.memory_code_link_queue", "1", UID, "code_links.delete", "code_links.delete"),
     # The PRs and issues a memory's text names: its identity and key, no text.
     Substrate("loom.memory_event_refs", LIVE, UID, "code_links.delete", "code_links.delete"),
+    Substrate("loom.memory_instruction_refs", "1", UID, "code_links.delete", "code_links.delete"),
     Substrate(
         "loom.working_memory",
         LIVE,

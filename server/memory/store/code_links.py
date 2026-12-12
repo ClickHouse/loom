@@ -134,13 +134,13 @@ async def drop_rows_of_erased(ch: _CHClient, table: str, rows: Sequence[Mapping[
     by_org: dict[str, set[str]] = defaultdict(set)
     for r in rows:
         by_org[r["org"]].add(r["memory_id"])
-    erasing = await _erasing(ch, sorted(by_org))
+    erasing = await erasing_orgs(ch, sorted(by_org))
     await _drop_unlinkable(
         ch, {org: ids for org, ids in by_org.items() if org in erasing}, table=table
     )
 
 
-async def _erasing(ch: _CHClient, orgs: list[str]) -> set[str]:
+async def erasing_orgs(ch: _CHClient, orgs: list[str]) -> set[str]:
     """The orgs among `orgs` with an erasure not finished, or finished in the last day; a
     failed one that is never retried stops counting a day after it ended."""
     rows = await ch.query_all(

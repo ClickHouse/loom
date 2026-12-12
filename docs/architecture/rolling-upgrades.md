@@ -2228,7 +2228,12 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      many rows therefore sends one delete per parameter batch of rows, naming their
      values and the entities each row keeps; N-1's sends one per batch of links, which
      deletes the same links in more rewrites unless each row names many entities and
-     drops few links. N-1 and N issue the same reads by fact, and ClickHouse answers
+     drops few links. On ClickHouse 26.4 to 26.7 the projection a lightweight delete's
+     rewrite builds keeps the masked links; a build that deletes edge links with
+     `ALTER TABLE … DELETE` leaves none there, and a build that sends the lightweight
+     delete beside it leaves its own until their part is written again
+     ([rows that hold facts](memory-architecture.md#rows-that-hold-facts)). N-1 and N
+     issue the same reads by fact, and ClickHouse answers
      both from the projection where that reads fewer marks. A read that names its
      rows as well as the fact stays on the table's order, and so does
      a read with `apply_mutations_on_fly` while the table's mutation list holds a
@@ -3691,7 +3696,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      migration): N's `facts.traverse` without `labeled` or `relations`, and its
      `facts.path` over pairs, follow a pair only while a live row links it at the value
      the row holds now, in a namespace a sweep of the `graph_relink` worker that keys
-     links has gone past (rules 126 and 198). N-1 follows every open pair, so the two
+     links has gone past (rules 126 and 199). N-1 follows every open pair, so the two
      builds can answer one walk differently until N-1 stops serving. A pair an N-1
      revision leaves linked at the replaced value (rule 126) is not followed by N until
      the worker's next sweep links it at the current value. N finds the row of a link by
@@ -3849,16 +3854,20 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      stores such a string as a string and serves an object from the row's stored text,
      so N serves as written a row whose text holds the value as written, whichever build
      stored it, and N-1 serves as written a row whose value N stored. A version written
-     without a new value (a lock, a verification, a delete) copies the column's rendering
-     into its column and the value its build serves into its text. One that N writes over
-     a row N-1 stored keeps the strings of the text as written, so N serves the row as
+     without a new value (a lock, a verification, a touch, a delete, a restore) copies
+     the column's rendering into its column. Into its text N copies the row's text byte
+     for byte, and N-1 copies the value it serves: the object as ClickHouse renders it,
+     compact, with its keys in order, a whole float as an integer and no null member.
+     One that N writes over a row N-1 stored keeps the text, so N serves the row as
      written, and N-1 and the reads of the column keep ClickHouse's spelling for it until
      `memory.set` stores its value again. One that N-1 writes parses the column with the
      inference on again, so N-1 serves the row in ClickHouse's spelling from then on,
      also a row whose value N stored; over a row whose column holds such a string as a
-     date it writes that spelling into the text as well. The written strings of that row
-     are then only in the `loom.memory_versions` row of the write, and N serves the row
-     in ClickHouse's spelling, as N-1 does, until `memory.set` stores its value again.
+     date it writes that spelling into the text as well. The text the writer stored is
+     then only in the `loom.memory_versions` row of the write: N-1 writes its rendering
+     into every version it carries until it is replaced, no pass rewrites such a row, and
+     N serves it from the text N-1 wrote, in ClickHouse's spelling where that text holds
+     it, until `memory.set` stores its value again.
      For a row N-1
      stored that holds such a string in another spelling than ClickHouse renders, and
      whose text holds it as written, the two builds serve different values and a
@@ -3874,8 +3883,9 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      column: `memory.search` and `context.pack` return it once a `memory.set` of its key
      on N stores it again. A rollback changes no data: N-1 serves as written the rows
      whose value N stored and renders its own as before.
-     `tests/integration/test_structured_value_strings.py` checks N's reading, and the
-     mixed-version gate does not check this rule
+     `tests/integration/test_structured_value_strings.py` checks N's reading,
+     `tests/integration/test_carried_version_stored_text.py` the text a version of N
+     carries, and the mixed-version gate does not check this rule
      ([the `loom.memory` row](../concepts/memory.md#the-loommemory-row)).
 
 201. **A full C++ delta's `full` feature** (written by
@@ -3892,7 +3902,81 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      no `full`, and N leaves the claim as it is. `tests/unit/test_code_ctor_call_edges.py`
      checks N's side, and the mixed-version gate does not check this rule.
 
-202. **The PRs and issues a memory names** (migration `193_memory_event_refs.sql`, the
+202. **A required suite holds new text under a document address** (no migration): N
+     reads the required regression suites of the namespace before it stores a document
+     row, on every route that stores one, and refuses new text under a covered address
+     with 409 `CHECKS_REQUIRED` until the suite holds satisfied checks for its hash; N
+     also publishes a required suite that selects documents. The change adds no column
+     and no stored shape. Where N-1 holds the document columns of rule 192, it answers
+     422 to a publish of a required suite that selects documents and, for such a suite
+     N published, writes a covered document unchecked while N refuses the same write,
+     so the requirement is whole once every replica runs N.
+     Where the document selection and this rule reach a deployment in one release, the
+     selection's fleet gate keeps every document selection unpublished while an N-1
+     replica serves, and no such window exists. A source worker of the earlier build
+     treats `CHECKS_REQUIRED` on a put as a failure of its turn and ends the turn with
+     `internal` at the first held document: upgrade the source workers before a publish
+     requires a suite over a source's documents. A sync turn of N-1 carries the
+     `checks_held` record of a source's sync state forward without reading it, and
+     writes a held file unchecked when its listing names it; N's next full listing
+     finds that file stored at its revision and drops its record. After a rollback N-1
+     writes covered documents unchecked and the stored requirement applies again once
+     N serves. `tests/unit/test_document_suite_gate.py` checks N's side, and the
+     mixed-version gate does not check this rule
+     ([regression suites](regression-suites.md#rolling-upgrades)).
+
+203. **An erasure N-1 runs misses `loom.memory_instruction_refs`** (migration
+     `193_memory_instruction_refs.sql`): N-1 never reads or writes the table, answers
+     `memory.instructions_sync` with the unknown-op error, and serves `memory.get` without
+     `instruction_refs`. N-1's saga and census do not know the table, so a namespace or
+     user erasure N-1 runs leaves the refs N wrote in its scope (their `memory_key` and
+     `user_id`) and still records `completed`. A saga N-1 left `in_progress` runs the
+     table's rows in `code_links.delete` when N resumes it; one N-1 completed is not run
+     again, and `loom erasure-re-verify` does not reach this table. File the erasure again
+     once N serves alone; it finds only these rows. No gate holds the rollout
+     ([instruction-file refs](memory-architecture.md#instruction-file-refs)).
+
+204. **Session writers and the recording switch's change time** (migration
+     `194_session_writers.sql`): nothing is gated. N-1 stores `writer = ''` on the
+     conversation, embedding and evidence rows it writes. Session reach serves such a row
+     only where every session is read, an own namespace or one that records, so in a shared
+     namespace with recording off a turn N-1 wrote is nobody's
+     ([session reach](security.md#session-reach)). A deferred extraction N queued and N-1
+     replays stores `''` too; one N-1 queued and N replays stamps the token that queued it.
+     N-1's `namespace.register` names its columns, so each settings save it serves writes
+     `conversation_logging_set_at = 0`, and its `conversation.set_logging` keeps the stored
+     value. A turn-off N-1 served, like every turn-off made before the migration, can
+     therefore leave the change time at 0. `namespace.get`'s `logging_never_set` also reads
+     `loom.audit_log`: it is true only when no `conversation.set_logging` row and no
+     `namespace.register` row that sent `conversation_logging_enabled` as true or false
+     exists for the namespace. Every build audits both ops, so a turn-off N-1 served counts
+     as set. A failed audit read answers false. A rollback changes no data: N-1 reads
+     neither column.
+
+205. **`said_by`, `stage` and `stage_undecided` derived per read** (no migration): N
+     derives a memory's speaker and stage from its tags, type, pin and attestation on each
+     read and stores them in no row, blob or parked page. N-1 serves neither field and
+     no `kept_tags` on `memory.get`, and its `memory.list` entries carry neither field;
+     `said_by` and `stage` ride every projected list entry of N unnamed, as `sensitivity`
+     does, so a reader that never names them in `fields` gets no 422 from N-1. A
+     `memory.list` with `undecided_only` sent to N-1 names the field in `ignored_args` and
+     lists every row. A past-time `memory.list` cursor binds `undecided_only` into its
+     filter digest only when the request sets it, so a cursor of a request without it
+     reads back on either build, and a cursor of one with it only on the build that issued
+     it: N-1 ignores the field, so the builds digest the request apart and the other
+     answers the cursor with a 422.
+     The use guidance reason `stage_undecided` is derived per read; a client built from a
+     closed enum of reasons reads it once regenerated, and an older Rust client fails to
+     parse a hit that carries it. The startup primer, the memory stack, the profile, a
+     symbol's lessons and code.ask leave undecided rows out on N and keep them on N-1,
+     which is today's behaviour. N's profile sources leave them out too, so the digest of
+     an affected user's sources differs between the builds: while both builds' workers
+     run, each rebuilds a profile the other built, at most once per cooldown per affected
+     user, and the churn ends with the rollout. A line N-1 prints keeps the hedge on a
+     decided row and no label on an undecided one. A rollback changes no data
+     ([stage and speaker](../features/memory/extraction.md#stage-and-speaker)).
+
+206. **The PRs and issues a memory names** (migration `195_memory_event_refs.sql`, the
      table `loom.memory_event_refs`): nothing is gated. N's link worker writes the
      refs of every memory it links, and reads the refs table only to keep them current;
      no read path serves them. N-1 does not know the table. Its link passes consume

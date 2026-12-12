@@ -6,7 +6,7 @@
 [project]
 name = "clickhouse-loom-lite"
 version = "1.4.1"
-description = "Loom Lite: ClickHouse Loom for one user on this machine, with no Docker and no database to run. Long-term memory, document search and a code index for AI agents, on embedded chDB."
+description = "Loom Lite: ClickHouse Loom, memory for coding agents, linked to your code, for one user on this machine, with no Docker and no database to run. Long-term memory, document search and a code index, on embedded chDB."
 requires-python = ">=3.12"
 license = "Apache-2.0"
 readme = "README.md"

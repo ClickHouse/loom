@@ -818,12 +818,13 @@ async def delete_memory_versions_by_user(
     return total
 
 
-# A memory's links to code, the PRs and issues it names, and the queue of memory writes
-# the link worker reads.
+# A memory's links to code, the PRs and issues it names, its refs from instruction files,
+# and the queue of memory writes the link worker reads.
 _CODE_LINK_TABLES = (
     "loom.memory_code_links",
     "loom.memory_event_refs",
     "loom.memory_code_link_queue",
+    "loom.memory_instruction_refs",
 )
 
 
@@ -942,8 +943,8 @@ async def delete_code_links_by_namespace(
     *,
     ch: _CHClient | None = None,
 ) -> int:
-    """Hard-delete a namespace's memory-to-code links, PR and issue refs and queued
-    writes: they carry the memories' keys."""
+    """Hard-delete a namespace's memory-to-code links, PR and issue refs, instruction-file
+    refs and queued writes: they carry the memories' keys."""
     n = 0
     for table in _CODE_LINK_TABLES:
         n += await count_then_mutate(
@@ -966,8 +967,8 @@ async def delete_code_links_by_user(
     *,
     ch: _CHClient | None = None,
 ) -> int:
-    """Hard-delete a user's memory-to-code links, PR and issue refs and queued writes
-    across namespaces."""
+    """Hard-delete a user's memory-to-code links, PR and issue refs, instruction-file refs
+    and queued writes across namespaces."""
     n = 0
     for table in _CODE_LINK_TABLES:
         n += await count_then_mutate(

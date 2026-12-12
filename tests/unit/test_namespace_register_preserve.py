@@ -5,6 +5,7 @@ explicit null (inherit the server's threshold)."""
 
 from __future__ import annotations
 
+import time
 from datetime import datetime
 from typing import Any
 
@@ -133,6 +134,26 @@ def test_description_save_keeps_a_policy_changed_by_another_admin() -> None:
     assert saved_by_admin_a["description"] == "updated description"
     assert saved_by_admin_a["captured_conflict_policy"] == "manual_review"
     assert saved_by_admin_a["captured_conflict_confidence"] == 0.82
+
+
+def test_register_carries_logging_set_at() -> None:
+    """A settings save that leaves the recording switch alone keeps its change time, and
+    so does one that sends the value it already holds."""
+    stored = _existing(conversation_logging_set_at=1_800_000_000_000)
+    assert _row(stored)["conversation_logging_set_at"] == 1_800_000_000_000
+    held = _row(stored, conversation_logging_enabled=False)
+    assert held["conversation_logging_set_at"] == 1_800_000_000_000
+    assert _row(None)["conversation_logging_set_at"] == 0
+
+
+def test_register_flag_change_stamps_set_at() -> None:
+    before = int(time.time() * 1000)
+    stored = _existing(conversation_logging_set_at=1_800_000_000_000)
+    turned_on = _row(stored, conversation_logging_enabled=True)
+    assert turned_on["conversation_logging_enabled"] is True
+    assert turned_on["conversation_logging_set_at"] >= before
+    # A new namespace registered with the switch sent, either way, is a choice made now.
+    assert _row(None, conversation_logging_enabled=False)["conversation_logging_set_at"] >= before
 
 
 def test_a_restricted_row_stays_private() -> None:
