@@ -1,0 +1,860 @@
+"""Pass B: every occurrence of the old name becomes an edit, an unresolved site with its
+cause, a mention, or nothing. Python sources are parsed; the roles only a JavaScript
+parse writes are tested on hand-built facts."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import replace
+from typing import Any
+
+import pytest
+
+from server.code.domain.declaration import parser_for
+from server.code.domain.rename.bind import Placement, Sites, bind, place
+from server.code.domain.rename.facts import (
+    FileFacts,
+    Occ,
+    Scope,
+    Variable,
+    failed_facts,
+    file_facts,
+)
+from server.code.domain.rename.index_facts import Def, EdgeHit, Family, IndexFacts
+from server.code.domain.rename.limits import MAX_FOLLOW, MAX_RECEIVER_ROOTS
+from server.code.domain.rename.modules import ModuleSet, module_set
+
+pytest.importorskip("tree_sitter_python")
+
+FOO = Def("pkg.models::Foo", "Foo", "class", "pkg/models.py", 1, 2, ("t",))
+OTHER_FOO = Def("other::Foo", "Foo", "class", "other.py", 1, 1, ("o",))
+MODELS = "class Foo:\n    pass\n"
+USES_MODELS = {"app/use.py": frozenset({"pkg/models.py"})}
+
+
+def _parse(files: Mapping[str, str], names: tuple[str, ...]) -> dict[str, FileFacts]:
+    out = {}
+    for path, source in files.items():
+        data = source.encode()
+        tree = parser_for("python").parse(data)
+        out[path] = file_facts(path, "blob", "python", data, tree, names)
+    return out
+
+
+def _ix(target: Def, **kw: object) -> IndexFacts:
+    base = IndexFacts((target,), (target,), (), {}, {}, {}, frozenset(), frozenset(), None, ())
+    return replace(base, **kw)  # type: ignore[arg-type]
+
+
+def _labels(sites: Sites) -> dict[tuple[str, int], str]:
+    """(path, line) -> what its occurrences became: `edit`, a cause, or `mention`."""
+    out: dict[tuple[str, int], set[str]] = {}
+    for path, edits in sites.edits.items():
+        for line, *_ in edits:
+            out.setdefault((path, line), set()).add("edit")
+    for path, line, cause in sites.unresolved:
+        out.setdefault((path, line), set()).add(cause)
+    for path, line in sites.mentions:
+        out.setdefault((path, line), set()).add("mention")
+    return {k: "+".join(sorted(v)) for k, v in out.items()}
+
+
+def _run(
+    files: Mapping[str, str],
+    ix: IndexFacts,
+    *,
+    owner: str = "",
+    states: Mapping[str, str] | None = None,
+) -> tuple[dict[tuple[str, int], str], Placement]:
+    head = ix.target[0]
+    names = (head.name, "Bar", owner) if owner else (head.name, "Bar")
+    facts = _parse(files, names)
+    found = place(ix, facts)
+    assert found is not None
+    defined = {ix.family.owner.path} if owner and ix.family else {d.path for d in ix.target}
+    modules = module_set(owner or head.name, defined, facts, ix.includes, ix.roots)
+    return _labels(bind(found, ix, facts, facts.keys(), states or {}, modules, "Bar")), found
+
+
+def _use(source: str) -> dict[int, str]:
+    """A module target `Foo` in pkg/models.py, used by app/use.py: its lines' labels."""
+    files = {"pkg/models.py": MODELS, "app/use.py": source}
+    includes = {"app/use.py": frozenset({"pkg/models.py", "pkg/__init__.py"})}
+    labels, _ = _run(files, _ix(FOO, includes=includes))
+    assert labels.pop(("pkg/models.py", 1)) == "edit"
+    return {line: label for (path, line), label in labels.items() if path == "app/use.py"}
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("from pkg.models import Foo\nFoo()\n", {1: "edit", 2: "edit"}),
+        ("from pkg.models import Foo as F\nF()\n", {1: "edit"}),
+        ("from other import Foo as F\nF()\n", {}),  # another module's Foo
+        ("import pkg.models as pm\npm.Foo()\n", {2: "edit"}),
+        ("import pkg.models\npkg.models.Foo\n", {2: "edit"}),
+        ("from pkg import models\nmodels.Foo\n", {2: "edit"}),
+        ("from .gone import Foo\nFoo()\n", {1: "unbound_import", 2: "unbound_import"}),
+        ("import importlib\nm = importlib.import_module(x)\nm.Foo\n", {3: "dynamic_dispatch"}),
+        ("import importlib\nimportlib.import_module(x).Foo\n", {2: "dynamic_dispatch"}),
+        ('__import__("pkg.models").models.Foo\n', {1: "dynamic_dispatch"}),
+        ("x.Foo\nFoo = 1\nFoo\n", {}),  # another variable, and a member of another object
+        ("from pkg.models import *\nFoo()\n", {2: "edit"}),
+        ("from pkg.models import *\nfrom other import *\nFoo()\n", {3: "star_import"}),
+        ("Foo()\n", {}),  # free, with no star import to supply it
+        ('patch("pkg.models.Foo")\npatch("pkg.other.Foo")\n', {1: "edit", 2: "mention"}),
+        (
+            'from pkg.models import Foo\ndef f(x: "Foo", y: "list[Foo]"): pass\n',
+            {1: "edit", 2: "annotation_string+edit"},
+        ),
+        ('def f(x: "Foo"): pass\nFoo = 1\n', {}),  # the module's own Foo is another
+        (
+            'getattr(m, "Foo")\nglobals()["Foo"]\nprint("Foo")  # Foo\n',
+            {1: "name_in_string", 2: "name_in_string", 3: "mention"},
+        ),
+        ("f(Foo=1)\n@pytest.mark.usefixtures('Foo')\ndef test(): pass\n", {2: "mention"}),
+    ],
+)
+def test_a_module_targets_occurrences(source: str, expected: dict[int, str]) -> None:
+    assert _use(source) == expected
+
+
+def test_a_module_receiver_past_the_root_cap_is_left_to_check() -> None:
+    roots = "".join(f"r{i}.Foo\n" for i in range(MAX_RECEIVER_ROOTS))
+    labels = _use(f"import pkg.models as pm\n{roots}pm.Foo()\n")
+    assert labels == {MAX_RECEIVER_ROOTS + 2: "dynamic_dispatch"}
+
+
+def test_an_annotation_above_the_definition_is_renamed() -> None:
+    files = {"pkg/models.py": "def make() -> Foo: ...\nclass Foo: ...\n"}
+    labels, _ = _run(files, _ix(replace(FOO, start_line=2)))
+    assert labels == {("pkg/models.py", 1): "edit", ("pkg/models.py", 2): "edit"}
+
+
+def test_an_import_of_a_submodule_named_like_the_target_binds_the_module() -> None:
+    # the ingest's include edges hold the submodule `pkg.utils.slugify` of the import
+    slugify = Def(
+        "pkg.utils.slugify::slugify", "slugify", "function", "pkg/utils/slugify.py", 1, 1, ("t",)
+    )
+    files = {
+        "pkg/utils/slugify.py": "def slugify(): pass\n",
+        "app/use.py": "from pkg.utils import slugify\nslugify.slugify()\n",
+    }
+    includes = {"app/use.py": frozenset({"pkg/utils/slugify.py"})}
+    labels, _ = _run(files, _ix(slugify, includes=includes))
+    assert labels == {("pkg/utils/slugify.py", 1): "edit", ("app/use.py", 2): "edit"}
+
+
+def test_a_module_that_only_ends_like_the_targets_is_not_renamed() -> None:
+    # `json` is the standard library's, though `app.utils.json` ends with it
+    dumps = Def("app.utils.json::dumps", "dumps", "function", "app/utils/json.py", 1, 1, ("t",))
+    files = {
+        "app/utils/json.py": "def dumps(): pass\n",
+        "app/api.py": (
+            "import json\nfrom app.utils.json import pretty\njson.dumps(1)\n"
+            "from json import dumps\ndumps()\n"
+        ),
+        "tests/test_api.py": 'patch("json.dumps")\npatch("app.utils.json.dumps")\n',
+    }
+    includes = {"app/api.py": frozenset({"app/utils/json.py"})}
+    labels, _ = _run(files, _ix(dumps, includes=includes))
+    assert labels == {
+        ("app/utils/json.py", 1): "edit",
+        ("app/api.py", 4): "unbound_import",
+        ("app/api.py", 5): "unbound_import",
+        ("tests/test_api.py", 1): "name_in_string",
+        ("tests/test_api.py", 2): "edit",
+    }
+
+
+def test_a_dotted_string_names_a_module_under_a_src_root() -> None:
+    target = replace(FOO, qualified_name="src.pkg.models::Foo", path="src/pkg/models.py")
+    files = {
+        "src/pkg/models.py": MODELS,
+        "tests/t.py": 'patch("pkg.models.Foo")\npatch("src.pkg.models.Foo")\n',
+    }
+    labels, _ = _run(files, _ix(target))
+    assert labels == {
+        ("src/pkg/models.py", 1): "edit",
+        ("tests/t.py", 1): "edit",
+        ("tests/t.py", 2): "edit",
+    }
+
+
+def test_a_module_under_a_manifest_root_is_named_by_imports_and_strings() -> None:
+    target = replace(
+        FOO, qualified_name="lib.python.pkg.models::Foo", path="lib/python/pkg/models.py"
+    )
+    files = {
+        "lib/python/pkg/models.py": MODELS,
+        "app/use.py": 'from pkg.models import Foo\npatch("pkg.models.Foo")\n',
+    }
+    ix = _ix(target, includes={"app/use.py": frozenset({target.path})})
+    labels, _ = _run(files, replace(ix, roots={"app/use.py": ("lib/python",)}))
+    assert labels == {
+        (target.path, 1): "edit",
+        ("app/use.py", 1): "edit",
+        ("app/use.py", 2): "edit",
+    }
+    # with no root that explains the include, the import and the string are the agent's
+    labels, _ = _run(files, ix)
+    assert labels == {
+        (target.path, 1): "edit",
+        ("app/use.py", 1): "unbound_import",
+        ("app/use.py", 2): "name_in_string",
+    }
+
+
+def test_a_string_in_a_literal_type_is_a_mention() -> None:
+    files = {"pkg/models.py": 'class Foo:\n    pet_type: Literal["Foo"]\n'}
+    labels, _ = _run(files, _ix(FOO))
+    assert labels == {("pkg/models.py", 1): "edit", ("pkg/models.py", 2): "mention"}
+
+
+DUMPS = Def("pkg.json::dumps", "dumps", "function", "pkg/json.py", 1, 1, ("t",))
+FALLBACK = (
+    "try:\n    from rapidjson import dumps\nexcept ImportError:\n    from pkg.json import dumps\n"
+)
+
+
+def test_a_fallback_import_from_another_module_is_left_to_check() -> None:
+    # with the strings that name what it binds: an annotation and an `__all__` entry
+    use = f'{FALLBACK}dumps()\ndef f(x: "dumps"): pass\n__all__ = ["dumps"]\n'
+    files = {"pkg/json.py": "def dumps(): pass\n", "app/use.py": use}
+    labels, _ = _run(files, _ix(DUMPS, includes={"app/use.py": frozenset({"pkg/json.py"})}))
+    assert labels == {
+        ("pkg/json.py", 1): "edit",
+        **{("app/use.py", n): "unbound_import" for n in (2, 4, 5, 6, 7)},
+    }
+
+
+def test_an_import_of_a_files_fallback_import_is_left_to_check() -> None:
+    files = {
+        "pkg/json.py": "def dumps(): pass\n",
+        "pkg/compat.py": FALLBACK,
+        "app/use.py": "from pkg.compat import dumps\ndumps()\n",
+    }
+    includes = {
+        "app/use.py": frozenset({"pkg/compat.py"}),
+        "pkg/compat.py": frozenset({"pkg/json.py"}),
+    }
+    labels, _ = _run(files, _ix(DUMPS, includes=includes))
+    assert labels == {
+        ("pkg/json.py", 1): "edit",
+        **{("pkg/compat.py", n): "unbound_import" for n in (2, 4)},
+        **{("app/use.py", n): "unbound_import" for n in (1, 2)},
+    }
+
+
+def test_a_fallback_import_beside_the_definition_keeps_the_file_for_the_agent() -> None:
+    # renaming the def alone would leave the module binding the old name from the import
+    files = {
+        "pkg/json.py": "try:\n    from ._speedups import dumps\nexcept ImportError:\n"
+        "    def dumps(obj): ...\ndumps(1)\n",
+        "app/use.py": "from pkg.json import dumps\n",
+    }
+    ix = _ix(replace(DUMPS, start_line=4), includes={"app/use.py": frozenset({"pkg/json.py"})})
+    labels, found = _run(files, ix)
+    assert len(found.decls) == 1 and len(found.variables) == 1
+    assert labels == {
+        ("pkg/json.py", 2): "unbound_import",
+        ("pkg/json.py", 4): "file_not_edited",
+        ("pkg/json.py", 5): "file_not_edited",
+        ("app/use.py", 1): "edit",
+    }
+
+
+BARREL = {
+    "pkg/__init__.py": frozenset({"pkg/models.py"}),
+    "app/use.py": frozenset({"pkg/__init__.py"}),
+}
+THROUGH_BARREL = "import pkg\npkg.Foo()\nfrom pkg import Foo as F\n"
+
+
+def test_an_aliased_import_and_a_module_receiver_reach_the_target_through_a_barrel() -> None:
+    files = {
+        "pkg/models.py": MODELS,
+        "pkg/__init__.py": "from .models import *\n",
+        "app/use.py": THROUGH_BARREL,
+    }
+    labels, _ = _run(files, _ix(FOO, includes=BARREL))
+    assert labels == {
+        ("pkg/models.py", 1): "edit",
+        ("app/use.py", 2): "edit",
+        ("app/use.py", 3): "edit",
+    }
+    # the barrel is never read: past the follow cap
+    facts = _parse({"pkg/models.py": MODELS, "app/use.py": THROUGH_BARREL}, ("Foo", "Bar"))
+    ix = _ix(FOO, includes=BARREL)
+    found = place(ix, facts)
+    assert found is not None
+    full = {f"x{i}.py" for i in range(MAX_FOLLOW)}
+    modules = module_set("Foo", {FOO.path}, facts, BARREL, {}, full)
+    labels = _labels(bind(found, ix, facts, facts.keys(), {}, modules, "Bar"))
+    assert labels == {
+        ("pkg/models.py", 1): "edit",
+        ("app/use.py", 2): "unbound_import",
+        ("app/use.py", 3): "unbound_import",
+    }
+
+
+def test_an_import_of_a_barrel_whose_own_import_is_past_the_follow_cap_is_left_to_check() -> None:
+    files = {
+        "pkg/models.py": MODELS,
+        "pkg/__init__.py": "from .sub import Foo\n",
+        "app/use.py": "from pkg import Foo\nFoo()\n",
+    }
+    includes = {
+        "pkg/__init__.py": frozenset({"pkg/sub/__init__.py"}),
+        "app/use.py": frozenset({"pkg/__init__.py"}),
+    }
+    facts = _parse(files, ("Foo", "Bar"))
+    ix = _ix(FOO, includes=includes)
+    found = place(ix, facts)
+    assert found is not None
+    full = {f"x{i}.py" for i in range(MAX_FOLLOW)}
+    modules = module_set("Foo", {FOO.path}, facts, includes, {}, full)
+    assert _labels(bind(found, ix, facts, facts.keys(), {}, modules, "Bar")) == {
+        ("pkg/models.py", 1): "edit",
+        ("pkg/__init__.py", 1): "unbound_import",
+        ("app/use.py", 1): "unbound_import",
+        ("app/use.py", 2): "unbound_import",
+    }
+
+
+def test_a_module_that_star_imports_the_target_and_binds_the_name_is_left_to_check() -> None:
+    files = {
+        "pkg/models.py": MODELS,
+        "pkg/compat.py": "from pkg.models import *\nclass Foo(Foo): pass\n",
+        "app/use.py": "from pkg.compat import Foo\nFoo()\n",
+    }
+    includes = {
+        "pkg/compat.py": frozenset({"pkg/models.py"}),
+        "app/use.py": frozenset({"pkg/compat.py"}),
+    }
+    labels, _ = _run(files, _ix(FOO, includes=includes))
+    assert labels == {
+        ("pkg/models.py", 1): "edit",
+        ("pkg/compat.py", 2): "edit",  # the base, which the star import supplies
+        ("app/use.py", 1): "unbound_import",
+        ("app/use.py", 2): "unbound_import",
+    }
+
+
+def test_an_all_entry_is_renamed_in_a_file_that_re_exports_the_target() -> None:
+    files = {
+        "pkg/models.py": MODELS,
+        "pkg/__init__.py": 'from .models import *\n__all__ = ["Foo"]\n',
+        "app/use.py": '__all__ = ["Foo"]\n',
+    }
+    labels, _ = _run(files, _ix(FOO, includes={"pkg/__init__.py": frozenset({"pkg/models.py"})}))
+    assert labels == {("pkg/models.py", 1): "edit", ("pkg/__init__.py", 2): "edit"}
+
+
+def _edge(
+    to: str, line: int, *, tier: str = "treesitter", conf: float = 1.0, kind: str = "calls"
+) -> dict[tuple[str, int], tuple[EdgeHit, ...]]:
+    return {("app/use.py", line): (EdgeHit(to, "f", kind, tier, conf),)}
+
+
+def test_edges_cross_check_a_module_targets_bindings() -> None:
+    files = {"pkg/models.py": MODELS, "app/use.py": "from pkg.models import Foo\nFoo()\nx.Foo()\n"}
+    base = _ix(FOO, includes=USES_MODELS, same_name=(FOO, OTHER_FOO))
+    # a strong edge only into another Foo makes the edit ambiguous, and the file atomic
+    labels, _ = _run(files, replace(base, edges_at=_edge("o", 2)))
+    assert labels[("app/use.py", 1)] == "file_not_edited"
+    assert labels[("app/use.py", 2)] == "ambiguous_binding"
+    # a weak one does not; a compiler edge into the target makes a call it missed ambiguous
+    weak = _edge("o", 2, conf=0.5) | _edge("t", 3, tier="scip")
+    labels, _ = _run(files, replace(base, edges_at=weak))
+    assert [labels[("app/use.py", n)] for n in (1, 2, 3)] == ["edit", "edit", "ambiguous_binding"]
+    stale = replace(base, edges_at=weak, scip_stale=frozenset({"app/use.py"}))
+    assert ("app/use.py", 3) not in _run(files, stale)[0]
+
+
+@pytest.mark.parametrize(
+    ("state", "cause"),
+    [("changed", "changed_since_index"), ("index_stale", "index_stale_file")],
+)
+def test_a_changed_or_stale_file_keeps_no_edits(state: str, cause: str) -> None:
+    files = {"pkg/models.py": MODELS, "app/use.py": "from pkg.models import Foo\nFoo()  # Foo\n"}
+    labels, _ = _run(files, _ix(FOO, includes=USES_MODELS), states={"app/use.py": state})
+    assert labels[("app/use.py", 1)] == cause
+    assert labels[("app/use.py", 2)] == f"{cause}+mention"
+
+
+def test_a_stale_files_code_occurrences_are_left_with_it() -> None:
+    # its include edges predate the import, so the parse alone sees no use of the target
+    files = {
+        "pkg/models.py": MODELS,
+        "app/use.py": "from pkg.models import Foo\nFoo()\nx.Foo  # Foo\n",
+    }
+    labels, _ = _run(files, _ix(FOO), states={"app/use.py": "index_stale"})
+    assert labels == {
+        ("pkg/models.py", 1): "edit",
+        ("app/use.py", 1): "index_stale_file",
+        ("app/use.py", 2): "index_stale_file",
+        ("app/use.py", 3): "index_stale_file+mention",
+    }
+
+
+def test_a_file_that_does_not_parse_cleanly_or_at_all_is_left_to_the_editor() -> None:
+    files = {"pkg/models.py": MODELS, "app/use.py": "from pkg.models import Foo\nFoo(]\n"}
+    labels, _ = _run(files, _ix(FOO, includes=USES_MODELS))
+    assert set(labels.values()) - {"edit"} == {"parse_failed"}
+    assert labels[("pkg/models.py", 1)] == "edit"
+    facts = _parse({"pkg/models.py": MODELS}, ("Foo", "Bar"))
+    facts["big.py"] = failed_facts("big.py", "b", "python", ("Foo", "Bar"), "too_large")
+    found = place(_ix(FOO), facts)
+    assert found is not None
+    modules = module_set("Foo", {FOO.path}, facts, {}, {})
+    sites = bind(found, _ix(FOO), facts, facts.keys(), {}, modules, "Bar")
+    assert sites.unresolved == [("big.py", 0, "file_too_large")]
+
+
+def test_a_followed_file_that_did_not_parse_has_nothing_to_rename() -> None:
+    # the barrel holds no `Foo`: it was followed, and only its importer is left to check
+    facts = _parse(
+        {"pkg/models.py": MODELS, "app/use.py": "from pkg import Foo\nFoo()\n"}, ("Foo", "Bar")
+    )
+    facts["pkg/__init__.py"] = failed_facts(
+        "pkg/__init__.py", "b", "python", ("Foo", "Bar"), "parse_failed"
+    )
+    ix = _ix(FOO, includes=BARREL)
+    found = place(ix, facts)
+    assert found is not None
+    modules = module_set("Foo", {FOO.path}, facts, BARREL, {}, {"pkg/__init__.py"})
+    candidates = {"pkg/models.py", "app/use.py"}
+    assert _labels(bind(found, ix, facts, candidates, {}, modules, "Bar")) == {
+        ("pkg/models.py", 1): "edit",
+        ("app/use.py", 1): "unbound_import",
+        ("app/use.py", 2): "unbound_import",
+    }
+
+
+FIXTURE = Def("tests.conftest::db", "db", "fixture", "tests/conftest.py", 2, 3, ("fx",))
+CONFTEST = "@pytest.fixture\ndef db():\n    return 1\n"
+
+
+OTHER_DB = Def("other.conftest::db", "db", "fixture", "other/conftest.py", 2, 3, ("odb",))
+
+
+@pytest.mark.parametrize(
+    ("to", "confidence", "expected"),
+    [
+        ("fx", 1.0, dict.fromkeys((1, 2, 3), "edit")),
+        ("fx", 0.8, dict.fromkeys((1, 2, 3), "edit")),
+        ("fx", 0.6, dict.fromkeys((1, 2, 3), "weak_binding")),
+        ("", None, dict.fromkeys((1, 2, 3), "weak_binding")),  # a test's request, no edge
+        ("odb", 0.9, {}),  # the index binds the requests to another `db`
+    ],
+)
+def test_a_fixtures_requests_follow_its_edges(
+    to: str, confidence: float | None, expected: dict[int, str]
+) -> None:
+    files = {
+        "tests/conftest.py": CONFTEST,
+        "tests/test_a.py": "@pytest.mark.usefixtures('db')\ndef test_a(db):\n    assert db\n",
+    }
+    hit = EdgeHit(to, "t", "fixture_use", "treesitter", confidence or 0.0)
+    edges = {("tests/test_a.py", 2): (hit,)} if confidence is not None else {}
+    labels, _ = _run(files, _ix(FIXTURE, edges_at=edges, same_name=(FIXTURE, OTHER_DB)))
+    assert {k[1]: v for k, v in labels.items() if k[0] == "tests/test_a.py"} == expected
+
+
+def test_a_parameter_with_no_edge_is_left_to_check_in_a_test_or_a_test_paths_fixture() -> None:
+    files = {
+        "tests/conftest.py": f"{CONFTEST}@pytest.fixture\ndef user(db):\n    return db\n",
+        "tests/helpers.py": "def helper(db):\n    return db\nf = lambda db: db\n",
+        "app/fixtures.py": "@pytest.fixture\ndef user(db):\n    return db\n",
+    }
+    labels, _ = _run(files, _ix(FIXTURE))
+    assert labels == {
+        ("tests/conftest.py", 2): "edit",
+        ("tests/conftest.py", 5): "weak_binding",
+        ("tests/conftest.py", 6): "weak_binding",
+    }
+
+
+def test_a_usefixtures_mark_on_a_class_or_a_module_is_left_to_check() -> None:
+    files = {
+        "tests/conftest.py": CONFTEST,
+        "tests/test_a.py": "pytestmark = pytest.mark.usefixtures('db')\n"
+        "@pytest.mark.usefixtures('db')\nclass TestA:\n    def test_a(self): pass\n",
+    }
+    hit = EdgeHit("fx", "t", "fixture_use", "treesitter", 1.0)
+    labels, _ = _run(files, _ix(FIXTURE, edges_at={("tests/test_a.py", 4): (hit,)}))
+    assert {k[1]: v for k, v in labels.items() if k[0] == "tests/test_a.py"} == {
+        1: "weak_binding",
+        2: "weak_binding",
+    }
+
+
+def test_a_fixture_named_by_its_decorator_renames_only_its_function() -> None:
+    files = {
+        "tests/conftest.py": '@pytest.fixture(name="db")\ndef db():\n    return 1\n',
+        "tests/test_a.py": "@pytest.mark.usefixtures('db')\ndef test_a(db):\n    assert db\n",
+    }
+    hit = EdgeHit("fx", "t", "fixture_use", "treesitter", 1.0)
+    labels, found = _run(files, _ix(FIXTURE, edges_at={("tests/test_a.py", 2): (hit,)}))
+    assert found.fixture_name == "db"
+    assert labels == {
+        ("tests/conftest.py", 1): "mention",
+        ("tests/conftest.py", 2): "edit",
+        ("tests/test_a.py", 1): "mention",
+    }
+
+
+def test_a_fixture_method_follows_its_edges_from_a_mark_and_a_parameter() -> None:
+    method = Def("tests.test_a::TestA::db", "db", "fixture", "tests/test_a.py", 2, 4, ("fx",))
+    source = (
+        "class TestA:\n"
+        "    @pytest.fixture\n"
+        "    def db(self):\n"
+        "        return 1\n"
+        "    @pytest.mark.usefixtures('db')\n"
+        "    def test_a(self): pass\n"
+        "    def test_b(self, db):\n"
+        "        assert db\n"
+    )
+    hit = EdgeHit("fx", "t", "fixture_use", "treesitter", 1.0)
+    edges = {("tests/test_a.py", 6): (hit,), ("tests/test_a.py", 7): (hit,)}
+    labels, found = _run({"tests/test_a.py": source}, _ix(method, edges_at=edges), owner="TestA")
+    assert found.scope == "member"
+    assert labels == {("tests/test_a.py", n): "edit" for n in (3, 5, 7, 8)}
+
+
+OWNER = Def("pkg.models::Owner", "Owner", "class", "pkg/models.py", 1, 9, ("own",))
+SAVE = Def("pkg.models::Owner::save", "save", "function", "pkg/models.py", 2, 3, ("t",))
+MEMBER_MODELS = (
+    "class Owner:\n"
+    "    def save(self):\n"
+    "        return self.save()\n"
+    "    @property\n"
+    "    def size(self): return 1\n"
+    "    alias = property(save)\n"
+    "class Sub(Owner):\n"
+    "    def go(self):\n"
+    "        return super().save(), self.save\n"
+    "    def legacy(self):\n"
+    "        return super(Sub, self).save()\n"
+    "    def past(self):\n"
+    "        return super(Owner, self).save()\n"  # the class after Owner in self's order
+)
+
+
+def _member(
+    use: str,
+    *,
+    family: Family | None = None,
+    files: Mapping[str, str] | None = None,
+    **kw: object,
+) -> dict[tuple[str, int], str]:
+    """A member target `Owner.save` used by app/use.py, beside `files`: every label."""
+    family = family or Family(
+        OWNER,
+        (replace(OWNER, qualified_name="pkg.models::Sub", name="Sub", start_line=7),),
+        (),
+        (),
+        (),
+        (),
+    )
+    ix = _ix(SAVE, family=family, includes=USES_MODELS, **kw)
+    sources = {"pkg/models.py": MEMBER_MODELS, "app/use.py": use, **(files or {})}
+    labels, found = _run(sources, ix, owner="Owner")
+    assert found.scope == "member" and found.owner == "Owner"
+    return labels
+
+
+def test_a_member_targets_definition_file() -> None:
+    labels = _member("")
+    assert labels == {
+        **{("pkg/models.py", n): "edit" for n in (2, 3, 6, 9, 11)},
+        ("pkg/models.py", 13): "dynamic_dispatch",
+    }
+
+
+@pytest.mark.parametrize(
+    ("use", "expected"),
+    [
+        ("from pkg.models import Owner\nOwner.save(x)\n", {2: "edit"}),
+        ("from pkg.models import Owner as O\nO.save(x)\n", {2: "edit"}),
+        ("import pkg.models\npkg.models.Owner.save(x)\n", {2: "edit"}),
+        ("from pkg.models import Owner\nx = Owner()\nx.save()\n", {3: "edit"}),
+        ("from pkg.models import Owner\nOwner().save()\n", {2: "edit"}),
+        (
+            "import pkg.models as m\nm.Owner(1).save()\nm.Owner.make().save()\n",
+            {2: "edit", 3: "dynamic_dispatch"},
+        ),
+        ("from pkg.models import Owner\ndef f(x: Owner):\n    x.save()\n", {3: "edit"}),
+        ("x = []\nx.save()\nclass Other: pass\n", {}),  # a builtin's member
+        # a receiver rebound to another type, or from a builtin to the owner, is untyped
+        (
+            "from pkg.models import Owner\nx = Owner()\nx = Other()\nx.save()\n",
+            {4: "dynamic_dispatch"},
+        ),
+        ("from pkg.models import Owner\nx = []\nx = Owner()\nx.save()\n", {4: "dynamic_dispatch"}),
+        # a class outside the family that does not define `save` may reach the owner's
+        # through a subclass deeper than the family reads
+        ("class Other: pass\nx = Other()\nx.save()\n", {3: "dynamic_dispatch"}),
+        # a mixin's `self.save()` may reach the owner's; a class with its own `save` does not
+        (
+            "class SaveMixin:\n    def persist(self):\n        return self.save()\n",
+            {3: "dynamic_dispatch"},
+        ),
+        (
+            "class Apart:\n    def save(self): pass\n    def go(self):\n        return self.save()\n",
+            {},
+        ),
+        ("def run(x):\n    x.save()\n", {2: "dynamic_dispatch"}),
+        (
+            'getattr(x, "save")\npatch("pkg.models.Owner.save")\n"save"\n',
+            {1: "name_in_string", 2: "edit", 3: "mention"},
+        ),
+        ("f(save=1)\n", {}),  # a method target: keyword arguments are another function's
+    ],
+)
+def test_a_member_targets_uses(use: str, expected: dict[int, str]) -> None:
+    labels = _member(use)
+    assert {k[1]: v for k, v in labels.items() if k[0] == "app/use.py"} == expected
+
+
+def test_a_member_on_another_class_that_defines_the_name_is_not_the_target() -> None:
+    other = Def("app.use::Other::save", "save", "function", "app/use.py", 2, 2, ("o",))
+    use = "class Other:\n    def save(self): pass\nx = Other()\nx.save()\n"
+    assert _member(use, same_name=(SAVE, other)) == _member("")
+    # a module-level function of the name makes its module no class that defines it
+    function = Def("util::save", "save", "function", "util.py", 1, 1, ("u",))
+    use = "class util:\n    pass\nx = util()\nx.save()\n"
+    assert _member(use, same_name=(SAVE, function))[("app/use.py", 4)] == "dynamic_dispatch"
+
+
+BASE_SAVE = Def("lib.base::Base::save", "save", "function", "lib/base.py", 2, 2, ("b",))
+NESTED_SAVE = Def("lib.base::outer::save", "save", "function", "lib/base.py", 2, 2, ("n",))
+
+
+@pytest.mark.parametrize(
+    ("other", "source", "use", "expected"),
+    [
+        # this file's `Base` defines no `save`, though lib/base.py's `Base` does
+        (
+            BASE_SAVE,
+            "class Base:\n    def save(self): pass\n",
+            "class Base:\n    def persist(self):\n        return self.save()\n"
+            "x = Base()\nx.save()\n",
+            {3: "dynamic_dispatch", 5: "dynamic_dispatch"},
+        ),
+        # an imported `Base` is matched by its name
+        (
+            BASE_SAVE,
+            "class Base:\n    def save(self): pass\n",
+            "from lib.base import Base\nx = Base()\nx.save()\n",
+            {},
+        ),
+        # a nested def's enclosing function is no class
+        (
+            NESTED_SAVE,
+            "def outer():\n    def save(): pass\n",
+            "from lib.base import outer\nx = outer()\nx.save()\n",
+            {3: "dynamic_dispatch"},
+        ),
+    ],
+)
+def test_a_class_that_defines_the_name_elsewhere_is_matched_by_its_file(
+    other: Def, source: str, use: str, expected: dict[int, str]
+) -> None:
+    labels = _member(use, files={"lib/base.py": source}, same_name=(SAVE, other))
+    assert {k[1]: v for k, v in labels.items() if k[0] == "app/use.py"} == expected
+
+
+@pytest.mark.parametrize(
+    ("hits", "expected"),
+    [
+        ((EdgeHit("t", "f", "calls", "scip", 1.0),), "edit"),
+        (
+            (EdgeHit("t", "f", "calls", "scip", 1.0), EdgeHit("o", "f", "calls", "scip", 1.0)),
+            "ambiguous_binding",
+        ),
+        ((EdgeHit("o", "f", "calls", "treesitter", 0.95),), None),
+        ((EdgeHit("t", "f", "calls", "treesitter", 0.5),), "weak_binding"),
+        ((EdgeHit("t", "f", "uses_type", "scip", 1.0),), "dynamic_dispatch"),
+    ],
+)
+def test_edges_decide_a_member_whose_receiver_the_parse_cannot_type(
+    hits: tuple[EdgeHit, ...], expected: str | None
+) -> None:
+    other = Def("x::Other::save", "save", "function", "x.py", 1, 1, ("o",))
+    labels = _member(
+        "def run(x):\n    x.save()\n", same_name=(SAVE, other), edges_at={("app/use.py", 2): hits}
+    )
+    assert labels.get(("app/use.py", 2)) == expected
+
+
+def test_an_override_family_and_an_external_base_are_reported() -> None:
+    elsewhere = Def("lib::Base::save", "save", "function", "lib.py", 4, 4, ("b",))
+    family = Family(OWNER, (), (), ("Remote", "object"), (), (elsewhere,))
+    labels = _member("", family=family)
+    assert labels[("pkg/models.py", 3)] == "override_family"  # self.save in the owner
+    assert labels[("lib.py", 4)] == "override_family"
+    assert labels[("pkg/models.py", 2)] == "edit+external_base"
+    allowed = _member("", family=Family(OWNER, (), (), ("object", "abc.ABC"), (), ()))
+    assert "external_base" not in allowed.values()
+
+
+def test_a_field_set_by_keyword_is_left_to_check() -> None:
+    field = Def("pkg.models::Owner::size", "size", "field", "pkg/models.py", 2, 2, ("t",))
+    files = {"pkg/models.py": "class Owner:\n    size = 0\n", "app/use.py": "Owner(size=1)\n"}
+    labels, _ = _run(files, _ix(field, family=Family(OWNER, (), (), (), (), ())), owner="Owner")
+    assert labels == {("pkg/models.py", 2): "edit", ("app/use.py", 1): "keyword_argument"}
+
+
+def test_an_instance_attribute_is_placed_at_its_self_assignment() -> None:
+    field = Def("pkg.models::Owner::size", "size", "field", "pkg/models.py", 3, 3, ("t",))
+    source = "class Owner:\n    def __init__(self):\n        self.size = 0\n    def n(self):\n        return self.size\n"
+    labels, found = _run(
+        {"pkg/models.py": source},
+        _ix(field, family=Family(OWNER, (), (), (), (), ())),
+        owner="Owner",
+    )
+    assert found.variables == frozenset()
+    assert labels == {("pkg/models.py", 3): "edit", ("pkg/models.py", 5): "edit"}
+
+
+def test_a_nested_target_is_renamed_in_its_own_file_only() -> None:
+    inner = Def("pkg.m::outer::Foo", "Foo", "function", "pkg/m.py", 2, 3, ("t",))
+    files = {
+        "pkg/m.py": "def outer():\n    def Foo(): pass\n    return Foo()  # Foo\nFoo = 1\n",
+        "app/use.py": "from pkg.m import Foo\nFoo()  # Foo\n",
+    }
+    labels, found = _run(files, _ix(inner))
+    assert found.scope == "nested"
+    assert labels == {
+        ("pkg/m.py", 2): "edit",
+        ("pkg/m.py", 3): "edit+mention",
+        ("app/use.py", 2): "mention",
+    }
+    # another file that could not be read cannot name it either
+    facts = _parse(files, ("Foo", "Bar"))
+    facts["big.py"] = failed_facts("big.py", "b", "python", ("Foo", "Bar"), "too_large")
+    modules = module_set("Foo", {inner.path}, facts, {}, {})
+    assert bind(found, _ix(inner), facts, facts.keys(), {}, modules, "Bar").unresolved == []
+
+
+def test_no_declaration_in_the_definition_file_is_no_placement() -> None:
+    facts = _parse({"pkg/models.py": "Foo = 1\n"}, ("Foo", "Bar"))
+    assert place(_ix(FOO), facts) is None
+
+
+# Hand-built facts for the roles only the JavaScript walker writes.
+
+_SCOPE = Scope(0, "module", -1, 0, 0, 1, "", -1, "", False, False, (), False)
+_VAR = Variable(0, "Foo", 0, ("const",), (0,), (), "", False, False, False, "")
+_OCC = Occ(1, 0, 3, "Foo", "decl", 0, 0, "", -1, False, "", "", 0)
+TS_FOO = Def("src.m::Foo", "Foo", "const", "src/m.ts", 1, 1, ("t",))
+NO_MODULES = ModuleSet(
+    frozenset(), frozenset(), frozenset(), frozenset(), frozenset(), frozenset(), ()
+)
+
+
+def _js_sites(
+    occs: list[Occ],
+    *,
+    target: Def = TS_FOO,
+    family: Family | None = None,
+    modules: ModuleSet = NO_MODULES,
+    scopes: tuple[Scope, ...] = (_SCOPE,),
+    variables: tuple[Variable, ...] = (_VAR,),
+) -> Sites:
+    """`target`, declared by the first occurrence of `src/m.ts`, bound over `occs`."""
+    ff = FileFacts(
+        "src/m.ts",
+        "b",
+        "typescript",
+        ("Foo", "Bar"),
+        "ok",
+        False,
+        scopes,
+        variables,
+        tuple(occs),
+        (),
+        (),
+    )
+    ix = _ix(target, family=family)
+    found = place(ix, {"src/m.ts": ff})
+    assert found is not None
+    return bind(found, ix, {"src/m.ts": ff}, {"src/m.ts"}, {}, modules, "Bar")
+
+
+def _js(occs: list[Occ], **kw: Any) -> dict[int, str]:
+    """Line -> its label, from `_js_sites`."""
+    return {line: v for (_, line), v in _labels(_js_sites(occs, **kw)).items()}
+
+
+def test_javascript_roles() -> None:
+    shorthand = replace(_OCC, line=2, role="shorthand")
+    commonjs = replace(_OCC, line=3, role="commonjs", var=-1)
+    key = replace(_OCC, line=4, role="key", var=-1)
+    occs = [_OCC, shorthand, commonjs, key]
+    assert _js(occs) == {1: "edit", 2: "edit", 3: "commonjs_module"}
+    assert _js_sites(occs).edits["src/m.ts"][1] == (2, 0, 3, "Foo: Bar")  # the object key stays
+
+
+def test_a_re_export_is_renamed_when_it_re_exports_the_target() -> None:
+    reexport = replace(_OCC, line=2, role="reexport_spec", var=-1, spec="./m")
+    marked = replace(NO_MODULES, reexports=frozenset({("src/m.ts", 1)}))
+    assert _js([_OCC, reexport], modules=marked) == {1: "edit", 2: "edit"}
+    assert _js([_OCC, reexport]) == {1: "edit"}  # another module's
+
+
+SHAPE = Scope(1, "class", 0, 0, 0, 1, "Shape", -1, "", False, False, (), False)
+AREA = Def("src.m::Shape::area", "area", "property", "src/m.ts", 2, 2, ("t",))
+
+
+@pytest.mark.parametrize(
+    ("kind", "expected"),
+    [("interface", {2: "edit", 3: "structural_member"}), ("class", {2: "edit"})],
+)
+def test_an_object_key_may_implement_an_interfaces_member(
+    kind: str, expected: dict[int, str]
+) -> None:
+    decl = replace(_OCC, line=2, name="area", scope=1)
+    key = replace(_OCC, line=3, name="area", role="key", var=-1)
+    owner = Def("src.m::Shape", "Shape", kind, "src/m.ts", 1, 3, ("s",))
+    labels = _js(
+        [decl, key],
+        target=AREA,
+        family=Family(owner, (), (), (), (), ()),
+        scopes=(_SCOPE, SHAPE),
+        variables=(replace(_VAR, name="area", scope=1, kinds=("member",)),),
+    )
+    assert labels == expected
+
+
+def test_this_reaches_the_method_through_arrow_functions_only() -> None:
+    method = Scope(2, "function", 1, 0, 0, 2, "save", 0, "this", False, False, (), False)
+    arrow = Scope(3, "function", 2, 0, 0, 3, "", -1, "", True, False, (), False)
+    function = Scope(4, "function", 2, 0, 0, 4, "", -1, "", False, False, (), False)
+    owner = Def("src.m::Owner", "Owner", "class", "src/m.ts", 1, 5, ("own",))
+    this = replace(_OCC, name="save", role="member", var=-1, receiver="this")
+    labels = _js(
+        [
+            replace(_OCC, line=2, name="save", scope=1),
+            replace(this, line=3, scope=3),
+            replace(this, line=4, scope=4),
+        ],
+        target=Def("src.m::Owner::save", "save", "method", "src/m.ts", 2, 4, ("t",)),
+        family=Family(owner, (), (), (), (), ()),
+        scopes=(_SCOPE, replace(SHAPE, owner="Owner"), method, arrow, function),
+        variables=(replace(_VAR, name="save", scope=1, kinds=("member",)),),
+    )
+    assert labels == {2: "edit", 3: "edit", 4: "dynamic_dispatch"}
+
+
+def test_a_name_both_a_type_and_a_value_declare_or_a_dynamic_scope_keeps_the_file() -> None:
+    typed = replace(_VAR, id=1, kinds=("interface",), decls=(1,), type_only=True)
+    valued = replace(_VAR, value_only=True)
+    rebound = _js([_OCC, replace(_OCC, line=2, var=1)], variables=(valued, typed))
+    assert rebound == {1: "rebound_name"}  # line 2 reads the type, another variable
+    inner = Scope(1, "function", 0, 0, 0, 2, "f", -1, "", False, True, (), False)
+    dynamic = _js([_OCC, replace(_OCC, line=2, role="ref", scope=1)], scopes=(_SCOPE, inner))
+    assert dynamic == {1: "file_not_edited", 2: "dynamic_scope"}
