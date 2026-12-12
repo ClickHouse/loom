@@ -527,7 +527,7 @@
    "has_first_pass_hook": false,
    "idle_interval_seconds": 300,
    "interval_seconds": 60,
-   "max_pass_seconds": null,
+   "max_pass_seconds": 0.0,
    "name": "entity_extractor",
    "owned_tables": [],
    "pass_callable": {
@@ -1540,7 +1540,7 @@
    "has_first_pass_hook": false,
    "idle_interval_seconds": 300,
    "interval_seconds": 60,
-   "max_pass_seconds": null,
+   "max_pass_seconds": 0.0,
    "name": "entity_extractor",
    "owned_tables": [],
    "pass_callable": {
@@ -2601,7 +2601,7 @@
    "has_first_pass_hook": false,
    "idle_interval_seconds": 300,
    "interval_seconds": 60,
-   "max_pass_seconds": null,
+   "max_pass_seconds": 0.0,
    "name": "entity_extractor",
    "owned_tables": [],
    "pass_callable": {
@@ -3646,7 +3646,7 @@
    "has_first_pass_hook": false,
    "idle_interval_seconds": 300,
    "interval_seconds": 60,
-   "max_pass_seconds": null,
+   "max_pass_seconds": 0.0,
    "name": "entity_extractor",
    "owned_tables": [],
    "pass_callable": {

@@ -100,6 +100,12 @@ CASES: list[tuple[str, str, str, frozenset[str]]] = [
         frozenset(),
     ),
     (
+        "server.code.store.index.rows",
+        "CODE_CONTRACT_FACETS_COLS",
+        "loom.code_contract_facets",
+        frozenset(),
+    ),
+    (
         "server.code.store.coverage_watches",
         "WATCH_COLS",
         "loom.code_coverage_watches",

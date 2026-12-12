@@ -116,6 +116,7 @@ const OLD = BLOCK.replace("## Loom", "## Loom (older)");
 
 test("withBlock appends once, replaces in place and keeps the rest of the file byte for byte", () => {
   assert.equal(withBlock("", BLOCK), `${BLOCK}\n`);
+  assert.equal(withBlock("\uFEFF", BLOCK), `\uFEFF${BLOCK}\n`, "a byte order mark alone is an empty file");
   assert.equal(withBlock("# Rules\n", BLOCK), `# Rules\n\n${BLOCK}\n`);
   assert.equal(withBlock("# Rules", BLOCK), `# Rules\n\n${BLOCK}\n`);
   assert.equal(withBlock("# Rules\n\n", BLOCK), `# Rules\n\n${BLOCK}\n`);
@@ -139,7 +140,7 @@ test("a file with CRLF line endings keeps them: the block is written with the fi
 });
 
 test("withoutBlock undoes withBlock", () => {
-  for (const original of ["", "# Rules\n", "# Rules\n\ntext\n", "# Rules\r\n"]) {
+  for (const original of ["", "\uFEFF", "# Rules\n", "# Rules\n\ntext\n", "# Rules\r\n", "\uFEFF# Rules\n"]) {
     assert.equal(withoutBlock(withBlock(original, BLOCK)), original);
   }
   // The text comes back whole; a file that ended with no newline, or with a blank line, ends with one.
@@ -148,6 +149,64 @@ test("withoutBlock undoes withBlock", () => {
   assert.equal(withoutBlock(`# Rules\n\n${BLOCK}\n\n## After\n`), "# Rules\n\n## After\n");
   assert.equal(withoutBlock(`${BLOCK}\n\n## After\n`), "## After\n");
   assert.equal(withoutBlock("# Rules\n"), "# Rules\n", "no block: unchanged");
+  assert.equal(withoutBlock(`\uFEFF${BLOCK}\n\n## After\n`), "\uFEFF## After\n", "a byte order mark is no text above");
+});
+
+/** A block `loom instructions sync` generated: setup writes nothing below it. */
+const SYNC = [
+  "<!-- loom-sync: generated from AGENTS.md (sha256:3f2a9c1e7b4d); edit AGENTS.md, then run loom instructions sync -->",
+  "# Repository rules",
+  "",
+  "Use tabs here.",
+  "<!-- loom-sync: end -->",
+].join("\n");
+
+test("withBlock puts a missing block above a block loom instructions sync generated, and withoutBlock undoes it", () => {
+  const crlf = (t) => t.replaceAll("\n", "\r\n");
+  const cases = [
+    [`# Rules\n\n${SYNC}\n`, `# Rules\n\n${BLOCK}\n\n${SYNC}\n`],
+    [`${SYNC}\n`, `${BLOCK}\n\n${SYNC}\n`],
+    [crlf(`# Rules\n\n${SYNC}\n`), crlf(`# Rules\n\n${BLOCK}\n\n${SYNC}\n`)],
+    [`\uFEFF${SYNC}\n`, `\uFEFF${BLOCK}\n\n${SYNC}\n`],
+  ];
+  for (const [original, written] of cases) {
+    assert.equal(withBlock(original, BLOCK), written);
+    assert.equal(withBlock(written, BLOCK), written, "a second write changes nothing");
+    assert.equal(withoutBlock(written), original);
+  }
+  // A blank line parts the two blocks and the text above them; the one above stays after a removal.
+  assert.equal(withBlock(`# Rules\n${SYNC}\n`, BLOCK), `# Rules\n\n${BLOCK}\n\n${SYNC}\n`);
+  assert.equal(withoutBlock(withBlock(`# Rules\n${SYNC}\n`, BLOCK)), `# Rules\n\n${SYNC}\n`);
+  // A block below the generated one, where an older plugin put it, is replaced where it is.
+  assert.equal(withBlock(`# Rules\n\n${SYNC}\n\n${OLD}\n`, BLOCK), `# Rules\n\n${SYNC}\n\n${BLOCK}\n`);
+  // A header line inside a code fence counts, as the sync command counts it.
+  const fenced = (t) => `# Rules\n\n\`\`\`md\n${t}\n\`\`\`\n`;
+  assert.equal(withBlock(fenced(SYNC), BLOCK), fenced(`\n${BLOCK}\n\n${SYNC}`));
+  // A header with no end after it is no generated block: the sync command calls that file malformed.
+  const [header, end] = [SYNC.split("\n")[0], SYNC.split("\n").at(-1)];
+  assert.equal(withBlock(fenced(header), BLOCK), `${fenced(header)}\n${BLOCK}\n`);
+  // Nor is a header with placeholders, as a fenced example of the format has: the sync command finds no header.
+  const placeholder = header.replace("AGENTS.md (sha256:3f2a9c1e7b4d)", "{source} (sha256:{digest})");
+  const example = fenced(`${placeholder}\n${end}`);
+  assert.equal(withBlock(example, BLOCK), `${example}\n${BLOCK}\n`);
+  // Nor is a header that follows text on its line: a line starts only after a line feed.
+  for (const midLine of [`Sync writes ${SYNC}\n`, `# Rules\r${SYNC}\n`, `# Rules\u2028${SYNC}\n`]) {
+    assert.equal(withBlock(midLine, BLOCK), `${midLine}\n${BLOCK}\n`);
+  }
+  // Nor is a header whose source holds a character that Python's or JavaScript's `\s` holds.
+  for (const space of ["\x1c", "\x85", "\uFEFF"]) {
+    const spaced = `${SYNC.replace("from AGENTS.md", `from AGENTS${space}.md`)}\n`;
+    assert.equal(withBlock(spaced, BLOCK), `${spaced}\n${BLOCK}\n`);
+  }
+  // Nor is a block in a file with a second header or a second end, or a header line that holds the end:
+  // the sync command calls each file malformed, and setup writes nothing into a quote of the header.
+  for (const malformed of [
+    `${fenced(header)}\n${SYNC}\n`,
+    `Sync ends with \`${end}\`.\n\n${SYNC}\n`,
+    `${header} ${end}\n`,
+  ]) {
+    assert.equal(withBlock(malformed, BLOCK), `${malformed}\n${BLOCK}\n`);
+  }
 });
 
 test("blockState tells the current block from an older one and from none", () => {
@@ -381,6 +440,19 @@ test("applyInstructions creates, leaves, updates and removes; a file it emptied 
   assert.equal(fs.readFileSync(file, "utf8"), `# House rules\n\nUse tabs.\n\n${BLOCK}\n`);
   applyInstructions(root, { ...opts, remove: true });
   assert.equal(fs.readFileSync(file, "utf8"), "# House rules\n\nUse tabs.\n");
+});
+
+test("applyInstructions writes the block above the generated block of a CLAUDE.md", () => {
+  const root = scratch();
+  const file = path.join(root, "CLAUDE.md");
+  const opts = { client: "claude-code" };
+  const original = `# House rules\n\nUse tabs.\n\n${SYNC}\n`;
+  fs.writeFileSync(file, original);
+  assert.deepEqual(applyInstructions(root, opts), { file, action: "written" });
+  assert.equal(fs.readFileSync(file, "utf8"), `# House rules\n\nUse tabs.\n\n${BLOCK}\n\n${SYNC}\n`);
+  assert.equal(applyInstructions(root, opts).action, "unchanged");
+  assert.deepEqual(applyInstructions(root, { ...opts, remove: true }), { file, action: "removed" });
+  assert.equal(fs.readFileSync(file, "utf8"), original);
 });
 
 const RULES = "# Repository rules\n\nUse tabs here.\n";

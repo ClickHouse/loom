@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from server.code.app.index.ingest import tombstone_file
 from server.code.app.index.round_reads import RoundReads
 from server.settings import settings
 
@@ -56,6 +57,10 @@ class _Repo:
         self.calls.append(f"live_chunk_index_for_paths:{','.join(sorted(paths))}")
         return {p: list(self.live.get(p, [])) for p in paths}
 
+    async def live_contracts_for_paths(self, org: str, ns: str, paths: list[str]) -> Any:
+        self.calls.append(f"live_contracts_for_paths:{','.join(sorted(paths))}")
+        return {p: [] for p in paths}
+
     async def live_files_for_paths(self, org: str, ns: str, paths: list[str]) -> Any:
         self.calls.append(f"live_files_for_paths:{','.join(sorted(paths))}")
         return {p: [] for p in paths}
@@ -65,6 +70,10 @@ class _Repo:
     ) -> Any:
         self.calls.append(f"live_chunks_for_path:{path}")
         return [{"path": path}]
+
+    async def live_contracts_for_path(self, org: str, ns: str, path: str) -> Any:
+        self.calls.append(f"live_contracts_for_path:{path}")
+        return []
 
     async def live_files_for_path(self, org: str, ns: str, path: str) -> Any:
         self.calls.append(f"live_files_for_path:{path}")
@@ -112,21 +121,40 @@ SOURCES = {"a.py": b"X = 1\n", "b.py": b"Y = 2\n", "logo.png": PNG}
 
 
 def test_a_refused_path_is_tombstoned_from_the_rounds_reads() -> None:
-    async def go() -> tuple[_Repo, list[Any]]:
+    async def go() -> tuple[_Repo, RoundReads]:
         repo = _Repo()
         reads = RoundReads(repo, ORG, NS)
         await reads.prefetch(SOURCES, embedding_model=MODEL)
-        return repo, [
-            await reads.live_chunks_for_path(ORG, NS, "logo.png", MODEL, with_embedding=True),
-            await reads.live_files_for_path(ORG, NS, "logo.png"),
-        ]
+        await tombstone_file(reads, ORG, NS, path="logo.png", embedding_model=MODEL)
+        return repo, reads
+
+    repo, reads = asyncio.run(go())
+    # the refused path alone
+    assert "live_contracts_for_paths:logo.png" in repo.calls
+    assert "live_files_for_paths:logo.png" in repo.calls
+    per_path = ("live_chunks_for_path:", "live_contracts_for_path:", "live_files_for_path:")
+    assert not [c for c in repo.calls if c.startswith(per_path)]
+    assert reads.misses == 0
+
+
+def test_the_refused_paths_contract_rows_join_those_the_round_holds() -> None:
+    """The refused paths' contract read adds to the rows `_read_live_rows` holds for the
+    parsed paths, so neither is read per path."""
+    held = [{"path": "a.py", "facet_kind": "pkg_import"}]
+
+    async def go() -> tuple[_Repo, list[Any]]:
+        repo = _Repo()
+        reads = RoundReads(repo, ORG, NS)
+        reads.parsed, reads._contracts = {"a.py": None}, {"a.py": held}
+        await reads._prefetch_chunk_rows(
+            ["a.py", "logo.png"], MODEL, edges_only=False, reuse_from=""
+        )
+        return repo, [await reads.live_contracts_for_path(ORG, NS, p) for p in ("a.py", "logo.png")]
 
     repo, answers = asyncio.run(go())
-    assert answers == [[], []]
-    assert "live_files_for_paths:logo.png" in repo.calls  # the refused path alone
-    assert not [
-        c for c in repo.calls if c.startswith(("live_chunks_for_path:", "live_files_for_path:"))
-    ]
+    assert answers == [held, []]
+    assert "live_contracts_for_paths:logo.png" in repo.calls
+    assert not [c for c in repo.calls if c.startswith("live_contracts_for_path:")]
 
 
 def test_a_path_with_live_chunks_still_reads_them_to_tombstone() -> None:

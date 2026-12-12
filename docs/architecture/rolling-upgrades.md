@@ -4203,13 +4203,27 @@ full stop covers it.
      `tests/unit/test_sdk_example_knowledge_factory.py` the example's failed check; the
      mixed-version gate does not check this rule.
 
-214. **A report names versions** (migration `202_run_used_versions.sql`): nothing is
+214. **Contract facets** (`loom.code_contract_facets`, migration
+     `202_code_contract_facets.sql`): N-1 neither reads nor writes the table (rule 1),
+     and N writes no contract kind into `loom.code_test_facets`, so no reader of N-1
+     sees one. The release carries a migration, so an N replica takes the worker lease
+     (rule 6) and only N's ingest changes the rows. N tombstones a file's contract rows
+     when it deletes the file, the old path of a rename included, before the file row.
+     After a rollback, N-1's file delete leaves those rows live at a path that no longer
+     exists. A namespace erasure or repository retire that N-1 runs purges the table
+     too: `code_index.purge` reads the code tables from `system.columns` at run time.
+     `tests/unit/test_contract_facets_table.py` checks that no contract kind is a
+     `code.tests_for` kind or a closest-test weight, and
+     `tests/unit/test_code_tombstone_file.py` the delete step; the mixed-version gate does
+     not check this rule.
+
+215. **A report names versions** (migration `203_run_used_versions.sql`): nothing is
      gated. N-1 serves a `run.complete` that carries `used_versions`: it stores the keys,
      ignores the versions and names the field in `ignored_args`. Its argument check has
      no close field for the name, so the call is not refused as a misspelling of
      `memories_used`. The Python run scope's close is such a call.
 
-215. **A run row N-1 writes again stores no versions** (no further migration): the run
+216. **A run row N-1 writes again stores no versions** (no further migration): the run
      ledger is rewritten whole on a grade, a `run.begin` sent again and a close, and it
      is not among the tables whose unknown columns are carried, so N-1's write leaves
      `used_versions` at its default. `run.reliance` on N then reads the item `reported`
@@ -4254,8 +4268,8 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   know the field, which stores the keys and names the field in `ignored_args`, from the
   op and from the Python run scope; a run this build closes with the version it was
   served reads `reported_and_served`, and after a grade by such a base build reads
-  `reported` with an empty `reported_version` (`reported_versions_across`, rules 214 and
-  215; what the run reads is skipped where the base build has no receipt table);
+  `reported` with an empty `reported_version` (`reported_versions_across`, rules 215 and
+  216; what the run reads is skipped where the base build has no receipt table);
 - a promote by each build, and a demote by the base build, are in the history of shared
   copies: after each, this build states where that history starts and lists no gap of
   the shared copies with a count (`shared_history_across`, rule 158);
