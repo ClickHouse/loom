@@ -4,6 +4,14 @@
 import { post } from "../api";
 import type { RequestOpts } from "../api";
 
+/** The bounds of code.repo_group.set as the server holds them
+ *  (tests/unit/test_dashboard_offset_limits.py keeps them equal): the name, the members and
+ *  the description. */
+export const GROUP_NAME_PATTERN = "^[a-z0-9][a-z0-9-]{0,62}$";
+export const MIN_GROUP_MEMBERS = 2;
+export const MAX_GROUP_MEMBERS = 16;
+export const GROUP_DESCRIPTION_MAX = 280;
+
 /** A repository group as one caller sees it. */
 export interface RepoGroup {
   repo_group: string;

@@ -1,0 +1,258 @@
+/**
+ * The org's repository groups on the Repositories page, between the repository list and the
+ * trackers: each group with its members, where a member the caller cannot read offers Join
+ * or Request access through the page's own join dialog, and, for a maintainer of every
+ * member, Edit and Delete. It reads the groups on mount and after each write, never on a
+ * poll; each member's standing is the page's `code.repos` row for it (lib/repoGroups.ts).
+ */
+import { lazy, memo, Suspense, useMemo, useState } from "react";
+import { Button } from "@clickhouse/click-ui/Button";
+import { Link } from "@clickhouse/click-ui/Link";
+import type { CodeRepoSummary } from "../../api";
+import { deleteRepoGroup, listRepoGroups, MIN_GROUP_MEMBERS, type RepoGroup } from "../../api/repoGroups";
+import { confirmAction } from "../../components/ConfirmDialog";
+import { toast, toastError } from "../../components/Toast";
+import { Chip, ListRow, Loading, SectionHeading, Unavailable } from "../../components/ui";
+import { ListState } from "../../components/ui/ListState";
+import { RowMenu } from "../../components/ui/RowMenu";
+import { errorLine } from "../../lib/errorWords";
+import { useAbortableEffect } from "../../lib/hooks";
+import { isOpAbsent } from "../../lib/opAbsent";
+import { changeReason, memberViews, repositories, type MemberView, type ReposByNamespace } from "../../lib/repoGroups";
+import { useStore } from "../../lib/state";
+import { type ShowMoreRows, useShowMore } from "../../lib/useShowMore";
+
+// The dialog loads on its first open.
+const RepoGroupDialog = lazy(() => import("./RepoGroupDialog").then((m) => ({ default: m.RepoGroupDialog })));
+
+/** The role a join asks for: reader, or maintainer. */
+export type JoinRole = "viewer" | "admin";
+
+const FIRST_SHOWN = 10;
+
+const ROWS: ShowMoreRows<RepoGroup> = {
+  key: (g) => g.repo_group,
+  rows: (list) =>
+    [...(list?.querySelectorAll<HTMLElement>("li[data-group]") ?? [])].map((li) => [
+      li.dataset.group ?? "",
+      li.querySelector<HTMLElement>("button") ?? li,
+    ]),
+};
+
+export const RepoGroupsPanel = memo(function RepoGroupsPanel({
+  org,
+  repos,
+  onRequest,
+}: {
+  org: string;
+  /** Every `code.repos` row the caller may see, readable or request-only. */
+  repos: CodeRepoSummary[];
+  /** Opens the page's join dialog for a branch, as a reader or to maintain it. */
+  onRequest: (row: CodeRepoSummary, role: JoinRole) => void;
+}) {
+  const delegated = useStore((s) => !!s.whoami?.delegated);
+  const [groups, setGroups] = useState<RepoGroup[] | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const [reads, setReads] = useState(0);
+  // The dialog: a group to edit, or null to create one.
+  const [editing, setEditing] = useState<{ group: RepoGroup | null } | null>(null);
+  const reread = () => setReads((n) => n + 1);
+
+  useAbortableEffect(
+    async (signal, live) => {
+      try {
+        const rows = await listRepoGroups(org, "", { signal });
+        if (!live()) return;
+        setGroups(rows);
+        setError(null);
+      } catch (e) {
+        if (live()) setError(e);
+      }
+    },
+    [org, reads],
+  );
+
+  const byNs = useMemo<ReposByNamespace>(() => new Map(repos.map((r) => [r.namespace, r])), [repos]);
+  const taken = useMemo(() => new Set((groups ?? []).map((g) => g.repo_group)), [groups]);
+  const { shown, list, moreLabel, showMore } = useShowMore(groups ?? [], FIRST_SHOWN, ROWS);
+  const maintained = repos.filter((r) => r.readable !== false && r.my_role === "admin").length;
+
+  const remove = async (name: string) => {
+    if (
+      !(await confirmAction({
+        title: `Delete the group ${name}?`,
+        message: "Agents can no longer search or trace across it. The repositories and their indexes stay as they are.",
+        confirmLabel: "Delete group",
+        danger: true,
+      }))
+    )
+      return;
+    try {
+      await deleteRepoGroup(org, name);
+      toast(`Deleted ${name}`, "ok");
+    } catch (e) {
+      toastError(`Couldn't delete ${name}`, e);
+    }
+    reread();
+  };
+
+  const newGroup = (
+    <Unavailable reason={maintained < MIN_GROUP_MEMBERS ? "A group needs two branches you maintain." : null}>
+      <Button type="secondary" htmlType="button" iconLeft="plus" onClick={() => setEditing({ group: null })}>
+        New group
+      </Button>
+    </Unavailable>
+  );
+  const absent = isOpAbsent(error);
+
+  return (
+    <section aria-labelledby="repo-groups-heading" className="mt-8">
+      <div className="flex flex-wrap items-end justify-between gap-3 mb-3">
+        <div className="min-w-0">
+          <SectionHeading level={2} id="repo-groups-heading" label="Repository groups" />
+          <p className="text-xs text-text-muted max-w-2xl">
+            Branches of several repositories that agents read together: a search or a caller lookup on a group reads
+            every member, and callers of a route or contract one member serves show up from the others.
+          </p>
+        </div>
+        {!absent && !!groups?.length && newGroup}
+      </div>
+      {absent ? (
+        <p className="m-0 text-sm text-text-muted">This server does not serve repository groups yet.</p>
+      ) : groups === null ? (
+        error ? (
+          <ListState kind="error" things="repository groups" error={error} onRetry={reread} />
+        ) : (
+          <Loading layout="inline" label="Loading the repository groups" />
+        )
+      ) : (
+        <>
+          {error !== null && (
+            <p className="mb-2 text-xs text-text-muted" role="status">
+              {`Showing the last read; couldn't refresh the repository groups: ${errorLine(error, { read: true })}`}
+            </p>
+          )}
+          {groups.length === 0 ? (
+            <div className="rounded-lg border border-dashed border-border p-4 text-sm text-text-muted flex flex-wrap items-center gap-3">
+              <span className="min-w-0 flex-1">
+                No repository group yet. A maintainer of several repositories groups them so agents can search and trace
+                calls across them.
+              </span>
+              {newGroup}
+            </div>
+          ) : (
+            <ul ref={list} className="space-y-2" aria-label="Repository groups">
+              {shown.map((g) => (
+                <GroupRow
+                  key={g.repo_group}
+                  g={g}
+                  views={memberViews(g, byNs, delegated)}
+                  reason={changeReason(g, byNs)}
+                  onRequest={onRequest}
+                  onEdit={() => setEditing({ group: g })}
+                  onDelete={() => void remove(g.repo_group)}
+                />
+              ))}
+            </ul>
+          )}
+          {moreLabel && (
+            <Link component="button" type="button" size="sm" onClick={showMore}>
+              {moreLabel}
+            </Link>
+          )}
+        </>
+      )}
+      {editing && (
+        <Suspense fallback={null}>
+          <RepoGroupDialog
+            org={org}
+            repos={repos}
+            group={editing.group}
+            taken={taken}
+            onClose={() => setEditing(null)}
+            onSaved={() => {
+              setEditing(null);
+              reread();
+            }}
+            onStale={reread}
+            onRequestMaintainer={(row) => onRequest(row, "admin")}
+          />
+        </Suspense>
+      )}
+    </section>
+  );
+});
+
+function GroupRow({
+  g,
+  views,
+  reason,
+  onRequest,
+  onEdit,
+  onDelete,
+}: {
+  g: RepoGroup;
+  views: MemberView[];
+  /** Why Edit and Delete are unavailable, or null. */
+  reason: string | null;
+  onRequest: (row: CodeRepoSummary, role: JoinRole) => void;
+  onEdit: () => void;
+  onDelete: () => void;
+}) {
+  return (
+    <li data-group={g.repo_group}>
+      <ListRow
+        trailing={
+          <RowMenu
+            name={g.repo_group}
+            items={[
+              { label: "Edit", icon: "pencil", onSelect: onEdit, reason },
+              { label: "Delete", icon: "trash", danger: true, onSelect: onDelete, reason },
+            ]}
+          />
+        }
+      >
+        <div className="font-mono text-xs break-all">{g.repo_group}</div>
+        {g.description && <p className="m-0 mt-0.5 text-sm break-words">{g.description}</p>}
+        <ul className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1.5" aria-label={`Members of ${g.repo_group}`}>
+          {views.map((v) => (
+            <li key={v.namespace} className="min-w-0 max-w-full">
+              <Member v={v} onRequest={onRequest} />
+            </li>
+          ))}
+          {g.hidden_members > 0 && (
+            <li className="text-xs text-text-muted">{`and ${repositories(g.hidden_members)} you cannot see`}</li>
+          )}
+        </ul>
+      </ListRow>
+    </li>
+  );
+}
+
+/** A member: a chip when the caller reads it; else its label and what the caller can do. */
+function Member({ v, onRequest }: { v: MemberView; onRequest: (row: CodeRepoSummary, role: JoinRole) => void }) {
+  if (v.readable) return <Chip label={v.label} />;
+  if (!v.row) return <span className="font-mono text-xs break-all">{v.namespace}</span>;
+  const row = v.row;
+  const verb = v.state === "open" ? "Join" : v.state === "approval" ? "Request access" : null;
+  const note =
+    v.state === "pending" ? "requested" : v.state === "closed" ? "closed to new readers" : "joined, not readable";
+  return (
+    <span className="inline-flex flex-wrap items-center gap-x-1.5 text-xs">
+      <span className="break-words">{v.label}</span>
+      {verb ? (
+        <Link
+          component="button"
+          type="button"
+          size="sm"
+          aria-label={`${verb}: ${v.label}`}
+          onClick={() => onRequest(row, "viewer")}
+        >
+          {verb}
+        </Link>
+      ) : (
+        <span className="text-text-muted">{note}</span>
+      )}
+    </span>
+  );
+}

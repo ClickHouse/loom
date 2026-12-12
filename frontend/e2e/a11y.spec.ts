@@ -1,6 +1,14 @@
 import { expect, test, type Page } from "@playwright/test";
 import { violations } from "./axe";
-import { boxOf, HEALTH_WARNING, installApi, MIN_TARGET_PX, ROUTES } from "./fixtures";
+import {
+  boxOf,
+  codeReposFixture,
+  HEALTH_WARNING,
+  installApi,
+  MIN_TARGET_PX,
+  repoGroupsFixture,
+  ROUTES,
+} from "./fixtures";
 
 // axe-core on the rendered dashboard (e2e/axe.ts): every route at desktop and phone width,
 // and the shell's dialog and menu open. Any violation fails. Contrast is only measurable
@@ -502,6 +510,26 @@ test.describe("open overlays", () => {
     await page.keyboard.press("Escape");
     await page.getByRole("button", { name: "New collection" }).click();
     await expect(page.getByRole("dialog", { name: "New collection" })).toBeVisible();
+    expect(await violations(page)).toEqual([]);
+  });
+
+  test("the Repositories page's groups, a group's menu and the New group dialog", async ({ page }) => {
+    // The caller maintains the trunk and 25.8, so it may group them.
+    const repos = codeReposFixture().map((r) =>
+      r.branch === "25.7" ? r : { ...r, my_status: "member" as const, my_role: "admin" as const },
+    );
+    await installApi(page, { codeRepos: repos, repoGroups: repoGroupsFixture() });
+    await page.goto("/repositories");
+    const groups = page.getByRole("region", { name: "Repository groups" });
+    await expect(groups.getByRole("button", { name: "Request access: ClickHouse/ClickHouse @ 25.7" })).toBeVisible();
+    await expect(groups.getByText("and 1 repository you cannot see")).toBeVisible();
+    expect(await violations(page)).toEqual([]);
+    await groups.getByRole("button", { name: "Actions for clickhouse-releases" }).click();
+    await expect(page.getByRole("menuitem", { name: /Edit/ })).toHaveAttribute("aria-disabled", "true");
+    expect(await violations(page)).toEqual([]);
+    await page.keyboard.press("Escape");
+    await groups.getByRole("button", { name: "New group" }).click();
+    await expect(page.getByRole("dialog", { name: "New repository group" })).toBeVisible();
     expect(await violations(page)).toEqual([]);
   });
 

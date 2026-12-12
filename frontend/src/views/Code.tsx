@@ -3,10 +3,11 @@
  *
  * Not memory: a code namespace is one repo@branch, read-only, machine-built,
  * pinned to a commit, with a health pipeline behind it. So it gets a section
- * of its own instead of a slot in the namespace picker. Repos list → one repo
- * with four tabs: Health (watermarks, lag, workers, CI breadcrumb), Explore
- * (search/symbol/callers — the same ops agents call), PR packs (precomputed
- * per-PR context), Access (who can read it, how tokens get the claim).
+ * of its own instead of a slot in the namespace picker. Repos list, with the
+ * org's repository groups and trackers below it → one repo with four tabs:
+ * Health (watermarks, lag, workers, CI breadcrumb), Explore (search/symbol/
+ * callers — the same ops agents call), PR packs (precomputed per-PR context),
+ * Access (who can read it, how tokens get the claim).
  */
 import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
@@ -103,6 +104,7 @@ import { branchState, branchOrder, buildCards, leavable, type CodeFacet } from "
 import { RepositoryCard, BranchChip, FRESH_STATE, type CodeActions, type RecordActionProps } from "./RepositoryCard";
 import { useTrackerSources, useRecordActions, TRACKER_SOURCES_ABSENT } from "./TrackerSources";
 import { TrackersPanel } from "./TrackersPanel";
+import { RepoGroupsPanel } from "./code/RepoGroupsPanel";
 import {
   Alert,
   Chip,
@@ -423,6 +425,11 @@ function RepositoriesHome({
   const actions = useJoinActions(onChanged);
   const phone = useMedia(PHONE_QUERY);
   const [requesting, setRequesting] = useState<{ repo: CodeRepoSummary; role: RepoRole } | null>(null);
+  // The one join dialog, opened from a card's branch or a repository group's member.
+  const requestJoin = useCallback(
+    (repo: CodeRepoSummary, role: RepoRole = "viewer") => setRequesting({ repo, role }),
+    [],
+  );
   const [reindexing, setReindexing] = useState<CodeRepoSummary | null>(null);
   const [adding, setAdding] = useState(false);
   const { problem: sandbox, recheck: recheckSandbox } = useSandboxProblem();
@@ -582,7 +589,7 @@ function RepositoriesHome({
     () => ({
       onOpen: (b) => handlers.current.onOpen(b.namespace),
       onJoin: (b) => void handlers.current.actions.join(b),
-      onRequest: (b, role) => setRequesting({ repo: b, role: role ?? "viewer" }),
+      onRequest: requestJoin,
       onCancel: (b) => void handlers.current.actions.cancel(b),
       onLeave: (b) => void handlers.current.actions.leave(b),
       onJoinAll: (bs) => void handlers.current.actions.joinAll(bs),
@@ -599,7 +606,7 @@ function RepositoriesHome({
       trackerSources: tracker.sources,
       onRegisterSource: tracker.selfService ? (g) => setRegistering({ group: g }) : undefined,
     }),
-    [canAdd, tracker.sources, tracker.selfService],
+    [canAdd, tracker.sources, tracker.selfService, requestJoin],
   );
   const cardRecord = useMemo<RecordActionProps>(
     () => ({
@@ -767,6 +774,10 @@ function RepositoriesHome({
       {loaded && cards.length > 0 && visible.length === 0 && (
         <ListState kind="filtered" things="repositories or branches" filter={listQuery} onClear={() => setQuery("")} />
       )}
+
+      {/* A group's members are code namespaces the caller reads or may request, all of them
+          listed here: with none listed, no group can be shown either. */}
+      {loaded && repos.length > 0 && <RepoGroupsPanel org={org} repos={repos} onRequest={requestJoin} />}
 
       {(tracker.status.kind === "ready" || tracker.status.kind === "loading") && loaded && (
         <TrackersPanel

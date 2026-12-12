@@ -1,6 +1,6 @@
 # Repository groups
 
-A repository group is a named set of 2 to 16 code namespaces of one org, such as the services that call each other. A maintainer of every member creates, changes and deletes it, with `loom repo-group` or the `code.repo_group.*` operations. This page covers what a group holds, who sees and edits one, the commands, the limits and the refusals. How groups are stored and kept consistent is in [repository groups architecture](../../architecture/repository-groups.md).
+A repository group is a named set of 2 to 16 code namespaces of one org, such as the services that call each other. A maintainer of every member creates, changes and deletes it, on the [Repositories page](repositories.md#repository-groups), with `loom repo-group` or with the `code.repo_group.*` operations. This page covers what a group holds, who sees and edits one, the commands, the limits and the refusals. How groups are stored and kept consistent is in [repository groups architecture](../../architecture/repository-groups.md).
 
 ## What a group holds
 
@@ -17,14 +17,14 @@ A namespace can be a member of several groups. `code.repos` and `code.index_stat
 
 `code.repo_group.list` answers every group of the org with a member you read, with the gate `code.repos` uses for each repository ([who can read](repositories.md#who-can-read)). With `namespace`, it answers only the groups holding that namespace, and none when you do not read it. A caller of another org gets none.
 
-| Field            | In the answer                                                                                                          |
-| ---------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `members`        | the members you read or may request, in the group's order                                                              |
-| `unreadable`     | the members you may request: **Request access** on the repository's card on the Repositories page, or `namespace.join` |
-| `hidden_members` | how many members you cannot see; they are not named                                                                    |
-| `not_indexed`    | how many members are no longer indexed                                                                                 |
-| `readable`       | `true` when you read every indexed member                                                                              |
-| `maintainer`     | `true` when you are admin on every member, so `code.repo_group.set` and `code.repo_group.delete` accept your edit      |
+| Field            | In the answer                                                                                                               |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `members`        | the members you read or may request, in the group's order                                                                   |
+| `unreadable`     | the members you may request: **Join** or **Request access** beside the member on the Repositories page, or `namespace.join` |
+| `hidden_members` | how many members you cannot see; they are not named                                                                         |
+| `not_indexed`    | how many members are no longer indexed                                                                                      |
+| `readable`       | `true` when you read every indexed member                                                                                   |
+| `maintainer`     | `true` when you are admin on every member, so `code.repo_group.set` and `code.repo_group.delete` accept your edit           |
 
 ## Who edits a group
 

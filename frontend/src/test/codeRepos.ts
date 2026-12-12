@@ -38,7 +38,7 @@ export function stubCodeFetch(repos: () => CodeRepoSummary[] | null, answers: Re
       }
       if (path === "/v1/health") return json({ status: "ok", problems: [] });
       if (path in answers) return json(answers[path]);
-      return json({ repos: [], rows: [], entries: [], sources: [], namespaces: [] });
+      return json({ repos: [], rows: [], entries: [], sources: [], namespaces: [], groups: [] });
     }),
   );
 }
