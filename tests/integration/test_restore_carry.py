@@ -125,6 +125,7 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
             await o.set(user, key, f"{key} of {user}")
     await o.set("u2", "k1", f"u2 notes: {_DELETED}")
     await o.set("u2", "k3", "the cleared agent's note", agent="b")
+    await o.set("u2", "k5", f"a note with the {_PATTERN} in it")  # the pattern's sweep takes it
     await o.call("grants.create", {"subject": "carol", "role": "writer"})
     # Before the point: in the backup, and skipped by the apply.
     await o.call("memory.delete", {"agent": "a", "user_id": "u2", "memory_key": "k0"})
@@ -137,12 +138,26 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
     await o.call("memory.delete", {"agent": "a", "user_id": "u2", "memory_key": "k1"})
     clear = {"agent": "b", "user_id": "u2", "confirm_subject": "u2"}
     assert (await o.call("memory.clear", clear))["total"] >= 1
-    added = await o.call("blacklist.add", {"pattern": _PATTERN, "reason": "carried"})
+    pattern = {"pattern": _PATTERN, "reason": "carried", "sweep": True}
+    added = await o.call("blacklist.add", pattern)
+    assert added["swept"] == 1, added
     erased = {"scope_type": "user_id", "scope_value": "u1", "purge": True, "requester": "drill"}
     erasure = await o.call("erasure.request", erased)
     assert erasure["status"] == "completed", erasure
     assert (await o.call("grants.revoke", {"subject": "carol"}))["revoked"]
 
+    # The store's refusal rows and the pattern as written, to read back from the copy.
+    refusals_sql = (
+        "SELECT namespace, agent, user_id, session_id, scope_kind, scope_value, actor, "
+        "source_class, kind, units, digest, created_at FROM loom.memory_refusals "
+        "WHERE org = {o:String}"
+    )
+    fingerprints = set(
+        ch_client.query(refusals_sql, settings=_SEQUENTIAL, parameters={"o": o.org}).result_rows
+    )
+    listed = (await o.call("blacklist.list", {}))["rows"]
+    (written,) = [p for p in listed if p["pattern_id"] == added["pattern_id"]]
+    # Only this org's entries: the store is shared with other tests' erasures.
     record = tmp_path / "carry.jsonl"
     assert await restore_carry.export(store, record, orgs={o.org}) == 0
     kinds = [json.loads(line)["kind"] for line in record.read_text().splitlines()[1:]]
@@ -155,6 +170,7 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
         if rows.result_rows:
             ch_client.insert(f"loom.{t}", rows.result_rows, column_names=rows.column_names)
     assert await o.served("u2", "k1") and await o.served("u1", "k2")
+    assert await o.served("u2", "k5")
 
     with pipeline_actor(cli_actor("restore-carry")):
         rc = await restore_carry.apply_record(record, point, apply=False, live=True, ch=store)
@@ -178,6 +194,7 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
             await o.served("u2", "k1")
             or await o.served("u2", "k3", agent="b")
             or await o.served("u1", "k2")
+            or await o.served("u2", "k5")
         )
 
     await eventually(removed, description="no carried removal is served")
@@ -196,9 +213,16 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
         refused = await o.post(op, {"agent": "a", "user_id": "u2", **body})
         assert refused.status_code == 422, (op, refused.text)
         assert refused.json()["detail"]["reason"] == "forgotten", (op, refused.text)
-    # The pattern under its own id, the grant revoked.
-    patterns = (await o.call("blacklist.list", {}))["rows"]
-    assert [p["pattern_id"] for p in patterns if p["pattern"] == _PATTERN] == [added["pattern_id"]]
+    # The copy holds every refusal row of the store, as it was written.
+    held = set(
+        ch_client.query(refusals_sql, settings=_SEQUENTIAL, parameters={"o": o.org}).result_rows
+    )
+    assert fingerprints and fingerprints <= held, fingerprints - held
+    # The pattern under its own id and author, as written, the grant revoked.
+    patterns = [p for p in (await o.call("blacklist.list", {}))["rows"] if p["pattern"] == _PATTERN]
+    assert len(patterns) == 1, patterns
+    fields = ("pattern_id", "pattern", "pattern_type", "scope", "reason", "created_by")
+    assert {c: patterns[0][c] for c in fields} == {c: written[c] for c in fields}
     grants = (await o.call("grants.list", {}))["rows"]
     assert all(g["subject"] != "carol" or g.get("revoked_at") for g in grants), grants
     # The erasure ran again under its own id: the receipt its requester holds is a

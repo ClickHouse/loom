@@ -63,10 +63,10 @@ def _store(*, patterns: bool = True) -> RecordingCH:
                 "purge": True,
                 "requester": "ops",
                 "urgency": "normal",
-                "actor": "human:dave",
                 "mirror_marked": False,
                 "requested_at": "1999-12-31T23:59:00Z",
                 "status": "completed",
+                "failure_reason": "",
                 "completed_at": "2000-01-01T00:00:00Z",
             },
             {
@@ -77,10 +77,10 @@ def _store(*, patterns: bool = True) -> RecordingCH:
                 "purge": False,
                 "requester": "ops",
                 "urgency": "normal",
-                "actor": "human:dave",
                 "mirror_marked": False,
                 "requested_at": "1999-12-31T23:59:00Z",
                 "status": "failed",
+                "failure_reason": "max_attempts (5) exceeded: verify.residue",
                 "completed_at": None,
             },
         ],
@@ -155,7 +155,8 @@ def test_the_export_writes_every_kind_owner_only_without_a_value(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     out = tmp_path / "carry.jsonl"
-    assert asyncio.run(restore_carry.export(_store(), out)) == 0
+    ch = _store()
+    assert asyncio.run(restore_carry.export(ch, out)) == 0
     assert stat.S_IMODE(out.stat().st_mode) == 0o600
     header, *entries = (json.loads(line) for line in out.read_text().splitlines())
     assert header["format"] == "loom-restore-carry" and header["version"] == 1
@@ -174,38 +175,58 @@ def test_the_export_writes_every_kind_owner_only_without_a_value(
     assert refusal["org"] == "o" and refusal["actor"] == "human:alice"
     assert refusal["fingerprints"] == [["literal", 5, "b" * 64], ["value", 0, "a" * 64]]
     assert delete["memory_key"] == "k1" and delete["version"] == 7
+    # A blacklist sweep's tombstones, which record no refusal, are read too.
+    (deletes,) = ch.statements("FROM loom.memory_versions")
+    assert deletes.params["sweep"] == "blacklist.sweep:"
     assert pattern["pattern_id"] == "p-1" and pattern["created_by"] == "human:bob"
-    # The failed erasure is named, not recorded.
+    # The abandoned erasure is named, not recorded.
     assert erasure["id"] == "e-1" and erasure["purge"] is True
     assert erasure["requested_at"] == "1999-12-31T23:59:00+00:00"
     assert set(erasure) == {"kind", "at", "id", "org", "scope_type", "scope_value"} | {
         "purge",
         "requester",
         "urgency",
-        "actor",
         "mirror_marked",
         "requested_at",
     }
     assert revoke["subject"] == "carol"
     captured = capsys.readouterr()
-    assert "e-2" in captured.err and "erasure-re-verify --resume" in captured.err
+    assert "erasure e-2 (o namespace) was abandoned and is not recorded" in captured.err
     assert captured.out.strip().endswith(
         "memory_delete 1, refusal 1, blacklist 1, erasure 1, grant_revoke 1"
     )
 
 
-def test_the_export_refuses_an_existing_file_and_a_running_erasure(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("status", "reason"), [("queued", ""), ("in_progress", ""), ("failed", "memory.tombstone")]
+)
+def test_the_export_refuses_an_erasure_that_has_not_ended(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], status: str, reason: str
+) -> None:
+    """Its refusals may be recorded and its deletes not, and the copy would hold no
+    ledger row for the recovery worker to finish it from."""
+    running = _authority(RecordingCH())
+    row = {"id": "e-9", "org": "o", "scope_type": "user_id"}
+    running.on("FROM loom.erasure_requests", [row | {"status": status, "failure_reason": reason}])
+    out = tmp_path / "carry.jsonl"
+    assert asyncio.run(restore_carry.export(running, out)) == 2
+    assert not out.exists()
+    err = capsys.readouterr().err
+    assert "erasures have not ended: e-9 (o user_id)" in err
+    assert "erasure-re-verify --resume" in err
+
+
+def test_the_export_refuses_an_existing_file(tmp_path: Path) -> None:
     out = tmp_path / "carry.jsonl"
     out.write_text("kept")
     assert asyncio.run(restore_carry.export(_store(), out)) == 2
     assert out.read_text() == "kept"
 
-    running = _authority(RecordingCH())
-    row = {"id": "e-9", "org": "o", "scope_type": "user_id", "status": "in_progress"}
-    running.on("FROM loom.erasure_requests", [row])
-    fresh = tmp_path / "fresh.jsonl"
-    assert asyncio.run(restore_carry.export(running, fresh)) == 2
-    assert not fresh.exists()
+
+def test_the_ledger_window_is_the_live_ledgers() -> None:
+    from server.erasure.store.ledger import LIVE_LEDGER
+
+    assert f"INTERVAL {restore_carry._LEDGER_DAYS} DAY" in LIVE_LEDGER
 
 
 def test_a_failed_export_leaves_no_partial_record(tmp_path: Path) -> None:
@@ -329,7 +350,7 @@ class _Copy:
         from server.code.app.index import repo_registry
         from server.erasure.app import saga
         from server.identity.app import grants
-        from server.knowledge.app import connected_restore
+        from server.knowledge.store import connected_accounts
         from server.memory.app import blacklist, handlers
         from server.memory.app.provenance import writer_actor
         from server.memory.store import refusals
@@ -360,8 +381,8 @@ class _Copy:
         async def held_refusals(ch: Any, org: str, keys: list[tuple[str, ...]]) -> set[Any]:
             return {k for k in keys if k in self.held}
 
-        async def offline_refusal(ch: Any) -> str:
-            return ""
+        async def no_worker_ran(ch: Any = None) -> int:
+            return 0
 
         async def read_registry(ch: Any = None) -> bool:
             return True
@@ -382,7 +403,7 @@ class _Copy:
         monkeypatch.setattr(blacklist, "add", issuer("blacklist.add", blacklist_add))
         monkeypatch.setattr(saga, "run_saga", issuer("erasure", erased))
         monkeypatch.setattr(grants, "revoke_grant", issuer("grants.revoke", lambda i: _revoked()))
-        monkeypatch.setattr(connected_restore, "offline_refusal", offline_refusal)
+        monkeypatch.setattr(connected_accounts, "restore_workers_recent", no_worker_ran)
         monkeypatch.setattr(repo_registry, "read_registry", read_registry)
         monkeypatch.setattr(audit, "emit", emit)
 
@@ -398,7 +419,7 @@ def _copy(ch: RecordingCH | None = None) -> RecordingCH:
     """A restored copy of the same deployment that holds none of the record's entries."""
     ch = _authority(ch or RecordingCH())
     ch.on("FROM loom.blacklist WHERE pattern_id", [])
-    ch.on("FROM loom.erasure_requests FINAL", [])
+    ch.on("FROM loom.erasure_requests WHERE id", [])
     granted = {"granted_at": (BEFORE - timedelta(days=1)).replace(tzinfo=None), "revoked_at": None}
     ch.on("FROM loom.namespace_grants FINAL", [granted])
     return ch
@@ -534,7 +555,7 @@ def test_a_carried_pattern_keeps_its_id_and_author(
         (_head(3, tombstoned=True), "skipped: deleted in the copy"),
         (_head(11), "skipped: the copy holds a later version"),
         (_head(10), "skipped: the copy holds a later version"),
-        (_head(3, lock_mode="no_delete"), "failed: locked in the copy"),
+        (_head(3, lock_mode="no_delete"), "issued over the copy's lock"),
         (_head(3), "issued"),
     ],
 )
@@ -550,7 +571,7 @@ def test_a_carried_delete_tombstones_only_an_older_live_head(
     rc = _run(_record(tmp_path, _delete(AFTER, "k1", version=10)), apply=True, ch=copy.ch)
     assert rc == (1 if status.startswith("failed") else 0)
     assert f"v10 at {_iso(AFTER)}: {status}\n" in capsys.readouterr().out
-    if status == "issued":
+    if status.startswith("issued"):
         ((_, tombstoned),) = copy.issued
         assert tombstoned is head
     else:
@@ -562,7 +583,7 @@ def test_held_rows_are_skipped_and_a_partly_held_refusal_writes_the_rest(
 ) -> None:
     ch = RecordingCH()
     ch.on("FROM loom.blacklist WHERE pattern_id", [{"held": 1}])
-    ch.on("FROM loom.erasure_requests FINAL", [{"status": "completed"}])
+    ch.on("FROM loom.erasure_requests WHERE id", [_ledger("completed", [])])
     ch.on("FROM loom.namespace_grants FINAL", [{"granted_at": NOW, "revoked_at": NOW}])
     copy = _Copy(monkeypatch, _copy(ch))
     copy.held = {("identity", "n", "u1", "value", "0", "a" * 64)}
@@ -576,6 +597,19 @@ def test_held_rows_are_skipped_and_a_partly_held_refusal_writes_the_rest(
     assert "skipped: no live grant in the copy" in out
 
 
+def _ledger(status: str, steps: list[str], residue: str = "") -> dict[str, Any]:
+    """The copy's latest trusted ledger row of an erasure, as `trusted_row` reads it."""
+    return {
+        "status": status,
+        "completed_at": None,
+        "failure_reason": "",
+        "steps_completed": steps,
+        "residue": residue,
+        "scope_type": "user_id",
+        "mirror_marked": 0,
+    }
+
+
 def test_an_erasure_runs_again_under_its_own_id_and_request_time(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -585,39 +619,39 @@ def test_an_erasure_runs_again_under_its_own_id_and_request_time(
     ((name, kwargs),) = copy.issued
     assert name == "erasure" and kwargs["erasure_id"] == entry["id"]
     requested = (AFTER - timedelta(seconds=30)).replace(tzinfo=None)
-    assert kwargs["requested_at"] == requested and kwargs["previously_completed"] == set()
-    assert kwargs["row"]["attempts"] == 1 and kwargs["row"]["actor"] == "human:dave"
-    assert kwargs["row"]["requested_at"] == requested and kwargs["row"]["purge"] is True
+    assert kwargs["requested_at"] == requested
+    # The stores the restore did not bring back keep what the user sent after the erasure.
+    assert kwargs["previously_completed"] == restore_carry._not_restored()
+    assert {"langfuse.delete_user", "authority_copy.forget"} <= kwargs["previously_completed"]
+    row = kwargs["row"]
+    assert row["attempts"] == 1 and row["actor"] == restore_carry.ACTOR
+    assert row["requested_at"] == requested and row["purge"] is True
     assert f"{entry['id']} (o user_id) at {_iso(AFTER)}: issued, residue 0" in (
         capsys.readouterr().out
     )
 
 
-def test_an_erasure_the_copy_holds_unfinished_resumes_from_its_checkpoints(
+def test_an_erasure_trusts_only_the_copys_checkpoints_from_before_the_point(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    entry = _erasure(AFTER)
-    row = {
-        **{c: entry[c] for c in ("id", "org", "scope_type", "scope_value", "requester")},
-        "actor": "human:dave",
-        "urgency": "normal",
-        "purge": True,
-        "mirror_marked": False,
-        "attempts": 1,
-        "steps_completed": ["memory.tombstone"],
-        "requested_at": (BEFORE - timedelta(minutes=1)).replace(tzinfo=None),
-        "residue": '{"loom.memory": 2}',
-        "status": "in_progress",
-    }
-    copy = _Copy(monkeypatch, _copy(RecordingCH().on("FROM loom.erasure_requests FINAL", [row])))
-    path = _record(tmp_path, entry)
+    """A table the backup copied before the ledger may lack the deletes of a step the
+    ledger shows done after the point: only rows checkpointed before it, or written by an
+    earlier apply, are read; a step whose tables the last census found rows in runs."""
+    ledger = _ledger(
+        "in_progress", ["memory.tombstone", "memory_chunks.tombstone"], '{"memory_chunks": 2}'
+    )
+    copy = _Copy(
+        monkeypatch, _copy(RecordingCH().on("FROM loom.erasure_requests WHERE id", [ledger]))
+    )
+    path = _record(tmp_path, _erasure(AFTER))
     assert _run(path, apply=False, ch=copy.ch) == 0
-    assert "would issue (resumes the copy's saga)" in capsys.readouterr().out
+    assert "would issue (1 steps done in the copy)" in capsys.readouterr().out
     assert _run(path, apply=True, ch=copy.ch) == 0
     ((_, kwargs),) = copy.issued
-    assert kwargs["previously_completed"] == {"memory.tombstone"}
-    assert kwargs["residue"] == row["residue"] and kwargs["requested_at"] == row["requested_at"]
-    assert kwargs["row"]["attempts"] == 2
+    assert kwargs["previously_completed"] == {"memory.tombstone"} | restore_carry._not_restored()
+    (read, *_) = copy.ch.statements("FROM loom.erasure_requests WHERE id")
+    assert "last_checkpoint_at < {before:DateTime}" in read.sql
+    assert read.params["before"] == POINT and read.params["actor"] == restore_carry.ACTOR
 
 
 def test_a_rerun_that_does_not_complete_fails_its_entry(
@@ -641,7 +675,8 @@ def test_a_rerun_that_does_not_complete_fails_its_entry(
         ("d-other", POINT, "", "the record is of deployment 'd-other'"),
         (DEPLOYMENT, NOW + timedelta(hours=1), "", "is later than now"),
         (DEPLOYMENT, NOW - timedelta(days=90), "", "older than the erasures the record holds"),
-        (DEPLOYMENT, POINT, "a worker reported a recent pass", "a worker reported"),
+        (DEPLOYMENT, POINT, "recent", "a worker reported a pass within two workers-lease"),
+        (DEPLOYMENT, POINT, "unread", "the workers' last passes could not be read"),
     ],
 )
 def test_the_apply_refuses_what_it_cannot_run(
@@ -653,14 +688,16 @@ def test_the_apply_refuses_what_it_cannot_run(
     offline: str,
     why: str,
 ) -> None:
-    from server.knowledge.app import connected_restore
+    from server.knowledge.store import connected_accounts
 
     copy = _Copy(monkeypatch, _copy())
 
-    async def offline_refusal(ch: Any) -> str:
-        return offline
+    async def workers_recent(ch: Any = None) -> int:
+        if offline == "unread":
+            raise RuntimeError("worker_status unread")
+        return 1 if offline else 0
 
-    monkeypatch.setattr(connected_restore, "offline_refusal", offline_refusal)
+    monkeypatch.setattr(connected_accounts, "restore_workers_recent", workers_recent)
     path = _record(tmp_path, _delete(AFTER), deployment=deployment)
     copy.heads = {"k1": _head(1)}
     assert _run(path, apply=True, ch=copy.ch, point=point) == 2

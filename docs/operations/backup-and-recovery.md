@@ -542,14 +542,15 @@ worker stopped ([connected-account authority after a
 restore](#connected-account-authority-after-a-restore), [restoring Lite](#restoring-lite)):
 
 - `loom restore-carry export --out <file>` reads the current store and writes a new file,
-  readable by its owner only. It refuses while an erasure is queued or running; export
-  again once each ends. A failed erasure is named and left out:
-  `loom erasure-re-verify --resume` runs it again. The file holds every refusal
-  fingerprint, the tombstone of each
-  delete and clear, the live blacklist patterns, the completed erasures of the ledger's
-  last 89 days and the grant revocations, each with its time. It holds no memory value,
-  but it holds keys, user ids, erasure scopes and blacklist patterns in clear: keep it as
-  you keep the blacklist, off the machine with the backup.
+  readable by its owner only. It refuses while an erasure has not ended (queued,
+  running, or failed and due a retry): start the deployment until the recovery worker
+  ends it, or run a failed one again with `loom erasure-re-verify --resume`, then stop
+  it and export again. An abandoned erasure is named and left out. The file holds every
+  refusal fingerprint, the tombstone of each delete, clear and blacklist sweep, the live
+  blacklist patterns, the completed erasures of the ledger's last 89 days and the grant
+  revocations, each with its time. It holds no memory value, but it holds keys, user
+  ids, erasure scopes and blacklist patterns in clear: keep it as you keep the
+  blacklist, off the machine with the backup.
 - `loom restore-carry apply --file <file> --point <time>` issues again in the restored
   copy each entry from `--point` on, a dry run unless `--apply`. `--point` is the time the
   backup started, in UTC when it carries no offset. An earlier time is safe: each entry
@@ -558,16 +559,20 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   file holds, and a run while a worker reported a pass within two lease terms (a minute
   by default).
 
-The apply writes each refusal fingerprint the copy does not hold, tombstones a key the
-copy still serves at a version older than its delete, adds a pattern the copy does not
-hold under its own id and author (without a sweep: run `blacklist.sweep` for one that
-swept), runs an erasure again under its own id, from the copy's checkpoints when the
-copy holds it unfinished, and revokes a grant the copy holds live. Each delete, pattern,
-erasure and revocation it issues leaves the audit row its op writes, with
-`restore_carry: true`. It prints one line per entry (a pattern by its id, never its
-text) and exits 1 when one failed, after running the rest; run again, it issues only what
-the copy still lacks. The erasure's receipt, from `erasure.status` of the same id, is
-then a census of the restored copy.
+The apply tombstones a key the copy still serves at a version older than its delete,
+over a lock the copy holds (the delete came after its unlock, which the restore lost),
+writes each refusal fingerprint the copy does not hold, adds a pattern the copy does not
+hold under its own id and author, runs an erasure again under its own id, and revokes a
+grant the copy holds live. The erasure runs past the steps the copy's ledger shows done
+before the point, and leaves out the external backends and a `loom authority migrate`
+pre-copy, which the restore did not bring back. A revocation that would leave a
+namespace no admin is refused when its other admin was granted after the backup: grant
+one again with `grants.create`, then run the apply again. Each delete, pattern, erasure
+and revocation it issues leaves the audit row its op writes, with `restore_carry: true`.
+It prints one line per entry (a pattern by its id, never its text) and exits 1 when one
+failed, after running the rest; run again, it issues only what the copy still lacks.
+The erasure's receipt, from `erasure.status` of the same id, is then a census of the
+restored copy.
 
 The file does not carry knowledge document deletes, `loom.shared` rows, blacklist
 removals, token revocations, signing keys or bots, and nothing written after the backup:
@@ -912,7 +917,7 @@ removed since. The restore ends both before any client reaches it:
    [table above](#what-is-and-is-not-recoverable) hold for a restored copy only once the
    apply has run.
 
-5. Stop it as for a backup, and start Lite as usual.
+5. Stop the copy if step 4 started it, as for a backup, and start Lite as usual.
 
 Loom never reaches a copy outside its directory: an erasure's
 [receipt](../features/memory/retention-and-erasure.md#the-receipt) does not cover

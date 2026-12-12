@@ -21,18 +21,22 @@ import os
 import sys
 from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterator
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, TextIO
 
 from server.cli._apply import add_apply_flags
 from server.cli._ch import reads, run_connected, writes
+from server.memory.domain.provenance import cli_actor
 
 FORMAT = "loom-restore-carry"
 VERSION = 1
 # The days of erasures the ledger read keeps (`erasure.store.ledger.LIVE_LEDGER`): an
 # erasure requested before then is not in the record.
 _LEDGER_DAYS = 89
+# The actor of the ledger rows an apply writes, which a second apply trusts.
+ACTOR = cli_actor("restore-carry")
 WOULD = "would issue"
 ISSUED = "issued"
 
@@ -45,34 +49,31 @@ _REFUSALS = (
     "GROUP BY namespace, agent, user_id, session_id, scope_kind, scope_value, actor, "
     "source_class, created_at ORDER BY created_at"
 )
-# A delete or clear the writer asked for: a tombstone whose value the same user's point
-# refusal holds. Expiry, move and supersession tombstones record no refusal.
+# A delete or clear the writer asked for, a tombstone whose value the same user's point
+# refusal holds, or a blacklist sweep's, which records none. Expiry, move and supersession
+# tombstones are neither.
 _DELETES = (
     "SELECT namespace, agent, user_id, session_id, memory_key, memory_id, version, "
     "content_sha256, tombstoned_at FROM loom.memory_versions WHERE org = {org:String} "
-    "AND tombstoned_at IS NOT NULL AND (namespace, user_id, content_sha256) IN ("
-    "SELECT scope_value, user_id, digest FROM loom.memory_refusals WHERE org = {org:String} "
-    "AND scope_kind = 'identity' AND kind = 'value') "
+    "AND tombstoned_at IS NOT NULL AND (startsWith(expire_reason, {sweep:String}) OR "
+    "(namespace, user_id, content_sha256) IN (SELECT scope_value, user_id, digest "
+    "FROM loom.memory_refusals WHERE org = {org:String} AND scope_kind = 'identity' "
+    "AND kind = 'value')) "
     "ORDER BY tombstoned_at LIMIT 1 BY namespace, agent, user_id, session_id, memory_key, version"
 )
 _BLACKLIST = (
     "SELECT pattern_id, org, namespace, pattern, pattern_type, scope, reason, created_by, "
     "created_at FROM loom.blacklist FINAL WHERE tombstoned_at IS NULL ORDER BY created_at"
 )
+# Read `WHERE` the live ledger (`LIVE_LEDGER`).
 _ERASURES = (
-    "SELECT id, org, scope_type, scope_value, purge, requester, urgency, actor, "
-    "mirror_marked, requested_at, status, completed_at FROM loom.erasure_requests FINAL "
-    f"WHERE requested_at > now() - INTERVAL {_LEDGER_DAYS} DAY ORDER BY requested_at"
+    "SELECT id, org, scope_type, scope_value, purge, requester, urgency, mirror_marked, "
+    "requested_at, status, failure_reason, completed_at FROM loom.erasure_requests FINAL WHERE "
 )
 # A later grant replaces the revoked head: FINAL reads only the head.
 _REVOKED = (
     "SELECT org, namespace, subject, role, status, revoked_at FROM loom.namespace_grants FINAL "
     "WHERE revoked_at IS NOT NULL ORDER BY revoked_at"
-)
-_COPY_ERASURE = (
-    "SELECT id, org, scope_type, scope_value, requester, actor, urgency, purge, mirror_marked, "
-    "attempts, steps_completed, requested_at, residue, status FROM loom.erasure_requests FINAL "
-    f"WHERE id = {{id:UUID}} AND requested_at > now() - INTERVAL {_LEDGER_DAYS} DAY LIMIT 1"
 )
 _COPY_GRANT = (
     "SELECT granted_at, revoked_at FROM loom.namespace_grants FINAL WHERE org = {org:String} "
@@ -200,6 +201,7 @@ async def _entries(
     ch: Any, erasures: list[dict[str, Any]], kept: Callable[[str], bool]
 ) -> AsyncIterator[dict[str, Any]]:
     from server.cli.instance_export import stream_rows
+    from server.memory.domain.expire_reasons import SWEEP_REASON_PREFIX
 
     for o in await ch.query_all(_ORGS):
         if not kept(org := str(o["org"])):
@@ -207,7 +209,7 @@ async def _entries(
         async for r in stream_rows(ch, _REFUSALS, {"org": org}):
             at = r.pop("created_at")
             yield {"kind": "refusal", "at": _when(at), "org": org, **r}
-        async for r in stream_rows(ch, _DELETES, {"org": org}):
+        async for r in stream_rows(ch, _DELETES, {"org": org, "sweep": SWEEP_REASON_PREFIX}):
             at = r.pop("tombstoned_at")
             yield {"kind": "memory_delete", "at": _when(at), "org": org, **r}
     async for r in stream_rows(ch, _BLACKLIST, {}):
@@ -215,12 +217,25 @@ async def _entries(
             yield {"kind": "blacklist", "at": _when(r.pop("created_at")), **r}
     for r in erasures:
         if r["status"] == "completed":
-            scope = {c: v for c, v in r.items() if c not in ("status", "completed_at")}
+            left = ("status", "failure_reason", "completed_at")
+            scope = {c: v for c, v in r.items() if c not in left}
             scope["requested_at"] = _when(r["requested_at"])
             yield {"kind": "erasure", "at": _when(r["completed_at"]), **scope}
     async for r in stream_rows(ch, _REVOKED, {}):
         if kept(r["org"]):
             yield {"kind": "grant_revoke", "at": _when(r.pop("revoked_at")), **r}
+
+
+def _unended(row: dict[str, Any]) -> bool:
+    """An erasure that has not ended: queued, running, or failed and not abandoned. Its
+    refusals may be recorded while its deletes are not, and the copy holds no ledger row
+    for the recovery worker to finish it from."""
+    from server.erasure.domain.failure_reason import ABANDONED_REASON_PREFIX
+
+    status = str(row["status"])
+    if status == "failed":
+        return not str(row["failure_reason"]).startswith(ABANDONED_REASON_PREFIX)
+    return status != "completed"
 
 
 def _created(out: Path) -> TextIO:
@@ -235,17 +250,20 @@ async def export(ch: Any, out: Path, *, orgs: Collection[str] | None = None) -> 
     from server.cli.instance_export import stream_rows
     from server.core.ch import sequential_reads
     from server.core.shielded import in_thread
+    from server.erasure.store.ledger import LIVE_LEDGER
 
     def kept(org: str) -> bool:
         return orgs is None or org in orgs
 
     with sequential_reads():
-        erasures = [r async for r in stream_rows(ch, _ERASURES, {}) if kept(r["org"])]
-        if running := [r for r in erasures if r["status"] in ("queued", "in_progress")]:
-            listed = ", ".join(f"{r['id']} ({r['org']} {r['scope_type']})" for r in running)
+        ledger = f"{_ERASURES}{LIVE_LEDGER} ORDER BY requested_at"
+        erasures = [r async for r in stream_rows(ch, ledger, {}) if kept(r["org"])]
+        if unended := [r for r in erasures if _unended(r)]:
+            listed = ", ".join(f"{r['id']} ({r['org']} {r['scope_type']})" for r in unended)
             print(
-                f"loom restore-carry: refused: erasures still run: {listed}; export again "
-                "once each ends",
+                f"loom restore-carry: refused: erasures have not ended: {listed}. Start the "
+                "deployment until the recovery worker ends each, or run a failed one again "
+                "with `loom erasure-re-verify --resume`, then stop it and export again",
                 file=sys.stderr,
             )
             return 2
@@ -253,8 +271,7 @@ async def export(ch: Any, out: Path, *, orgs: Collection[str] | None = None) -> 
             if r["status"] == "failed":
                 print(
                     f"loom restore-carry: erasure {r['id']} ({r['org']} {r['scope_type']}) "
-                    "failed and is not recorded: `loom erasure-re-verify --resume` runs it "
-                    "again, then export again",
+                    "was abandoned and is not recorded; `loom erasure-re-verify` lists it",
                     file=sys.stderr,
                 )
         now = datetime.now(UTC)
@@ -341,9 +358,17 @@ async def _refusal(header: dict[str, Any], point: datetime, *, live: bool, ch: A
             f"(from {oldest.isoformat()}): the erasure ledger keeps {_LEDGER_DAYS} days"
         )
     if not live:
-        from server.knowledge.app.connected_restore import offline_refusal
+        from server.knowledge.store.connected_accounts import restore_workers_recent
 
-        return await offline_refusal(ch)
+        try:
+            recent = await restore_workers_recent(ch=ch)
+        except Exception:  # noqa: BLE001 — workers that cannot be read refuse the apply
+            return "the workers' last passes could not be read"
+        if recent:
+            return (
+                "a worker reported a pass within two workers-lease terms "
+                "(LOOM_SUPERVISOR_LEASE_TTL_S): stop every server and worker, then run again"
+            )
     return ""
 
 
@@ -373,13 +398,14 @@ async def apply_record(
     # Times are kept to the second: an entry of the point's own second may be later than
     # the point, and every step reads the copy first, so it is issued.
     second = point.replace(microsecond=0)
+    run = _Apply(ch, apply, point)
     before = failed = 0
     for kind, carry in _STEPS:
         for entry in _read(path, kind):
             if datetime.fromisoformat(entry["at"]) < second:
                 before += 1
                 continue
-            status = await _run(carry(ch, entry, apply=apply))
+            status = await _run(carry(run, entry))
             print(f"  {kind} {_ids(entry)} at {entry['at']}: {status}")
             failed += status.startswith("failed")
     print(f"  skipped: before the point {point.isoformat()}: {before}")
@@ -387,6 +413,15 @@ async def apply_record(
         print(f"loom restore-carry: {failed} entries failed; run again", file=sys.stderr)
         return 1
     return 0
+
+
+@dataclass(frozen=True)
+class _Apply:
+    """What every step of one apply reads: the copy, whether it writes, the point."""
+
+    ch: Any
+    apply: bool
+    point: datetime
 
 
 async def _run(carry: Awaitable[str]) -> str:
@@ -421,9 +456,10 @@ async def _audit(op: str, org: str, namespace: str, input_obj: Any) -> None:
     await audit.emit(op, org=org, namespace=namespace, actor=writer_actor(), subject=subject)
 
 
-async def _memory_delete(ch: Any, e: dict[str, Any], *, apply: bool) -> str:
+async def _memory_delete(run: _Apply, e: dict[str, Any]) -> str:
     """The copy's head of the key tombstoned, when it is older than the delete. The
-    refusal step writes the refusal the delete recorded."""
+    refusal step writes the refusal the delete recorded. A lock the copy holds is passed
+    over: the delete was admitted once the lock was lifted, which the restore lost."""
     import server.memory.store as memory_repo
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
     from server.memory.api.models_crud import MemoryDeleteInput
@@ -434,7 +470,7 @@ async def _memory_delete(ch: Any, e: dict[str, Any], *, apply: bool) -> str:
         memory_repo.Identity(**who),
         str(e["memory_key"]),
         scope=WHOLE_NAMESPACE,
-        ch=ch,
+        ch=run.ch,
         fresh=True,
         strong=True,
         include_tombstoned=True,
@@ -445,19 +481,18 @@ async def _memory_delete(ch: Any, e: dict[str, Any], *, apply: bool) -> str:
         return "skipped: deleted in the copy"
     if int(head.version) >= int(e["version"]):
         return "skipped: the copy holds a later version"
-    if (mode := lock.effective_mode(head)) and "delete" in lock.REFUSES[mode]:
-        return "failed: locked in the copy"
-    if not apply:
-        return WOULD
+    over = " over the copy's lock" if lock.effective_mode(head) else ""
+    if not run.apply:
+        return WOULD + over
     from server.memory.app.handlers import tombstone_head
 
-    await tombstone_head(head, op="memory.delete", refuse_value=False)
+    await tombstone_head(head, refuse_value=False)
     input_obj = MemoryDeleteInput(**who, memory_key=str(e["memory_key"]))
     await _audit("memory.delete", who["org"], who["namespace"], input_obj)
-    return ISSUED
+    return ISSUED + over
 
 
-async def _refusal_rows(ch: Any, e: dict[str, Any], *, apply: bool) -> str:
+async def _refusal_rows(run: _Apply, e: dict[str, Any]) -> str:
     """The entry's fingerprint rows the copy does not hold, as the removal wrote them."""
     from server.memory.store import refusals
 
@@ -466,29 +501,30 @@ async def _refusal_rows(ch: Any, e: dict[str, Any], *, apply: bool) -> str:
         {**{c: e[c] for c in _GROUP}, "kind": k, "units": int(u), "digest": d, "created_at": at}
         for k, u, d in e["fingerprints"]
     ]
-    held = await refusals.held_refusals(ch, e["org"], [refusals.refusal_key(r) for r in rows])
+    keys = [refusals.refusal_key(r) for r in rows]
+    held = await refusals.held_refusals(run.ch, e["org"], keys)
     missing = [r for r in rows if refusals.refusal_key(r) not in held]
     if not missing:
         return "skipped: the copy holds it"
-    if not apply:
+    if not run.apply:
         return WOULD
-    await refusals.insert_clickhouse(ch, missing)
+    await refusals.insert_clickhouse(run.ch, missing)
     return ISSUED
 
 
-async def _blacklist(ch: Any, e: dict[str, Any], *, apply: bool) -> str:
+async def _blacklist(run: _Apply, e: dict[str, Any]) -> str:
     """`blacklist.add` of the pattern under its id and author, without a sweep."""
     from server.memory.api.models_blacklist import BlacklistAddInput
     from server.memory.app import blacklist
     from server.memory.domain.provenance import pipeline_actor
 
-    held = await ch.query_one(
+    held = await run.ch.query_one(
         "SELECT 1 AS held FROM loom.blacklist WHERE pattern_id = {id:UUID} LIMIT 1",
         params={"id": e["pattern_id"]},
     )
     if held:
         return "skipped: the copy holds it"
-    if not apply:
+    if not run.apply:
         return WOULD
     fields = ("org", "namespace", "pattern", "pattern_type", "scope", "reason", "created_by")
     input_obj = BlacklistAddInput(**{c: e[c] for c in fields})
@@ -499,31 +535,44 @@ async def _blacklist(ch: Any, e: dict[str, Any], *, apply: bool) -> str:
     return ISSUED
 
 
-async def _erasure(ch: Any, e: dict[str, Any], *, apply: bool) -> str:
-    """The erasure run again under its own id and request time, as `loom reconcile`
-    replays one: from the copy's checkpoints when the copy holds it unfinished, from the
-    start when it does not. Its ledger row in the copy then reads completed, with a census
-    of the copy, and a second run skips it."""
+async def _erasure(run: _Apply, e: dict[str, Any]) -> str:
+    """The erasure run again under its own id and request time: from the steps the copy's
+    ledger shows done before the point, the time the backup started. A table copied
+    before the backup reached the ledger may lack the deletes of a step checkpointed after
+    the point (`ledger.trusted_row`). Its ledger row in the copy then reads completed, with
+    a census of the copy, and a second apply trusts it."""
     from server.erasure.app.saga import audit_namespace, input_from_ledger_row
+    from server.erasure.store.ledger import trusted_row
 
-    held = await ch.query_one(_COPY_ERASURE, params={"id": e["id"]})
-    if held and held["status"] == "completed":
+    org, erasure_id = str(e["org"]), str(e["id"])
+    trusted = await trusted_row(org, erasure_id, before=run.point, actor=ACTOR, ch=run.ch)
+    if trusted is not None and trusted["status"] == "completed":
         return "skipped: completed in the copy"
-    if not apply:
-        return f"{WOULD} (resumes the copy's saga)" if held else WOULD
-    requested = _naive(e["requested_at"])
-    out = await _rerun(held or {**e, "requested_at": requested, "attempts": 0, "residue": None})
+    done = set(trusted["done"]) if trusted is not None else set()
+    if not run.apply:
+        return f"{WOULD} ({len(done)} steps done in the copy)" if done else WOULD
+    out = await _rerun(e, done)
     input_obj = input_from_ledger_row(e)
     namespace = audit_namespace(input_obj.scope_type, input_obj.scope_value)
-    await _audit("erasure.request", input_obj.org, namespace, input_obj)
+    await _audit("erasure.request", org, namespace, input_obj)
     if out.status != "completed":
         return f"failed: the saga ended {out.status}: {out.failure_reason[:160]}"
     return f"{ISSUED}, residue {out.residue_count}"
 
 
-async def _rerun(row: dict[str, Any]) -> Any:
-    """The saga of ledger row `row` run from its checkpoints, as the recovery worker
-    resumes one."""
+def _not_restored() -> set[str]:
+    """The steps that reach a store a restore of ClickHouse or of Lite does not bring
+    back: the external backends and a `loom authority migrate` pre-copy. Run again, they
+    would remove what the user sent there after the erasure."""
+    from server.erasure.app.backends import all_backends
+    from server.erasure.app.saga_steps import CH_AUTHORITY_STEPS
+
+    verbs = ("delete_user", "delete_namespace")
+    return set(CH_AUTHORITY_STEPS) | {f"{b.name}.{verb}" for b in all_backends() for verb in verbs}
+
+
+async def _rerun(e: dict[str, Any], done: set[str]) -> Any:
+    """The saga of erasure `e` run past the steps `done` and those `_not_restored`."""
     from server.erasure.app.saga import (
         input_from_ledger_row,
         request_row_template,
@@ -531,39 +580,41 @@ async def _rerun(row: dict[str, Any]) -> Any:
         saga_session,
     )
 
-    input_obj = input_from_ledger_row(row)
-    erasure_id = str(row["id"])
+    input_obj = input_from_ledger_row(e)
+    requested = _naive(e["requested_at"])
+    row = request_row_template(
+        erasure_id=str(e["id"]),
+        input=input_obj,
+        actor=ACTOR,
+        requested_at=requested,
+        attempts=1,
+        mirror_marked=bool(e["mirror_marked"]),
+    )
     async with saga_session():
         return await run_saga(
             input=input_obj,
-            row=request_row_template(
-                erasure_id=erasure_id,
-                input=input_obj,
-                actor=row["actor"],
-                requested_at=row["requested_at"],
-                attempts=int(row["attempts"]) + 1,
-                mirror_marked=bool(row["mirror_marked"]),
-            ),
-            erasure_id=erasure_id,
-            requested_at=row["requested_at"],
-            previously_completed=set(row.get("steps_completed") or []),
-            residue=row["residue"],
+            row=row,
+            erasure_id=str(e["id"]),
+            requested_at=requested,
+            previously_completed=done | _not_restored(),
         )
 
 
-async def _grant_revoke(ch: Any, e: dict[str, Any], *, apply: bool) -> str:
-    """`grants.revoke` of a grant the copy holds live from before the revocation."""
+async def _grant_revoke(run: _Apply, e: dict[str, Any]) -> str:
+    """`grants.revoke` of a grant the copy holds live from before the revocation. A
+    namespace whose only admin it is refuses it: a grant made after the backup is not in
+    the copy."""
     from server.core.datetimes import as_aware_utc
     from server.identity.api.models_grants import GrantsRevokeInput
     from server.identity.app.grants import revoke_grant
 
     who = {c: str(e[c]) for c in ("org", "namespace", "subject")}
-    head = await ch.query_one(_COPY_GRANT, params=who)
+    head = await run.ch.query_one(_COPY_GRANT, params=who)
     if head is None or head["revoked_at"] is not None:
         return "skipped: no live grant in the copy"
     if as_aware_utc(head["granted_at"]) >= datetime.fromisoformat(e["at"]):
         return "skipped: granted again after the revocation"
-    if not apply:
+    if not run.apply:
         return WOULD
     input_obj = GrantsRevokeInput(**who)
     if not (await revoke_grant(input_obj)).revoked:
@@ -575,7 +626,7 @@ async def _grant_revoke(ch: Any, e: dict[str, Any], *, apply: bool) -> str:
 # The kinds in the order apply issues them. Tombstones go before the refusals: a tombstone
 # is checked against the erasure refusals of its scope, so one of a user erased later
 # would be refused; that erasure, run after, removes it with the rest.
-_STEPS: tuple[tuple[str, Callable[..., Awaitable[str]]], ...] = (
+_STEPS: tuple[tuple[str, Callable[[_Apply, dict[str, Any]], Awaitable[str]]], ...] = (
     ("memory_delete", _memory_delete),
     ("refusal", _refusal_rows),
     ("blacklist", _blacklist),

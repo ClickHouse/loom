@@ -842,10 +842,10 @@ async def handle_memory_delete(input: MemoryDeleteInput) -> MemoryDeleteOutput:
         return MemoryDeleteOutput(tombstoned=False, found=False, version=next_version())
     _lock.assert_unlocked(existing, "delete", op="memory.delete")
     assert_own_row(existing, op="memory.delete")
-    return await tombstone_head(existing, op="memory.delete", refuse_value=True)
+    return await tombstone_head(existing, refuse_value=True)
 
 
-async def tombstone_head(existing: Any, *, op: str, refuse_value: bool) -> MemoryDeleteOutput:
+async def tombstone_head(existing: Any, *, refuse_value: bool) -> MemoryDeleteOutput:
     """Tombstone `existing`, a key's live head, above its version, then retire what was
     derived from it and announce the tombstone. `refuse_value` also records the refusal of
     its value (`memory.delete`); `loom restore-carry` writes the refusal it carries."""
@@ -854,7 +854,9 @@ async def tombstone_head(existing: Any, *, op: str, refuse_value: bool) -> Memor
     version = version_over(existing)
     await _write_tombstone_row(existing, version=version, refuse_value=refuse_value)
     try:
-        tombstoned, downgraded = await _retire_derived(existing, version=version, op=op)
+        tombstoned, downgraded = await _retire_derived(
+            existing, version=version, op="memory.delete"
+        )
     finally:
         # The tombstone is in: a retry finds no live row and returns found=False, so the
         # event is recorded whatever fails while retiring what was derived from it.
