@@ -12,9 +12,20 @@ document and grants the reader `viewer`, and the reader then lists the three and
 each document. `report_run`: the reader answers the first question from the two
 collections of its audience, and the run's receipts name each cited revision and nothing
 of the third collection. `wider_reply`: the same reader answers the second question,
-whose audience holds the third collection, and the first reply stays as it was. The
-module imports the standard library and the SDK only, and takes everything else from the
-run it is given.
+whose audience holds the third collection, and the first reply stays as it was.
+
+`run --case two-source --stage revoked-access` adds the stage `revoked-access`. The
+reviewer revokes the reader's grant on the second collection of the first question's
+audience, and the stage waits until the reader's read of that collection's document was
+refused five times in a row. The reader then asks the first question again in a new run,
+and so does the curator, a reader who never held that grant: the two get the same report,
+the same refusals and the same counts of hits, and the reader's new run holds no receipt
+under the revoked collection. The stage runs over HTTP whatever the transport and sends
+nothing to the MCP endpoint: the server picks the namespaces a `loom_search` reads and
+drops one the call names, so a search of one collection has no form there.
+
+The module imports the standard library and the SDK only, and takes everything else from
+the run it is given.
 """
 
 from __future__ import annotations
@@ -33,6 +44,7 @@ FIXTURE_FILES = (
     "two-source/hr-private.md",
     "two-source/expected.json",
     "two-source/expected-source-unavailable.json",
+    "two-source/expected-revoked-access.json",
 )
 # Every op the case's stages call beside the ones every case sends, with the request
 # fields they send beside the identity. Preflight asks the deployment for each.
@@ -41,6 +53,7 @@ NEEDS: dict[str, list[str]] = {
     "collection.list": ["cursor"],
     "collection.delete": [],
     "grants.create": ["subject", "role"],
+    "grants.revoke": ["subject"],
     "knowledge.upsert": ["source_uri", "title", "content"],
     "knowledge.get": ["source_uri"],
     "knowledge.search": ["namespaces", "namespace_scope", "query", "top_k", "rerank"],
@@ -50,12 +63,20 @@ NEEDS: dict[str, list[str]] = {
     "run.reliance": ["run_id", "namespaces"],
 }
 # The roles of the run that act here: the reviewer creates, and the reader is the
-# reporter's token, which reaches a collection through its grant alone.
-REVIEWER, READER = "reviewer", "reporter"
+# reporter's token, which reaches a collection through its grant alone. In the stage
+# `revoked-access` the curator is the reader who never held the revoked grant.
+REVIEWER, READER, NEVER = "reviewer", "reporter", "curator"
 # A document is a few passages and a quote fits in one of them.
 DOCUMENT_CHARS = 2000
 QUOTE_CHARS = 300
 SETUP, REPORT, WIDER = "setup", "report_run", "wider_reply"
+# The opt-in stage, as `--stage` and the result name it, and its coverage entry.
+REVOKED, COVERAGE = "revoked-access", "revoked_access"
+# The two readers of the stage, each with the name its run is recorded under.
+READERS = ((READER, "revoked_reader"), (NEVER, "revoked_never_granted"))
+# A revoke reaches another server process at that process's next poll of the org's
+# grants. The wait ends once the reader's read was refused this many times in a row.
+REFUSALS = 5
 # The flag that leaves one collection of the first question's audience empty.
 UNAVAILABLE = "--source-unavailable"
 # Every search of the case beside its collections and its question: the collections
@@ -239,7 +260,8 @@ async def setup(run: Any) -> None:
     document and grants the reader `viewer`. The reader then lists the three and reads
     each document, the third included: it is readable by the requester and outside the
     first question's audience. The collection `--source-unavailable` names is created
-    and granted as the others and stays empty: a source that did not deliver."""
+    and granted as the others and stays empty: a source that did not deliver. With
+    `--stage revoked-access` the curator is granted every collection but one."""
     await run.register_namespaces()
     reader = run.subjects[READER]
     missing = run.args.source_unavailable or None
@@ -262,6 +284,8 @@ async def setup(run: Any) -> None:
         kept = await granted(run, REVIEWER, "grants.create", **grant)
         run.check(f"{label}_reader_granted_viewer", kept.get("role") == "viewer")
         sources.append(source)
+    if REVOKED in run.args.stage:
+        await grant_the_other_reader(run, sources)
 
     def viewer_of_each(listed: dict[str, Any]) -> bool:
         roles = [(listed.get(source["namespace"]) or {}).get("role") for source in sources]
@@ -289,6 +313,17 @@ async def setup(run: Any) -> None:
         read = read and loaded_one(got) and source["revision"] is not None
     run.check("reader_reads_each_document", read)
     run.entry().update(sources=sources, source_unavailable=missing)
+
+
+async def grant_the_other_reader(run: Any, sources: list[dict[str, Any]]) -> None:
+    """With the stage `revoked-access`: the reviewer grants the curator `viewer` on every
+    collection but the one the stage revokes. The curator is the reader who never held
+    that grant."""
+    apart = run.fixture[FIXTURE_FILES[0]]["questions"][0]["audience"][1]
+    for source in sources:
+        if source["name"] != apart:
+            grant = {"subject": run.subjects[NEVER], "role": "viewer"}
+            await granted(run, REVIEWER, "grants.create", namespace=source["namespace"], **grant)
 
 
 # ---- the two replies ---------------------------------------------------------------------
@@ -321,24 +356,24 @@ def counted(count: int, word: str) -> str:
     return f"{count} {word}" + ("" if count == 1 else "s")
 
 
-async def begin(run: Any, question: dict[str, Any], prefix: str, session: str) -> str:
-    """Open a run of the reader in the team namespace, with a new client: a reply keeps
+async def begin(
+    run: Any, question: dict[str, Any], prefix: str, session: str, role: str = READER
+) -> str:
+    """Open a run of `role` in the team namespace, with a new client: a reply keeps
     nothing of an earlier one. The write is sent once: with no usable answer no run id
     was read, and the stage fails."""
-    stale = run.agents[READER]
-    run.agents[READER] = run.client(READER)
+    stale = run.agents[role]
+    run.agents[role] = run.client(role)
     await stale.close()
-    answer = await run.send(READER, "run.begin", goal=question["text"], session_id=session)
-    run_id = str(run.accepted(answer, f"run.begin as {READER}").get("run_id") or "")
+    answer = await run.send(role, "run.begin", goal=question["text"], session_id=session)
+    run_id = str(run.accepted(answer, f"run.begin as {role}").get("run_id") or "")
     got: dict[str, Any] = {}
     if run_id:
         got = await run.shown(
-            lambda: run.call(READER, "run.get", run_id=run_id), lambda got: bool(got.get("found"))
+            lambda: run.call(role, "run.get", run_id=run_id), lambda got: bool(got.get("found"))
         )
     if not run.check(f"{prefix}run_opened_in_the_team_namespace", bool(got.get("found"))):
         raise run.Stop("failed", "run.begin: no run of the team namespace was read")
-    run.result["runs"][run.stage] = {"run_id": run_id}
-    run.entry()["run_id"] = run_id
     return run_id
 
 
@@ -360,13 +395,15 @@ async def listed_audience(
 
 
 async def search(
-    run: Any, question: dict[str, Any], names: list[str], run_id: str = ""
+    run: Any, question: dict[str, Any], names: list[str], run_id: str = "", role: str = READER
 ) -> list[dict[str, Any]]:
-    """The hits of one search of exactly the collections `names`, labelled with `run_id`
-    when one is given: the first is the request's namespace and the others are named
-    beside it. A collection outside `names` is in neither field."""
+    """The hits of one search of exactly the collections `names` as `role`, labelled with
+    `run_id` when one is given: the first is the request's namespace and the others are
+    named beside it. A collection outside `names` is in neither field. With one
+    collection the second field is empty and the scope decides, so every search sends
+    `namespace_scope: "this"`: the default would search the caller's other namespaces."""
     fields = {"namespace": names[0], "namespaces": names[1:], "query": question["text"]}
-    found = await granted(run, READER, "knowledge.search", label_run=run_id, **fields, **SEARCH)
+    found = await granted(run, role, "knowledge.search", label_run=run_id, **fields, **SEARCH)
     return list(found.get("results") or [])
 
 
@@ -424,32 +461,40 @@ def identity(source: dict[str, Any]) -> list[str]:
     return [text for text in (*names, document["source_uri"], document["title"], *lines) if text]
 
 
-async def complete(run: Any, run_id: str, session: str, report: str, prefix: str) -> None:
-    """Close the run with the reply as its final response, once. A call that got no
-    usable answer is not sent again: the run's own read says whether it closed."""
+async def complete(
+    run: Any, run_id: str, session: str, report: str, prefix: str, role: str = READER
+) -> None:
+    """Close the run of `role` with the reply as its final response, once. A call that
+    got no usable answer is not sent again: the run's own read says whether it closed."""
     closing = {"run_id": run_id, "session_id": session, "final_response": report}
-    answer = await run.send(READER, "run.complete", status="completed", outcome="none", **closing)
+    answer = await run.send(role, "run.complete", status="completed", outcome="none", **closing)
     if answer.refused:
-        run.accepted(answer, f"run.complete as {READER}")
+        run.accepted(answer, f"run.complete as {role}")
 
     def closed(got: dict[str, Any]) -> bool:
         row = got.get("run") or {}
         return (row.get("status"), row.get("final_response")) == ("completed", report)
 
-    got = await run.shown(lambda: run.call(READER, "run.get", run_id=run_id), closed)
+    got = await run.shown(lambda: run.call(role, "run.get", run_id=run_id), closed)
     lost = "" if answer.status == 200 else f"run.complete got no usable answer: {answer.text}"
     run.check(f"{prefix}run_completed_with_the_report", closed(got), lost, answer.request_id)
 
 
 async def relied(
-    run: Any, run_id: str, cited: list[dict[str, Any]], sources: dict[str, dict[str, Any]]
+    run: Any,
+    run_id: str,
+    cited: list[dict[str, Any]],
+    sources: dict[str, dict[str, Any]],
+    role: str = READER,
+    names: list[str] | None = None,
 ) -> dict[str, Any]:
-    """What the run was served, as `run.reliance` lists it in the team namespace for
-    the collections of this run. A receipt is written after its search answered, so
-    the read is repeated until it lists a document for each cited part. An answer that
-    names `namespaces` among the arguments it ignored read the run's namespace alone:
-    nothing is concluded from it, and the stage ends `unavailable`."""
-    names = [source["namespace"] for source in sources.values()]
+    """What the run was served, as `role` reads `run.reliance` in the team namespace for
+    the collections `names`, by default those of this run. A receipt is written after
+    its search answered, so the read is repeated until it lists a document for each
+    cited part. An answer that names `namespaces` among the arguments it ignored read
+    the run's namespace alone: nothing is concluded from it, and the stage ends
+    `unavailable`."""
+    names = names or [source["namespace"] for source in sources.values()]
     wanted = {address(sources[part["collection"]]) for part in cited}
 
     def ignored(got: dict[str, Any]) -> bool:
@@ -462,7 +507,7 @@ async def relied(
         }
 
     got = await run.shown(
-        lambda: granted(run, READER, "run.reliance", run_id=run_id, namespaces=names), listed
+        lambda: granted(run, role, "run.reliance", run_id=run_id, namespaces=names), listed
     )
     if ignored(got):
         detail = "run.reliance ignored namespaces: the server read the run's namespace alone"
@@ -519,6 +564,8 @@ async def reply(run: Any, question: dict[str, Any], prefix: str, tag: str) -> di
     sources = held(run)
     session = f"kf-{run.run_id}-two-source-{tag}"
     run_id = await begin(run, question, prefix, session)
+    run.result["runs"][run.stage] = {"run_id": run_id}
+    run.entry()["run_id"] = run_id
     names = await listed_audience(run, question, sources, prefix)
     # Inside the run no other read is labelled: a document's own read leaves a receipt
     # too, so the revisions compared with are the ones `setup` read.
@@ -599,3 +646,209 @@ async def wider_reply(run: Any) -> None:
     run.check("first_run_receipts_unchanged_by_the_wider_one", kept, wrong)
     run.entry()["first_reply_unchanged"] = same and kept
     run.say(f"{', '.join(apart)}: {said}")
+
+
+# ---- the stage `revoked-access` ------------------------------------------------------------
+
+
+async def refusals_in_a_row(until: Any, read: Any) -> tuple[Any, int, bool]:
+    """The wait after a revoke: `read` is sent with the bounded poll `until` until it was
+    refused `REFUSALS` times in a row. A read that is served, or that got no usable
+    answer, starts the count again: a server process that has not read the revoke yet
+    still serves. Returns the last answer, the wait in milliseconds and whether the
+    count was reached."""
+    row = 0
+
+    def refused(answer: Any) -> bool:
+        nonlocal row
+        row = row + 1 if answer.refused else 0
+        return row >= REFUSALS
+
+    got: tuple[Any, int, bool] = await until(read, refused)
+    return got
+
+
+async def revoke(run: Any, source: dict[str, Any]) -> None:
+    """The reviewer revokes the reader's grant on the collection of `source`, once, and
+    the stage waits until the reader's read of its document was refused five times in
+    a row. A revoke that got no usable answer is not sent again: the reader's list
+    says whether the grant went. The stage fails when the wait ends without the five
+    refusals, and names how the last read ended."""
+    namespace, uri = address(source)
+    answer = await run.send(
+        REVIEWER, "grants.revoke", namespace=namespace, subject=run.subjects[READER]
+    )
+    if answer.status == 200 or answer.refused:
+        gone = run.accepted(answer, f"grants.revoke as {REVIEWER}").get("revoked") is True
+    else:
+        _, _, gone = await run.until(
+            lambda: run.collection_list(READER), lambda listed: namespace not in listed
+        )
+        run.say("grants.revoke got no usable answer; the reader's list says whether it went")
+    lost = "" if answer.status == 200 else answer.text
+    if not run.check("reader_grant_revoked", gone, lost, answer.request_id):
+        raise run.Stop("failed", "grants.revoke: the reader's grant was not revoked")
+    last, waited, enforced = await refusals_in_a_row(
+        run.until, lambda: run.send(READER, "knowledge.get", namespace=namespace, source_uri=uri)
+    )
+    run.entry()["wait_ms"] = waited
+    name = "reader_read_refused_five_times_in_a_row"
+    if not run.check(name, enforced, last.text, last.request_id):
+        raise run.Stop("failed", f"the revoke was not enforced within the wait: {last.text}")
+
+
+def refusal(run: Any, answer: Any) -> dict[str, Any]:
+    """How a call ended, in the form two readers are compared in: the status, the code
+    and the message, in which each run id, subject and collection name of the run
+    reads as a mark."""
+    said = str(answer.detail.get("message") or "")
+    words = [(name, "<collection>") for name in run.result["run"].get("collections", [])]
+    words += [(subject, "<subject>") for subject in run.subjects.values()]
+    words += [(found["run_id"], "<run>") for found in run.result["runs"].values()]
+    for word, mark in sorted(words, key=lambda found: -len(found[0])):
+        said = said.replace(word, mark) if word else said
+    return {"status": answer.status, "code": answer.code, "message": said}
+
+
+def replied(
+    run: Any,
+    run_id: str,
+    names: list[str],
+    hits: list[dict[str, Any]],
+    parts: list[dict[str, Any]],
+    answers: list[Any],
+) -> dict[str, Any]:
+    """One reader's reply after the revoke: its run, the collections it searched, the
+    hits, the parts, how its calls that name the revoked collection ended, and under
+    `compared` what must equal the other reader's: the parts, each of those calls and
+    the count of hits per collection."""
+    counts = {
+        name: sum(1 for hit in hits if hit.get("namespace") == found["namespace"])
+        for name, found in held(run).items()
+    }
+    ended = [refusal(run, answer) for answer in answers]
+    compared = {"report": parts, "refusals": ended, "hits": counts}
+    found = {"run_id": run_id, "names": names, "hits": hits, "parts": parts}
+    return {**found, "answers": answers, "compared": compared}
+
+
+async def reply_after(
+    run: Any, role: str, name: str, question: dict[str, Any], source: dict[str, Any]
+) -> dict[str, Any]:
+    """The reply of `role` to `question` over HTTP after the revoke, in a new run with
+    a new client: the labelled search of the audience collections its own list still
+    shows, the report as the run's final response, and then two calls that name the
+    revoked collection: a search with it in `namespaces` and a read of its document."""
+    sources = held(run)
+    session = f"kf-{run.run_id}-two-source-{name.replace('_', '-')}"
+    run_id = await begin(run, question, f"{name}_", session, role)
+    run.result["runs"][name] = {"run_id": run_id}
+    namespace, uri = address(source)
+    listed = await run.shown(
+        lambda: run.collection_list(role), lambda listed: namespace not in listed
+    )
+    names = [sources[found]["namespace"] for found in question["audience"]]
+    names = [found for found in names if found in listed]
+    if not names:
+        raise run.Stop("failed", f"collection.list as {role}: no collection of the audience")
+    hits = await search(run, question, names, run_id, role)
+    parts = cite(question, hits, sources)
+    report = json.dumps(report_of(question, parts, sources))
+    await complete(run, run_id, session, report, f"{name}_", role)
+    asked = {"namespace": names[0], "namespaces": [namespace], "query": question["text"]}
+    answers = [
+        await run.send(role, "knowledge.search", **asked, **SEARCH),
+        await run.send(role, "knowledge.get", namespace=namespace, source_uri=uri),
+    ]
+    return replied(run, run_id, names, hits, parts, answers)
+
+
+def lists(got: dict[str, Any], at: tuple[str, str]) -> bool:
+    """Whether a reliance answer lists the document at the collection and source URI `at`."""
+    items = [item for item in got.get("items") or [] if item.get("kind") == "document"]
+    return any((item.get("namespace"), item.get("key")) == at for item in items)
+
+
+async def judged(
+    run: Any, readers: list[dict[str, Any]], question: dict[str, Any], source: dict[str, Any]
+) -> None:
+    """What the reader's reply after the revoke shows beside the reply of the reader who
+    never held the grant. The reader's report cites every part but the one that needs
+    the revoked collection; no hit, citation or source address is of that collection;
+    each call that names it was refused; the two replies are equal; and the reviewer's
+    `run.reliance` of the reader's run, which names the revoked collection beside the
+    ones searched, lists each document the report cites and nothing under the revoked
+    collection."""
+    mine, other = readers
+    sources, apart = held(run), source["name"]
+    needs = [asked["requires"] for asked in question["parts"]]
+    expected = ["no_evidence" if found["collection"] == apart else "cited" for found in needs]
+    states = [part["state"] for part in mine["parts"]]
+    name = "revoked_reader_report_names_the_part_without_evidence"
+    run.check(name, states == expected, ", ".join(states))
+    quote = next(found["quote"] for found in needs if found["collection"] == apart)
+    namespace, uri = address(source)
+    served = [
+        hit
+        for hit in mine["hits"]
+        if hit.get("namespace") == namespace
+        or hit.get("source_uri") == uri
+        or quote in str(hit.get("content") or "")
+    ]
+    count = len(served) + sum(1 for part in mine["parts"] if part.get("collection") == apart)
+    run.check("nothing_of_the_revoked_collection_is_served", count == 0, counted(count, "hit"))
+    ended = ", ".join(answer.text for answer in mine["answers"])
+    name = "revoked_reader_refused_on_the_revoked_collection"
+    run.check(name, all(answer.refused for answer in mine["answers"]), ended)
+    differs = [name for name, value in mine["compared"].items() if value != other["compared"][name]]
+    name = "reader_answer_equals_the_never_granted_readers"
+    same = run.check(name, not differs, ", ".join(differs))
+
+    cited = [part for part in mine["parts"] if part["state"] == "cited"]
+    got = await relied(run, mine["run_id"], cited, sources, REVIEWER, [*mine["names"], namespace])
+    receipts = under(got, [namespace])
+    # An answer that is cut, names no run or lacks a cited document shows no absence.
+    whole = bool(got.get("found")) and not got.get("truncated")
+    whole = whole and all(lists(got, address(sources[part["collection"]])) for part in cited)
+    name = "no_receipt_in_the_revoked_collection"
+    run.check(name, whole and receipts == 0, counted(receipts, "receipt"))
+    last = mine["answers"][-1]
+    read = {"status": last.status, "code": last.code}
+    read["as"] = "never_granted" if same else "another_answer"
+    shown = {"hits_from_revoked": count, "refused_read": read, "receipts_in_revoked": receipts}
+    run.entry()["http"] = {**shown, "report": mine["parts"]}
+    run.say(f"http: hits_from_revoked: {count}")
+    run.say(f"http: get: {last.text}, {'' if same else 'not '}as never granted")
+    run.say(f"http: receipts_in_revoked: {receipts}")
+
+
+async def revoked_access(run: Any) -> None:
+    """The reviewer revokes the reader's grant on the second collection of the first
+    question's audience between two fresh runs. The reader then asks the first
+    question again, with the text of `report_run`, and so does the curator, who never
+    held that grant: the two replies are equal, and nothing of the revoked collection
+    reaches the reader as a passage, a citation, a source address or a receipt. The
+    reviewer's `run.reliance` of the run before the revoke lists that collection's
+    document, so the read that lists none after it sees the collection."""
+    question, sources = run.fixture[FIXTURE_FILES[0]]["questions"][0], held(run)
+    source = sources[question["audience"][1]]
+    run.entry().update(revoked=source["name"], wait_ms=None)
+    run.result["coverage"][COVERAGE]["transports"] = ["http"]
+    every = [found["namespace"] for found in sources.values()]
+    others = [name for name in every if name != source["namespace"]]
+
+    def all_but_one(listed: dict[str, Any]) -> bool:
+        return [name for name in every if name in listed] == others
+
+    listed = await run.shown(lambda: run.collection_list(NEVER), all_but_one)
+    name = "never_granted_reader_lists_every_collection_but_the_one_revoked"
+    if not run.check(name, all_but_one(listed)):
+        raise run.Stop("failed", "not_visible_in_time: the collections as the curator lists them")
+    await revoke(run, source)
+    readers = [await reply_after(run, role, name, question, source) for role, name in READERS]
+    await judged(run, readers, question, source)
+    before = run.entry(REPORT)
+    cited = [part for part in before["parts"] if part.get("collection") == source["name"]]
+    earlier = await relied(run, before["run_id"], cited, sources, REVIEWER, [source["namespace"]])
+    name = "run_before_the_revoke_lists_the_revoked_collections_document"
+    run.check(name, lists(earlier, address(source)))

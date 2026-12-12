@@ -76,7 +76,9 @@ The folder `knowledge_factory_fixture/two-source/` holds a two-source reporting 
 another harness can read `case.json` as it stands. `run --case two-source` creates the
 case's three collections, loads them and grants the reader, answers one question from
 the two collections of its audience and a second from all three, and checks each run's
-receipts; `cleanup` deletes the collections. The
+receipts; `cleanup` deletes the collections. With `--stage revoked-access` the run then
+revokes the reader's grant on one collection and checks that its next answer equals the
+answer of a reader who never held the grant. The
 [cases page](../../../docs/guides/knowledge-factory-cases.md) has the commands and what
 the result holds.
 

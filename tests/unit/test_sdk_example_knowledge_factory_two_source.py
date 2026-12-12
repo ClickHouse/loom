@@ -96,7 +96,7 @@ def test_the_case_fixture_loads_and_names_its_required_citations(two_source: Mod
         assert held["text"] == (two_source.CASE_FOLDER / held["file"]).read_text()
         assert len(held["text"]) <= 2000
     files = ["case.json", "expected.json", "expected-source-unavailable.json"]
-    files += [held["file"] for _, held in documents.values()]
+    files += ["expected-revoked-access.json", *(held["file"] for _, held in documents.values())]
     assert sorted(f"two-source/{name}" for name in files) == sorted(two_source.FIXTURE_FILES)
 
     first, wider = case["questions"]
@@ -351,8 +351,10 @@ STAGES = ["preflight", SETUP, REPORT, WIDER]
 CREATE, LIST, DELETE = "collection.create", "collection.list", "collection.delete"
 LOAD, GRANT, GET = "knowledge.upsert", "grants.create", "knowledge.get"
 SEARCH, BEGIN, COMPLETE = "knowledge.search", "run.begin", "run.complete"
-RUN_GET, RELIANCE = "run.get", "run.reliance"
+RUN_GET, RELIANCE, REVOKE = "run.get", "run.reliance", "grants.revoke"
 WRITES = (CREATE, LOAD, GRANT)
+# The opt-in stage of the case, as `--stage` and the result name it.
+REVOKED = "revoked-access"
 UNAVAILABLE = "--source-unavailable"
 FLAGGED = "two-source/expected-source-unavailable.json"
 Fault = Callable[[Any], Any]
@@ -619,7 +621,7 @@ async def test_a_run_of_another_case_reads_the_loop_entries_not_exercised_and_qu
     assert any(e.get("needs") == "--case correction" for e in result["coverage"].values())
     assert result["qualified"] is None and kf.qualified({**result, "status": "passed"}) is None
     *_, counted, said = capsys.readouterr().err.splitlines()
-    assert counted == "2 of 25 coverage entries exercised"
+    assert counted == "2 of 26 coverage entries exercised"
     assert said == f"case two-source: {ended}; qualified is read from a default run"
 
 
@@ -627,7 +629,15 @@ def test_an_entry_names_a_flag_only_when_the_registry_has_that_case_or_stage(
     kf: ModuleType,
 ) -> None:
     flags = {f"--case {name}" for name in kf.CASES} | {f"--transport {kf.MCP}"}
-    flags |= {f"--stage {stage}" for case in kf.CASES.values() for stage, _, _ in case.opt_in}
+    flags |= {f"--stage {stage}" for stage, _, _ in kf.CASES[kf.DEFAULT_CASE].opt_in}
+    # An opt-in stage of another case than the loop is named with its case.
+    others = {name: case for name, case in kf.CASES.items() if name != kf.DEFAULT_CASE}
+    flags |= {
+        f"--case {name} --stage {stage}"
+        for name, case in others.items()
+        for stage, _, _ in case.opt_in
+    }
+    assert kf.COVERAGE["revoked_access"]["by"] == f"--case {CASE} --stage {REVOKED}"
     assert kf.MCP in kf.TRANSPORTS and kf.COVERAGE["mcp_path"]["by"] == "--transport mcp"
     for name, entry in kf.COVERAGE.items():
         # One of the two: the flag that runs its checks, or the word for what is not built.
@@ -1918,7 +1928,9 @@ async def test_every_op_two_source_calls_is_registered_and_is_in_its_needs(
 ) -> None:
     path = tmp_path / "result.json"
     server.page = 2
-    await run_case(kf, path)
+    # With the opt-in stage, whose revoke is the one op the two replies do not call.
+    code, _ = await run_case(kf, path, "--stage", REVOKED)
+    assert code == 0
     # The cleanup reads the ledger, its one other op, when a request gets no answer.
     server.script[("erasure.request", 1)] = lost
     await clean(kf, server, path)
@@ -1935,7 +1947,7 @@ async def test_every_op_two_source_calls_is_registered_and_is_in_its_needs(
     probed = server.ops("ops.capabilities")
     setup = {CREATE, LIST, DELETE, GRANT, LOAD, GET}
     replies = {SEARCH, BEGIN, COMPLETE, RUN_GET, RELIANCE}
-    assert probed and set(kf.sibling(MODULE).NEEDS) == setup | replies
+    assert probed and set(kf.sibling(MODULE).NEEDS) == setup | replies | {REVOKE}
 
 
 async def test_every_call_of_two_source_stays_in_the_runs_org_and_named_scopes(
@@ -2042,7 +2054,7 @@ async def test_the_default_run_passes_when_only_an_op_of_two_source_is_missing(
     kf: ModuleType, server: TwoSourceLoom, tmp_path: Path
 ) -> None:
     only = set(kf.sibling(MODULE).NEEDS) - set(kf.NEEDS)
-    assert only == {CREATE, LIST, DELETE, GRANT, SEARCH}
+    assert only == {CREATE, LIST, DELETE, GRANT, REVOKE, SEARCH}
     server.lacks_ops |= only
     code, result = await run(kf, tmp_path / "result.json")
     assert code == 0 and result["status"] == "passed" and not misses(result)

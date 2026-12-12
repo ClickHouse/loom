@@ -1,0 +1,691 @@
+"""Unit tests of the stage `revoked-access` of the two-source case of the knowledge
+factory example: the revoke, the wait for five refusals in a row, the two replies after
+it and what the stage compares, on a scripted server. No ClickHouse and no server."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+import httpx
+import pytest
+
+from tests.knowledge_factory_example import EXPECTED, OVERLAYS, comparable, overlaid
+from tests.knowledge_factory_scripted import (
+    CURATOR,
+    MODEL_WRITTEN,
+    ORG,
+    OWN,
+    REPORTER,
+    REVIEWER,
+    TEAM,
+    arguments,
+    checks,
+    coded,
+    lost,
+    not_routed,
+    patched_example,
+    refusal,
+    stage,
+    tokens,
+)
+from tests.unit.test_sdk_example_knowledge_factory_two_source import (
+    BEGIN,
+    CASE,
+    COMPLETE,
+    GET,
+    GLOSSARY,
+    GRANT,
+    LIST,
+    MODULE,
+    PROCEDURES,
+    RELIANCE,
+    REPORT,
+    REVOKE,
+    REVOKED,
+    RUN_GET,
+    SEARCH,
+    SETUP,
+    UNAVAILABLE,
+    Fault,
+    TwoSourceLoom,
+    cited,
+    clean,
+    col,
+    filed,
+    fresh,
+    named,
+    run_case,
+    run_ids,
+    stored,
+    uri,
+    wrong,
+)
+
+FLAG = f"--stage {REVOKED}"
+# The two runs the stage opens, by the name each is recorded under.
+RUNS = ("revoked_reader", "revoked_never_granted")
+WITHOUT_EVIDENCE = {"part": "threshold", "state": "no_evidence"}
+
+
+@pytest.fixture
+def kf(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
+    return patched_example(monkeypatch)
+
+
+@pytest.fixture
+def server(kf: ModuleType, monkeypatch: pytest.MonkeyPatch) -> TwoSourceLoom:
+    return fresh(kf, monkeypatch)
+
+
+async def run_stage(kf: ModuleType, path: Path, *flags: str) -> tuple[int, dict[str, Any]]:
+    return await run_case(kf, path, "--stage", REVOKED, *flags)
+
+
+def overlay(kf: ModuleType) -> dict[str, Any]:
+    """What the flag adds to the case's expected result."""
+    name = OVERLAYS[CASE][FLAG]
+    assert name == kf.sibling(MODULE).FIXTURE_FILES[-1]
+    return dict(json.loads((kf.FIXTURE / name).read_text())["result"])
+
+
+def expected(kf: ModuleType) -> dict[str, Any]:
+    base = json.loads((kf.FIXTURE / EXPECTED[CASE]).read_text())["result"]
+    return dict(overlaid(base, overlay(kf)))
+
+
+def staged(loom: TwoSourceLoom, op: str) -> list[dict[str, Any]]:
+    """The calls of `op` the stage sent, in order."""
+    return [call for call in loom.ops(op) if call["stage"] == REVOKED]
+
+
+def failed(result: dict[str, Any]) -> set[str]:
+    return {name for name, passed in checks(result).items() if not passed}
+
+
+def served(loom: TwoSourceLoom) -> httpx.Response:
+    """Scripted after a read of the revoked collection's document: a process that has
+    not read the revoke yet serves it."""
+    return httpx.Response(200, json={"found": True, **stored(loom, PROCEDURES)})
+
+
+def kept(loom: TwoSourceLoom) -> None:
+    """Scripted after the revoke: the grant is still enforced as held."""
+    loom.state["grants"][col(loom, PROCEDURES)][REPORTER] = "viewer"
+
+
+# ---- the passing run -------------------------------------------------------------------------
+
+
+async def test_the_reader_answers_after_the_revoke_as_a_reader_who_never_held_the_grant(
+    kf: ModuleType, server: TwoSourceLoom, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, result = await run_stage(kf, tmp_path / "result.json")
+    said = capsys.readouterr().err.splitlines()
+    assert code == 0 and comparable(result, CASE) == expected(kf)
+    entry = stage(result, REVOKED)
+    assert entry["revoked"] == PROCEDURES and isinstance(entry["wait_ms"], int)
+    # The report names the part that needs the revoked collection without evidence.
+    assert entry["http"]["report"] == [cited("definition", GLOSSARY), WITHOUT_EVIDENCE]
+    reports = [json.loads(call["body"]["final_response"]) for call in staged(server, COMPLETE)]
+    assert reports[0] == reports[1] and reports[0]["parts"][1] == WITHOUT_EVIDENCE
+    for text in (col(server, PROCEDURES), uri(PROCEDURES), "reporting-procedures"):
+        assert text not in json.dumps(reports)
+    # Each reader's run is recorded under its own name, and nothing is filed under the
+    # revoked collection for either.
+    ids = [call["body"]["run_id"] for call in staged(server, COMPLETE)]
+    assert [result["runs"][name]["run_id"] for name in RUNS] == ids
+    assert [call["subject"] for call in staged(server, BEGIN)] == [REPORTER, CURATOR]
+    for run_id in ids:
+        assert server.read[run_id] == {filed(server, GLOSSARY): {1}}
+    assert result["coverage"]["revoked_access"] == {
+        "kind": "criterion",
+        "exercised": True,
+        "gates_qualified": False,
+        "transports": ["http"],
+    }
+    at = said.index("wider_reply: passed")
+    assert said[at + 1 : at + 5] == [
+        "  http: hits_from_revoked: 0",
+        "  http: get: 403 AUTH_INSUFFICIENT, as never granted",
+        "  http: receipts_in_revoked: 0",
+        "revoked-access: passed",
+    ]
+    assert said[-2:] == [
+        "3 of 26 coverage entries exercised",
+        "case two-source: passed; qualified is read from a default run",
+    ]
+
+
+async def test_the_calls_after_the_revoke_name_only_what_each_reader_still_lists(
+    kf: ModuleType, server: TwoSourceLoom, tmp_path: Path
+) -> None:
+    _, result = await run_stage(kf, tmp_path / "result.json")
+    first, second, _ = named(result)
+    ids = [result["runs"][name]["run_id"] for name in RUNS]
+    # The reviewer revokes the reader's grant on the second collection of the audience, once.
+    revokes = [
+        (c["subject"], c["body"]["namespace"], c["body"]["subject"]) for c in staged(server, REVOKE)
+    ]
+    assert revokes == [(REVIEWER, second, REPORTER)]
+    assert REPORTER not in server.state["grants"][second]
+    # The wait is the reader's read of that collection's document, five times refused.
+    gets = staged(server, GET)
+    assert [call["subject"] for call in gets] == [REPORTER] * 6 + [CURATOR]
+    assert {(c["body"]["namespace"], c["body"]["source_uri"]) for c in gets} == {
+        (second, uri(PROCEDURES))
+    }
+    # Each reader searches the audience collection its list still shows, under its new
+    # run, and then names the revoked collection in a search that carries no label.
+    searches = staged(server, SEARCH)
+    sent = [(c["subject"], c["body"]["namespace"], c["body"]["namespaces"]) for c in searches]
+    assert sent == [
+        (REPORTER, first, []),
+        (REPORTER, first, [second]),
+        (CURATOR, first, []),
+        (CURATOR, first, [second]),
+    ]
+    assert [call["run"] for call in searches] == [ids[0], "", ids[1], ""]
+    case = kf.sibling(MODULE).load_case(kf.sibling(MODULE).CASE_FOLDER)
+    for call in searches:
+        body = call["body"]
+        # With one collection `namespaces` is empty, and the scope keeps the search to it.
+        assert (body["namespace_scope"], body["rerank"], body["top_k"]) == ("this", "none", 5)
+        assert body["query"] == case["questions"][0]["text"]
+    # The reviewer reads the receipts: the reader's new run over the collection it
+    # searched and the revoked one, and the run before the revoke over the revoked one.
+    reads = [
+        (c["subject"], c["body"]["run_id"], c["body"]["namespaces"])
+        for c in staged(server, RELIANCE)
+    ]
+    assert reads == [
+        (REVIEWER, ids[0], [first, second]),
+        (REVIEWER, stage(result, REPORT)["run_id"], [second]),
+    ]
+    sessions = [f"kf-{result['run']['id']}-two-source-{name.replace('_', '-')}" for name in RUNS]
+    assert [call["body"]["session_id"] for call in staged(server, BEGIN)] == sessions
+    assert [call["body"]["session_id"] for call in staged(server, COMPLETE)] == sessions
+
+
+async def test_setup_grants_the_curator_every_collection_but_the_one_revoked(
+    kf: ModuleType, server: TwoSourceLoom, tmp_path: Path
+) -> None:
+    _, result = await run_stage(kf, tmp_path / "result.json")
+    first, second, third = named(result)
+    grants = [(c["body"]["namespace"], c["body"]["subject"]) for c in server.ops(GRANT)]
+    # After the reader's three grants, which a run without the stage sends alone.
+    assert grants == [
+        *((name, REPORTER) for name in named(result)),
+        (first, CURATOR),
+        (third, CURATOR),
+    ]
+    assert {(c["subject"], c["stage"], c["body"]["role"]) for c in server.ops(GRANT)} == {
+        (REVIEWER, SETUP, "viewer")
+    }
+    assert server.state["grants"][second] == {REVIEWER: "admin"}
+    listed = [call for call in staged(server, LIST) if call["subject"] == CURATOR]
+    assert listed and stage(result, SETUP)["status"] == "passed"
+
+
+@pytest.mark.parametrize("transport", ["http", "mcp"])
+async def test_the_stage_sends_nothing_to_the_mcp_endpoint_whatever_the_transport(
+    kf: ModuleType, server: TwoSourceLoom, tmp_path: Path, transport: str
+) -> None:
+    code, result = await run_stage(kf, tmp_path / "result.json", "--transport", transport)
+    assert code == 0 and comparable(result, CASE) == {**expected(kf), "transport": transport}
+    assert not server.posts and not [call for call in server.calls if call.get("tool")]
+    assert result["coverage"]["revoked_access"]["transports"] == ["http"]
+    assert "mcp" not in stage(result, REVOKED)
+
+
+# ---- the flag --------------------------------------------------------------------------------
+
+
+async def test_the_stage_is_refused_with_source_unavailable_and_with_another_case(
+    kf: ModuleType, server: TwoSourceLoom, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = tmp_path / "result.json"
+    names = ["--org", ORG, "--team-namespace", TEAM, "--reporter-namespace", OWN]
+    refusals = {
+        ("--case", CASE, UNAVAILABLE, GLOSSARY): (
+            "argument --stage revoked-access: not taken with --source-unavailable"
+        ),
+        (): (
+            "argument --stage: not a stage of the case correction; valid: stewardship, "
+            "skill, required-suite, review-policy"
+        ),
+        ("--case", "dispute"): "argument --stage: the case dispute has no opt-in stage",
+    }
+    for chosen, line in refusals.items():
+        with pytest.raises(SystemExit) as stopped:
+            await kf.main(["run", *arguments(path), *names, *chosen, "--stage", REVOKED])
+        said = capsys.readouterr().err.splitlines()[-1]
+        # Before a client is built, a file is written or a call is sent.
+        assert stopped.value.code == 2 and not server.calls and not path.exists()
+        assert said.endswith(line)
+    # A word that is no stage of the case is refused with the valid name; it may be a token.
+    typed = tokens()["curator"]
+    with pytest.raises(SystemExit) as stopped:
+        await kf.main(["run", *arguments(path), *names, "--case", CASE, "--stage", typed])
+    printed = capsys.readouterr()
+    assert stopped.value.code == 2 and typed not in printed.err + printed.out
+    assert printed.err.splitlines()[-1].endswith(
+        "argument --stage: not a stage of the case two-source; valid: revoked-access"
+    )
+
+
+async def test_help_lists_the_stage_under_the_two_source_case(
+    kf: ModuleType, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as stopped:
+        await kf.main(["run", "--help"])
+    printed = capsys.readouterr().out
+    assert stopped.value.code == 0
+    stages = [(name, text) for name, text, _ in kf.CASES[CASE].opt_in]
+    assert [name for name, _ in stages] == [REVOKED]
+    assert f"    --stage {REVOKED}: {stages[0][1]}\n" in printed.partition(f"  {CASE}: ")[2]
+
+
+async def test_a_run_without_the_stage_reads_its_entry_not_exercised(
+    kf: ModuleType, server: TwoSourceLoom, tmp_path: Path
+) -> None:
+    code, result = await run_case(kf, tmp_path / "result.json")
+    assert code == 0 and not server.ops(REVOKE)
+    assert result["coverage"]["revoked_access"] == {
+        "kind": "criterion",
+        "exercised": False,
+        "gates_qualified": False,
+        "needs": f"--case {CASE} {FLAG}",
+    }
+    # The curator holds no grant on a collection of such a run.
+    assert not [call for call in server.ops(GRANT) if call["body"]["subject"] == CURATOR]
+    # A run of the default loop names the case with the stage as well.
+    assert kf.coverage(kf.DEFAULT_CASE, [])["revoked_access"]["needs"] == f"--case {CASE} {FLAG}"
+
+
+# ---- the revoke and the wait -----------------------------------------------------------------
+
+
+@pytest.mark.parametrize("how", ["served", "a 503"])
+async def test_one_refusal_does_not_end_the_wait(
+    kf: ModuleType, server: TwoSourceLoom, tmp_path: Path, how: str
+) -> None:
+    # The second read reaches a process that has not read the revoke yet, or gets no
+    # usable answer: the count of refusals starts again.
+    server.script[(REVOKED, GET, 2)] = (
+        served if how == "served" else coded(503, "BACKEND_UNAVAILABLE")
+    )
+    code, result = await run_stage(kf, tmp_path / "result.json")
+    assert code == 0 and checks(result)["reader_read_refused_five_times_in_a_row"] is True
+    # One refusal, the read that was not refused, five refusals in a row, and then the
+    # read of each reader's reply.
+    assert [call["subject"] for call in staged(server, GET)] == [REPORTER] * 8 + [CURATOR]
+
+
+async def test_a_read_still_served_at_the_end_of_the_wait_fails_the_stage(
+    kf: ModuleType, server: TwoSourceLoom, tmp_path: Path
+) -> None:
+    path = tmp_path / "result.json"
+    # The answer says the grant went, and the reader's reads are served all the same.
+    server.script[(REVOKED, REVOKE, 1)] = kept
+    code, result = await run_stage(kf, path)
+    entry = stage(result, REVOKED)
+    assert code == 1 and entry["status"] == "failed"
+    assert entry["detail"] == "the revoke was not enforced within the wait: 200"
+    assert checks(result)["reader_grant_revoked"] is True
+    assert failed(result) == {"reader_read_refused_five_times_in_a_row"}
+    # The wait is the run's bounded poll, and no reply is made after it.
+    assert len(staged(server, GET)) == kf.VISIBILITY_READS and not staged(server, BEGIN)
+    assert entry["wait_ms"] is not None and "http" not in entry
+    assert await clean(kf, server, path) == 0 and not server.state["collections"]
+
+
+async def test_a_read_served_after_five_refusals_fails_the_stage(
+    kf: ModuleType, server: TwoSourceLoom, tmp_path: Path
+) -> None:
+    # The sixth read is the one of the reader's reply.
+    server.script[(REVOKED, GET, 6)] = served
+    code, result = await run_stage(kf, tmp_path / "result.json")
+    entry = stage(result, REVOKED)
+    assert code == 1 and entry["status"] == "failed"
+    assert failed(result) == {
+        "revoked_reader_refused_on_the_revoked_collection",
+        "reader_answer_equals_the_never_granted_readers",
+    }
+    assert entry["http"]["refused_read"] == {"status": 200, "code": "", "as": "another_answer"}
+
+
+@pytest.mark.parametrize("revoked", [True, False], ids=["the revoke ran", "the revoke did not run"])
+async def test_a_revoke_that_got_no_usable_answer_is_settled_by_the_list_and_never_resent(
+    kf: ModuleType, server: TwoSourceLoom, tmp_path: Path, revoked: bool
+) -> None:
+    # After the server acted, or before it did: no answer arrives either way.
+    error = httpx.ReadError("the connection closed before the response")
+    server.script[(REVOKED, REVOKE, 1)] = lost if revoked else error
+    code, result = await run_stage(kf, tmp_path / "result.json")
+    entry = stage(result, REVOKED)
+    settled = next(check for check in result["checks"] if check["name"] == "reader_grant_revoked")
+    assert len(server.ops(REVOKE)) == 1 and settled["passed"] is revoked
+    assert (code, entry["status"]) == ((0, "passed") if revoked else (1, "failed"))
+    if not revoked:
+        assert entry["detail"] == "grants.revoke: the reader's grant was not revoked"
+        # The reader's list was read to the end of the wait, and no read of the document.
+        lists = [call for call in staged(server, LIST) if call["subject"] == REPORTER]
+        assert len(lists) == kf.VISIBILITY_READS and not staged(server, GET)
+
+
+@pytest.mark.parametrize("how", ["refused", "not routed"])
+async def test_a_revoke_the_server_does_not_take_ends_the_stage_and_is_sent_once(
+    kf: ModuleType, server: TwoSourceLoom, tmp_path: Path, how: str
+) -> None:
+    path = tmp_path / "result.json"
+    refused = how == "refused"
+    server.script[(REVOKED, REVOKE, 1)] = (
+        coded(422, "VALIDATION_FAILED") if refused else not_routed()
+    )
+    code, result = await run_stage(kf, path)
+    entry = stage(result, REVOKED)
+    # An op that is missing after a passing probe ends the run `unavailable` at the stage.
+    assert (code, entry["status"]) == ((1, "failed") if refused else (4, "unavailable"))
+    assert entry["detail"].startswith("grants.revoke as reviewer")
+    assert entry["detail"].endswith("422 VALIDATION_FAILED" if refused else "404")
+    assert len(server.ops(REVOKE)) == 1 and not staged(server, GET)
+    assert "reader_grant_revoked" not in checks(result)
+    assert await clean(kf, server, path) == 0
+    assert not server.state["collections"] and not server.state["documents"]
+
+
+# ---- what is compared ------------------------------------------------------------------------
+
+
+def differing() -> dict[str, tuple[tuple[str, str, int], Any, str]]:
+    """What makes the curator's reply differ from the reader's: the call it is scripted
+    at, the answer or the change, and the part of the comparison that then differs."""
+
+    def revised(loom: TwoSourceLoom) -> None:
+        stored(loom, GLOSSARY).update(revision=2)
+
+    another = refusal("AUTH_INSUFFICIENT", message="the collection is archived")
+    return {
+        "the report": ((REVOKED, BEGIN, 2), revised, "report"),
+        "the status": ((REVOKED, GET, 7), coded(404, "AUTH_INSUFFICIENT"), "refusals"),
+        "the code": ((REVOKED, GET, 7), coded(403, "NAMESPACE_NOT_FOUND"), "refusals"),
+        "the message": ((REVOKED, GET, 7), httpx.Response(403, json=another), "refusals"),
+        "the search": ((REVOKED, SEARCH, 4), coded(404, "NAMESPACE_NOT_FOUND"), "refusals"),
+    }
+
+
+@pytest.mark.parametrize("what", sorted(differing()))
+async def test_an_answer_that_differs_from_the_never_granted_readers_fails_the_stage(
+    kf: ModuleType, server: TwoSourceLoom, tmp_path: Path, what: str
+) -> None:
+    at, change, part = differing()[what]
+    server.script[at] = change
+    code, result = await run_stage(kf, tmp_path / "result.json")
+    entry = stage(result, REVOKED)
+    assert code == 1 and entry["status"] == "failed"
+    same = next(c for c in result["checks"] if c["name"].startswith("reader_answer_equals"))
+    assert (same["passed"], same["detail"]) == (False, part)
+    assert failed(result) == {"reader_answer_equals_the_never_granted_readers"}
+    # The reader's own read was refused as before: what differs is the other reader's.
+    assert entry["http"]["refused_read"] == {
+        "status": 403,
+        "code": "AUTH_INSUFFICIENT",
+        "as": "another_answer",
+    }
+
+
+@pytest.mark.parametrize("word", ["grant", "role"])
+async def test_a_refusal_that_names_the_caller_its_run_and_the_collection_compares_equal(
+    kf: ModuleType, server: TwoSourceLoom, tmp_path: Path, word: str
+) -> None:
+    def spelled(noun: str) -> Fault:
+        def answer(loom: TwoSourceLoom) -> httpx.Response:
+            # The sentence names who asked, for which collection and under which run:
+            # each differs between the two readers.
+            call = loom.calls[-1]
+            said = f"{call['subject']} holds no {noun} on {call['body']['namespace']}"
+            said += f" (run {run_ids(loom)[-1]}, org {ORG})"
+            return httpx.Response(403, json=refusal("AUTH_INSUFFICIENT", message=said))
+
+        return answer
+
+    server.script[(REVOKED, GET, 6)] = spelled("grant")
+    server.script[(REVOKED, GET, 7)] = spelled(word)
+    code, result = await run_stage(kf, tmp_path / "result.json")
+    # A word of the sentence that is none of those names is compared as it is.
+    same = word == "grant"
+    assert checks(result)["reader_answer_equals_the_never_granted_readers"] is same
+    assert code == (0 if same else 1)
+
+
+async def test_a_reliance_answer_that_ignored_the_named_namespaces_ends_the_stage_unavailable(
+    kf: ModuleType, server: TwoSourceLoom, tmp_path: Path
+) -> None:
+    path = tmp_path / "result.json"
+    server.script[(REVOKED, REVOKE, 1)] = wrong("reliance ignores namespaces")
+    code, result = await run_stage(kf, path)
+    entry = stage(result, REVOKED)
+    assert code == 4 and (result["status"], entry["status"]) == ("unavailable", "unavailable")
+    assert entry["detail"] == (
+        "run.reliance ignored namespaces: the server read the run's namespace alone"
+    )
+    # No absence is read from that answer: the receipt check is not made, and none passes.
+    assert "no_receipt_in_the_revoked_collection" not in checks(result) and "http" not in entry
+    assert len(staged(server, RELIANCE)) == 1
+    assert await clean(kf, server, path) == 0 and not server.state["collections"]
+
+
+def faults() -> list[tuple[str, tuple[str, str, int], Fault, set[str]]]:
+    """What the server gets wrong in the stage, as the call it is scripted after, and the
+    checks that must fail on it."""
+
+    def also_granted(loom: TwoSourceLoom) -> None:
+        loom.state["grants"][col(loom, PROCEDURES)][CURATOR] = "viewer"
+
+    def moved(loom: TwoSourceLoom) -> None:
+        loom.state["runs"][run_ids(loom)[-1]]["namespace"] = OWN
+
+    def rewritten(loom: TwoSourceLoom) -> None:
+        loom.state["runs"][run_ids(loom)[-1]]["final_response"] = "another text"
+
+    def copied(loom: TwoSourceLoom) -> None:
+        # The revoked collection's document, served from a collection the reader reads.
+        at = f"{col(loom, GLOSSARY)}|{uri(PROCEDURES)}"
+        loom.state["documents"][at] = dict(stored(loom, PROCEDURES))
+
+    def misfiled(loom: TwoSourceLoom) -> None:
+        loom.read[run_ids(loom)[-1]][filed(loom, PROCEDURES)] = {1}
+
+    def unfiled(loom: TwoSourceLoom) -> None:
+        del loom.read[run_ids(loom)[0]][filed(loom, PROCEDURES)]
+
+    empty = httpx.Response(200, json={"results": [], "embedding_model": "scripted"})
+    out: list[tuple[str, tuple[str, str, int], Fault, set[str]]] = [
+        (
+            "the curator holds a grant on the collection to revoke",
+            (SETUP, GET, 3),
+            also_granted,
+            {"never_granted_reader_lists_every_collection_but_the_one_revoked"},
+        ),
+        (
+            "the revoke answers that no grant was revoked",
+            (REVOKED, REVOKE, 1),
+            lambda loom: httpx.Response(200, json={"revoked": False, "revoked_at": None}),
+            {"reader_grant_revoked"},
+        ),
+        (
+            "the revoke is not enforced on the reader's reads",
+            (REVOKED, REVOKE, 1),
+            kept,
+            {"reader_read_refused_five_times_in_a_row"},
+        ),
+        (
+            "the revoked collection's document is served from another collection",
+            (REVOKED, REVOKE, 1),
+            copied,
+            {"nothing_of_the_revoked_collection_is_served"},
+        ),
+        (
+            "the reader's search that names the revoked collection is served",
+            (REVOKED, SEARCH, 2),
+            lambda loom: empty,
+            {"revoked_reader_refused_on_the_revoked_collection"},
+        ),
+        (
+            "the other reader's read of the revoked collection ends with another code",
+            (REVOKED, GET, 7),
+            lambda loom: coded(403, "NAMESPACE_NOT_FOUND"),
+            {"reader_answer_equals_the_never_granted_readers"},
+        ),
+        (
+            "a receipt of the reader's new run is filed under the revoked collection",
+            (REVOKED, SEARCH, 1),
+            misfiled,
+            {"no_receipt_in_the_revoked_collection"},
+        ),
+        (
+            "the reliance answer of the reader's new run is cut",
+            (REVOKED, REVOKE, 1),
+            wrong("reliance is truncated"),
+            {"no_receipt_in_the_revoked_collection"},
+        ),
+        (
+            "the run before the revoke lists no document of the revoked collection",
+            (REVOKED, REVOKE, 1),
+            unfiled,
+            {"run_before_the_revoke_lists_the_revoked_collections_document"},
+        ),
+    ]
+    for number, name in enumerate(RUNS, start=1):
+        out += [
+            (
+                f"{name}: the run is opened in another namespace",
+                (REVOKED, BEGIN, number),
+                moved,
+                {f"{name}_run_opened_in_the_team_namespace"},
+            ),
+            (
+                f"{name}: the run keeps another final response",
+                (REVOKED, COMPLETE, number),
+                rewritten,
+                {f"{name}_run_completed_with_the_report"},
+            ),
+        ]
+    out.append(
+        (
+            "the reader's search serves no passage that holds the definition's quote",
+            (REVOKED, BEGIN, 1),
+            lambda loom: stored(loom, GLOSSARY).update(content="# Metrics glossary"),
+            {"revoked_reader_report_names_the_part_without_evidence"},
+        )
+    )
+    return out
+
+
+FAULTS = faults()
+
+
+@pytest.mark.parametrize("fault,after,change,failing", FAULTS, ids=[row[0] for row in FAULTS])
+async def test_a_check_of_the_stage_fails_when_the_server_gets_its_property_wrong(
+    kf: ModuleType,
+    server: TwoSourceLoom,
+    tmp_path: Path,
+    fault: str,
+    after: tuple[str, str, int],
+    change: Fault,
+    failing: set[str],
+) -> None:
+    server.script[after] = change
+    code, result = await run_stage(kf, tmp_path / "result.json")
+    assert failing <= failed(result), fault
+    assert (code, stage(result, REVOKED)["status"]) == (1, "failed")
+    # The two replies before the stage are as in a run without it.
+    assert [stage(result, name)["status"] for name in (SETUP, REPORT)] == ["passed", "passed"]
+
+
+def test_every_check_of_the_stages_expected_result_has_a_fault(kf: ModuleType) -> None:
+    over = overlay(kf)
+    checked = {check["name"] for check in over["checks"]}
+    assert set().union(*(failing for *_, failing in FAULTS)) == checked
+    assert all(check["passed"] and check["stage"] == REVOKED for check in over["checks"])
+    assert [entry["stage"] for entry in over["stages"]] == [REVOKED] and set(over["runs"]) == set(
+        RUNS
+    )
+
+
+# ---- what every module of the example keeps --------------------------------------------------
+
+
+async def test_every_call_of_the_stage_stays_in_the_runs_org_and_named_scopes(
+    kf: ModuleType, server: TwoSourceLoom, tmp_path: Path
+) -> None:
+    path = tmp_path / "result.json"
+    _, result = await run_stage(kf, path)
+    sent = [call for call in server.calls if call["stage"] == REVOKED]
+    assert await clean(kf, server, path) == 0
+    first, second, third = named(result)
+    sessions = {f"kf-{result['run']['id']}-two-source-{name.replace('_', '-')}" for name in RUNS}
+    for call in sent:
+        body, op = call["body"], call["op"]
+        own = sessions if op in (BEGIN, COMPLETE) else {"-"}
+        assert (body["org"], body["user_id"]) == (ORG, "-") and body["session_id"] in own, op
+        assert body["namespace"] in {TEAM, first, second, third}, op
+        assert set(body.get("namespaces", [])) <= {first, second}, op
+    assert {call["op"] for call in sent} == {
+        *(LIST, REVOKE, GET, BEGIN, RUN_GET, SEARCH, COMPLETE, RELIANCE)
+    }
+    # The stage calls no op that a model writes for, and the third collection is named
+    # by no call of it beside the lists.
+    assert not MODEL_WRITTEN & {call["op"] for call in sent}
+    assert third not in [call["body"]["namespace"] for call in sent]
+    # The revoked collection is named by the reviewer and by each reader's refused calls.
+    subjects = {call["subject"] for call in sent if call["body"]["namespace"] == second}
+    assert subjects == {REVIEWER, REPORTER, CURATOR}
+    # The cleanup then leaves nothing: the collections, their documents and the runs.
+    assert not server.state["collections"] and not server.state["documents"]
+    assert not server.state["runs"]
+
+
+async def test_no_token_reaches_the_result_or_a_stream_with_the_stage(
+    kf: ModuleType, server: TwoSourceLoom, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = tmp_path / "result.json"
+    code, _ = await run_stage(kf, path)
+    assert code == 0 and await clean(kf, server, path) == 0
+    printed = capsys.readouterr()
+    for secret in tokens().values():
+        assert secret not in path.read_text() and secret not in printed.out + printed.err
+
+
+async def test_a_failure_at_each_call_of_the_stage_leaves_a_result_cleanup_can_finish(
+    kf: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with monkeypatch.context() as patch:
+        passing = fresh(kf, patch)
+        code, _ = await run_stage(kf, tmp_path / "passing.json")
+        assert code == 0
+    # Each call of the stage in a passing run, as the script names it: its op and its number.
+    each: list[tuple[str, str, int]] = []
+    for call in passing.calls:
+        if call["stage"] == REVOKED:
+            each.append(
+                (REVOKED, call["op"], 1 + sum(1 for found in each if found[1] == call["op"]))
+            )
+    assert len(each) == len(set(each)) >= 25
+    assert {(REVOKED, REVOKE, 1), (REVOKED, GET, 7), (REVOKED, RELIANCE, 2)} <= set(each)
+    for number, failing in enumerate(each):
+        with monkeypatch.context() as patch:
+            loom = fresh(kf, patch)
+            loom.script[failing] = coded(503, "BACKEND_UNAVAILABLE")
+            path = tmp_path / f"result-{number}.json"
+            code, result = await run_stage(kf, path)
+            # A read of the wait that got no usable answer starts the count again, and
+            # the wait still ends inside the poll: every other call fails the run.
+            waited = failing[1] == GET and failing[2] <= 5
+            assert (code == 0) is waited, failing
+            assert set(loom.state["collections"]) <= set(result["run"].get("collections", []))
+            assert await clean(kf, loom, path) == 0, failing
+            assert not loom.state["collections"] and not loom.state["documents"], failing
