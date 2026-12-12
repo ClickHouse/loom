@@ -425,6 +425,15 @@ class _CH:
                     "last_recalled_at": None,
                 }
             ]
+        if "(memory_id, version) IN {pairs:" in sql:
+            # the recency page's fetch of the located row's preview
+            return [
+                {
+                    "memory_id": "00000000-0000-0000-0000-000000000001",
+                    "version": 1,
+                    "value_preview": '"never flag X"',
+                }
+            ]
         return []
 
     async def query_one(self, sql: str, params: dict[str, Any] | None = None):

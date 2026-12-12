@@ -145,6 +145,11 @@ class MemoryRow(BaseModel):
     # Set by a preview read (list_by_namespace(preview=True)) when the stored
     # value is longer than the 2 KB preview `value` then carries.
     value_truncated: bool = False
+    # Set by a preview read on a located row whose version its fetch did not return
+    # (merged away or erased between the two statements): `value` is None because it
+    # was not read. A row read with an empty stored value, or the JSON null, also has
+    # None and is not marked.
+    value_unread: bool = False
     recall_count: int = 0
     last_recalled_at: datetime | None = None
     value_json: str = "{}"
@@ -263,6 +268,9 @@ def memory_head_state(row: MemoryRow | None) -> dict[str, Any] | None:
             "value_text",
             "value_json",
             "value_truncated",
+            # A mark of the read, not of the row. A delete stores the hash of this state
+            # for its recovery, so a field left in changes every row's hash.
+            "value_unread",
         }
     )
     state["value"] = compared_value(row)
@@ -947,6 +955,8 @@ def _hydrate(row: dict[str, Any]) -> MemoryRow:
         value=value,
         value_text=value_text,
         value_truncated=bool(row.get("value_truncated") or False),
+        # No statement selects it: the preview read sets it on the rows it joins.
+        value_unread=bool(row.get("value_unread") or False),
         confidence=float(row["confidence"]),
         version=int(row["version"]),
         pinned=bool(row["pinned"]),

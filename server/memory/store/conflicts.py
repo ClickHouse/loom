@@ -43,7 +43,12 @@ async def list_conflicted(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Operator-surface listing: every conflicted row in the namespace,
-    newest first. `before_version` cursor for pagination."""
+    newest first. `before_version` cursor for pagination.
+
+    Every located row is returned, so the caller's cursor is that of the located page.
+    `value` is None for a high row, whose value is not fetched, and for a row whose
+    located version the fetch did not return (merged away under a newer version of its
+    key, or erased, between the two statements); a stored empty value is `''`."""
     ch = ch or _default_client()
     where = [
         "org = {org:String}",

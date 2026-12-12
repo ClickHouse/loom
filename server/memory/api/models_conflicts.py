@@ -84,10 +84,13 @@ class ConflictBacklog(BaseModel):
 
 
 class ConflictsListOutput(BaseModel):
-    # Conflicted memories, newest version first; empty on a `count_only` or `keys_only`
-    # call.
+    # Conflicted memories, newest version first, without a row whose listed version was
+    # gone before its value was read; empty on a `count_only` or `keys_only` call. Such a
+    # row's key was written again, or erased, while the page was read, so a page can hold
+    # fewer rows than `limit`.
     rows: list[_ConflictRow]
-    # Pass as `before_version` for the next page; null on the last page.
+    # The version of the last row the page listed, in `rows` or left out: pass it as
+    # `before_version` for the next page; null on the last page.
     next_before_version: int | None = None
     # The live conflicted count for the namespace; set on a count_only call.
     total: int | None = None
