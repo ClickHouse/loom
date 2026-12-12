@@ -53,6 +53,7 @@ function AssistNote({
         <li>the namespace's guide;</li>
         <li>the text of each pending proposal of its shared scope that is not marked high, cut to 2,000 characters;</li>
         <li>the questions people keep asking that no search answered;</li>
+        <li>the text of open missing-knowledge reports, cut to 600 characters;</li>
         <li>the passages of its shared documents that answer them.</li>
       </ul>
       <p className="m-0 text-text-muted">

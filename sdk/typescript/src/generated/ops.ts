@@ -3319,6 +3319,7 @@ export interface CuratorDraft {
   content_sha256: string;
   question?: string | null;
   question_state: string;
+  report_id?: string;
   source_uri?: string;
   revision?: number;
   source_actor?: string;

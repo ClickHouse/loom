@@ -243,7 +243,9 @@ def test_census_propagates_a_read_error() -> None:
 
 def test_the_report_counts_read_every_acknowledged_report(monkeypatch) -> None:
     # A replica behind an acknowledged report counts zero: the step would send no
-    # mutation and the census would record no residue.
+    # mutation and the census would record no residue. The user census's count of the
+    # review queue reads the reports too, for the drafts that answer one: behind an
+    # acknowledged report it would count that report's draft as residue.
     from server.core import lease_writes
     from server.core.ch import sequential_reads_active
     from server.erasure.store import steps_ledgers
@@ -262,8 +264,9 @@ def test_the_report_counts_read_every_acknowledged_report(monkeypatch) -> None:
             return await super().query_one(sql, params)
 
         async def query_all(self, sql, params=None):
-            # The read of the corrections that rest on the user decides what is deleted.
-            if "FROM loom.corrections" in sql:
+            # The read of the corrections that rest on the user decides what is deleted,
+            # and so does the read of the drafts whose report is gone.
+            if "FROM loom.corrections" in sql or "loom.knowledge_reports" in sql:
                 sequential.append(sequential_reads_active())
             return await super().query_all(sql, params)
 
@@ -272,9 +275,10 @@ def test_the_report_counts_read_every_acknowledged_report(monkeypatch) -> None:
     asyncio.run(steps_ledgers.delete_knowledge_reports_by_user("o", ["alice"], ch=ch))
     asyncio.run(steps_ledgers.delete_corrections_by_namespace("o", "ns", ch=ch))
     asyncio.run(steps_ledgers.delete_corrections_by_user("o", ["alice"], ch=ch))
+    asyncio.run(steps_ledgers.delete_learnings_queue_by_user("o", "alice", ch=ch))
     asyncio.run(erasure_census.residue_census("o", "namespace", "ns", ch=ch))
     asyncio.run(erasure_census.residue_census("o", "user_id", "alice", ch=ch, spellings=["alice"]))
-    assert sequential == [True] * 10
+    assert sequential == [True] * 12
 
 
 def test_the_schema_check_counts_read_every_acknowledged_row(monkeypatch) -> None:

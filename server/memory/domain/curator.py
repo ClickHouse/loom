@@ -168,8 +168,8 @@ def over_budget(used_pins: Sequence[tuple[str, int, int]]) -> list[str]:
 # A namespace's curator mode (`loom.namespaces.curator_mode`): whether a scheduled pass
 # reads the namespace. `findings` reports what `curator.status` reports and calls no model.
 # `assist` does the same, then asks the deployment's model whether each pending proposal
-# fits the namespace's guide, and to draft an answer to a repeated question from a shared
-# document that answers it.
+# fits the namespace's guide, and to draft an answer to a repeated question or to an open
+# missing-knowledge report from a shared document that answers it.
 # The modes this build accepts on a write; a read serves the stored word as it is, so a
 # mode a newer build stored is neither refused nor rewritten.
 Mode = Literal["off", "findings", "assist"]
@@ -181,12 +181,16 @@ MODE_OFF = "off"
 MODEL_SCOPE = (
     "In this mode the curator sends content of this namespace to the deployment's model provider"
 )
+# The most characters of a missing-knowledge report's text a pass reads as a question.
+# not a setting: the prompt's share of the report; the scope sentence states it
+REPORT_QUESTION_CHARS = 600
 # What `assist` sends: what the model's opinions read, then what a drafted answer reads.
 ASSIST_SENDS = (
     "the namespace's guide, the text of each pending proposal of its shared scope "
     "that is not marked `high`, cut to 2,000 characters, the questions people keep "
-    "asking that no search answered, and the passages of its shared documents that "
-    "answer them"
+    "asking that no search answered, the text of open missing-knowledge reports, cut "
+    f"to {REPORT_QUESTION_CHARS} characters, and the passages of its shared documents "
+    "that answer them"
 )
 
 # The number of the migration that adds the column, which a fleet gate compares with
@@ -296,9 +300,10 @@ OPINION_FAILURES_STOP = 3  # not a setting: the rule of the `unavailable` code
 
 # ---- the question walk of an `assist` pass (`server/memory/app/curator_questions.py`) --
 
-# What the walk found of one repeated question. `draftable` is what is left when no
-# other holds; of the others the first that holds, in this order. The first two end
-# the walk, and every question is counted under the one that did.
+# What the walk found of one question: a repeated question, or an open missing-knowledge
+# report. `draftable` is what is left when no other holds; of the others the first that
+# holds, in this order. The first two hold for every repeated question of the pass, and
+# for no report.
 QUESTION_DRAFTABLE = "draftable"
 QUESTION_GAPS_OFF = "gaps_off"
 QUESTION_CAPTURE_OFF = "capture_off"
@@ -315,6 +320,8 @@ QUESTION_ALREADY_DRAFTED = "already_drafted"
 QUESTION_DRAFTED_OTHER_WORDING = "drafted_other_wording"
 QUESTION_NO_EVIDENCE = "no_evidence"
 QUESTION_SENSITIVE_PASSAGE = "sensitive_passage"
+# A report whose text reads as `high`: nothing of it is sent to the embedder or the model.
+QUESTION_SENSITIVE_REPORT = "sensitive_report"
 # What the draft step found of a `draftable` question it took up
 # (`server/memory/app/curator_drafts.py`); a question it did not take up stays
 # `draftable`. A code of the first group ends the question for the material it was
@@ -342,6 +349,9 @@ QUESTION_OVER_CAP = "over_cap"
 QUESTION_TIME_BOUND = "time_bound"
 QUESTION_STORE_BUSY = "store_busy"
 QUESTION_DRAFT_CAP = "draft_cap"
+# The report was resolved, dismissed, given a target or sent back for evidence between
+# the walk and the draft's write: no draft is stored, and no later pass reads it.
+QUESTION_REPORT_CLOSED = "report_closed"
 
 QUESTION_TITLES: dict[str, str] = {
     QUESTION_DRAFTABLE: "A shared document could answer it",
@@ -357,6 +367,7 @@ QUESTION_TITLES: dict[str, str] = {
     QUESTION_DRAFTED_OTHER_WORDING: "Drafted before under another wording",
     QUESTION_NO_EVIDENCE: "No shared document answers it",
     QUESTION_SENSITIVE_PASSAGE: "Every passage that answers it reads as sensitive",
+    QUESTION_SENSITIVE_REPORT: "The report's text reads as sensitive",
     QUESTION_DRAFTED: "An answer was drafted for review",
     QUESTION_UNCHANGED: "Decided before on the same passages",
     QUESTION_ANSWER_NONE: "The model found no answer in the passages",
@@ -375,6 +386,7 @@ QUESTION_TITLES: dict[str, str] = {
     QUESTION_TIME_BOUND: "The pass ran out of time before it",
     QUESTION_STORE_BUSY: "The store was busy or did not answer",
     QUESTION_DRAFT_CAP: "The most drafted answers a namespace may hold wait for review",
+    QUESTION_REPORT_CLOSED: "The report is no longer open",
 }
 # The codes the draft step records with a hash of the material the question was decided
 # on. Any other code it records is not remembered.
@@ -399,11 +411,37 @@ DRAFT_DECIDED: frozenset[str] = frozenset(
 # The bounds of the walk, the same for every namespace.
 # not a setting: with PASS_METADATA_MAX it bounds the row; a test checks the largest
 QUESTIONS_A_PASS = 20
+# The most of them that are missing-knowledge reports: the repeated questions keep the
+# other places.
+# not a setting: a share of QUESTIONS_A_PASS; the docs state it
+REPORT_QUESTIONS_A_PASS = 10
 # not a setting: the passages one question is decided on
 PASSAGES_A_QUESTION = 4
 # A gap's draft key: this prefix, then a keyed hash of the gap's id
 # (`curator_questions.draft_key`).
 DRAFT_KEY_PREFIX = "curator/gap/"
+# A report's draft key: this prefix, then a keyed hash of the report's id
+# (`curator_questions.report_draft_key`).
+REPORT_DRAFT_KEY_PREFIX = "curator/report/"
+# What a draft's candidate names as its source: a gap's id for a repeated question, and
+# this prefix with the report's id for a report. A gap's id is 32 hex digits and never
+# starts with the prefix.
+REPORT_SOURCE_PREFIX = "report:"
+
+
+def report_source(report_id: str) -> str:
+    """The source id of the draft that answers the report `report_id`."""
+    return REPORT_SOURCE_PREFIX + report_id
+
+
+def report_of(source_id: str) -> str:
+    """The id of the report a draft with the source id `source_id` answers; '' for a
+    draft that answers a repeated question."""
+    if not source_id.startswith(REPORT_SOURCE_PREFIX):
+        return ""
+    return source_id.removeprefix(REPORT_SOURCE_PREFIX)
+
+
 # What `curator.status` says of a namespace with a mirrored source: which searches the
 # walk counts there. Served in the answer, so every surface prints the same words. The
 # dashboard prints them as a sentence, so they name no operation.
@@ -673,11 +711,13 @@ def pass_facts(metadata: Mapping[str, object]) -> tuple[str, str, dict[str, int]
 # ---- what the curator needs before it runs (`setup` of `curator.status`) ---------------
 
 # What a prerequisite is needed for: a scheduled pass; the model's opinions of a pass in
-# `assist` mode, which need those of a pass as well; or a repeated question such a pass
-# counts as `draftable`.
+# `assist` mode, which need those of a pass as well; a question such a pass counts as
+# `draftable`, from either source; or a repeated question alone, which a draft from a
+# missing-knowledge report does not need.
 NEEDED_PASS = "pass"
 NEEDED_OPINIONS = "opinions"
 NEEDED_DRAFTS = "drafts"
+NEEDED_REPEATED_QUESTIONS = "repeated_questions"
 # Who can change a prerequisite: a role, never a person.
 BY_OPERATOR = "operator"
 BY_ORG_ADMIN = "org_admin"
@@ -727,12 +767,15 @@ SETUP: tuple[Prerequisite, ...] = (
     ),
     Prerequisite("guide", "The namespace has a guide", NEEDED_OPINIONS, BY_NAMESPACE_ADMIN),
     Prerequisite(
-        "gaps_on", "Knowledge gaps are turned on for this deployment", NEEDED_DRAFTS, BY_OPERATOR
+        "gaps_on",
+        "Knowledge gaps are turned on for this deployment",
+        NEEDED_REPEATED_QUESTIONS,
+        BY_OPERATOR,
     ),
     Prerequisite(
         "capture_on",
         "The namespace keeps the text of its queries",
-        NEEDED_DRAFTS,
+        NEEDED_REPEATED_QUESTIONS,
         BY_NAMESPACE_ADMIN,
     ),
     Prerequisite(

@@ -1,11 +1,15 @@
 """The question walk of an `assist` pass: the order its steps run in and the code each
 ends a question with, what stops the walk for every question, the key a drafted answer
-would be stored under, and what the pass row and `curator.status` hold of the walk.
+would be stored under, and what the pass row and `curator.status` hold of the walk. An
+open missing-knowledge report is a question too: it is decided before the gaps, needs
+no gap recording, shares the pass's bounds and is sent nowhere when it reads as
+sensitive.
 
 A tick runs over the worker test's world (a run ledger kept in a list, the registry,
-the lease and the clock answered by the test). The gap build, the eligibility check,
-the claims, the stored fact and the search are answered by the test, and each read is
-logged in the order it was made.
+the lease and the clock answered by the test). The report read, the gap build, the
+eligibility check, the claims, the stored fact and the search are answered by the test,
+and each read is logged in the order it was made. The `drafting` fixture lets the draft
+step run after the walk, over a scripted model and a review queue kept in a dict.
 """
 
 from __future__ import annotations
@@ -13,16 +17,27 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from contextlib import asynccontextmanager
+from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from server.knowledge.app import gap_drafts
+from server.knowledge.app import gap_drafts, report_questions
 from server.knowledge.app.gap_drafts import BuiltGap
+from server.knowledge.app.report_questions import ReportQuestion
 from server.knowledge.domain.gaps import gap_id
+from server.knowledge.store import reports as reports_store
+from server.memory.api.models_crud import MemorySetOutput
+from server.memory.app import (
+    curator_draft_review,
+    curator_drafts,
+    curator_opinions,
+    curator_questions,
+    curator_status,
+)
 from server.memory.app import curator_gates as gates
-from server.memory.app import curator_opinions, curator_questions, curator_status
 from server.memory.domain import curator as codes
 from server.memory.domain import curator_prompts as prompts
 from server.memory.workers import curator as worker
@@ -31,6 +46,8 @@ from server.tasks.app import run
 from server.tasks.domain.session_runs import PASS_AGENT
 from server.workers import pass_context
 from tests.unit import test_curator_worker as _worker_tests
+from tests.unit.clickhouse_local import CLICKHOUSE, ddl
+from tests.unit.clickhouse_local import run as run_local
 from tests.unit.switch_state import switch_off, switch_stale
 
 # The walk itself: the worker test's world answers it with no walk.
@@ -62,11 +79,36 @@ def _passage(text: str) -> SimpleNamespace:
     return SimpleNamespace(context="Runbook", content=text)
 
 
+# The day every walk of these tests reads its report window for.
+WINDOW = date(2030, 3, 1)
+FILED = datetime(2030, 2, 1, tzinfo=UTC)
+
+
+def _report(n: int, problem: str = "") -> ReportQuestion:
+    """An open missing-knowledge report, filed `n` hours after the first."""
+    text = problem or f"REPORT-MARK-{n} nothing says how refunds work"
+    return ReportQuestion(f"rep-{n:04d}", text, FILED + timedelta(hours=n))
+
+
+def _hit(text: str) -> SimpleNamespace:
+    """A passage of a shared document, as the draft step reads one."""
+    return SimpleNamespace(
+        context="Handbook", content=text, source_uri="kb://refunds.md", revision=3, chunk_idx=0
+    )
+
+
 class _Questions:
     """What the walk reads besides the worker's world, set by the test."""
 
     def __init__(self, world: Any) -> None:
         self.world = world
+        # The open missing-knowledge reports, oldest filed first, or what the read raises.
+        self.reports: list[ReportQuestion] | Exception = []
+        # The (day, limit) of each report read, and the limit of each gap read.
+        self.report_reads: list[tuple[date, int]] = []
+        self.gap_limits: list[int] = []
+        # The walk of the last pass, as the draft step got it.
+        self.walked: curator_questions.Walk | None = None
         self.gaps: list[BuiltGap] = []
         # The epoch second the latest gap build was written at.
         self.built_s = NOW - 3600
@@ -113,8 +155,23 @@ def asked(world: Any, monkeypatch: pytest.MonkeyPatch) -> _Questions:
     async def run_step(org: str, namespace: str, began: float) -> Any:
         return curator_opinions.ModelWork()
 
+    async def walk(org: str, namespace: str, began: float) -> Any:
+        # The worker names no day; the tests fix the one the window is read for.
+        q.walked = await _WALK(org, namespace, began, WINDOW)
+        return q.walked
+
+    async def open_missing_questions(
+        org: str, namespace: str, day: date, limit: int
+    ) -> list[ReportQuestion]:
+        assert (org, namespace) == (ORG, NS)
+        q.report_reads.append((day, limit))
+        if isinstance(q.reports, Exception):
+            raise q.reports
+        return q.reports[:limit]
+
     async def most_asked(org: str, namespace: str, limit: int) -> tuple[int, list[BuiltGap]]:
-        assert (org, namespace, limit) == (ORG, NS, 20)
+        assert (org, namespace) == (ORG, NS)
+        q.gap_limits.append(limit)
         return (q.built_s, q.gaps[:limit])
 
     async def eligibility(
@@ -133,6 +190,8 @@ def asked(world: Any, monkeypatch: pytest.MonkeyPatch) -> _Questions:
     async def already_claimed(org: str, namespace: str, kind: str, resource_id: str) -> bool:
         assert (org, namespace) == (ORG, NS)
         mine = {gap.gap_id for gap in q.gaps}
+        if not isinstance(q.reports, Exception):
+            mine |= {codes.report_source(report.report_id) for report in q.reports}
         step = (
             "definition"
             if kind == "knowledge_gap"
@@ -140,6 +199,9 @@ def asked(world: Any, monkeypatch: pytest.MonkeyPatch) -> _Questions:
             if resource_id in mine
             else "other_wording"
         )
+        if codes.report_of(resource_id):
+            # A report's first read is its claim.
+            q.before(resource_id)
         q.reads.append((step, resource_id))
         return (kind, resource_id) in q.claims
 
@@ -186,7 +248,8 @@ def asked(world: Any, monkeypatch: pytest.MonkeyPatch) -> _Questions:
     async def namespace_over_cap(org: str, namespace: str, **kw: Any) -> bool:
         return q.over_cap
 
-    monkeypatch.setattr(curator_questions, "walk", _WALK)
+    monkeypatch.setattr(curator_questions, "walk", walk)
+    monkeypatch.setattr(report_questions, "open_missing_questions", open_missing_questions)
     monkeypatch.setattr(curator_questions, "time", world.clock)
     monkeypatch.setattr(curator_opinions, "run_step", run_step)
     monkeypatch.setattr(gap_drafts, "most_asked", most_asked)
@@ -510,6 +573,428 @@ async def test_no_walk_without_the_orgs_model_calls_or_the_curators_share(
     }
 
 
+# ---------------------------------------------------------------- a report as a question
+
+# What the scripted model answers, and the passage it quotes.
+ANSWERED = "Refunds are paid within thirty days of the request, to the card that was charged."
+QUOTE = "Refunds are paid within thirty days of the request"
+VALUE = "A refund is paid within thirty days of the request."
+# The claim check itself: the `asked` fixture answers it from a set.
+_CLAIMED = curator_questions.definition_drafts.already_claimed
+
+
+class _Drafting:
+    """What the draft step reads and writes after the walk, set by the test."""
+
+    def __init__(self) -> None:
+        self.answer = json.dumps(
+            {"answer": "fact", "value": VALUE, "quotes": [{"passage": 1, "text": QUOTE}]}
+        )
+        # The user message of each call the model got.
+        self.prompts: list[str] = []
+        # The candidates the review queue holds, by id.
+        self.queue: dict[str, dict[str, Any]] = {}
+        # The drafted answers that waited for review before the pass.
+        self.open_drafts = 0
+
+
+@pytest.fixture
+def drafting(asked: _Questions, monkeypatch: pytest.MonkeyPatch) -> _Drafting:
+    """The draft step runs after the walk of `asked`: a deployment with a provider and
+    a fleet that keeps drafts private, a scripted model, a citation check that finds
+    every quote, a write path that would take every answer and a queue kept here."""
+    d = _Drafting()
+    step = curator_drafts
+
+    async def yes(*_: Any, **__: Any) -> bool:
+        return True
+
+    async def open_curator_drafts(org: str, namespace: str, *, limit: int) -> int:
+        return min(limit, d.open_drafts + len(d.queue))
+
+    async def resolve_or_off(org: str, namespace: str) -> str:
+        return "off"
+
+    class Model:
+        async def complete(self, system: str, user: str, **kw: Any) -> Any:
+            d.prompts.append(user)
+            return SimpleNamespace(text=d.answer)
+
+    async def check_citations(org: str, namespace: str, citations: Any) -> Any:
+        found = SimpleNamespace(
+            verdict="found", recheck=f"0:20:{'a' * 64}", text_sha256="b" * 64, _doc_sha256="c" * 64
+        )
+        return SimpleNamespace(citations=[found for _ in citations])
+
+    async def still_open(org: str, namespace: str, report_id: str) -> str:
+        return report_questions.OPEN
+
+    async def handle_memory_set(input: Any) -> MemorySetOutput:
+        return MemorySetOutput(
+            version=0, memory_key="k", conflict_verdict="clear", noop=True, dry_run=True
+        )
+
+    @asynccontextmanager
+    async def holding(name: str, *, ttl_s: float, wait_s: float = 0.0) -> Any:
+        yield True
+
+    async def find_candidate(org: str, namespace: str, cid: str) -> Any:
+        return d.queue.get(cid)
+
+    async def persist(row: dict[str, Any], *, wait_s: float = 0.0) -> None:
+        d.queue[row["candidate_id"]] = row
+
+    monkeypatch.setattr(worker, "_memory_room", yes)
+    monkeypatch.setattr(gates, "no_model_error", lambda: "")
+    monkeypatch.setattr(curator_draft_review, "fleet_ready", yes)
+    monkeypatch.setattr(gates.learnings, "open_curator_drafts", open_curator_drafts)
+    monkeypatch.setattr(step.capture_consent, "resolve_or_off", resolve_or_off)
+    monkeypatch.setattr(step.llm_client, "get_llm_client", Model)
+    monkeypatch.setattr(step, "check_citations", check_citations)
+    monkeypatch.setattr(report_questions, "still_open", still_open)
+    monkeypatch.setattr(step, "handle_memory_set", handle_memory_set)
+    monkeypatch.setattr(step.leases, "holding", holding)
+    monkeypatch.setattr(step.learnings, "find_candidate", find_candidate)
+    monkeypatch.setattr(step.definition_queue, "persist", persist)
+    monkeypatch.setattr(step, "emit_worker_cost_event_for", lambda **kw: None)
+    monkeypatch.setattr(step, "time", asked.world.clock)
+    return d
+
+
+@pytest.mark.asyncio
+async def test_an_open_missing_report_is_a_question_before_the_gaps(asked: _Questions) -> None:
+    """Fails when a gap is decided before a report, when the newer report comes first,
+    when a report's source id is not `report:` and its id, or when a report costs the
+    gaps more places than it takes."""
+    older, newer, gap = _report(1), _report(2), _gap(1)
+    asked.reports, asked.gaps = [older, newer], [gap]
+    asked.passages = {
+        text: [_passage(ANSWERED)] for text in (older.problem, newer.problem, gap.head)
+    }
+    row = await asked.tick()
+
+    assert _codes(row) == ["draftable"] * 3
+    assert list(_questions(row)["by_hash"]) == [
+        curator_questions.report_question_hash(older.report_id),
+        curator_questions.report_question_hash(newer.report_id),
+        curator_questions.question_hash(gap.gap_id),
+    ]
+    searched = [text for step, text in asked.reads if step == "search"]
+    assert searched == [older.problem, newer.problem, gap.head]
+    # One read of the window, for at most ten, and the gaps get the places left.
+    assert (asked.report_reads, asked.gap_limits) == ([(WINDOW, 10)], [18])
+    assert asked.walked is not None
+    first, second, third = (question for question, _ in asked.walked.draftable)
+    assert (first.source_id, second.source_id) == ("report:rep-0001", "report:rep-0002")
+    assert (first.report_id, first.gap, first.text) == (older.report_id, None, older.problem)
+    assert first.key == curator_questions.report_draft_key(older.report_id)
+    assert (third.source_id, third.report_id, third.gap) == (gap.gap_id, "", gap)
+    # A report has no asker to count: its reads are its claim, its key and the search.
+    assert [step for step, _ in asked.reads[:3]] == ["draft", "stored", "search"]
+    assert asked.reads[0] == ("draft", "report:rep-0001")
+
+    # With no open report the gaps keep every place.
+    asked.reports, asked.gap_limits = [], []
+    await asked.tick()
+    assert asked.gap_limits == [codes.QUESTIONS_A_PASS] == [20]
+
+
+@pytest.mark.asyncio
+async def test_a_report_is_a_question_with_gap_recording_off(
+    asked: _Questions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the walk returns before it reads a report in a namespace with no gap
+    build, or stops a report for gap recording or query capture being off: a report is
+    filed on purpose, and needs neither."""
+    report = _report(1)
+    asked.reports, asked.built_s = [report], 0
+    asked.passages = {report.problem: [_passage(ANSWERED)]}
+    monkeypatch.setattr(settings, "knowledge_gaps_enabled", False)
+    asked.capture = "off"
+    row = await asked.tick()
+    assert _codes(row) == ["draftable"]
+    assert asked.steps() == ["draft", "stored", "search"]
+
+    # With gaps in the build they are stopped as ever, after the report, and unread.
+    asked.gaps, asked.built_s, asked.reads = [_gap(1), _gap(2)], NOW - 3600, []
+    row = await asked.tick()
+    assert _codes(row) == ["draftable", "gaps_off", "gaps_off"]
+    assert _questions(row)["counts"] == {"draftable": 1, "gaps_off": 2}
+    assert asked.steps() == ["draft", "stored", "search"]
+    # A namespace with a mirrored source walks its reports too: its passages are its own.
+    asked.mirrored = True
+    row = await asked.tick()
+    assert _codes(row)[0] == "draftable"
+
+
+# What stops a report question, with how the pass row counts it: None for a pass that
+# decided no question at all.
+_STOPS: dict[str, tuple[Any, list[str] | None]] = {
+    "nothing": (lambda q, d: None, ["drafted"]),
+    "the model switch": (lambda q, d: switch_off(ORG), None),
+    "the cap share": (lambda q, d: setattr(q, "over_cap", True), None),
+    "the open-draft cap": (
+        lambda q, d: setattr(d, "open_drafts", codes.DRAFT_OPEN_MAX),
+        ["draft_cap"],
+    ),
+    "the time bound": (
+        lambda q, d: setattr(
+            q, "before", lambda source: q.world.clock.advance(codes.DRAFT_START_SECONDS)
+        ),
+        ["time_bound"],
+    ),
+    "no shared document": (lambda q, d: setattr(q, "shared", False), ["no_evidence"]),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stop", list(_STOPS))
+async def test_each_draft_stop_stops_a_report_question(
+    asked: _Questions, drafting: _Drafting, stop: str
+) -> None:
+    """Fails when a report is searched for or drafted past a stop that holds for a gap:
+    the org's model switch, the curator's share of the cap, the cap on open drafts,
+    the pass's time bound or a namespace with no shared document. With no stop the
+    report is drafted, so each case is a stop and not a broken fixture."""
+    report = _report(1)
+    asked.reports = [report]
+    asked.passages = {report.problem: [_hit(ANSWERED)]}
+    arrange, expected = _STOPS[stop]
+    arrange(asked, drafting)
+    row = await asked.tick()
+
+    if expected is None:
+        assert "questions" not in row["metadata"] and asked.reads == []
+    else:
+        assert _codes(row) == expected
+    drafted = expected == ["drafted"]
+    assert len(drafting.prompts) == len(drafting.queue) == int(drafted)
+    if stop == "no shared document":
+        assert "search" not in asked.steps()
+    assert (row["status"], row["metadata"]["outcome"]) == ("completed", "ok")
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_a_report_with_a_target_or_awaiting_evidence_is_no_question(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a report about an item, a report of another kind, or one that waits
+    for evidence, is resolved or is dismissed is read as a question, at the walk's read
+    or at the draft step's second read; the statement runs on clickhouse-local."""
+    filed = {
+        "open": ("missing", "open", ""),
+        "taken": ("missing", "taken", ""),
+        "targeted": ("missing", "open", "memory"),
+        "incorrect": ("incorrect", "open", "memory"),
+        "outdated": ("outdated", "taken", "document"),
+        "evidence": ("missing", "needs_evidence", ""),
+        "resolved": ("missing", "resolved", ""),
+        "dismissed": ("missing", "dismissed", ""),
+    }
+    values = ", ".join(
+        f"('o', 'ns', '{name}', 1, '{kind}', '{state}', '{target}', 'the words of {name}', "
+        f"toDateTime64('2030-01-01 00:00:00', 3) + {n})"
+        for n, (name, (kind, state, target)) in enumerate(filed.items())
+    )
+    run_local(
+        [
+            ddl("knowledge_reports"),
+            "INSERT INTO loom.knowledge_reports (org, namespace, report_id, version, kind, "
+            f"state, target_kind, problem, created_at) VALUES {values}",
+        ],
+        "SELECT 1",
+        path=tmp_path,
+    )
+
+    class _Local:
+        async def query_all(self, sql: str, params: Any = None) -> list[Any]:
+            return run_local([], sql, params, path=tmp_path)
+
+        async def query_one(self, sql: str, params: Any = None) -> Any:
+            rows = run_local([], sql, params, path=tmp_path)
+            return rows[0] if rows else None
+
+    monkeypatch.setattr(reports_store, "_default_client", _Local)
+    questions = await report_questions.open_missing_questions("o", "ns", WINDOW, 10)
+    assert [(q.report_id, q.problem) for q in questions] == [
+        ("open", "the words of open"),
+        ("taken", "the words of taken"),
+    ]
+    again = {name: await report_questions.still_open("o", "ns", name) for name in filed}
+    assert again == {name: "open" if name in ("open", "taken") else "closed" for name in filed}
+    assert await report_questions.still_open("o", "ns", "never-filed") == "gone"
+    # Another namespace's report is not this one's.
+    assert await report_questions.still_open("o", "other", "open") == "gone"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("claim", ["an open draft", "a decided draft", "a fact", "a deleted fact"])
+async def test_a_report_already_drafted_is_not_drafted_again(
+    asked: _Questions, monkeypatch: pytest.MonkeyPatch, claim: str
+) -> None:
+    """Fails when a report with a draft waiting, a draft a reviewer decided, or a fact
+    under its draft key, deleted or not, is searched for again: a rejected answer would
+    come back at the next pass, and an accepted one would be drafted twice."""
+    report = _report(1)
+    asked.reports = [report]
+    asked.passages = {report.problem: [_passage(ANSWERED)]}
+    source = codes.report_source(report.report_id)
+    drafted = curator_questions.definition_drafts.candidate_id(ORG, NS, "curator_draft", source)
+
+    async def find_candidate(org: str, namespace: str, cid: str) -> Any:
+        asked.reads.append(("draft", cid))
+        status = {"an open draft": "pending", "a decided draft": "rejected"}.get(claim)
+        return {"status": status} if status and cid == drafted else None
+
+    # The claim is read by the candidate's id, in any status.
+    monkeypatch.setattr(curator_questions.definition_drafts, "already_claimed", _CLAIMED)
+    monkeypatch.setattr(
+        curator_questions.definition_drafts.learnings, "find_candidate", find_candidate
+    )
+    if "fact" in claim:
+        # The fixture's read asks for a deleted fact too, and answers both alike.
+        asked.stored = {curator_questions.report_draft_key(report.report_id)}
+    row = await asked.tick()
+    assert _codes(row) == ["already_drafted"]
+    assert asked.steps() == (["draft", "stored"] if "fact" in claim else ["draft"])
+    assert asked.reads[0] == ("draft", drafted)
+
+
+@pytest.mark.asyncio
+async def test_unanswerable_reports_leave_the_gaps_their_places(asked: _Questions) -> None:
+    """Fails when fewer than ten gaps are walked in a namespace with more open reports
+    than a pass reads: reports no document answers would starve the repeated questions."""
+    asked.reports = [_report(n) for n in range(1, 16)]
+    asked.gaps = [_gap(n) for n in range(1, 21)]
+    asked.passages = {gap.head: [_passage(ANSWERED)] for gap in asked.gaps}
+    row = await asked.tick()
+
+    decided = _codes(row)
+    assert len(decided) == codes.QUESTIONS_A_PASS == 20
+    assert decided[:10] == ["no_evidence"] * 10 and decided[10:] == ["draftable"] * 10
+    assert (asked.report_reads, asked.gap_limits) == ([(WINDOW, 10)], [10])
+    assert codes.REPORT_QUESTIONS_A_PASS == 10
+    walked = [head for step, head in asked.reads if step == "search"]
+    assert walked[10:] == [gap.head for gap in asked.gaps[:10]]
+    assert len(run._dumps(row["metadata"])) < codes.PASS_METADATA_MAX
+
+
+@pytest.mark.asyncio
+async def test_reports_and_gaps_share_the_pass_s_model_calls(
+    asked: _Questions, drafting: _Drafting
+) -> None:
+    """Fails when the reports have calls of their own beside the gaps': a pass would
+    then send and spend more than `DRAFT_CALLS_A_PASS` calls."""
+    asked.reports = [_report(n) for n in range(1, 7)]
+    asked.gaps = [_gap(1), _gap(2)]
+    asked.passages = {
+        text: [_hit(ANSWERED)]
+        for text in [*(r.problem for r in asked.reports), *(g.head for g in asked.gaps)]
+    }
+    row = await asked.tick()
+
+    assert len(drafting.prompts) == codes.DRAFT_CALLS_A_PASS == 5
+    assert _codes(row) == ["drafted"] * 5 + ["draftable"] * 3
+    assert row["metadata"]["llm_calls"] == 5
+    # The five oldest reports were drafted: one candidate each, named by its report.
+    assert sorted(c["source_resource_id"] for c in drafting.queue.values()) == [
+        f"report:rep-{n:04d}" for n in range(1, 6)
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_sensitive_report_is_sent_nowhere(asked: _Questions, drafting: _Drafting) -> None:
+    """Fails when a report whose text reads as `high` reaches the embedder or the
+    model, at the start of the text or past the cut: the screen reads the whole text
+    before anything is cut or sent."""
+    secret = "the deploy password=hunter2xyzzy42"
+    early = _report(1, f"{secret} is in the wiki, where should it live")
+    late = _report(2, "where is the runbook " * 40 + secret)
+    clean = _report(3)
+    assert late.problem.index(secret) > codes.REPORT_QUESTION_CHARS
+    asked.reports = [early, late, clean]
+    asked.passages = {clean.problem: [_hit(ANSWERED)]}
+    row = await asked.tick()
+
+    assert _codes(row) == ["sensitive_report", "sensitive_report", "drafted"]
+    assert _questions(row)["counts"] == {"draftable": 0, "sensitive_report": 2, "drafted": 1}
+    # Neither was read for a claim, searched for or shown to the model.
+    assert [key for _, key in asked.reads] == [
+        "report:rep-0003",
+        curator_questions.report_draft_key(clean.report_id),
+        clean.problem,
+    ]
+    assert len(asked.cost_events) == 1
+    (prompt,) = drafting.prompts
+    assert "hunter2" not in prompt and "runbook" not in prompt
+    assert "hunter2" not in json.dumps(row["metadata"])
+    served = curator_status._last_pass(
+        {**row, "started_at": run.UNIX_EPOCH, "metadata": run._dumps(row["metadata"])}
+    ).model_dump()["questions"]
+    assert {
+        "code": "sensitive_report",
+        "title": "The report's text reads as sensitive",
+        "count": 2,
+    } in served
+
+
+@pytest.mark.asyncio
+async def test_a_long_report_is_cut_inside_the_fence(
+    asked: _Questions, drafting: _Drafting
+) -> None:
+    """Fails when more than 600 characters of a report reach the search or the model,
+    or when any of them stands outside the question's fence in the prompt."""
+    problem = " ".join(f"zq{n:04d}" for n in range(300))[:2000]
+    assert len(problem) == 2000
+    cut = problem[: codes.REPORT_QUESTION_CHARS]
+    assert len(cut) == 600
+    asked.reports = [_report(1, problem)]
+    asked.passages = {cut: [_hit(ANSWERED)]}
+    row = await asked.tick()
+
+    assert _codes(row) == ["drafted"]
+    assert [text for step, text in asked.reads if step == "search"] == [cut]
+    (prompt,) = drafting.prompts
+    fenced = re.findall(r"<<memory (\S+) (\w+)>>\n(.*?)\n<</memory \2>>", prompt, flags=re.S)
+    assert [(label, body) for label, _, body in fenced if label == "question"] == [
+        ("question", cut)
+    ]
+    # The word the cut ends in is the last the prompt holds, and none is outside a fence.
+    assert problem[600:620].split()[1] not in prompt
+    outside = re.sub(r"<<memory \S+ (\w+)>>\n.*?\n<</memory \1>>", "", prompt, flags=re.S)
+    assert "zq" not in outside and "zq" not in json.dumps(row["metadata"])
+
+
+@pytest.mark.asyncio
+async def test_findings_mode_reads_no_report_text(asked: _Questions) -> None:
+    """Fails when a pass outside `assist` reads the reports: a namespace that chose
+    `findings` consented to no report text reaching a model's side of the pass."""
+    asked.reports = [_report(1)]
+    asked.world.modes = {NS: "findings"}
+    row = await asked.tick()
+    assert asked.report_reads == [] and "questions" not in row["metadata"]
+    asked.world.modes = {NS: "assist"}
+    await asked.tick()
+    assert asked.report_reads == [(WINDOW, 10)]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_report_read_leaves_the_gap_questions(asked: _Questions) -> None:
+    """Fails when a report read that raises loses the walk: the gaps the pass could
+    decide would wait for the reports' table."""
+    gap = _gap(1)
+    asked.reports = ConnectionError("no answer")
+    asked.gaps = [gap]
+    asked.passages = {gap.head: [_passage(ANSWERED)]}
+    row = await asked.tick()
+    assert _codes(row) == ["draftable"]
+    assert asked.failures == [("reports", "no answer")]
+    # No report was read, so the gaps keep every place.
+    assert asked.gap_limits == [20]
+    assert (row["status"], row["metadata"]["outcome"]) == ("completed", "ok")
+
+
 # ---------------------------------------------------------------- the draft key
 
 
@@ -528,10 +1013,21 @@ def test_the_draft_key_is_keyed_and_stable(monkeypatch: pytest.MonkeyPatch) -> N
     row_hash = curator_questions.question_hash(first)
     assert re.fullmatch(r"[0-9a-f]{12}", row_hash) and row_hash != digits
     assert row_hash not in first
+    # A report's key and hash are keyed under labels of their own: a report and a gap
+    # with one id share neither.
+    report_key = curator_questions.report_draft_key(first)
+    assert re.fullmatch(r"curator/report/[0-9a-f]{12}", report_key)
+    assert report_key.removeprefix("curator/report/") not in (digits, row_hash)
+    report_hash = curator_questions.report_question_hash(first)
+    assert re.fullmatch(r"[0-9a-f]{12}", report_hash)
+    assert report_hash not in (digits, row_hash, report_key.removeprefix("curator/report/"))
+    # A gap's id never reads as a report's source id, and a report's reads back.
+    assert codes.report_of(first) == "" and codes.report_of(codes.report_source("r-1")) == "r-1"
     # Both follow the deployment's secret.
     monkeypatch.setattr(settings, "jwt_secret", settings.jwt_secret + "-another")
     assert curator_questions.draft_key(first) != key
     assert curator_questions.question_hash(first) != row_hash
+    assert curator_questions.report_draft_key(first) != report_key
 
 
 # ---------------------------------------------------------------- the pass row

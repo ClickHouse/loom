@@ -247,6 +247,8 @@ export interface CuratorDraft {
   question?: string | null;
   /** `current` or `expired`. */
   question_state?: string;
+  /** The missing-knowledge report the draft answers; "" for one that answers a question. */
+  report_id?: string;
   source_uri?: string;
   revision?: number;
   /** Who wrote the cited revision, and when; "" and null unless its text was compared. */

@@ -904,13 +904,13 @@ _SETUP_WORDS = [
     {
         "code": "gaps_on",
         "title": "Knowledge gaps are turned on for this deployment",
-        "needed_for": "drafts",
+        "needed_for": "repeated_questions",
         "changed_by": "operator",
     },
     {
         "code": "capture_on",
         "title": "The namespace keeps the text of its queries",
-        "needed_for": "drafts",
+        "needed_for": "repeated_questions",
         "changed_by": "namespace_admin",
     },
     {
@@ -3952,6 +3952,7 @@ async def test_the_drafts_section_counts_the_namespace_and_lists_the_named(
         "content_sha256": served_content_sha256("An answer."),
         "question": None,
         "question_state": "expired",
+        "report_id": "",
         "source_uri": "kb://doc-1.md",
         "revision": 3,
         "source_actor": "",
@@ -3976,6 +3977,61 @@ async def test_the_drafts_section_counts_the_namespace_and_lists_the_named(
 
     monkeypatch.setattr(learnings, "pending_curator_drafts", unread)
     assert (await _status(sections=["proposals"])).drafts is None
+
+
+async def test_a_report_s_draft_names_its_report_and_keeps_its_question_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a draft that answers a missing-knowledge report is served without its
+    report's id, when it reads `expired` as a draft whose question left the gaps does,
+    when the gaps are asked for a report's source id, or when a gap's draft names a
+    report."""
+    _store(monkeypatch)
+    report = {**_draft(1, gap=codes.report_source("rep-7c1d")), "memory_key": "curator/report/0a1b"}
+    kept, left = _draft(2, gap="gap-kept"), _draft(3, gap="gap-left")
+    asked: list[list[str]] = []
+    _draft_reads(monkeypatch, rows=[report, kept, left], questions={"gap-kept": "how do we ship"})
+    answered = curator_draft_status.gap_drafts.kept_questions
+
+    async def kept_questions(org: str, ns: str, gap_ids: list[str]) -> dict[str, str]:
+        asked.append(list(gap_ids))
+        return await answered(org, ns, gap_ids)
+
+    monkeypatch.setattr(curator_draft_status.gap_drafts, "kept_questions", kept_questions)
+    out = (await _status(sections=["drafts"])).drafts
+    assert out is not None
+    served = [(i.report_id, i.question, i.question_state) for i in out.items]
+    assert served == [
+        ("rep-7c1d", None, "current"),
+        ("", "how do we ship", "current"),
+        ("", None, "expired"),
+    ]
+    # The status reads no report, and asks the gaps about the gaps alone.
+    assert asked == [["gap-kept", "gap-left"]]
+    assert "rep-7c1d" not in json.dumps([i.model_dump() for i in out.items[1:]])
+
+
+async def test_gap_recording_off_does_not_read_as_unable_to_draft(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when gap recording or query capture is served as needed for `drafts`: a
+    namespace with either off still drafts from its missing-knowledge reports, and an
+    admin told otherwise would turn on what the reports do not need."""
+    _store(monkeypatch, mode="assist", guide=GUIDE)
+    monkeypatch.setattr(settings, "knowledge_gaps_enabled", False)
+    out = await _status(sections=["proposals"])
+    setup = {entry.code: entry for entry in out.setup}
+    assert (setup["gaps_on"].met, setup["gaps_on"].needed_for) == (False, "repeated_questions")
+    assert setup["capture_on"].needed_for == "repeated_questions"
+    # What every draft needs, from either source, stays under `drafts`.
+    assert {code for code, entry in setup.items() if entry.needed_for == "drafts"} == {
+        "shared_documents",
+        "under_draft_cap",
+    }
+    assert codes.NEEDED_REPEATED_QUESTIONS == "repeated_questions"
+    # A request for opinions needs neither.
+    needed = (codes.NEEDED_PASS, codes.NEEDED_OPINIONS)
+    assert not {"gaps_on", "capture_on"} & {p.code for p in codes.SETUP if p.needed_for in needed}
 
 
 async def test_an_unreadable_document_gives_no_passage(monkeypatch: pytest.MonkeyPatch) -> None:

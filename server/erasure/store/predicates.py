@@ -16,6 +16,8 @@ from __future__ import annotations
 from collections.abc import Iterable
 
 from server.core.principals import USER
+from server.memory.domain.curator import REPORT_SOURCE_PREFIX
+from server.memory.domain.definitions import CURATOR_DRAFT_KIND
 from server.memory.domain.trust import HUMAN_PREFIX, PROCESS_PREFIX, fold_principal
 from server.tasks.domain.reminders import REMINDER_KIND
 
@@ -309,8 +311,16 @@ PAYLOAD_UID = (
 SUPPORTED_LEARNINGS = (
     "(SELECT candidate_id FROM loom.learnings_supporters WHERE org = {org:String})"
 )
-# Bot-rule candidates nobody supports that still hold their rule, counted org-wide.
+# Candidates that still hold their text and lost what they rest on, counted org-wide: a
+# bot rule nobody supports, and a curator's draft that answers a missing-knowledge report
+# the org no longer holds. The reports are read without FINAL: any held version means
+# the report exists.
 ORPHAN_LEARNINGS = (
-    "source_kind = 'assistant_turn' AND proposed_value != '' AND candidate_id NOT IN "
-    + SUPPORTED_LEARNINGS
+    "proposed_value != '' AND ("
+    f"(source_kind = 'assistant_turn' AND candidate_id NOT IN {SUPPORTED_LEARNINGS})"
+    f" OR (source_kind = '{CURATOR_DRAFT_KIND}'"
+    f" AND startsWith(source_resource_id, '{REPORT_SOURCE_PREFIX}')"
+    " AND (namespace, source_resource_id) NOT IN ("
+    f"SELECT namespace, concat('{REPORT_SOURCE_PREFIX}', report_id)"
+    " FROM loom.knowledge_reports WHERE org = {org:String})))"
 )
