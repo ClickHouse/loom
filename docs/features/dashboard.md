@@ -650,6 +650,45 @@ or not it is pinned. Adding a tag or changing the expiry writes the memory's own
 decides nothing; removing `decision:proposed` or `source_role:assistant` in the drawer
 changes the stage the server reads from the tags.
 
+### Out-of-date memories
+
+A memory that calls a PR or issue unfinished ("waiting on #4127") is out of date once the
+item merges or closes after the memory was written
+([memories made stale by an event](../architecture/memory-architecture.md#memories-made-stale-by-an-event)).
+Its drawer shows the event, such as "Out of date: PR #4127 merged {day}, after this memory
+was written", with three actions:
+
+- **Still true** asks "Mark as still true, signed as you?" and verifies the text the drawer
+  shows. It always verifies, also on a memory verified before the event, so the label
+  goes, and the drawer then reads "Marked still true; the out-of-date label is cleared."
+  When the memory has another writer, or none is recorded, the question says that it will
+  count as verified by another person. Only a person verifies: a service account's session
+  sees it unavailable, and so does a server without sign-in that no single user owns (a
+  container stack), where the coding agent marks the memory still true instead.
+- **Edit** and **Delete** are the drawer's own, with the role they need.
+
+When the memory was verified before the event, the drawer also says who verified it and
+on which day, so its "Verified by" and "Out of date" both read true.
+
+The **Out of date** chip beside the **Status** filter counts the namespace's out-of-date
+memories, in the repositories you may read, and a press lists them in place of the list:
+each one's key, what happened and who wrote it, with "Showing 50 of {n}" past 50. A press
+on a row opens the memory. The count shows only where the checks ran:
+
+- **Some repositories partly checked.** With memories out of date, the label reads
+  "Out of date (3) · partial", and its tooltip names up to three repositories that are not
+  fully checked, why, and who fixes it (an operator's setting, or **Add repository** on
+  the Code page).
+- **Nothing out of date, and a repository not checked.** The chip is unavailable, and its
+  tooltip lists those repositories.
+- **No memory names a PR or issue.** The chip is unavailable: "No memory here names a PR
+  or issue in a repository you may read". A server a release behind serves no
+  out-of-date memories and reads the same way.
+- **The check could not be read.** "Out of date — could not be read; try again".
+
+"Out of date (0)" means every repository the memories name is checked and none is out of
+date.
+
 ### Skills
 
 **Skills** (`/skills`) lists the [skills](skills.md) the server holds and the ones your
