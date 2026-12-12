@@ -180,6 +180,35 @@ def test_the_home_is_the_signed_creator_and_a_failure_names_no_default(
     assert reached == ["boom", "down"]
 
 
+def test_a_soft_deleted_namespace_is_never_the_default_nor_read_unasked(
+    _inputs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The token names `alice` and may write it, but `namespace.delete` soft-deleted it:
+    a call that names no namespace lands in `team-x`, and the assistant reads there."""
+    import server.identity.app.namespace_kinds as nk
+
+    async def _anything(ns: str, role: Role) -> bool:
+        return True
+
+    async def _view(auth: Any, org: str, who: str) -> tuple[Any, list[str]]:
+        return _anything, []
+
+    async def _deleted(org: str) -> frozenset[str]:
+        return frozenset({"alice"})
+
+    monkeypatch.setattr(home, "_gate_view", _view)
+    monkeypatch.setattr(nk, "deleted", _deleted)
+    token = AuthInfo(
+        subject="alice",
+        org="o",
+        namespaces=("alice", "team-x"),
+        roles=(Role.WRITER,),
+        is_service_account=False,
+    )
+    assert asyncio.run(home.default_and_readable(token, "o")) == ("team-x", [])
+    assert asyncio.run(home.default_and_readable(token, "o", assistant=True)) == ("team-x", [])
+
+
 def test_the_resolver_asks_the_claims_before_it_ranks_grants() -> None:
     src = inspect.getsource(home._pick_default)
     assert src.index("_owner_first(claimed") < src.index("ranked_grants(")

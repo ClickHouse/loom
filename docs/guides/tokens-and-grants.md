@@ -299,8 +299,10 @@ curl -s "$LOOM_BASE_URL/v1/grants.create" -H "Authorization: Bearer $ADMIN_TOKEN
   their own kind again only for a caller the gate admits there at admin, as
   `namespace.register` does; a soft-deleted namespace of another kind is in use to them,
   as its data keeps that kind's rules. On a restricted name that is a token that names it,
-  its own role at admin and a direct admin grant; a sign-in names only active restricted
-  namespaces, so it never takes one back.
+  its own role at admin and a direct admin grant. A sign-in names a soft-deleted
+  restricted namespace only where the person holds a live direct `admin` grant there and
+  signs in as an org admin or platform admin, the sign-in whose own role reaches admin, so
+  that sign-in takes it back; a `writer` sign-in never names one.
   The name comes back live, registered as the add asks, with the retention, review rule,
   cost caps and capture choice it had. A restricted name stays restricted, with a `closed`
   join rule it had: a repository is widened with `code.repo.set_access` and its `confirm`;

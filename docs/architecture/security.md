@@ -700,6 +700,20 @@ A token whose claim covers every name (`*`), or names the namespace, is admitted
 that does not exist, so for it the refusal itself sets a restricted namespace apart, and
 so can the note above.
 
+A person's sign-in names, besides their own namespaces, each restricted namespace they hold
+a live direct grant on (`login.widen_with_restricted_grants`), so its maintainers and
+approved readers need no second token. A soft-deleted one is named only where the grant is
+`admin` and the person signs in as an org admin or platform admin, the sign-in whose own
+role reaches admin. Every op that brings a soft-deleted namespace back
+(`namespace.register` with `active: true`, `code.repo.add`, `code.repo.add_branch`,
+`tracker.source.add`) asks this gate at admin, so that sign-in is the one that can, and
+naming it to anyone else would add reach with no use: a `writer` sign-in is refused at
+admin by the third check, and a delegated token never holds a grant above `writer` on a
+restricted namespace (`token_grants.restricted_grant_role`). The name reaches only calls
+that address it: no fan-out reads a soft-deleted namespace and no call that names none
+lands in one (`namespace_kinds.deleted`), so its admin can review it and bring it
+back without its memories reaching an agent's recall.
+
 The org-admin routes that change who administers a namespace (`/v1/admin/namespace.adopt`,
 `/v1/admin/claim_release`) follow the same rule. On a restricted namespace where the
 restricted gate refuses the caller at admin (it needs a token naming the namespace and a

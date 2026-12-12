@@ -126,3 +126,28 @@ async def test_widening_reads_the_gates_live_grant_predicate(
     await login.widen_with_restricted_grants("jdoe", "clickhouse", ["own"])
     grant_sql = [s for s in ch.sql if "namespace_grants" in s]
     assert grant_sql and LIVE_GRANT in grant_sql[0]
+
+
+@pytest.mark.parametrize(
+    ("roles", "org_admin", "revives"),
+    [(["writer"], False, False), (["writer"], True, True), (["platform_admin"], False, True)],
+    ids=["writer", "org-admin", "platform-admin"],
+)
+async def test_only_a_sign_in_that_reaches_admin_names_deleted_restricted_namespaces(
+    monkeypatch: pytest.MonkeyPatch, roles: list[str], org_admin: bool, revives: bool
+) -> None:
+    """The restricted gate brings a soft-deleted namespace back only for a token whose own
+    role reaches admin, so only such a sign-in asks for the ones it administers."""
+    asked: list[bool] = []
+
+    async def _widen(subject: str, org: str, namespaces: list[str], *, revives: bool) -> list[str]:
+        asked.append(revives)
+        return namespaces
+
+    async def _holds(subject: str, org: str) -> bool:
+        return org_admin
+
+    monkeypatch.setattr(login, "widen_with_restricted_grants", _widen)
+    monkeypatch.setattr(login, "_org_admin", _holds)
+    await login._with_restricted_grants(("ann", "acme", ["ann"], roles))
+    assert asked == [revives]

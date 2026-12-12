@@ -104,6 +104,25 @@ async def _kinds_or_empty(org: str) -> dict[str, str]:
         return {}
 
 
+async def _skipping_deleted(org: str, admits: Admits) -> Admits:
+    """`admits`, answering no on a namespace soft-deleted in `org`
+    (`namespace_kinds.deleted`): a call that names no namespace never lands in one, nor
+    is told to pick one."""
+    try:
+        from server.identity.app import namespace_kinds
+
+        deleted = await namespace_kinds.deleted(org)
+    except Exception:  # noqa: BLE001 — fail-open, as the kinds: nothing counts as deleted
+        return admits
+    if not deleted:
+        return admits
+
+    async def live(ns: str, role: Role) -> bool:
+        return ns not in deleted and await admits(ns, role)
+
+    return live
+
+
 async def default_namespace(auth: Any, org: str) -> str:
     """The namespace a call from `auth` that names none lands in
     (`default_and_readable`)."""
@@ -133,7 +152,7 @@ async def default_and_readable(
     subject's saved pick in the namespace picker, then the token's claims, then the home's
     grants, ranked (`_pick_default`). The gate is asked without platform reach
     (`_gate_view`), so a platform admin's calls land where their own claims and grants
-    reach, as anyone else's do.
+    reach, as anyone else's do. No step picks or lists a soft-deleted namespace.
 
     Fails closed: a read the gate answers with a retry (`BACKEND_NOT_NOW`: a cached
     grant map ClickHouse cannot read, a collection tree the cluster sheds) reaches the
@@ -147,6 +166,7 @@ async def default_and_readable(
             claimed = await readable_named_claims(auth, org)
             return (claimed[0] if claimed else settings.default_namespace), claimed
         admits, extra = await _gate_view(auth, org, home)
+        admits = await _skipping_deleted(org, admits)
         named = [] if auth is None else named_claims(auth, org)
 
         async def readable() -> list[str]:  # asked at most once: first on the assistant

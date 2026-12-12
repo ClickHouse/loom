@@ -88,8 +88,10 @@ async with Agent(org="acme", namespace="eng-tooling", agent="setup") as agent:
 `namespace.delete` (admin) marks the row inactive and stops accepting writes; it does not
 touch the data. To remove the data, run an erasure first
 (`erasure.request(scope_type="namespace")`, see
-[retention and erasure](memory/retention-and-erasure.md)). `namespace.register` with
-`active=true` reactivates it.
+[retention and erasure](memory/retention-and-erasure.md)). An `all_mine` search skips a
+soft-deleted namespace, and a call that names no namespace never lands in one, so its
+memories stop reaching an agent's recall; a call that addresses it still reads it.
+`namespace.register` with `active=true` reactivates it.
 
 ## Membership and grants
 

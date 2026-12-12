@@ -9,7 +9,14 @@ it here removes the "sign in with a different token" dead end for the
 maintainers and approved readers of a restricted repository without
 widening anything a revoked grant would still have to close. Standard
 namespaces are not added: they authorize through the grant already, and a
-name on a 365-day token would outlive the grant."""
+name on a 365-day token would outlive the grant.
+
+A soft-deleted restricted namespace is named only where the token can bring it
+back: a live direct admin grant, on a sign-in whose own role reaches admin
+(`org_admin`, `platform_admin`; the restricted gate's third factor). Every op that
+brings one back asks the gate at admin, so a `writer` sign-in would gain reach and
+no use. No fan-out or default reads a soft-deleted namespace
+(`namespace_kinds.deleted`), so the name serves only calls that address it."""
 
 from __future__ import annotations
 
@@ -214,10 +221,15 @@ async def _with_restricted_grants(
     identity (password and OIDC share it so the two never drift on the
     namespace set)."""
     subject, org, namespaces, roles = identity
-    namespaces = await widen_with_restricted_grants(subject, org, namespaces)
     if roles == ["writer"] and await _org_admin(subject, org):
         roles = ["org_admin"]
+    revives = not _REACHES_ADMIN.isdisjoint(roles)
+    namespaces = await widen_with_restricted_grants(subject, org, namespaces, revives=revives)
     return subject, org, namespaces, roles
+
+
+# The sign-in roles whose own role reaches admin on a restricted namespace.
+_REACHES_ADMIN = frozenset({"org_admin", "platform_admin"})
 
 
 async def roles_at_issue(
@@ -255,10 +267,13 @@ async def _org_admin(subject: str, org: str) -> bool:
         return False
 
 
-async def widen_with_restricted_grants(subject: str, org: str, namespaces: list[str]) -> list[str]:
+async def widen_with_restricted_grants(
+    subject: str, org: str, namespaces: list[str], *, revives: bool = False
+) -> list[str]:
     """`namespaces` (the person's own, first — their order is
     the read priority) followed by every restricted namespace in `org` the
-    subject holds an active, unrevoked direct grant on, sorted, deduplicated.
+    subject holds an active, unrevoked direct grant on, sorted, deduplicated;
+    with `revives`, also each soft-deleted one it holds such a grant on at admin.
     Only restricted rows are added — see the module docstring. A failed read
     leaves the set as it was: a login must never fail on this lookup, and
     the owned namespaces alone are the safe fallback."""
@@ -281,10 +296,10 @@ async def widen_with_restricted_grants(subject: str, org: str, namespaces: list[
               AND lower(g.subject) IN {subs:Array(String)}
               AND {live}
               AND toString(n.classification) = 'restricted'
-              AND ifNull(n.active, true) = true
+              AND (ifNull(n.active, true) = true OR ({revives:Bool} AND g.role = 'admin'))
             ORDER BY g.namespace
             """.replace("{live}", LIVE_GRANT),
-            params={"org": org, "subs": subjects},
+            params={"org": org, "subs": subjects, "revives": revives},
         )
     except Exception:
         log.warning(

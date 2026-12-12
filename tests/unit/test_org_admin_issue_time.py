@@ -64,7 +64,7 @@ def clock(
     revocations: _Revocations,
     monkeypatch: pytest.MonkeyPatch,
 ) -> _Clock:
-    async def _same(subject: str, org: str, namespaces: list[str]) -> list[str]:
+    async def _same(subject: str, org: str, namespaces: list[str], **_: bool) -> list[str]:
         return namespaces
 
     monkeypatch.setattr(cell, "gate_reason", lambda: "")  # the cell has read its rows
