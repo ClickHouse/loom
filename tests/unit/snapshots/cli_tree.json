@@ -17468,7 +17468,7 @@
            "nargs": null,
            "type": null,
            "required": true,
-           "help": "the time the restored backup started (ISO 8601, UTC when no offset)",
+           "help": "the time the restored backup started, from the backup's own metadata (ISO 8601, UTC when no offset); an earlier time runs again an erasure that completed in between",
            "metavar": null
           },
           {

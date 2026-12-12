@@ -553,14 +553,15 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   holds no memory value, but it holds keys, user ids, erasure scopes and blacklist
   patterns in clear: keep it as you keep the blacklist, off the machine with the backup.
 - `loom restore-carry apply --file <file> --point <time>` issues again in the restored
-  copy each entry from `--point` on, a dry run unless `--apply`. `--point` is the time the
-  backup started, in UTC when it carries no offset. Each entry is checked against the
-  copy first, and one the copy holds is skipped, so an earlier time is safe; the apply
-  starts twice the write limit (`LOOM_CH_TIMEOUT_WRITE_S`) before the point, since a
-  removal draws its time before its write lands. It refuses a file of another
-  deployment, one cut off before its last line, a point later than now or older than
-  the erasures the file holds, and a run while a worker reported a pass within two lease
-  terms (a minute by default).
+  copy each entry from `--point` on, a dry run unless `--apply`. `--point` is the time
+  the backup started, from the backup's own metadata, in UTC when it carries no offset:
+  an earlier time runs again an erasure that completed in between, which deletes what its
+  user wrote after it. Each entry is checked against the copy first, and one the copy
+  holds is skipped; the apply starts twice the write limit (`LOOM_CH_TIMEOUT_WRITE_S`)
+  before the point, since a removal draws its time before its write lands. It refuses a
+  file of another deployment, one cut off before its last line, a point later than now or
+  older than the erasures the file holds, and a run while a worker reported a pass within
+  two lease terms (a minute by default).
 
 The apply runs an erasure again under its own id, tombstones a key the copy still serves
 at a version older than its delete or sweep, over a lock the copy holds (the delete came

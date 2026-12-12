@@ -582,7 +582,7 @@
  ],
  "loom restore-carry apply": [
   "usage: loom restore-carry apply [-h] --file FILE --point POINT [--apply | --dry-run]",
-  "options: -h, --help show this help message and exit --file FILE the record `restore-carry export` wrote --point POINT the time the restored backup started (ISO 8601, UTC when no offset) --apply issue the removals again (default: dry run) --dry-run report what --apply would write, write nothing (the default)"
+  "options: -h, --help show this help message and exit --file FILE the record `restore-carry export` wrote --point POINT the time the restored backup started, from the backup's own metadata (ISO 8601, UTC when no offset); an earlier time runs again an erasure that completed in between --apply issue the removals again (default: dry run) --dry-run report what --apply would write, write nothing (the default)"
  ],
  "loom authority": [
   "usage: loom authority [-h] {migrate} ...",

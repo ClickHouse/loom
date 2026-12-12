@@ -236,12 +236,6 @@ def test_the_export_refuses_an_existing_file(tmp_path: Path) -> None:
     assert out.read_text() == "kept"
 
 
-def test_the_ledger_window_is_the_live_ledgers() -> None:
-    from server.erasure.store.ledger import LIVE_LEDGER
-
-    assert f"INTERVAL {restore_carry._LEDGER_DAYS} DAY" in LIVE_LEDGER
-
-
 def test_a_failed_export_leaves_no_partial_record(tmp_path: Path) -> None:
     out = tmp_path / "carry.jsonl"
     with pytest.raises(AssertionError, match="unrouted"):
@@ -667,7 +661,8 @@ def test_an_erasure_runs_again_under_its_own_id_and_request_time(
     assert kwargs["previously_completed"] == restore_carry._not_restored()
     assert {"langfuse.delete_user", "authority_copy.forget"} <= kwargs["previously_completed"]
     row = kwargs["row"]
-    assert row["attempts"] == 1 and row["actor"] == restore_carry.ACTOR
+    # Its rows name the record: a later apply of another record trusts them by time alone.
+    assert row["attempts"] == 1 and row["actor"] == f"process:cli:restore-carry/{_iso(NOW)}"
     assert row["requested_at"] == requested and row["purge"] is True
     assert f"{entry['id']} (o user_id) at {_iso(AFTER)}: issued, residue 0" in (
         capsys.readouterr().out
@@ -694,7 +689,8 @@ def test_an_erasure_trusts_only_the_copys_checkpoints_from_before_the_point(
     assert kwargs["previously_completed"] == {"memory.tombstone"} | restore_carry._not_restored()
     (read, *_) = copy.ch.statements("FROM loom.erasure_requests WHERE id")
     assert "last_checkpoint_at < {before:DateTime}" in read.sql
-    assert read.params["before"] == POINT and read.params["actor"] == restore_carry.ACTOR
+    assert read.params["before"] == POINT
+    assert read.params["actor"] == f"process:cli:restore-carry/{_iso(NOW)}"
 
 
 def test_a_rerun_that_does_not_complete_fails_its_entry(
@@ -770,6 +766,10 @@ def test_the_apply_refuses_a_file_that_is_not_a_record_and_a_bad_point(
             ":3 is not an entry",
         ),
         (lambda lines: [lines[0], lines[1].replace("+00:00", ""), lines[2]], ":2 is not an entry"),
+        (
+            lambda lines: [lines[0].replace('"erasures_from"', '"from"'), *lines[1:]],
+            ":1 is not the header",
+        ),
     ],
 )
 def test_the_apply_refuses_a_record_cut_off_or_unread_before_issuing_anything(
@@ -877,6 +877,8 @@ def test_a_carried_sweep_tombstone_keeps_the_sweeps_marker(
     swept = _delete(AFTER) | {"swept": "blacklist.sweep:p-1"}
     assert _run(_record(tmp_path, swept), apply=True, ch=copy.ch) == 0
     assert calls == [{"refuse_value": False, "expire_reason": "blacklist.sweep:p-1"}]
+    # No delete's audit row: the sweep's is its pattern's add, which the record carries.
+    assert copy.audits == []
 
 
 def test_an_erasure_the_copy_holds_unfinished_and_the_record_lacks_is_named(

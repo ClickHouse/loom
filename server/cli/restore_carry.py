@@ -34,10 +34,8 @@ from server.memory.domain.provenance import cli_actor
 
 FORMAT = "loom-restore-carry"
 VERSION = 1
-# The days of erasures the ledger read keeps (`erasure.store.ledger.LIVE_LEDGER`): an
-# erasure requested before then is not in the record.
-_LEDGER_DAYS = 89
-# The actor of the ledger rows an apply writes, which a second apply trusts.
+# The actor of the ledger rows an apply writes, with the record's export time: a second
+# apply of the same record trusts them, and a resumer that finishes one writes it on.
 ACTOR = cli_actor("restore-carry")
 END = "end"
 WOULD = "would issue"
@@ -48,7 +46,7 @@ _ORGS = (
     "SELECT DISTINCT org FROM (SELECT org FROM loom.memory_refusals UNION ALL "
     "SELECT org FROM loom.memory_versions) ORDER BY org"
 )
-# One removal's fingerprint rows: those it wrote in one insert, for one row it removed.
+# The fingerprint rows a removal wrote for one identity in one second.
 _REFUSALS = (
     "SELECT namespace, agent, user_id, session_id, scope_kind, scope_value, actor, "
     "source_class, created_at, arraySort(groupUniqArray((kind, units, toString(digest)))) "
@@ -56,17 +54,18 @@ _REFUSALS = (
     "GROUP BY namespace, agent, user_id, session_id, scope_kind, scope_value, actor, "
     "source_class, created_at ORDER BY created_at"
 )
-# A delete or clear the writer asked for, a tombstone whose value the same user's point
-# refusal holds, or a blacklist sweep's, which records none. Expiry, move and supersession
-# tombstones are neither.
+# A delete or clear the writer asked for, a tombstone whose value a point refusal of its
+# own identity holds, or a blacklist sweep's, which records none. An expiry, move or
+# supersession tombstone of a value its identity also deleted under another key is read
+# as a delete too.
 _DELETES = (
     "SELECT namespace, agent, user_id, session_id, memory_key, memory_id, version, "
     "if(startsWith(expire_reason, {sweep:String}), expire_reason, '') AS swept, "
     "tombstoned_at FROM loom.memory_versions WHERE org = {org:String} "
     "AND tombstoned_at IS NOT NULL AND (startsWith(expire_reason, {sweep:String}) OR "
-    "(namespace, user_id, content_sha256) IN (SELECT scope_value, user_id, digest "
-    "FROM loom.memory_refusals WHERE org = {org:String} AND scope_kind = 'identity' "
-    "AND kind = 'value')) "
+    "(namespace, agent, user_id, session_id, content_sha256) IN (SELECT scope_value, agent, "
+    "user_id, session_id, digest FROM loom.memory_refusals WHERE org = {org:String} "
+    "AND scope_kind = 'identity' AND kind = 'value')) "
     "ORDER BY tombstoned_at LIMIT 1 BY namespace, agent, user_id, session_id, memory_key, version"
 )
 # The tombstones of rows stored with no hash of their value (written before the column,
@@ -76,8 +75,9 @@ _UNHASHED = (
     "SELECT namespace, agent, user_id, session_id, memory_key, memory_id, version, "
     "'' AS swept, tombstoned_at, {served} AS served FROM loom.memory_versions "
     "WHERE org = {{org:String}} AND tombstoned_at IS NOT NULL AND content_sha256 IN ('', '0') "
-    "AND (namespace, user_id) IN (SELECT scope_value, user_id FROM loom.memory_refusals "
-    "WHERE org = {{org:String}} AND scope_kind = 'identity' AND kind = 'value') "
+    "AND (namespace, agent, user_id, session_id) IN (SELECT scope_value, agent, user_id, "
+    "session_id FROM loom.memory_refusals WHERE org = {{org:String}} "
+    "AND scope_kind = 'identity' AND kind = 'value') "
     "ORDER BY tombstoned_at LIMIT 1 BY namespace, agent, user_id, session_id, memory_key, version"
 )
 # A redaction's scrub of a version, which records no refusal.
@@ -148,7 +148,9 @@ def _add_restore_carry_parser(sub: Any) -> None:
     a.add_argument(
         "--point",
         required=True,
-        help="the time the restored backup started (ISO 8601, UTC when no offset)",
+        help="the time the restored backup started, from the backup's own metadata (ISO "
+        "8601, UTC when no offset); an earlier time runs again an erasure that completed "
+        "in between",
     )
     add_apply_flags(a, writes="issue the removals again")
     a.set_defaults(func=_cmd_apply)
@@ -309,7 +311,7 @@ async def export(ch: Any, out: Path, *, orgs: Collection[str] | None = None) -> 
     from server.cli.instance_export import stream_rows
     from server.core.ch import sequential_reads
     from server.core.shielded import in_thread
-    from server.erasure.store.ledger import LIVE_LEDGER
+    from server.erasure.store.ledger import LIVE_LEDGER, LIVE_LEDGER_DAYS
 
     def kept(org: str) -> bool:
         return orgs is None or org in orgs
@@ -339,7 +341,7 @@ async def export(ch: Any, out: Path, *, orgs: Collection[str] | None = None) -> 
             "version": VERSION,
             "deployment_id": await _deployment_id(ch),
             "exported_at": now.isoformat(),
-            "erasures_from": (now - timedelta(days=_LEDGER_DAYS)).isoformat(),
+            "erasures_from": (now - timedelta(days=LIVE_LEDGER_DAYS)).isoformat(),
         }
         try:
             f = _created(out)
@@ -384,7 +386,10 @@ def _checked(path: Path) -> dict[str, Any]:
             raise ValueError(
                 f"{path} is of format version {header.get('version')!r}, not {VERSION}"
             )
-        _instant(header, "erasures_from", f"{path}:1")
+        try:
+            _instant(header, "erasures_from", f"{path}:1")
+        except (KeyError, TypeError):
+            raise ValueError(f"{path}:1 is not the header of a record") from None
         n, entries, last = 1, 0, None
         for n, line in enumerate(f, start=2):
             try:
@@ -433,7 +438,7 @@ async def _apply_refusal(header: dict[str, Any], point: datetime, *, ch: Any) ->
     if point < oldest:
         return (
             f"the point {point.isoformat()} is older than the erasures the record holds "
-            f"(from {oldest.isoformat()}): the erasure ledger keeps {_LEDGER_DAYS} days"
+            f"(from {oldest.isoformat()}): the erasure ledger keeps their requests that long"
         )
     from server.knowledge.store.connected_accounts import restore_workers_recent
 
@@ -472,7 +477,7 @@ async def apply_record(path: Path, point: datetime, *, apply: bool, ch: Any) -> 
     # A removal draws its time before its write lands, and times are kept to the second:
     # every step reads the copy first, so the entries of that span are checked too.
     since = (point - margin()).replace(microsecond=0)
-    run = _Apply(ch, apply, point)
+    run = _Apply(ch, apply, point, f"{ACTOR}/{header['exported_at']}")
     await _open_erasures(path, ch)
     before = failed = 0
     for kind, carry in _STEPS:
@@ -515,11 +520,13 @@ async def _open_erasures(path: Path, ch: Any) -> None:
 
 @dataclass(frozen=True)
 class _Apply:
-    """What every step of one apply reads: the copy, whether it writes, the point."""
+    """What every step of one apply reads: the copy, whether it writes, the point, and
+    the actor of the ledger rows it writes."""
 
     ch: Any
     apply: bool
     point: datetime
+    actor: str
 
 
 async def _run(carry: Awaitable[str]) -> str:
@@ -536,9 +543,7 @@ def _ids(e: dict[str, Any]) -> str:
     kind = e["kind"]
     if kind == "refusal":
         return f"{e['org']}/{e['namespace']} {e['scope_kind']} ({len(e['fingerprints'])})"
-    if kind == "memory_delete":
-        return f"{e['org']}/{e['namespace']} {e['memory_id']} v{e['version']}"
-    if kind == "redaction":
+    if kind in ("memory_delete", "redaction"):
         return f"{e['org']}/{e['namespace']} {e['memory_id']} v{e['version']}"
     if kind == "blacklist":
         return f"{e['pattern_id']} ({e['scope']})"
@@ -587,8 +592,9 @@ async def _memory_delete(run: _Apply, e: dict[str, Any]) -> str:
     from server.memory.app.handlers import tombstone_head
 
     await tombstone_head(head, refuse_value=False, expire_reason=str(e["swept"]))
-    input_obj = MemoryDeleteInput(**who, memory_key=str(e["memory_key"]))
-    await _audit("memory.delete", who["org"], who["namespace"], input_obj)
+    if not e["swept"]:  # a sweep's audit row is its pattern's, which the record carries
+        input_obj = MemoryDeleteInput(**who, memory_key=str(e["memory_key"]))
+        await _audit("memory.delete", who["org"], who["namespace"], input_obj)
     return ISSUED + over
 
 
@@ -667,13 +673,13 @@ async def _erasure(run: _Apply, e: dict[str, Any]) -> str:
     from server.erasure.store.ledger import trusted_row
 
     org, erasure_id = str(e["org"]), str(e["id"])
-    trusted = await trusted_row(org, erasure_id, before=run.point, actor=ACTOR, ch=run.ch)
+    trusted = await trusted_row(org, erasure_id, before=run.point, actor=run.actor, ch=run.ch)
     if trusted is not None and trusted["status"] == "completed":
         return "skipped: completed in the copy"
     done = set(trusted["done"]) if trusted is not None else set()
     if not run.apply:
         return f"{WOULD} ({len(done)} steps done in the copy)" if done else WOULD
-    out = await _rerun(e, done)
+    out = await _rerun(e, done, run.actor)
     input_obj = input_from_ledger_row(e)
     namespace = audit_namespace(input_obj.scope_type, input_obj.scope_value)
     await _audit("erasure.request", org, namespace, input_obj)
@@ -693,8 +699,9 @@ def _not_restored() -> set[str]:
     return set(CH_AUTHORITY_STEPS) | {f"{b.name}.{verb}" for b in all_backends() for verb in verbs}
 
 
-async def _rerun(e: dict[str, Any], done: set[str]) -> Any:
-    """The saga of erasure `e` run past the steps `done` and those `_not_restored`."""
+async def _rerun(e: dict[str, Any], done: set[str], actor: str) -> Any:
+    """The saga of erasure `e` run past the steps `done` and those `_not_restored`, its
+    ledger rows written as `actor`."""
     from server.erasure.app.saga import (
         input_from_ledger_row,
         request_row_template,
@@ -707,7 +714,7 @@ async def _rerun(e: dict[str, Any], done: set[str]) -> Any:
     row = request_row_template(
         erasure_id=str(e["id"]),
         input=input_obj,
-        actor=ACTOR,
+        actor=actor,
         requested_at=requested,
         attempts=1,
         mirror_marked=bool(e["mirror_marked"]),
@@ -726,7 +733,6 @@ async def _grant_revoke(run: _Apply, e: dict[str, Any]) -> str:
     """`grants.revoke` of a grant the copy holds live from before the revocation. A
     namespace whose only admin it is refuses it: a grant made after the backup is not in
     the copy."""
-    from server.core.datetimes import as_aware_utc
     from server.identity.api.models_grants import GrantsRevokeInput
     from server.identity.app.grants import revoke_grant
 

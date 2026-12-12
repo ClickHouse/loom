@@ -234,6 +234,12 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
     await eventually(removed, description="no carried removal is served")
     assert await o.served("u2", "k4") and await o.served("u2", "k2")
     assert not _count(ch_client, unscrubbed, o.org, **version)
+    # The swept row's tombstone keeps the sweep's marker, which a later export reads.
+    swept = (
+        "SELECT count() FROM loom.memory FINAL WHERE org = {o:String} AND user_id = 'u2' "
+        "AND memory_key = 'k5' AND tombstoned_at IS NOT NULL AND expire_reason = {r:String}"
+    )
+    assert _count(ch_client, swept, o.org, r=f"blacklist.sweep:{added['pattern_id']}")
 
     async def unsearched() -> bool:
         found = await o.found_by_search("vault code") | await o.found_by_search("cleared agent")
