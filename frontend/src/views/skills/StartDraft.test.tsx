@@ -17,9 +17,10 @@ vi.mock("./SkillEditor", async () => {
 vi.mock("../../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api")>()),
   listMemories: vi.fn(),
+  getMemory: vi.fn(),
   draftSkillFromMemories: vi.fn(),
 }));
-import { draftSkillFromMemories, listMemories, type MyNamespaceEntry, type WhoAmI } from "../../api";
+import { draftSkillFromMemories, getMemory, listMemories, type MyNamespaceEntry, type WhoAmI } from "../../api";
 import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
 import { useStore } from "../../lib/state";
 import { usePinnedDraftStart } from "./StartDraft";
@@ -75,12 +76,27 @@ describe("the start of a skill draft", () => {
           expires_at: null,
           pinned: true,
           tags: [],
+          agent: "support",
           user_id: "-",
+          session_id: "-",
         },
       ],
       truncated: false,
       total: 1,
       today: 0,
+    });
+    vi.mocked(getMemory).mockResolvedValue({
+      found: true,
+      memory_id: "id-1",
+      agent: "support",
+      user_id: "-",
+      session_id: "-",
+      value: "Never force-push.",
+      memory_type: "semantic",
+      confidence: 1,
+      version: 1,
+      pinned: true,
+      created_at: null,
     });
     vi.mocked(draftSkillFromMemories).mockResolvedValue({
       ok: false,
@@ -110,6 +126,7 @@ describe("the start of a skill draft", () => {
     editor.release();
     expect(await screen.findByRole("dialog")).toHaveTextContent("Never force-push.");
     expect(vi.mocked(listMemories)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(getMemory)).toHaveBeenCalledTimes(1);
     expect(vi.mocked(draftSkillFromMemories)).toHaveBeenCalledTimes(1);
   });
 });

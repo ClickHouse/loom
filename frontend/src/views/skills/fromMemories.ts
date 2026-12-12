@@ -1,7 +1,7 @@
 // A skill draft started from memories: which of the memories a start names it uses, what
 // it says of the ones it leaves out, and the text the server builds from the ones it keeps.
 // The server writes the text (`skill.check` with `from_memories`); nothing here does.
-import { draftSkillFromMemories, type SkillEvidence } from "../../api";
+import { draftSkillFromMemories, type SkillDraftResponse, type SkillEvidence } from "../../api";
 import { errorLine } from "../../lib/errorWords";
 import { fmtInt } from "../../lib/format";
 
@@ -21,25 +21,26 @@ export interface Candidate {
 export interface LeftOut {
   user: number;
   high: number;
+  shared: number;
   past: number;
 }
 
 /**
  * The memories a start uses, in the order given, and the count of the ones it leaves out.
  * Each takes the first rule that applies: filed under a user (a skill's text is erased with
- * its namespace only, so that user's erasure would not reach a copy), labelled high, past
- * the 50 a draft may cite. `unlisted` is how many memories the read did not return: they
- * are past the 50. The server names a memory by its key, so a key two writers hold is used
- * once.
+ * its namespace only, so that user's erasure would not reach a copy), labelled high, under
+ * a key already used (the server names a memory by its key, so a key two writers hold is
+ * used once), past the 50 a draft may cite. `unlisted` is how many memories the read did
+ * not return: they are past the 50.
  */
-export function chosen(candidates: readonly Candidate[], unlisted = 0): { kept: Candidate[]; leftOut: LeftOut } {
-  const kept: Candidate[] = [];
+export function chosen<C extends Candidate>(candidates: readonly C[], unlisted = 0): { kept: C[]; leftOut: LeftOut } {
+  const kept: C[] = [];
   const used = new Set<string>();
-  const leftOut: LeftOut = { user: 0, high: 0, past: unlisted };
+  const leftOut: LeftOut = { user: 0, high: 0, shared: 0, past: unlisted };
   for (const candidate of candidates) {
     if (candidate.userId && candidate.userId !== "-") leftOut.user += 1;
     else if (candidate.sensitivity === "high") leftOut.high += 1;
-    else if (used.has(candidate.key)) continue;
+    else if (used.has(candidate.key)) leftOut.shared += 1;
     else if (kept.length >= DRAFT_MEMORIES_MAX) leftOut.past += 1;
     else {
       kept.push(candidate);
@@ -50,13 +51,14 @@ export function chosen(candidates: readonly Candidate[], unlisted = 0): { kept: 
 }
 
 /** One sentence on the memories left out, with only the counts above zero; "" for none. */
-export function leftOutSentence({ user, high, past }: LeftOut): string {
-  const total = user + high + past;
+export function leftOutSentence({ user, high, shared, past }: LeftOut): string {
+  const total = user + high + shared + past;
   if (total === 0) return "";
   const part = (n: number, what: string) => (n > 0 ? [`${fmtInt(n)} ${n === 1 ? "is" : "are"} ${what}`] : []);
   const parts = [
     ...part(user, "filed under a user"),
     ...part(high, "labelled high"),
+    ...part(shared, "under a key already used"),
     ...part(past, `past the ${DRAFT_MEMORIES_MAX} a draft may cite`),
   ];
   return `${fmtInt(total)} ${total === 1 ? "memory was" : "memories were"} left out: ${parts.join(", ")}.`;
@@ -99,7 +101,7 @@ export async function draftSeed(
   const { kept, leftOut } = chosen(candidates, unlisted);
   const said = leftOutSentence(leftOut);
   if (kept.length === 0) return { stopped: `${said} Nothing is left to start from.`.trim(), failed: false };
-  let answer: Awaited<ReturnType<typeof draftSkillFromMemories>>;
+  let answer: SkillDraftResponse;
   try {
     const memories = kept.map((c) => ({ namespace: id.namespace, key: c.key }));
     answer = await draftSkillFromMemories(id, memories, { signal });

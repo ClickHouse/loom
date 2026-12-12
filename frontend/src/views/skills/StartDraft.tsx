@@ -2,7 +2,15 @@
 // server built from memories. It reads, and the only write is the editor's save. The seed
 // is a prop of the editor's dialog: nothing of a memory is put in an address or kept.
 import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
-import { getMemoryById, listMemories, type Identity, type MemoryDetail } from "../../api";
+import {
+  getMemory,
+  getMemoryById,
+  listMemories,
+  rowIdentity,
+  type Identity,
+  type MemoryDetail,
+  type MemoryListResponse,
+} from "../../api";
 import type { CuratorFindings } from "../../api/curator";
 import { Alert, Unavailable } from "../../components/ui";
 import { BusyButton } from "../../components/ui/BusyButton";
@@ -34,6 +42,9 @@ export interface DraftStart {
 }
 
 type Scope = Pick<Identity, "org" | "namespace">;
+
+const sameWriter = (a: Identity, b: Identity) =>
+  a.agent === b.agent && a.user_id === b.user_id && a.session_id === b.session_id;
 
 /**
  * A start of a draft of `id.namespace`. The control stays in view when it cannot be used,
@@ -144,25 +155,47 @@ export function MemoryDraftStart({
   );
 }
 
-/** The start on the Startup budget card: the namespace's pinned memories, newest first.
- *  `pinned` is how many the card counts, null when it could not count them. */
+/** The start on the Startup budget card: the namespace's pinned memories, newest first,
+ *  whichever agent, user or session holds them, as the card counts them. A list row holds
+ *  no id, and the server reads a key's newest row, whoever wrote it: each row the start
+ *  keeps is read under its writer, one after another, for the id of the row the draft is
+ *  to copy. A read that fails, or that does not answer that writer's row, stops the start,
+ *  and no row labelled high is read. `pinned` is how many the card counts, null when it
+ *  could not count them. */
 export function usePinnedDraftStart(identity: Identity, pinned: number | null): DraftStart {
   return useDraftStart(identity, pinned === 0 ? "No pinned fact to start from." : null, async (signal) => {
+    let page: MemoryListResponse;
     try {
-      const page = await listMemories(identity, PINNED_PAGE, {
+      // Both axes are open: a pin filed under a user is listed, and counted as left out.
+      page = await listMemories({ ...identity, user_id: "*", session_id: "*" }, PINNED_PAGE, {
         pinnedOnly: true,
         include_profile: true,
-        // A list row holds no value a start reads: the server reads each kept memory whole.
-        fields: ["memory_key", "user_id", "sensitivity"],
+        // No value: the server writes the text from the memories it reads.
+        fields: ["memory_key", "agent", "user_id", "session_id", "sensitivity"],
         signal,
       });
-      return {
-        candidates: page.entries.map((e) => ({ key: e.memory_key, userId: e.user_id, sensitivity: e.sensitivity })),
-        unlisted: Math.max(0, page.total - page.entries.length),
-      };
     } catch (e) {
       return unread("The pinned facts", e);
     }
+    const listed: (Candidate & { writer: Identity })[] = page.entries.map((e) => ({
+      key: e.memory_key,
+      userId: e.user_id,
+      sensitivity: e.sensitivity,
+      writer: rowIdentity(identity, e),
+    }));
+    const unlisted = Math.max(0, page.total - page.entries.length);
+    for (const candidate of chosen(listed, unlisted).kept) {
+      try {
+        const row = await getMemory(candidate.writer, candidate.key, { signal });
+        // Where the writer holds no row of the key, the read answers another agent's.
+        if (!row.found || !row.memory_id || !sameWriter(rowIdentity(identity, row), candidate.writer))
+          return unread(candidate.key);
+        candidate.id = row.memory_id;
+      } catch (e) {
+        return unread(candidate.key, e);
+      }
+    }
+    return { candidates: listed, unlisted };
   });
 }
 

@@ -45,29 +45,35 @@ describe("the memories a start uses", () => {
     ];
     const { kept, leftOut } = chosen(rows);
     expect(kept.map((c) => c.key)).toEqual(many(50).map((c) => c.key));
-    expect(leftOut).toEqual({ user: 1, high: 1, past: 1 });
+    expect(leftOut).toEqual({ user: 1, high: 1, shared: 0, past: 1 });
   });
 
   it("counts the pinned rows the list did not return as past the 50", () => {
-    expect(chosen(many(50), 12).leftOut).toEqual({ user: 0, high: 0, past: 12 });
+    expect(chosen(many(50), 12).leftOut).toEqual({ user: 0, high: 0, shared: 0, past: 12 });
     expect(chosen(many(60), 12).leftOut.past).toBe(22);
   });
 
-  // Fails if a key two writers hold is named twice: the server refuses such a request.
+  // Fails if a key two writers hold is named twice (the server refuses such a request), or
+  // if the second row of the key is counted nowhere.
   it("uses a key once", () => {
     const { kept, leftOut } = chosen([shared("deploy"), shared("deploy"), shared("rollback")]);
     expect(kept.map((c) => c.key)).toEqual(["deploy", "rollback"]);
-    expect(leftOut).toEqual({ user: 0, high: 0, past: 0 });
+    expect(leftOut).toEqual({ user: 0, high: 0, shared: 1, past: 0 });
   });
 
   it("says nothing when nothing was left out, and one sentence with only the counts above zero otherwise", () => {
-    expect(leftOutSentence({ user: 0, high: 0, past: 0 })).toBe("");
-    expect(leftOutSentence({ user: 2, high: 0, past: 1 })).toBe(
+    expect(leftOutSentence({ user: 0, high: 0, shared: 0, past: 0 })).toBe("");
+    expect(leftOutSentence({ user: 2, high: 0, shared: 0, past: 1 })).toBe(
       "3 memories were left out: 2 are filed under a user, 1 is past the 50 a draft may cite.",
     );
-    expect(leftOutSentence({ user: 0, high: 1, past: 0 })).toBe("1 memory was left out: 1 is labelled high.");
-    expect(leftOutSentence({ user: 1, high: 3, past: 2 })).toBe(
-      "6 memories were left out: 1 is filed under a user, 3 are labelled high, 2 are past the 50 a draft may cite.",
+    expect(leftOutSentence({ user: 0, high: 1, shared: 0, past: 0 })).toBe(
+      "1 memory was left out: 1 is labelled high.",
+    );
+    expect(leftOutSentence({ user: 0, high: 0, shared: 1, past: 0 })).toBe(
+      "1 memory was left out: 1 is under a key already used.",
+    );
+    expect(leftOutSentence({ user: 1, high: 3, shared: 2, past: 2 })).toBe(
+      "8 memories were left out: 1 is filed under a user, 3 are labelled high, 2 are under a key already used, 2 are past the 50 a draft may cite.",
     );
   });
 });

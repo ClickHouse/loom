@@ -1069,7 +1069,8 @@ describe("The skill editor", () => {
     });
 
     // Fails if a conflict swaps the seed's evidence for the evidence of the revision that
-    // holds the name: the saved text would copy memories the draft does not name.
+    // holds the name (the saved text would copy memories the draft does not name), or if
+    // the dialog does not say that the next save drops what that revision cites.
     it("keeps the seed's evidence when the name is held", async () => {
       vi.mocked(saveSkill).mockResolvedValueOnce({
         ...SAVED,
@@ -1089,11 +1090,36 @@ describe("The skill editor", () => {
       await user.click(saveButton());
       expect(await within(dialog).findByRole("alert")).toHaveTextContent(/The latest revision of deploy-notes is/);
       expect(within(dialog).getAllByRole("checkbox")).toHaveLength(2);
+      expect(
+        within(dialog).getByText(
+          "Revision 2 cites 1 entry; a draft started from memories cites those memories instead.",
+        ),
+      ).toBeInTheDocument();
 
       await live();
       await user.click(saveButton());
       await waitFor(() => expect(closed).toHaveBeenCalledWith(true));
       expect(vi.mocked(saveSkill).mock.calls[1].slice(2)).toEqual([2, { evidence: CITED }]);
+    });
+
+    // Fails if a held revision that cites nothing is said to lose evidence.
+    it("says nothing of the held revision's evidence when it cites none", async () => {
+      vi.mocked(saveSkill).mockResolvedValueOnce({
+        ...SAVED,
+        written: false,
+        conflict: true,
+        revision: 2,
+        current: { revision: 2, content_sha256: "c".repeat(64) },
+      });
+      vi.mocked(getSkill).mockResolvedValueOnce({ ...DRAFT, evidence: [], evidence_count: 0 });
+      const user = userEvent.setup();
+      render(<SkillEditor namespace="team" name={null} seed={SEED} onClose={vi.fn()} />);
+      const dialog = await screen.findByRole("dialog", { name: "New skill" });
+      type(NAMED);
+      await live();
+      await user.click(saveButton());
+      expect(await within(dialog).findByRole("alert")).toHaveTextContent(/The latest revision of deploy-notes is/);
+      expect(within(dialog).queryByText(/a draft started from memories cites those memories instead/)).toBeNull();
     });
   });
 });

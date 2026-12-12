@@ -179,6 +179,9 @@ export function SkillEditor({
   // After a conflict: the skill the save named. `base` is then its latest revision, shown
   // beside the text, or revision 0 when the namespace holds no such skill.
   const [conflict, setConflict] = useState<string | null>(null);
+  // After a seeded draft's conflict: how many entries the revision that holds the name
+  // cites. The next save names the seed's memories and none of them.
+  const [heldCites, setHeldCites] = useState(0);
   // A conflict named a revision the page has not read, whether or not it was read here.
   const stale = useRef(false);
   const [busy, setBusy] = useState(false);
@@ -294,8 +297,11 @@ export function SkillEditor({
         );
         if (!mounted.current) return;
         if (newer.found && from) {
-          // The text is still the one built from the memories: the next save names them.
-          setBase({ ...baseOf(newer), cited: base.cited });
+          // The text is still the one built from the memories: the next save names them,
+          // and the dialog says how many entries of the held revision it leaves out.
+          const held = baseOf(newer);
+          setBase({ ...held, cited: base.cited });
+          setHeldCites(held.cited.count);
           setConflict(answer.name);
         } else if (newer.found) {
           // The entries shown are the newer revision's: the selection starts again from them.
@@ -370,6 +376,12 @@ export function SkillEditor({
                   state="warning"
                   text={`The latest revision of ${conflict} is ${lowerFirst(revisionLine(base.revision, base.author, base.savedAt))}. Merge it into your text, then save again.`}
                 />
+                {heldCites > 0 && (
+                  <p className="m-0 text-xs text-text-muted">
+                    Revision {base.revision} cites {entriesCount(heldCites)}; a draft started from memories cites those
+                    memories instead.
+                  </p>
+                )}
                 <section
                   aria-label={`Revision ${base.revision}`}
                   // biome-ignore lint/a11y/noNoninteractiveTabindex: the text scrolls in this box, and the keyboard scrolls it only once it has focus

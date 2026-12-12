@@ -982,7 +982,9 @@ you publish the draft yourself.
 - When the skill's latest revision is not the one your text started from, nothing is
   stored: someone saved or deleted a revision in between, or a new skill's name is already
   held. The editor shows the latest revision beside your text to merge, and the next save
-  names it. With no revision left, the next save starts the skill as a new one.
+  names it. With no revision left, the next save starts the skill as a new one. A draft
+  started from memories keeps those memories as its evidence, and the editor says how many
+  entries the latest revision cites that the save leaves out.
 - A text saved on top of a revision keeps that skill's name: **Send for review** is off
   while the text names another skill.
 - A save the server refuses, such as a namespace at its limit of skills, shows the
