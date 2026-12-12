@@ -221,6 +221,7 @@ module ClickHouse
         "knowledge.source.worker_accounts" => OpSpec.new("knowledge.source.worker_accounts", "knowledge", "source_worker_accounts", true, true, "viewer", "experimental", %w[org namespace limit after].freeze, %w[org namespace].freeze),
         "knowledge.source.worker_approve" => OpSpec.new("knowledge.source.worker_approve", "knowledge", "source_worker_approve", false, false, "admin", "experimental", %w[org namespace worker_id profile_digest modes team_access expected_generation].freeze, %w[org namespace worker_id profile_digest modes expected_generation].freeze),
         "knowledge.source.worker_assign" => OpSpec.new("knowledge.source.worker_assign", "knowledge", "source_worker_assign", false, false, "admin", "experimental", %w[org namespace name worker_subject reader ref generation profile_digest selection changed_since items max_documents paused].freeze, %w[org namespace name worker_subject reader ref generation profile_digest selection items].freeze),
+        "knowledge.source.worker_assign_preview" => OpSpec.new("knowledge.source.worker_assign_preview", "knowledge", "source_worker_assign_preview", false, false, "admin", "experimental", %w[org namespace name worker_subject reader ref generation profile_digest selection changed_since items max_documents paused].freeze, %w[org namespace name worker_subject reader ref generation profile_digest selection items].freeze),
         "knowledge.source.worker_capabilities" => OpSpec.new("knowledge.source.worker_capabilities", "knowledge", "source_worker_capabilities", true, true, "viewer", "experimental", %w[org namespace worker_id profile_digest connection_id].freeze, %w[org namespace worker_id profile_digest connection_id].freeze),
         "knowledge.source.worker_disconnect" => OpSpec.new("knowledge.source.worker_disconnect", "knowledge", "source_worker_disconnect", true, false, "viewer", "experimental", %w[org namespace worker_id profile_digest].freeze, %w[org namespace worker_id profile_digest].freeze),
         "knowledge.source.worker_enroll" => OpSpec.new("knowledge.source.worker_enroll", "knowledge", "source_worker_enroll", false, false, "viewer", "experimental", %w[org namespace worker_id profile_digest connection_id connection_generation].freeze, %w[org namespace worker_id profile_digest connection_id connection_generation].freeze),
@@ -1961,6 +1962,13 @@ module ClickHouse
         # Required: org, namespace, name, worker_subject, reader, ref, generation, profile_digest, selection, items.
         def source_worker_assign(body = nil, request_options: nil, **fields)
           call_op("knowledge.source.worker_assign", body, fields, request_options)
+        end
+
+        # `knowledge.source.worker_assign_preview` (admin, writes, experimental).
+        # Preview an assignment of a document source to a worker subject and write nothing.
+        # Required: org, namespace, name, worker_subject, reader, ref, generation, profile_digest, selection, items.
+        def source_worker_assign_preview(body = nil, request_options: nil, **fields)
+          call_op("knowledge.source.worker_assign_preview", body, fields, request_options)
         end
 
         # `knowledge.source.worker_capabilities` (viewer, read-only, experimental).

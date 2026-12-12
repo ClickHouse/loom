@@ -70,9 +70,9 @@ def test_fixture_exercises_the_revision_path(settings_override) -> None:
     noop = [t for t in tasks if t["class"]["structure"] == "noop"]
     assert len(noop) == 4 and all(t["gold"] == [] for t in noop)
     revision = [t for t in tasks if t.get("cohort") == "revision"]
-    assert len(revision) == 12 and all(
-        t.get("cohort", "legacy") in ("legacy", "revision") for t in tasks
-    )
+    history = [t for t in tasks if t.get("cohort") == "history"]
+    assert len(revision) == 12 and len(history) == 8
+    assert all(t.get("cohort", "legacy") in ("legacy", "revision", "history") for t in tasks)
     # the seven apply tasks in the retired file stay runnable
     retired = B.load_tasks(Path("bench/fixtures/op_planning_tasks_retired.jsonl"))
     assert len(retired) == 7 and all(
@@ -468,13 +468,14 @@ def test_archetype_cohort_is_the_tasks_a_toolset_lists_every_gold_tool_of(
     # Memory.pin, blacklist.add and working_memory.append are not on
     # the coding listing, so the four revision tasks whose gold names them
     # are outside the coding cohort (no GAP means the tier lists every gold tool);
-    # the other eight revision tasks stay.
-    assert len(cohort) == 21
+    # the other eight revision tasks stay, and so do the eight history tasks.
+    assert len(cohort) == 29
     dropped = {"pin-direct-01", "pin-indirect-01", "blacklist-indirect-01", "wm-append-direct-01"}
     assert not (dropped & ids)
     assert all(
         t["id"] in ids for t in tasks if t.get("cohort") == "revision" and t["id"] not in dropped
     ), "the 8 listed revision tasks"
+    assert all(t["id"] in ids for t in tasks if t.get("cohort") == "history")
     assert {"set-direct-01", "get-direct-01", "search-direct-01", "delete-direct-01"} <= ids
     assert not (
         {"lock-direct-01", "apply-label-direct-01", "ask-indirect-01", "history-direct-01"} & ids
@@ -565,3 +566,49 @@ def test_execute_registers_each_namespace_as_bench_and_erases_them(monkeypatch) 
     ns = seen[0][1]["namespace"]
     assert seen[0][1]["kind"] == "bench" and ns.startswith("opb-")
     assert json.loads(seen[-1][1]["scope_value"])["namespaces"] == [ns]
+
+
+def test_plan_dry_lists_the_plugin_profile_with_an_added_tool(
+    settings_override, monkeypatch, capsys
+) -> None:
+    """`plan --profile plugin --with-tool conversation.search --dry` lists every task with
+    no model call; the history tasks score on that listing."""
+    import sys
+
+    settings_override(mcp_toolset="coding")  # load_tools sets it; restored after the test
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    argv = ["op_planning.py", "plan", "--toolset", "coding", "--profile", "plugin"]
+    monkeypatch.setattr(sys, "argv", [*argv, "--with-tool", "conversation.search", "--dry"])
+    assert B.main() == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0].startswith(
+        "plan (dry, no model call): toolset coding, profile plugin (with conversation.search)"
+    )
+    assert lines[1].startswith("tasks 50 (history 8, legacy 30, revision 12)")
+    assert len(lines) == 2 + 50
+    ids = {t["id"] for t in B.load_tasks(FIXTURE) if t.get("cohort") == "history"}
+    history = [line for line in lines[2:] if line.split()[0] in ids]
+    assert len(history) == 8 and not any(line.endswith("gap") for line in history)
+    plugin = {t["name"] for t in B.load_tools("coding", "plugin")}
+    added = {
+        t["name"] for t in B.load_tools("coding", "plugin", with_tools=["conversation.search"])
+    }
+    assert added - plugin == {"loom_conversation_search"}
+
+
+def test_history_tasks_accept_conversation_search_alt(settings_override) -> None:
+    """On the plugin listing with conversation.search added, a history task scores a
+    `loom_conversation_search` call with the task's required args, and no other tool."""
+    settings_override(mcp_toolset="coding")
+    tools = B.load_tools("coding", "plugin", with_tools=["conversation.search"])
+    schemas = {t["name"]: t["input_schema"] for t in tools}
+    history = [t for t in B.load_tasks(FIXTURE) if t.get("cohort") == "history"]
+    assert len(history) == 8
+    for task in history:
+        (gold,) = task["gold"]
+        args = {a: "release freeze" for a in gold["required"]}
+        alt = {"name": "loom_conversation_search", "input": args}
+        assert B.score_task(task, [alt], schemas)["sma"] is True, task["id"]
+        other = {"name": "loom_memory_get", "input": {"memory_key": "k"}}
+        scored = B.score_task(task, [other], schemas)
+        assert scored["sma"] is False and scored["tool_acc"] == 0.0, task["id"]

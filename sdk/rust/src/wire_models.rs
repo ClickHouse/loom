@@ -806,6 +806,13 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &[],
     ),
     (
+        "knowledge.source.worker_assign_preview",
+        false,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
+    (
         "knowledge.source.live",
         true,
         true,
@@ -37144,6 +37151,126 @@ impl KnowledgeSourceWorkerAssignInput {
     ) -> Result<crate::CallResult<KnowledgeSourceWorkerAssignOutput>, crate::CallFailure> {
         client
             .call("knowledge.source.worker_assign", &self, options)
+            .await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceWorkerAssignPreviewOutput {
+    pub name: String,
+    #[serde(default = "default_knowledge_source_worker_assign_preview_output_source_id")]
+    pub source_id: String,
+    pub created: bool,
+    pub changed: bool,
+    pub access_rule: KnowledgeSourceAccessRule,
+    pub stores_copy: bool,
+    pub includes_later_matches: bool,
+    pub item_count: Integer,
+}
+
+/// Required fields for the request constructor.
+#[derive(Debug, Clone, PartialEq)]
+pub struct KnowledgeSourceWorkerAssignPreviewInputRequired {
+    pub name: String,
+    pub worker_subject: String,
+    pub reader: String,
+    pub r#ref: String,
+    pub generation: Integer,
+    pub profile_digest: String,
+    pub selection: String,
+    pub items: Vec<KnowledgeSourceAssignedItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceWorkerAssignPreviewInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub name: String,
+    pub worker_subject: String,
+    pub reader: String,
+    #[serde(rename = "ref")]
+    pub r#ref: String,
+    pub generation: Integer,
+    pub profile_digest: String,
+    pub selection: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub changed_since: Option<bool>,
+    pub items: Vec<KnowledgeSourceAssignedItem>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub max_documents: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub paused: Option<bool>,
+}
+impl KnowledgeSourceWorkerAssignPreviewInput {
+    pub fn new(required: KnowledgeSourceWorkerAssignPreviewInputRequired) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            name: required.name,
+            worker_subject: required.worker_subject,
+            reader: required.reader,
+            r#ref: required.r#ref,
+            generation: required.generation,
+            profile_digest: required.profile_digest,
+            selection: required.selection,
+            changed_since: None,
+            items: required.items,
+            max_documents: None,
+            paused: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn changed_since(mut self, changed_since: bool) -> Self {
+        self.changed_since = Some(changed_since);
+        self
+    }
+    pub fn max_documents(mut self, max_documents: impl Into<Integer>) -> Self {
+        self.max_documents = Some(max_documents.into());
+        self
+    }
+    pub fn paused(mut self, paused: bool) -> Self {
+        self.paused = Some(paused);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<KnowledgeSourceWorkerAssignPreviewOutput>, crate::CallFailure>
+    {
+        client
+            .call("knowledge.source.worker_assign_preview", &self, options)
             .await
     }
 }
@@ -85289,6 +85416,9 @@ fn default_knowledge_source_worker_assign_output_created() -> bool {
 }
 fn default_knowledge_source_worker_assign_output_changed() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_knowledge_source_worker_assign_preview_output_source_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_worker_capabilities_output_listing() -> Option<WorkerCapabilitiesOutputListing> {
     serde_json::from_str("null").expect("schema default")
