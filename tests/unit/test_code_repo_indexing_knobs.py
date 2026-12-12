@@ -568,7 +568,8 @@ async def test_a_worker_owns_a_tier_exactly_when_coverage_waits_on_it(
 ) -> None:
     """Coverage and the workers read the tree published with the head, so a build file
     only the published tree has (or only the live rows have) never leaves a watch waiting
-    on a tier no worker runs, nor a worker running one coverage does not wait on."""
+    on a tier no worker runs, nor a worker running one coverage does not wait on. Here the
+    entry names no branch, so the tip is the head."""
     head = "b" * 40
     cfg = _Entry(scip_producer="")
     state = {"git_head": head}
@@ -582,6 +583,27 @@ async def test_a_worker_owns_a_tier_exactly_when_coverage_waits_on_it(
     assert set(judged) == (
         set(pi.PRODUCERS) if published is None else set(published.split(",")) - {""}
     )
+
+
+@pytest.mark.asyncio
+async def test_a_tier_the_branch_tip_adds_runs_while_the_parser_is_behind(tmp_path: Any) -> None:
+    """The parser indexed Go-only a, and the mirror's tip b adds the first root
+    pyproject.toml. The Python worker indexes b (`compiler_target`), so it owns the entry now,
+    while coverage at a waits on Go alone. Crossref runs at the head and does not take it.
+    When the tip drops the last go.mod, Go stays owned while coverage at the head waits on it."""
+    a = _commit(tmp_path, {"go.mod": "module t\n", "main.go": "package main\n"})
+    b = _commit(tmp_path, {"pyproject.toml": "[project]\nname = 't'\n"})
+    cfg = _Entry(git_dir=str(tmp_path / ".git"), git_branch="main", path_prefixes=("",))
+    state = {"git_head": a, pi.TREE_KEY: f"{a}:{pi.tree_scope(cfg)}:go"}
+    repo = _StateRepo(state)
+    assert pi.judged_producers(cfg, {k: {"value": v} for k, v in state.items()}) == ("go",)
+    owned = {p: await pi.worker_owns(repo, cfg, p) for p in pi.PRODUCERS}
+    assert owned == {"go": True, "typescript": False, "clang": False, "python": True}
+    assert await pi.worker_owns(repo, cfg, "python", at_head=True) is False
+
+    _commit(tmp_path, {"go.mod": None})
+    state.update({"git_head": b, pi.TREE_KEY: f"{b}:{pi.tree_scope(cfg)}:go,python"})
+    assert await pi.worker_owns(repo, cfg, "go") is True
 
 
 def test_coverage_waits_on_no_tier_for_an_entry_whose_producer_names_none() -> None:

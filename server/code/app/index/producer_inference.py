@@ -16,8 +16,9 @@ adds a tier the tree does not call for, and `scip_excluded_producers` drops a ti
 tree calls for. A tier the entry names runs even when it also excludes it.
 
 The ingest pass publishes the tiers each indexed head's own tree calls for with that head
-and the entry's scope (`publish_tree`); status and coverage answers and the workers'
-ownership test read that row (`published_tree`).
+and the entry's scope (`publish_tree`); status and coverage answers read that row
+(`published_tree`). A compiler tier's worker also takes a tier the mirror's branch tip calls
+for, the commit it indexes next (`worker_owns`).
 """
 
 from __future__ import annotations
@@ -236,22 +237,45 @@ async def worker_owns(
     repo: object,
     cfg: RepoConfig,
     worker_producer: str,
+    *,
+    at_head: bool = False,
 ) -> bool:
-    """The compiler-tier worker's ownership test: the tiers `judged_producers` waits on, so
-    a coverage watch never waits on a tier no worker runs. The entry names the tier, or the
-    tree published with its head calls for it (any tier it may run while that is unknown),
-    the entry does not exclude it and names a tier or none. An entry another Loom instance
-    indexes publishes no tree and is tested on its live file rows."""
+    """The compiler-tier worker's ownership test. The entry names the tier, or a tree calls
+    for it and the entry does not exclude it and names a tier or none. That tree is the one
+    published with its head (any tier it may run while that is unknown), which coverage
+    waits on, so a watch never waits on a tier no worker runs. Unless `at_head`, it is also
+    the tree of the branch tip in the mirror, which a compiler tier indexes next
+    (`compiler_target`), so a parser backlog does not hold a new tier back. An entry
+    another Loom instance indexes publishes no tree and is tested on its live file rows."""
     if selected_by(cfg, worker_producer, ()):
         return True  # named: no tree read
     if worker_producer in cfg.scip_excluded_producers or not infers_tiers(cfg):
         return False
     if externally_indexed(cfg):
-        tree: list[str] | None = await tree_producers(repo, cfg.org, cfg.namespace)
-    else:
-        rows = await repo.get_states(cfg.org, cfg.namespace, ["git_head", TREE_KEY])  # type: ignore[attr-defined]
-        tree = published_tree({k: {"value": v} for k, v in rows.items()}, cfg)
-    return worker_producer in runnable_producers(cfg, tree)
+        live = await tree_producers(repo, cfg.org, cfg.namespace)
+        return worker_producer in runnable_producers(cfg, live)
+    rows = await repo.get_states(cfg.org, cfg.namespace, ["git_head", TREE_KEY])  # type: ignore[attr-defined]
+    tree = published_tree({k: {"value": v} for k, v in rows.items()}, cfg)
+    if worker_producer in runnable_producers(cfg, tree):
+        return True
+    tip = "" if at_head else await _branch_tip(cfg, str(rows.get("git_head") or ""))
+    return bool(tip) and worker_producer in runnable_producers(
+        cfg, await commit_producers(cfg, tip)
+    )
+
+
+async def _branch_tip(cfg: RepoConfig, head: str) -> str:
+    """The commit `compiler_target` hands a compiler tier when it is not `head`, else ''.
+    The same fallbacks: no head or branch, or a mirror that cannot answer, mean `head`."""
+    from server.code.app.index import gitrepo
+
+    if not head or not cfg.git_branch:
+        return ""
+    try:
+        tip = await gitrepo.head_sha(cfg.git_dir, cfg.git_branch)
+    except (gitrepo.GitError, OSError):
+        return ""
+    return tip if tip and tip != head else ""
 
 
 __all__ = [

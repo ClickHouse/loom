@@ -579,29 +579,33 @@ reads them from the commit's own tree in the mirror, under the entry's prefixes 
 what its denylist refuses, so a build file the index has not reached yet counts too. A
 failed read of the ignore file or `.gitattributes` publishes no row, and the next pass
 reads them again. So does a file the tree lists whose blob the mirror cannot read.
-`code.index_status`, `commit_coverage`, coverage watches and the compiler-tier workers'
-ownership test read that row, never the live file rows, which the next commit's ingest
-may already have changed. A watch therefore never waits on a tier no worker runs. The row also
-records a digest of the entry's prefixes, ignore file name and denylist settings
-(`exclude`, the contrib options, the built-in rules). While it names another commit or
-another digest they wait on every tier the entry may run, and each of those tiers' workers
-runs the entry. That lasts until the next
-pass after a bootstrap, a backfill, a watermark reset, a head an older build moved or a
-change to those settings. An entry another Loom instance indexes has no row here, so its
-answers wait on the tiers its index carries a watermark for. When its index carries none
-for the tier the entry names, the first tier it does carry leads the status.
+`code.index_status`, `commit_coverage`, coverage watches and the crossref pass read that
+row, never the live file rows, which the next commit's ingest may already have changed.
+A compiler tier's worker runs every tier that row calls for, so a watch never waits on a
+tier no worker runs. While the parser is behind the branch, the worker also runs a tier
+the branch tip calls for, read from that commit's own tree in the mirror, because the
+tier indexes the tip. The row also records a digest of the entry's prefixes, ignore file
+name and denylist settings (`exclude`, the contrib options, the built-in rules). While
+it names another commit or another digest they wait on every tier the entry may run, and
+each of those tiers' workers runs the entry. That lasts until the next pass after a
+bootstrap, a backfill, a watermark reset, a head an older build moved or a change to
+those settings. An entry another Loom instance indexes has no row here, so its answers
+wait on the tiers its index carries a watermark for. When its index carries none for the
+tier the entry names, the first tier it does carry leads the status.
 
-When a tree gains a build file, the tier starts on the next pass. A tier that never ran
-indexes its modules in full, as a first run does. That costs build time and memory,
-about 4 GB for each Go module job (`LOOM_CODE_SCIP_GO_JOBS`). A tier that ran before
-resumes from its old watermark, or indexes in full when that commit has left the
-history, and a commit waits on it until it catches up. Each tier works in its own tree:
-the named producer (C/C++ when the entry names none) in `scip_checkout_dir`, every other
-one in `<scip_checkout_dir>.<producer>`. On Loom Lite with `code_scip_apply` off, a tier that is
-switched off is noted with the variable that turns it on, with or without a watermark. While
-`code_scip_apply` runs, each upload it applies moves the watermark of the tier it names: a
-switched-off tier with a watermark gets no note, and one without is noted as having no
-applied upload, with `code.scip_status` named for a batch already sent.
+When a tree gains a build file, the tier starts on the next pass, even while the parser
+is still behind the commit that added it. A tier that never ran indexes its modules in
+full, as a first run does. That costs build time and memory, about 4 GB for each Go
+module job (`LOOM_CODE_SCIP_GO_JOBS`). A tier that ran before resumes from its old
+watermark, or indexes in full when that commit has left the history, and a commit waits
+on it until it catches up. Each tier works in its own tree: the named producer (C/C++
+when the entry names none) in `scip_checkout_dir`, every other one in
+`<scip_checkout_dir>.<producer>`. On Loom Lite with `code_scip_apply` off, a tier that
+is switched off is noted with the variable that turns it on, with or without a
+watermark. While `code_scip_apply` runs, each upload it applies moves the watermark of
+the tier it names: a switched-off tier with a watermark gets no note, and one without is
+noted as having no applied upload, with `code.scip_status` named for a batch already
+sent.
 
 All the workers are enabled by default (Loom Lite starts with them off: its
 [defaults](../architecture/loom-lite.md#defaults)), and the Docker image carries every

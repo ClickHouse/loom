@@ -544,6 +544,7 @@ async def test_a_tier_whose_last_build_file_went_holds_back_no_commit(
     out = await index_status.handle_code_index_status(CodeIndexStatusInput(commit=b))
 
     cfg = repo_for_namespace(out.org, out.namespace)
+    monkeypatch.setattr(_FakeGit, "tip", b)  # the branch tip is the head: no tip tree to read
     assert cfg is not None and not await worker_owns(GoModGone(), cfg, "go")
     assert out.commit_coverage is not None
     assert (out.commit_coverage.ready, out.commit_coverage.waiting_on) == (True, [])
