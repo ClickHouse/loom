@@ -3452,7 +3452,7 @@ fn memory_health() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "memory.health:top_recalled"
     );
-    assert_eq!(encoded["staleness"], serde_json::from_str::<serde_json::Value>("{\"by_age\":{},\"with_validity_end\":0,\"with_validity_end_share\":0.0,\"with_expiry\":0,\"expiring_7d\":0,\"pinned\":0,\"days_since_reinforced_p50\":0,\"days_since_reinforced_p90\":0}").unwrap(), "memory.health:staleness");
+    assert_eq!(encoded["staleness"], serde_json::from_str::<serde_json::Value>("{\"by_age\":{},\"with_validity_end\":0,\"with_validity_end_share\":0.0,\"with_expiry\":0,\"expiring_7d\":0,\"pinned\":0,\"days_since_reinforced_p50\":0,\"days_since_reinforced_p90\":0,\"event_flagged\":0,\"event_flagged_lower_bound\":false,\"event_flagged_rows\":[],\"event_coverage\":[]}").unwrap(), "memory.health:staleness");
     assert_eq!(
         encoded["footprint"],
         serde_json::from_str::<serde_json::Value>(
@@ -6338,10 +6338,9 @@ fn conversation_list() {
 }
 #[test]
 fn conversation_search() {
-    let value: clickhouse_loom::ConversationSearchInput = serde_json::from_str(
-        "{\"org\":\"sample\",\"namespace\":\"sample\",\"agent\":\"sample\",\"query\":\"sample\"}",
-    )
-    .unwrap();
+    let value: clickhouse_loom::ConversationSearchInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"agent\":\"sample\"}")
+            .unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     let value: clickhouse_loom::ConversationSearchOutput =
@@ -6352,6 +6351,11 @@ fn conversation_search() {
         encoded["namespaces_skipped"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "conversation.search:namespaces_skipped"
+    );
+    assert_eq!(
+        encoded["lexical_truncated"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "conversation.search:lexical_truncated"
     );
 }
 #[test]

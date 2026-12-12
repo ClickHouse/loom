@@ -1701,8 +1701,17 @@ A memory such as "auth refactor in progress, waiting on PR #4127" stops being tr
 that PR merges, and nothing writes the memory then. The `memory_code_links` worker keeps
 the PRs and issues each memory's text names in `loom.memory_event_refs`, one row per
 (memory, code namespace, ref), and a read joins the cued refs to the PR-history mirror
-(`loom.code_gh_items`, `loom.code_pr_history`) when it serves them. No read serves the
-refs.
+(`loom.code_gh_items`, `loom.code_pr_history`) when it serves them
+(`server/memory/app/event_ref_reads.py`). `memory.get` serves the refs of the memory's
+current text as `events`, each with its item's state and whether it marks the memory,
+and leaves the field out when there is none; `memory.health` counts a namespace's marked
+memories under `staleness.event_flagged`, with samples and the coverage of the
+repositories they name; `namespace.validate` lists them as `event_stale`. Where no ref
+can mark (no repository indexed, PR history or the link worker off), validate names the
+check in `skipped` with the coverage cause and keeps the report complete, since the
+check does not apply there; a failed read of the cause is a skipped rule and makes the
+report incomplete. Each read keeps only the refs of repositories the caller may read,
+before any item is read.
 
 The refs leg (`server/memory/app/event_refs.py`) runs on every memory `link_memories`
 hands the linker, so it rides the link queue and its backfill. For each head it reads the
@@ -1742,7 +1751,9 @@ duplicate) after `written_at`, and was opened before it; the head is served; and
 attestation of the current text is dated at or after the event. The mirror is the one
 place an item's state lives, so a ref stored before its item is mirrored needs no retry,
 a reopen unmarks at the next read, and a memory is never written by the mark: a person
-keeps it with `memory.verify` or rewrites it.
+keeps it with `memory.verify` or rewrites it. Every attestation writes a version dated
+now, a repeat by the same actor too, so a keep after a reopen and a second close clears
+the mark again.
 
 Coverage says whether those checks run for a repository, and if not why and who fixes it
 (`server/code/domain/event_coverage.py`). The causes are checked in a fixed order, so the

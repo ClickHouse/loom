@@ -233,7 +233,7 @@ The logging switch, the `agent` `*` read, the excerpt, and what a token narrowed
 below the namespace receives are the same as
 [search your past sessions](claude-code.md#search-your-past-sessions) on the Claude
 Code plugin. Ranking lives in
-[reading and searching](../conversations-and-sessions.md#reading-and-searching).
+[searching past sessions](../conversations-and-sessions.md#searching-past-sessions).
 
 ## Related
 

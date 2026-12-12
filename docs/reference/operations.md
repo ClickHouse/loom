@@ -312,7 +312,7 @@ Fields for every `conversation` op: [operations/conversation.md](operations/conv
 | [`conversation.list_saved_messages`](operations/conversation.md#conversationlist_saved_messages) | Page through the messages a user saved, newest first, with no query: the first view of a "Saved" panel before anything is typed. | viewer | read | no |  |
 | [`conversation.save_message`](operations/conversation.md#conversationsave_message) | Save one chat message a user picked for search, whether or not the namespace records transcripts. | writer | idempotent | no |  |
 | [`conversation.saved_status`](operations/conversation.md#conversationsaved_status) | Which of a conversation's messages a user has saved, in one call: a chat client draws every message's saved state when it opens the conversation. | viewer | read | no |  |
-| [`conversation.search`](operations/conversation.md#conversationsearch) | Rank conversation messages by embedding similarity to `query`. | viewer | read | hidden |  |
+| [`conversation.search`](operations/conversation.md#conversationsearch) | Find recorded user and assistant turns by words, phrase or meaning. | viewer | read | no |  |
 | [`conversation.search_saved_messages`](operations/conversation.md#conversationsearch_saved_messages) | Hybrid search over only the messages one user saved with conversation.save_message, not the whole transcript. | viewer | read | no |  |
 | [`conversation.set_logging`](operations/conversation.md#conversationset_logging) | Toggle whether this namespace records conversation transcripts. | writer | idempotent | no | yes |
 | [`conversation.threads`](operations/conversation.md#conversationthreads) | Recent conversation threads of a namespace, newest first. | viewer | read | yes |  |
