@@ -164,6 +164,7 @@ BATCHED_TABLES = [
     ("server/memory/app/projection_failures.py", "loom.memory_projection_failures", "request"),
     ("server/memory/app/projections.py", "loom.entity_edge_rows", "request"),
     ("server/memory/app/projections.py", "loom.entity_triple_rows", "request"),
+    ("server/memory/store/entity_type_rows.py", "loom.entity_type_rows", "request"),
     ("server/memory/store/read_receipts.py", "loom.read_receipts", "background"),
     ("server/memory/store/served.py", "loom.memory_served_daily", "background"),
     ("server/memory/store/usage.py", "loom.memory_usage_events", "either"),

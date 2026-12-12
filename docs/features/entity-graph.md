@@ -19,6 +19,7 @@ Entity communities are off by default (`LOOM_ENTITY_COMMUNITIES_ENABLED`).
 | ------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------- |
 | `loom.entity_edges` (+ `entity_edge_memories`, `entity_edge_rows`)       | One row per co-occurrence observation (`co_occur = 1`); readers sum per pair. Source key per pair, and the row and value that named it. |
 | `loom.entity_triples` (+ `entity_triple_memories`, `entity_triple_rows`) | Typed triples with `confidence` and the extractor model as `adapter_name`. Source key per triple, and the row and value that stated it. |
+| `loom.entity_type_rows`                                                  | The accepted type an extraction gave an entity in one row ([entity types](#entity-types)).                                              |
 | `loom.entity_degree`                                                     | Each entity's total co-occurrence degree (`SummingMergeTree`); the hub rules read it.                                                   |
 | `loom.entity_canonical_map`                                              | Mention text → canonical entity.                                                                                                        |
 | `loom.entity_communities`                                                | Community id per entity, per level.                                                                                                     |
@@ -60,7 +61,8 @@ edges of the entities its writer declared, never its text.
 2. **Edges.** Every pair of a memory's entities becomes one observation row, at most 100 pairs per memory.
 3. **Triples.** An extracted fact's relations become triples, at most 8 per memory. Verbs are normalised to
    `lower_snake`. `namespace.register_ontology` (admin) registers preferred entity types, verbs and attributes with a
-   cardinality. Names outside the set produce `ontology_warnings`; nothing is rejected. A bulk entry's `files`,
+   cardinality. An entity type or verb outside the set produces an `ontology_warnings` entry; nothing is rejected.
+   Accepted entity types reach the extraction prompt ([entity types](#entity-types)). A bulk entry's `files`,
    `concepts` and `topics` become facet triples about the writing agent (`provenance` `facet`). A facet is the
    agent's, shared by the rows that name it: no revision or retirement of a row closes it.
 4. **Supersession closes triples.** When a row supersedes another, the old row's open triples that the new one does
@@ -115,6 +117,51 @@ the list, and its pairs are linked to the new value.
   value.
 - A `high` row's revision projects the pairs of the list it sends or keeps, as a `high` `memory.set` does, and
   never mines its text. Sending none, it keeps its whole list: its text is not read for names.
+
+### Entity types
+
+`namespace.register_ontology` with `kind: "entity_type"` and `status: "accepted"` registers a type and its description.
+Each replica caches a namespace's accepted entries for `LOOM_NAMESPACE_ONTOLOGY_CARDINALITY_TTL_S` (60 seconds by
+default), so an accepted type reaches another replica's extraction and reads within that time. While a namespace has
+accepted types, `memory.set_from_messages` offers the first 20 by name, each with the first 160 characters of its
+description, in its extraction prompt (not in a session capture's), beside the first 20 of the namespace's accepted
+verbs as preferred relation words for a relation the text states, read subject first. A relation the text denies, or
+says has ended without a date, keeps its own words; one that ended on a date keeps the listed word, with that date as
+the fact's `valid_to`. The relation backfill, which gives a relation to a fact the first reading left with two or more
+entities and no relation, is not offered the verbs. A fact may then give some of its entities a listed type. A type
+outside the accepted set is not stored and yields an `ontology_warnings` entry. Each typed entity of a row the write
+stores becomes a `loom.entity_type_rows` row, under the entity's name as the row stores it.
+
+- An entity's type is the accepted type the most distinct rows gave it, the first by name on a tie. Each row votes once:
+  a row whose value was given two types votes for the first by name. An entity typed in more than 256 rows is voted on
+  256 of them, chosen by a hash of the row id among every row that ever gave it an accepted type, so a retired or
+  deleted row takes a place and gives no vote. `facts.list` returns it as `subject_type`
+  and `object_type`, and `facts.related` as `entity_type`; "" when it has none. While the namespace accepts no type, no
+  read looks it up.
+- A namespace with no accepted type, or with verbs only, gets the extraction prompt with no entity-types block.
+- A `high` row gets no type: a type is read from the row's text.
+- A type counts while its row holds the value that gave it: deleting, revising, retiring or expiring the row, or making
+  it `high`, stops its vote, and restoring that value brings it back. The end of the row's validity window does not: a
+  type belongs to the entity, not to the dated fact. A type that is no longer accepted is no longer served, and its rows
+  take no place in an entity's 256 votes: the read takes the accepted types from `loom.namespace_ontology` in the same
+  statement, and the table's sort key skips the granules that hold only the other types' rows, so those count toward no
+  row cap.
+- Only a write that stores a row types it: an extraction that restates a stored fact unchanged stores nothing, so a
+  row stored before its namespace accepted a type gets one only when a write changes it.
+- `memory.consolidate` writes its summary as a new value with no type rows and retires the cluster's rows, so their
+  votes stop: an entity only they typed reads untyped until a later write types it again.
+- A failed type write is neither logged to `loom.memory_projection_failures` nor replayed: it loses that write's votes
+  only, and an entity keeps its type while another live row gives it. `memory.set_from_messages` names it
+  `entity_types_dropped` in the reply's degradations; a deferred extraction (`defer=true`) logs it.
+- The read takes the type rows of the page's entities and checks those that vote against their `loom.memory` row
+  under `FINAL`, found by the row's identity, which the type row carries and which is that table's sort key. Both
+  tables keep 128-row granules, so the read costs the page's type rows, read three times, and about one `loom.memory`
+  granule per voting row in every part that holds the namespace's rows, at most the namespace's rows. Each statement
+  of the read stops at 2,000,000 rows scanned (a page whose names fill more than one 64 KiB parameter takes more than
+  one): past it the page is answered without types and the reply's degradations name `entity_types_unread`. The
+  256-vote limit keeps one heavily typed entity from carrying its page past that cap; a page of several, in a
+  namespace of millions of rows spread over many months, can still pass it.
+- `memory.set` and the `entity_extractor` worker type no entity.
 
 ## Operations
 
