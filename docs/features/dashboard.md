@@ -133,6 +133,25 @@ notice stays until the edit closes, a later attempt succeeds or fails for anothe
 reason, or the drawer moves to another memory. See
 [requiring passing results](regression-suites.md#require-passing-results).
 
+In the Library, **Add document** with pasted text that a required regression suite
+refuses keeps the form open with the title, the address and the text as typed, and shows
+the same notice above its buttons, with the document's address in place of a key. An
+administrator of the place the document goes to, when the pages show that place, reads
+there to record passing results for the hash with `knowledge.suites.submit_results`
+(`source_uri`) and gets the link to the suite's page; anyone else reads that an
+administrator records them. The notice stays while the person types. Each **Add** starts
+without it, so a second refusal is announced again, and it is never drawn beside an
+error line: a link refused before sending or an error from another tab shows alone.
+
+A file is read by a job, so a held file's line reads "Held by a required regression
+suite:" followed by the server's sentence, which names the address, the suite and the
+hash, and the file stays chosen. In an upload of several files the held file's row
+carries that line and the badge **Held by a suite** beside the rows of the files that
+were stored. The summary counts it as held by a suite, apart from the failed ones, and
+**Retry failed** does not send it again: it is stored when it is uploaded after results
+exist for its hash. See
+[requiring passing results](regression-suites.md#require-passing-results).
+
 The drawer of a memory the whole namespace shares has **Schema check** under its other
 sections, with the state, the findings, **Run check**, **History** and the admin's
 controls that a document's preview shows in the Library. It reads when it is opened, so
@@ -267,6 +286,19 @@ deleted
 ([how long an unverified source's copies are served](knowledge.md#how-long-an-unverified-sources-copies-are-served)).
 The open section is in the address, so a reload and a copied link show it:
 `/library?namespace=<namespace>&sources=open`. A switch of namespace closes it.
+
+A source whose files a required regression suite holds counts them on its row ("2 held
+by a suite") beside what its last sync listed and wrote, here and on a repository's
+card, and the detail of its files that were not converted reads "held by a required
+suite". The source's details list them under **Held by a required regression suite**:
+each file's address, the suite and its revision, the state of its checks, and the hash
+results are recorded under, with a **Copy hash** button named for the address. Past the
+20 files the server lists, the section says how many more are held. The stored revision
+of a held file stays served, and the next sync writes the file once an administrator of
+the namespace recorded passing results for its hash with
+`knowledge.suites.submit_results`. A token narrowed below the namespace is shown no
+state, and a source whose copies are in a mirror shows no held file. See
+[requiring passing results](regression-suites.md#require-passing-results).
 
 Where the server answers a member's own source worker accounts, the open section shows
 **Worker accounts**: the worker profiles the collection approves, with **Connect my
