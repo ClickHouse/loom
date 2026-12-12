@@ -79,7 +79,16 @@ import { CopyToNamespaceDialog } from "../flows/CopyToNamespaceDialog";
 import { SchemaCheckSection } from "../flows/SchemaCheckSection";
 import { AskAboutThis, exact, quoted } from "./AskAboutThis";
 import { ThreadReplayDialog, type ReplayThread } from "./ThreadReplayDialog";
-import { absoluteTime, relativeTime, formatValue, parseChTime, SENTINEL_AGENTS, UNDECIDED_TIP } from "../lib/format";
+import {
+  absoluteTime,
+  relativeTime,
+  formatValue,
+  parseChTime,
+  SENTINEL_AGENTS,
+  tagLabel,
+  UNDECIDED_TIP,
+  USER_TAG,
+} from "../lib/format";
 import { isOwnPlace } from "../lib/namespace";
 import { detectEncodedValue } from "../lib/encoded";
 import { useNamespaceRoleRead } from "../lib/namespaceRole";
@@ -607,6 +616,8 @@ export function MemoryInspector({
   // A memory read in another namespace than the page's (a search hit's): every page shows
   // the page's, so what would leave the drawer for one says where the memory was read.
   const elsewhere = !!pageNamespace && identity.namespace !== pageNamespace;
+  // Tags print as the list's chips print them; a chip still filters by the stored tag.
+  const userSaid = !!detail?.tags?.includes(USER_TAG);
   const roleRead = useNamespaceRoleRead(identity.namespace);
   const { role } = roleRead;
   const conflictsReadable = canCall("conflicts.list", role, whoami);
@@ -776,8 +787,14 @@ export function MemoryInspector({
         await reread();
         return;
       }
-      setDetail({ ...detail, verified_by: r.verified_by, verified_at: r.verified_at, verification: r.verification });
       toast(live ? "Verification removed" : `Verified as ${r.verified_by}`, "ok");
+      // A person's attestation decides a row that reads undecided, and a revoke can undo
+      // that: a row with a stage is read again to show it.
+      if (detail.stage) {
+        await reread();
+        return;
+      }
+      setDetail({ ...detail, verified_by: r.verified_by, verified_at: r.verified_at, verification: r.verification });
       onChanged();
     } catch (e) {
       if (e instanceof ApiError && e.status === 409 && e.code === "PRECONDITION_FAILED") {
@@ -1001,7 +1018,10 @@ export function MemoryInspector({
         return;
       }
     }
-    onChanged();
+    // The stage and kept_tags follow the tags: read them again before a pin or an edit
+    // writes the kept tags.
+    if (detail.stage) await reread();
+    else onChanged();
   };
 
   const onRemoveTag = (t: string) => {
@@ -1526,19 +1546,22 @@ export function MemoryInspector({
                   <div className="flex flex-wrap gap-1.5 items-center">
                     {/* The Memories list shows the page's namespace: a tag of a memory read in
                         another is named, and filters nothing. */}
-                    {(detail.tags || []).map((t) => (
-                      <Chip
-                        key={t}
-                        label={t}
-                        tip={
-                          elsewhere
-                            ? `Read in ${identity.namespace}: switch to it to list its memories tagged ${t}`
-                            : `Show all memories tagged ${t}`
-                        }
-                        onClick={elsewhere ? undefined : () => searchByTag(t)}
-                        onRemove={setReason ? undefined : () => onRemoveTag(t)}
-                      />
-                    ))}
+                    {(detail.tags || []).map((t) => {
+                      const label = tagLabel(t, userSaid);
+                      return (
+                        <Chip
+                          key={t}
+                          label={label}
+                          tip={
+                            elsewhere
+                              ? `Read in ${identity.namespace}: switch to it to list its memories tagged ${label}`
+                              : `Show all memories tagged ${label}`
+                          }
+                          onClick={elsewhere ? undefined : () => searchByTag(t)}
+                          onRemove={setReason ? undefined : () => onRemoveTag(t)}
+                        />
+                      );
+                    })}
                     <span className="w-36">
                       <TextField
                         aria-label="Add a tag"

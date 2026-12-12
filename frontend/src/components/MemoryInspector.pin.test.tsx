@@ -43,6 +43,7 @@ vi.mock("../api", async (importOriginal) => {
     pinMemory: vi.fn(async () => ({ version: 4, pinned: true })),
     setMemory: vi.fn(async () => ({ version: 4, pinned: false })),
     unpinMemory: vi.fn(async () => ({ unpinned: true, reason: "", memory_id: "m1", version: 5 })),
+    verifyMemory: vi.fn(),
     memoryHistory: vi.fn(async () => ({ rows: [] })),
     memoryRelated: vi.fn(async () => ({ results: [] })),
     memoryLineage: vi.fn(async () => ({ steps: [] })),
@@ -52,7 +53,7 @@ vi.mock("../api", async (importOriginal) => {
     listMine: vi.fn(async () => []),
   };
 });
-import { getMemory, pinMemory, setMemory, unpinMemory } from "../api";
+import { getMemory, pinMemory, setMemory, unpinMemory, verifyMemory } from "../api";
 
 const member: MyNamespaceEntry = {
   namespace: "team-alerts",
@@ -267,6 +268,56 @@ describe("MemoryInspector on an undecided memory", () => {
     await userEvent.type(screen.getByLabelText("Add a tag"), "redis{Enter}");
     await waitFor(() => expect(setMemory).toHaveBeenCalledTimes(1));
     expect(vi.mocked(setMemory).mock.calls[0]![3]).toMatchObject({ tags: [...(IDEA.tags ?? []), "redis"] });
+  });
+
+  // kept_tags follow the row's tags: a save after a tag edit writes the tag it added.
+  it("reads the row again after a tag edit, so a later save keeps the new tag", async () => {
+    await open();
+    const reads = vi.mocked(getMemory).mock.calls.length;
+    const tagged = [...(IDEA.tags ?? []), "redis"];
+    vi.mocked(getMemory).mockResolvedValue({ ...IDEA, tags: tagged, kept_tags: [...tagged, "source_role:user"] });
+    await userEvent.type(screen.getByLabelText("Add a tag"), "redis{Enter}");
+    await waitFor(() => expect(getMemory).toHaveBeenCalledTimes(reads + 1));
+    await edit();
+    await userEvent.click(screen.getByRole("button", { name: "Save new version" }));
+    await waitFor(() => expect(setMemory).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(setMemory).mock.calls[1]![3]?.tags).toEqual([...tagged, "source_role:user"]);
+  });
+
+  it("reads the row again after a person's verify, which decides it", async () => {
+    vi.mocked(getMemory).mockResolvedValue({ ...IDEA, content_sha256: "abc" });
+    vi.mocked(verifyMemory).mockResolvedValue({
+      found: true,
+      changed: true,
+      verified_by: "human:o@example.com",
+      verified_at: "2026-09-18T10:00:00Z",
+      verification: "human",
+      content_sha256: "abc",
+    });
+    await open();
+    expect(screen.getByText("Undecided")).toBeInTheDocument();
+    vi.mocked(getMemory).mockResolvedValue({
+      ...IDEA,
+      content_sha256: "abc",
+      stage: "decided",
+      kept_tags: [],
+      verified_by: "human:o@example.com",
+      verification: "human",
+    });
+    await userEvent.click(screen.getByRole("button", { name: "More actions" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Verify" }));
+    await waitFor(() => expect(screen.queryByText("Undecided")).toBeNull());
+  });
+
+  it("prints the drawer's tags as the list does, and removes the stored tag", async () => {
+    vi.mocked(getMemory).mockResolvedValue({ ...IDEA, tags: [...(IDEA.tags ?? []), "decision:proposed"] });
+    await open();
+    expect(screen.getByRole("button", { name: "Remove said=assistant" })).toBeInTheDocument();
+    expect(screen.queryByText("source_role:assistant")).toBeNull();
+    expect(screen.queryByText("decision:proposed")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Remove undecided" }));
+    await waitFor(() => expect(setMemory).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(setMemory).mock.calls[0]![3]).toMatchObject({ tags: IDEA.tags });
   });
 
   it("explains undecided on an info button the keyboard reaches", async () => {

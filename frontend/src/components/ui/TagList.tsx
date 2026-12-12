@@ -1,20 +1,6 @@
 import type { MemoryStage } from "../../api";
-import { UNDECIDED_TIP } from "../../lib/format";
+import { PROPOSED_TAG, tagLabel, UNDECIDED_TIP, USER_TAG } from "../../lib/format";
 import { Chip } from "./Chip";
-
-// Tags a chip prints in words; the stored tag stays the value a chip filters by.
-const PROPOSED_TAG = "decision:proposed";
-const ASSISTANT_TAG = "source_role:assistant";
-const USER_TAG = "source_role:user";
-
-/** A tag as its chip prints it. "proposed" is never printed to a person, so that tag reads
- *  "undecided". The assistant's role tag reads "said=assistant" only when no user turn is
- *  cited, as the server reads `said_by`. */
-function tagLabel(tag: string, userSaid: boolean): string {
-  if (tag === PROPOSED_TAG) return "undecided";
-  if (tag === ASSISTANT_TAG && !userSaid) return "said=assistant";
-  return tag;
-}
 
 export interface TagListProps {
   tags: string[];

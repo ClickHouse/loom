@@ -276,8 +276,8 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
   // release behind matches any one tag exactly, and the list then requires every tag
   // itself). Pinned, Conflicted, Undecided and the instruction-file statuses are asked of the
   // server too; Verified reads the newest 1,000 and keeps the matching ones (a server a
-  // release behind lists those statuses the same way). What is typed is debounced, so `tag:…` sends one read, not one per key; a chip
-  // applies at once.
+  // release behind lists those statuses the same way). What is typed is debounced, so `tag:…`
+  // sends one read, not one per key; a chip applies at once.
   const typedNow = useSameFilter(filterOf(parsed));
   const [typed, setTyped] = useState(typedNow);
   // A tag chosen on a card or elsewhere in the app, or Clear filters, applies at once.
@@ -1358,8 +1358,8 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
           shown={(listFiltered && filterRead) || (!listFiltered && browsedCurrent) ? pageList.length : 0}
           total={listFiltered ? (filterRead ? listTotal : undefined) : browsedTotal}
           // A tag, agent or server-filtered status read the server cut short holds its newest
-          // matches, not every one. Verified is kept among the rows read, which the note under the toolbar
-          // says.
+          // matches, not every one. Verified is kept among the rows read, which the note under
+          // the toolbar says.
           capped={
             truncated &&
             ((listFilter.status === "live" && (listFilter.tags.length > 0 || listFilter.agent !== "")) || statusServed)

@@ -599,11 +599,13 @@ profile; search still finds it, labelled. To decide it, pin it or edit it."
 The chip filters the list by **Status → Undecided**, and a second press goes back to
 **Live**. The server applies that status over the whole namespace
 (`memory.list undecided_only`). A replica a release behind, during an upgrade, sends no
-stage, so the status shows no memory until the list's next refresh reaches an upgraded
-one. Two tags print in words: `decision:proposed` has no chip of its own (the
-**undecided** chip stands for it), and `source_role:assistant` reads **said=assistant**
-unless a `source_role:user` tag is beside it. A tag's chip still filters by the stored
-tag.
+stage, so the status can show no memory; pick it again once the upgrade is done.
+
+Tags keep their stored text, except two. On a card `decision:proposed` gets no chip (the
+**undecided** chip stands for it; from a server a release behind, which sends no stage,
+its chip reads **undecided**), and in the drawer its chip reads **undecided**.
+`source_role:assistant` reads **said=assistant** unless a `source_role:user` tag is beside
+it. A tag's chip still filters by the stored tag.
 
 A person's pin or edit decides an undecided memory. In a namespace named `team`:
 
@@ -616,7 +618,9 @@ A person's pin or edit decides an undecided memory. In a namespace named `team`:
 In your own namespace both sentences end "for your sessions." instead.
 
 Both write the tags `memory.get` serves as `kept_tags`, so the memory reads decided whether
-or not it is pinned. Adding or removing a tag, or changing the expiry, decides nothing.
+or not it is pinned. Adding a tag or changing the expiry writes the memory's own tags and
+decides nothing; removing `decision:proposed` or `source_role:assistant` in the drawer
+changes the stage the server reads from the tags.
 
 ### Skills
 

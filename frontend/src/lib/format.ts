@@ -277,6 +277,20 @@ export const UNDECIDED_TIP =
   "Undecided: put forward in a session, never decided. Left out of session start and the " +
   "profile; search still finds it, labelled. To decide it, pin it or edit it.";
 
+// Tags a chip prints in words; the stored tag stays the value a chip filters by.
+export const PROPOSED_TAG = "decision:proposed";
+const ASSISTANT_TAG = "source_role:assistant";
+export const USER_TAG = "source_role:user";
+
+/** A tag as its chip prints it. "proposed" is never printed to a person, so that tag reads
+ *  "undecided". The assistant's role tag reads "said=assistant" only when no user turn is
+ *  cited (`userSaid`), as the server reads `said_by`. */
+export function tagLabel(tag: string, userSaid: boolean): string {
+  if (tag === PROPOSED_TAG) return "undecided";
+  if (tag === ASSISTANT_TAG && !userSaid) return "said=assistant";
+  return tag;
+}
+
 /** "a", "a and b", "a, b and c"; "" for none. */
 export function andList(parts: readonly string[]): string {
   return parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}` : (parts[0] ?? "");
