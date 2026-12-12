@@ -1,8 +1,8 @@
 import { realpathSync } from "node:fs";
 import { basename, dirname } from "node:path";
+import { ID_RE } from "./code-contract.mjs";
 
-const ID = /^[a-zA-Z0-9_.:-]{1,128}$/;
-const valid = (value) => typeof value === "string" && ID.test(value);
+const valid = (value) => typeof value === "string" && ID_RE.test(value);
 // Every hook request declares its origin, even when the host supplies no prompt identity.
 const HOOK_CALL = { "x-loom-call-origin": "hook", "x-loom-caller-type": "plugin" };
 

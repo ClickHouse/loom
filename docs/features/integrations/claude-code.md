@@ -2711,9 +2711,10 @@ code map.
 
 Repository detection is cached ten minutes. A lookup that does not answer within
 `LOOM_SHUNT_RESOLVE_TIMEOUT_MS` (8 s) is retried after a minute rather than cached as
-"not indexed". Decisions are logged to `$TMPDIR/loom-shunt-log-<hash of the uid>.log`
-(`LOOM_SHUNT_LOG=off` disables) and reported to the server as `code.outcome` rows
-(`LOOM_SHUNT_REPORT=off` disables). `LOOM_SHUNT_GREP=off` and `LOOM_SHUNT_BASH=off` exempt
+"not indexed". Each read or search the shunt judges is logged to
+`$TMPDIR/loom-shunt-log-<hash of the uid>.log` (`LOOM_SHUNT_LOG=off` disables) and reported
+to the server as `code.outcome` rows (`LOOM_SHUNT_REPORT=off` disables); an issue search
+is neither. `LOOM_SHUNT_GREP=off` and `LOOM_SHUNT_BASH=off` exempt
 the Grep tool and the Bash tool respectively.
 
 `claude --bare` skips hooks, so none of this runs there; the
