@@ -3691,7 +3691,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      migration): N's `facts.traverse` without `labeled` or `relations`, and its
      `facts.path` over pairs, follow a pair only while a live row links it at the value
      the row holds now, in a namespace a sweep of the `graph_relink` worker that keys
-     links has gone past (rules 126 and 198). N-1 follows every open pair, so the two
+     links has gone past (rules 126 and 199). N-1 follows every open pair, so the two
      builds can answer one walk differently until N-1 stops serving. A pair an N-1
      revision leaves linked at the replaced value (rule 126) is not followed by N until
      the worker's next sweep links it at the current value. N finds the row of a link by
@@ -3878,7 +3878,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      mixed-version gate does not check this rule
      ([the `loom.memory` row](../concepts/memory.md#the-loommemory-row)).
 
-199. **A full C++ delta's `full` feature** (written by
+201. **A full C++ delta's `full` feature** (written by
      `scripts/scip_harness/scip_to_delta.py` on a C++ conversion with `--full` or without
      `--changed-files`; no migration): N's apply sets `scip_ctor_calls` to `0` for a
      `clang`-tier delta that carries `full` without `ctor_calls`, which withdraws the
