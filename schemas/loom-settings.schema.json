@@ -6655,7 +6655,7 @@
           "default": 20000,
           "minimum": 1,
           "type": "integer",
-          "description": "Most series per metric; past it, new attribute sets join one `otel.metric.overflow` series. loom.requests and loom.request.duration need operations x 3 transports x 3 status classes; loom.request.errors error codes x 3 transports x 2."
+          "description": "Most series per metric; past it, new attribute sets join one `otel.metric.overflow` series. loom.request.duration needs operations x 3 transports x 3 status classes, loom.requests x 4 (ok within its budget or over it, client, server); loom.request.errors error codes x 3 transports x 2."
         },
         "otel_metrics_delta_temporality": {
           "default": false,

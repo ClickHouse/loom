@@ -1,6 +1,7 @@
 """The statements ops.incidents reads, on clickhouse-local over the production tables:
 the failure streaks of this deployment's enabled workers, the org's calls per SLO class
-that failed on the server, and the org's document sources whose last turn failed."""
+that failed on the server (with, in the ClickHouse-only mode, the latency objective's
+windows), and the org's document sources whose last turn failed."""
 
 from __future__ import annotations
 
@@ -113,6 +114,50 @@ async def test_the_request_read_sums_the_orgs_classes_in_the_window() -> None:
     assert await read("o2") == [("interactive", 50, 0)]
     assert await read("o3") == [("read", 10, 10)]
     assert await read("o4") == []
+
+
+# (minutes ago, SLO class, org, operation, requests, server errors, client errors, slow)
+_OBJECTIVE_CALLS = [
+    (3, "write", "o1", "memory.set", 100, 10, 5, 17),
+    (20, "write", "o1", "memory.set", 50, 0, 0, 1),
+    (45, "write", "o1", "memory.set", 40, 0, 0, 4),
+    (200, "write", "o1", "memory.set", 30, 0, 0, 30),
+    (400, "write", "o1", "memory.set", 9, 9, 0, 0),  # older than 6 hours
+    (2, "read", "o1", "memory.get", 20, 0, 0, 0),
+    (2, "read", "o1", "ops.incidents", 500, 0, 0, 500),  # a client's polls
+    (2, "write", "o2", "memory.set", 70, 70, 0, 0),  # another org's
+    (2, "", "o1", "memory.set", 7, 7, 0, 7),  # a resume mark of the rollup
+]
+
+
+async def test_the_objectives_read_sums_each_window_of_the_orgs_classes() -> None:
+    values = ", ".join(
+        f"({ago}, '{cls}', '{org}', '{op}', {n}, {server}, {client}, {slow})"
+        for ago, cls, org, op, n, server, client, slow in _OBJECTIVE_CALLS
+    )
+    ch: Any = LocalCH(
+        "CREATE DATABASE IF NOT EXISTS loom_telemetry",
+        ddl("sli_minute", "loom_telemetry"),
+        "INSERT INTO loom_telemetry.sli_minute (minute, slo_class, operation, transport, "
+        "traffic_class, org, requests, server_errors, client_errors, slow) "
+        "SELECT toStartOfMinute(now() - toIntervalMinute(m)), c, op, 'http', 'agent', o, r, "
+        "s, e, w FROM values('m UInt32, c String, o String, op String, r UInt64, s UInt64, "
+        f"e UInt64, w UInt64', {values})",
+    )
+    keys = ("calls", "failed", "ok_5m", "slow_5m", "ok_30m", "slow_30m", "ok_1h", "slow_1h")
+
+    async def read(org: str, minutes: int) -> dict[str, tuple[int, ...]]:
+        rows = await ops_store.request_objectives(org, minutes, ch=ch)
+        return {r["slo_class"]: tuple(int(r[k]) for k in (*keys, "ok_6h", "slow_6h")) for r in rows}
+
+    assert await read("o1", 15) == {
+        "read": (20, 0, 20, 0, 20, 0, 20, 0, 20, 0),
+        "write": (100, 10, 85, 17, 135, 18, 175, 22, 205, 52),
+    }
+    # A window longer than 6 hours counts its calls; the objective's windows stay.
+    assert (await read("o1", 480))["write"] == (229, 19, 85, 17, 135, 18, 175, 22, 205, 52)
+    assert await read("o2", 15) == {"write": (70, 70, 0, 0, 0, 0, 0, 0, 0, 0)}
+    assert await read("o3", 15) == {}
 
 
 _MIRROR = "acl-" + "a" * 24

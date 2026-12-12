@@ -60,6 +60,7 @@ Whether Loom is degraded now, from its checks, providers, workers and calls.
 | `window_minutes` | `int` | Minutes of history a `provider` or `requests` incident reads. |
 | `requests` | `Literal['read', 'not_permitted', 'unread']` | Whether the org's call counts were read, so `ok` covers its calls only with `read`: `not_permitted` when the call names no single org or the caller does not read the org whole (a member, a narrowed, pinned or delegated token, a restricted… |
 | `sources` | `OpsIncidentSources` | The org's document sources whose last sync failed, for its admin to fix; by default none, unread (`{failing: 0, sample: [], read: "unread"}`). |
+| `objectives` | `list[OpsObjective] \| None` | The org's SLO classes with ok calls in the last 6 hours, against the latency objective, when `requests` is `read` on a ClickHouse-only deployment; null otherwise (under the Postgres authority the chart's burn-rate alerts hold the… |
 
 ## `ops.projection_failures.list`
 

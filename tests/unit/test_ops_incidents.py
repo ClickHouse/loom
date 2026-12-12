@@ -14,7 +14,7 @@ import pytest
 from server.auth import sharing
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo, TokenError
-from server.core import readiness, ttl_cache
+from server.core import pg, readiness, ttl_cache
 from server.core.errors import BackendUnavailableError, WrongCellError
 from server.core.principals import personal_name
 from server.insights.api.models_ops import OpsIncidentsInput, OpsIncidentsOutput
@@ -73,6 +73,25 @@ def _clean(monkeypatch: pytest.MonkeyPatch):
     provider_health.reset()
 
 
+def _calls(slo_class: str, total: int, failed: int, **windows: int) -> dict[str, Any]:
+    """One SLO class's rollup row as either mode's statement answers it: the Postgres
+    authority's `requests` and `server_errors`, the ClickHouse-only mode's `calls`,
+    `failed` and the objective's windows (`ok_1h=...`; those not given are 0)."""
+    row: dict[str, Any] = {"slo_class": slo_class, "requests": total, "server_errors": failed}
+    row.update(calls=total, failed=failed)
+    for window in ("5m", "30m", "1h", "6h"):
+        row[f"ok_{window}"] = windows.get(f"ok_{window}", 0)
+        row[f"slow_{window}"] = windows.get(f"slow_{window}", 0)
+    return row
+
+
+@pytest.fixture(params=["clickhouse", "postgres"])
+def mode(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> str:
+    """Each storage authority: the request read branches on it."""
+    monkeypatch.setattr(pg, "enabled", lambda: request.param == "postgres")
+    return str(request.param)
+
+
 def _ch(monkeypatch: pytest.MonkeyPatch, *, workers=(), sli=(), sources=()) -> RecordingCH:
     ch = (
         RecordingCH()
@@ -94,7 +113,7 @@ async def _incidents(org: str = "acme", auth: AuthInfo | None = ORG_WIDE) -> Ops
 
 @pytest.mark.asyncio
 async def test_a_healthy_deployment_answers_ok_with_no_incident(monkeypatch) -> None:
-    ch = _ch(monkeypatch, sli=[{"slo_class": "code", "requests": 500, "server_errors": 3}])
+    ch = _ch(monkeypatch, sli=[_calls("code", 500, 3)])
 
     out = await _incidents()
 
@@ -138,9 +157,9 @@ async def test_each_source_lists_its_incident_errors_first(monkeypatch) -> None:
             }
         ],
         sli=[
-            {"slo_class": "code", "requests": 1618, "server_errors": 1618},
-            {"slo_class": "read", "requests": 200, "server_errors": 2},  # under the share
-            {"slo_class": "write", "requests": 5, "server_errors": 5},  # under the floor
+            _calls("code", 1618, 1618),
+            _calls("read", 200, 2),  # under the share
+            _calls("write", 5, 5),  # under the floor
         ],
     )
 
@@ -189,12 +208,9 @@ async def test_the_worker_read_names_the_enabled_workers_and_this_deployments_la
 
 @pytest.mark.asyncio
 async def test_a_class_is_an_incident_from_the_failure_share_and_the_call_floor(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch, mode: str
 ) -> None:
-    rows = [
-        {"slo_class": "read", "requests": 200, "server_errors": 2},
-        {"slo_class": "write", "requests": 5, "server_errors": 5},
-    ]
+    rows = [_calls("read", 200, 2), _calls("write", 5, 5)]
     _ch(monkeypatch, sli=rows)
     monkeypatch.setattr(settings, "ops_incidents_error_share", 0.1)
     monkeypatch.setattr(settings, "ops_incidents_min_requests", 20)
@@ -203,6 +219,71 @@ async def test_a_class_is_an_incident_from_the_failure_share_and_the_call_floor(
     monkeypatch.setattr(settings, "ops_incidents_min_requests", 5)
     incidents._cache.clear()
     assert [i.subject for i in (await _incidents()).incidents] == ["read", "write"]
+
+
+@pytest.mark.asyncio
+async def test_a_clickhouse_only_deployment_reports_each_classs_objective_and_stays_ok(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every call answered ok, at over-budget shares that burn the objective: the burns are
+    in `objectives` and `status` stays `ok`. The statement that reads them is the one the
+    failures come from."""
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    minute = {"read": (700, 46), "write": (347, 156), "search": (700, 525)}
+    rows = [
+        _calls(
+            cls,
+            ok * 15,
+            0,
+            **{f"ok_{w}": ok * m for w, m in (("5m", 5), ("30m", 30), ("1h", 60), ("6h", 360))},
+            **{f"slow_{w}": s * m for w, m in (("5m", 5), ("30m", 30), ("1h", 60), ("6h", 360))},
+        )
+        for cls, (ok, s) in minute.items()
+    ]
+    rows.append(_calls("admin", 3, 3))  # no ok call in 6 hours
+    ch = _ch(monkeypatch, sli=rows)
+
+    out = await _incidents()
+
+    assert (out.status, out.incidents, out.requests) == ("ok", [], "read")
+    assert out.objectives is not None
+    assert [(o.slo_class, o.state) for o in out.objectives] == [
+        ("read", "slow_burn"),
+        ("write", "fast_burn"),
+        ("search", "fast_burn"),
+    ]
+    (write,) = [o for o in out.objectives if o.slo_class == "write"]
+    assert (write.ok_calls, write.over_budget, write.burn) == (347 * 60, 156 * 60, 44.96)
+    (sli,) = ch.statements("sli_minute")
+    assert "AS ok_6h" in sli.sql and sli.params["org"] == "acme"
+
+
+@pytest.mark.asyncio
+async def test_under_the_postgres_authority_the_request_read_is_unchanged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The rollup's sort key puts `org` last, so no per-org 6-hour read runs where a cell
+    holds many orgs: the failures' statement runs alone and `objectives` is null."""
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    ch = _ch(monkeypatch, sli=[_calls("code", 1618, 1618, ok_1h=500, slow_1h=500)])
+
+    out = await _incidents()
+
+    assert [i.subject for i in out.incidents] == ["code"] and out.objectives is None
+    (sli,) = ch.statements("sli_minute")
+    assert "sum(requests) AS requests" in sli.sql and "slow" not in sli.sql
+
+
+@pytest.mark.asyncio
+async def test_a_caller_that_reads_no_counts_reads_no_objectives(
+    monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    ch = _ch(monkeypatch, sli=[_calls("code", 500, 0, ok_6h=500)])
+
+    out = await _incidents(auth=_token())
+
+    assert (out.requests, out.objectives) == ("not_permitted", None)
+    assert ch.statements("sli_minute") == []
 
 
 @pytest.mark.asyncio
@@ -354,6 +435,7 @@ async def test_polls_that_arrive_while_a_read_is_in_flight_wait_for_it(monkeypat
 
     monkeypatch.setattr(status_store, "failing_streaks", lambda *a, **k: _slow("workers"))
     monkeypatch.setattr(ops_store, "request_errors_by_class", lambda *a, **k: _slow("requests"))
+    monkeypatch.setattr(ops_store, "request_objectives", lambda *a, **k: _slow("requests"))
     monkeypatch.setattr(sources_store, "failing_sources", lambda *a, **k: _slow("sources"))
     monkeypatch.setattr(ops_store, "ping", lambda *a, **k: _slow("ping"))
     set_current_auth(ORG_WIDE)
@@ -381,7 +463,7 @@ async def test_only_a_caller_that_reads_the_org_whole_reads_its_request_counts(
     from server.auth.delegation import delegate
     from server.auth.jwt import verify_token
 
-    ch = _ch(monkeypatch, sli=[{"slo_class": "code", "requests": 1618, "server_errors": 1618}])
+    ch = _ch(monkeypatch, sli=[_calls("code", 1618, 1618)])
     admin = (Role.ORG_ADMIN,)
     parent = _token(roles=admin, token_id="tok-1", issued_at=int(time.time()))
     minted = await delegate(
@@ -434,7 +516,7 @@ async def test_an_org_admin_with_a_restricted_namespace_hidden_reads_no_counts(
     """The counts would include a restricted namespace the admin holds no grant for; when
     the restricted set, or a restricted namespace's grant, cannot be read, none are read
     and the answer says so."""
-    ch = _ch(monkeypatch, sli=[{"slo_class": "code", "requests": 1618, "server_errors": 1618}])
+    ch = _ch(monkeypatch, sli=[_calls("code", 1618, 1618)])
     hidden = AsyncMock(return_value=(["code-secret"], False))
     monkeypatch.setattr("server.auth.context.restricted_hidden", hidden)
 

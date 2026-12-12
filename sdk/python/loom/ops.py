@@ -25057,6 +25057,7 @@ class OpsIncidentsOutput(TypedDict, total=False):
     window_minutes: Required[int]
     requests: Required[Literal["read", "not_permitted", "unread"]]
     sources: NotRequired["OpsIncidentSources"]
+    objectives: NotRequired[Optional[list["OpsObjective"]]]
 
 
 class OpsIncident(TypedDict, total=False):
@@ -25079,6 +25080,16 @@ class OpsFailingSource(TypedDict, total=False):
     namespace: Required[str]
     name: Required[str]
     status: Required[str]
+
+
+class OpsObjective(TypedDict, total=False):
+    "One SLO class of the org's calls against the latency objective: 99% of its ok calls"
+
+    slo_class: Required[str]
+    ok_calls: Required[int]
+    over_budget: Required[int]
+    burn: Required[float]
+    state: Required[Literal["within", "slow_burn", "fast_burn"]]
 
 
 class OpsProjectionFailuresListInput(TypedDict, total=False):

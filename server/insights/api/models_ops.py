@@ -247,6 +247,25 @@ class OpsIncidentSources(BaseModel):
     read: OrgRead = "unread"
 
 
+class OpsObjective(BaseModel):
+    """One SLO class of the org's calls against the latency objective: 99% of its ok calls
+    within their op's latency budget over 30 days. The states are the Helm chart's
+    burn-rate alerts on the same windows; neither makes `status` `degraded`."""
+
+    # The SLO class: `code`, `search`, `read`, `write` or `admin`.
+    slo_class: str
+    # Ok calls in the last hour.
+    ok_calls: int
+    # Of those, the calls that ran past their op's latency budget.
+    over_budget: int
+    # The hour's share of over-budget calls over the 1% the objective allows.
+    burn: float
+    # `fast_burn` when the share passes 14.4 times 1% over the last hour and 5 minutes, at
+    # least 20 ok calls in the hour; `slow_burn` when it passes 6 times over 6 hours and
+    # 30 minutes, at least 20 ok calls in 6 hours; else `within`.
+    state: Literal["within", "slow_burn", "fast_burn"]
+
+
 class OpsIncidentsOutput(BaseModel):
     """The deployment's current incidents, as the server that answers sees them. A
     client polls it, through `loom_op` over MCP, to tell a Loom outage from an empty
@@ -267,3 +286,7 @@ class OpsIncidentsOutput(BaseModel):
     # The org's document sources whose last sync failed, for its admin to fix; by
     # default none, unread (`{failing: 0, sample: [], read: "unread"}`).
     sources: OpsIncidentSources = Field(default_factory=OpsIncidentSources)
+    # The org's SLO classes with ok calls in the last 6 hours, against the latency
+    # objective, when `requests` is `read` on a ClickHouse-only deployment; null otherwise
+    # (under the Postgres authority the chart's burn-rate alerts hold the objective).
+    objectives: list[OpsObjective] | None = None

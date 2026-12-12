@@ -1,6 +1,8 @@
 """ops.incidents over the transport against the real store: the caller org's failing
 document sources, read from their sync states, and nothing of another org's; under auth,
-nothing for a member and no collection the caller holds no grant for."""
+nothing for a member and no collection the caller holds no grant for; and the org's latency
+objectives from the SLI rollup on a ClickHouse-only server, none under the Postgres
+authority."""
 
 from __future__ import annotations
 
@@ -83,4 +85,45 @@ def test_a_member_reads_none_and_an_ungranted_collection_is_left_out(
         "failing": 0,
         "sample": [],
         "read": "not_permitted",
+    }
+
+
+def test_the_answer_reports_the_orgs_latency_objectives_on_a_clickhouse_only_server(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any
+) -> None:
+    org = unique_org("incidents")
+    authority = httpx.get(f"{control_plane_url}/v1/health", timeout=30).json()["storage_authority"]
+    # 100 ok write calls a minute for 70 minutes, 20 of each minute's over their budget.
+    ch_client.command(
+        "INSERT INTO loom_telemetry.sli_minute (minute, slo_class, operation, transport, "
+        "traffic_class, org, requests, server_errors, client_errors, slow) "
+        "SELECT toStartOfMinute(now() - toIntervalMinute(number)), 'write', 'memory.set', "
+        "'http', 'agent', {org:String}, 100, 0, 0, 20 FROM numbers(71)",
+        parameters={"org": org},
+    )
+    admin = mint_test_token(org=org, roles=["org_admin"], subject="incidents-admin")
+
+    resp = httpx.post(
+        f"{control_plane_url}/v1/ops.incidents",
+        json={"org": org},
+        headers={"Authorization": f"Bearer {admin}"},
+        timeout=30.0,
+    )
+
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["requests"] == "read"
+    assert not [i for i in body["incidents"] if i["kind"] == "requests"]
+    if authority == "postgres":
+        assert body["objectives"] is None
+        return
+    (write,) = body["objectives"]
+    # A minute can turn between the insert and the read: 60 or 61 minutes in the hour.
+    assert write["ok_calls"] in (6000, 6100)
+    assert write == {
+        "slo_class": "write",
+        "ok_calls": write["ok_calls"],
+        "over_budget": write["ok_calls"] // 5,
+        "burn": 20.0,
+        "state": "fast_burn",
     }

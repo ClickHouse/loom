@@ -142,6 +142,50 @@ async def request_errors_by_class(
     )
 
 
+async def request_objectives(
+    org: str, minutes: int, *, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """`request_errors_by_class`'s counts and the latency objective's in one statement,
+    which the ClickHouse-only mode runs in its place: per SLO class, the requests
+    (`calls`) and server-side failures (`failed`) of the last `minutes`, and the ok and
+    slow calls of the last 5 and 30 minutes, hour and 6 hours (`ok_5m`, `slow_5m`, ...).
+    The rollup's sort key puts `org` last, so the read scans every org's rows of the 6
+    hours, which a ClickHouse-only deployment's traffic keeps small. The aliases differ
+    from the columns: one that shadowed `requests` would put a sum inside a sum."""
+    ch = ch or _default_client()
+    return list(
+        await ch.query_all(
+            """
+            WITH toStartOfMinute(now() - toIntervalMinute({minutes:UInt32})) AS since,
+                 toStartOfMinute(now() - toIntervalMinute(5)) AS m5,
+                 toStartOfMinute(now() - toIntervalMinute(30)) AS m30,
+                 toStartOfMinute(now() - toIntervalHour(1)) AS h1,
+                 toStartOfMinute(now() - toIntervalHour(6)) AS h6
+            SELECT slo_class,
+                   sumIf(requests, minute >= since) AS calls,
+                   sumIf(server_errors, minute >= since) AS failed,
+                   sumIf(requests - server_errors - client_errors, minute >= m5) AS ok_5m,
+                   sumIf(slow, minute >= m5) AS slow_5m,
+                   sumIf(requests - server_errors - client_errors, minute >= m30) AS ok_30m,
+                   sumIf(slow, minute >= m30) AS slow_30m,
+                   sumIf(requests - server_errors - client_errors, minute >= h1) AS ok_1h,
+                   sumIf(slow, minute >= h1) AS slow_1h,
+                   sumIf(requests - server_errors - client_errors, minute >= h6) AS ok_6h,
+                   sumIf(slow, minute >= h6) AS slow_6h
+            FROM loom_telemetry.sli_minute
+            WHERE slo_class != ''
+              AND minute >= least(since, h6)
+              AND org = {org:String}
+              AND operation != {polls:String}
+            GROUP BY slo_class
+            ORDER BY slo_class
+            LIMIT 16
+            """,
+            params={"org": org, "minutes": int(minutes), "polls": INCIDENTS_OP},
+        )
+    )
+
+
 async def parts_lacking(
     table: str, columns: list[str], indexes: dict[str, str], *, ch: _CHClient | None = None
 ) -> dict[str, int]:

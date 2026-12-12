@@ -8824,6 +8824,11 @@ fn ops_incidents() {
         .unwrap(),
         "ops.incidents:sources"
     );
+    assert_eq!(
+        encoded["objectives"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "ops.incidents:objectives"
+    );
 }
 #[test]
 fn ops_projection_failures_list() {

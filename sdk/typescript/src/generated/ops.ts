@@ -12853,12 +12853,21 @@ export interface OpsFailingSource {
   status: string;
 }
 
+export interface OpsObjective {
+  slo_class: string;
+  ok_calls: number;
+  over_budget: number;
+  burn: number;
+  state: "within" | "slow_burn" | "fast_burn";
+}
+
 export interface OpsIncidentsOutput {
   status: "ok" | "degraded";
   incidents?: OpsIncident[];
   window_minutes: number;
   requests: "read" | "not_permitted" | "unread";
   sources?: OpsIncidentSources;
+  objectives?: OpsObjective[] | null;
 }
 
 export interface OpsProjectionFailuresListInput {
