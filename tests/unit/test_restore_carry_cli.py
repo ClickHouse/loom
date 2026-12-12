@@ -361,7 +361,6 @@ class _Copy:
         import server.memory.store as memory_repo
         from server.code.app.index import repo_registry
         from server.erasure.app import saga
-        from server.erasure.store import ledger
         from server.identity.app import grants
         from server.knowledge.store import connected_accounts
         from server.memory.app import blacklist, curation, handlers
@@ -398,8 +397,8 @@ class _Copy:
         async def no_worker_ran(ch: Any = None) -> int:
             return 0
 
-        async def still_open(ch: Any = None) -> list[dict[str, Any]]:
-            return self.open
+        def unfinished(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            return [{"erasure_id": r["id"], "status": "in_progress", **r} for r in self.open]
 
         async def find_history_target(org: str, memory_id: str, version: int, **_: Any) -> Any:
             return SimpleNamespace(memory_id=memory_id, namespace="n", redacted_at=None)
@@ -428,7 +427,7 @@ class _Copy:
         monkeypatch.setattr(curation, "redact_version", issuer("redaction", scrubbed))
         monkeypatch.setattr(grants, "revoke_grant", issuer("grants.revoke", lambda i: _revoked()))
         monkeypatch.setattr(connected_accounts, "restore_workers_recent", no_worker_ran)
-        monkeypatch.setattr(ledger, "still_open", still_open)
+        ch.on("status != 'completed'", unfinished)
         monkeypatch.setattr(repo_registry, "read_registry", read_registry)
         monkeypatch.setattr(audit, "emit", emit)
 
@@ -461,6 +460,7 @@ def _copy(ch: RecordingCH | None = None) -> RecordingCH:
     ch.on("FROM loom.blacklist WHERE pattern_id", [])
     ch.on("FROM loom.erasure_requests WHERE id = {id:UUID}", [])
     ch.on("max(last_checkpoint_at)", [])
+    ch.on("FROM loom.audit_log", [])
     ch.on("FROM loom.memory FINAL", [])
     ch.on("AND (memory_id, version) IN", _versions(None))
     ch.on(
@@ -953,8 +953,8 @@ def test_an_erasure_the_copy_holds_unfinished_and_the_record_lacks_is_named(
     ]
     assert _run(_record(tmp_path, carried), apply=False, ch=copy.ch) == 0
     out = capsys.readouterr().out
-    assert "the copy holds erasure e-open (o namespace) unfinished" in out
-    assert f"erasure {carried['id']} (o user_id) unfinished" not in out
+    assert "the copy holds erasure e-open (o namespace, in_progress), which the record" in out
+    assert f"erasure {carried['id']} (o user_id, in_progress)" not in out
 
 
 @pytest.mark.parametrize(
@@ -1012,7 +1012,12 @@ def test_a_carried_redaction_scrubs_a_version_the_copy_serves_unscrubbed(
         rows = [{"mid": m, "version": v, "served": '"text"'} for m, v in params["pairs"]]
         return rows if head else []
 
-    ch = RecordingCH().on("FROM loom.memory FINAL", heads)
+    def ended(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        # A redacted version an apply's redaction ended: its audit row says so.
+        mid = _redaction(AFTER)["memory_id"]
+        return [{"mid": mid, "version": 4}] if held and held[0]["redacted_at"] else []
+
+    ch = RecordingCH().on("FROM loom.memory FINAL", heads).on("FROM loom.audit_log", ended)
     copy = _Copy(monkeypatch, _copy(ch.on("AND (memory_id, version) IN", versions)))
     calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
 
@@ -1349,3 +1354,57 @@ def test_a_wider_pattern_is_added_with_its_stored_scope_and_audited_where_it_rea
     assert (added.org, added.namespace, added.scope) == (org, namespace, scope)
     ((op, audit),) = copy.audits
     assert op == "blacklist.add" and (audit["org"], audit["namespace"]) == audited
+
+
+@pytest.mark.parametrize(
+    ("at", "redacted_at", "ended", "status"),
+    [
+        # The backup caught the redaction running: scrubbed again, once.
+        (AFTER, BEFORE, False, "issued"),
+        (AFTER, BEFORE, True, "skipped: redacted in the copy"),
+        # An earlier apply's redaction failed after its version was marked.
+        (BEFORE - timedelta(days=1), NOW + timedelta(minutes=1), False, "issued"),
+        # A redaction the backup holds whole.
+        (
+            BEFORE - timedelta(days=1),
+            BEFORE - timedelta(days=1),
+            False,
+            "skipped: redacted in the copy",
+        ),
+    ],
+)
+def test_a_redaction_that_may_have_stopped_before_its_derived_rows_runs_again(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    at: datetime,
+    redacted_at: datetime,
+    ended: bool,
+    status: str,
+) -> None:
+    """`redact_version` marks the version first and scrubs the derived rows after: a
+    version the copy holds marked, which no apply's audit row says ended, is scrubbed
+    again, as a retry of `memory.redact` is."""
+    entry = _redaction(at)
+
+    def versions(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        mark = redacted_at.replace(tzinfo=None)
+        return [{"mid": m, "version": v, "redacted_at": mark} for m, v in params["pairs"]]
+
+    done = [{"mid": entry["memory_id"], "version": 4}] if ended else []
+    ch = RecordingCH().on("FROM loom.audit_log", done).on("FROM loom.memory FINAL", [])
+    copy = _Copy(monkeypatch, _copy(ch.on("AND (memory_id, version) IN", versions)))
+    import server.memory.store as memory_repo
+
+    async def find(org: str, memory_id: str, version: int, **_: Any) -> Any:
+        return SimpleNamespace(memory_id=memory_id, redacted_at=redacted_at)
+
+    monkeypatch.setattr(memory_repo, "find_history_target", find)
+    assert _run(_record(tmp_path, entry), apply=True, ch=copy.ch) == 0
+    out = capsys.readouterr().out
+    assert f"v4 at {_iso(at)}: {status}\n" in out or (
+        status.startswith("skipped") and at < POINT and " v4 " not in out
+    )
+    assert copy.names() == (["redaction"] if status == "issued" else [])
+    (read,) = copy.ch.statements("FROM loom.audit_log")
+    assert read.params == {"org": "o", "exported": NOW.replace(tzinfo=None)}

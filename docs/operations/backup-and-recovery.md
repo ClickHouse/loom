@@ -229,8 +229,8 @@ loom restore-carry apply --file <file> --point <the time the backup started> --a
 ```
 
 No worker acts on a restored row before its removal is issued again. Start the deployment
-as usual once the apply exits 0, and, under `--past-erasure-window`, once each erasure it
-names is sent again ([below](#a-backup-from-before-a-delete)).
+as usual once the apply exits 0, and once each erasure it names is sent again
+([below](#a-backup-from-before-a-delete)).
 
 ## Verifying the audit log after a restore
 
@@ -573,26 +573,29 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   run names a carried erasure whose checkpoint in the copy is later than the point. The
   apply refuses a file of another deployment, one cut off or unread, a point later than
   the export, and a run while a worker reported a pass within two lease terms (a minute
-  by default). A point older than the erasures the file holds is refused too.
-  `--past-erasure-window` carries every other kind and names the user or namespace of
-  each erasure requested before the file's window whose refusals the file holds; its
-  deletes are not carried. Once the apply exits 0, start the server with its workers off
-  (`LOOM_BACKGROUND_WORKERS=off`) on an address no client is configured for, send
-  `erasure.request` for each one named, stop it, and start the deployment as usual. A
-  copy taken before its deployment recorded an id records none, or another once a start
-  records one: check it is this deployment's and pass `--other-deployment`.
+  by default). A point older than the erasures the file holds is refused too;
+  `--past-erasure-window` carries every other kind. The apply names the user or namespace
+  of each erasure whose refusals the file holds from the point on and which it does not
+  carry, one requested before the file's window: its deletes are not carried. Once the
+  apply exits 0, start the server with its workers off (`LOOM_BACKGROUND_WORKERS=off`) on
+  an address no client is configured for, send `erasure.request` for each one named, stop
+  it, and start the deployment as usual. A copy taken before its deployment recorded an
+  id records none, or another once a start records one: check it is this deployment's and
+  pass `--other-deployment`.
 
 The apply runs an erasure again under its own id, tombstones a key the copy still serves
 at a version older than its delete or sweep, over a lock the copy holds (the delete came
 after its unlock, which the restore lost), scrubs again a version the copy holds
-unredacted, in place when it is the copy's head (the write that replaced it was lost with
-the restore) unless the store's head still serves its text, which a redaction leaves,
-writes each refusal fingerprint the copy does not hold, adds a pattern the copy does not
-hold under its own id and author, and revokes a grant the copy holds live. The erasure
-runs past the steps the copy's ledger shows done before the point, and leaves out the
-external backends and a pre-copy of `loom authority migrate`, which the restore did not
-bring back. An erasure the copy holds unfinished and the file does not carry is named: a
-carried delete in its scope fails until it ends.
+unredacted, or holds scrubbed by a redaction no apply has ended since the export (one the
+backup caught running, or a failed apply's), in place when it is the copy's head (the
+write that replaced it was lost with the restore) unless the store's head still serves
+its text, which a redaction leaves, writes each refusal fingerprint the copy does not
+hold, adds a pattern the copy does not hold under its own id and author, and revokes a
+grant the copy holds live. The erasure runs past the steps the copy's ledger shows done
+before the point, and leaves out the external backends and a pre-copy of
+`loom authority migrate`, which the restore did not bring back. An erasure the copy holds
+unfinished and the file does not carry is named: a carried delete in its scope fails
+until it ends.
 
 A revocation that would leave a namespace no admin is refused when its other admin was
 granted after the backup: start the server with its workers off

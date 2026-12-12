@@ -572,12 +572,12 @@ async def record_clickhouse(
     )
 
 
-async def insert_clickhouse(ch: _CHClient, policy: Sequence[Mapping[str, Any]]) -> None:
+async def insert_clickhouse(ch: _CHClient, rows: Sequence[Mapping[str, Any]]) -> None:
     """Refusal rows as they are, each with every column, in one synchronous insert."""
-    if policy:
+    if rows:
         await ch.insert(
             "loom.memory_refusals",
-            [dict(row) for row in policy],
+            [dict(row) for row in rows],
             settings={"async_insert": 0, "wait_for_async_insert": 1},
         )
 
