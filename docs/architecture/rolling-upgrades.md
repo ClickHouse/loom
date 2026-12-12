@@ -4180,7 +4180,7 @@ full stop covers it.
      "call loom_search" redirect, so MCP clients see the op only once every replica runs
      N. A rollback leaves the indexes, the table and its views in place, and N-1 keeps
      feeding them.
-213. **A report names versions** (migration `201_run_used_versions.sql`): nothing is
+213. **A report names versions** (migration `202_run_used_versions.sql`): nothing is
      gated. N-1 serves a `run.complete` that carries `used_versions`: it stores the keys,
      ignores the versions and names the field in `ignored_args`. Its argument check has
      no close field for the name, so the call is not refused as a misspelling of

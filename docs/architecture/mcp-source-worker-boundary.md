@@ -539,7 +539,9 @@ digest and the connection. Each word is `supported`, `unsupported` or `unknown`:
 
 `complete_enumeration` is `unknown` for a server that lists: its pages can each read
 `complete` and still be no proof of everything the account holds. Every key is null
-unless `status` is `ok`.
+unless `status` is `ok`. The dashboard shows the eight words on a connected account in
+the Worker accounts dialog and in the row menu of a registration its owner looks at,
+asking each time the panel opens.
 
 **Who may call.** A viewer of the collection under their own sign-in, in a session that
 declared protection, with mirrored sources on, for their own account only. The checks,
