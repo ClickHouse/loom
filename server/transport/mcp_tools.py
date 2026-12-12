@@ -26,6 +26,7 @@ from server.memory.app.loom_search.tracker_leg import tracker_text_lines
 from server.memory.domain import code_change, served_label
 from server.memory.domain.context_layout import (
     DISPUTE_UNSHOWN,
+    author_label,
     dispute_item_line,
     place_dispute_items,
     unshown_note,
@@ -944,9 +945,11 @@ def _memory_section_lines(
     reading rule rides once, ahead of the block. Without a block (a later
     page) the agent reads the plain hit lines, which carry the block line's
     note for a hit that names code (`code_change.hit_note`), under the block's
-    sentence on what was compared. An undecided hit's line carries its label
-    (`served_label.label`) before its served text and no `[use: …]`, under the legend
-    of the labels printed (`served_label.legend`).
+    sentence on what was compared. An undecided or out-of-date hit's line carries its
+    label (`served_label.line_label`) before its served text and no `[use: …]`, under
+    the legend of the labels printed (`served_label.legend`). An out-of-date line prints
+    no code note, and names the writer of a row the caller did not write (`by=`, from
+    its event's `writer`, set only on a server with sign-in).
 
     The block prints the other claims of a disputed definition under its paragraph
     (`render_reader_block`). The plain lines print them too: under the hit's line, one
@@ -988,8 +991,13 @@ def _memory_section_lines(
     if compared := code_change.compared(h.get("code_state") or "" for h in mem_hits[:top_k]):
         out.append(compared)
     shown = mem_hits[:top_k]
-    labels = [served_label.label(h.get("stage") or "", h.get("said_by") or "") for h in shown]
-    if legend := served_label.legend(labels):
+    events = [h.get("event") or {} for h in shown]
+    labels = [
+        served_label.line_label(h.get("stage") or "", h.get("said_by") or "", event)
+        for h, event in zip(shown, events, strict=True)
+    ]
+    writers = [str(event.get("writer") or "") for event in events]
+    if legend := served_label.legend(labels, writer_shown=any(writers)):
         out.append(legend)
     disputes = [
         (
@@ -1002,8 +1010,8 @@ def _memory_section_lines(
     ]
     leads, under = place_dispute_items(disputes)
     read_named = False
-    for h, lbl, lead, claims, noted in zip(
-        shown, labels, leads, under, unshown_notes(disputes), strict=True
+    for h, event, writer, lbl, lead, claims, noted in zip(
+        shown, events, writers, labels, leads, under, unshown_notes(disputes), strict=True
     ):
         served = served_label.text(
             h.get("content_excerpt") or "",
@@ -1013,7 +1021,9 @@ def _memory_section_lines(
         )
         excerpt = served.replace("\n", " ").strip()
         ns_label = h.get("namespace") or "-"
-        code = code_change.hit_note(h)
+        # An event's label is the line's one parenthetical: no code note beside it.
+        code = "" if event else code_change.hit_note(h)
+        by = author_label([writer]) if writer else ""
         why = why_note(h) if explain else (h.get("explanation") or "").replace("\n", " ").strip()
         rest = rest_mark(h)
         said = served_label.lead(lbl) + (f"{lead} " if lead else "")
@@ -1022,7 +1032,8 @@ def _memory_section_lines(
             # No item is printed under the hit: the note ends its own text.
             note, read_named = unshown_note(read=not read_named), True
         out.append(
-            f"  - [{h.get('memory_key')}] (ns={ns_label}){code} {said}{excerpt[:200]}{rest}{note}"
+            f"  - [{h.get('memory_key')}] (ns={ns_label}){code}{by} {said}"
+            f"{excerpt[:200]}{rest}{note}"
             # A step beside the label would be a second instruction on one line.
             + (f" [use: {step}]" if (step := _next_step(h)) and not lbl else "")
             + ((f" [why: {why}]" if explain else f" ({why})") if why else "")

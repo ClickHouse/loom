@@ -2194,8 +2194,8 @@ async def _curator_question_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.knowledge.store import documents, gaps
 
     await gaps.latest_gaps(ORG, NS, limit=20, ch=ch)
-    await gaps.namespaces_to_build(7, 10, refused=["held"], ch=ch)
-    await gaps.namespaces_to_build(7, 10, refused=["held"], last=["off"], ch=ch)
+    await gaps.namespaces_to_build(7, 10, refused=["held"], min_askers=3, ch=ch)
+    await gaps.namespaces_to_build(7, 10, refused=["held"], min_askers=3, last=["off"], ch=ch)
     await documents.shared_document_exists(ORG, NS, ch=ch)
     query = HybridSearchQuery(
         org=ORG,

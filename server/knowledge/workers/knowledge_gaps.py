@@ -24,6 +24,7 @@ from typing import Any
 
 from server.core import org_registry
 from server.core.datetimes import naive_utc_now_seconds
+from server.core.errors import ModelCallDeferred, ModelCallRefused
 from server.knowledge.app import gaps as gaps_app
 from server.knowledge.domain.gaps import Group, gap_id, merge_groups, ranked
 from server.knowledge.store import gaps as gaps_store
@@ -44,7 +45,8 @@ class KnowledgeGapsResult:
     # Namespaces that kept their last build: held, over the cost cap, consent unread, or
     # a build an erasure raced.
     kept: int = 0
-    # Namespaces that qualified but were past the cap: they wait for a later pass.
+    # Namespaces with something to build that were past the cap: they wait for a later
+    # pass.
     waiting: int = 0
 
 
@@ -53,7 +55,9 @@ async def first_pass_due() -> bool:
     than `knowledge_gaps_interval_seconds`: a daily pass would otherwise wait out the
     boot stagger on processes that live a few hours, and a restart must not rebuild what
     a pass just wrote."""
-    pairs, _ = await gaps_store.namespaces_to_build(gaps_store.MISS_DAYS, 1, refused=())
+    pairs, _ = await gaps_store.namespaces_to_build(
+        gaps_store.MISS_DAYS, 1, refused=(), min_askers=settings.knowledge_gaps_min_askers
+    )
     if not pairs:
         return False
     age = await gaps_store.seconds_since_last_build()
@@ -70,16 +74,18 @@ async def run_pass() -> KnowledgeGapsResult:
         refused = await org_registry.work_refused()
         pairs: list[tuple[str, str]] = []
         if refused is not None:  # None: a shut cell gate, nothing may be taken
-            # An org with model calls off keeps its last build wherever there are groups to
-            # embed, so it would hold a front slot on every pass: it comes last. The pass
+            # An org with model calls off comes last: until its first hold records a turn,
+            # each of its namespaces with groups to embed would take a front slot. The pass
             # still reaches it under the cap, for the steps that call no model.
             pairs, total = await gaps_store.namespaces_to_build(
                 gaps_store.MISS_DAYS,
                 settings.knowledge_gaps_max_namespaces,
                 refused=refused,
+                min_askers=settings.knowledge_gaps_min_askers,
                 last=sorted(await customer.switched_off_orgs()),
             )
-            result.waiting = total - len(pairs)
+            # Those with something to build come first: each one not taken is past the cap.
+            result.waiting = max(0, total - len(pairs))
         for org, namespace in pairs:
             # A lost lease stops the pass: the new leader runs its own.
             pass_context.check_stop()
@@ -92,7 +98,7 @@ async def run_pass() -> KnowledgeGapsResult:
             except customer.SwitchUnread:
                 raise  # the switch holds every org's calls alike: the pass stops
             except customer.HOLDS:
-                result.kept += 1  # model calls are off for the org: it keeps its last build
+                result.kept += 1  # a model-call hold: it keeps its last build
                 continue
             except Exception as e:  # noqa: BLE001 — one namespace's failure must not stop the rest
                 pass_context.note_failure(e, f"knowledge_gaps {org}/{namespace}")
@@ -149,7 +155,18 @@ async def build_namespace(org: str, namespace: str) -> int | None:
         if await _over_cap(org, namespace):
             # Embeddings are spend: an over-cap namespace keeps its last build.
             return None
-        vectors = await _embed(org, namespace, [g.head for g in groups])
+        try:
+            vectors = await _embed(org, namespace, [g.head for g in groups])
+        except ModelCallDeferred:
+            # A gateway wait passes in seconds, so it is not a turn: the namespace keeps its
+            # front slot. An unread identity is left uncaught for the same reason.
+            raise
+        except (customer.ModelCallsDisabled, ModelCallRefused):
+            # Model calls off, or the gateway refusing the call's identity, holds past a
+            # wait, so it counts as the namespace's turn: it keeps its last build, and the
+            # next pass takes it behind the namespaces built before now.
+            await gaps_store.insert_hold(org, namespace, time.time_ns())
+            raise
         merged = await asyncio.to_thread(
             merge_groups, groups, vectors, settings.knowledge_gaps_merge_similarity
         )

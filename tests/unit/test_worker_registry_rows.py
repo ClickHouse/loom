@@ -141,6 +141,7 @@ def test_the_memory_expiry_sweep_row() -> None:
 
 
 _DEADLINE_SETTINGS = {
+    "entity_extractor": "entity_extract_max_pass_seconds",
     "extraction_queue": "extraction_queue_max_pass_seconds",
     "instance_transfers": "instance_transfer_max_pass_seconds",
     "memory_code_links": "memory_code_links_max_pass_seconds",

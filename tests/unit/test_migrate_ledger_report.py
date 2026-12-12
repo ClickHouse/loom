@@ -337,6 +337,36 @@ def test_a_baselined_file_is_recorded_without_running(tmp_path, monkeypatch) -> 
     assert rc == 0 and recorded == ["005_base.sql"]
 
 
+@pytest.mark.parametrize("kind", ["baselined", "renamed"])
+def test_a_file_recorded_without_running_stops_the_run_when_its_ledger_row_fails(
+    tmp_path, monkeypatch, capsys, kind
+) -> None:
+    """Its ledger row is its whole apply: a failure there stops the run like a failed
+    statement does, exit 1 with the file named, for the boot's refusal too."""
+    files = _write(tmp_path, [("005_base.sql", "SELECT 1;"), ("006_next.sql", "SELECT 1;")])
+    ran: list[str] = []
+
+    def record(ch, name, cs) -> None:
+        raise RuntimeError("Code: 241. MEMORY_LIMIT_EXCEEDED")
+
+    monkeypatch.setattr(_migrate, "FAILED_MIGRATION", "")
+    monkeypatch.setattr(_migrate, "_record", record)
+    monkeypatch.setattr(_migrate, "_run_file", lambda ch, f, **kw: ran.append(f.name))
+    monkeypatch.setattr(_migrate, "_nlp_available", lambda ch: False)
+    monkeypatch.setattr(_migrate, "_codec_settings", lambda ch: _migrate.NO_CODEC)
+    monkeypatch.setattr(_migrate, "_sync_settings_accepted", lambda ch: frozenset())
+    monkeypatch.setattr(_migrate, "_dimensions_setting_known", lambda ch: False)
+    rc = _migrate._apply_pending(
+        object(),  # type: ignore[arg-type]
+        files,
+        dry=False,
+        lease=None,
+        **{kind: frozenset({"005_base.sql"})},
+    )
+    assert rc == 1 and _migrate.FAILED_MIGRATION == "005_base.sql" and ran == []
+    assert "✗ 005_base.sql: RuntimeError: Code: 241" in capsys.readouterr().err
+
+
 def test_schema_status_does_not_call_a_covered_baseline_pending() -> None:
     from server.core.schema.status import compare
 

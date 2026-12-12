@@ -486,20 +486,9 @@ def test_find_stale_paths_falls_back_to_diffs_when_head_cannot_be_listed():
     assert calls == ["c1"] and res.stale == ["src/b.cpp"] and res.by_tree == 0 and res.gone == []
 
 
-def test_blob_sha_is_gits_hash_object():
-    from server.code.app.index.gitrepo import blob_sha
-
-    assert (
-        blob_sha(b"") == "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
-    )  # `git hash-object -t blob /dev/null`
-    assert (
-        blob_sha(b"hello\n") == "ce013625030ba8dba906f756967f9e9ca394464a"
-    )  # `echo hello | git hash-object --stdin`
-
-
 def test_file_row_records_the_blob_it_parsed():
-    from server.code.app.index.gitrepo import blob_sha
     from server.code.app.index.ingest import _file_row
+    from server.code.domain.git_blob import blob_sha
 
     src = b"int main() { return 0; }\n"
     row = _file_row(

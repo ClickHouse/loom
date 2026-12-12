@@ -3042,6 +3042,18 @@
           "type": "integer",
           "description": "A pass covers the namespaces with consolidation_enabled plus those whose graph was walked (facts.traverse / related / path, namespace.taxonomy) within this many days; 0 = the opted-in set only."
         },
+        "entity_extract_call_concurrency": {
+          "default": 1,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Entity extraction model calls one pass has in flight at once."
+        },
+        "entity_extract_call_rows": {
+          "default": 20,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Values one entity extraction model call carries at most, all of one namespace, user and session."
+        },
         "entity_extract_enabled": {
           "default": true,
           "type": "boolean",
@@ -3056,6 +3068,18 @@
           "default": 60,
           "type": "integer",
           "description": "Seconds between entity extraction passes that found work."
+        },
+        "entity_extract_max_pass_seconds": {
+          "default": 0.0,
+          "minimum": 0,
+          "type": "number",
+          "description": "Seconds an entity extraction pass may run before the supervisor cancels it; it sends no new group of values to the model in the second half and cuts the calls still running at three quarters. 0 = four intervals, kept between 60 and 900 s."
+        },
+        "entity_extract_pass_rows": {
+          "default": 40,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Rows one entity extraction pass works on: the recent rows first, then backlog keys."
         },
         "entity_extract_recent_seconds": {
           "default": 7200,
@@ -3627,7 +3651,7 @@
           "default": 500,
           "minimum": 1,
           "type": "integer",
-          "description": "Namespaces one pass groups, at most: the ones never built first, then the ones whose latest build is oldest, so when more than this qualify, each still gets a turn. Each is rebuilt once every ceil(qualifying / this) passes: keep that many intervals and pass deadlines, plus one of each (a restart can add an interval), within a build's 7-day life (a pass's `waiting` counts the ones it left for later)."
+          "description": "Namespaces one pass groups, at most. The ones that qualify (at least knowledge_gaps_min_askers distinct askers in the window, or a live gap) come first, in the order of their last turn, so when more than this qualify, each still gets a turn. Each is rebuilt once every ceil(qualifying / this) passes: keep that many intervals and pass deadlines, plus one of each (a restart can add an interval), within a build's 7-day life (a pass's `waiting` counts the ones it left for later)."
         },
         "knowledge_gaps_max_pass_seconds": {
           "default": 3600,

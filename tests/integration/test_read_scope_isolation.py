@@ -68,7 +68,8 @@ _UNBUILDABLE = {
 # its host ids, a copy rule's conditions, a review's content hash, a worker upload's
 # text hash and type, a report's evidence references, a change list's earlier bound,
 # a schema check's declared columns, an amended period's two ends, a consolidation's
-# previewed clusters, a tune's selected drafts, a comparison's two versions).
+# previewed clusters, a tune's selected drafts, a comparison's two versions, a plan's
+# repository).
 _SHAPED_HINTS: dict[str, dict[type, Any]] = {
     "fields": {list: [{"name": "canary"}]},
     "actions": {list: ["memory.set"]},
@@ -140,6 +141,9 @@ _SHAPED_HINTS: dict[str, dict[type, Any]] = {
     # and the answer is the gate's.
     "baseline": {str: "1"},
     "compared": {str: "2"},
+    # memory.instructions_plan: a repository's tag, so the plan reads a repository and the
+    # answer is the scope's.
+    "repo": {str: "repo:0123456789"},
 }
 
 
@@ -299,6 +303,15 @@ def seed(control_plane_url: str) -> _Seed:
         conversation_id=f"conv-{uuid.uuid4().hex[:8]}",
     )
     writer = _mint(org, s.ns)
+    # The namespace records conversations, so session reach lets every token read every
+    # session and the walks below test read scope alone (test_conversation_reach.py tests
+    # reach).
+    _write(
+        control_plane_url,
+        writer,
+        "conversation.set_logging",
+        {"org": org, "namespace": s.ns, "enabled": True},
+    )
     _seed_user(control_plane_url, writer, s, U, s.nonce_u)
     s.memory_ids_v = _seed_user(control_plane_url, writer, s, V, s.nonce_v)
     s.keys_v = [f"canary/{V}/0", f"canary/{V}/1", "canary/shared"]

@@ -371,9 +371,14 @@ CODE_TEST_FACETS_COLS: dict[str, Any] = {
     "version": 0,
 }
 
+# loom.code_contract_facets has the columns and defaults of the test facets, so a row's
+# key, the per-file key-diff and the tombstones are the same.
+CODE_CONTRACT_FACETS_COLS: dict[str, Any] = dict(CODE_TEST_FACETS_COLS)
+
 
 _TABLE_COLS: dict[str, dict[str, Any]] = {
     "code_test_facets": CODE_TEST_FACETS_COLS,
+    "code_contract_facets": CODE_CONTRACT_FACETS_COLS,
     "code_files": CODE_FILE_COLS,
     "code_chunks": CODE_CHUNK_COLS,
     "code_symbols": CODE_SYMBOL_COLS,

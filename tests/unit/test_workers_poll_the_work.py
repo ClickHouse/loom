@@ -594,7 +594,7 @@ async def test_the_cap_is_read_once_per_pass_for_every_namespace_and_the_rows_ar
 ) -> None:
     from server.memory.workers import entity_extractor as ee
 
-    r = await ee.run_pass(ee.EntityExtractorConfig(batch_size=25))
+    r = await ee.run_pass()
     assert ee_env["cap_calls"] == [[("o", "ns0"), ("o", "ns1")]]
     assert len(ee_env["batches"]) == 1 and len(ee_env["batches"][0]) == 6
     assert ee_env["batches"][0][0]["entities"] == ["alice"]
@@ -605,7 +605,7 @@ async def test_rows_of_a_namespace_over_its_cap_are_skipped_without_a_call_per_r
     from server.memory.workers import entity_extractor as ee
 
     ee_env["over"] = {("o", "ns1")}
-    r = await ee.run_pass(ee.EntityExtractorConfig(batch_size=25))
+    r = await ee.run_pass()
     assert r.skipped_over_budget == 3 and len(r.extracted) == 3
     assert {i["namespace"] for i in ee_env["batches"][0]} == {"ns0"}
     assert len(ee_env["cap_calls"]) == 1
