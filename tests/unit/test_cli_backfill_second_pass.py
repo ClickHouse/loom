@@ -21,7 +21,7 @@ def _owed(**kw: Any) -> str:
     base: dict[str, Any] = {
         "explicit": False,
         "declined": False,
-        "paths_file": False,
+        "repair": False,
         "done_upto": "",
         "recorded": "",
         "side_by_side": False,
@@ -35,7 +35,7 @@ def test_first_full_backfill_implies_the_second_pass() -> None:
 
 def test_a_resumed_run_or_a_repair_does_not_imply_it() -> None:
     assert not _owed(done_upto="412")
-    assert not _owed(paths_file=True)
+    assert not _owed(repair=True)
 
 
 def test_a_resumed_run_runs_the_pass_an_earlier_run_owed() -> None:
@@ -43,12 +43,12 @@ def test_a_resumed_run_runs_the_pass_an_earlier_run_owed() -> None:
 
 
 def test_the_flags_decide_when_given() -> None:
-    assert _owed(explicit=True, paths_file=True, done_upto="9") == "requested"
+    assert _owed(explicit=True, repair=True, done_upto="9") == "requested"
     assert not _owed(declined=True, recorded="first-backfill")
 
 
 def test_batches_written_side_by_side_owe_the_pass_whatever_the_flags_say() -> None:
-    assert _owed(side_by_side=True, paths_file=True) == "workers"
+    assert _owed(side_by_side=True, repair=True) == "workers"
     assert _owed(side_by_side=True, declined=True, done_upto="412") == "workers"
     # and a later run, with one process or the pass declined, still owes it
     assert _owed(declined=True, done_upto="412", recorded="workers") == "workers"
@@ -105,9 +105,9 @@ def _harness(
         return "f" * 40
 
     async def _paths(
-        _cfg: object, _args: object, _head: str, paths_file: str
+        _cfg: object, args: argparse.Namespace, _head: str
     ) -> tuple[list[str], list[str] | None]:
-        return list(paths), None if paths_file else list(paths)
+        return list(paths), None if getattr(args, "paths_file", "") else list(paths)
 
     async def _batch(_repo: Any, _org: str, _ns: str, chunk: list[str], **k: Any) -> str:
         if chunk[0] == plan["fail_batch"]:

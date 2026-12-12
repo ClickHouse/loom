@@ -10797,6 +10797,8 @@ impl CodeConventionsInput {
 #[non_exhaustive]
 pub struct CodeLanguageCoverage {
     pub lang: String,
+    #[serde(default = "default_code_language_coverage_tier")]
+    pub tier: String,
     #[serde(default = "default_code_language_coverage_files")]
     pub files: Integer,
     #[serde(default = "default_code_language_coverage_files_errored")]
@@ -10821,6 +10823,19 @@ pub struct CodeLanguageCoverage {
     pub symbols_scip: Integer,
     #[serde(default = "default_code_language_coverage_symbols_scip_last_at")]
     pub symbols_scip_last_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CodeTextLanguage {
+    pub name: String,
+    pub extensions: Vec<String>,
+    #[serde(default = "default_code_text_language_files")]
+    pub files: Integer,
+    #[serde(default = "default_code_text_language_tier")]
+    pub tier: String,
+    #[serde(default = "default_code_text_language_next_step")]
+    pub next_step: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -10864,6 +10879,8 @@ pub struct CodeCoverageOutput {
     #[serde(default = "default_code_coverage_output_as_of_commit")]
     pub as_of_commit: String,
     pub languages: Vec<CodeLanguageCoverage>,
+    #[serde(default = "default_code_coverage_output_text_languages")]
+    pub text_languages: Vec<CodeTextLanguage>,
     pub tiers: Vec<CodeTierCoverage>,
     #[serde(default = "default_code_coverage_output_gaps")]
     pub gaps: Option<CodeCoverageGaps>,
@@ -81766,6 +81783,9 @@ fn default_code_conventions_output_trace_run_id() -> String {
 fn default_code_coverage_output_as_of_commit() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_code_language_coverage_tier() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_code_language_coverage_files() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -81801,6 +81821,18 @@ fn default_code_language_coverage_symbols_scip() -> Integer {
 }
 fn default_code_language_coverage_symbols_scip_last_at() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_text_language_files() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_code_text_language_tier() -> String {
+    serde_json::from_str("\"text_search_only\"").expect("schema default")
+}
+fn default_code_text_language_next_step() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_coverage_output_text_languages() -> Vec<CodeTextLanguage> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_code_tier_coverage_edges() -> Integer {
     serde_json::from_str("0").expect("schema default")

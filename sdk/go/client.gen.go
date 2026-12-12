@@ -605,6 +605,9 @@ type CodeTestsForInput = wire.CodeTestsForInput
 // CodeTestsForOutput is the response from code.tests_for.
 type CodeTestsForOutput = wire.CodeTestsForOutput
 
+// CodeTextLanguage is a model used by Loom operations.
+type CodeTextLanguage = wire.CodeTextLanguage
+
 // CodeTierCoverage is a model used by Loom operations.
 type CodeTierCoverage = wire.CodeTierCoverage
 

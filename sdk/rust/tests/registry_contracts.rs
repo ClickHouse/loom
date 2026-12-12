@@ -14205,6 +14205,11 @@ fn code_coverage() {
         "code.coverage:as_of_commit"
     );
     assert_eq!(
+        encoded["text_languages"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.coverage:text_languages"
+    );
+    assert_eq!(
         encoded["gaps"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "code.coverage:gaps"

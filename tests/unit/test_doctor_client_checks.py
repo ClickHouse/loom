@@ -484,6 +484,33 @@ def test_the_project_settings_decide_whether_the_plugin_loads(tmp_path: Path) ->
     assert _grades(checks)["client:claude-code:plugin"] == "PASS"
 
 
+def test_a_plugin_the_managed_settings_turn_off_asks_whoever_sets_them(tmp_path: Path) -> None:
+    """`claude plugin enable` cannot outrank the managed settings: when they
+    turn the plugin off, the fix names them instead."""
+    record = tmp_path / ".claude" / "plugins" / "installed_plugins.json"
+    record.parent.mkdir(parents=True)
+    install = [{"scope": "user", "installPath": str(tmp_path / "p")}]
+    record.write_text(json.dumps({"version": 2, "plugins": {"clickhouse-loom@loom": install}}))
+    remote = tmp_path / ".claude" / "remote-settings.json"
+    remote.write_text(json.dumps({"enabledPlugins": {"clickhouse-loom@loom": False}}))
+
+    def detail() -> str:
+        return _detail(
+            dc.claude_code_checks(tmp_path, "https://loom.test"), "client:claude-code:plugin"
+        )
+
+    assert f"turned off in the managed settings in {remote}" in detail()
+    assert "ask whoever sets them" in detail()
+    assert "claude plugin enable" not in detail()
+    # The user's own false, under managed settings that leave the plugin alone.
+    (tmp_path / ".claude" / "settings.json").write_text(
+        json.dumps({"enabledPlugins": {"clickhouse-loom@loom": False}})
+    )
+    remote.write_text(json.dumps({"enabledPlugins": {"other@x": True}}))
+    assert "`claude plugin enable clickhouse-loom@loom`" in detail()
+    assert "managed settings" not in detail()
+
+
 def test_the_start_dir_and_the_managed_settings_decide(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

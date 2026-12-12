@@ -15,7 +15,7 @@ import sys
 from typing import Any
 
 from server.cli._apply import add_apply_flags
-from server.cli.code_backfill import _backfill
+from server.cli.code_backfill import _backfill, lane_languages
 from server.cli.code_maintenance import (
     _answers_purge,
     _compact,
@@ -231,6 +231,18 @@ def _add_backfill_parser(csub: argparse._SubParsersAction[argparse.ArgumentParse
         default="",
         help="repair mode: re-ingest ONLY these repo-relative paths (one per line) at "
         "the branch tip; leaves the git_head watermark and cursor untouched",
+    )
+    p_bf.add_argument(
+        "--languages",
+        type=lane_languages,
+        default=(),
+        metavar="LANG[,LANG]",
+        help="repair mode over the files of these languages at the branch tip (csharp, "
+        "php, kotlin, swift): re-reads rows indexed as text before this build parsed "
+        "them, then runs the edge second pass over them; leaves the git_head watermark "
+        "and cursor untouched. Pass --embed: every re-read chunk is new and needs a "
+        "vector. Not with --paths-file or --limit; exit 2 for any other value or a lane "
+        "this build has no parser for",
     )
     p_bf.add_argument(
         "--concurrency",
