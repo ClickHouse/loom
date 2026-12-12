@@ -95,8 +95,7 @@ _DROP_PENDING = f"slot = '{RESET}' AND {_PENDING_DETAIL}"
 # A reset's version, never older than the slot's newest row: `newest` is that row's
 # time, and the epoch for a namespace that holds no reset. A reset run on a replica
 # whose clock is behind the one that wrote the row before it still replaces that row.
-_NEXT_VERSION = "greatest(now64(3), newest + toIntervalMillisecond(1))"
-_LIMIT_MS = FILL_TIME_LIMIT_SECONDS * 1000
+NEXT_VERSION = "greatest(now64(3), newest + toIntervalMillisecond(1))"
 
 
 def _age_ms(key: str) -> str:
@@ -104,6 +103,22 @@ def _age_ms(key: str) -> str:
     return (
         "dateDiff('millisecond', parseDateTime64BestEffortOrNull("
         f"JSONExtractString(detail, '{key}'), 3, 'UTC'), now64(3, 'UTC'))"
+    )
+
+
+def fill_wait_sql(table: str, *, slot: str, limit_s: int) -> str:
+    """What is left of `limit_s` since the newest fill start the `slot` rows of an org
+    hold under `FILL_STARTED_AT`, in milliseconds, on ClickHouse's clock; `<of>` stands
+    for a narrower scope. A row with no fill start waits nothing, and a fill start that
+    cannot be read waits the whole limit."""
+    limit_ms = limit_s * 1000
+    return (
+        "WITH parseDateTime64BestEffortOrNull("
+        f"JSONExtractString(detail, '{FILL_STARTED_AT}'), 3, 'UTC') AS started "
+        f"SELECT max(multiIf(NOT JSONHas(detail, '{FILL_STARTED_AT}'), 0, "
+        f"started IS NULL, {limit_ms}, least({limit_ms}, greatest(0, {limit_ms} - "
+        "dateDiff('millisecond', assumeNotNull(started), now64(3, 'UTC')))))) AS wait_ms "
+        f"FROM {table} FINAL WHERE org = {{org:String}}<of> AND slot = '{slot}'"
     )
 
 
@@ -163,14 +178,7 @@ class StateSql(NamedTuple):
 def sql(spec: IndexSpec) -> StateSql:
     """The statements on the spec's state table."""
     t = spec.state_table
-    fill_wait = (
-        "WITH parseDateTime64BestEffortOrNull("
-        f"JSONExtractString(detail, '{FILL_STARTED_AT}'), 3, 'UTC') AS started "
-        f"SELECT max(multiIf(NOT JSONHas(detail, '{FILL_STARTED_AT}'), 0, "
-        f"started IS NULL, {_LIMIT_MS}, least({_LIMIT_MS}, greatest(0, {_LIMIT_MS} - "
-        "dateDiff('millisecond', assumeNotNull(started), now64(3, 'UTC')))))) AS wait_ms "
-        f"FROM {t} FINAL WHERE org = {{org:String}}<of> AND slot = '{BUILD}'"
-    )
+    fill_wait = fill_wait_sql(t, slot=BUILD, limit_s=FILL_TIME_LIMIT_SECONDS)
     build_state = (
         "SELECT org, namespace, "
         f"anyIf(value, slot = '{METHOD}') AS method, "
@@ -203,14 +211,14 @@ def sql(spec: IndexSpec) -> StateSql:
         write_method=(
             f"INSERT INTO {t} {_STATE_COLUMNS} "
             f"SELECT {{org:String}}, {{ns:String}}, '{METHOD}', {{value:String}}, '{{}}', "
-            f"{{actor:String}}, {_NEXT_VERSION} "
+            f"{{actor:String}}, {NEXT_VERSION} "
             f"FROM (SELECT max(written_at) AS newest FROM {t} FINAL "
             f"WHERE org = {{org:String}} AND namespace = {{ns:String}} AND slot = '{METHOD}')"
         ),
         write_reset=(
             f"INSERT INTO {t} {_STATE_COLUMNS} "
             f"SELECT {{org:String}}, ns, '{RESET}', '', {{detail:String}}, {{actor:String}}, "
-            f"{_NEXT_VERSION} "
+            f"{NEXT_VERSION} "
             "FROM (SELECT arrayJoin({ns:Array(String)}) AS ns) AS asked LEFT JOIN ("
             f"SELECT namespace, written_at AS newest, {_PENDING_DETAIL} AS pending "
             f"FROM {t} FINAL "
@@ -221,7 +229,7 @@ def sql(spec: IndexSpec) -> StateSql:
         write_reset_every_index=(
             f"INSERT INTO {t} {_STATE_COLUMNS} "
             f"SELECT indexed.org, indexed.namespace, '{RESET}', '', {{detail:String}}, "
-            f"{{actor:String}}, {_NEXT_VERSION} "
+            f"{{actor:String}}, {NEXT_VERSION} "
             f"FROM (SELECT org, namespace FROM {t} FINAL "
             f"WHERE slot = '{METHOD}' AND value = '{HNSW}') AS indexed LEFT JOIN ("
             f"SELECT org, namespace, written_at AS newest, {_PENDING_DETAIL} AS pending "
@@ -248,7 +256,7 @@ def sql(spec: IndexSpec) -> StateSql:
             "{keep:Array(String)})))), "
             "{detail:String}, toJSONString(mapFromArrays({stamp:Array(String)}, "
             "arrayMap(k -> toString(now64(3, 'UTC')), {stamp:Array(String)})))), "
-            f"{{actor:String}}, {_NEXT_VERSION} "
+            f"{{actor:String}}, {NEXT_VERSION} "
             "FROM (SELECT max(written_at) AS newest, argMax(detail, written_at) AS held "
             f"FROM {t} FINAL "
             f"WHERE org = {{org:String}} AND namespace = {{ns:String}} AND slot = '{BUILD}')"
@@ -271,12 +279,12 @@ def sql(spec: IndexSpec) -> StateSql:
         write_purge=(
             f"INSERT INTO {t} {_STATE_COLUMNS} "
             f"SELECT {{org:String}}, {{ns:String}}, '{PURGE}', '', {{detail:String}}, "
-            f"{{actor:String}}, {_NEXT_VERSION} " + newest.replace("<slot>", PURGE)
+            f"{{actor:String}}, {NEXT_VERSION} " + newest.replace("<slot>", PURGE)
         ),
         write_size=(
             f"INSERT INTO {t} {_STATE_COLUMNS} "
             f"SELECT {{org:String}}, {{ns:String}}, '{SIZE}', '', {{detail:String}}, "
-            f"{{actor:String}}, {_NEXT_VERSION} " + newest.replace("<slot>", SIZE)
+            f"{{actor:String}}, {NEXT_VERSION} " + newest.replace("<slot>", SIZE)
         ),
     )
 

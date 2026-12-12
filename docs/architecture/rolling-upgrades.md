@@ -4255,16 +4255,29 @@ full stop covers it.
      `loom erasure-re-verify` does not reach the table. No search of either build reads
      a posting, so one whose chunk is gone ranks nothing. N's check of a new namespace
      name reads the chunk rows, so a name whose erasure N-1 ran is in use for as long as
-     its postings stay. They stay until an erasure N runs over their namespace or their
-     writer. N deletes a chunk row only once a count finds no term row of its chunk, in
+     its postings stay. They stay until N removes them. N's worker
+     `knowledge_chunk_terms` checks a namespace it called complete every hour, and at
+     once when a process below migration 204 has sent a heartbeat since the namespace's
+     last check (`instances.read_below`, which counts stopped processes too): the
+     check reads the versions whose postings are stored and whose chunks are gone or
+     stamped, and deletes their postings once a second read 120 s later agrees. An
+     erasure N runs over their namespace or their writer removes them as well. N
+     deletes a chunk row only once a count finds no term row of its chunk, in
      a delete that names every row of that chunk, and N-1 deletes neither kind, so that
      erasure finds a writer's postings by their chunk rows. A saga N-1 left
      `in_progress` runs `chunk_terms.erase` when N resumes it, since the step is not in
-     its `steps_completed`. After a rollback the view keeps filling the table and N-1
-     deletes nothing from it.
+     its `steps_completed`. N-1 writes and reads no `terms` or `terms_reset` row of
+     `loom.chunk_vector_state`; its namespace erasure deletes the namespace's rows of
+     every slot. The worker's fill writes the rows the view writes, so a chunk N-1
+     inserts while N fills its namespace has its postings once after a merge. N-1's
+     erasure does not wait for a fill statement of N's worker: the postings that
+     statement writes of a chunk N-1 erased meanwhile are of a chunk that is gone or
+     stamped, and the same check removes them. After a rollback the view keeps
+     filling the table, N-1 deletes nothing from it, and the `terms` rows stay unread.
      `tests/integration/test_chunk_terms_ch.py` checks the view's writes and N's erasure,
-     `tests/unit/test_chunk_terms_writes.py` the order of N's deletes, and the
-     mixed-version gate does not check this rule.
+     `tests/unit/test_chunk_terms_writes.py` the order of N's deletes,
+     `tests/integration/test_chunk_terms_worker_ch.py` the check after a delete that
+     removed no posting, and the mixed-version gate does not check this rule.
 
 ## What checks them
 

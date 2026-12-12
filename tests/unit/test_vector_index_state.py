@@ -100,7 +100,9 @@ def test_each_slot_has_its_writers() -> None:
         if re.search(r"INSERT\s+INTO\s+loom\.chunk_vector_state\b", text)
         or re.search(r"""insert\(\s*["']loom\.chunk_vector_state["']""", text)
     }
-    assert writing == set()
+    # The postings worker's `terms` row is the one statement outside core's module
+    # (tests/unit/test_chunk_terms_worker.py holds it to its slot).
+    assert writing == {"server/knowledge/store/chunk_terms.py"}
     inserts = {
         S.write_method: vi.METHOD,
         S.write_reset: vi.RESET,

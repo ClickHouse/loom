@@ -694,6 +694,14 @@ _WORKERS: tuple[_Worker, ...] = (
         # the work a pass starts inside its budget, and the statements that end it
         max_pass_attr="MAX_PASS_SECONDS",
     ),
+    # Completes each namespace's postings, checks them hourly and removes the postings
+    # of chunks that are gone; one read when no namespace holds a document chunk.
+    _Worker(
+        "knowledge_chunk_terms",
+        "server.knowledge.workers.chunk_terms",
+        None,
+        60,
+    ),
     # Selects the namespaces whose memory vectors get an HNSW index, then builds,
     # verifies and drops each one's index; one read of the state table when there is
     # none and the index is turned off.
@@ -1084,6 +1092,7 @@ ORG_PICKS: dict[str, OrgPicks] = {
     "knowledge_source_sync": _picks("server.knowledge.app.source_sync.run_sync"),
     "knowledge_source_requests": _picks("server.knowledge.app.source_requests.run_once"),
     "knowledge_vector_index": _picks("server.core.vectors.index.build.run_once"),
+    "knowledge_chunk_terms": _picks("server.knowledge.workers.chunk_terms.run_once"),
     "memory_vector_index": _picks(
         ("server.memory.app.vector_index_build.select", "server.core.vectors.index.build.run_once")
     ),
