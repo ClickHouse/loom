@@ -482,7 +482,7 @@ export interface CodeLesson {
 
 export interface UseGuidance {
   next_step: "inspect_only" | "clarify_dispute" | "recheck_source" | "obtain_review" | "validate_lead" | "follow_if_applicable";
-  reasons: Array<"diagnostic_only" | "dispute_unresolved" | "source_recheck_needed" | "code_recheck_needed" | "review_pending" | "review_hash_mismatch" | "required_evidence_unknown" | "procedure_candidate" | "human_review_current" | "process_review_current" | "no_attestation" | "review_unknown" | "source_asserted" | "source_unchanged" | "code_unchanged" | "freshness_unknown" | "dispute_unknown" | "stage_undecided">;
+  reasons: Array<"diagnostic_only" | "dispute_unresolved" | "source_recheck_needed" | "code_recheck_needed" | "event_recheck_needed" | "review_pending" | "review_hash_mismatch" | "required_evidence_unknown" | "procedure_candidate" | "human_review_current" | "process_review_current" | "no_attestation" | "review_unknown" | "source_asserted" | "source_unchanged" | "code_unchanged" | "freshness_unknown" | "dispute_unknown" | "stage_undecided">;
   source_class: "asserted" | "extracted" | "observed" | "derived" | "imported" | "external" | "unknown";
   lifecycle: GuidanceLifecycle;
   review: "human" | "process" | "stale" | "none" | "unknown";
@@ -500,6 +500,7 @@ export interface GuidanceLifecycle {
 export interface GuidanceFreshness {
   source: "unchanged" | "changed" | "missing" | "not_syncing" | "not_applicable" | "unknown";
   code: "fresh" | "moved" | "changed" | "unresolved" | "missing" | "not_applicable" | "unknown";
+  event?: "closed" | "not_applicable";
 }
 
 export interface DefinitionDisputeDetail {
@@ -8116,6 +8117,7 @@ export interface MemorySearchHit {
   source_class?: string;
   verified?: boolean;
   use_guidance?: UseGuidance | null;
+  event?: EventFlag | null;
   explanation?: string;
   session_id?: string;
   speaker?: string;
@@ -8138,6 +8140,18 @@ export interface CodeLink {
   suggestion?: string;
   was_path?: string;
   was_symbol?: string;
+}
+
+export interface EventFlag {
+  ref: string;
+  kind: "pr" | "issue" | "branch";
+  state: "merged" | "closed";
+  state_reason?: string;
+  at: string; // date-time
+  title?: string;
+  cue: string;
+  pr?: number;
+  writer?: string;
 }
 
 export interface MemoryAskOutput {
@@ -9297,6 +9311,7 @@ export interface MemoryForFileHit {
   code_state?: "fresh" | "moved" | "changed" | "unresolved" | "missing" | "";
   use_guidance?: UseGuidance | null;
   code_moved?: CodeLink[];
+  event?: EventFlag | null;
 }
 
 export interface MemoryForFilePrintedRow {
@@ -11102,6 +11117,7 @@ export interface StackEntry {
   last_recalled_at?: string | null;
   actor?: string;
   namespace?: string;
+  event?: EventFlag | null;
 }
 
 export interface MemoryStackOutput {

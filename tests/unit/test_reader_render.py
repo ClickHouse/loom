@@ -307,3 +307,30 @@ def test_an_undecided_hit_is_labelled_under_the_legend() -> None:
         parts[2] == "[2026-12-08] [pinned_idea] [use: validate_lead] (decision) Pin exact versions"
     )
     assert served_label.legend([]) == "" and "undecided" not in render_reader_block(hits[1:])
+
+
+def test_teammate_marked_hit_names_writer_and_clause(monkeypatch: Any) -> None:
+    """Fails when the reader block serves a teammate's out-of-date hit as the caller's to
+    fix: with sign-in its paragraph names its writer before the label and the legend says
+    a line with `by=` is a teammate's; the caller's own marked hit prints neither."""
+    from server.memory.domain import served_label
+    from server.settings import settings
+    from tests.unit.test_loom_search_mcp_render import _marked_hits
+
+    monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(settings, "identity_provider", "gateway")
+    paras = render_reader_block(_marked_hits()).split("\n\n")
+    assert paras[1] == f"{served_label.OUT_OF_DATE_PART}{served_label.OTHERS_CLAUSE}."
+    assert paras[2:] == [
+        "[2026-03-02 10:00] [auth] (semantic) by=human:ana (out of date: PR #12 merged"
+        " 2026-12-09) Auth refactor waits on PR #12.",
+        "[2026-03-02 10:00] [login] (semantic) (out of date: issue #7 closed 2026-12-08)"
+        " Login is flaky until issue #7 is fixed.",
+    ]
+    # the caller's own marked hit alone: the label and the legend, no writer and no clause
+    paras = render_reader_block(_marked_hits(teammate=False)).split("\n\n")
+    assert paras == [
+        f"{served_label.OUT_OF_DATE_PART}.",
+        "[2026-03-02 10:00] [login] (semantic) (out of date: issue #7 closed 2026-12-08)"
+        " Login is flaky until issue #7 is fixed.",
+    ]

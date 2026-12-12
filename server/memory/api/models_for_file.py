@@ -48,6 +48,7 @@ from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_seri
 
 from server.memory.api.models_crud import CodeLink
 from server.memory.domain.code_change import CodeState
+from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.trust import VerificationState
 from server.memory.domain.use_guidance import UseGuidance
 
@@ -132,6 +133,16 @@ class _MemoryForFileHit(BaseModel):
     # was written against, each with where the code is and what the row's text still calls
     # it (`was_path`, `was_symbol`); `rendered` names them on the row's line.
     code_moved: list[CodeLink] = Field(default_factory=list)
+    # The PR or issue whose merge or close makes the row out of date; off the wire when
+    # none does.
+    event: EventFlag | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_no_event(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data: dict[str, Any] = handler(self)
+        if self.event is None:
+            data.pop("event", None)
+        return data
 
 
 class _MemoryForFilePrintedRow(BaseModel):

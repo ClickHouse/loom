@@ -7563,6 +7563,7 @@ class UseGuidance(TypedDict, total=False):
                 "dispute_unresolved",
                 "source_recheck_needed",
                 "code_recheck_needed",
+                "event_recheck_needed",
                 "review_pending",
                 "review_hash_mismatch",
                 "required_evidence_unknown",
@@ -7613,6 +7614,7 @@ class GuidanceFreshness(TypedDict, total=False):
     code: Required[
         Literal["fresh", "moved", "changed", "unresolved", "missing", "not_applicable", "unknown"]
     ]
+    event: NotRequired[Literal["closed", "not_applicable"]]
 
 
 class DefinitionDisputeDetail(TypedDict, total=False):
@@ -18253,6 +18255,7 @@ class MemorySearchHit(TypedDict, total=False):
     source_class: NotRequired[str]
     verified: NotRequired[bool]
     use_guidance: NotRequired[Optional["UseGuidance"]]
+    event: NotRequired[Optional["EventFlag"]]
     explanation: NotRequired[str]
     session_id: NotRequired[str]
     speaker: NotRequired[str]
@@ -18277,6 +18280,20 @@ class CodeLink(TypedDict, total=False):
     suggestion: NotRequired[str]
     was_path: NotRequired[str]
     was_symbol: NotRequired[str]
+
+
+class EventFlag(TypedDict, total=False):
+    "The event that makes a served memory out of date."
+
+    ref: Required[str]
+    kind: Required[Literal["pr", "issue", "branch"]]
+    state: Required[Literal["merged", "closed"]]
+    state_reason: NotRequired[str]
+    at: Required[str]  # date-time as ISO-8601 text
+    title: NotRequired[str]
+    cue: Required[str]
+    pr: NotRequired[int]
+    writer: NotRequired[str]
 
 
 class MemoryAssignCategoryInput(TypedDict, total=False):
@@ -19841,6 +19858,7 @@ class MemoryForFileHit(TypedDict, total=False):
     ]
     use_guidance: NotRequired[Optional["UseGuidance"]]
     code_moved: NotRequired[list["CodeLink"]]
+    event: NotRequired[Optional["EventFlag"]]
 
 
 class MemoryForFilePrintedRow(TypedDict, total=False):
@@ -22583,6 +22601,7 @@ class StackEntry(TypedDict, total=False):
     last_recalled_at: NotRequired[Optional[str]]
     actor: NotRequired[str]
     namespace: NotRequired[str]
+    event: NotRequired[Optional["EventFlag"]]
 
 
 class MemoryStatusesInput(TypedDict, total=False):

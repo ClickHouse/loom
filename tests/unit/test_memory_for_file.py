@@ -1968,3 +1968,195 @@ async def test_a_labelled_row_guidance_says_undecided(monkeypatch: pytest.Monkey
     await mff.guided_file_rows("o", rows)
     assert "stage_undecided" in rows[0]["use_guidance"].reasons
     assert "stage_undecided" not in rows[1]["use_guidance"].reasons
+
+
+# --- out-of-date rows ---------------------------------------------------------------------
+
+_MERGED = {"ref": "#12", "kind": "pr", "state": "merged", "at": "2026-12-09T10:00:00Z"}
+_OUT_OF_DATE = "(out of date: PR #12 merged 2026-12-09)"
+
+
+def _flag(writer: str = "") -> Any:
+    from server.memory.domain.event_refs import EventFlag
+
+    return EventFlag.model_validate({**_MERGED, "cue": "waiting", "writer": writer})
+
+
+def _sign_in(monkeypatch: pytest.MonkeyPatch, *, on: bool = True) -> None:
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "auth_required", on)
+    monkeypatch.setattr(settings, "identity_provider", "gateway" if on else "single-user")
+
+
+def _flags_by_key(monkeypatch: pytest.MonkeyPatch, flags: dict[str, Any]) -> None:
+    """The event read flags the rows under these keys, as `guidance_event_flags` hands
+    them back; every other row is not out of date. The code and source reads know
+    nothing."""
+
+    async def event_flags(_org: str, rows: list[dict[str, Any]]) -> list[Any]:
+        return [flags.get(r["memory_key"]) for r in rows]
+
+    async def unknown(_org: str, rows: list[dict[str, Any]]) -> list[str]:
+        return ["unknown"] * len(rows)
+
+    monkeypatch.setattr(mff, "guidance_event_flags", event_flags)
+    monkeypatch.setattr(mff, "guidance_code_states", unknown)
+    monkeypatch.setattr(mff, "guidance_source_states", unknown)
+
+
+async def _for_file(monkeypatch: pytest.MonkeyPatch, rows: list[dict[str, Any]], **kw: Any) -> Any:
+    monkeypatch.setattr(mff, "get_client", lambda: _CH(rows))
+    request = MemoryForFileInput(org="o", namespace="ns", path="src/a.cpp", **kw)
+    return await mff.handle_memory_for_file(request)
+
+
+@pytest.mark.asyncio
+async def test_marked_hit_carries_event_and_label(monkeypatch: pytest.MonkeyPatch) -> None:
+    rows = [
+        _row("auth", json.dumps("Auth refactor waits on PR #12.")),
+        _row("plain", json.dumps("Deploys are Tue/Thu.")),
+    ]
+    _flags_by_key(monkeypatch, {"auth": _flag()})
+    out = await _for_file(monkeypatch, rows)
+    marked, plain = out.hits
+    assert marked.event == _flag()
+    assert marked.use_guidance is not None and marked.use_guidance.next_step == "recheck_source"
+    lines = out.rendered.splitlines()
+    assert lines[1] == f"{served_label.OUT_OF_DATE_PART}."
+    assert f"- auth: {_OUT_OF_DATE} Auth refactor waits on PR #12." in lines
+    assert "- plain: Deploys are Tue/Thu." in lines
+    # an unmarked hit carries no `event` on the wire
+    assert "event" not in plain.model_dump() and '"event"' not in plain.model_dump_json()
+
+
+@pytest.mark.asyncio
+async def test_teammate_marked_row_in_home_names_writer_and_clause(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A teammate's row in the caller's own namespace prints in the own format, which names
+    no writer: once out of date it names its writer, and the legend says a line with `by=`
+    is a teammate's. The caller's own marked row prints neither. The writer is read from
+    the hit as served (`_with_ids(_hit(r), r)`)."""
+    _sign_in(monkeypatch)
+    rows = [
+        _row("auth", json.dumps("Auth refactor waits on PR #12."), actor="human:ana"),
+        _row("login", json.dumps("Login waits on PR #12.")),
+    ]
+    _flags_by_key(monkeypatch, {"auth": _flag("human:ana"), "login": _flag()})
+    out = await _for_file(monkeypatch, rows)
+    lines = out.rendered.splitlines()
+    assert lines[1] == f"{served_label.OUT_OF_DATE_PART}{served_label.OTHERS_CLAUSE}."
+    assert lines[2:] == [
+        f"- auth by=human:ana: {_OUT_OF_DATE} Auth refactor waits on PR #12.",
+        f"- login: {_OUT_OF_DATE} Login waits on PR #12.",
+    ]
+    # the caller's own marked row alone: no writer, no clause
+    _flags_by_key(monkeypatch, {"login": _flag()})
+    out = await _for_file(monkeypatch, rows[1:])
+    assert out.rendered.splitlines()[1:] == [
+        f"{served_label.OUT_OF_DATE_PART}.",
+        f"- login: {_OUT_OF_DATE} Login waits on PR #12.",
+    ]
+
+
+def test_the_budget_charges_the_writer_and_the_clause(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a block printing a teammate's out-of-date line passes its budget: the
+    writer and the legend's clause are charged where they print."""
+    _sign_in(monkeypatch)
+    hits = [
+        _row(f"k{i}", json.dumps("r" * (30 + 41 * i % 150)), event=_flag("human:ana").model_dump())
+        for i in range(5)
+    ] + [_row(f"p{i}", json.dumps("p" * 40)) for i in range(3)]
+    for budget in range(60, 500):
+        text, tokens, truncated = mff.render_block("src/a.cpp", hits, budget, home="ns")
+        assert len(text) <= budget * mff.CHARS_PER_TOKEN and tokens <= budget, budget
+        assert served_label.OTHERS_CLAUSE in text or "by=human:ana" not in text
+
+
+@pytest.mark.asyncio
+async def test_listing_line_prints_label_and_writer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The review brief lists a teammate's out-of-date trunk row with its label and its
+    writer, as facts: its header has no place for a legend."""
+    _sign_in(monkeypatch)
+    rows = [_row("auth", json.dumps("Auth refactor waits on PR #12."), actor="human:ana")]
+
+    async def merged(*_a: Any, **_k: Any) -> tuple[list[dict[str, Any]], bool, int]:
+        return [dict(r, namespace="code-repo") for r in rows], False, 0
+
+    monkeypatch.setattr(mff, "_merged_rows", merged)
+    _flags_by_key(monkeypatch, {"auth": _flag("human:ana")})
+    listed, _ = await mff.listing_rows(
+        MemoryForFileInput(org="o", namespace="ns", path="src/a.cpp")
+    )
+    assert listed[0]["event"]["writer"] == "human:ana"
+    assert mff.listing_line(listed[0]) == (
+        f"- auth by=human:ana: {_OUT_OF_DATE} Auth refactor waits on PR #12."
+    )
+
+
+def test_taken_up_marked_row_prints_legend(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A taken-up row prints outside the budget; its out-of-date label is still explained,
+    with the clause on a server with sign-in, since its head names its writer."""
+    _sign_in(monkeypatch)
+    taken = _row(
+        "auth",
+        json.dumps("Auth refactor waits on PR #12."),
+        namespace="team-pay",
+        actor="human:ana",
+        taken_up=True,
+        event=_flag("human:ana").model_dump(),
+    )
+    lines = _lines([taken])
+    assert lines[1] == f"{served_label.OUT_OF_DATE_PART}{served_label.OTHERS_CLAUSE}."
+    assert lines[2].startswith('- Team rule (namespace "team-pay", by ana, ')
+    assert f": {_OUT_OF_DATE} Auth refactor waits on PR #12. [id: auth]" in lines[2]
+
+
+@pytest.mark.asyncio
+async def test_marked_row_is_labelled_under_clickhouse_authority(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A row read from ClickHouse holds its status as `status_text` only: the event read
+    still sees it served and flags it. A failing event read keeps the block, unlabelled."""
+    import hashlib
+
+    from server.memory.store import event_refs
+    from server.observability import degradations
+    from tests.unit.event_ref_fakes import WIDGETS_TAG, pr_12_merged
+
+    text = json.dumps("Auth refactor waits on PR #12.")
+    row = _row(
+        "auth",
+        text,
+        namespace="ns",
+        tags=[WIDGETS_TAG],
+        files=[],
+        user_id="-",
+        content_sha256=hashlib.sha256(text.encode()).hexdigest(),
+        verified_by="",
+        verified_sha256="",
+        verified_at=None,
+        status_text="active",
+    )
+    del row["status"]
+    _sign_in(monkeypatch, on=False)  # one user's server: its rows name no writer
+    pr_12_merged(monkeypatch, [row])
+
+    async def unknown(_org: str, rows: list[dict[str, Any]]) -> list[str]:
+        return ["unknown"] * len(rows)
+
+    monkeypatch.setattr(mff, "guidance_code_states", unknown)
+    out = await _for_file(monkeypatch, [dict(row)])
+    assert out.hits[0].event is not None and out.hits[0].event.ref == "#12"
+    assert f"- auth: {_OUT_OF_DATE} Auth refactor waits on PR #12." in out.rendered
+
+    async def down(_org: str, _keys: list[tuple[str, str]]) -> list[dict[str, Any]]:
+        raise RuntimeError("refs table down")
+
+    monkeypatch.setattr(event_refs, "cued_for_memories", down)
+    degradations.begin()
+    out = await _for_file(monkeypatch, [dict(row)])
+    assert out.hits[0].event is None
+    assert out.rendered.splitlines()[1] == "- auth: Auth refactor waits on PR #12."
+    assert any(n.startswith("use_guidance: event_state_unknown") for n in degradations.current())

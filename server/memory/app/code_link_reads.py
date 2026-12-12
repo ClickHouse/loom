@@ -236,7 +236,7 @@ async def _on_history(
     return kept
 
 
-def _guidance_candidates(
+def guidance_candidates(
     org: str, rows: Sequence[Mapping[str, Any]], states: list[str]
 ) -> dict[int, tuple[str, str, str, str]]:
     """The rows whose revision can have links, keyed by row index to (memory id, namespace,
@@ -267,7 +267,7 @@ def _guidance_candidates(
 async def guidance_code_states(org: str, rows: Sequence[Mapping[str, Any]]) -> list[str]:
     """Classify every readable link made from the evidence in the served memory revision."""
     states = ["unknown"] * len(rows)
-    candidates = _guidance_candidates(org, rows, states)
+    candidates = guidance_candidates(org, rows, states)
     if not candidates:
         return states
     try:

@@ -1067,3 +1067,72 @@ if __name__ == "__main__" and "--write" in sys.argv:
     FIXTURE.write_text(json.dumps(_record(_make_harness(mp)), indent=1) + "\n", encoding="utf-8")
     mp.undo()
     print(f"wrote {FIXTURE}")
+
+
+def _marked_hits(*, teammate: bool = True) -> list[Any]:
+    """Two out-of-date hits: a teammate's (its flag names the writer; its code changed
+    too) and the caller's own."""
+    from server.memory.api.models_search import _MemorySearchHit
+    from server.memory.domain.event_refs import EventFlag
+
+    def hit(key: str, text: str, flag: dict[str, Any], **fields: Any) -> Any:
+        return _MemorySearchHit(
+            memory_key=key,
+            memory_type="semantic",
+            content_excerpt=text,
+            distance=0.2,
+            similarity=0.8,
+            created_at="2026-03-02T10:00:00",
+            event=EventFlag.model_validate({"cue": "waiting", **flag}),
+            **fields,
+        )
+
+    theirs = hit(
+        "auth",
+        "Auth refactor waits on PR #12.",
+        {"ref": "#12", "kind": "pr", "state": "merged", "at": "2026-12-09T10:00:00Z"}
+        | {"writer": "human:ana"},
+        code_state="changed",
+        code_changed_since="c0ffee" * 6,
+    )
+    mine = hit(
+        "login",
+        "Login is flaky until issue #7 is fixed.",
+        {"ref": "#7", "kind": "issue", "state": "closed", "at": "2026-12-08T10:00:00Z"},
+    )
+    return [theirs, mine] if teammate else [mine]
+
+
+def test_teammate_marked_hit_names_writer_and_clause(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a teammate's out-of-date hit reads as the caller's to fix: with sign-in
+    its plain line names its writer before the label, and the legend says a line with
+    `by=` is a teammate's. The caller's own marked hit prints neither, and the line of an
+    out-of-date hit prints no code note beside its label."""
+    from server.memory.api.models_search import MemorySearchOutput
+    from server.memory.domain import served_label
+    from server.settings import settings
+    from server.transport.mcp_tools import search_answer
+
+    monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(settings, "identity_provider", "gateway")
+
+    def lines(hits: list[Any]) -> tuple[list[str], dict[str, Any]]:
+        memory = MemorySearchOutput(results=hits, embedding_model="test").model_dump()
+        payload = {"memory": memory, "knowledge": {}, "profile": {}, "conversations": {}}
+        out = search_answer(payload, {"query": "q"}, "team", "")
+        return out["content"][0]["text"].split("Memory hits:\n")[1].splitlines(), out
+
+    shown, out = lines(_marked_hits())
+    assert shown == [
+        code_change.compared(["changed"]),
+        f"{served_label.OUT_OF_DATE_PART}{served_label.OTHERS_CLAUSE}.",
+        "  - [auth] (ns=-) by=human:ana (out of date: PR #12 merged 2026-12-09)"
+        " Auth refactor waits on PR #12.",
+        "  - [login] (ns=-) (out of date: issue #7 closed 2026-12-08)"
+        " Login is flaky until issue #7 is fixed.",
+    ]
+    theirs, mine = out["structuredContent"]["memory"]["results"]
+    assert theirs["event"]["writer"] == "human:ana" and "writer" not in mine["event"]
+    # a reply holding only the caller's own marked hit has no clause
+    shown, _ = lines(_marked_hits(teammate=False))
+    assert shown[0] == f"{served_label.OUT_OF_DATE_PART}."
