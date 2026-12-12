@@ -4607,6 +4607,8 @@ pub struct EventRef {
     pub cue: String,
     #[serde(default = "default_event_ref_marks")]
     pub marks: bool,
+    #[serde(default = "default_event_ref_pr")]
+    pub pr: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -80807,6 +80809,9 @@ fn default_event_ref_cue() -> String {
 }
 fn default_event_ref_marks() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_event_ref_pr() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_instruction_ref_repo_name() -> String {
     serde_json::from_str("\"\"").expect("schema default")

@@ -133,11 +133,12 @@ async def guidance_event_flags(
 ) -> list[EventFlag | None]:
     """The event flag of each row (a revision a read serves), aligned with `rows`: set
     when a PR or issue its text calls unfinished merged or closed after it was written,
-    else None. All None when the refs or the items cannot be read within `timeout_s`, so
-    an unreadable event leaves every read as it was. A row carries what
-    `guidance_candidates` and `event_refs.marks` read (`memory_id`, `namespace`, `tags`,
-    `files`, `user_id`, `content_sha256`, `status` and the attestation columns) and its
-    `actor`, which the flag names when the caller did not write it (`others_writer`).
+    or a PR from a branch it calls unfinished merged then, else None. All None when the
+    refs or the items cannot be read within `timeout_s`, so an unreadable event leaves
+    every read as it was. A row carries what `guidance_candidates` and `event_refs.marks`
+    read (`memory_id`, `namespace`, `tags`, `files`, `user_id`, `content_sha256`,
+    `status` and the attestation columns) and its `actor`, which the flag names when the
+    caller did not write it (`others_writer`).
     Nothing is read when no row is in a repository indexed here, which includes every row
     while the registry is unread (`guidance_candidates`)."""
     try:
@@ -281,9 +282,9 @@ def sample_of(m: Marked) -> EventStaleSample:
 
 
 async def events_of(org: str, head: dict[str, Any]) -> list[EventRef]:
-    """The PRs and issues `head` (a memory.get row in `code_link_reads.head_of`'s shape)
-    names as it is now, in repositories the caller may read, each with its item's state
-    and whether it makes the memory out of date; [] when they cannot be read."""
+    """The PRs, issues and branches `head` (a memory.get row in `code_link_reads.head_of`'s
+    shape) names as it is now, in repositories the caller may read, each with its item's
+    state and whether it makes the memory out of date; [] when they cannot be read."""
     try:
         if not code.code_namespaces():
             return []  # no repository is indexed: no ref can name one

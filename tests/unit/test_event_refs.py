@@ -109,6 +109,8 @@ BRANCHES = [
     ("WIP on origin/feat-z.", [("feat-z", "in_progress")]),  # the remote is dropped
     ("Waiting on #12 and branch feat/y.", [("12", "waiting"), ("feat/y", "waiting")]),
     ("See branch feat/x for the old reader.", [("feat/x", "")]),
+    ("Branch: feat/x, in progress.", [("feat/x", "in_progress")]),
+    ("Work in progress on the feat/x branch.", [("feat/x", "in_progress")]),
     # a path, a file, a plain word, a date, the trunk and a release line name no branch
     ("Blocked on server/auth/ for now.", []),
     ("WIP on server/auth/tokens.py.", []),
@@ -117,6 +119,11 @@ BRANCHES = [
     ("Rebased on origin/main, WIP.", []),
     ("Draft on release/26.3 and branch release-1.0.", []),
     ("Waiting on -n to pass.", []),
+    # "on" or a trailing "branch" with a name of no `/` is prose: "read-only", "user_id"
+    ("TODO: add an index on user_id.", []),
+    ("Runs on read-only replicas until #12 lands.", [("12", "until")]),
+    ("Builds on x86_64 only.", []),
+    ("Keep the long-lived branch as it is, WIP.", []),
 ]
 # (text, its ref's cue): each class near its number, then far from it
 NEAR_AND_FAR = [
@@ -154,7 +161,7 @@ def test_branch_forms(text: str, want: list[tuple[str, str]]) -> None:
 def test_a_branch_name_is_never_a_number() -> None:
     """A branch ref and a number ref share the ref column: a kept name always holds a
     letter and a separator, so it never reads as digits."""
-    assert all(not f.ref.isdigit() for f in extract("Draft on fix-12 and branch 12_b."))
+    assert all(not f.ref.isdigit() for f in extract("Draft on fix/12 and branch 12_b."))
 
 
 @pytest.mark.parametrize(("text", "want"), URLS)

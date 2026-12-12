@@ -18626,6 +18626,7 @@ class EventRef(TypedDict, total=False):
     at: NotRequired[Optional[str]]
     cue: NotRequired[str]
     marks: NotRequired[bool]
+    pr: NotRequired[int]
 
 
 class InstructionRef(TypedDict, total=False):

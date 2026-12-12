@@ -626,6 +626,7 @@ async def test_memory_get_serves_each_ref_of_the_current_text_with_its_state(
             "at": MERGED,
             "cue": "waiting",
             "marks": True,
+            "pr": 0,
         },
         {
             "ref": "#2",
@@ -635,6 +636,7 @@ async def test_memory_get_serves_each_ref_of_the_current_text_with_its_state(
             "at": None,
             "cue": "",
             "marks": False,
+            "pr": 0,
         },
     ]
     assert mirror.reads == [("code-widgets", [1, 2])]
@@ -648,6 +650,26 @@ async def test_memory_get_serves_each_ref_of_the_current_text_with_its_state(
         )
     )
     assert [e.marks for e in await reads.events_of("o", kept)] == [False, False]
+
+
+@pytest.mark.asyncio
+async def test_memory_get_serves_numbers_in_numeric_order_then_branches_by_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The refs of one repository: numbers by value, then branches by name; a merged
+    branch names the PR that merged it."""
+    head = head_of(_get_row())
+    memory = head | {"agent": "claude-code", "session_id": "-", "memory_key": "project/status/auth"}
+    Refs(monkeypatch, [_ref(memory, r) for r in ("12", "feat/x", "3", "fix/a")], [])
+    Mirror(
+        monkeypatch,
+        {"code-widgets": {3: _open(), 12: _open()}},
+        {"code-widgets": {"fix/a": {"pr": 41, "last_merged_at": MERGED}}},
+    )
+
+    events = await reads.events_of("o", head)
+
+    assert [(e.ref, e.pr) for e in events] == [("#3", 0), ("#12", 0), ("feat/x", 0), ("fix/a", 41)]
 
 
 @pytest.mark.asyncio

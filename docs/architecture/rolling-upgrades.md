@@ -4270,12 +4270,14 @@ full stop covers it.
      `205_code_pr_history_head_ref.sql`, the column `loom.code_pr_history.head_ref`, and
      `CUE_VERSION` 2): nothing is gated. N-1 does not know the column, so a PR row it
      writes or rewrites holds `''`, and that PR marks no memory that names its branch
-     until N writes the row again. N extracts branch refs and raises `CUE_VERSION`, so its
-     event backfill reads every memory that may name code once more (rule 208). N-1 leaves
-     the refs and the backfill cursor N wrote alone, since their cue version is higher
-     than its own, and its reads never mark by a branch ref: it reads only the numbers'
-     items, so a branch ref reads unknown there. After a rollback the column stays, and
-     the branch refs stay unmarked until N serves again.
+     until N writes the row again. Rows mirrored before N hold `''` too and nothing
+     refetches them (`walk_window` skips PRs the ledger holds), so a branch whose PR
+     merged before the upgrade marks no memory. N extracts branch refs and raises
+     `CUE_VERSION`, so its event backfill reads every memory that may name code once more
+     (rule 208). N-1 leaves the refs and the backfill cursor N wrote alone, since their
+     cue version is higher than its own, and its reads never mark by a branch ref: it
+     reads only the numbers' items, so a branch ref reads unknown there. After a rollback
+     the column stays, and the branch refs stay unmarked until N serves again.
      `tests/unit/test_event_refs_leg.py` checks that a newer build's refs are left alone,
      `tests/unit/test_code_branch_states.py` the branch read, and the mixed-version gate
      that both builds serve on the new schema.

@@ -8458,6 +8458,7 @@ export interface EventRef {
   at?: string | null;
   cue?: string;
   marks?: boolean;
+  pr?: number;
 }
 
 export interface InstructionRef {

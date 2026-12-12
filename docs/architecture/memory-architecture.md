@@ -1821,11 +1821,12 @@ before any item is read.
 The refs leg (`server/memory/app/event_refs.py`) runs on every memory `link_memories`
 hands the linker, so it rides the link queue and its backfill. For each head it reads the
 text (`extract` in `server/memory/domain/event_refs.py`): `#4127`, `PR 4127`, `issue#12`,
-a full PR or issue URL, and a branch named as `branch feat/x`, `` `feat/x` branch `` or
-`on feat/x`. A branch name holds a `/`, `-` or `_` and a letter, so a plain word, a
-number or a date is none; one that ends in `/` or a file extension is a path; a release
-line (`release*`) and the trunk's own branch are left out, and a remote's `origin/` is
-dropped. A ref is cued when the wording around it says the item was open when the text
+a full PR or issue URL, and a branch named as `branch feat/x`, `Branch: feat/x`,
+`` `feat/x` branch ``, `the feat/x branch` or `on feat/x`. A branch name holds a `/`, `-`
+or `_` and a letter, so a plain word, a number or a date is none, and the last two forms
+take only a name with a `/`, so prose such as "on read-only" or "on user_id" names none;
+a name that ends in `/` or a file extension is a path; a release line (`release*`) and
+the trunk's own branch are left out, and a remote's `origin/` is dropped. A ref is cued when the wording around it says the item was open when the text
 was written ("waiting on", "until ... lands", "blocked by", "in progress", "draft", "not
 merged"); "waiting", "blocked" and "until" count only within six words of the ref with no
 clause break between, and a number cited as done ("fixed in #12", "#12 was merged", a URL

@@ -827,7 +827,7 @@ export interface CodeLink {
   was_symbol?: string;
 }
 
-/** One PR or issue a memory names (`memory.get`'s `events`; the generated `EventRef`). */
+/** One PR, issue or branch a memory names (`memory.get`'s `events`; the generated `EventRef`). */
 export interface EventRef {
   /** "#4127", or a branch name. */
   ref: string;
@@ -841,6 +841,8 @@ export interface EventRef {
   /** This item makes the memory out of date now: the memory calls it unfinished, and it
    *  merged or closed after the memory was written and after its last attestation. */
   marks?: boolean;
+  /** For a branch: the PR that merged it; 0 otherwise. */
+  pr?: number;
 }
 
 /** One memory by its org-wide id (`memory.get_by_id`), the shape a conflict's

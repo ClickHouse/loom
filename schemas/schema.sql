@@ -993,7 +993,7 @@ CREATE TABLE IF NOT EXISTS loom.code_pr_history
     `lexemes` String DEFAULT '' CODEC(ZSTD(3)),
     `linked_issues` Array(UInt32) DEFAULT [],
     `target_branch` LowCardinality(String) DEFAULT '',
-    `head_ref` LowCardinality(String) DEFAULT '',
+    `head_ref` String DEFAULT '',
     INDEX idx_code_pr_files files TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX idx_code_pr_merged merged_at TYPE minmax GRANULARITY 8,
     INDEX idx_code_pr_linked linked_issues TYPE bloom_filter(0.01) GRANULARITY 4

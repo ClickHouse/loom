@@ -74,6 +74,7 @@ class EventRef(BaseModel):
     at: datetime | None = None  # when the item merged or closed
     cue: str = ""
     marks: bool = False  # this ref makes the memory out of date now
+    pr: int = 0  # for a branch: the PR that merged it; 0 otherwise
 
 
 @dataclass(frozen=True)
@@ -160,15 +161,20 @@ _CLAUSE = re.compile(r"[,;(—]|:(?!//|\d)")
 _BREAK = re.compile(r"[;(—]|:(?!//|\d)|,(?!\s*(?:and\b|or\b|#|PR\b|pull request\b|issue\b))", re.I)
 # Words between a near cue and its number.
 _NEAR_WORDS = 6
-# A branch a sentence names: "branch feat/x", "the `feat/x` branch", "on feat/x". A name
-# starts with a word character, as a git branch's does, never `-`, `/` or `.`: "on -n"
-# and "on ./x" name none.
+# A branch a sentence names: "branch feat/x", "Branch: feat/x", "the `feat/x` branch",
+# "the feat/x branch", "on feat/x". A name starts with a word character, as a git
+# branch's does, never `-`, `/` or `.`: "on -n" and "on ./x" name none. The two forms
+# without quotes or the word "branch" before the name take only a name with a `/`, so
+# prose such as "on read-only", "on user_id" or "the long-lived branch" names none.
 _BRANCHES = tuple(
     re.compile(pattern, re.I)
     for pattern in (
-        r"\bbranch\s+[`'\"]?(\w[\w./-]*)",
+        r"\bbranch:?\s+[`'\"]?(\w[\w./-]*)",
         r"`(\w[\w./-]*)`\s+branch\b",
-        r"\bon\s+[`'\"]?(\w[\w./-]*)",
+        # no name character before the name, so each word is tried once: the work stays
+        # linear on a long dashed token
+        r"(?<![\w./-])(\w[\w.-]*/[\w./-]*)\s+branch\b",
+        r"\bon\s+[`'\"]?(\w[\w.-]*/[\w./-]*)",
     )
 )
 _FILE_EXTENSION = re.compile(r"\.[A-Za-z]\w{0,5}$")
@@ -415,6 +421,7 @@ def to_event_ref(ref: Mapping[str, Any], item: ItemState, *, marked: bool) -> Ev
         at=item.event_at,
         cue=str(ref["cue"]),
         marks=marked,
+        pr=item.pr,
     )
 
 

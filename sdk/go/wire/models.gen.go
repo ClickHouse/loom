@@ -5244,6 +5244,7 @@ type EventRef struct {
 	At          Optional[string] `json:"at,omitempty"`
 	Cue         *string          `json:"cue,omitempty"`
 	Marks       *bool            `json:"marks,omitempty"`
+	Pr          *int64           `json:"pr,omitempty"`
 }
 
 // EventStaleSample is a model used by Loom operations.

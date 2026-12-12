@@ -22,11 +22,12 @@ function utcDate(time: Date): string {
 }
 
 /** What happened to the item, as the server's label prints it: "PR #4127 merged
- *  2026-12-09", "issue #4090 closed as not planned 2026-12-08". */
+ *  2026-12-09", "issue #4090 closed as not planned 2026-12-08", "branch feat/x merged in
+ *  PR #41 2026-12-05". */
 export function eventPhrase(event: EventRef): string {
   const at = parseChTime(event.at);
   const day = at ? ` ${utcDate(at)}` : "";
-  if (event.kind === "branch") return `branch ${event.ref} merged${day}`;
+  if (event.kind === "branch") return `branch ${event.ref} merged${event.pr ? ` in PR #${event.pr}` : ""}${day}`;
   if (event.kind === "issue") {
     const how = event.state_reason === "not_planned" ? "closed as not planned" : "closed";
     return `issue ${event.ref} ${how}${day}`;
