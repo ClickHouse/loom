@@ -7,7 +7,7 @@ import copy
 import inspect
 import json
 import re
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -136,18 +136,26 @@ PAYLOAD = {
         "embedding_model": "text-embedding-3-large",
     },
     "profile": {"results": []},
+    # as the fan-out serves conversation.search's answer
     "conversations": {
-        "hits": [
+        "results": [
             {
+                "ref": "session:4ab6#3",
                 "thread_id": "4ab6",
                 "msg_id": "8a46",
-                "role": "user",
+                "said": "user",
+                "ts": datetime(2026, 7, 14, 11, 7, 12, tzinfo=UTC),
+                "title": "",
+                "by": "",
                 "content_excerpt": "which location u r on?",
-                "ts": "2026-07-14T11:07:12",
-                "namespace": "alice",
+                "namespace": "",
+                "source": "conversation",
+                "match": "lexical",
             }
         ],
-        "results": [],
+        "namespaces_skipped": [],
+        "lexical_truncated": False,
+        "empty_note": "",
     },
 }
 
@@ -177,7 +185,7 @@ def test_lean_keeps_the_answer_and_drops_the_ranking() -> None:
     assert out["memory"]["retrieval_confidence"] == 0.597
     assert out["memory"]["next_page"].startswith("page/")
     assert out["memory"]["abstain"] is False
-    assert out["conversations"]["hits"][0]["content_excerpt"] == "which location u r on?"
+    assert out["conversations"]["results"][0]["content_excerpt"] == "which location u r on?"
 
 
 def test_lean_cuts_the_payload_by_more_than_half() -> None:

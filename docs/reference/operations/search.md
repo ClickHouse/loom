@@ -20,6 +20,7 @@ Search every plane of the caller's Loom content in one call.
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `query` | `str` | required | The question, searched in every plane at once. |
+| `phrase` | `str \| None` | `None` | An exact phrase every conversation hit must hold, such as an error string; the conversation section then answers by words alone and keeps every hit it found. |
 | `top_k` | `int` | `5` | At most this many hits per section (1-100); tracker search caps it at 50, duplicate checks at 10. |
 | `tags` | `list[str]` | *(computed)* | Tag filter for the memory and knowledge legs; profile and conversations ignore it. |
 | `kinds_first` | `list[str]` | *(computed)* | The first page's memory rows whose `kind:<name>` tag names one of these come first, around the rows that keep their places (the home fact that leads, rows placed by something other than rank), each group in rank order; empty = rank order. |
