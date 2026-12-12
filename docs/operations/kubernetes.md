@@ -89,6 +89,12 @@ new choice of an existing setting, a widened bound). Set such a value in the upg
 after the one that changes the image. A live setting can also change without a rollout
 ([runtime settings](./runtime-settings.md)). `values.yaml` documents the chart's own values.
 
+`settingsFileWithPostgres` holds settings the file takes only with `postgres.host` set, for
+values that suit the [Postgres memory authority](postgres.md) alone, such as the cell
+overlay's entity extraction sizes ([a multi-org
+deployment](clickhouse-cloud.md#a-multi-org-deployment)). A key `settingsFile` also names
+keeps that value, and the chart refuses there what it refuses in `settingsFile`.
+
 ### Preparing a cell
 
 For [cell preparation](../architecture/cells.md#preparing-a-cell), enable the private

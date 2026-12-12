@@ -26,6 +26,7 @@ from server.code.app.index.denylist import under_prefixes
 from server.code.app.index.mirrors import history_dir, present_dir
 from server.code.app.spans import set_code_span_attributes
 from server.code.domain.extract.py_notebooks import is_notebook_path
+from server.code.domain.git_blob import blob_sha
 from server.code.domain.index.repos import repo_for_namespace
 from server.code.domain.units import estimate_tokens
 from server.code.store.index import CodeRepo
@@ -99,7 +100,7 @@ async def _verified_blob(
     if raw is None:
         return None, 0
     spent = len(raw)
-    if gitrepo.blob_sha(raw) != expected:
+    if blob_sha(raw) != expected:
         return None, spent
     try:
         raw.decode("utf-8")

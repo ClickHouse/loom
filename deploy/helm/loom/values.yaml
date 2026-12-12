@@ -133,6 +133,10 @@ env: {}
 # values (schemas/loom-settings.schema.json). Mounted at /app/config/loom.yaml;
 # `env` wins over it, and the server refuses a secret in it. Empty = an empty settings map.
 settingsFile: {}
+# Settings the settings file holds only with postgres.host set, for values that suit the
+# Postgres memory authority alone; a key settingsFile names too keeps settingsFile's value.
+# The chart refuses here what it refuses in settingsFile.
+settingsFileWithPostgres: {}
 # Extra env entries in Kubernetes form (valueFrom etc.).
 extraEnv: []
 envFrom: []

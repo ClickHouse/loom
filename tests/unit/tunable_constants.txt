@@ -438,7 +438,6 @@ server/memory/store/embeddings.py::_HEAD_READ_BATCH
 server/memory/store/entities.py::ENTITY_MIRROR_RETRY_DELAY_S
 server/memory/store/usage.py::_USAGE_BUFFER_MAX
 server/memory/store/usage.py::_USAGE_FLUSH_INTERVAL_S
-server/memory/workers/entity_extractor.py::_PARSE_FAIL_STREAKS_CAP
 server/memory/workers/usage_fold.py::ACTED_EXPOSURE_LOOKBACK_SECONDS
 server/memory/workers/usage_fold.py::ACTED_WRITE_LAG_SECONDS
 server/memory/workers/usage_fold.py::WRITE_CHUNK_ROWS

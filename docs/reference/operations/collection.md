@@ -68,7 +68,7 @@ Delete a collection with what it holds: a purging erasure of the namespace (docu
 | `namespace` | `str` | The namespace the op reads or writes. |
 | `deleted` | `bool` | False when it was already deleted |
 | `erasure_id` | `str` | The erasure of what the collection held; `erasure.status` follows it. |
-| `erasure_status` | `str` | That erasure's outcome: `completed`, `failed` while the recovery worker retries it, or `in_progress` while another run of it is still at work. |
+| `erasure_status` | `str` | That erasure's outcome: `completed`, `failed` while the recovery worker retries it, or `in_progress` while another run of it is still at work or when the call stopped it a minute before its write deadline, for the recovery worker to resume… |
 
 ## `collection.list`
 
