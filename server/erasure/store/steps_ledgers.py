@@ -1046,11 +1046,14 @@ async def delete_learnings_queue_by_user(
     org: str, user_id: str, *, ch: _CHClient | None = None
 ) -> int:
     """The user's supporter rows, which hold every word of theirs the learnings queue
-    keeps; then the bot-rule candidates left with no supporter
-    (`predicates.ORPHAN_LEARNINGS`). A pending one is deleted. A decided one keeps
-    its decision on a status row with the rule blanked, so a rejected rule never
-    comes back as pending; its rows that still hold the rule are deleted after the
-    blank row is written, so a retry finds whatever a failed step left.
+    keeps; then the candidates left without what they rest on
+    (`predicates.ORPHAN_LEARNINGS`): a bot rule with no supporter, and a curator's
+    draft that answers a missing-knowledge report the org no longer holds, which the
+    reports' step deleted before this one runs. A pending one is deleted. A decided
+    one keeps its decision on a status row with the text blanked, so a rejected rule
+    or draft never comes back as pending; its rows that still hold the text are
+    deleted after the blank row is written, so a retry finds whatever a failed step
+    left.
 
     Each delete is bounded to what was read, so a review landing after the read
     survives (holding the rule) and the census's residue reopens this step to blank
@@ -1064,11 +1067,14 @@ async def delete_learnings_queue_by_user(
     n = await delete_scoped(
         "loom.learnings_supporters", org=org, scope_where=UID, params={"uid": user_id}, ch=ch
     )
-    rows = await ch.query_all(
-        "SELECT DISTINCT candidate_id FROM loom.learnings_queue "
-        f"WHERE org = {{org:String}} AND {ORPHAN_LEARNINGS}",
-        params={"org": org},
-    )
+    # In sequence: on a replica behind an acknowledged report, the draft that answers it
+    # would read as an orphan and be deleted with its report still there.
+    with sequential_reads():
+        rows = await ch.query_all(
+            "SELECT DISTINCT candidate_id FROM loom.learnings_queue "
+            f"WHERE org = {{org:String}} AND {ORPHAN_LEARNINGS}",
+            params={"org": org},
+        )
     cids = [str(r["candidate_id"]) for r in rows]
     if not cids:
         return n
