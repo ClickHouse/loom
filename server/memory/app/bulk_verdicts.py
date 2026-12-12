@@ -5,12 +5,13 @@ first stated event date a merged row keeps. No I/O."""
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from typing import Any
 
 from server.core.datetimes import parse_iso_dt
 from server.memory.app.conflicts import resolver_mark
 from server.memory.app.set_commit import peer_id_in_read_scope, set_next, set_peers
+from server.memory.domain import memory_stage
 from server.memory.domain.conflicts import kept_versions
 
 # ---------------------------------------------------------------------------
@@ -219,6 +220,17 @@ def _stamp_result(result: Any, v: Any, verdict: str) -> None:
         result.pinned_blocker_id = peer_id_in_read_scope(v, blocker)
 
 
+def _undisputed(v: Any, row: Mapping[str, Any]) -> Any:
+    """`v` for the row it judged, with what an undecided row would dispute taken back
+    (`memory_stage.undisputed`)."""
+    return memory_stage.undisputed(
+        v,
+        str(row.get("memory_type") or ""),
+        row.get("tags") or (),
+        pinned=bool(row.get("pinned")),
+    )
+
+
 def apply_bulk_verdicts(
     memory_rows: list[dict[str, Any]],
     embedding_rows: list[dict[str, Any]],
@@ -235,13 +247,15 @@ def apply_bulk_verdicts(
     to cross-link after the insert. Rows without a verdict pass through.
     `stale_rows` are the `id()` of the rows whose verdict is stale
     (`settle_steps`): they land as clear. `landed_rows` are the `id()` of the rows
-    that land (`settle_steps`); a peer one of them rewrites is not marked or retired."""
+    that land (`settle_steps`); a peer one of them rewrites is not marked or retired.
+    An undecided row disputes nothing: its `conflict` or `refines` lands clear and owes
+    no resolver judgement."""
+    verdicts = {i: _undisputed(v, memory_rows[i]) for i, v in verdicts.items()}
     plan = BulkVerdictPlan()
     drop: set[int] = set()
     dup_idx: set[int] = set()
     stale = {i for i in verdicts if id(memory_rows[i]) in stale_rows}
     landing_ids = {str(r.get("memory_id") or "") for r in memory_rows if id(r) in landed_rows}
-    verdicts = dict(verdicts)
     for i, v in list(verdicts.items()):
         trimmed = _without_rewritten_peers(v, landing_ids)
         if trimmed is v:

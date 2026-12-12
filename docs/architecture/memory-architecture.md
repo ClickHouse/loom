@@ -166,6 +166,24 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
     (see [The conflict resolver](#the-conflict-resolver)). A peer below the conflict
     threshold never flags a write.
 
+    An undecided row ([stage and speaker](../features/memory/extraction.md#stage-and-speaker),
+    `memory/domain/memory_stage.py`) disputes nothing, and a decision disputes no idea.
+    Each peer statement selects the stage with its SQL twin
+    (`UNDECIDED_SQL AS undecided`; a Postgres admission reads it from the committed row),
+    and the conflict and the resolver's mark read only the decided peers
+    (`_disputed_verdict`). An idea is
+    no rule to contradict, whoever floated it: flagging a decision against it would put
+    the decision on the review queue and settle nothing, since the idea stays labelled
+    either way, and a `conflicted` row refuses a later adoption. Merge, duplicate,
+    substitution and the pinned fence still read every peer, so a restatement folds and
+    a pin refuses as before. An undecided write's own `conflict` or `refines` answers
+    `clear` and owes no judgement (`memory_stage.undisputed`, at `memory.set`,
+    `memory.bulk_set` and `memory.update`); its key retires no row under `newest_wins`
+    (`same_key_victims`), the value-update pass and a templated batch sibling retire no
+    row behind it, and it owes no judgement for a key another session holds or an
+    earlier batch row at the floor. No row changes: an idea stays `active` and labelled
+    until a person or its own writer decides it. A pinned row is decided.
+
 11. **Dry run** returns the verdict with version 0 and writes nothing, not even an audit
     row.
 12. **Dual write** (`_set_dual_write`). The `memory` row commits before its
@@ -360,7 +378,10 @@ flags (by id) and the nearest rows of its key in other sessions are read whateve
 cutoff and the floor. The places go to the flags first, then to those same-key rows (at
 most half the places, so a key held in many sessions leaves room), then to the nearest
 peers: a row owed because another session holds its key is judged against that row. Both stay inside the subject, since a cosine flag can name
-another user's row. A `sensitivity='high'` row is never a peer, so its value never reaches the LLM. The label is outside the content hash, so the
+another user's row. An undecided peer joins only when the row flags it, and an undecided
+row is judged against its flags alone (`only_flagged`), or, with none, stamped judged
+without a call: a flag an older build set is still judged, and the resolver starts no
+dispute that holds an undecided row. A `sensitivity='high'` row is never a peer, so its value never reaches the LLM. The label is outside the content hash, so the
 judged row is re-read strongly and the cluster's labels checked again right before the
 prompt is built: a row relabelled `high` since it was read is not sent.
 

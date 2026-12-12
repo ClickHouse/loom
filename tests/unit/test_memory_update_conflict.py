@@ -191,7 +191,8 @@ async def test_clear_verdict_writes_an_active_version_and_resets_the_old_mark(wi
     assert rows[0]["status"] == "active" and rows[0]["conflict_with"] == []
     assert calls.embedding_rows[0]["status"] == "active"
     assert not calls.marked and not calls.refined
-    # Same-key supersession ran with the value-carrying one-row batch.
+    # Same-key supersession ran with the value-carrying one-row batch, which carries what
+    # the revision's stage is read from.
     assert calls.superseded == [
         [
             {
@@ -199,6 +200,9 @@ async def test_clear_verdict_writes_an_active_version_and_resets_the_old_mark(wi
                 "memory_key": "deploy_day",
                 "value": '"Deploys happen on Thursday"',
                 "user_id": "-",
+                "memory_type": "semantic",
+                "tags": [],
+                "pinned": False,
             }
         ]
     ]

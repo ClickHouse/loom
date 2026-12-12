@@ -5,7 +5,8 @@ capture said by the assistant alone that would read as a rule (a preference, a d
 or a constraint) and no person attests its current text. A pin is a person standing
 behind the row, so a pinned row is never undecided. `UNDECIDED_SQL` is the ClickHouse
 twin of `stage_of(...) == "undecided"` (tests/unit/test_memory_stage.py checks both on
-the same rows).
+the same rows). An undecided row disputes nothing: `undisputed` clears the conflict
+verdict a write of one would get.
 
 `decisions.stage_of` is another function: it reads a decision record's own stage. Call
 this module's as `memory_stage.stage_of`.
@@ -13,6 +14,7 @@ this module's as `memory_stage.stage_of`.
 
 from __future__ import annotations
 
+import dataclasses
 import re
 from collections.abc import Iterable, Mapping
 from typing import Any, Final, Literal
@@ -157,6 +159,24 @@ def adopted_tags(tags: Iterable[str], roles: Iterable[str] = ("user",)) -> list[
     kept = [t for t in tags if t != PROPOSED_TAG and not t.startswith(ROLE_PREFIX)]
     roles_all = [r for r in [*had, *roles] if r not in ("mixed", "unattributed")]
     return [*kept, *role_tags(roles_all)]
+
+
+def undisputed(result: Any, memory_type: str, tags: Iterable[str], *, pinned: bool = False) -> Any:
+    """A conflict check's result (`ConflictResult`, or None when no check ran) for the row
+    it judged. An undecided row disputes nothing: a `conflict` or `refines` verdict lands
+    `clear` with no peers, and no conflict resolver judgement is owed. `merge`,
+    `duplicate` and `rejected` (a pinned peer) stand. Any other row: `result` unchanged.
+    A new row carries no current attestation, so none is read."""
+    disputes = getattr(result, "verdict", "") in ("conflict", "refines")
+    if not disputes and not getattr(result, "review", False):
+        return result  # nothing to take back, whatever the row's stage
+    if stage_of(memory_type, tags, person_attested=False, pinned=pinned) != "undecided":
+        return result
+    if disputes:
+        return dataclasses.replace(
+            result, verdict="clear", peers=[], refined_peers=[], review=False
+        )
+    return dataclasses.replace(result, review=False)
 
 
 def undecided_sql(alias: str = "") -> str:

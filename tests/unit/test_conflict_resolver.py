@@ -19,6 +19,7 @@ from server.memory.app import intent_marks
 from server.memory.domain import conflict_resolution as cr
 from server.memory.store import conflict_resolver as queue
 from server.settings import Settings, settings
+from tests.unit import clickhouse_local
 
 # What decided a retirement, as `_act_on_verdicts` passes it.
 _WHY = {
@@ -418,6 +419,62 @@ async def test_a_key_held_in_many_sessions_leaves_room_for_flags_and_near_peers(
     assert "LIMIT {same_lim:UInt32}" in anchored_sql and params["same_lim"] == 4
 
 
+async def test_undecided_peer_never_judged() -> None:
+    # An idea nobody decided is no rule to contradict: an unflagged one never joins a
+    # cluster, a flagged one does (its flag was set before and still owes a judgement).
+    near = [_near("s2", "k2", 0.10), _near("s3", "k3", 0.20)]
+    rows = [_peer_row("m2", "s2", "k2", "v"), _peer_row("m3", "s3", "k3", "v") | {"undecided": 1}]
+    peers = (await queue.cluster_peers(_q(), floor=0.6, limit=8, ch=_ClusterCH(near, rows))).peers
+    assert [p["memory_id"] for p in peers] == ["m2"]
+    flagged = await queue.cluster_peers(
+        _q(), floor=0.6, limit=8, prefer=frozenset({"m3"}), ch=_ClusterCH(near, rows)
+    )
+    assert [p["memory_id"] for p in flagged.peers] == ["m2", "m3"]
+
+
+async def test_an_undecided_row_is_clustered_with_its_flags_alone() -> None:
+    near = [_near("s2", "k2", 0.10), _near("s3", "office_city", 0.20)]
+    rows = [_peer_row("m2", "s2", "k2", "v"), _peer_row("m3", "s3", "office_city", "v")]
+    rows.append(_peer_row("m4", "s4", "k4", "v"))
+    ch = _ClusterCH(near, rows, flagged=[_near("s4", "k4", 0.5)])
+    cluster = await queue.cluster_peers(
+        _q(), floor=0.6, limit=8, prefer=frozenset({"m4"}), only_flagged=True, ch=ch
+    )
+    assert [p["memory_id"] for p in cluster.peers] == ["m4"] and cluster.flags_left == set()
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_peer_rows_statement_computes_the_stage_under_its_hash_alias() -> None:
+    # `toString(content_sha256) AS content_sha256` is what the twin's hash term reads: a
+    # person's attestation of the stored text still decides the row.
+    h, idea = "a" * 64, ["source:claude-code", "source_role:assistant"]
+    values = ", ".join(
+        f"('o', 'ns', 'a', 'u', 's{i}', 'k{i}', 'preference', 'v', {idea}, '{by}', '{sha}', '{h}',"
+        f" '{i}{i}{i}{i}{i}{i}{i}{i}-1111-1111-1111-111111111111')"
+        for i, by, sha in ((1, "", ""), (2, "human:alice", h), (3, "human:alice", "b" * 64))
+    )
+    insert = (
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+        " memory_type, value, tags, verified_by, verified_sha256, content_sha256, memory_id)"
+        f" VALUES {values}"
+    )
+    rows = clickhouse_local.run(
+        [clickhouse_local.ddl("memory"), insert],
+        queue._PEER_ROWS_SQL,
+        {
+            "org": "o",
+            "ns": "ns",
+            "mt": "preference",
+            "users": ["u"],
+            "anon": 0,
+            "a": "a",
+            "ids": [("a", "u", f"s{i}", f"k{i}") for i in (1, 2, 3)],
+        },
+    )
+    got = {r["memory_key"]: bool(r["undecided"]) for r in rows}
+    assert got == {"k1": True, "k2": False, "k3": True}
+
+
 # --- one row --------------------------------------------------------------------------------
 
 
@@ -604,6 +661,30 @@ async def _resolve(
         captured_confidence=captured_confidence,
     )
     return counts
+
+
+_IDEA_TAGS = ["source:claude-code", "source_role:assistant"]
+
+
+async def test_undecided_row_stamped_unjudged(row_env: NS) -> None:
+    # Owed with no flag (an older build marked it): an undecided row disputes nothing, so
+    # it is stamped judged with no cluster read and no model call.
+    row_env.mem = _mem(memory_type="preference", tags=_IDEA_TAGS)
+    await _resolve()
+    assert row_env.stamped == ["office_city"] and row_env.llm_calls == 0
+    assert not hasattr(row_env, "cluster_kw") and row_env.acted == []
+
+
+async def test_flagged_undecided_pair_still_judged(row_env: NS) -> None:
+    # A flag set before is judged, against the row's flagged peers alone.
+    row_env.mem = _mem(memory_type="preference", tags=_IDEA_TAGS, conflict_with=["m2"])
+    await _resolve()
+    assert row_env.cluster_kw["only_flagged"] is True and row_env.llm_calls == 1
+    assert row_env.stamped == ["office_city"]
+    # A decided row's cluster reads every peer.
+    row_env.mem, row_env.llm_calls = _mem(), 0
+    await _resolve()
+    assert row_env.cluster_kw["only_flagged"] is False and row_env.llm_calls == 1
 
 
 async def test_a_confident_update_under_newest_wins_retires_and_stamps(row_env: NS) -> None:

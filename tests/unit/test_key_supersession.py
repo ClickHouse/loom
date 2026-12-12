@@ -74,6 +74,69 @@ def test_a_private_write_of_a_definition_key_keeps_its_namespace_wide_row() -> N
     assert [v["memory_id"] for v in same_key_victims(new, live)] == ["p1"]
 
 
+# An assistant-only rule of a coding session's capture: it reads undecided (`memory_stage`).
+_IDEA = {"memory_type": "preference", "tags": ["source:claude-code", "source_role:assistant"]}
+_RULE = {"memory_type": "preference", "tags": ["source:claude-code", "source_role:user"]}
+
+
+def test_undecided_row_retires_nothing() -> None:
+    live = [_live("o1", "k", "s1"), _live("n1", "k", "s2")]
+    assert same_key_victims([{"memory_id": "n1", "memory_key": "k", **_IDEA}], live) == []
+    pinned = {"memory_id": "n1", "memory_key": "k", **_IDEA, "pinned": True}
+    assert [v["memory_id"] for v in same_key_victims([pinned], live)] == ["o1"]
+    # The newest new row of a key decides: a key sent twice retires behind a decided
+    # newest row only.
+    first, then = {"memory_id": "n1", "memory_key": "k"}, {"memory_id": "n1", "memory_key": "k"}
+    assert same_key_victims([{**first, **_RULE}, {**then, **_IDEA}], live) == []
+    victims = same_key_victims([{**first, **_IDEA}, {**then, **_RULE}], live)
+    assert [(v["memory_id"], v["superseded_by"]) for v in victims] == [("o1", "n1")]
+
+
+def test_undecided_set_batch_retires_nothing() -> None:
+    from server.memory.api.models_crud import MemorySetInput
+    from server.memory.app.set_commit import _same_key_batch
+
+    def batch(**kw: object) -> list[dict]:
+        write = MemorySetInput(org="o", namespace="n", agent="a", memory_key="k", value="v", **kw)
+        return _same_key_batch(write, "n1")
+
+    live = [_live("o1", "k", "s1"), _live("n1", "k", "s2")]
+    assert same_key_victims(batch(**_IDEA), live) == []
+    assert [v["memory_id"] for v in same_key_victims(batch(**_RULE), live)] == ["o1"]
+    assert [v["memory_id"] for v in same_key_victims(batch(**_IDEA, pinned=True), live)] == ["o1"]
+
+
+async def test_undecided_revision_batch_retires_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    from server.memory.app import key_supersession
+    from server.memory.app.update import _revision_supersession
+
+    batches: list[list[dict]] = []
+
+    async def supersede(*, new_rows: list[dict], **_: object) -> int:
+        batches.append(new_rows)
+        return 0
+
+    monkeypatch.setattr(key_supersession, "supersede_same_key_rows", supersede)
+    existing = SimpleNamespace(
+        memory_id="n1",
+        memory_key="k",
+        namespace="n",
+        agent="a",
+        user_id="u",
+        memory_type="preference",
+        pinned=False,
+    )
+    live = [_live("o1", "k", "s1"), _live("n1", "k", "s2")]
+    # The revision's own tags decide, not the row's: an idea revised still reads undecided,
+    # and one whose revision a user said reads decided.
+    await _revision_supersession("o", existing, '"v"', _IDEA["tags"], None, "newest_wins", [])
+    await _revision_supersession("o", existing, '"v"', _RULE["tags"], None, "newest_wins", [])
+    assert same_key_victims(batches[0], live) == []
+    assert [v["memory_id"] for v in same_key_victims(batches[1], live)] == ["o1"]
+
+
 def test_variant_suffixes_fold_back_onto_the_attribute_key() -> None:
     assert (
         strip_variant_suffix("andy_warhol_death_location_alternate") == "andy_warhol_death_location"
