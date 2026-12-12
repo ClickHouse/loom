@@ -730,7 +730,7 @@ async def test_backlinks_follow_no_pair_of_a_hub(
         read[f"stored {namespace}"] = await _rows_read(ch, tag["now"])
     # The tested read finds the links of the asked key by name, which reads each link
     # of the namespace by name once. A read that follows the hub reads each of its
-    # pairs by name again, its link by row and its row: five rows a pair.
+    # pairs by name again, its link by row and its row: four rows a pair.
     grown = read["tested large"] - read["tested small"]
     assert grown < 2 * (sizes["large"] - sizes["small"]), read
 

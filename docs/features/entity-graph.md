@@ -410,8 +410,9 @@ The communities pass tests the strongest pairs it reads: `LOOM_ENTITY_COMMUNITIE
 It removes a namespace's communities only when that read held every pair of the namespace and found none a live
 row names.
 The export tests every fact of the namespace.
-`memory.backlinks` counts, for every memory that holds a pair of one of the asked memory's entities, how many of
-those entities it shares, and lists the memories that share most first.
+`memory.backlinks` counts, for every memory, the entities it shares with the asked memory, and lists the memories
+that share most first. A memory shares an entity the read follows when it names that entity first in a pair, or
+holds the asked memory's own pair of that entity and one the read does not follow.
 
 Each of these reads a namespace as before until the `graph_relink` worker's sweep has gone past it
 ([above](#factstraverse)).
