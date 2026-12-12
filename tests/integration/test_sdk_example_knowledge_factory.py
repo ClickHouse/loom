@@ -22,7 +22,12 @@ import pytest_asyncio
 
 from server.auth.jwt import mint_token
 from tests.integration._eventually import eventually, overrides_adopted
-from tests.integration._resources import memory_rows, past_rate_limit, unique_org
+from tests.integration._resources import (
+    decided_nothing_for_a_writer,
+    memory_rows,
+    past_rate_limit,
+    unique_org,
+)
 from tests.integration._spawn import loom_server
 from tests.knowledge_factory_example import comparable, load_example
 
@@ -684,8 +689,11 @@ async def test_the_acceptance_the_proposer_is_refused_is_decided_for_another_adm
 
 
 async def test_the_role_alone_refuses_the_rejection_the_curator_sends(first: Setup) -> None:
-    """The example's curator rejects a proposal, which the role alone refuses: a service
-    account that holds `admin` is refused the acceptance, and its rejection is decided."""
+    """The example's curator, a writer, rejects a proposal it did not capture, and a
+    service account that holds `admin` accepts it: neither decides it, refused whole where
+    the namespace is not the caller's own, and answered `not_writer` where it is, as every
+    namespace of a server without sign-in is. The service account's rejection is
+    decided."""
     key = "note/a-proposal-to-reject"
     note = {"note": "A note nobody accepts."}
     wrote = await first.call("curator", "memory.set", memory_key=key, value=note, proposed=True)
@@ -697,8 +705,7 @@ async def test_the_role_alone_refuses_the_rejection_the_curator_sends(first: Set
 
     for who, decision in (("curator", reject), ("admin", accept)):
         refused = await first.send(who, "memory.proposal_decide", **decision)
-        assert refused.status_code == 403, f"{who}: {refused.text}"
-        assert refused.json()["detail"]["code"] == "AUTH_INSUFFICIENT"
+        assert decided_nothing_for_a_writer(refused), f"{who}: {refused.text}"
     decided = await first.call("admin", "memory.proposal_decide", **reject)
     kept = [(found["decided"], found["status"]) for found in decided["results"]]
     assert (decided["decided"], kept) == (1, [(True, "rejected")])

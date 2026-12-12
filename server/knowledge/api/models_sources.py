@@ -1140,3 +1140,35 @@ class KnowledgeSourceWorkerAssignOutput(BaseModel):
     created: bool = False
     # Whether this call wrote a row; false when the assignment was already as sent.
     changed: bool = False
+
+
+class KnowledgeSourceWorkerAssignPreviewInput(KnowledgeSourceWorkerAssignInput):
+    """Preview an assignment of a document source to a worker subject and write nothing.
+    Send the exact input of knowledge.source.worker_assign: the call makes every check
+    the assignment makes, answers the refusal the assignment would, and otherwise says
+    who will read the source's copies, whether a copy is stored, whether documents that
+    match later are included and how many items are named. It takes no lease, so it
+    describes the moment it read: the assignment makes every check again."""
+
+
+class KnowledgeSourceWorkerAssignPreviewOutput(BaseModel):
+    # The source's name as the assignment would store it.
+    name: str
+    # The stored source's id when the assignment would change it or leave it as it is;
+    # '' when it would make the source, whose id the assignment makes.
+    source_id: str = ""
+    # Whether the assignment would make the source.
+    created: bool
+    # Whether the assignment would write a row; false when the stored assignment is
+    # already as sent.
+    changed: bool
+    # Who will read the copies, as knowledge.source.list and knowledge.source.inspect
+    # then answer it for the source.
+    access_rule: KnowledgeSourceAccessRule
+    # Whether a copy of each document is stored; true for an assigned source.
+    stores_copy: bool
+    # Whether documents the items do not name now are included later: true for `listed`,
+    # whose container the worker lists on each pass; false for `selected`.
+    includes_later_matches: bool
+    # How many items the assignment names.
+    item_count: int

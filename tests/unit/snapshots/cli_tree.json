@@ -4849,7 +4849,8 @@
                 "item",
                 "changed_since",
                 "max_documents",
-                "paused"
+                "paused",
+                "dry_run"
                ]
               }
              ],
@@ -5097,6 +5098,21 @@
                "type": null,
                "required": false,
                "help": "Keep the assignment and stop its sync",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--dry-run"
+               ],
+               "dest": "dry_run",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Preview the assignment and write nothing",
                "metavar": null
               }
              ]
@@ -21797,7 +21813,9 @@
         "org",
         "namespace",
         "knowledge",
-        "memory"
+        "memory",
+        "sessions",
+        "backfill"
        ]
       }
      ],
@@ -21830,7 +21848,7 @@
        "choices": null,
        "nargs": null,
        "type": null,
-       "required": true,
+       "required": false,
        "help": "Org that owns the namespace",
        "metavar": null
       },
@@ -21845,7 +21863,7 @@
        "choices": null,
        "nargs": null,
        "type": null,
-       "required": true,
+       "required": false,
        "help": "Namespace whose lexical stats are recomputed",
        "metavar": null
       },
@@ -21877,6 +21895,36 @@
        "type": null,
        "required": false,
        "help": "Skip memory excerpts",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--no-sessions"
+       ],
+       "dest": "sessions",
+       "action": "_StoreFalseAction",
+       "default": true,
+       "const": false,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "Skip recorded conversation turns and kept evidence",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--backfill"
+       ],
+       "dest": "backfill",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "Fill the session statistics of every namespace written before them, one namespace and month at a time; resumes where a killed run stopped",
        "metavar": null
       }
      ]
@@ -23937,7 +23985,7 @@
     },
     {
      "dest": "lexical-stats-rebuild",
-     "help": "Recompute BM25 document frequency for a namespace from its live rows (the term-frequency views only see inserts; supersession and tombstones leave stale vocabulary behind).",
+     "help": "Recompute BM25 document frequency for a namespace from its live rows (the term-frequency views only see inserts; supersession and tombstones leave stale vocabulary behind), or fill the session statistics of every namespace with --backfill.",
      "metavar": "lexical-stats-rebuild"
     },
     {

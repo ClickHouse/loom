@@ -387,6 +387,7 @@ def _settle_facts(
     speaker_attribution: bool,
     from_turns: bool,
     rules: list[ExtractedFact],
+    coding_session: bool = False,
 ) -> list[ExtractedFact]:
     """The deterministic passes between the model's answer and the judge:
     stable and relation keys, citation repair, temporal anchors and
@@ -396,7 +397,8 @@ def _settle_facts(
     from the turns past what the model wrote. The assistant's `rules` get no
     pass and are returned after the facts: a key rewrite would rekey a rule each
     session, and citation repair scores only user turns, so it would move a rule's
-    citation off the assistant turn it must cite. Pure."""
+    citation off the assistant turn it must cite. In a `coding_session` citation repair
+    keeps each fact's speaker: who said an option decides whether it was decided. Pure."""
     # Entity-stable key rewrite: turn a concept-level key
     # (`user_task_status`) into an entity-prefixed one (`pr107585_status`)
     # when the fact carries a salient identifier. Applied here so every
@@ -416,7 +418,7 @@ def _settle_facts(
     # Citation repair runs before anything reads `source_message_indices`
     # (the backstop, timestamps, speakers, grounding grade, code facets),
     # with or without an observation date.
-    facts = _repair(facts, messages)
+    facts = _repair(facts, messages, keep_speaker=coding_session)
     # Deterministic temporal-anchor backstop: prompt-level resolution is
     # the primary path; this catches facts where the model kept a
     # closed-class relative qualifier verbatim and emitted no anchor.
@@ -581,8 +583,7 @@ async def extract_from_messages(
         types_block=types_block,
     )
     system_prompt = with_policy(base_prompt, operator_policy)
-    # JSON mode constrains the model to valid JSON; the try/except below
-    # is a single belt-and-suspenders parse-retry on top of it.
+    # JSON mode keeps the reply valid JSON; one failed parse is retried on top of it.
     json_format = {"type": "json_object"}
     prompt_key = scoped_key(system_prompt, user_prompt, max_tokens, json_format, org=org)
     parse_discards: list[str] = []
@@ -673,6 +674,7 @@ async def extract_from_messages(
         speaker_attribution=speaker_attribution,
         from_turns=not operator_policy,
         rules=rules,
+        coding_session=coding_session,
     )
 
     # Judge gate: drop WRONG, keep CORRECT/UNCERTAIN. observation_date

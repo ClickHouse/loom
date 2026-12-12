@@ -304,6 +304,9 @@ SCOPED_OPS = frozenset(
         "memory.get",
         "memory.get_by_id",
         "memory.history",
+        # The locate carries the scope, and the refs it uses are kept only when their user
+        # and session lie inside it.
+        "memory.instructions_plan",
         "memory.list",
         "memory.owner_report",
         "memory.proposals",
@@ -552,6 +555,7 @@ NARROW_REFUSED_OPS = frozenset(
         "knowledge.source.worker_accounts",
         "knowledge.source.worker_approve",
         "knowledge.source.worker_assign",
+        "knowledge.source.worker_assign_preview",
         "knowledge.source.worker_capabilities",
         "knowledge.source.worker_disconnect",
         "knowledge.source.worker_enroll",

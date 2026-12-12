@@ -316,7 +316,12 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ),
     (
         "term_aggregates.delete",
-        ((D, "loom.memory_term_freq"), (D, "loom.memory_doc_stats"), (D, "loom.chunk_term_freq")),
+        (
+            (D, "loom.memory_term_freq"),
+            (D, "loom.memory_doc_stats"),
+            (D, "loom.chunk_term_freq"),
+            (D, "loom.session_term_freq"),
+        ),
     ),
     ("chunks.supersede", ((U, "loom.chunks"),)),
     _CHUNK_VECTORS_NS,
@@ -487,7 +492,12 @@ NS_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ),
     (
         "term_aggregates.delete",
-        ((D, "loom.memory_term_freq"), (D, "loom.memory_doc_stats"), (D, "loom.chunk_term_freq")),
+        (
+            (D, "loom.memory_term_freq"),
+            (D, "loom.memory_doc_stats"),
+            (D, "loom.chunk_term_freq"),
+            (D, "loom.session_term_freq"),
+        ),
     ),
     ("chunks.supersede", ((L, "loom.chunks"),)),
     _CHUNK_VECTORS_NS,

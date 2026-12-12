@@ -14,9 +14,10 @@ where its writer said the text came from and whether the caller can still read t
 source (`source`), and the other keys under which a pending proposal holds the same
 text (`same_text_keys`).
 `memory.proposal_decide`
-requires an administrator; acceptance requires an authenticated human independent
+takes an administrator's decision; acceptance requires an authenticated human independent
 of the proposer, and satisfied checks where the suite that covers the key is required.
-An automatic policy may reject, but cannot accept.
+In a namespace that is the caller's own, a writer also keeps, drops and reopens the
+session memories it wrote. An automatic policy may reject, but cannot accept.
 """
 
 from __future__ import annotations
@@ -59,6 +60,11 @@ class MemoryProposalsInput(BaseModel):
     # memory_keys, and the namespace's `policy`, with no proposal or graded count read;
     # default off.
     count_only: bool = False
+    # Only the session memories waiting for the caller's review: captures (`source_class`
+    # extracted, a session id) still proposed. In a namespace that is the caller's own
+    # (namespace.get `own`), every capture in it for the single user or a person with
+    # ADMIN on it; otherwise the captures the caller wrote. Default false.
+    mine: bool = False
 
 
 class ProposalAdviceReason(BaseModel):
@@ -224,6 +230,9 @@ class MemoryProposal(BaseModel):
     same_text_keys: list[str] = Field(default_factory=list)
     # How many other keys hold the same text, also past the five listed.
     same_text_total: int = 0
+    # With mine: the tags a keep of it stores, and an edit of it should send (its tags
+    # without decision:proposed, its roles joined with the user's).
+    kept_tags: list[str] = Field(default_factory=list)
 
 
 class MemoryProposalsOutput(BaseModel):
@@ -246,12 +255,14 @@ class MemoryProposalDecideInput(BaseModel):
     # proposal is left as is and reported.
     memory_keys: list[str] = Field(min_length=1, max_length=500)
     # `accept` makes each proposal live (`active`, or `conflicted` when contradicted
-    # on trial); `reject` sets it `rejected`.
-    decision: Literal["accept", "reject"]
-    # Binds either decision to the text the reviewer read: for each key the
+    # on trial); `reject` sets it `rejected`; `reopen` sets a rejected proposal waiting
+    # again.
+    decision: Literal["accept", "reject", "reopen"]
+    # Binds the decision to the text the reviewer read: for each key the
     # `content_sha256` of that read, from `memory.get_by_id` to accept, from it or from
-    # `memory.proposals` to reject. A key with no hash is left undecided
-    # (`hash_required`); among several pending rows of a key, the hash names the one.
+    # `memory.proposals` to reject; a reopen names the hash the proposal held when it was
+    # rejected (the `content_sha256` the listing served). A key with no hash is left
+    # undecided (`hash_required`); among several rows of a key, the hash names the one.
     approved_sha256: dict[str, str] = Field(default_factory=dict, max_length=500)
     # Why; stored as the rejection reason on `reject` ("proposal rejected" when empty).
     reason: str = Field(default="", max_length=512)
@@ -260,7 +271,7 @@ class MemoryProposalDecideInput(BaseModel):
 class MemoryProposalDecision(BaseModel):
     memory_key: str
     decided: bool
-    # The row's status after the call ('' = no such key).
+    # The row's status after the call ('' = no such key); `proposed` after a reopen.
     status: str = ""
     # Why the key was left as it is, as a sentence; "" when decided.
     reason: str = ""
@@ -268,9 +279,11 @@ class MemoryProposalDecision(BaseModel):
     # `hash_required`, `changed` (the hash names no pending row of the key), `ambiguous`
     # (several pending rows match), `not_independent` (the reviewer proposed it),
     # `proposer_unknown`, `value_refused` (an earlier deletion refuses the text, which
-    # no decision writes) or `checks_required` (the suite that covers the key is required
-    # and its checks are not satisfied for this content). A client shows a code it does
-    # not know by `reason`.
+    # no decision writes), `checks_required` (the suite that covers the key is required
+    # and its checks are not satisfied for this content), `not_writer` (outside an
+    # administrator's review, a caller decides only the session memories it wrote, in a
+    # namespace that is its own) or `not_rejected` (a reopen found no rejected proposal
+    # under the key). A client shows a code it does not know by `reason`.
     code: str = ""
     # The row decided or judged; "" when the key named none.
     memory_id: str = ""

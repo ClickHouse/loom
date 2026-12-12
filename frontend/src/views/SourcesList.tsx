@@ -4,8 +4,9 @@
  * last sync. Shown on a repository's card (for its docs namespace) and on the Library
  * (for the namespace in view): a reader sees them. An admin manages the shared-credential
  * sources, and a writer manages the sources they added from their own connected account.
- * A worker source is paused, resumed, refreshed and retired from its row, and the owner of
- * a registered one edits its selection there. Where the server answers a member's own
+ * A worker source is paused, resumed, refreshed and retired from its row; the owner of a
+ * registered one edits its selection there, and the subject that assigned one edits its
+ * assignment there. Where the server answers a member's own
  * worker accounts, the Library's open section shows "Worker accounts"; whatever they
  * answer, it says once how a connection the person started there ended.
  * Read once when the card is opened (a folded card asks nothing) or the Library's place
@@ -95,6 +96,9 @@ const WorkerAccountsDialog = lazy(() =>
 const WorkerSourceEditDialog = lazy(() =>
   import("../flows/WorkerSourceEdit").then((m) => ({ default: m.WorkerSourceEditDialog })),
 );
+const AssignedSourceEditDialog = lazy(() =>
+  import("../flows/AssignedSourceEdit").then((m) => ({ default: m.AssignedSourceEditDialog })),
+);
 
 /** How a returned connection ended, said once. A live region announces a change to its
  *  text, not the text it mounts with: it mounts empty and takes its text once it is on the
@@ -131,8 +135,19 @@ type State =
   | { kind: "refused" }
   | { kind: "error"; error: unknown };
 
-// `edit` edits a native source's items; `edit-selection` a registered worker source's.
-type Verb = "check" | "sync" | "rotate" | "retire" | "push" | "edit" | "edit-selection" | "pause" | "resume";
+// `edit` edits a native source's items; `edit-selection` a registered worker source's
+// selection; `edit-assignment` an assigned source's documents and document limit.
+type Verb =
+  | "check"
+  | "sync"
+  | "rotate"
+  | "retire"
+  | "push"
+  | "edit"
+  | "edit-selection"
+  | "edit-assignment"
+  | "pause"
+  | "resume";
 
 function SourceRow({ s, items, onOpen }: { s: KnowledgeSource; items: RowMenuItem[]; onOpen: () => void }) {
   // The server shows a connected source's sync state only to its verified owner, a
@@ -174,7 +189,8 @@ function SourceRow({ s, items, onOpen }: { s: KnowledgeSource; items: RowMenuIte
           {/* Every reader of the place is answered whether a worker source is paused. */}
           {s.paused === true && <Badge text="Paused" state="neutral" size="sm" />}
           {assigned && (
-            // Who syncs it, and the subject that assigned it, which pauses and retires it.
+            // Who syncs it, and the subject that assigned it, which alone edits, pauses and
+            // retires it, here, from the API or from the CLI.
             <span className="flex flex-wrap items-center gap-x-1 text-xs text-text-muted">
               Synced by <NameBadge name={s.worker_subject ?? ""} quiet />. Managed by{" "}
               <NameBadge name={s.managed_by ?? ""} quiet />.
@@ -345,6 +361,9 @@ function ScopedSourcesList({
   const [itemsStale, setItemsStale] = useState(false);
   const [adding, setAdding] = useState(false);
   const [acting, setActing] = useState<{ verb: Verb; source: KnowledgeSource } | null>(null);
+  // A review found that this server knows no assignment preview: Edit assignment is not
+  // offered again while the section stays mounted. No call says it before the first review.
+  const [previewUnserved, setPreviewUnserved] = useState(false);
   // An ended session keeps open dialogs and their input; no new action starts until sign-in.
   const expired = useStore((s) => s.sessionExpired);
   const blocked = busy || reloadingItems || expired;
@@ -433,11 +452,13 @@ function ScopedSourcesList({
         disabled: busy || reloadingItems,
         reason: item.reason ?? (expired ? "Sign in again to use this." : null),
       }));
-    // A worker source is paused, resumed, refreshed and retired, and a registered one's
-    // selection is edited by its owner; nothing else of it is changed here. `sourceActions`
-    // says which of them this caller is offered.
+    // A worker source is paused, resumed, refreshed and retired, a registered one's
+    // selection is edited by its owner and an assigned one's assignment by the subject that
+    // assigned it; nothing else of it is changed here. `sourceActions` says which of them
+    // this caller is offered.
     if (isWorkerSource(s)) {
       const item: Record<SourceAction["action"], RowMenuItem> = {
+        "edit-assignment": { label: "Edit assignment", icon: "pencil", onSelect: act("edit-assignment") },
         "edit-selection": { label: "Edit selection", icon: "pencil", onSelect: act("edit-selection") },
         pause: { label: "Pause", icon: "pause", onSelect: act("pause") },
         resume: { label: "Resume", icon: "play", onSelect: act("resume") },
@@ -451,7 +472,11 @@ function ScopedSourcesList({
         platformAdmin: hasPlatformAdminClaim(whoami),
         closed,
       });
-      return disable(offered.map(({ action, reason }) => ({ ...item[action], reason })));
+      return disable(
+        offered
+          .filter(({ action }) => action !== "edit-assignment" || !previewUnserved)
+          .map(({ action, reason }) => ({ ...item[action], reason })),
+      );
     }
     // The namespace's admin may check, sync or retire another person's connected source; only
     // its owner edits its items or manages its connection.
@@ -744,6 +769,18 @@ function ScopedSourcesList({
               noun={place.noun}
               onOpenChange={close}
               onSaved={reload}
+            />
+          )}
+          {acting.verb === "edit-assignment" && (
+            <AssignedSourceEditDialog
+              open
+              org={org}
+              namespace={namespace}
+              name={acting.source.name}
+              noun={place.noun}
+              onOpenChange={close}
+              onSaved={reload}
+              onUnserved={() => setPreviewUnserved(true)}
             />
           )}
           {(acting.verb === "pause" || acting.verb === "resume") && (

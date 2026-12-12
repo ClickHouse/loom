@@ -101,7 +101,15 @@ ORG, NS = "o", "ns"
 NOW = 1_800_000_000
 DAY = 86_400
 # What every answer holds besides its sections.
-RUNNING = ("mode", "state", "next_due_at", "last_pass", "setup")
+RUNNING = (
+    "mode",
+    "state",
+    "next_due_at",
+    "last_pass",
+    "setup",
+    "mirrored_source",
+    "mirrored_source_note",
+)
 # A guide as the namespace's registry serves it.
 GUIDE = NamespaceGuideGetOutput(found=True, revision=1, content="What the team keeps.")
 # What `last_pass` says of the model work and the repeated questions of a pass that
@@ -770,6 +778,9 @@ async def test_an_empty_namespace_answers_zeros_and_empty_lists(
         "state": "off",
         "next_due_at": None,
         "last_pass": None,
+        # The namespace mirrors no document source, so the answer sends no note.
+        "mirrored_source": False,
+        "mirrored_source_note": "",
         "proposals": {
             "pending": 0,
             "oldest_days": 0,
@@ -909,12 +920,6 @@ _SETUP_WORDS = [
         "changed_by": "namespace_admin",
     },
     {
-        "code": "no_mirrored_source",
-        "title": "The namespace mirrors no document source",
-        "needed_for": "drafts",
-        "changed_by": "namespace_admin",
-    },
-    {
         "code": "under_draft_cap",
         "title": "Fewer than 20 drafted answers wait for review in the namespace",
         "needed_for": "drafts",
@@ -972,7 +977,9 @@ async def test_every_prerequisite_is_listed_once_with_who_changes_it(
         | _gates_called(curator_drafts)
     )
     # `counts_ready` stops no pass: without it a pass runs and stores no finding counts.
-    assert called == (reads - {"deployment_on"}) | {"counts_ready"}
+    # `mirrored_source` stops none either: it says which misses the question walk counts.
+    assert called == (reads - {"deployment_on"}) | {"counts_ready", "mirrored_source"}
+    assert "mirrored_source" not in gates.GATES and "no_mirrored_source" not in gates.GATES
     (row,) = [w for w in registry._WORKERS if w.name == worker.WORKER]
     assert row.module == worker.__name__
     for switch in (False, True):
@@ -1011,7 +1018,6 @@ async def test_each_prerequisite_follows_its_own_read(monkeypatch: pytest.Monkey
         "gaps_on": {"gaps": False},
         "capture_on": {"capture": "off"},
         "shared_documents": {"shared": False},
-        "no_mirrored_source": {"mirrored": True},
         "under_draft_cap": {"open_drafts": 20},
     }
     assert list(closed) == [p.code for p in codes.SETUP]
@@ -1077,9 +1083,6 @@ async def test_an_unreadable_prerequisite_is_unmet(monkeypatch: pytest.MonkeyPat
         "shared_documents": lambda: monkeypatch.setattr(
             gates.document_reads, "has_shared_document", failing
         ),
-        "no_mirrored_source": lambda: monkeypatch.setattr(
-            gates.source_access, "has_active_mirrored_sources", failing
-        ),
         "under_draft_cap": lambda: monkeypatch.setattr(
             gates.learnings, "open_curator_drafts", failing
         ),
@@ -1105,7 +1108,6 @@ async def test_an_unreadable_prerequisite_is_unmet(monkeypatch: pytest.MonkeyPat
         "guide": ["curator.status: prerequisite_unread (guide)"],
         "capture_on": ["curator.status: prerequisite_unread (capture_on)"],
         "shared_documents": ["curator.status: prerequisite_unread (shared_documents)"],
-        "no_mirrored_source": ["curator.status: prerequisite_unread (no_mirrored_source)"],
         "under_draft_cap": ["curator.status: prerequisite_unread (under_draft_cap)"],
     }
     # The guide's note reaches the answer of a call whose sections do not read the guide
@@ -1123,6 +1125,81 @@ async def test_an_unreadable_prerequisite_is_unmet(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(store, "pass_mode", failing)
     with pytest.raises(ConnectionError):
         await _status(sections=["flagged"])
+
+
+async def test_status_says_a_mirrored_source_and_sends_the_note(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """An admin of a namespace with a mirrored source who is not told which searches
+    count waits for drafts from questions that are never recorded; a note each surface
+    worded for itself would say two things. The Curator tab prints the note as a
+    sentence, where no operation is named."""
+    note = (
+        "Questions asked through the MCP search tool, a document search or the assistant "
+        "read the mirrored source and are not counted. Drafts come from memory searches "
+        "made over HTTP, an SDK or the CLI."
+    )
+    assert codes.MIRRORED_SOURCE_NOTE == note
+    assert not re.search(r"[a-z_]+\.[a-z_]+", note)
+    _store(monkeypatch, mode="assist", guide=GUIDE)
+    out = await _status(sections=["proposals"])
+    assert (out.mirrored_source, out.mirrored_source_note) == (False, "")
+    _gates(monkeypatch, guide=GUIDE, mirrored=True)
+    degradations.begin()
+    out = await _status(sections=["proposals"])
+    assert (out.mirrored_source, out.mirrored_source_note) == (True, note)
+    # A mirrored source is no prerequisite: every entry is met and none names it.
+    assert all(s.met for s in out.setup)
+    assert not [s.code for s in out.setup if "mirrored" in s.code]
+    assert degradations.current() == []
+    # A registration that cannot be read counts as mirrored, as the walk counts it, and
+    # the answer says the read failed.
+    _gates(monkeypatch, guide=GUIDE, mirrored=ConnectionError("no answer"))
+    degradations.begin()
+    with caplog.at_level("WARNING", logger=curator_status.__name__):
+        out = await _status(sections=["proposals"])
+    assert (out.mirrored_source, out.mirrored_source_note) == (True, note)
+    assert degradations.current() == ["curator.status: prerequisite_unread (mirrored_source)"]
+    assert all(s.met for s in out.setup)
+    # The log names the failure by its type, as an unread prerequisite's does: the
+    # answer says a read failed, and only the log says with what.
+    assert [r.getMessage() for r in caplog.records if r.name == curator_status.__name__] == [
+        "curator: mirrored_source could not be read: ConnectionError"
+    ]
+
+
+async def test_a_pass_row_with_the_removed_code_reads_without_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A pass row written before the walk-level stop was removed counts its questions
+    under a code this build has no title for: served, it would fail the answer or
+    print a bare word."""
+    older = {
+        "mode": "assist",
+        "outcome": "ok",
+        "questions": {"counts": {"draftable": 0, "mirrored_source": 3}},
+    }
+    _store(monkeypatch, mode="assist", guide=GUIDE, newest=_pass(60, metadata=json.dumps(older)))
+    out = await _status(sections=["proposals"])
+    assert out.last_pass is not None
+    assert [q.model_dump() for q in out.last_pass.questions] == [
+        {"code": "draftable", "title": "A shared document could answer it", "count": 0}
+    ]
+    # The code that took its place is served with its title and its count.
+    newer = {**older, "questions": {"counts": {"draftable": 1, "older_misses": 2}}}
+    _store(monkeypatch, mode="assist", guide=GUIDE, newest=_pass(60, metadata=json.dumps(newer)))
+    out = await _status(sections=["proposals"])
+    assert out.last_pass is not None
+    assert [q.model_dump() for q in out.last_pass.questions] == [
+        {"code": "draftable", "title": "A shared document could answer it", "count": 1},
+        {
+            "code": "older_misses",
+            "title": (
+                "Asked by enough people only through searches recorded before the mirror rule"
+            ),
+            "count": 2,
+        },
+    ]
 
 
 async def test_the_budget_is_the_share_of_the_cap(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -567,7 +567,10 @@ def test_only_the_registrant_changes_an_assignment(
         asyncio.run(call())
     assert refused.value.status_code == 403
     assert refused.value.to_detail()["code"] == "SOURCE_MANAGED_BY_REGISTRANT"
-    assert "managed where it was turned on" in refused.value.message
+    # The refusal names the subject that assigned the source, which alone changes it.
+    assert refused.value.message == (
+        f"source 'notes' is managed by {HOST}; only that subject changes it"
+    )
     assert len(registry.written) == 1
 
 
@@ -995,7 +998,11 @@ def test_only_the_registrant_or_an_operator_removes_an_assigned_source(
         _remove(caller)
     assert refused.value.status_code == 403
     assert refused.value.to_detail()["code"] == "SOURCE_MANAGED_BY_REGISTRANT"
-    assert "managed where it was turned on" in refused.value.message
+    # The refusal names the subject that assigned the source and who else removes it.
+    assert refused.value.message.startswith(
+        f"source 'notes' is managed by {HOST}; only that subject or a platform "
+        "administrator removes it"
+    )
     # Nothing was written: the row is active, nothing is queued and the copy is live.
     assert registry.rows["notes"].active and len(registry.written) == 1
     assert registry.queue == {} and len(registry.documents) == 1

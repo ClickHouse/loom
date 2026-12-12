@@ -1188,6 +1188,10 @@
               "body",
               "options"
             ],
+            "source_worker_assign_preview": [
+              "body",
+              "options"
+            ],
             "source_worker_capabilities": [
               "body",
               "options"
@@ -1495,6 +1499,10 @@
               "options"
             ],
             "inspect": [
+              "body",
+              "options"
+            ],
+            "instructions_plan": [
               "body",
               "options"
             ],
