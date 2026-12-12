@@ -1028,8 +1028,10 @@ relation is read again with every triple the filter keeps tested, and a list of 
 whole namespace with the strongest `SCAN` (50) pages tested, which it answers from with
 `truncated` set when they hold fewer than a page. `facts.related` ranks an entity's
 neighbours by every triple in the interval and tests the triples of the strongest
-`WINDOW` pages of them (`related_window_sql`). A neighbour past those has at most the
-sum it is ranked by, so the answer stands while a page of the tested neighbours have
+`WINDOW` pages of them (`related_window_sql`). A neighbour on both sides of the entity
+is one neighbour, ranked by the sum of both sides: each statement sums them before its
+cut. A neighbour past the tested ones has at most the sum it is ranked by, so the
+answer stands while a page of the tested neighbours have
 every triple supported or more supported weight than the first neighbour past them;
 otherwise the read is made again with every triple of the entity tested. A labeled hop
 tests each parent's window as a hop over pairs does. The test's read of the rows also gathers the keys of
@@ -1041,6 +1043,55 @@ rejected, an unaccepted proposal or `high`, and a link of a version
 read there by the links' sort keys, at a past time only. Both reads are sequential
 inside the replication window after the namespace's last graph write, as a walk is. A
 labeled `facts.path` reads every open triple.
+
+The other readers of the graph place the same fragment, each in a statement of
+`server/memory/store/graph_reads.py` that also holds the form a namespace is read by
+until `graph_support.applies` answers for it:
+
+- Graph-mode expansion (`expansion_hop_sql`) tests the pairs of its seeds before it
+  ranks their neighbours. Its scope can hold several namespaces, so its fact
+  (`graph_support.SCOPED_PAIRS`) carries the namespace in the pair, in the links' key
+  and in the rows' sort key: a pair is tested in the namespace that stores it, and a
+  pair of a namespace the sweep has not passed is followed on its interval. The search
+  drops a hub from its seeds, so the pairs tested do not grow with the namespace. A hop
+  at the query's date tests a pair as a walk with `as_of` does.
+- The triple match (`triple_match_sql`) returns the keys of the rows that hold a
+  matched relation at their current value, which the test's read of the rows gathers.
+  A relation stored only as facet edges has no row and returns no key.
+- The top entities of `namespace.summary` and the hubs of `memory.outline`
+  (`server/memory/app/graph_entities.py`) rank as before, test the first
+  `limit * WINDOW` ranked entities with the hop statement of a walk that keeps one pair
+  a parent, and rank once more, to `limit * SCAN`, when fewer than `limit` pass. A
+  candidate that hop cannot decide (`short`) has every pair tested in a second
+  statement that reads those candidates alone: a row of the first is the answer for
+  its entity. `loom.entity_degree` ranks and names no fact: it is not read under the
+  test.
+- The communities pass (`community_pairs_sql`) tests the strongest pairs it reads. A
+  pass with no row replaces none, so where the tested read finds no pair the pass
+  counts the pairs that read held (the same statement, `counted`). A read that held
+  every pair of the namespace has shown that no live row names one: the pass removes
+  the namespace's rows from `loom.entity_communities` with a lightweight delete
+  (`retire_passes`), and the entities of its last pass leave with it. A read that was
+  cut tested the strongest pairs only, so the pass removes nothing.
+- `loom entity-export` (`export_pairs_sql`, `export_relations_sql`) tests every fact of
+  the namespace. With `--all` it exports the stored rows and its description says so.
+- `memory.backlinks` (`sharing_memories_sql`) lists the keys of the rows that hold a
+  pair naming an entity of the memory. The memory's own entities are those of the
+  pairs a live row under its key holds (`held_own`, which the fragment reports for
+  one key whatever the cut of a pair's keys), read in the same statement. The read
+  follows no entity over the hub degree the expansion drops a seed at
+  (`graph_reads.HUB_DEGREE`), so the pairs it tests do not grow with the namespace.
+  Each pair it reaches has an end under that degree and so no more keys than it:
+  the keys of a pair are cut there, which drops none, and every key is counted
+  before the listing is cut to `limit`. A pair shares the entity it was reached
+  through: its first, or its second where it is a pair of the memory whose first is
+  a hub.
+
+`tests/unit/test_graph_read_inventory.py` finds every statement under `server/` that
+selects from `loom.entity_triples` or `loom.entity_edges`. It fails when one neither
+places the fragment nor is on its list of statements that serve no fact, each with what
+it is for: the closes and repairs of the write side, the erasure and integrity counts,
+and a ranking whose names another statement tests.
 
 A delete of row links is the mutation `ALTER TABLE … DELETE` on both link tables: the
 drop of the pairs a row stopped naming (`server/memory/store/edge_row_links.py`) and an
@@ -1327,7 +1378,7 @@ microsecond per triple stated before it in that write (`last_seen`, `invalid_at`
 `valid_from` and `valid_to` stay whole seconds, the arrival's for the first two). A new
 undated triple whose `valid_to` had passed when it arrived starts a second before that
 end instead (`conflict_date`), so a fact said to have ended never closes a value that
-began on a later day than that second, such as the value that replaced it.
+began on a later day than that second.
 
 Values on different days order by day: Rome from July, imported after London was stated
 undated in October, closes when London was seen, and London undated on Oct 5 closes when
@@ -1379,7 +1430,7 @@ The extraction also writes its inputs:
 
 | Table                                   | Holds                                                                    |
 | --------------------------------------- | ------------------------------------------------------------------------ |
-| `memory_evidence`                       | The turns it read (`memory/app/evidence.py`; read by `memory.recall`).   |
+| `memory_evidence`                       | The turns it read (`memory/app/evidence.py`; read by session search).    |
 | `memory_chunks`, `memory_chunk_sources` | Verbatim chunks and their lineage.                                       |
 | `memory_belief_sources`                 | Evidence links.                                                          |
 | `session_summaries`                     | A session digest.                                                        |
@@ -1467,7 +1518,8 @@ and shared duplicate selection by phrase completion.
    the pool.
 4. **Embed the query** (`embed.py`) within the request's `SearchBudget`.
 5. **Run the legs** (`graph.py`, `vector_legs.py`). Graph mode first expands the query's
-   entities one hop over `entity_edges` and `entity_triples`. The summary legs
+   entities one hop over `entity_edges` and `entity_triples`, where a pair or a relation
+   counts only while a live row states it (`store/graph_reads.py`). The summary legs
    (`summaries.py`, over `session_summaries` and `entity_summaries`) start as side
    tasks. Each namespace then runs `vector_search` (`search.py`), which gathers its legs
    concurrently. Across several unordered namespaces, private ones are searched first
@@ -1556,6 +1608,23 @@ ranking](../concepts/retrieval-and-ranking.md).
 **Why the priors are capped.** Real embedders produce a narrow cosine band. A confidence
 term plus a tag boost can exceed the gap between a good and a mediocre match.
 `LOOM_MEMORY_PRIOR_CAP` bounds the group, so a prior only reorders near-ties.
+
+### Raw turns beside memories
+
+A memory is a belief; the turns it was drawn from stay as evidence. Session search
+(`server/knowledge/app/session_search.py`) reads them beside the recorded conversations:
+the evidence rows of `memory.set_from_messages` are its second source, ranked by BM25 on
+the same word statistics, so a namespace with recording off still answers "what did we say
+about X". `memory.recall` pages that source alone (`server/knowledge/app/evidence_recall.py`),
+and `context.pack`'s `conversations` section shows its turns under a header that ranks
+them below a memory: a quote, not a current fact. Each source keys a turn its own way: a
+recorded turn by its `msg_id` and text hash, an evidence turn by who said it and its
+`content_sha256`, since each extraction window writes its turns again under new ids. The
+statements collapse those copies with `LIMIT 1 BY` and number a session's turns by the
+first copy written, so a later window never renumbers a ref. No statement reads the
+evidence with `FINAL`: an evidence row is written once and never revised.
+[Conversations and sessions](../features/conversations-and-sessions.md#searching-past-sessions)
+has what a caller sees.
 
 ## Background passes
 
@@ -2216,6 +2285,19 @@ row's writer as `user_id`, so a user's erasure finds them after the row itself i
 The copy of a triple or pair link the relink worker writes with its row's key carries the
 same `user_id`: one that lands after the erasure's delete is counted by the residue
 census, which runs the step again.
+
+The `chunk_terms.erase` step follows `chunks.supersede` in both sagas, in purge mode and
+outside it. It deletes the scope's postings from `loom.chunk_terms`, the words of each
+chunk's text and their counts: those of the named namespaces, or, for a user, those of
+the chunks whose chunk row carries the user's `user_id`, in every namespace of the org.
+It reads the chunk rows and no row of `loom.chunks`, so it finds a user's postings after
+a purge deleted the chunks. It deletes term rows before chunk rows, and the chunk rows
+only once a count finds no term row of their chunks: a term row carries no `user_id`,
+so a chunk row stays for as long as one is stored. The second delete names every row of
+those chunks, so the term rows of a chunk written after the count leave with its chunk
+row. A step that stopped part way, or
+whose delete of term rows did not apply, leaves chunk rows that the census counts and
+its next run finds ([postings](clickhouse.md#postings)).
 
 The `chunk_vectors.drop` step follows `chunks.supersede` in both sagas. It removes the
 scope's rows of the index table `loom.chunk_vectors` by dropping partitions: those of

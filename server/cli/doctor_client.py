@@ -135,6 +135,22 @@ def server_check(base_url: str, source: str, get_json: GetJson) -> tuple[Check, 
     return (name, PASS, f"{base_url} (from {source}) — build {build}, status {health}"), body
 
 
+def session_gap_checks(health: dict[str, Any]) -> list[Check]:
+    """The gaps in past-session search the server's `/v1/health` body shows, one WARN line
+    each, the fix the operator's: the extraction worker off (`extraction_queue_enabled`
+    false; a server that does not answer the field shows none) and no embedder
+    (`fake_embedding`)."""
+    # Read when the doctor runs: the module is heavier than the rest of this one needs.
+    from server.knowledge.domain.session_refs import GAP_EXTRACTION_OFF, GAP_NO_EMBEDDER
+
+    gaps = []
+    if health.get("extraction_queue_enabled") is False:
+        gaps.append(GAP_EXTRACTION_OFF)
+    if health.get("fake_embedding") is True:
+        gaps.append(GAP_NO_EMBEDDER)
+    return [("client:session_search", WARN, gap) for gap in gaps]
+
+
 def _agent_token_fix(base_url: str) -> str:
     # An agent's token came from --token or LOOM_API_KEY, and `loom init` refuses in agent mode.
     return (
@@ -509,14 +525,21 @@ def claude_code_checks(
         )
     elif not plugin and "clickhouse-loom@loom" in recorded:
         # Recorded, and every enabledPlugins entry for it is false.
+        managed = _claude_managed_setter(home, project, env, "clickhouse-loom@loom")
+        fix = (
+            f"It is turned off in the managed settings in {managed}, which override every "
+            "other settings file. Fix: ask whoever sets them to turn it on."
+            if managed
+            else "Fix: `claude plugin enable clickhouse-loom@loom`; "
+            "`claude plugin install clickhouse-loom@loom --config "
+            f'"server_url={plugin_endpoint(base_url)}"` points it here.'
+        )
         out.append(
             (
                 name,
                 WARN,
-                "the loom plugin is installed but disabled: no hooks, no primer, no "
-                "capture. Fix: `claude plugin enable clickhouse-loom@loom`; "
-                "`claude plugin install clickhouse-loom@loom --config "
-                f'"server_url={plugin_endpoint(base_url)}"` points it here.',
+                f"the loom plugin is installed but disabled: no hooks, no primer, no "
+                f"capture. {fix}",
             )
         )
     elif plugin:
@@ -1126,6 +1149,19 @@ def _claude_enabled(
     return _claude_merged(home, project, "enabledPlugins", env)
 
 
+def _claude_managed_setter(
+    home: Path, project: Path | None, env: Mapping[str, str] | None, plugin_id: str
+) -> str | None:
+    """The managed settings file whose `enabledPlugins` decides `plugin_id`,
+    or None when a user or project file does: `claude plugin enable` writes
+    neither the managed settings nor anything above them."""
+    setter = None
+    for label, doc, managed in _claude_settings_docs(home, project, env):
+        if plugin_id in _object(doc, "enabledPlugins"):
+            setter = label if managed else None
+    return setter
+
+
 def _claude_settings_env(
     home: Path, project: Path | None, env: Mapping[str, str] | None = None
 ) -> dict[str, str]:
@@ -1436,8 +1472,9 @@ def client_checks(
     claims = jwt_claims(token) if token else {}
 
     checks: list[Check] = []
-    server, _ = server_check(base_url, url_src, get_json)
+    server, health = server_check(base_url, url_src, get_json)
     checks.append(server)
+    checks.extend(session_gap_checks(health))
     agent = agent_mode(env)
     checks.append(token_check(token, tok_src, claims, now, base_url, agent=agent))
     checks.extend(token_shadow_check(token, tok_src, home, env))

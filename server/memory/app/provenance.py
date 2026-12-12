@@ -11,6 +11,7 @@ from server.memory.domain.provenance import (
     pipeline_capture_origin_var,
     pipeline_session_owner_var,
 )
+from server.settings import settings
 
 
 def writer_actor(fallback: str = "") -> str:
@@ -27,6 +28,17 @@ def writer_actor(fallback: str = "") -> str:
     if not subject:
         return pipeline_actor_var.get() or fallback or ""
     return trust.actor_for(subject, is_service_account=bool(auth.is_service_account))
+
+
+def others_writer(actor: str) -> str:
+    """The writer a line names for a served row the caller did not write: `actor`, or
+    "unknown" when the row records none, on a server with sign-in. "" for the caller's
+    own row, and on every server without sign-in, where every row is the one user's and
+    a direct write records no actor."""
+    if not settings.auth_actually_required():
+        return ""
+    mine = writer_actor()
+    return "" if mine and actor == mine else (actor or "unknown")
 
 
 def session_owner() -> str:

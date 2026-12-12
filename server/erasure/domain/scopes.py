@@ -24,7 +24,7 @@ ERASED = "<erased>"
 # The migration that adds the session erasure's index and ledger TTL. A `session` scope is
 # written only once every live replica runs it: a build before it refuses the scope type
 # (rolling-upgrade rule 3). tests/unit/test_session_migrations.py ties it to the file.
-SESSION_ERASURE_MIGRATION = 202
+SESSION_ERASURE_MIGRATION = 205
 
 # The tables a session saga empties, and the column each keys the session by. The census
 # and the rebuild-copy count both read it, so they cannot disagree on what a session holds.

@@ -465,6 +465,14 @@ served as accepted, as the corrected revision of a memory report is (above): it 
 `not_accepted` or `awaits_promotion` otherwise. Words a maintainer wants to add go in
 `reason`.
 
+A missing-knowledge report that an accepted [drafted answer](curator.md#drafted-answers)
+answers is resolved by a `memory` reference to the fact the acceptance wrote:
+`resolution_key` is the draft's `memory_key` and `resolution_agent` the draft's `agent`.
+Accepting the draft does not resolve the report. The draft's review in the dashboard
+offers the resolve as a second call, and `learnings.review` answers the report's id as
+`report_id` for a caller that sends the two calls itself
+([the review](curator.md#the-review)).
+
 The item is read in the report's namespace alone, and only where every reader of the
 namespace is served it. A memory row is read at exactly `(resolution_agent, '-', '-')`
 with `readable_version`, the shared copy by its key (`shared_revision`) and the document as

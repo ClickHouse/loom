@@ -36,8 +36,8 @@ def cited_turn_iso(indices: list[int] | None, stamps: list[str]) -> str | None:
 
 
 def _start_unless_ended(start: str, valid_to: str | None) -> str | None:
-    """`start`, the day a pass reads off the text, as the fact's `valid_at`; None for a
-    fact that ended on or before it, which held from an unknown time until that end."""
+    """`start` as the fact's `valid_at`; None for a fact that ended on or before it, which
+    held from an unknown time until that end."""
     return start if start_before_end(parse_iso_dt(start), parse_iso_dt(valid_to)) else None
 
 

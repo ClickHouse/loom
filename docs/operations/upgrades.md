@@ -1255,7 +1255,7 @@ every namespace, so the org's memory intake waits, and its conflict resolution a
 projection repair pause, until its recovery worker abandons the saga. Run
 `loom reconcile` and `loom erasure-re-verify` for a session erasure on the newer build,
 and request again each session erasure the previous build abandoned once the newer build
-serves (rule 214). A namespace erasure the previous build runs leaves the
+serves (rule 219). A namespace erasure the previous build runs leaves the
 namespace's promoted rows live; step 14 of the upgrade procedure lists them once the newer build serves again (rule 45).
 After a rollback to a build without bot token maximums, every bot's tokens last an hour,
 and a bot that build saves keeps 3600 as its maximum; reapply a shorter or longer one

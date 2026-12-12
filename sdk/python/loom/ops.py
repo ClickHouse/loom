@@ -7563,6 +7563,7 @@ class UseGuidance(TypedDict, total=False):
                 "dispute_unresolved",
                 "source_recheck_needed",
                 "code_recheck_needed",
+                "event_recheck_needed",
                 "review_pending",
                 "review_hash_mismatch",
                 "required_evidence_unknown",
@@ -7613,6 +7614,7 @@ class GuidanceFreshness(TypedDict, total=False):
     code: Required[
         Literal["fresh", "moved", "changed", "unresolved", "missing", "not_applicable", "unknown"]
     ]
+    event: NotRequired[Literal["closed", "not_applicable"]]
 
 
 class DefinitionDisputeDetail(TypedDict, total=False):
@@ -7840,6 +7842,7 @@ class CodeCoverageOutput(TypedDict, total=False):
     namespace: Required[str]
     as_of_commit: NotRequired[str]
     languages: Required[list["CodeLanguageCoverage"]]
+    text_languages: NotRequired[list["CodeTextLanguage"]]
     tiers: Required[list["CodeTierCoverage"]]
     gaps: NotRequired[Optional["CodeCoverageGaps"]]
     pr_history_from: NotRequired[str]
@@ -7853,6 +7856,7 @@ class CodeCoverageOutput(TypedDict, total=False):
 
 class CodeLanguageCoverage(TypedDict, total=False):
     lang: Required[str]
+    tier: NotRequired[str]
     files: NotRequired[int]
     files_errored: NotRequired[int]
     files_first_at: NotRequired[str]
@@ -7865,6 +7869,16 @@ class CodeLanguageCoverage(TypedDict, total=False):
     symbols_treesitter_last_at: NotRequired[str]
     symbols_scip: NotRequired[int]
     symbols_scip_last_at: NotRequired[str]
+
+
+class CodeTextLanguage(TypedDict, total=False):
+    "A source language whose files the index holds as `lang='text'` line windows,"
+
+    name: Required[str]
+    extensions: Required[list[str]]
+    files: NotRequired[int]
+    tier: NotRequired[str]
+    next_step: NotRequired[str]
 
 
 class CodeTierCoverage(TypedDict, total=False):
@@ -10628,6 +10642,7 @@ class ContextPackInput(TypedDict, total=False):
     mode: NotRequired[Literal["startup", "task", "debug", "handoff"]]
     include_knowledge: NotRequired[bool]
     include_conversations: NotRequired[bool]
+    history_cue: NotRequired[bool]
     include_runs: NotRequired[bool]
     runs_limit: NotRequired[int]
     include_chunks: NotRequired[bool]
@@ -10677,6 +10692,7 @@ class ContextPackBody(TypedDict, total=False):
     mode: NotRequired[Literal["startup", "task", "debug", "handoff"]]
     include_knowledge: NotRequired[bool]
     include_conversations: NotRequired[bool]
+    history_cue: NotRequired[bool]
     include_runs: NotRequired[bool]
     runs_limit: NotRequired[int]
     include_chunks: NotRequired[bool]
@@ -11102,7 +11118,7 @@ class ConversationSavedStatusOutput(TypedDict, total=False):
 
 
 class ConversationSearchInput(TypedDict, total=False):
-    "Find recorded user and assistant turns by words, phrase or meaning."
+    "Find past-session user and assistant turns by words, phrase or meaning."
 
     org: Required[str]
     namespace: Required[str]
@@ -11113,6 +11129,7 @@ class ConversationSearchInput(TypedDict, total=False):
     order: NotRequired[Optional[Literal["relevance", "recent"]]]
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
+    repo: NotRequired[Optional[str]]
     mine: NotRequired[bool]
     thread_id: NotRequired[Optional[str]]
     run_id: NotRequired[Optional[str]]
@@ -11124,7 +11141,7 @@ class ConversationSearchInput(TypedDict, total=False):
 
 
 class ConversationSearchBody(TypedDict, total=False):
-    "Find recorded user and assistant turns by words, phrase or meaning."
+    "Find past-session user and assistant turns by words, phrase or meaning."
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -11135,6 +11152,7 @@ class ConversationSearchBody(TypedDict, total=False):
     order: NotRequired[Optional[Literal["relevance", "recent"]]]
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
+    repo: NotRequired[Optional[str]]
     mine: NotRequired[bool]
     thread_id: NotRequired[Optional[str]]
     run_id: NotRequired[Optional[str]]
@@ -11149,6 +11167,7 @@ class ConversationSearchOutput(TypedDict, total=False):
     hits: Required[list["ConversationHit"]]
     namespaces_skipped: NotRequired[list[str]]
     lexical_truncated: NotRequired[bool]
+    empty_note: NotRequired[str]
 
 
 class ConversationHit(TypedDict, total=False):
@@ -16006,6 +16025,7 @@ class KnowledgeSourceWorker(TypedDict, total=False):
     status: NotRequired[Optional[str]]
     last_synced_at: NotRequired[Optional[str]]
     requested_at: NotRequired[Optional[str]]
+    hinted_at: NotRequired[Optional[str]]
     resources: NotRequired[Optional[list[str]]]
     source_id: NotRequired[Optional[str]]
     team_access: NotRequired[Optional[bool]]
@@ -17647,6 +17667,7 @@ class LearningsReviewOutput(TypedDict, total=False):
     promoted_to_knowledge: NotRequired[bool]
     knowledge_source_uri: NotRequired[str]
     decided_at: Required[str]  # date-time as ISO-8601 text
+    report_id: NotRequired[str]
 
 
 class MemoryAgentsListInput(TypedDict, total=False):
@@ -18133,6 +18154,7 @@ class MemoryAskOutput(TypedDict, total=False):
     abstain: NotRequired[bool]
     abstain_reason: NotRequired[str]
     memory_keys: NotRequired[list[str]]
+    memory_key_versions: NotRequired[list[str]]
     results: NotRequired[list["MemorySearchHit"]]
     cited_sessions: NotRequired[list[str]]
     next: NotRequired[str]
@@ -18253,6 +18275,7 @@ class MemorySearchHit(TypedDict, total=False):
     source_class: NotRequired[str]
     verified: NotRequired[bool]
     use_guidance: NotRequired[Optional["UseGuidance"]]
+    event: NotRequired[Optional["EventFlag"]]
     explanation: NotRequired[str]
     session_id: NotRequired[str]
     speaker: NotRequired[str]
@@ -18277,6 +18300,20 @@ class CodeLink(TypedDict, total=False):
     suggestion: NotRequired[str]
     was_path: NotRequired[str]
     was_symbol: NotRequired[str]
+
+
+class EventFlag(TypedDict, total=False):
+    "The event that makes a served memory out of date."
+
+    ref: Required[str]
+    kind: Required[Literal["pr", "issue", "branch"]]
+    state: Required[Literal["merged", "closed"]]
+    state_reason: NotRequired[str]
+    at: Required[str]  # date-time as ISO-8601 text
+    title: NotRequired[str]
+    cue: Required[str]
+    pr: NotRequired[int]
+    writer: NotRequired[str]
 
 
 class MemoryAssignCategoryInput(TypedDict, total=False):
@@ -19841,6 +19878,7 @@ class MemoryForFileHit(TypedDict, total=False):
     ]
     use_guidance: NotRequired[Optional["UseGuidance"]]
     code_moved: NotRequired[list["CodeLink"]]
+    event: NotRequired[Optional["EventFlag"]]
 
 
 class MemoryForFilePrintedRow(TypedDict, total=False):
@@ -22583,6 +22621,7 @@ class StackEntry(TypedDict, total=False):
     last_recalled_at: NotRequired[Optional[str]]
     actor: NotRequired[str]
     namespace: NotRequired[str]
+    event: NotRequired[Optional["EventFlag"]]
 
 
 class MemoryStatusesInput(TypedDict, total=False):
@@ -25935,6 +25974,7 @@ class RunCompleteInput(TypedDict, total=False):
     final_response: NotRequired[str]
     confidence: NotRequired[float]
     memories_used: NotRequired[list[str]]
+    used_versions: NotRequired[list[Union[int, str]]]
     memories_delivered: NotRequired[Optional[list[str]]]
     recalled_keys: NotRequired[list[str]]
     outcome: NotRequired[Literal["", "positive", "negative", "none"]]
@@ -25968,6 +26008,7 @@ class RunCompleteBody(TypedDict, total=False):
     final_response: NotRequired[str]
     confidence: NotRequired[float]
     memories_used: NotRequired[list[str]]
+    used_versions: NotRequired[list[Union[int, str]]]
     memories_delivered: NotRequired[Optional[list[str]]]
     recalled_keys: NotRequired[list[str]]
     outcome: NotRequired[Literal["", "positive", "negative", "none"]]
@@ -26046,6 +26087,7 @@ class RunRow(TypedDict, total=False):
     grade_ref: NotRequired[str]
     graded_at: NotRequired[str]
     memories_used: NotRequired[list[str]]
+    used_versions: NotRequired[list[str]]
     memories_written: NotRequired[list[str]]
     metadata: NotRequired[dict[str, Any]]
     budget_usd: NotRequired[float]
@@ -26190,6 +26232,7 @@ class RunRelianceItem(TypedDict, total=False):
     state: Required[Literal["returned", "reported", "reported_and_served", "not_recorded"]]
     revisions: NotRequired[list["RunRelianceRevision"]]
     last_served_at: NotRequired[str]
+    reported_version: NotRequired[str]
     now: NotRequired[Optional["RunRelianceNow"]]
 
 

@@ -42,6 +42,8 @@ _ORG: TtlCache[str, bool] = TtlCache(60.0, name="memory.instruction_refs_org", m
 
 # The per-request work counter of the memories left out.
 WORK_KEY = "in_instruction_file_dropped"
+# The `loom.memory.drops` stage of a memory left out here: a drop stage, not an LLM stage.
+DROP_STAGE = "instruction_file"
 
 # One bit per client that can load an instruction file.
 CLIENT_BIT = {"claude-code": 1, "codex": 2}
@@ -160,7 +162,7 @@ async def drop_stated(org: str, home_ns: str, hits: list[Any], *, op: str, surfa
             served.append(hit)
     if stated:
         hits[:] = served
-        record_memory_drop(stage="instruction_file", reason=surface, n=len(stated))
+        record_memory_drop(stage=DROP_STAGE, reason=surface, n=len(stated))
     return len(stated)
 
 
@@ -193,7 +195,7 @@ def drop_stated_rows(rows: list[dict[str, Any]], refs: Stated) -> tuple[list[dic
     served = [row for row in rows if not refs.holds(_row_stated_key(row))]
     dropped = len(rows) - len(served)
     if dropped:
-        record_memory_drop(stage="instruction_file", reason="for_file", n=dropped)
+        record_memory_drop(stage=DROP_STAGE, reason="for_file", n=dropped)
     return served, dropped
 
 

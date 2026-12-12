@@ -17,6 +17,7 @@ from server.core.past_time import Coverage
 from server.memory.api.models_common import MemoryType, _Identity
 from server.memory.api.models_crud import CodeLink
 from server.memory.domain.code_change import CodeState, compared
+from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.memory_stage import MemoryStage, SaidBy
 from server.memory.domain.past_time import StartBasis
 from server.memory.domain.rerank_names import RerankName
@@ -566,6 +567,8 @@ class _MemorySearchHit(BaseModel):
             data.pop("tags", None)
         if self.use_guidance is None:
             data.pop("use_guidance", None)
+        if self.event is None:
+            data.pop("event", None)
         # Same rule for the reliance counters (`include_usage`).
         for name in _USAGE_FIELDS:
             if getattr(self, name, None) is None:
@@ -817,6 +820,10 @@ class _MemorySearchHit(BaseModel):
     verified: bool = False
     # Use guidance for maintained memory, derived from evidence for the served revision.
     use_guidance: UseGuidance | None = None
+    # The PR or issue whose merge or close makes the served revision out of date; off the
+    # wire when none does. A non-empty `writer` names the writer of a row the caller did
+    # not write, on a server with sign-in: tell the user, never change it.
+    event: EventFlag | None = None
     # Compact agent-facing provenance so a hit can be cited without search_trace.
     explanation: str = ""
     # Provenance: the `session_id` the memory was written under; "" when the

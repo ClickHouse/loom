@@ -431,15 +431,16 @@ const EXPLAINED = {
   unlinked: /code_state=unlinked\b/,
   code_state: /code_state=(?!unlinked\b)/,
   changed_in: /changed_in=/,
-  // The served label (`(undecided, said=assistant)`) is no bracket label: it opens
-  // the record's text, so a part of the legend is kept while a kept line carries it
-  // anywhere.
+  // The served label (`(undecided, said=assistant)`, `(out of date: …)`) is no bracket
+  // label: it opens the record's text, so a part of the legend is kept while a kept
+  // line carries it anywhere.
   undecided: /\(undecided\b/,
   "said=assistant": /\bsaid=assistant\)/,
+  "out of date": /\(out of date:/,
 };
 // The words above whose label is looked for in the whole line, not in its brackets.
-const WHOLE_LINE_WORDS = new Set(["undecided", "said=assistant"]);
-const EXPLAINED_WORDS = /\b(?:unlinked|changed_in|code_state|undecided|said=assistant)\b/g;
+const WHOLE_LINE_WORDS = new Set(["undecided", "said=assistant", "out of date"]);
+const EXPLAINED_WORDS = /\b(?:unlinked|changed_in|code_state|undecided|said=assistant|out of date)\b/g;
 // A line's labels: its brackets and, on a decision, the day and the code state
 // after them (`- [ns/key by=x] 2026-01-02 (code_state=changed rev=…)`). The
 // server escapes `=` and brackets in a key or a name, so the record's own text

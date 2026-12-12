@@ -976,7 +976,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "ends. Give the terminal status (completed / failed / cancelled), a "
         "one-paragraph final_response, your confidence, and in memories_used "
         "the memory_keys you ACTUALLY relied on (a subset of what you "
-        "recalled; leave out hits you ignored). Each used memory is credited; "
+        "recalled; leave out hits you ignored), and in used_versions the version of "
+        "each, in the same order, as memory.ask answered it in memory_key_versions "
+        "(decimal text; 0 for unknown). Each used memory is credited; "
         "on a completed run they also count as positive evidence. A PROCEDURE "
         "key in memories_used also records a run in that procedure's ledger "
         "(ok = the run's outcome), so following a procedure and reporting it "
@@ -2484,7 +2486,8 @@ ATOMIC_TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "run.complete": (
         "WHAT: Close the run: status, final_response, and memories_used — the keys "
-        "your answer relied on. This is the credit signal that trains loom's ranking.\n"
+        "your answer relied on (used_versions: their versions). This is the credit signal "
+        "that trains loom's ranking.\n"
         "WHEN: Once, when the task ends, success or failure."
     ),
 }

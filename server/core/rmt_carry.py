@@ -33,7 +33,7 @@ from collections.abc import AsyncIterator, Iterable, Iterator
 from dataclasses import dataclass
 from typing import Any
 
-from server.core import retention_stamps
+from server.core import retention_stamps, write_deadline
 from server.core.ch_errors import error_code
 from server.core.ch_names import database, logical, split_table
 from server.core.ch_writes import async_insert_settings
@@ -242,12 +242,14 @@ async def _publish(ch: Any, *, force: bool = False) -> bool:
     if not force and _published and _published[0] == value and not _renewal_due():
         return True
     try:
-        await ch.insert(
-            ACK_TABLE,
-            [{"process": process_id(), "fingerprints": value}],
-            # Durable when it returns; the processes' refreshes share parts.
-            settings=async_insert_settings(),
-        )
+        # The process's row, not the call's that found it stale: no write deadline.
+        with write_deadline.lifted():
+            await ch.insert(
+                ACK_TABLE,
+                [{"process": process_id(), "fingerprints": value}],
+                # Durable when it returns; the processes' refreshes share parts.
+                settings=async_insert_settings(),
+            )
     except Exception as e:  # noqa: BLE001 — re-published next poll; writes wait for it
         log.warning("rmt carry: acknowledgement not written (%s)", e)
         return False

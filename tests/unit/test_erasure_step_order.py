@@ -33,6 +33,8 @@ U, D, L = "UPDATE", "DELETE", "LIGHTWEIGHT"
 _DROP = ("DROP PARTITION", "loom.chunk_vectors")
 _CHUNK_VECTORS_USER = ("chunk_vectors.drop", (("OTHER", "INSERT"), _DROP, ("OTHER", "INSERT")))
 _CHUNK_VECTORS_NS = ("chunk_vectors.drop", (_DROP, (L, "loom.chunk_vector_state")))
+# The postings of the chunks: term rows, then chunk rows, lightweight in every mode.
+_CHUNK_TERMS = ("chunk_terms.erase", ((L, "loom.chunk_terms"), (L, "loom.chunk_terms")))
 # The same for the memory index table and its state.
 _MEMORY_DROP = ("DROP PARTITION", "loom.memory_vectors")
 _MEMORY_VECTORS_USER = (
@@ -170,6 +172,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         ),
     ),
     ("chunks.supersede", ((U, "loom.chunks"),)),
+    _CHUNK_TERMS,
     _CHUNK_VECTORS_USER,
     (
         "documents.tombstone",
@@ -324,6 +327,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         ),
     ),
     ("chunks.supersede", ((U, "loom.chunks"),)),
+    _CHUNK_TERMS,
     _CHUNK_VECTORS_NS,
     _MEMORY_VECTORS_NS,
     (
@@ -500,6 +504,7 @@ NS_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         ),
     ),
     ("chunks.supersede", ((L, "loom.chunks"),)),
+    _CHUNK_TERMS,
     _CHUNK_VECTORS_NS,
     _MEMORY_VECTORS_NS,
     (
@@ -737,6 +742,7 @@ USER_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         ),
     ),
     ("chunks.supersede", ((L, "loom.chunks"),)),
+    _CHUNK_TERMS,
     _CHUNK_VECTORS_USER,
     (
         "documents.tombstone",

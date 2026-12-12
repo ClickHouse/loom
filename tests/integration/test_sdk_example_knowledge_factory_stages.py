@@ -1,6 +1,8 @@
 """`knowledge_factory.py run --stage NAME` against a live server, one case per opt-in
 stage of the default loop: the stage's entry and checks, the default stages beside it,
-and the cleanup; then, for the stewardship stage, two reviews of the item sent at once,
+and the cleanup; then, for the recurrence stage, the two reports as the reviewer reads
+them and ten copies of the second report filed at once,
+for the stewardship stage, two reviews of the item sent at once,
 for the use-guidance stage, thirty readers that search while its note is reviewed twice,
 for the skill stage, ten runs that fetch the published skill at once, and for the
 required-suite stage, ten acceptances sent at once before any result exists and a
@@ -29,7 +31,11 @@ import pytest_asyncio
 from tests.integration._eventually import eventually
 from tests.integration._resources import past_rate_limit
 from tests.integration._spawn import loom_server
-from tests.integration.test_sdk_example_knowledge_factory import Setup
+from tests.integration.test_sdk_example_knowledge_factory import (
+    Setup,
+    holding,
+    searched_and_closed,
+)
 from tests.knowledge_factory_example import OVERLAYS, comparable, load_example, overlaid
 
 pytestmark = pytest.mark.slow
@@ -41,6 +47,9 @@ DEFINITION = "definition/active-account"
 TARGET = {"target_kind": "memory", "target_key": DEFINITION, "agent": "-"}
 # How long a review is sent again while the server answers that it is busy.
 BUSY_S = 60.0
+RECURRENCE = "recurrence"
+# The copies of the second report that the reader's clients file at once.
+COPIES = 10
 # The runs that fetch the published skill at once, inside the rate bucket of a read.
 FETCHING_RUNS = 10
 # The acceptances of one pending text sent at once while it has no results.
@@ -137,8 +146,134 @@ async def test_the_stage_passes_against_a_live_server(
     assert result["stages_selected"] == [name]
     assert [entry["stage"] for entry in result["stages"]] == [*example.STAGES, name]
     assert result["stages"][-1]["status"] == "passed"
+    if name == RECURRENCE:
+        await the_reports_read_as_the_stage_says(setup)
     code, cleaned = await setup.cleanup(example)
     assert code == 0 and cleaned["cleanup"] == "completed", cleaned["erasures"]
+
+
+async def report(setup: Setup, report_id: str) -> dict[str, Any]:
+    """One report as the reviewer reads it."""
+    got = await setup.call("reviewer", "knowledge.reports.get", report_id=report_id)
+    assert got["found"] is True, report_id
+    return dict(got["report"])
+
+
+async def the_reports_read_as_the_stage_says(setup: Setup) -> None:
+    """The two reports of a run with the stage `recurrence` and the definition's runs by
+    revision, read without the script."""
+    result = setup.result
+    entry, runs = result["stages"][-1], result["runs"]
+    first_id, third = result["ids"]["report_id"], entry["run"]["run_id"]
+    second_id = entry["reports"]["recurrence"]["report_id"]
+    assert entry["reports"]["resolved"]["report_id"] == first_id != second_id
+    first, second = await report(setup, first_id), await report(setup, second_id)
+    published = next(s for s in result["stages"] if s["stage"] == "publication")["revision"]
+    # The second report: open, about the published revision, with the third run as its
+    # evidence and the first report as its one related report.
+    assert (second["state"], second["version"], second["kind"]) == ("open", 1, "incorrect")
+    assert (second["related"], second["run_id"]) == ([first_id], third)
+    assert second["evidence"] == [f"run:{third}"]
+    assert second["target_version_text"] == published["version"]
+    assert second["reporter"] == first["reporter"] == "sa:kf-reporter"
+    # The first report stands as the loop left it: resolved by the published revision,
+    # with its own run and evidence, and no link.
+    failed = runs["run_1"]["run_id"]
+    assert (first["state"], first["version"], first["related"]) == ("resolved", 3, [])
+    assert (first["run_id"], first["evidence"]) == (
+        failed,
+        [f"run:{failed}", f"reflection:{failed}"],
+    )
+    assert first["resolution_revision"] == published["version"]
+    assert first["target_version_text"] != published["version"]
+    # By revision: the third run failed and the fresh run passed under the revision
+    # that holds the published version, whose one open report is the second, and the
+    # first run failed under the revision the first report names.
+    named = {"kind": "memory", "key": DEFINITION}
+    listing = await setup.call("reviewer", "run.revision_runs", **named)
+    (newest,) = holding(listing, third, "fail")
+    assert holding(listing, runs["run_2"]["run_id"], "pass") == [newest]
+    assert {published["version"], entry["run"]["revision"]["version"]} <= set(newest["versions"])
+    assert newest["reports"] == {"open": 1, "closed": 0, "ids": [second_id]}
+    assert newest["resolved_reports"] == [first_id]
+    assert newest["grades"] == {"pass": 1, "fail": 1, "ungraded": 0}
+    (reported,) = holding(listing, failed, "fail")
+    assert reported is not newest
+    assert reported["reports"] == {"open": 0, "closed": 1, "ids": [first_id]}
+    assert first["target_version_text"] in reported["versions"]
+    assert listing["reports_on_other_revisions"] == 0
+
+
+@pytest_asyncio.fixture(scope="module")
+async def corrected(example: ModuleType, control_plane_url: str, results: Path) -> Setup:
+    """A whole run of the default loop, whose resolved report stays for the copies."""
+    return await Setup(control_plane_url, results / "corrected.json").run(example)
+
+
+async def filed(setup: Setup, body: dict[str, Any]) -> dict[str, Any]:
+    """One submit of `body` by a client of the reader's. A submit the server answers 503
+    with a wait, while another copy holds the report, is sent again after that wait."""
+    deadline = time.monotonic() + BUSY_S
+    while True:
+        got = await past_rate_limit(
+            lambda: setup.send("reporter", "knowledge.reports.submit", **body)
+        )
+        if got.status_code == 200:
+            return dict(got.json())
+        detail = got.json().get("detail") or {}
+        busy = got.status_code == 503 and "retry_after_s" in detail
+        assert busy and time.monotonic() < deadline, f"{got.status_code} {got.text}"
+        await asyncio.sleep(float(detail["retry_after_s"]))
+
+
+async def test_ten_copies_of_the_second_report_are_one_report_and_one_link(
+    example: ModuleType, corrected: Setup
+) -> None:
+    assert corrected.code == 0, not_passed(corrected.result)
+    first_id = corrected.result["ids"]["report_id"]
+    before = await report(corrected, first_id)
+    assert (before["state"], before["related"]) == ("resolved", [])
+    # The second report as the stage files it: against the revision the reader's own
+    # read serves, with a third run as evidence and the first report as related.
+    third = await searched_and_closed(corrected, example, 0)
+    row = await corrected.call("reporter", "memory.get", agent="-", memory_key=DEFINITION)
+    body = {
+        "agent": "-",
+        "run_id": third,
+        "kind": "incorrect",
+        "target_kind": "memory",
+        "target_key": DEFINITION,
+        "target_version": row["version_text"],
+        "target_sha256": row["content_sha256"],
+        "problem": example.load_fixture()[0]["curation.json"]["recurrence_turn"],
+        "evidence": [f"run:{third}"],
+        "related": [first_id],
+    }
+    answers = await asyncio.gather(*(filed(corrected, body) for _ in range(COPIES)))
+    # One report, which is not the first: every copy is answered its id.
+    ids = {found["report_id"] for found in answers}
+    assert len(ids) == 1 and first_id not in ids
+    (second_id,) = ids
+    assert {(found["state"], found["version"]) for found in answers} == {("open", 1)}
+    # One link, on the second report, and one version of it: no copy wrote a second.
+    second = await report(corrected, second_id)
+    assert (second["related"], second["version"], second["state"]) == ([first_id], 1, "open")
+    assert (second["run_id"], second["evidence"]) == (third, [f"run:{third}"])
+    # The first report is as it was, field for field.
+    assert await report(corrected, first_id) == before
+    about = {"reporter": before["reporter"], "target_key": DEFINITION}
+    listed = (await corrected.call("reviewer", "knowledge.reports.list", **about))["reports"]
+    assert sorted(found["report_id"] for found in listed) == sorted([first_id, second_id])
+
+    async def counted() -> dict[str, Any] | None:
+        # The published revision counts the one report once, however many copies came.
+        named = {"kind": "memory", "key": DEFINITION}
+        listing = await corrected.call("reviewer", "run.revision_runs", **named)
+        held = [found for found in listing["revisions"] if row["version_text"] in found["versions"]]
+        return held[0] if held and held[0]["reports"]["ids"] else None
+
+    newest = await eventually(counted, description="the second report under its revision")
+    assert newest["reports"] == {"open": 1, "closed": 0, "ids": [second_id]}
 
 
 @pytest_asyncio.fixture(scope="module")

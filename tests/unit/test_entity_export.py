@@ -91,7 +91,7 @@ class _FakeCH:
     """query_all dispatches on which table the SQL names."""
 
     async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        assert params == {"org": "o", "namespace": "n"}
+        assert params == {"org": "o", "ns": "n"}
         if "entity_edges" in sql:
             return [
                 {

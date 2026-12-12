@@ -272,6 +272,8 @@ test.describe("open overlays", () => {
         },
       });
     });
+    // A signed-in person picks the credential type before Create token is enabled.
+    await page.getByRole("radio", { name: "Standard token" }).click();
     const create = page.getByRole("button", { name: "Create token" });
     await create.focus();
     await page.keyboard.press("Enter");

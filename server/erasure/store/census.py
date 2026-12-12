@@ -63,6 +63,7 @@ from server.erasure.store.predicates import (
 from server.erasure.store.provider_copies import copy_residue
 from server.erasure.store.steps_memory import SESSION_OUTCOME_TABLES, TERM_AGGREGATE_TABLES
 from server.erasure.store.steps_pg import pg_census, pg_residue
+from server.knowledge.domain.chunk_terms import CHUNK_ROWS
 from server.knowledge.domain.live_chunks import LIVE_CHUNK_SQL_ALL
 from server.knowledge.domain.source_bindings import (
     NATIVE_ACCOUNT_BINDING,
@@ -97,8 +98,9 @@ class Substrate:
     ns_step: str
     user_step: str | None
     # False for a plain MergeTree that carries a live predicate: FINAL is
-    # illegal there (loom.conversations). Tables whose live predicate is "1"
-    # never read FINAL whatever this says.
+    # illegal there (loom.conversations). False too for a ReplacingMergeTree
+    # no later version of whose rows hides one (loom.chunk_terms). Tables
+    # whose live predicate is "1" never read FINAL whatever this says.
     final: bool = True
     # The namespace-scope predicate for a table the plain `namespace` column does not
     # scope alone: "1" counts org-wide (no namespace column), ANSWER_NS_EQ a code answer
@@ -599,6 +601,13 @@ _CENSUS: tuple[Substrate, ...] = (
     Substrate(
         "loom.chunks", LIVE_CHUNK_SQL_ALL, UID, "chunks.supersede", "chunks.supersede", final=False
     ),
+    # The postings of loom.chunks: the words of each chunk's text and, on its chunk row,
+    # its address and writer. The count is of chunk rows, which a delete removes last, so
+    # one left reopens the step; a user's are those that carry their `user_id`. No FINAL:
+    # no later version hides a posting.
+    Substrate(
+        "loom.chunk_terms", CHUNK_ROWS, UID, "chunk_terms.erase", "chunk_terms.erase", final=False
+    ),
     Substrate(
         "loom.documents",
         "(superseded_at IS NULL OR (blob_path != '' AND blob_erased_at IS NULL))",
@@ -699,6 +708,7 @@ CODE_INDEX_STEP_ONLY_TABLES: tuple[str, ...] = (
     "loom.code_caller_guards",
     "loom.code_chunks_prefix",
     "loom.code_context_packs",
+    "loom.code_contract_facets",
     "loom.code_coverage_files",
     "loom.code_coverage_watches",
     "loom.code_doc_stats",
