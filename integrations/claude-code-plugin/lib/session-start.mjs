@@ -131,7 +131,11 @@ export function repoTagLine(repo, { ownEntry = false } = {}) {
  *
  * The section counts inside `tokenBudget`: with it, a primer over the budget
  * loses whole trailing lines of the pack text, before the recalled-data block
- * wraps it, so the block keeps its closing tag. Nothing else is cut.
+ * wraps it, so the block keeps its closing tag. Nothing else is cut. A primer
+ * already over the budget without the section (the pack serves some sections
+ * on top of its `token_budget`, and the hook adds its own lines) loses only
+ * the section's size: the section never costs the session more of its pack
+ * than it adds.
  */
 export function renderPrimer({
   notices = [],
@@ -155,25 +159,27 @@ export function renderPrimer({
     code.startsWith("# Loom code index") && !code.includes("\n")
       ? [code, tag].filter(Boolean).join(" ")
       : [code, tag && `# Loom memory primer: ${tag}`].filter(Boolean).join("\n\n");
-  const render = (primer) => {
+  const render = (primer, section = attention) => {
     const memory = primer ? `# Loom memory primer — project: ${project}\n\n${recalledDataBlock(primer)}` : "";
-    const parts = [...notices, checkout, memory, ...lines, recordingLine, attention].filter(Boolean);
+    const parts = [...notices, checkout, memory, ...lines, recordingLine, section].filter(Boolean);
     return parts.length ? `${parts.join("\n\n")}\n` : "";
   };
   const packLines = rendered.trim() ? rendered.trim().split("\n") : [];
   let text = render(packLines.join("\n"));
-  while (attention && packLines.length && tokensOf(text) > tokenBudget) {
+  const limit = Math.max(tokenBudget, tokensOf(render(packLines.join("\n"), "")));
+  while (attention && packLines.length && tokensOf(text) > limit) {
     dropLastLine(packLines);
     text = render(packLines.join("\n"));
   }
   return text;
 }
 
-/** Remove the last line of `lines`, then any blank line or markdown heading
- *  left at the end with nothing under it. */
+/** Remove the last line of `lines`, then any blank line or heading left at
+ *  the end with nothing under it: a markdown heading, or a pack section's
+ *  opening tag (`<procedures>`). */
 function dropLastLine(lines) {
   lines.pop();
-  while (lines.length && (lines.at(-1).trim() === "" || /^#{1,6}\s/.test(lines.at(-1)))) lines.pop();
+  while (lines.length && (lines.at(-1).trim() === "" || /^(#{1,6}\s|<[a-z_]+>$)/.test(lines.at(-1)))) lines.pop();
 }
 
 /** What the SessionStart hook prints: the primer as plain text, or, with a

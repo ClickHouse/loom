@@ -157,7 +157,7 @@ export function conflictsAttention({ count, serverUrl, namespace }) {
         priority: 4,
         key: "conflicts",
         text:
-          `Loom memory review needed: ${n.toLocaleString()} conflicted rows need attention. ` +
+          `Loom memory review needed: ${n === 1 ? "1 conflicted row needs" : `${n.toLocaleString()} conflicted rows need`} attention. ` +
           `Review the namespace queue: ${queue}`,
         state: { count: n },
       },

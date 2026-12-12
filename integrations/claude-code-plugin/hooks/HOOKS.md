@@ -584,7 +584,9 @@ in.
   all, header included; items that do not fit are counted in one
   `Also waiting: …` line. It counts inside `LOOM_CONTEXT_TOKEN_BUDGET`: a
   primer over the budget loses whole trailing lines of the pack text, inside
-  the recalled-data block, and nothing else. Its items, in this order: the
+  the recalled-data block, and nothing else. A primer already over it without
+  the section (the pack serves some sections on top of the budget) loses only
+  the section's size. Its items, in this order: the
   conflicted memory rows of the namespace (one `conflicts.list` with
   `count_only`), with the review queue's link; and an operator gap the
   `GET /v1/health` answer reports, an `unavailable:` line naming the server

@@ -162,6 +162,7 @@ test("the conflicts line and review notice link the namespace's review queue", (
   assert.deepEqual([notices[0].priority, notices[0].state], [4, { count: 8 }]);
   const one = conflictsAttention({ count: 1, serverUrl: "https://loom.example", namespace: "team" });
   assert.match(one.items[0].line, /^1 memory in team conflicts;/);
+  assert.match(one.notices[0].text, /^Loom memory review needed: 1 conflicted row needs attention\. /);
 });
 
 test("no conflicts line or notice for an empty, invalid or unscoped count", () => {

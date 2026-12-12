@@ -79,6 +79,7 @@ import {
   namespaceNotices,
   namespaceStateFrom,
   readNamespaceState,
+  readRecording,
   recordingPrimerLine,
   writeRecording,
 } from "../lib/recording.mjs";
@@ -263,7 +264,10 @@ async function main() {
     rendered: result && typeof result.rendered === "string" ? result.rendered : "",
     codeBlock: codeIndex?.text || "",
     lines: [taskLine, briefsLine, collectionsText],
-    recordingLine: conversationTools ? recordingPrimerLine(nsState ? nsState.on : null, scope.namespace) : "",
+    // Without a namespace.get answer, the flusher's last append verdict.
+    recordingLine: conversationTools
+      ? recordingPrimerLine(nsState?.on ?? readRecording(serverUrl, scope.org, scope.namespace), scope.namespace)
+      : "",
     ownEntry: Boolean(endpoint),
     attention: attention.section,
     tokenBudget,
