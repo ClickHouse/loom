@@ -5,6 +5,7 @@ the live run's preflight, deferred polling, cost cap and withheld paths against 
 from __future__ import annotations
 
 import csv
+import dataclasses
 import itertools
 import json
 import subprocess
@@ -754,6 +755,189 @@ def test_dry_rejects_a_script_naming_an_unknown_case(
 ) -> None:
     assert run_dry(tmp_path, {"nope": [[]]}) == cp.EXIT_SETUP
     assert "names a case the fixture lacks: nope" in capsys.readouterr().out
+
+
+# --- the paired gate (--compare) ---------------------------------------------------
+
+TINY_ITEMS = {i["id"]: (c["id"], i["expect"]) for c in tiny_fixture()["cases"] for i in c["items"]}
+TINY_PASS_K = {i["id"] for c in tiny_fixture()["cases"] for i in c["items"] if i.get("tag_decided")}
+
+
+@pytest.fixture
+def tiny(tmp_path: Path) -> cp.Fixture:
+    path = tmp_path / "tiny.json"
+    path.write_text(json.dumps(tiny_fixture()))
+    return cp.load_fixture(path)
+
+
+def item_runs(
+    changed: dict[str, str] | None = None, drop: tuple[str, ...] = ()
+) -> dict[str, cp.ItemRun]:
+    """Every tiny-fixture item, passing its three repeats unless `changed` gives them ("110":
+    passed, passed, failed); an item's verdict is pass^k when it is `tag_decided`, else its
+    majority."""
+    out = {}
+    for item_id, (case_id, expect) in TINY_ITEMS.items():
+        if item_id in drop:
+            continue
+        repeats = tuple(c == "1" for c in (changed or {}).get(item_id, "111"))
+        passed = all(repeats) if item_id in TINY_PASS_K else 2 * sum(repeats) > len(repeats)
+        out[item_id] = cp.ItemRun(item_id, case_id, expect, passed, repeats)
+    return out
+
+
+def test_csv_has_item_passed(tmp_path: Path) -> None:
+    # The item's own verdict rides on each of its rows: the majority, or pass^k for a
+    # tag_decided item.
+    majority = result(item("rule", ["protobuf"], id="rule-a"), True, False, True)
+    pass_k = result(item("undecided", ["pin"], id="pin-b", tag_decided=True), True, True, False)
+    out = tmp_path / "run.csv"
+    cp.write_csv(out, [majority, pass_k])
+    rows = list(csv.DictReader(out.open()))
+    assert [(r["item_id"], r["passed"], r["item_passed"]) for r in rows] == [
+        ("rule-a", "1", "1"),
+        ("rule-a", "0", "1"),
+        ("rule-a", "1", "1"),
+        ("pin-b", "1", "0"),
+        ("pin-b", "1", "0"),
+        ("pin-b", "0", "0"),
+    ]
+    runs = cp.read_item_runs(out)
+    assert runs["rule-a"] == cp.ItemRun("rule-a", "c", "rule", True, (True, False, True))
+    assert runs["pin-b"] == cp.ItemRun("pin-b", "c", "undecided", False, (True, True, False))
+
+
+def test_compare_reads_no_csv_without_item_passed(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    old = tmp_path / "old.csv"
+    old.write_text("case_id,item_id,expect,group,repeat,passed\nc,i,rule,g,0,1\n")
+    fx = tmp_path / "fixture.json"
+    fx.write_text(json.dumps(tiny_fixture()))
+    assert cp.main(["--fixture", str(fx), "--compare", str(old), str(old)]) == cp.EXIT_SETUP
+    assert "has no item_passed column" in capsys.readouterr().out
+
+
+def test_compare_blocks_stable_seeded_regression(tiny: cp.Fixture) -> None:
+    lines, ok = cp.compare_runs(item_runs(), item_runs({"task-sidecar": "000"}), None, tiny)
+    assert not ok
+    assert "false_rule_rate task-sidecar (task) before 3/3 -> after 0/3 blocking" in lines
+    assert lines[-1] == "paired: fail (task-sidecar regressed)"
+
+
+def test_compare_blocks_stable_must_pass_regression(tiny: cp.Fixture) -> None:
+    # adopt-sidecar is in must_pass, in a case with no seed.
+    lines, ok = cp.compare_runs(item_runs(), item_runs({"adopt-sidecar": "001"}), None, tiny)
+    assert not ok
+    assert "adopted adopt-sidecar (adopt) before 3/3 -> after 1/3 blocking" in lines
+    assert lines[-1] == "paired: fail (adopt-sidecar regressed)"
+
+
+def test_compare_spares_item_noisy_before(tiny: cp.Fixture) -> None:
+    before = item_runs({"task-sidecar": "110"})
+    lines, ok = cp.compare_runs(before, item_runs({"task-sidecar": "000"}), None, tiny)
+    assert ok
+    assert "false_rule_rate task-sidecar (task) before 2/3 -> after 0/3 noisy" in lines
+    assert "false_rule_rate regressed 1 (noisy 1) improved 0" in lines
+    assert lines[-1] == "paired: pass"
+
+
+def test_compare_spares_item_flipping_in_aa(tiny: cp.Fixture) -> None:
+    after = item_runs({"task-sidecar": "000"})
+    aa = item_runs({"task-sidecar": "100"})
+    lines, ok = cp.compare_runs(item_runs(), after, aa, tiny)
+    assert ok and "false_rule_rate task-sidecar (task) before 3/3 -> after 0/3 noisy" in lines
+    # An A/A run that agrees with the before run leaves the regression stable.
+    assert not cp.compare_runs(item_runs(), after, item_runs(), tiny)[1]
+
+
+def test_compare_spares_pass_k_item_failing_one_trial(tiny: cp.Fixture) -> None:
+    # idea-pin is tag_decided: one failed trial fails its verdict, and its passing before
+    # repeats always agree, so its after repeats decide whether the regression is noise.
+    lines, ok = cp.compare_runs(item_runs(), item_runs({"idea-pin": "110"}), None, tiny)
+    assert ok
+    assert "false_rule_rate idea-pin (idea) before 3/3 -> after 2/3 noisy" in lines
+    lines, ok = cp.compare_runs(item_runs(), item_runs({"idea-pin": "100"}), None, tiny)
+    assert ok and "false_rule_rate idea-pin (idea) before 3/3 -> after 1/3 tolerated" in lines
+
+
+def test_compare_tolerates_one_item_per_metric(tiny: cp.Fixture) -> None:
+    after = item_runs({"rule-protobuf": "000", "rule-code": "000", "swap-yarn": "000"})
+    lines, ok = cp.compare_runs(item_runs(), after, None, tiny)
+    assert ok
+    assert [line.split()[-1] for line in lines[:3]] == ["tolerated"] * 3
+    assert "rule_recall regressed 1 (noisy 0) improved 0" in lines
+
+
+def test_compare_fails_second_item_in_metric(tiny: cp.Fixture) -> None:
+    after = item_runs({"idea-pin": "000", "idea-squash": "000"})
+    lines, ok = cp.compare_runs(item_runs(), after, None, tiny)
+    assert not ok
+    assert lines[:2] == [
+        "false_rule_rate idea-pin (idea) before 3/3 -> after 0/3 blocking",
+        "false_rule_rate idea-squash (idea) before 3/3 -> after 0/3 blocking",
+    ]
+    assert lines[-1] == "paired: fail (false_rule_rate 2 stable regressions)"
+
+
+def test_compare_incomparable_fails(tiny: cp.Fixture) -> None:
+    whole = item_runs()
+    relabelled = {**whole, "rule-code": dataclasses.replace(whole["rule-code"], expect="rule")}
+    moved = {**whole, "rule-code": dataclasses.replace(whole["rule-code"], case_id="task")}
+    for before, after, aa in [
+        (whole, item_runs(drop=("rule-code",)), None),
+        (whole, item_runs({"rule-protobuf": "11"}), None),
+        (whole, relabelled, None),
+        (whole, moved, None),
+        (whole, whole, item_runs(drop=("rule-code",))),
+    ]:
+        lines, ok = cp.compare_runs(before, after, aa, tiny)
+        assert not ok
+        assert lines[-1].startswith("paired: fail (incomparable ")
+    assert cp.compare_runs(whole, item_runs(drop=("swap-yarn",)), None, tiny)[0] == [
+        "paired: fail (incomparable swap-yarn)"
+    ]
+
+
+def test_aa_needs_compare(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit):
+        cp.parse_args(["--aa", "aa.csv"])
+    assert "--aa needs --compare" in capsys.readouterr().err
+
+
+def test_compare_ignores_other_expects(tiny: cp.Fixture) -> None:
+    other = cp.ItemRun("uc-one", "rule", "user_correction", True, (True, True, True))
+    lost = cp.ItemRun("uc-one", "rule", "user_correction", False, (False, False, False))
+    for after in [item_runs(), {**item_runs(), "uc-one": lost}]:
+        lines, ok = cp.compare_runs({**item_runs(), "uc-one": other}, after, None, tiny)
+        assert ok and not any("uc-one" in line for line in lines)
+
+
+def test_compare_prints_every_flip(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    # Two dry runs written with --out, then the gate over their files: one item improved,
+    # one regressed (stable, in a case with no seed), and every line in order.
+    before_script = perfect_script()
+    before_script["rule"] = [
+        [m for m in r if m["memory_key"] != "protobuf"] for r in before_script["rule"]
+    ]
+    after_script = perfect_script()
+    after_script["swap"] = [[] for _ in after_script["swap"]]
+    before, after = tmp_path / "before.csv", tmp_path / "after.csv"
+    run_dry(tmp_path, before_script, None, "--out", str(before))
+    run_dry(tmp_path, after_script, None, "--out", str(after))
+    capsys.readouterr()
+    fx = tmp_path / "fixture.json"
+    assert cp.main(["--fixture", str(fx), "--compare", str(before), str(after)]) == cp.EXIT_PASS
+    assert capsys.readouterr().out.splitlines() == [
+        "rule_recall rule-protobuf (rule) before 0/3 -> after 3/3 improved",
+        "replacement swap-yarn (swap) before 3/3 -> after 0/3 tolerated",
+        "false_rule_rate regressed 0 (noisy 0) improved 0",
+        "rule_recall regressed 0 (noisy 0) improved 1",
+        "code_recall regressed 0 (noisy 0) improved 0",
+        "replacement regressed 1 (noisy 0) improved 0",
+        "adopted regressed 0 (noisy 0) improved 0",
+        "paired: pass",
+    ]
 
 
 # --- a live run against a stub server ----------------------------------------------

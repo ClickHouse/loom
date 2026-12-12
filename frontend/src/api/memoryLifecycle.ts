@@ -52,6 +52,13 @@ export interface MemoryEvidenceItem {
   observed_at: string | null;
   content: string;
   span: string;
+  /** The recorded conversation the turn is in, when the caller can open it; "" otherwise. */
+  thread_id?: string;
+  /** The turn in that conversation while it is live; "" otherwise. */
+  msg_id?: string;
+  /** Whether `thread_id` names a conversation the caller can open. A server that predates
+   *  turn links leaves it out. */
+  recorded?: boolean;
 }
 
 export async function memoryEvidence(

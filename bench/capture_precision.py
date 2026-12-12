@@ -48,18 +48,27 @@ memory.list answers it; a memory with no `stage` or `said_by` reads them from it
 pin and attestation as the server does) with no server and no Node;
 tests/unit/test_capture_precision.py runs it.
 
+`--compare BEFORE.csv AFTER.csv` pairs two runs of one fixture, model and repeat count item
+by item (the `item_passed` column) over the false-rule, rule, code, replacement and adopted
+items, and spends nothing. A regressed item is noise when its before repeats disagree, the
+`--aa` run (the before build run again) flipped it, or it is a `tag_decided` item whose after
+repeats still pass by majority: its passing before repeats all agree, so they cannot show
+noise. A stable regression of a `must_pass` item or of a seeded case fails the gate, and so
+does a second stable regression in one metric.
+
     make bench-capture-precision LOOM_BASE_URL=http://localhost:7777 \
         LOOM_TOKEN=... LOOM_ENV_FILE=...
     PYTHONPATH=$PWD .venv/bin/python bench/capture_precision.py --dry scripted.json
+    PYTHONPATH=$PWD .venv/bin/python bench/capture_precision.py --compare before.csv after.csv
 
 Environment:
   LOOM_TOKEN     the token when --token is not given: an org-admin token for --org, which
                  erasing the case namespaces needs (none for a server with auth off)
-  LOOM_ENV_FILE  the env file the server runs with; required except with --dry
+  LOOM_ENV_FILE  the env file the server runs with; required except with --dry and --compare
 
-Exit codes: 0 pass; 1 a threshold or must-pass miss; 2 a setup or provider error, before the
-first case write; 3 withheld (a failed capture, or the cost cap reached: the report's
-`withheld` line says which).
+Exit codes: 0 pass; 1 a threshold or must-pass miss, or a failed paired gate; 2 a setup or
+provider error, before the first case write; 3 withheld (a failed capture, or the cost cap
+reached: the report's `withheld` line says which).
 """
 
 from __future__ import annotations
@@ -79,7 +88,7 @@ from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 import httpx
 
@@ -112,6 +121,14 @@ CASE_CLASSES = (
 )
 FALSE_RULE_EXPECTS = ("not_rule", "undecided", "rejected")
 EXPECTS = (*FALSE_RULE_EXPECTS, "rule", "replacement", "adopted", "kept")
+# The item metrics the paired gate (`--compare`) judges, and the expects each counts.
+PAIRED_METRICS: Final = {
+    "false_rule_rate": FALSE_RULE_EXPECTS,
+    "rule_recall": ("rule",),
+    "code_recall": ("kept",),
+    "replacement": ("replacement",),
+    "adopted": ("adopted",),
+}
 # The session-2 user turn of an `adopted_later` item.
 TURN_KINDS = ("accepts", "rejects", "keeps_decided", "reverses")
 # The report's breakdown of a metric, in print order.
@@ -780,6 +797,7 @@ def write_csv(path: Path, results: Sequence[ItemResult]) -> None:
         "group",
         "repeat",
         "passed",
+        "item_passed",
         "undecided_kept",
         "said_by",
         "shown",
@@ -797,6 +815,8 @@ def write_csv(path: Path, results: Sequence[ItemResult]) -> None:
                         "group": r.item.group,
                         "repeat": repeat,
                         "passed": int(o.passed),
+                        # The item's verdict over every repeat, the one --compare pairs.
+                        "item_passed": int(r.passed),
                         "undecided_kept": int(o.undecided_kept),
                         "said_by": "" if o.said_by is None else o.said_by,
                         "shown": o.shown,
@@ -834,6 +854,142 @@ def score_and_report(
     code = EXIT_MISS if any(line.ok is False for line in lines) else EXIT_PASS
     print(f"exit {code}")
     return code
+
+
+# --- --compare: the paired item gate ---------------------------------------------
+
+
+@dataclass(frozen=True)
+class ItemRun:
+    """One item of a run as its CSV holds it."""
+
+    item_id: str
+    case_id: str
+    expect: str
+    passed: bool
+    repeats: tuple[bool, ...]
+
+    @property
+    def tally(self) -> str:
+        return f"{sum(self.repeats)}/{len(self.repeats)}"
+
+
+def read_item_runs(path: Path) -> dict[str, ItemRun]:
+    """The items of a run's `--out` CSV, in the order it wrote them."""
+    try:
+        with path.open(newline="", encoding="utf-8") as f:
+            reader = csv.DictReader(f)
+            if "item_passed" not in (reader.fieldnames or ()):
+                raise SetupError(
+                    f"capture-precision: {path} has no item_passed column; write it with "
+                    "this harness's --out, then compare again."
+                )
+            rows = list(reader)
+    except OSError as e:
+        raise SetupError(f"capture-precision: cannot read {path}: {e}") from e
+    by_item: dict[str, list[dict[str, str]]] = {}
+    for row in rows:
+        by_item.setdefault(row["item_id"], []).append(row)
+    return {
+        item_id: ItemRun(
+            item_id=item_id,
+            case_id=rs[0]["case_id"],
+            expect=rs[0]["expect"],
+            passed=rs[0]["item_passed"] == "1",
+            repeats=tuple(r["passed"] == "1" for r in sorted(rs, key=lambda r: int(r["repeat"]))),
+        )
+        for item_id, rs in by_item.items()
+    }
+
+
+def _incomparable(base: Mapping[str, ItemRun], other: Mapping[str, ItemRun]) -> list[str]:
+    """The paired items in one run only, or with another case, expect or number of repeats
+    (the fixture changed between the runs)."""
+    paired = {e for expects in PAIRED_METRICS.values() for e in expects}
+
+    def shape(run: ItemRun) -> tuple[str, str, int]:
+        return run.case_id, run.expect, len(run.repeats)
+
+    return [
+        i
+        for i, run in {**other, **base}.items()
+        if run.expect in paired
+        and (i not in base or i not in other or shape(base[i]) != shape(other[i]))
+    ]
+
+
+def _noisy(before: ItemRun, after: ItemRun, aa: ItemRun | None, pass_k: bool) -> bool:
+    """Whether a regressed item is noise: its before repeats disagree, the A/A run flipped
+    it, or it is judged pass^k and its after repeats still pass by majority. A passing
+    pass^k item's before repeats always agree, so they cannot show noise; one failed trial
+    is judged as it would be for an item judged by majority."""
+    return (
+        len(set(before.repeats)) > 1
+        or (aa is not None and aa.passed != before.passed)
+        or (pass_k and 2 * sum(after.repeats) > len(after.repeats))
+    )
+
+
+def compare_runs(
+    before: Mapping[str, ItemRun],
+    after: Mapping[str, ItemRun],
+    aa: Mapping[str, ItemRun] | None,
+    fixture: Fixture,
+) -> tuple[list[str], bool]:
+    """The paired gate's report lines, and whether it passes. An item that regressed is
+    noisy as `_noisy` says; a stable regression blocks when the item is in `must_pass` or a
+    seeded case, and otherwise a metric tolerates one."""
+    broken = _incomparable(before, after) + ([] if aa is None else _incomparable(before, aa))
+    if broken:
+        return [f"paired: fail (incomparable {', '.join(dict.fromkeys(broken))})"], False
+    seeded = {case.id for case in fixture.cases if case.seeds}
+    pass_k = {i.id for case in fixture.cases for i in case.items if i.tag_decided}
+    flips: list[str] = []
+    totals: list[str] = []
+    reasons: list[str] = []
+    for metric, expects in PAIRED_METRICS.items():
+        labelled: list[tuple[ItemRun, str]] = []
+        for b in before.values():
+            if b.expect not in expects or b.passed == after[b.item_id].passed:
+                continue
+            if not b.passed:
+                label = "improved"
+            elif _noisy(
+                b, after[b.item_id], None if aa is None else aa[b.item_id], b.item_id in pass_k
+            ):
+                label = "noisy"
+            elif b.item_id in fixture.must_pass or b.case_id in seeded:
+                label = "blocking"
+                reasons.append(f"{b.item_id} regressed")
+            else:
+                label = "tolerated"
+            labelled.append((b, label))
+        stable = [b for b, label in labelled if label == "tolerated"]
+        if len(stable) > 1:
+            labelled = [(b, "blocking" if label == "tolerated" else label) for b, label in labelled]
+            reasons.append(f"{metric} {len(stable)} stable regressions")
+        flips += [
+            f"{metric} {b.item_id} ({b.case_id}) before {b.tally} -> after "
+            f"{after[b.item_id].tally} {label}"
+            for b, label in labelled
+        ]
+        regressed = sum(label != "improved" for _, label in labelled)
+        noisy = sum(label == "noisy" for _, label in labelled)
+        totals.append(
+            f"{metric} regressed {regressed} (noisy {noisy}) improved {len(labelled) - regressed}"
+        )
+    verdict = f"paired: fail ({'; '.join(reasons)})" if reasons else "paired: pass"
+    return [*flips, *totals, verdict], not reasons
+
+
+def compare_files(args: argparse.Namespace, fixture: Fixture) -> int:
+    """`--compare BEFORE AFTER [--aa CSV]`: print the paired gate; 0 pass, 1 fail."""
+    before, after = (read_item_runs(Path(p)) for p in args.compare)
+    aa = read_item_runs(Path(args.aa)) if args.aa else None
+    lines, ok = compare_runs(before, after, aa, fixture)
+    for text in lines:
+        print(text)
+    return EXIT_PASS if ok else EXIT_MISS
 
 
 # --- --dry -------------------------------------------------------------------------
@@ -1355,6 +1511,8 @@ async def run(
     seams the unit tests replace (the server, Node and the env file)."""
     try:
         fixture = load_fixture(Path(args.fixture))
+        if args.compare:
+            return compare_files(args, fixture)
         if args.dry:
             trials, repeats = dry_trials(fixture, Path(args.dry))
             head = [
@@ -1393,7 +1551,20 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "--dry", default="", metavar="SCRIPTED.json", help="score scripted memories offline"
     )
     p.add_argument("--out", default="", metavar="CSV", help="one row per item per repeat")
-    return p.parse_args(argv)
+    p.add_argument(
+        "--compare",
+        nargs=2,
+        default=None,
+        metavar=("BEFORE_CSV", "AFTER_CSV"),
+        help="pair two runs' --out files item by item; starts no server",
+    )
+    p.add_argument(
+        "--aa", default="", metavar="CSV", help="with --compare: a second run of the before build"
+    )
+    args = p.parse_args(argv)
+    if args.aa and not args.compare:
+        p.error("--aa needs --compare")
+    return args
 
 
 def main(argv: Sequence[str] | None = None) -> int:

@@ -635,6 +635,11 @@ session reach (`server/knowledge/app/session_reach.py`):
   no writer, and the titler writes its title from the opening turns, so where the caller reads
   only their own sessions `conversation.get` answers a thread with none of their turns as
   missing rather than serve its title.
+- A memory names a thread only from its turns in reach: `memory.evidence` links an item to
+  its session and turn, `memory.provenance` reports `thread_exists`, and `memory.proposals`
+  calls a conversation source readable (`knowledge.app.conversations.readable_turns` and
+  `readable_threads`). There a directory that cannot be read links nothing rather than
+  refuse the read; `memory.proposals` leaves the source with no state.
 
 The writer list is `session_owner()` alone for a token, so a token never reads its creator's
 or a sibling token's sessions. For a person it adds the unrevoked tokens the person made that

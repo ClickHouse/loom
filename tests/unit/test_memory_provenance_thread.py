@@ -1,19 +1,24 @@
 """memory.provenance offers a live transcript link, and its title, only for a conversation
-that is still retained where the caller's read scope reads it: a deleted or erased
-thread's tombstoned rows count for nothing. It names the kind of a source as
+that is still retained where the caller's read scope and session reach read it: a deleted
+or erased thread's tombstoned rows count for nothing. It names the kind of a source as
 `memory.proposals` does: one classifier reads the trace for both."""
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from server.core.errors import BackendUnavailableError
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
+from server.knowledge.app import conversations as conversations_app
+from server.knowledge.domain.session_reach import NamespaceReach, Reach
 from server.memory.api.models_lifecycle import MemoryProvenanceInput
 from server.memory.app import evidence_reads as evidence_reads
 from server.memory.app import proposal_sources
+from tests.unit.session_reach_fakes import everyone
 
 _CANDIDATE = "0b7e4a52-6a39-4d0c-9c1e-3f1f5a8d2e11"
 # One trace a row of the classifier's table, with the kind both ops answer for it.
@@ -36,11 +41,12 @@ _TRACES = {
 
 
 class _CH:
-    """Answers the thread read with the live threads alone, and every other read with
-    nothing."""
+    """Answers the thread read with the live threads in reach alone, and every other read
+    with nothing. `live` threads hold a turn the caller wrote; `theirs` hold only another
+    member's turns, read only where the caller reads every session."""
 
-    def __init__(self, live: tuple[str, ...] = ()) -> None:
-        self.live = live
+    def __init__(self, live: tuple[str, ...] = (), theirs: tuple[str, ...] = ()) -> None:
+        self.live, self.theirs = live, theirs
         self.sql: list[str] = []
 
     async def query_one(self, sql: str, params: Any = None, **_: Any) -> Any:
@@ -52,19 +58,41 @@ class _CH:
     async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
         self.sql.append(sql)
         if "FROM loom.conversations" in sql:
-            assert "tombstoned_at IS NULL" in sql
-            return [{"thread_id": t} for t in params["tids"] if t in self.live]
+            assert "tombstoned_at IS NULL" in sql and "{reach_writers:Array(String)}" in sql
+            every = "n" in params["reach_everyone"]
+            return [
+                {"thread_id": t}
+                for t in params["tids"]
+                if t in self.live or (every and t in self.theirs)
+            ]
         return []
+
+
+def _mine_only(namespace: str) -> Reach:
+    """A namespace that is not the caller's own and records no conversations."""
+    ns = NamespaceReach(
+        namespace, everyone=False, own=False, recording=False, not_before_s=0, owner_email=""
+    )
+    return Reach(me="w-me", mine=("w-me",), by_ns={namespace: ns})
 
 
 @pytest.fixture
 def provenance(monkeypatch: pytest.MonkeyPatch) -> Any:
     """Runs memory.provenance for a row with `trace` on `ch` under `scope`."""
 
-    async def read(ch: _CH, trace: str, scope: ReadFilters = WHOLE_NAMESPACE) -> Any:
+    async def read(
+        ch: _CH,
+        trace: str,
+        scope: ReadFilters = WHOLE_NAMESPACE,
+        reach: Callable[[str], Reach] = everyone,
+    ) -> Any:
         async def _row(*_a: Any, **_k: Any) -> Any:
             return SimpleNamespace(source_trace=trace)
 
+        async def _reach(org: str, namespaces: list[str]) -> Reach:
+            return reach(*namespaces)
+
+        monkeypatch.setattr(conversations_app, "session_reach", _reach)
         monkeypatch.setattr("server.memory.store.get_by_key", _row)
         monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
         monkeypatch.setattr("server.tasks.app.run.get_client", lambda: ch)
@@ -104,6 +132,24 @@ async def test_a_thread_outside_the_callers_read_scope_is_not_live(
     ch = _CH(live=("t-1",))
     out = await provenance(ch, "conversation:t-1", scope)
     assert out.thread_exists is False and out.thread_title == ""
+    assert not any("FROM loom.conversations" in sql for sql in ch.sql)
+
+
+async def test_a_thread_outside_the_callers_session_reach_is_not_live(provenance: Any) -> None:
+    """Fails when the transcript link, or the title, of a conversation is served to a
+    caller whose session reach holds none of its turns, which `conversation.get` answers
+    as missing, or when an unread namespace directory fails the read or makes it live."""
+    out = await provenance(_CH(theirs=("t-1",)), "conversation:t-1", reach=_mine_only)
+    assert out.found and out.thread_exists is False and out.thread_title == ""
+    out = await provenance(_CH(theirs=("t-1",)), "conversation:t-1")
+    assert out.thread_exists is True and out.thread_title == "the chat"
+
+    def unread(_namespace: str) -> Reach:
+        raise BackendUnavailableError("the namespace directory could not be read")
+
+    ch = _CH(live=("t-1",))
+    out = await provenance(ch, "conversation:t-1", reach=unread)
+    assert out.found and out.thread_exists is False and out.thread_title == ""
     assert not any("FROM loom.conversations" in sql for sql in ch.sql)
 
 

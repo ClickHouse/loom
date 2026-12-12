@@ -441,6 +441,12 @@ class MemoryEvidenceItem(BaseModel):
     char_end: int = 0
     # The supporting substring when the link carries a span.
     span: str = ""
+    # The recorded conversation the turn is in, when the caller can open it; "" otherwise.
+    thread_id: str = ""
+    # The turn's message id in that conversation while the message is live; "" otherwise.
+    msg_id: str = ""
+    # True when `thread_id` names a conversation the caller can open.
+    recorded: bool = False
 
 
 class MemoryEvidenceOutput(BaseModel):

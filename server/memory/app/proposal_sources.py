@@ -32,15 +32,6 @@ from server.tasks.domain.session_runs import is_curator_run_id
 log = logging.getLogger(__name__)
 
 
-async def _conversations(org: str, namespace: str, refs: list[str], scope: ReadFilters) -> set[str]:
-    """The threads that hold a live message. None for a narrowed token, which
-    `conversation.get` refuses."""
-    found: set[str] = set()
-    for part in ch_params.chunks(refs):
-        found |= await conversations.readable_threads(org, namespace, part, scope)
-    return found
-
-
 async def _learnings(org: str, namespace: str, refs: list[str], scope: ReadFilters) -> set[str]:
     """The candidates of the namespace the caller sees: a private one needs an
     administrator. None for a narrowed token, which `learnings.list` refuses."""
@@ -89,7 +80,7 @@ async def _documents(org: str, namespace: str, refs: list[str], scope: ReadFilte
 _Read = Callable[[str, str, list[str], ReadFilters], Awaitable[set[str]]]
 # One read a kind of `LOOKUP_KINDS`.
 _READS: dict[str, _Read] = {
-    "conversation": _conversations,
+    "conversation": conversations.readable_threads,
     "learning": _learnings,
     "run": _runs,
     "contrast": _contrasts,

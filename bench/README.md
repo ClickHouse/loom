@@ -614,6 +614,38 @@ flight at the mean cost so far. Captures are posted past the exact-prompt cache,
 repeat runs the model again, and inline, so each reply carries its tokens; with
 `--deferred` the run polls each batch and prices it at the mean.
 
+**Before and after a change.** Two runs of one model at temperature are not comparable
+rate by rate: one item's majority flip moves a rate by 6 to 12.5 points. A change is judged
+by pairing its before and after runs item by item, with the same fixture, model and
+repeats, against servers built from the change's base and its head:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/capture_precision.py --base-url <before> --out /tmp/cp-before.csv
+PYTHONPATH=$PWD .venv/bin/python bench/capture_precision.py --base-url <after> --out /tmp/cp-after.csv
+PYTHONPATH=$PWD .venv/bin/python bench/capture_precision.py --compare /tmp/cp-before.csv /tmp/cp-after.csv [--aa /tmp/cp-aa.csv]
+```
+
+`--compare` starts no server and spends nothing. It reads each item's verdict from the CSV's
+`item_passed` column over the items of `false_rule_rate`, `rule_recall`, `code_recall`,
+`replacement` and `adopted`, and leaves other items to their own thresholds:
+
+- an item in one file only, or with another case, expect or number of repeats, is
+  `incomparable` and fails the gate; with `--aa`, the A/A file is checked against the before
+  file the same way;
+- a regressed item (passed before, fails after) is `noisy` when its before repeats disagree,
+  when the `--aa` run, a second run of the before build planned with the other two, flipped
+  it, or when it is a `tag_decided` item whose after repeats still pass by majority: such an
+  item passes only when every trial does, so its passing before repeats always agree and
+  cannot show noise;
+- a stable regression of a `must_pass` item or of an item in a seeded case fails the gate;
+  any other metric tolerates one stable regression and fails on a second.
+
+It prints one line per flipped item (`<metric> <item> (<case>) before k/n -> after k/n`
+and `blocking`, `tolerated`, `noisy` or `improved`), one line per metric, then
+`paired: pass` or `paired: fail (<reasons>)`, and exits 0 or 1. The after report must also
+hold every threshold and the `must_pass` line, except a line that fails in the before
+report too.
+
 **Growing the fixture.** Every writer delete or revise of a `source:` memory within seven
 days of its capture, and every confirmed miss, becomes a hand-rewritten case with no
 names, hosts or products (`tests/unit/test_public_copy.py` runs over the fixture). A case

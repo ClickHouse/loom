@@ -10,7 +10,9 @@ import pytest
 
 from server.core import ch_params
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
+from server.knowledge.app import conversations as conversations_app
 from server.knowledge.domain import assigned_source
+from server.knowledge.domain.session_reach import NamespaceReach, Reach
 from server.knowledge.store import conversations as conversations_store
 from server.memory.api.models_proposals import MemoryProposalsInput
 from server.memory.app import proposal_sources, proposals, proposals_ops
@@ -21,6 +23,7 @@ from server.tasks.store import runs as runs_store
 from tests.unit.ch_fake import Answer, RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 from tests.unit.proposal_history import no_text_history
+from tests.unit.session_reach_fakes import everyone
 
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -92,6 +95,21 @@ def _installed(monkeypatch: pytest.MonkeyPatch, ch: RecordingCH) -> RecordingCH:
     """`ch` as the client every source read reaches, under the ClickHouse authority."""
     monkeypatch.setattr("server.core.pg.enabled", lambda: False)
     return ch.install(monkeypatch, "server.tasks.app.run")
+
+
+@pytest.fixture(autouse=True)
+def _reach_every_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Session reach over every session, read once a page (counted in `reach_reads`)."""
+    reach_reads.clear()
+
+    async def read(org: str, namespaces: list[str]) -> Reach:
+        reach_reads.append(namespaces)
+        return everyone(*namespaces)
+
+    monkeypatch.setattr(conversations_app, "session_reach", read)
+
+
+reach_reads: list[list[str]] = []
 
 
 @pytest.fixture
@@ -273,6 +291,8 @@ async def test_long_references_are_bound_in_slices(ch: RecordingCH) -> None:
         assert len(bound) > 1 and all(ch_params.fits(part) for part in bound), needle
         # Every id is asked once.
         assert len([x for part in bound for x in part]) == 500, needle
+    # The conversation slices share one read of the caller's session reach.
+    assert reach_reads == [["n"]]
 
 
 async def test_an_unread_source_is_degraded_and_has_no_state(
@@ -363,12 +383,12 @@ _STORED = (
     ddl("learnings_queue"),
     ddl("agent_runs"),
     "INSERT INTO loom.conversations (org, namespace, agent, thread_id, msg_id, role, content,"
-    " user_id, tombstoned_at) VALUES"
-    f" ('o', 'n', 'a', '{_LIVE}', 'm1', 'user', 'hello', 'u', NULL),"
-    f" ('o', 'n', 'a', '{_LIVE}', 'm2', 'user', 'again', 'v', NULL),"
-    f" ('o', 'n', 'a', '{_ERASED}', 'm3', 'user', 'gone', 'u', '2026-01-02 00:00:00'),"
-    f" ('o', 'n', 'a', '{_THEIRS_ONLY}', 'm4', 'user', 'theirs', 'v', NULL),"
-    f" ('o', 'n2', 'a', 't-elsewhere', 'm5', 'user', 'another namespace', 'u', NULL)",
+    " user_id, writer, tombstoned_at) VALUES"
+    f" ('o', 'n', 'a', '{_LIVE}', 'm1', 'user', 'hello', 'u', 'w-me', NULL),"
+    f" ('o', 'n', 'a', '{_LIVE}', 'm2', 'user', 'again', 'v', 'w-them', NULL),"
+    f" ('o', 'n', 'a', '{_ERASED}', 'm3', 'user', 'gone', 'u', 'w-me', '2026-01-02 00:00:00'),"
+    f" ('o', 'n', 'a', '{_THEIRS_ONLY}', 'm4', 'user', 'theirs', 'v', 'w-them', NULL),"
+    f" ('o', 'n2', 'a', 't-elsewhere', 'm5', 'user', 'another namespace', 'u', 'w-me', NULL)",
     "INSERT INTO loom.learnings_queue (org, namespace, candidate_id, memory_key, source_kind,"
     " version) VALUES"
     f" ('o', 'n', '{_ORDINARY}', 'k1', 'review', 1),"
@@ -387,14 +407,18 @@ _STORED = (
 @needs_clickhouse
 async def test_the_three_statements_find_only_what_the_namespace_holds() -> None:
     """Fails when a statement, run on real rows, misses an id the namespace holds, or
-    finds a tombstoned thread, a session whose only run is a curator pass's row, or a
-    row of another namespace."""
+    finds a tombstoned thread, a thread with no turn in the caller's session reach, a
+    session whose only run is a curator pass's row, or a row of another namespace."""
     ch = LocalCH(*_STORED)
     threads = [_LIVE, _ERASED, _THEIRS_ONLY, "t-elsewhere", "t-never"]
-    assert await conversations_store.live_threads("o", "n", threads, ch=ch) == {
-        _LIVE,
-        _THEIRS_ONLY,
-    }
+    live = await conversations_store.live_threads("o", "n", threads, reach=everyone("n"), ch=ch)
+    assert live == {_LIVE, _THEIRS_ONLY}
+    # A namespace that is not the caller's and records nothing: only its own turns' threads.
+    ns = NamespaceReach(
+        "n", everyone=False, own=False, recording=False, not_before_s=0, owner_email=""
+    )
+    mine = Reach(me="w-me", mine=("w-me",), by_ns={"n": ns})
+    assert await conversations_store.live_threads("o", "n", threads, reach=mine, ch=ch) == {_LIVE}
     # The newest version of a candidate's row names its kind.
     candidates = [_ORDINARY, _DRAFT, _ELSEWHERE, _candidate(9)]
     assert await learnings_store.candidate_kinds("o", "n", candidates, ch=ch) == {

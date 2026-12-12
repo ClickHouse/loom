@@ -71,7 +71,12 @@ async def _write_source_evidence(
                 source_resource_id=source_resource_id,
                 # A timestamped message is evidence of that moment, not of the write.
                 observed_at=parse_iso_dt(msg.get("timestamp")) or session_day,
-                metadata={"operation": "memory.set_from_messages", "index": idx},
+                # The turn's msg_id names it in the thread the row's session_id names.
+                metadata={
+                    "operation": "memory.set_from_messages",
+                    "index": idx,
+                    **({"msg_id": msg["msg_id"]} if msg.get("msg_id") else {}),
+                },
                 writer=writer,
             )
             for idx, msg in enumerate(msgs)
