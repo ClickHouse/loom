@@ -16,6 +16,7 @@ pass (a request awaiting `run_pass`, a test) the call is a debug line.
 from __future__ import annotations
 
 import contextvars
+import json
 import logging
 import threading
 from collections.abc import Iterator
@@ -65,6 +66,9 @@ class PassContext:
     # The worker says the pass moved work although a leg failed, so the behind
     # interval applies to a partial pass too (`mark_behind(despite_failures=True)`).
     behind_despite_failures: bool = False
+    # The worker reaches this pass's failed legs again on its own schedule, so a partial
+    # pass waits the interval, not the partial-retry wait (`skip_partial_retry()`).
+    skip_partial_retry: bool = False
     # `code_git_fetch_timeout_s` as the supervisor read it at admission, the value
     # the pass deadline was computed from. A checkout move runs its git steps under
     # it, so an operator raising the setting mid-pass cannot outlast that deadline.
@@ -186,6 +190,18 @@ def resume_cursor() -> str:
     return ctx.resume_cursor if ctx is not None else ""
 
 
+def resume_pair() -> tuple[str, str] | None:
+    """The [org, namespace] cursor the last pass left; None when it left none or a cursor
+    that is not such a pair."""
+    try:
+        cursor = json.loads(resume_cursor() or "[]")
+    except ValueError:
+        return None
+    if not isinstance(cursor, list) or len(cursor) != 2:
+        return None
+    return str(cursor[0]), str(cursor[1])
+
+
 def set_cursor(value: str) -> None:
     """Leave `value` for the next pass to read via `resume_cursor()`. The
     supervisor writes it on this pass's `loom.worker_status` row. Never
@@ -227,6 +243,20 @@ def mark_behind(*, despite_failures: bool = False) -> None:
             return
         ctx.behind = True
         ctx.behind_despite_failures = despite_failures
+    except Exception:  # noqa: BLE001 — a pass hook never raises into the pass
+        pass
+
+
+def skip_partial_retry() -> None:
+    """Say this pass's failed legs need no sooner pass: the worker reaches them again on
+    its own schedule, so the supervisor waits the interval instead of the partial-retry
+    wait. Never raises; a call outside a supervised pass is a debug line."""
+    try:
+        ctx = _current.get()
+        if ctx is None:
+            log.debug("pass_context.skip_partial_retry outside a supervised pass")
+            return
+        ctx.skip_partial_retry = True
     except Exception:  # noqa: BLE001 — a pass hook never raises into the pass
         pass
 

@@ -7,6 +7,7 @@ acyclic.
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from typing import Any
 
 from server.core.ch import get_client, sequential_reads
@@ -80,27 +81,8 @@ async def _write_source_evidence(
     return [row.evidence_id for row in rows]
 
 
-async def _link_written_memories_to_evidence(
-    input: Any,
-    memory_keys: list[str],
-    evidence_ids: list[str],
-    *,
-    evidence_ids_by_memory_key: dict[str, list[str]] | None = None,
-    evidence_refs_by_memory_key: dict[str, list[tuple[str, int, int]]] | None = None,
-    evidence_scope_by_memory_key: dict[str, str] | None = None,
-) -> int:
-    """Best-effort source links from written memories to evidence rows.
-
-    ``evidence_scope_by_memory_key`` (from `_scoped_evidence_refs`) labels
-    how each memory's refs were found; it selects the ``support_type`` the
-    link rows are written under: ``extracted_from`` when the extractor cited
-    the message, ``lexical_support`` when the server picked the best-matching
-    message, ``window`` when nothing matched and the whole window is linked.
-    """
-
-    if not memory_keys or not evidence_ids:
-        return 0
-    ch = get_client()
+async def _written_links(ch: Any, input: Any, memory_keys: list[str]) -> list[tuple[str, str]]:
+    """(memory_key, memory_id) of each of `memory_keys` this request's identity wrote."""
     # The rows were inserted moments ago by this request. On shared-storage replicas a plain
     # read can land on a replica that has not seen them yet and return nothing, silently
     # linking nothing (22% of the facts of a whole-session conversation re-ingest ended up with
@@ -145,6 +127,37 @@ async def _link_written_memories_to_evidence(
         record_drop(
             input.org, input.namespace, "evidence.link", "unresolved_after_write", n=len(missing)
         )
+    return links
+
+
+async def _link_written_memories_to_evidence(
+    input: Any,
+    memory_keys: list[str],
+    evidence_ids: list[str],
+    *,
+    evidence_ids_by_memory_key: dict[str, list[str]] | None = None,
+    evidence_refs_by_memory_key: dict[str, list[tuple[str, int, int]]] | None = None,
+    evidence_scope_by_memory_key: dict[str, str] | None = None,
+    known_links: Sequence[tuple[str, str]] = (),
+) -> int:
+    """Best-effort source links from written memories to evidence rows.
+
+    ``evidence_scope_by_memory_key`` (from `_scoped_evidence_refs`) labels
+    how each memory's refs were found; it selects the ``support_type`` the
+    link rows are written under: ``extracted_from`` when the extractor cited
+    the message, ``lexical_support`` when the server picked the best-matching
+    message, ``window`` when nothing matched and the whole window is linked.
+
+    ``known_links`` are ``(memory_key, memory_id)`` pairs linked as they are: the
+    memories this request adopted, which belong to another session, so the
+    identity-scoped read below cannot find them.
+    """
+
+    if not (memory_keys or known_links) or not evidence_ids:
+        return 0
+    ch = get_client()
+    links = await _written_links(ch, input, memory_keys) if memory_keys else []
+    links += known_links
     from server.memory.app.evidence import link_belief_sources
 
     if evidence_refs_by_memory_key:

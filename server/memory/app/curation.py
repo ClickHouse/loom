@@ -582,6 +582,13 @@ async def handle_memory_history(input: MemoryHistoryInput) -> MemoryHistoryOutpu
     )
 
 
+# When a timeline row happened: its stated start, else its write, except that a fact
+# that ended before it was written, with no start, happened at its end.
+_EVENT_AT = (
+    "if(valid_at IS NULL AND valid_to < created_at, valid_to, coalesce(valid_at, created_at))"
+)
+
+
 async def fetch_timeline(
     *,
     org: str,
@@ -596,10 +603,10 @@ async def fetch_timeline(
     scope: ReadFilters,
     ch: CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """CH query behind `memory.timeline`. Returns raw rows ordered by
-    `coalesce(valid_at, created_at)` (valid-time only); `since`/`until` filter on
-    the same coalesce. Serves what every other read serves: deleted, expired and
-    retired (superseded, duplicate, proposed, rejected) rows are left out.
+    """CH query behind `memory.timeline`. Returns raw rows ordered by when each
+    happened (`_EVENT_AT`); `since`/`until` filter on the same time. Serves what
+    every other read serves: deleted, expired and retired (superseded, duplicate,
+    proposed, rejected) rows are left out.
 
     No scope check here — the empty-filter refusal lives in the wire handler;
     an all-empty scope yields an unscoped query the caller must not make.
@@ -634,10 +641,10 @@ async def fetch_timeline(
         where_clauses.append("startsWith(memory_key, {prefix:String})")
         params["prefix"] = memory_key_prefix
     if since is not None:
-        where_clauses.append("coalesce(valid_at, created_at) >= {since:DateTime}")
+        where_clauses.append(f"{_EVENT_AT} >= {{since:DateTime}}")
         params["since"] = since
     if until is not None:
-        where_clauses.append("coalesce(valid_at, created_at) <= {until:DateTime}")
+        where_clauses.append(f"{_EVENT_AT} <= {{until:DateTime}}")
         params["until"] = until
 
     order_dir = "DESC" if order == "desc" else "ASC"
@@ -655,7 +662,7 @@ async def fetch_timeline(
     -- created_at is second-precision; tie-break by version (nanosecond write
     -- order) so same-second events still order by when they happened, not by
     -- memory_key alphabetically.
-    ORDER BY coalesce(valid_at, created_at) {order_dir}, version {order_dir}
+    ORDER BY {_EVENT_AT} {order_dir}, version {order_dir}
     LIMIT {{lim:UInt32}}
     """
     return await ch.query_all(sql, params=params)

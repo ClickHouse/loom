@@ -93,6 +93,7 @@ async def mirror_status_to_embeddings(
     strict: bool = False,
     judged: bool = False,
     sequential: bool = False,
+    carry: tuple[str, ...] = (),
 ) -> int:
     """Re-emit each identity's live vector rows with its memory row's `status` (and
     `invalid_at`, and `tombstoned_at` for a tombstone), at the memory row's `version`, or
@@ -101,6 +102,9 @@ async def mirror_status_to_embeddings(
     identities, each with its own status. Returns the rows re-emitted (with `dry_run`,
     the rows it would). Never raises, unless `strict`. `sequential` reads the vector
     rows sequentially consistent, so a vector row written just before is found.
+
+    `carry` names more columns copied from the memory row (a decision's `tags`): a vector
+    whose carried column differs is re-emitted even when its status is mirrored already.
 
     `judged` (a verdict reached after the write): only the vectors of the memory row's
     `content_sha256` are copied, at a version drawn before a sequential read, so a
@@ -119,7 +123,10 @@ async def mirror_status_to_embeddings(
             str(m.get("session_id") or "-"),
             str(m.get("memory_key") or ""),
         )
-        overrides: dict[str, Any] = {"status": m.get("status")}
+        overrides: dict[str, Any] = {
+            "status": m.get("status"),
+            **{column: m.get(column) for column in carry},
+        }
         # A served head's None is its value too: a vector served again loses the end a
         # retirement stamped on it.
         if m.get("invalid_at") is not None or (
@@ -160,6 +167,7 @@ async def mirror_status_to_embeddings(
                 str(r.get("status") or "") == str(want["status"])
                 and "tombstoned_at" not in want
                 and ("invalid_at" not in want or r.get("invalid_at") == want["invalid_at"])
+                and all(r.get(column) == want[column] for column in carry)
             ):
                 continue  # not asked for, or already mirrored
             row = _copy_row(r, want)
