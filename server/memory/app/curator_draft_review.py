@@ -22,7 +22,8 @@ from server.knowledge.domain import citation_pointer
 from server.memory.api.models_crud import MemorySetInput, MemorySetOutput
 from server.memory.api.models_learnings import LearningsReviewInput
 from server.memory.app.provenance import deciding_actor
-from server.memory.domain.definitions import CURATOR_DRAFT_MIGRATION
+from server.memory.domain import curator
+from server.memory.domain.definitions import CURATOR_DRAFT_KIND, CURATOR_DRAFT_MIGRATION
 from server.memory.domain.grounding import CITED
 from server.tasks.domain.session_runs import PASS_AGENT
 
@@ -77,6 +78,15 @@ def pointer(row: dict[str, Any]) -> dict[str, Any] | None:
     except (ValueError, TypeError):
         return None
     return parsed if isinstance(parsed, dict) else None
+
+
+def report_of(row: dict[str, Any]) -> str:
+    """The id of the problem report a curator's draft answers, as its candidate stores
+    it; '' for a draft that answers a repeated question and for any other candidate. No
+    report is read: the id stands when the report is closed or gone."""
+    if row.get("source_kind") != CURATOR_DRAFT_KIND:
+        return ""
+    return curator.report_of(str(row.get("source_resource_id") or ""))
 
 
 def refuse_other_decision(input: LearningsReviewInput, row: dict[str, Any]) -> None:

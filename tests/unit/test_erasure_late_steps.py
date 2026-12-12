@@ -431,9 +431,10 @@ def test_a_purge_turns_the_conversation_tombstones_into_deletes() -> None:
     with erasure_mutations.purge_scope(True):
         asyncio.run(ledger_steps.tombstone_conversations_by_namespace("o", ["a"], ch=ch))
     assert all("DELETE" in sql and "tombstoned_at IS NULL" not in sql for sql, _ in ch.commands)
-    # conversation_embeddings is on the lightweight list: DELETE FROM, not ALTER
-    lw = [sql for sql, _ in ch.commands if sql.lstrip().startswith("DELETE FROM")]
-    assert len(lw) == 1 and "loom.conversation_embeddings" in lw[0]
+    # conversations and conversation_embeddings are on the lightweight list: DELETE FROM,
+    # not ALTER
+    lw = [sql.split()[2] for sql, _ in ch.commands if sql.lstrip().startswith("DELETE FROM")]
+    assert sorted(lw) == ["loom.conversation_embeddings", "loom.conversations"]
 
 
 def test_the_sagas_run_every_late_step_in_the_scope_that_owns_it() -> None:

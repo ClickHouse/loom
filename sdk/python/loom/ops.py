@@ -12153,7 +12153,7 @@ class ErasureListRow(TypedDict, total=False):
 
 class ErasureRequestInput(TypedDict, total=False):
     org: Required[str]
-    scope_type: Required[Literal["user_id", "namespace", "namespace_list"]]
+    scope_type: Required[Literal["user_id", "namespace", "namespace_list", "session"]]
     scope_value: Required[str]
     requester: Required[str]
     urgency: NotRequired[Literal["normal", "urgent"]]
@@ -12163,7 +12163,7 @@ class ErasureRequestInput(TypedDict, total=False):
 
 class ErasureRequestBody(TypedDict, total=False):
     org: NotRequired[str]
-    scope_type: Required[Literal["user_id", "namespace", "namespace_list"]]
+    scope_type: Required[Literal["user_id", "namespace", "namespace_list", "session"]]
     scope_value: Required[str]
     requester: Required[str]
     urgency: NotRequired[Literal["normal", "urgent"]]
@@ -16025,6 +16025,7 @@ class KnowledgeSourceWorker(TypedDict, total=False):
     status: NotRequired[Optional[str]]
     last_synced_at: NotRequired[Optional[str]]
     requested_at: NotRequired[Optional[str]]
+    hinted_at: NotRequired[Optional[str]]
     resources: NotRequired[Optional[list[str]]]
     source_id: NotRequired[Optional[str]]
     team_access: NotRequired[Optional[bool]]
@@ -17666,6 +17667,7 @@ class LearningsReviewOutput(TypedDict, total=False):
     promoted_to_knowledge: NotRequired[bool]
     knowledge_source_uri: NotRequired[str]
     decided_at: Required[str]  # date-time as ISO-8601 text
+    report_id: NotRequired[str]
 
 
 class MemoryAgentsListInput(TypedDict, total=False):
@@ -20452,6 +20454,7 @@ class MemoryInstructionsPlanInput(TypedDict, total=False):
     memory_ids: NotRequired[list[str]]
     limit: NotRequired[int]
     count_only: NotRequired[bool]
+    offer_shown_at: NotRequired[int]
     user_id: NotRequired[str]
 
 
@@ -20474,6 +20477,7 @@ class MemoryInstructionsPlanBody(TypedDict, total=False):
     memory_ids: NotRequired[list[str]]
     limit: NotRequired[int]
     count_only: NotRequired[bool]
+    offer_shown_at: NotRequired[int]
     user_id: NotRequired[str]
 
 

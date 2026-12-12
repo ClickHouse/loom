@@ -207,8 +207,8 @@ async def _list(ch: _ListCH) -> str:
     sql, params = ch.calls[-1]
     if "nslist" in params:
         return f"ns:{params['nslist']}"
-    # The wildcard view adds the bare term; NOT_ONLY_RESERVED names it inside a NOT.
-    return "ns:*" if " AND scope_type = 'namespace'" in sql else "org"
+    # The wildcard view adds the namespace term; NOT_ONLY_RESERVED names it inside a NOT.
+    return "ns:*" if " AND (scope_type = 'namespace'" in sql else "org"
 
 
 # A namespace erasure needs admin on the target; user_id and namespace_list
@@ -482,3 +482,88 @@ async def test_a_scoped_platform_admin_token_neither_names_nor_reads_a_mirror_s_
     assert await _status("mirror", monkeypatch) == "hidden"
     # Its list is its own namespaces' sagas, and that list holds no mirror.
     assert await _list(world) == "ns:['A']"
+
+
+def _session(namespace: str) -> str:
+    return json.dumps({"namespace": namespace, "session_id": "s1"}, sort_keys=True)
+
+
+async def test_a_session_erasure_needs_admin_on_its_namespace(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def _fleet_ready(*a: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(handlers.machines, "fleet_at", _fleet_ready)
+
+    async def request(who: str, namespace: str) -> str:
+        set_current_auth(PRINCIPALS[who])
+        return await _outcome(
+            handlers.handle_erasure_request(
+                ErasureRequestInput(
+                    org="o", scope_type="session", scope_value=_session(namespace), requester="r"
+                )
+            )
+        )
+
+    assert await request("admin", "A") == "ok"
+    assert await request("scoped", "A") == "ok"
+    assert await request("org_admin", "B") == "ok"
+    assert await request("admin", "B") == "403"
+    assert await request("writer", "A") == "403"
+
+
+async def test_a_session_erasure_waits_for_every_replica_to_know_the_scope(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def _fleet_behind(*a: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(handlers.machines, "fleet_at", _fleet_behind)
+    set_current_auth(PRINCIPALS["admin"])
+    with pytest.raises(LoomServerError) as refused:
+        await handlers.handle_erasure_request(
+            ErasureRequestInput(
+                org="o", scope_type="session", scope_value=_session("A"), requester="r"
+            )
+        )
+    assert refused.value.status_code == 503
+
+
+async def test_status_of_session_saga_requester_or_namespace_admin(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The requester reads its own session delete while it may read the namespace, and so
+    does an admin of the namespace; a flat member of the org and an org admin without a
+    restricted namespace's grant are answered as for an unknown id."""
+
+    async def _restricted(org: str, namespace: str) -> bool:
+        return namespace == "R"
+
+    monkeypatch.setattr(authz, "may_be_restricted", _restricted)
+
+    async def status(who: str, namespace: str, requester: str) -> str:
+        async def _row(erasure_id: str) -> dict[str, Any]:
+            return {
+                "id": erasure_id,
+                "org": "o",
+                "scope_type": "session",
+                "scope_value": _session(namespace),
+                "requester": requester,
+                "status": "completed",
+                "current_step": 3,
+                "requested_at": None,
+                "completed_at": None,
+                "failure_reason": "",
+            }
+
+        monkeypatch.setattr(erasure_ledger, "fetch_request_status", _row)
+        set_current_auth(PRINCIPALS[who])
+        out = await handlers.handle_erasure_status(ErasureStatusInput(erasure_id="e1"))
+        return "ok" if out.found else "hidden"
+
+    assert await status("viewer", "A", "human:alice") == "ok"  # the requester
+    assert await status("admin", "A", "human:bob") == "ok"  # the namespace's admin
+    assert await status("writer", "A", "human:bob") == "hidden"  # a member, not the requester
+    assert await status("org_admin", "R", "human:bob") == "hidden"  # no grant on R
+    assert await status("viewer", "B", "human:alice") == "hidden"  # requester, no longer a reader

@@ -6357,6 +6357,7 @@ type InstructionsPlanInput struct {
 	MemoryIds          *[]string          `json:"memory_ids,omitempty"`
 	Limit              *int64             `json:"limit,omitempty"`
 	CountOnly          *bool              `json:"count_only,omitempty"`
+	OfferShownAt       *int64             `json:"offer_shown_at,omitempty"`
 	UserID             *string            `json:"user_id,omitempty"`
 }
 
@@ -8058,6 +8059,7 @@ type KnowledgeSourceWorker struct {
 	Status               Optional[string]   `json:"status,omitempty"`
 	LastSyncedAt         Optional[string]   `json:"last_synced_at,omitempty"`
 	RequestedAt          Optional[string]   `json:"requested_at,omitempty"`
+	HintedAt             Optional[string]   `json:"hinted_at,omitempty"`
 	Resources            Optional[[]string] `json:"resources,omitempty"`
 	SourceID             Optional[string]   `json:"source_id,omitempty"`
 	TeamAccess           Optional[bool]     `json:"team_access,omitempty"`
@@ -8704,6 +8706,7 @@ type LearningsReviewOutput struct {
 	PromotedToKnowledge *bool              `json:"promoted_to_knowledge,omitempty"`
 	KnowledgeSourceURI  *string            `json:"knowledge_source_uri,omitempty"`
 	DecidedAt           string             `json:"decided_at"`
+	ReportID            *string            `json:"report_id,omitempty"`
 }
 
 // LineageAuditEvent is a model used by Loom operations.

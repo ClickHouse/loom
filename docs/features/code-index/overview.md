@@ -150,12 +150,13 @@ still gets file-level impact.
 | Jsonnet (`.jsonnet`, `.libsonnet`)                                                     | yes                   | calls, imports                                                                | —                 |
 | Lua (`.lua`)                                                                           | yes                   | calls, `require` includes                                                     | —                 |
 | Ruby (`.rb`, `.rake`, `.gemspec`, `Gemfile`, `Rakefile`)                               | yes                   | calls, `require` includes, inherits (superclasses, mixins); SQL islands       | —                 |
+| C# (`.cs`)                                                                             | yes                   | calls (including `new`), inherits (base lists); no import edges               | —                 |
 | GraphQL schemas (`.graphql`, `.gql`)                                                   | yes                   | type uses, inherits (`implements`)                                            | —                 |
 | TLA+ (`.tla`, TLC configs), CMake (`CMakeLists.txt`, `.cmake`)                         | yes                   | includes; TLA+ operators; the CMake link graph                                | —                 |
 | Markdown and docs (`.md`, `.mdc`, `.mdx`, `.rst`, `.html`, `.htm`)                     | sections (`.md` only) | relative links, backticked names as `reads` to the code                       | —                 |
 | SQL (`.sql`)                                                                           | with a switch         | table references, with statement records on                                   | —                 |
 | Host files (Dockerfile, Makefile, Jenkinsfile, CI YAML)                                | with a switch         | invoked scripts                                                               | —                 |
-| Other source languages (C#, PHP, Kotlin, Swift, Scala, Dart, Elixir, Zig, Clojure, …)  | no                    | text search only: chunked for search and grep                                 | —                 |
+| Other source languages (PHP, Kotlin, Swift, Scala, Dart, Elixir, Zig, Clojure, …)      | no                    | text search only: chunked for search and grep                                 | —                 |
 | Config, CSS and other text files                                                       | no                    | none; chunked for search and grep only                                        | —                 |
 
 Switches (all need a `loom code backfill --paths-file` of the affected tree when turned
@@ -176,12 +177,16 @@ symbol or caller does. A language read as text before this build parsed it is li
 "(not re-read yet)", and its `next_step` is the command that re-reads it. Adding a
 language: [adding language support](../../development/adding-language-support.md).
 
+A C# `using` names a namespace, not a file, so the lane records no import edges. A C#
+partial class is one symbol per file that declares it, and each holds only the members
+its own file declares.
+
 **After upgrading** to a build with a new language lane, files indexed before the lane
 existed stay text until re-read. Run
 `loom code backfill --org <org> --namespace <ns> --languages <lane> --embed` once per
 namespace (an operator command,
-[code index operations](../../operations/code-index-operations.md));
-`code.coverage` names each language not re-read yet.
+[code index operations](../../operations/code-index-operations.md)), for C#
+`--languages csharp`; `code.coverage` names each language not re-read yet.
 
 ## How an agent uses it
 
@@ -216,9 +221,15 @@ Clients:
 
 - The Claude Code and Codex plugins ([claude-code.md](../integrations/claude-code.md),
   [codex.md](../integrations/codex.md)) resolve the checkout's remote to its code
-  namespace, send `X-Loom-Code-Scope: <org>/<namespace>`, list `?toolset=coding`, and
-  redirect whole-file reads and tree-wide greps in an indexed checkout to these ops.
-  Files the session modified are read locally.
+  namespace, send `X-Loom-Code-Scope: <org>/<namespace>` and list `?toolset=coding`.
+  In an indexed checkout their code hook, by default, refuses two kinds of call with
+  the index's answer: a whole-file read of a file over 800 lines, with the file's
+  declarations, and a one-file grep for a symbol, with its definition, once per symbol
+  per session; targeted reads, tree-wide greps, files with uncommitted changes or that
+  git does not track, and any call the index does not answer in full run locally. With
+  `LOOM_SHUNT_READ_CAP` set, a ranged read longer than the cap is refused with the
+  declarations in its span, at most twice per file per session. The index holds merged
+  commits, never uncommitted or unpushed work.
 - The `loom-code` skill (`skills/loom-code/SKILL.md`) is the routing guide for other
   Agent-Skills clients.
 - The [grep shim](../integrations/grep-shim.md) annotates `grep` / `rg` output with each

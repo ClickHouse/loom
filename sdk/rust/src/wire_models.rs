@@ -24754,6 +24754,8 @@ pub enum ErasureRequestInputScopeType {
     Namespace,
     #[serde(rename = "namespace_list")]
     NamespaceList,
+    #[serde(rename = "session")]
+    Session,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -35534,6 +35536,8 @@ pub struct KnowledgeSourceWorker {
     pub last_synced_at: Option<String>,
     #[serde(default = "default_knowledge_source_worker_requested_at")]
     pub requested_at: Option<String>,
+    #[serde(default = "default_knowledge_source_worker_hinted_at")]
+    pub hinted_at: Option<String>,
     #[serde(default = "default_knowledge_source_worker_resources")]
     pub resources: Option<Vec<String>>,
     #[serde(default = "default_knowledge_source_worker_source_id")]
@@ -40752,6 +40756,8 @@ pub struct LearningsReviewOutput {
     #[serde(default = "default_learnings_review_output_knowledge_source_uri")]
     pub knowledge_source_uri: String,
     pub decided_at: String,
+    #[serde(default = "default_learnings_review_output_report_id")]
+    pub report_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -50339,6 +50345,12 @@ pub struct InstructionsPlanInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub offer_shown_at: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub user_id: Option<String>,
 }
 impl InstructionsPlanInput {
@@ -50355,6 +50367,7 @@ impl InstructionsPlanInput {
             memory_ids: None,
             limit: None,
             count_only: None,
+            offer_shown_at: None,
             user_id: None,
         }
     }
@@ -50399,6 +50412,10 @@ impl InstructionsPlanInput {
     }
     pub fn count_only(mut self, count_only: bool) -> Self {
         self.count_only = Some(count_only);
+        self
+    }
+    pub fn offer_shown_at(mut self, offer_shown_at: impl Into<Integer>) -> Self {
+        self.offer_shown_at = Some(offer_shown_at.into());
         self
     }
     pub fn user_id(mut self, user_id: impl Into<String>) -> Self {
@@ -85757,6 +85774,9 @@ fn default_knowledge_source_worker_last_synced_at() -> Option<String> {
 fn default_knowledge_source_worker_requested_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_source_worker_hinted_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_source_worker_resources() -> Option<Vec<String>> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -86449,6 +86469,9 @@ fn default_learnings_review_output_promoted_to_knowledge() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
 fn default_learnings_review_output_knowledge_source_uri() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_learnings_review_output_report_id() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_aggregate_row_group() -> std::collections::HashMap<String, String> {

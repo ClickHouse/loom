@@ -30,6 +30,9 @@ import { resetNamespaceRoleCache } from "./lib/namespaceRole";
 import { invalidateShared } from "./lib/sharedReads";
 import { claimsFromToken } from "./lib/boot";
 
+// Each case boots the whole App, some twice: slower than a unit test on a loaded runner.
+vi.setConfig({ testTimeout: 30_000 });
+
 const ORG = "acme";
 const NS = "team";
 const GENERIC = {
@@ -1571,7 +1574,12 @@ describe("login link", () => {
     window.history.replaceState(null, "", `/settings#token=${mallory}`);
     render(<App />);
     fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
-    await settle();
+    // Boot goes on behind a lazy import: wait for its request with the held token.
+    await until(() =>
+      vi
+        .mocked(fetch)
+        .mock.calls.some(([, init]) => new Headers(init?.headers).get("Authorization") === `Bearer ${alice}`),
+    );
     expect(stored).toEqual([]);
     expect(screen.queryByRole("button", { name: "Sign in as mallory" })).toBeNull();
     // The link's token was only asked about; boot went on with the token the browser held.
@@ -1854,8 +1862,7 @@ describe("login link", () => {
   });
 });
 
-// Each case boots the whole App, some twice: slower than a unit test on a loaded runner.
-describe("a refused token", { timeout: 30_000 }, () => {
+describe("a refused token", () => {
   let refuse = false;
   let refuseListMine = false;
   // whoami alone refuses (any token but `fresh`); counted.

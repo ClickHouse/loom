@@ -346,6 +346,26 @@ def test_a_citation_check_records_its_verdict_and_reason_counts() -> None:
     assert "out_reason_counts" not in project_result(all_found)
 
 
+def test_instructions_plan_offer_args_kept() -> None:
+    """A plan's ledger row says whether it only counted rules and when the plugin last
+    printed the offer, so offer → plan conversion is one query; the files, the remote
+    URL and the target stay off the row."""
+    out = project_args(
+        {
+            "org": "o",
+            "count_only": True,
+            "offer_shown_at": 1765500000,
+            "files": [{"path": "AGENTS.md", "text": "PGPASSWORD=x"}],
+            "repo": "https://u:t@github.com/o/r.git",
+            "target_path": "AGENTS.md",
+            "limit": 10,
+        }
+    )
+    assert out["count_only"] == "true"
+    assert out["offer_shown_at"] == "1765500000"
+    assert not {"files", "repo", "target_path", "org"} & set(out), out
+
+
 def test_a_citation_checks_quotes_are_digested_never_stored() -> None:
     raw = _citation_check_args()
     row = project_args(raw)

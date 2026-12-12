@@ -3549,7 +3549,7 @@ export interface ErasureListOutput {
 
 export interface ErasureRequestInput {
   org: string;
-  scope_type: "user_id" | "namespace" | "namespace_list";
+  scope_type: "user_id" | "namespace" | "namespace_list" | "session";
   scope_value: string;
   /** email or service account that requested the erasure */
   requester: string;
@@ -6424,6 +6424,7 @@ export interface KnowledgeSourceWorker {
   status?: string | null;
   last_synced_at?: string | null;
   requested_at?: string | null;
+  hinted_at?: string | null;
   resources?: string[] | null;
   source_id?: string | null;
   team_access?: boolean | null;
@@ -7774,6 +7775,8 @@ export interface LearningsReviewOutput {
   promoted_to_knowledge?: boolean;
   knowledge_source_uri?: string;
   decided_at: string; // date-time
+  /** For an accepted `curator_draft` whose source is a problem report: the report's id. Resolve the report with `knowledge.reports.update`, `action` `resolve`, `reso */
+  report_id?: string;
 }
 
 export interface MemoryAgentsListInput {
@@ -9752,6 +9755,7 @@ export interface MemoryInstructionsPlanInput {
   memory_ids?: string[];
   limit?: number;
   count_only?: boolean;
+  offer_shown_at?: number;
   user_id?: string;
 }
 
