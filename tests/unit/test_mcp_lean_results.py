@@ -6,9 +6,11 @@ import copy
 import inspect
 import json
 import re
+from datetime import datetime
 
 from server.memory.api.models_loom_search import SearchOutput
 from server.memory.domain.use_guidance import guidance_for_row
+from server.operations import read_projection
 from server.transport import mcp_call, mcp_outcome, mcp_tools
 from server.transport.lean_results import (
     DIAGNOSTIC_KEYS,
@@ -555,3 +557,35 @@ def test_a_time_field_with_no_scope_named_searches_one_namespace_over_mcp() -> N
         arguments = {"query": "q", **fields}
         coerce_search_arguments(arguments)
         assert arguments["namespace_scope"] == scope, fields
+
+
+def test_stage_kept_only_when_undecided() -> None:
+    decided = {"memory_key": "a", "said_by": "user", "stage": "decided", "value": "x"}
+    undecided = {"memory_key": "b", "said_by": "assistant", "stage": "undecided", "value": "y"}
+    assert lean(decided) == {"memory_key": "a", "value": "x"}
+    assert lean(undecided) == undecided
+    # a payload with `stage` and no `said_by` is some other object's stage
+    other = {"name": "build", "stage": "decided"}
+    assert lean(other) == other
+
+
+def test_a_projected_list_entry_sends_no_stage_for_a_decided_row() -> None:
+    """Fails when a memory.list entry projected by `fields` keeps the `stage` of a decided
+    row on MCP: the entry carries `said_by` beside it, unnamed, so both are dropped."""
+    from server.memory.api.models_crud import MemoryListOutput, _MemoryListEntry
+
+    entry = _MemoryListEntry(
+        memory_key="ci_cache",
+        memory_type="preference",
+        confidence=1.0,
+        version=1,
+        created_at=datetime(2026, 9, 1),
+        tags=["source:claude-code", "source_role:user"],
+        value="Pin exact versions",
+    )
+    entry._projection = read_projection.resolve(
+        _MemoryListEntry, ["value"], always=read_projection.LIST_ENTRY_ALWAYS
+    )
+    payload = MemoryListOutput(entries=[entry], truncated=False).model_dump(mode="json")
+    assert payload["entries"][0]["stage"] == "decided"
+    assert lean(payload)["entries"] == [{"memory_key": "ci_cache", "value": "Pin exact versions"}]

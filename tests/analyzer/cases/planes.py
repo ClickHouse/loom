@@ -535,12 +535,27 @@ def _memory_ops_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
 
 async def _conversations(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
+    from server.knowledge.domain.session_reach import NamespaceReach, Reach
     from server.knowledge.store import conversations as R
 
     f = c["filters"]
+    # A shared namespace with recording off, with a retention window when filtered.
+    reach = Reach(
+        me="human:a@x.io",
+        mine=("human:a@x.io",),
+        by_ns={NS: NamespaceReach(NS, False, False, False, 1_700_000_000 if f else 0, "")},
+    )
+    await R.session_reach_rows(ORG, [NS], ch=ch)
     await R.fetch_thread(ORG, NS, AGENT, "t1", ch=ch)
     await R.list_thread(
-        ORG, NS, AGENT, "t1", run_id="r1" if f else None, after=(_DT, "m1") if f else None, ch=ch
+        ORG,
+        NS,
+        AGENT,
+        "t1",
+        run_id="r1" if f else None,
+        after=(_DT, "m1") if f else None,
+        reach=reach,
+        ch=ch,
     )
     await R.search_substring(
         ORG,
@@ -551,13 +566,14 @@ async def _conversations(ch: RecordingCH, c: dict[str, Any]) -> None:
         thread_id="t1" if f else None,
         role="user" if f else None,
         run_id="r1" if f else None,
+        reach=reach,
         ch=ch,
     )
-    await R.count_thread_msgs(ORG, NS, AGENT, "t1", ch=ch)
+    await R.count_thread_msgs(ORG, NS, AGENT, "t1", reach=reach, ch=ch)
     # Saved-message search under a token pinned to one user.
     pinned = ReadFilters(scope="own_user", user_id="u1", session_id=None)
     await R.search_substring(
-        ORG, NS, AGENT, "deploy", scope=pinned, user_id="u1", saved_only=f, ch=ch
+        ORG, NS, AGENT, "deploy", scope=pinned, user_id="u1", saved_only=f, reach=reach, ch=ch
     )
     await R.message_exists(ORG, NS, AGENT, "t1", "m1", live_only=f, ch=ch)
     await R.message_state(ORG, NS, AGENT, "t1", "m1", user_id="u1", ch=ch)
@@ -583,6 +599,7 @@ async def _conversations(ch: RecordingCH, c: dict[str, Any]) -> None:
         user_id="u1",
         conversation_id="t1" if f else None,
         role="user" if f else None,
+        reach=reach,
         ch=ch,
     )
     await R.saved_message_ids(
@@ -1150,6 +1167,11 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
     scoped = dict(_peer)
     await CF._peer_rows_joined(ch, scoped, scope_and(one_user, scoped, "m"))
     await CF._foreign_pinned_rows(ch, dict(_peer), one_user)
+    # A move's destination write: the same reads, the key it renames left out.
+    renamed = {**_peer, "renamed_key": "k0"}
+    await CF.nearest_peer_rows(ch, dict(renamed))
+    await CF._peer_rows_joined(ch, renamed, conflict_candidates.not_renamed_key(renamed, "m"))
+    await CF._foreign_pinned_rows(ch, dict(renamed), one_user)
     await CF.check_against_shared(
         org=ORG, namespace=NS, target_key="k1", memory_type="preference", embedding=SMALL_VEC
     )
@@ -1579,6 +1601,7 @@ async def _invites_repo(ch: RecordingCH, c: dict[str, Any]) -> None:
     await namespaces_repo.holds_login_email(ORG, "a@example.com", ch=ch)
     await namespaces_repo.active_kind(ORG, NS, ch=ch)
     await namespaces_repo.login_emails(ORG, ["ann", "bea"], ch=ch)
+    await namespaces_repo.logging_ever_set(ORG, NS, ch=ch)
 
 
 async def _mentor_evidence(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1709,7 +1732,9 @@ async def _facts_source_status(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
 
 
-async def _facts_pair_support(ch: RecordingCH, c: dict[str, Any]) -> None:
+async def _facts_pair_support(
+    ch: RecordingCH, c: dict[str, Any], *, windowed: bool = False
+) -> None:
     """A hop of `facts.traverse` and a frontier of `facts.path` over co-occurrence pairs
     in a namespace the relink pass has gone past: each pair is tested against the rows
     its links name by their sort key, now and at a past time, under each ranking of a
@@ -1736,13 +1761,21 @@ async def _facts_pair_support(ch: RecordingCH, c: dict[str, Any]) -> None:
                 rank_by=rank_by,
                 supported=True,
                 past=past,
+                windowed=windowed,
             )
             await ch.query_all(hop, params={**at, "visited": ["alice"]})
         edges = _edge_set_sql(
             typed=False, relation_predicate="", validity_predicate=validity, open_ended=past
         )
-        frontier = _path_frontier_sql(edges, supported=True, past=past)
+        frontier = _path_frontier_sql(edges, supported=True, past=past, windowed=windowed)
         await ch.query_all(frontier, params=at)
+
+
+async def _facts_pair_support_windowed(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The same hop and frontier as a walk and a path send them first: only each
+    parent's first pairs in rank order are tested, and a row says when that may not be
+    the answer of the statements above."""
+    await _facts_pair_support(ch, c, windowed=True)
 
 
 async def _live_triple_holders(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1986,6 +2019,7 @@ async def _curator_question_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     await gaps.latest_gaps(ORG, NS, limit=20, ch=ch)
     await gaps.namespaces_to_build(7, 10, refused=["held"], ch=ch)
+    await gaps.namespaces_to_build(7, 10, refused=["held"], last=["off"], ch=ch)
     await documents.shared_document_exists(ORG, NS, ch=ch)
     query = HybridSearchQuery(
         org=ORG,
@@ -2403,6 +2437,14 @@ def cases() -> list[Case]:
     out.append(Case("facts_source_status", "server.memory.app.facts", _facts_source_status, {}))
     out.append(
         Case("facts_pair_support", "server.memory.store.fact_graph", _facts_pair_support, {})
+    )
+    out.append(
+        Case(
+            "facts_pair_support_windowed",
+            "server.memory.store.fact_graph",
+            _facts_pair_support_windowed,
+            {},
+        )
     )
     out.extend(
         [

@@ -1184,6 +1184,9 @@ type DemonstrationRow = wire.DemonstrationRow
 // DigestRow is a model used by Loom operations.
 type DigestRow = wire.DigestRow
 
+// DocumentChecksHeld is a model used by Loom operations.
+type DocumentChecksHeld = wire.DocumentChecksHeld
+
 // DocumentChunks is a model used by Loom operations.
 type DocumentChunks = wire.DocumentChunks
 
@@ -1547,6 +1550,18 @@ type InstanceTransferListInput = wire.InstanceTransferListInput
 // InstanceTransferListOutput is the response from instance.transfer.list.
 type InstanceTransferListOutput = wire.InstanceTransferListOutput
 
+// InstructionMarker is a model used by Loom operations.
+type InstructionMarker = wire.InstructionMarker
+
+// InstructionRef is a model used by Loom operations.
+type InstructionRef = wire.InstructionRef
+
+// InstructionsSyncInput is a model used by Loom operations.
+type InstructionsSyncInput = wire.InstructionsSyncInput
+
+// InstructionsSyncOutput is a model used by Loom operations.
+type InstructionsSyncOutput = wire.InstructionsSyncOutput
+
 // InventoryCapability is a model used by Loom operations.
 type InventoryCapability = wire.InventoryCapability
 
@@ -1801,6 +1816,18 @@ type KnowledgeReport = wire.KnowledgeReport
 
 // KnowledgeReportDetail is a model used by Loom operations.
 type KnowledgeReportDetail = wire.KnowledgeReportDetail
+
+// KnowledgeReportSearch is a model used by Loom operations.
+type KnowledgeReportSearch = wire.KnowledgeReportSearch
+
+// KnowledgeReportSearchHit is a model used by Loom operations.
+type KnowledgeReportSearchHit = wire.KnowledgeReportSearchHit
+
+// KnowledgeReportSearchHitServed is a model used by Loom operations.
+type KnowledgeReportSearchHitServed = wire.KnowledgeReportSearchHitServed
+
+// KnowledgeReportSearchServed is a model used by Loom operations.
+type KnowledgeReportSearchServed = wire.KnowledgeReportSearchServed
 
 // KnowledgeReportsEvidenceInput is the request to knowledge.reports.evidence.
 type KnowledgeReportsEvidenceInput = wire.KnowledgeReportsEvidenceInput
@@ -2560,6 +2587,12 @@ type MemoryInspectInput = wire.MemoryInspectInput
 
 // MemoryInspectOutput is the response from memory.inspect.
 type MemoryInspectOutput = wire.MemoryInspectOutput
+
+// MemoryInstructionsSyncInput is the request to memory.instructions_sync.
+type MemoryInstructionsSyncInput = wire.MemoryInstructionsSyncInput
+
+// MemoryInstructionsSyncOutput is the response from memory.instructions_sync.
+type MemoryInstructionsSyncOutput = wire.MemoryInstructionsSyncOutput
 
 // MemoryKeyRef is a model used by Loom operations.
 type MemoryKeyRef = wire.MemoryKeyRef
@@ -8607,6 +8640,17 @@ func (s MemoryService) Inspect(ctx context.Context, in MemoryInspectInput) (*Mem
 	return callOperation[MemoryInspectOutput](s.client, ctx, "memory.inspect", in)
 }
 
+// InstructionsSync calls memory.instructions_sync.
+// Use WithInput to supply additional request fields.
+func (s MemoryService) InstructionsSync(ctx context.Context, repo string, opts ...Option[MemoryInstructionsSyncInput]) (*MemoryInstructionsSyncOutput, error) {
+	in := applyOptions(opts)
+	in.Repo = repo
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[MemoryInstructionsSyncOutput](s.client, ctx, "memory.instructions_sync", in)
+}
+
 // Keys calls memory.keys.
 // Use WithInput to supply additional request fields.
 func (s MemoryService) Keys(ctx context.Context, opts ...Option[MemoryKeysInput]) (*MemoryKeysOutput, error) {
@@ -11546,6 +11590,7 @@ var operationPolicies = map[string]operationPolicy{
 	"memory.import_curated":                {idempotent: false, readOnly: false},
 	"memory.import_evidence":               {idempotent: false, readOnly: false},
 	"memory.inspect":                       {idempotent: true, readOnly: true},
+	"memory.instructions_sync":             {idempotent: true, readOnly: false},
 	"memory.keys":                          {idempotent: true, readOnly: true},
 	"memory.lineage":                       {idempotent: true, readOnly: true},
 	"memory.link":                          {idempotent: false, readOnly: false},

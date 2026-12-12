@@ -1103,7 +1103,7 @@ def test_the_memory_leg_limits_are_the_ones_the_sites_bind(
     top_k = MemorySearchInput.model_fields["top_k"].default
 
     async def no_key_axis(*_: Any, **__: Any) -> str:
-        return "cosineDistance(e.embedding, {q:Array(Float32)})"
+        return "value_distance"
 
     async def codes(*_: Any, **__: Any) -> bool:
         return True
@@ -1210,6 +1210,7 @@ def test_the_knowledge_code_and_tracker_limits_are_the_ones_the_sites_bind() -> 
     from server.knowledge.api.models_conversations import ConversationSearchInput
     from server.knowledge.app import conversation_search, knowledge_search
     from server.tracker.store.embed import TrackerEmbedRepo
+    from tests.unit.session_reach_fakes import everyone
 
     assert knowledge_search.default_vector_leg_rows("o", "n") == _limit("knowledge_scan")
 
@@ -1222,6 +1223,7 @@ def test_the_knowledge_code_and_tracker_limits_are_the_ones_the_sites_bind() -> 
         query_vec=[0.1],
         top_k=ConversationSearchInput.model_fields["top_k"].default,
         scope=WHOLE_NAMESPACE,
+        reach=everyone("n"),
     )
     asyncio.run(conversation_search.vector_search(asked, ch=ch))
     assert ch.sent[0]["lim"] == _limit("conversation_search")

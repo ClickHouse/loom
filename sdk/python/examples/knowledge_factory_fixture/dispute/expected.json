@@ -71,6 +71,21 @@
           "skipped_before": 0,
           "skipped_after": 1,
           "in_answer": false
+        },
+        "hit": {
+          "http": {
+            "next_step": "clarify_dispute",
+            "dispute": "unresolved",
+            "state": "suspected",
+            "others": [
+              {
+                "memory_key": "definition/active-customer-finance",
+                "version": "<version>",
+                "sha256": "<sha256>",
+                "applies_to": {}
+              }
+            ]
+          }
         }
       },
       {
@@ -100,7 +115,22 @@
             "read": "run.reliance: the newest version the run was served"
           }
         },
-        "note": "the allow changes no served text"
+        "note": "the allow changes no served text",
+        "hit": {
+          "http": {
+            "next_step": "validate_lead",
+            "dispute": "none",
+            "state": "allowed",
+            "others": [
+              {
+                "memory_key": "definition/active-customer-finance",
+                "version": "<version>",
+                "sha256": "<sha256>",
+                "applies_to": {}
+              }
+            ]
+          }
+        }
       },
       {
         "stage": "reopen",
@@ -109,6 +139,21 @@
         "suspected": ["active customer"],
         "exception": {
           "current": false
+        },
+        "hit": {
+          "http": {
+            "next_step": "clarify_dispute",
+            "dispute": "unresolved",
+            "state": "suspected",
+            "others": [
+              {
+                "memory_key": "definition/active-customer-finance",
+                "version": "<version>",
+                "sha256": "<sha256>",
+                "applies_to": {}
+              }
+            ]
+          }
         }
       }
     ],
@@ -135,7 +180,40 @@
       }
     },
     "reach": {
-      "role": "reporter"
+      "role": "reporter",
+      "http": {
+        "stage": "dispute",
+        "operations": [
+          {
+            "op": "memory.definitions.disputes",
+            "answered": true
+          },
+          {
+            "op": "memory.get",
+            "answered": true
+          },
+          {
+            "op": "memory.search",
+            "answered": true
+          },
+          {
+            "op": "search.query",
+            "answered": true
+          },
+          {
+            "op": "run.begin",
+            "answered": true
+          },
+          {
+            "op": "run.complete",
+            "answered": true
+          },
+          {
+            "op": "run.reliance",
+            "answered": true
+          }
+        ]
+      }
     },
     "links": [],
     "observations": {},
@@ -242,11 +320,17 @@
         "gates_qualified": false,
         "needs": "--case two-source"
       },
+      "review_policy": {
+        "kind": "criterion",
+        "exercised": false,
+        "gates_qualified": false,
+        "needs": "--case correction"
+      },
       "skills": {
         "kind": "extension",
         "exercised": false,
         "gates_qualified": false,
-        "needs": "skill_stage"
+        "needs": "--case correction"
       },
       "stewardship": {
         "kind": "extension",
@@ -264,7 +348,7 @@
         "kind": "extension",
         "exercised": false,
         "gates_qualified": false,
-        "needs": "required_suite_stage"
+        "needs": "--case correction"
       },
       "audience": {
         "kind": "extension",
@@ -426,6 +510,27 @@
         "request_id": ""
       },
       {
+        "name": "dispute_hit_reads_unresolved_with_the_other_claim",
+        "stage": "dispute",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "dispute_hit_agrees_on_both_http_reads",
+        "stage": "dispute",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "withheld_claim_in_no_hit_and_no_guidance",
+        "stage": "dispute",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
         "name": "before_allow_first_result_governed",
         "stage": "resolution",
         "passed": true,
@@ -538,6 +643,20 @@
         "request_id": ""
       },
       {
+        "name": "resolution_hit_reads_no_dispute_and_carries_the_allowed_claim",
+        "stage": "resolution",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "resolution_hit_agrees_on_both_http_reads",
+        "stage": "resolution",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
         "name": "dispute_listed_again_after_the_edit",
         "stage": "reopen",
         "passed": true,
@@ -553,6 +672,20 @@
       },
       {
         "name": "edited_claim_holds_a_hash_the_allow_did_not_name",
+        "stage": "reopen",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "reopen_hit_reads_unresolved_with_the_edited_claim",
+        "stage": "reopen",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "reopen_hit_agrees_on_both_http_reads",
         "stage": "reopen",
         "passed": true,
         "detail": "",

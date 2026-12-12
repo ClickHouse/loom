@@ -40,6 +40,7 @@ from server.memory.api.models_search import (
 from server.memory.app.get_output import duplicate_of_shown, reads_usage_totals, row_output
 from server.memory.app.provenance import writer_actor
 from server.memory.app.served_superseded import ServedFlags, shown_successors
+from server.memory.domain import memory_stage
 from server.memory.domain import trust as _trust
 from server.memory.domain.entity_sentinels import public_entities
 from server.memory.domain.identity_columns import IdentityColumn
@@ -235,6 +236,7 @@ async def _hidden_under_prefix(
         contains=input.contains or None,
         pinned_only=input.pinned_only,
         conflicted_only=input.conflicted_only,
+        undecided_only=input.undecided_only,
         include_tombstoned=input.include_tombstoned,
         include_duplicates=True,
         include_superseded=True,
@@ -317,6 +319,7 @@ async def _handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
             contains=input.contains or None,
             pinned_only=input.pinned_only,
             conflicted_only=input.conflicted_only,
+            undecided_only=input.undecided_only,
             order_by="created_at_desc",
             limit=input.limit + 1,
             offset=input.offset,
@@ -423,6 +426,7 @@ async def _list_counts(
         input.contains or "",
         bool(input.pinned_only),
         bool(input.conflicted_only),
+        bool(input.undecided_only),
         bool(input.include_tombstoned),
         tuple(sorted(_served.items())),
         namespace_version,
@@ -441,6 +445,7 @@ async def _list_counts(
             contains=input.contains or None,
             pinned_only=input.pinned_only,
             conflicted_only=input.conflicted_only,
+            undecided_only=input.undecided_only,
             include_tombstoned=input.include_tombstoned,
             **_served,
             scope=scope,
@@ -456,6 +461,7 @@ async def _list_counts(
             contains=input.contains or None,
             pinned_only=input.pinned_only,
             conflicted_only=input.conflicted_only,
+            undecided_only=input.undecided_only,
             include_tombstoned=input.include_tombstoned,
             created_since=_today_start,
             **_served,
@@ -544,6 +550,9 @@ async def _list_by_score(
         where.append("pinned = 1")
     if input.conflicted_only:
         where.append("status = 'conflicted'")
+    if input.undecided_only:
+        # Unaliased: the usage fold's join adds only `usage_*` columns.
+        where.append(memory_stage.UNDECIDED_SQL)
     # Wider pool so per-type quota trimming has rows to choose from.
     if input.quotas:
         params["lim"] = sum(input.quotas.values()) * 4 + 1
@@ -656,7 +665,7 @@ def _score_entry(r: dict[str, Any]) -> _MemoryListEntry:
 
 def _project_entries(out: MemoryListOutput, keep: frozenset[str] | None) -> MemoryListOutput:
     """Stamp the resolved field whitelist on every entry so
-    the wire carries only those keys (plus `memory_key` and `sensitivity`). None = untouched."""
+    the wire carries only those keys (plus `LIST_ENTRY_ALWAYS`). None = untouched."""
     if keep is not None:
         for e in out.entries:
             e._projection = keep
@@ -704,17 +713,19 @@ async def handle_memory_aggregate(
     for k in input.filter:
         _assert_safe_ident(k, "filter key")
 
-    # Read the native value_json column; dict-shaped writes populate it, but
-    # scalar values still live in the String `value`, so fall back to
-    # JSONExtract on value when value_json is empty/null.
+    # A string field is read from the stored text, as written: the value_json path of a
+    # row stored with date inference on holds a string that reads as a date as a Date.
+    # The path serves a field that is no string there (a number, or an object an import
+    # keeps beside a string value).
     select_parts: list[str] = []
     group_aliases: list[str] = []
 
     def _json_string(field: str) -> str:
         return (
             f"coalesce("
+            f"  nullIf(JSONExtractString(value, '{field}'), ''), "
             f"  nullIf(toString(value_json.{field}), ''), "
-            f"  JSONExtractString(value, '{field}')"
+            f"  ''"
             f")"
         )
 

@@ -810,11 +810,13 @@ def _no_suite_read(request: pytest.FixtureRequest) -> Iterator[None]:
     serve (`suite_gate.read`). A unit test's client holds no suite, so the read answers
     every pair as covered by none unless a test is marked `suite_gate`. The cover a
     consolidation reads before it asks the model (`suite_holds.required_cover`) is
-    empty under the same rule. No `monkeypatch`: requesting it would set it up ahead of
-    the settings guard."""
+    empty under the same rule, and so is what a document write reads
+    (`suite_checks.for_documents`, through `document_gate.admit`). No `monkeypatch`:
+    requesting it would set it up ahead of the settings guard."""
     if request.node.get_closest_marker("suite_gate"):
         yield
         return
+    from server.knowledge.app import suite_checks
     from server.memory.app import suite_holds
     from server.memory.domain.suite_gate import SuiteAnswer
     from server.memory.store import suite_gate
@@ -825,12 +827,18 @@ def _no_suite_read(request: pytest.FixtureRequest) -> Iterator[None]:
     async def _no_cover(_org: str, _namespace: str, *, ch: Any) -> suite_holds.Cover:
         return suite_holds.Cover()
 
+    async def _no_document_covered(*_args: Any, **_kwargs: Any) -> dict[Any, Any]:
+        return {}
+
     before, cover = suite_gate._reader, suite_holds.required_cover
+    documents = suite_checks.for_documents
     suite_gate.use_reader(_none_covered)
     suite_holds.required_cover = _no_cover  # type: ignore[assignment]
+    suite_checks.for_documents = _no_document_covered  # type: ignore[assignment]
     yield
     suite_gate.use_reader(before)
     suite_holds.required_cover = cover  # type: ignore[assignment]
+    suite_checks.for_documents = documents  # type: ignore[assignment]
 
 
 @pytest.fixture(autouse=True)
@@ -1588,13 +1596,14 @@ def _repair_walks_fresh() -> Iterator[None]:
 
 def _reset_deferred_ledgers() -> None:
     from server.core import namespace_write_marks
-    from server.memory.app import drops, graph_write_marks
+    from server.memory.app import drops, graph_write_marks, read_batch
     from server.memory.store import usage as memory_repo_usage
 
     memory_repo_usage._reset_for_tests()
     drops._reset_for_tests()
     namespace_write_marks._reset_for_tests()
     graph_write_marks._reset_for_tests()
+    read_batch._reset_for_tests()
 
 
 @pytest.fixture(autouse=True)
@@ -1615,9 +1624,9 @@ async def _tasks_left_as_found() -> Any:
     servers, the loop's own) are left alone.
 
     Each pass first empties the deferred ledgers (usage, drops, namespace and
-    graph write marks) and stops their timers and flusher: a flush left armed
-    would write into a later test's client and leave a deferred task that
-    `drain_task_sets` counts.
+    graph write marks, the read batch) and stops their timers and flusher: a
+    flush left armed would write into a later test's client and leave a
+    deferred task that `drain_task_sets` counts.
     """
     before = set(asyncio.all_tasks())
     yield

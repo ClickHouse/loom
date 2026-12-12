@@ -14,7 +14,9 @@ commands call the source worker setup ops: a selection is given as `--resource` 
 a JSON file, and `worker-preview --save` writes the answer `worker-register
 --preview-file` reads. `worker-resources` prints one page of the ids and titles of the
 caller's own worker account, which `--resource` takes, and `worker-capabilities` what
-the server behind that account supports. `live` reads one resource of a
+the server behind that account supports. `worker-connect` prints where a person connects
+their own account and starts nothing: the browser that finishes a connection holds its
+cookie. `live` reads one resource of a
 worker source and stores nothing. Those ops answer only a call that declares session
 protection (`server.cli._client.declares`). `search` names up to three connected sources
 in one `knowledge.search` and prints each source's hits and outcome, never the stored
@@ -32,6 +34,7 @@ from datetime import UTC, datetime
 from http import HTTPStatus
 from pathlib import Path
 from typing import Any
+from urllib.parse import urljoin
 
 from server.cli._client import (
     DEFAULT_BASE_URL,
@@ -220,8 +223,12 @@ PREVIEW_TIMEOUT_S = PUBLISHER_WAIT_TIMEOUT_S
 _COLLECTION = "The collection (namespace)"
 
 
-def _worker_parser(ssub: Any, name: str, summary: str) -> argparse.ArgumentParser:
-    op = "knowledge.source." + name.replace("-", "_")
+def _worker_parser(
+    ssub: Any, name: str, summary: str, op: str | None = None
+) -> argparse.ArgumentParser:
+    """A worker command's parser, its help naming the op it calls: `op`, else the one
+    named as the command is."""
+    op = op or "knowledge.source." + name.replace("-", "_")
     answered = "experimental; answered only to a call that declares session protection"
     # How a call declares is a second sentence: the CLI reference prints the first.
     text = (
@@ -375,6 +382,14 @@ def _register_worker_links(ssub: Any) -> None:
     _common(p_disconnect, _COLLECTION)
     _profile(p_disconnect)
     p_disconnect.set_defaults(func=_cmd_worker_disconnect)
+    p_connect = _worker_parser(
+        ssub,
+        "worker-connect",
+        "Print where to connect your own account, for each profile a person authorizes",
+        op="knowledge.source.worker_accounts",
+    )
+    _page_arguments(p_connect)
+    p_connect.set_defaults(func=_cmd_worker_connect)
 
 
 def _register_live(ssub: Any) -> None:
@@ -669,8 +684,48 @@ def _held_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:
     return lines
 
 
+RECORD_RESULTS = (
+    "record passing results for a hash with: loom call knowledge.suites.submit_results "
+    "--data @results.json (source_uri, content_sha256); the next sync writes the file"
+)
+
+
+def _suite_held_lines(out: dict[str, Any]) -> list[str]:
+    """The files a required regression suite holds, as the answer serves them: a line
+    for each source that holds any, with their count; a line for each listed file, with
+    its address, the hash results are recorded under, the suite and the state (left out
+    when the server served none, as to a token narrowed below the namespace); how many
+    more the answer does not list; and once, last, the command that records results.
+    An answer without the fields, an older server's, names none. A name, an address and
+    a suite are a writer's text: each is printed on one line (`_one_line`)."""
+    lines = []
+    for source in out.get("sources") or []:
+        sync = source.get("sync") if isinstance(source, dict) else None
+        if not isinstance(sync, dict):
+            continue
+        total = sync.get("checks_held_total")
+        if type(total) is not int or total <= 0:
+            continue
+        name = _one_line(str(source.get("name") or ""))
+        lines.append(f"{name}: {total} file(s) held by a required regression suite")
+        listed = [f for f in sync.get("checks_held") or [] if isinstance(f, dict)]
+        for f in listed:
+            uri, sha, suite, state = (
+                _one_line(str(f.get(key) or ""))
+                for key in ("source_uri", "content_sha256", "suite", "state")
+            )
+            line = f"  {uri}  {sha}  suite {suite} revision {f.get('revision') or 0}"
+            lines.append(f"{line}  {state}" if state else line)
+        if total > len(listed):
+            lines.append(f"  and {total - len(listed)} more")
+    return [*lines, RECORD_RESULTS] if lines else []
+
+
 def _cmd_list(args: argparse.Namespace) -> int:
-    return _call(args, "knowledge.source.list", {}, notes=lambda out: _held_lines(args, out))
+    def notes(out: dict[str, Any]) -> list[str]:
+        return _held_lines(args, out) + _suite_held_lines(out)
+
+    return _call(args, "knowledge.source.list", {}, notes=notes)
 
 
 def _cmd_add(args: argparse.Namespace) -> int:
@@ -1047,6 +1102,42 @@ def _cmd_worker_disconnect(args: argparse.Namespace) -> int:
     code = _call(args, "knowledge.source.worker_disconnect", body, has_status=True, show=show)
     # The worker's half is not done: a script must not read that as success.
     return 1 if code == 0 and answered.get("credential") == "pending" else code
+
+
+def _show_connect(args: argparse.Namespace, out: dict[str, Any]) -> None:
+    """One line on standard output for each profile of the page a person authorizes: the
+    worker id, the profile digest, `connected` or `not connected`, and where to connect,
+    a relative address joined to the server URL, each kept on its line (`_one_line`);
+    then, on standard error, how to read on."""
+    if out.get("status") != "ok":
+        return
+    profiles = [
+        profile
+        for profile in out.get("profiles") or []
+        if isinstance(profile, dict) and profile.get("authorization") == "person"
+    ]
+    for profile in profiles:
+        fields = (
+            profile.get("worker_id"),
+            profile.get("profile_digest"),
+            "connected" if profile.get("account_linked") is True else "not connected",
+            urljoin(args.server_url.rstrip("/") + "/", str(profile.get("connect_url") or "")),
+        )
+        print("\t".join(_one_line(str(field)) for field in fields))
+    if not profiles:
+        print("No profile on this page lets a person connect their own account.", file=sys.stderr)
+    if out.get("next_page"):
+        print(f"more: --after-json {shlex.quote(json.dumps(out['next_page']))}", file=sys.stderr)
+
+
+def _cmd_worker_connect(args: argparse.Namespace) -> int:
+    """Reads the accounts list and calls nothing else: a connection is started in the
+    browser that will finish it, which holds the cookie the start sets."""
+    body = _page_body(args)
+    if body is None:
+        return 2
+    op = "knowledge.source.worker_accounts"
+    return _call(args, op, body, has_status=True, show=lambda out: _show_connect(args, out))
 
 
 def _worker_source_body(args: argparse.Namespace) -> dict[str, Any] | None:

@@ -28,6 +28,7 @@ from server.memory.api.models_bulk import (
 from server.memory.api.models_crud import MemoryDeleteInput
 from server.memory.app.assistant_learnings import file_assistant_rules
 from server.memory.app.pipeline_state import PipelineStep, StepCallable, WorkflowState
+from server.memory.domain import memory_stage
 from server.memory.domain.decision_schema import CONSTRAINT_TAG
 from server.memory.domain.extracted_facts import (
     _disambiguate_key,
@@ -171,6 +172,30 @@ async def _step_fetch_namespace_categories(
     return state
 
 
+async def _read_ontology(state: WorkflowState) -> None:
+    """Fill the namespace's accepted entity types and verbs (`load_ontology`, cached). A
+    failed read is noted and offers none: the extraction runs without the block."""
+    from server.identity.app.namespace_ontology import load_ontology
+
+    try:
+        entries = await load_ontology(state.org, state.namespace)
+    except Exception as e:  # noqa: BLE001 — the ontology only steers the prompt; the ingest stands
+        degradations.partial("memory.set_from_messages", "entity_types_unread", e)
+        log.warning("set_from_messages: ontology unread (%s); extracting without types", e)
+        return
+    state.namespace_entity_types = [
+        (e.name, e.description) for e in entries if e.kind == "entity_type"
+    ]
+    state.namespace_verbs = [e.name for e in entries if e.kind == "relation_verb"]
+
+
+def _accepted_types(given: Any, accepted: list[tuple[str, str]]) -> dict[str, str]:
+    """Of a fact's `entity_types`, those whose type the namespace accepts, by the
+    registered name (the model's spelling is matched case-insensitively)."""
+    names = {name.lower(): name for name, _ in accepted}
+    return {e: names[t.lower()] for e, t in (given or {}).items() if t.lower() in names}
+
+
 async def _step_fetch_existing_memories(
     state: WorkflowState,
     config: dict[str, Any],
@@ -224,6 +249,7 @@ async def _step_llm_extract(
         _use_compact_prompt,
         extract_from_messages,
     )
+    from server.memory.app.extract.prompts import entity_types_block
 
     if _is_session_capture(state) and not settings.memory_extract_session_captures:
         return await _session_capture_unread(state)
@@ -258,6 +284,9 @@ async def _step_llm_extract(
     from server.memory.app import fix_records
 
     activity = await fix_records.activity_of(state) if _is_session_capture(state) else None
+    # A session capture's prompt carries no entity types, so it reads none.
+    if not _is_session_capture(state):
+        await _read_ontology(state)
 
     async def _one(seg_messages: list[dict[str, Any]], last: list[dict[str, Any]] | None) -> Any:
         return await extract_from_messages(
@@ -270,6 +299,7 @@ async def _step_llm_extract(
             operator_policy=state.operator_policy,
             judge=judge_enabled,
             namespace_categories=state.namespace_categories or None,
+            types_block=entity_types_block(state.namespace_entity_types, state.namespace_verbs),
             coverage_sweep=sweep_override,
             speaker_attribution=not _is_coding_capture(state),
             coverage_sweep_source=(
@@ -354,6 +384,7 @@ async def _step_llm_extract(
             "value": f.value,
             "tags": list(f.tags),
             "entities": list(f.entities or []),
+            "entity_types": dict(getattr(f, "entity_types", None) or {}),
             "linked_keys": list(f.linked_keys or []),
             "source_message_indices": list(f.source_message_indices or []),
             "relations": [list(r) for r in (f.relations or [])],
@@ -378,7 +409,7 @@ async def _step_llm_extract(
         for f in extraction.facts
     ]
     if _is_session_capture(state):
-        fix_records.settle(state, activity, _repository_tags(state))
+        await fix_records.settle(state, activity, _repository_tags(state))
     return state
 
 
@@ -388,7 +419,10 @@ async def _session_capture_unread(state: WorkflowState) -> WorkflowState:
     said and what the session worked out are not extracted. Its one extracted fact is
     the fix record stated from what the client named (`fix_record.written`), when the
     session's tests passed on a change whose definitions the client named. It is marked
-    as a model's record is (`fix_records.mark`)."""
+    as a model's record is (`fix_records.mark`). A record the session already holds does
+    not hold it back, as it does where an extractor is asked (`fix_records.settle`):
+    here that record is a stated one too, and a later capture of the session (a
+    resume) revises it with what the session changed since."""
     from server.memory.app import fix_records
     from server.memory.domain import fix_record
 
@@ -522,14 +556,30 @@ async def _existing_keys_named(state: WorkflowState, tokens: set[str]) -> set[st
     return found
 
 
+def _record_apart(state: WorkflowState) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """A session capture's fix record, and the capture's other facts. The record is not
+    the echo steps' or the verifier's to judge: it names every changed definition
+    between backticks and reports an edit, by rule, and the session's tool calls are
+    what vouch for it. Only a session capture has one (`fix_records.settle`): the tag on
+    any other capture's fact vouches for nothing."""
+    from server.memory.domain import fix_record
+
+    settled = _is_session_capture(state)
+    held: list[dict[str, Any]] = []
+    facts: list[dict[str, Any]] = []
+    for f in state.extracted_facts or []:
+        (held if settled and fix_record.is_fix_record(f) else facts).append(f)
+    return held, facts
+
+
 async def _step_drop_recall_echoes(
     state: WorkflowState,
     config: dict[str, Any],
 ) -> WorkflowState:
-    """Drop extracted facts that restate a memory the namespace already
-    holds by name. `state.skipped_recall_echo` counts them."""
+    """Drop extracted facts, but a session capture's fix record, that restate a memory
+    the namespace already holds by name. `state.skipped_recall_echo` counts them."""
     del config
-    facts = list(state.extracted_facts or [])
+    held, facts = _record_apart(state)
     tokens: set[str] = set()
     for fact in facts:
         tokens.update(key_tokens(str(fact.get("value") or "")))
@@ -540,7 +590,7 @@ async def _step_drop_recall_echoes(
         return state
     drop = set(recall_echoes(facts, existing))
     if drop:
-        state.extracted_facts = [f for i, f in enumerate(facts) if i not in drop]
+        state.extracted_facts = [f for i, f in enumerate(facts) if i not in drop] + held
         state.skipped_recall_echo = len(drop)
         log.info(
             "set_from_messages: dropped %d recall echo(es) naming existing keys %s",
@@ -557,11 +607,13 @@ async def _step_drop_session_echoes(
     """Drop extracted facts that restate what the session's own Loom tool
     calls wrote, asked or were answered: the tool already
     persisted or served that text, so a re-extracted copy can only duplicate
-    it — or contradict it once the session moved the key on."""
+    it — or contradict it once the session moved the key on. A session capture's fix
+    record is kept: a call that named a definition the session went on to change is no
+    record of the change."""
     del config
     from server.memory.domain import session_echoes
 
-    facts = list(state.extracted_facts or [])
+    held, facts = _record_apart(state)
     test_values = (
         session_echoes.synthetic_test_values(state.messages) if _is_coding_capture(state) else []
     )
@@ -570,7 +622,7 @@ async def _step_drop_session_echoes(
         return state
     kept, dropped = session_echoes.partition(facts, values)
     if dropped:
-        state.extracted_facts = kept
+        state.extracted_facts = kept + held
         state.skipped_session_echo = len(dropped)
         log.info(
             "set_from_messages: dropped %d session echo(es) %s",
@@ -612,16 +664,11 @@ async def _step_drop_activity_narration(
     return state
 
 
-# The plugins tag every capture with the client that ran the session
-# (`source:claude-code`, `source:codex`, …); a trajectory replay carries its
-# own instructions. Only those transcripts are coding sessions.
-_CODING_SOURCES = ("source:claude-code", "source:codex", "source:cursor")
-
-
 def _is_session_capture(state: WorkflowState) -> bool:
     """A coding plugin's capture of a session's own turns (not a trajectory replay,
-    whose turns are tool actions read under their own instructions)."""
-    return any(str(t).lower().startswith(_CODING_SOURCES) for t in (state.extra_tags or []))
+    whose turns are tool actions read under their own instructions): the plugins tag
+    every capture with the client that ran the session (`memory_stage.CODING_SOURCES`)."""
+    return memory_stage.is_coding_capture(state.extra_tags or ())
 
 
 def _is_coding_capture(state: WorkflowState) -> bool:
@@ -818,18 +865,8 @@ async def _step_verify_durable(
     them under stage `extract.verify` by reason: `non_durable`, `same_claim` (either
     fold) or `already_stored`. Fails open."""
     del config
-    from server.memory.domain import fix_record
-
-    # The fix record is not the verifier's to judge: it reports an edit, which the
-    # verifier's rules drop, and the session's tool calls are what vouch for it. A
-    # capture that holds nothing else makes no verifier call. Only a session capture
-    # has one (`fix_records.settle`): the tag on any other capture's fact vouches for
-    # nothing.
-    settled = _is_session_capture(state)
-    held = [f for f in state.extracted_facts or [] if settled and fix_record.is_fix_record(f)]
-    facts = [
-        f for f in state.extracted_facts or [] if not (settled and fix_record.is_fix_record(f))
-    ]
+    # A capture that holds nothing but its fix record makes no verifier call.
+    held, facts = _record_apart(state)
     if not facts or not _is_coding_capture(state):
         return state
     clients = _verify_clients(state)
@@ -1026,6 +1063,7 @@ async def _step_bulk_write(
 
     seen_global: set[str] = set()
     entries: list[_BulkSetEntry] = []
+    entity_types: dict[str, dict[str, str]] = {}
     facts, forget_keys, keep = await _forget_plan(state, facts)
     batch_user_names = user_names_in(facts, state.existing_memories)
     # Only a caller's tag makes a coding capture's row a rule for its files; the
@@ -1143,6 +1181,9 @@ async def _step_bulk_write(
             if "foresight" not in merged:
                 merged = [*merged, "foresight"]
             state.foresight += 1
+        types = _accepted_types(fact.get("entity_types"), state.namespace_entity_types)
+        if types:
+            entity_types[key] = types
         entries.append(
             _BulkSetEntry(
                 memory_key=key,
@@ -1167,7 +1208,7 @@ async def _step_bulk_write(
             )
         )
 
-    await _write_entries(state, entries)
+    await _write_entries(state, entries, entity_types)
     return state
 
 
@@ -1186,9 +1227,14 @@ async def drop_deleted_values(
     return kept, [_RefusedFact(memory_key=e.memory_key, verdict=FORGOTTEN) for e in gone]
 
 
-async def _write_entries(state: WorkflowState, entries: list[_BulkSetEntry]) -> None:
+async def _write_entries(
+    state: WorkflowState,
+    entries: list[_BulkSetEntry],
+    entity_types: dict[str, dict[str, str]],
+) -> None:
     """Write the batch through memory.bulk_set, less the facts whose value its writer
-    deleted; `state.refused` lists those first, then the entries bulk_set refused."""
+    deleted; `state.refused` lists those first, then the entries bulk_set refused.
+    `entity_types`: memory key -> {entity: an accepted type}."""
     from server.core.ch import get_client
     from server.memory.app.bulk_set import handle_memory_bulk_set
 
@@ -1202,7 +1248,7 @@ async def _write_entries(state: WorkflowState, entries: list[_BulkSetEntry]) -> 
     entries, forgotten = await drop_deleted_values(get_client(), scope, entries)
     if entries:
         bulk_input = MemoryBulkSetInput(**scope, run_id=state.run_id, entries=entries)
-        _record_bulk_out(state, await handle_memory_bulk_set(bulk_input))
+        _record_bulk_out(state, await handle_memory_bulk_set(bulk_input, entity_types=entity_types))
     state.refused = [f.model_dump() for f in forgotten] + state.refused
 
 

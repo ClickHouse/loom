@@ -84,6 +84,7 @@ const MEMORY = [
   "memory.for_file",
   "memory.set_from_messages",
   "namespace.audit",
+  "namespace.get",
   "observe.crystallize",
   "observe.record",
   "session.brief_save",
