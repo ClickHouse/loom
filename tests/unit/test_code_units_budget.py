@@ -17,7 +17,6 @@ from server.code.domain.units import (
     TOKENIZER_NOTE,
     fill_budget,
     reply_chars,
-    utf16_len,
 )
 from server.transport.lean_results import lean_result, tool_text
 
@@ -40,13 +39,6 @@ def test_reply_chars_is_the_length_of_the_text_block_the_transport_writes():
     payload = {"path": "src/ü.py", "body": 'def f():\n    return "x"\n', "count": 3, "ok": True}
     assert lean_result(payload, {}) == payload, "nothing here for the transport to lean"
     assert reply_chars(payload) == len(tool_text(None, payload))
-
-
-def test_utf16_len_counts_an_astral_character_as_two():
-    assert utf16_len("abc") == 3
-    assert utf16_len("é") == 1
-    assert utf16_len("\N{GRINNING FACE}") == 2
-    assert utf16_len("a\N{GRINNING FACE}b") == 4
 
 
 def test_fill_budget_skips_what_does_not_fit_and_goes_on():

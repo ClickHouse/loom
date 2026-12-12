@@ -843,7 +843,9 @@ work again, on any replica.
   `code.commit.<kind>` that the op's module declares. The second is
   `loom.code_commit_cache`: one row per `(org, namespace, key)`, written with the commit
   it answers. The key is `commit:<kind>:v<version>:<digest of the arguments>`, so a new
-  payload version is a new key; a read also filters on the commit, so a row is never
+  payload version is a new key. An argument JSON cannot encode, such as a set, raises
+  `TypeError`: its text would follow each process's hash seed and key the entry
+  differently on each replica. A read also filters on the commit, so a row is never
   served for another one. The entry is correct for as long as it exists, and the table's
   7-day TTL only bounds space. A payload over `LOOM_CODE_SEARCH_MEMO_MAX_PAYLOAD_BYTES`
   stays in the process cache. Each caller gets a fresh object parsed from the payload's

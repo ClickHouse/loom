@@ -304,24 +304,29 @@ def _indented(toml: str) -> str:
 def _add_codex_tool_limits(path: Path, name: str) -> None:
     """Append the `[mcp_servers.<name>.tools.<tool>]` output limits `path` lacks,
     leaving every byte already there as it was. A tool's table that is already there
-    is the user's and stays. A file that cannot be read, parsed or written is left
-    alone, and the warning prints the tables to add by hand: the server is registered
-    either way."""
+    is the user's and stays. A file that cannot be read, parsed or written, or that
+    holds no `[mcp_servers.<name>]` server with a `url` or `command`, is left alone,
+    and the warning prints the tables to add by hand: the tables alone would make a
+    server entry Codex refuses."""
     import tomllib
 
     try:
         text = path.read_bytes().decode("utf-8")
-        tools = _toml_table(_toml_table(tomllib.loads(text), "mcp_servers").get(name), "tools")
+        server = _toml_table(_toml_table(tomllib.loads(text), "mcp_servers"), name)
+        if not server.keys() & {"url", "command"}:
+            raise ValueError(f"it holds no [mcp_servers.{name}] server")
+        tools = _toml_table(server, "tools")
         missing = [tool for tool in LARGE_REPLY_TOOLS if tool not in tools]
         if not missing:
             return
         updated = text + ("" if text.endswith("\n") else "\n") + codex_tool_tables(name, missing)
         tomllib.loads(updated)  # the tables must not clash with how the file holds `tools`
         write_private(path, updated, newline="")
-    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as e:
+    except (OSError, ValueError) as e:  # ValueError: not UTF-8, not TOML, or no server
         print(
-            f"WARNING (codex): {path} was not changed ({e}). Add these tables to it, "
-            f"or Codex cuts a long Loom reply:\n{_indented(codex_tool_tables(name))}",
+            f"WARNING (codex): {path} was not changed ({e}). Add these tables beside the "
+            f"[mcp_servers.{name}] server, or Codex cuts a long Loom reply:\n"
+            f"{_indented(codex_tool_tables(name))}",
             file=sys.stderr,
         )
         return

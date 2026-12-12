@@ -186,11 +186,34 @@ def test_the_append_keeps_a_users_own_table(tmp_path: Path):
 
 def test_the_append_writes_under_the_registered_name_only(tmp_path: Path):
     path = tmp_path / "config.toml"
-    path.write_text(ADDED + "\n[mcp_servers.loom.tools.loom_op]\noutput_token_limit = 1\n")
+    loom = ADDED + "\n[mcp_servers.loom.tools.loom_op]\noutput_token_limit = 1\n"
+    path.write_text(loom + "\n" + ADDED.replace("[mcp_servers.loom]", "[mcp_servers.mem]"))
     _add(path, name="mem")
     parsed = tomllib.loads(path.read_text())
     assert parsed["mcp_servers"]["mem"]["tools"] == TABLES
     assert parsed["mcp_servers"]["loom"]["tools"] == {"loom_op": {"output_token_limit": 1}}
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        ADDED,  # another server only
+        "",
+        "[mcp_servers.mem.tools.loom_op]\noutput_token_limit = 1\n",  # tables, no url or command
+    ],
+)
+def test_a_file_without_the_named_server_is_left_alone_with_the_tables_printed(
+    tmp_path: Path, content: str
+):
+    path = tmp_path / "config.toml"
+    path.write_text(content)
+    out, err = _add(path, name="mem")
+    assert path.read_text() == content
+    assert out == ""
+    assert "no [mcp_servers.mem] server" in err
+    assert _toml_under(err, "or Codex cuts a long Loom reply:") == {
+        "mcp_servers": {"mem": {"tools": TABLES}}
+    }
 
 
 @pytest.mark.parametrize(

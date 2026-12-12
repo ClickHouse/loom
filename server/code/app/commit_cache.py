@@ -33,11 +33,13 @@ type _Entry = tuple[str, str, str, str]
 type _Built = tuple[str, list[degradations.Entry]]
 # The build of each entry in flight in this process
 _RUNNING: dict[_Entry, asyncio.Task[_Built]] = {}
+# One JSON text for a value whatever order its mappings were built in
+_CANONICAL: dict[str, Any] = {"sort_keys": True, "separators": (",", ":"), "ensure_ascii": False}
 
 
 def canonical_json(value: Any) -> str:
-    """`value` as one JSON text whatever order its mappings were built in."""
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
+    """`value` as its canonical JSON, a value JSON cannot encode written as its `str()`."""
+    return json.dumps(value, default=str, **_CANONICAL)
 
 
 class CommitCache:
@@ -58,8 +60,10 @@ class CommitCache:
         self._l1 = l1
 
     def key(self, parts: Mapping[str, Any]) -> str:
-        """`commit:<kind>:v<version>:<digest of parts>`; a new version is a new key."""
-        digest = hashlib.sha256(canonical_json(parts).encode()).hexdigest()[:32]
+        """`commit:<kind>:v<version>:<digest of parts>`; a new version is a new key. A part
+        JSON cannot encode raises `TypeError`: the `str()` of a set follows the process's
+        hash seed, so each replica would key it differently."""
+        digest = hashlib.sha256(json.dumps(parts, **_CANONICAL).encode()).hexdigest()[:32]
         return f"commit:{self.kind}:v{self.version}:{digest}"
 
     async def get(
@@ -67,10 +71,13 @@ class CommitCache:
     ) -> dict[str, Any] | None:
         """The payload stored for `parts` at `commit` (a full sha), a fresh object on every
         call; None on a miss, a failed read or a malformed commit."""
+        return await self._lookup((org, ns, self.key(parts), commit))
+
+    async def _lookup(self, entry: _Entry) -> dict[str, Any] | None:
+        org, ns, key, commit = entry
         if not _COMMIT.fullmatch(commit):
             return None
-        key = self.key(parts)
-        if (text := self._l1.get((org, ns, key, commit))) is not None:
+        if (text := self._l1.get(entry)) is not None:
             return _payload(text)
         try:
             text = await CodeRepo().commit_cache_row(org, ns, key, commit=commit)
@@ -79,7 +86,7 @@ class CommitCache:
             return None
         if text is None or (payload := _payload(text)) is None:
             return None
-        self._l1.put((org, ns, key, commit), text)
+        self._l1.put(entry, text)
         return payload
 
     async def put(
@@ -121,9 +128,9 @@ class CommitCache:
         again. The build is stored only when it noted no degradation and called no
         `degradations.unkeepable()` (as a build whose graph stamp moved does), and each
         caller's response lists its notes."""
-        if (hit := await self.get(org, ns, parts, commit=commit)) is not None:
-            return hit
         flight = (org, ns, self.key(parts), commit)
+        if (hit := await self._lookup(flight)) is not None:
+            return hit
         if (task := _RUNNING.get(flight)) is None:
             task = asyncio.create_task(self._build(flight, build), name=f"code.commit.{self.kind}")
             _RUNNING[flight] = task

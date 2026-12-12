@@ -83,6 +83,17 @@ def test_the_key_names_the_kind_and_version_and_ignores_mapping_order():
     assert canonical_json({"b": 1, "a": [1, {"d": 0, "c": 0}]}) == '{"a":[1,{"c":0,"d":0}],"b":1}'
 
 
+async def test_a_key_part_json_cannot_encode_raises(store):
+    # a set's str() follows the hash seed, so it would key one entry differently per replica
+    cache = _cache()
+    for parts in ({"paths": frozenset({"a.py", "b.py"})}, {"paths": {"a.py"}}):
+        with pytest.raises(TypeError):
+            cache.key(parts)
+        with pytest.raises(TypeError):
+            await cache.get("acme", "repo", parts, commit=SHA)
+    assert store.reads == []
+
+
 @pytest.mark.parametrize(
     ("kind", "version", "name"),
     [
