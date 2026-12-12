@@ -540,13 +540,22 @@ def test_the_start_dir_and_the_managed_settings_decide(tmp_path: Path) -> None:
     assert grade() == "WARN"  # the profile outranks the files
 
 
-@pytest.mark.parametrize("name", [b"r\x80po", b"r\xe2\x82po", b"r\xf0\x9f\x98po"])
-def test_a_start_dir_name_that_is_not_utf8_is_found(tmp_path: Path, name: bytes) -> None:
-    """Claude Code reads a name that is not UTF-8 with one U+FFFD per invalid
-    run, so its transcript folder holds one `-` for a lone or cut-off byte run."""
+@pytest.mark.parametrize(
+    ("name", "tail"),
+    [
+        (b"r\x80po", "-r-po"),
+        (b"r\xe2\x82po", "-r-po"),
+        (b"r\xf0\x9f\x98po", "-r-po"),
+        (b"r\x80\x80po", "-r--po"),
+    ],
+)
+def test_a_start_dir_name_that_is_not_utf8_is_found(tmp_path: Path, name: bytes, tail: str) -> None:
+    """Claude Code reads a name that is not UTF-8 with one U+FFFD per stray
+    byte or cut-off sequence: one `-` for a cut-off sequence, one per stray
+    byte."""
     home = tmp_path / "home"
     start = Path(os.fsdecode(os.fsencode(tmp_path.resolve()) + b"/" + name))
-    folder = re.sub(r"[^A-Za-z0-9]", "-", str(tmp_path.resolve())) + "-r-po"
+    folder = re.sub(r"[^A-Za-z0-9]", "-", str(tmp_path.resolve())) + tail
     (home / ".claude" / "projects" / folder).mkdir(parents=True)
     (home / ".claude" / "projects" / folder / "s-1.jsonl").write_text("")
     env = {"PWD": str(start / "sub"), "CLAUDE_CODE_SESSION_ID": "s-1"}
