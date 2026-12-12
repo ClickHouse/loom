@@ -6047,6 +6047,27 @@ type InsightsQueryOutput struct {
 	SQLDigest   *string              `json:"sql_digest,omitempty"`
 }
 
+// InsightsSQLAccessInput is the request to insights.sql_access.
+type InsightsSQLAccessInput struct {
+	Org       string `json:"org"`
+	Namespace string `json:"namespace"`
+}
+
+// InsightsSQLAccessOutput is the response from insights.sql_access.
+type InsightsSQLAccessOutput struct {
+	IgnoredArgs                   *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean                    *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored                      *bool              `json:"mirrored,omitempty"`
+	Degraded                      *[]string          `json:"degraded,omitempty"`
+	Grants                        *[]SQLAccessGrant  `json:"grants,omitempty"`
+	Total                         *int64             `json:"total,omitempty"`
+	Truncated                     *bool              `json:"truncated,omitempty"`
+	ViewsUnread                   *bool              `json:"views_unread,omitempty"`
+	Restricted                    *bool              `json:"restricted,omitempty"`
+	RestrictedInConfigurationOnly *bool              `json:"restricted_in_configuration_only,omitempty"`
+	Statement                     string             `json:"statement"`
+}
+
 // InspectActivity is a model used by Loom operations.
 type InspectActivity struct {
 	WindowSeconds int64            `json:"window_seconds"`
@@ -14889,6 +14910,14 @@ type RunRow struct {
 	Metadata        *map[string]json.RawMessage `json:"metadata,omitempty"`
 	BudgetUsd       *float64                    `json:"budget_usd,omitempty"`
 	BudgetSeconds   *int64                      `json:"budget_seconds,omitempty"`
+}
+
+// SQLAccessGrant is a model used by Loom operations.
+type SQLAccessGrant struct {
+	User      Optional[string]   `json:"user,omitempty"`
+	Views     Optional[[]string] `json:"views,omitempty"`
+	Scope     string             `json:"scope"`
+	UpdatedAt string             `json:"updated_at"`
 }
 
 // SavedMessageHit is a model used by Loom operations.
