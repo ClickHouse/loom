@@ -1,14 +1,16 @@
 """`loom.chunk_terms` on a real ClickHouse: the view writes a chunk's postings inside its
 insert, a retry completes a view write that failed, a refused view write fails the
 insert, a write that deletes its own versions deletes their postings, an erasure in
-either scope and mode leaves no posting, and a version written again under another
-embedding model, or retired and restored, keeps its postings.
+either scope and mode leaves no posting and keeps the chunk rows of term rows its
+delete left, and a version written again under another embedding model, or retired and
+restored, keeps its postings.
 
 A defect these fail on: an insert into loom.chunks that leaves the view setting to the
 server's profile, a retry that writes a posting twice, a delete of postings the
 release refuses, an erasure step that leaves a user's or a namespace's postings or
-reaches a neighbour's, and a delete or a restore that changes the postings of a
-version it did not remove.
+reaches a neighbour's, one that deletes a chunk row while a term row of its chunk is
+stored, and a delete or a restore that changes the postings of a version it did not
+remove.
 
 Each test writes an org of its own, which the session purge removes. Skips without
 LOOM_CH_HOST; the restore case also needs LOOM_BASE_URL.
@@ -29,7 +31,7 @@ import pytest
 from server.core.ch import CHClient
 from server.core.ch_errors import error_code
 from server.erasure.app.saga_steps import NAMESPACE_STEPS, USER_STEPS
-from server.erasure.store import census
+from server.erasure.store import census, mutations, steps_memory
 from server.erasure.store.mutations import purge_scope
 from server.knowledge.domain.chunk_terms import version_id_sql
 from server.knowledge.store import chunks as chunks_repo
@@ -347,6 +349,69 @@ async def test_a_user_erasure_leaves_no_posting(ch: CHClient, purge: bool) -> No
     # run again, as a resumed saga does: nothing in scope, nothing deleted
     assert await _erase(USER_STEPS, org, "alice", purge) == 0
     assert await _postings(ch, org) == kept
+
+
+class _TermDeleteLost:
+    """The process's client, answering a delete of term rows without sending it while
+    `lost`: what a mutation removed before it ran leaves behind."""
+
+    def __init__(self, ch: CHClient) -> None:
+        self._ch = ch
+        self.lost = True
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._ch, name)
+
+    async def execute(self, sql: str, params: Any = None, **kw: Any) -> Any:
+        if self.lost and "DELETE FROM loom.chunk_terms" in sql and "term != ''" in sql:
+            return None
+        return await self._ch.execute(sql, params, **kw)
+
+
+@pytest.mark.destructive
+@pytest.mark.parametrize("purge", [False, True])
+async def test_a_user_erasure_keeps_the_chunk_rows_of_term_rows_its_delete_left(
+    ch: CHClient, purge: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The step's delete of the user's term rows never shows up in system.mutations,
+    which its wait takes for a mutation that finished. The step then deletes no chunk
+    row, so every posting stays and the census counts the user's chunk rows and reopens
+    the step. Once the delete applies, the next run removes both kinds and the census
+    counts none. Fails when the step deletes the chunk rows of term rows it left: a term
+    row carries no `user_id`, so the user's words would stay with no run of the step and
+    no census able to find them."""
+    org = unique_org("terms-left")
+    await chunks_repo.insert_chunks(
+        _rows(org, "team", "notes/alice", ["alpha private note", "second note"], user_id="alice"),
+        ch=ch,
+    )
+    await chunks_repo.insert_chunks(
+        _rows(org, "team", "notes/bob", ["beta note"], user_id="bob"), ch=ch
+    )
+    stored = await _postings(ch, org)
+    kept = _expected("team", "notes/bob", 1, ["beta note"])
+    assert kept < stored
+
+    async def residue() -> int:
+        with purge_scope(purge):
+            found = await census.table_residue(org, "user_id", "alice", ch=ch, spellings=["alice"])
+        return int(found["loom.chunk_terms"])
+
+    lost = _TermDeleteLost(ch)
+    with purge_scope(purge), monkeypatch.context() as patched:
+        await dict(USER_STEPS)["chunks.supersede"](org, "alice")
+        # No mutation to see: the wait answers at its first poll, not after its grace.
+        patched.setattr(mutations, "_MUTATION_FIRST_SEEN_GRACE_S", 0.0)
+        assert await steps_memory.delete_chunk_terms_by_user(org, "alice", ch=lost) == 0  # type: ignore[arg-type]
+    assert await _postings(ch, org) == stored
+    assert await residue() == 2
+    assert census.steps_to_reopen({"loom.chunk_terms": 2}, "user_id") == {"chunk_terms.erase"}
+
+    lost.lost = False
+    with purge_scope(purge):
+        assert await steps_memory.delete_chunk_terms_by_user(org, "alice", ch=lost) == 2  # type: ignore[arg-type]
+    assert await _postings(ch, org) == kept
+    assert await residue() == 0
 
 
 @pytest.mark.destructive

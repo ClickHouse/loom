@@ -4193,11 +4193,14 @@ full stop covers it.
      a posting, so one whose chunk is gone ranks nothing. N's check of a new namespace
      name reads the chunk rows, so a name whose erasure N-1 ran is in use for as long as
      its postings stay. They stay until an erasure N runs over their namespace or their
-     writer. A saga N-1 left `in_progress` runs `chunk_terms.erase` when N resumes it,
+     writer. N deletes a chunk row only once a count finds no term row of its chunk, and
+     N-1 deletes neither kind, so that erasure finds a writer's postings by their chunk
+     rows. A saga N-1 left `in_progress` runs `chunk_terms.erase` when N resumes it,
      since the step is not in its `steps_completed`. After a rollback the view keeps
      filling the table and N-1 deletes nothing from it.
      `tests/integration/test_chunk_terms_ch.py` checks the view's writes and N's erasure,
-     and the mixed-version gate does not check this rule.
+     `tests/unit/test_chunk_terms_writes.py` the order of N's deletes, and the
+     mixed-version gate does not check this rule.
 
 ## What checks them
 

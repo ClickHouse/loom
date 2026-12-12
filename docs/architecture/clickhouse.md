@@ -1776,8 +1776,9 @@ CPU-seconds to the insert's 9.2. A chunk stored before the table existed has no
 postings. No statement updates the text of a stored chunk, so a posting never
 describes a text its chunk no longer holds (`tests/unit/test_chunk_terms_writes.py`).
 
-**Deletes** remove term rows first and chunk rows last, in two statements, so a chunk
-row stays for as long as a term row of its chunk may
+**Deletes** remove term rows first and chunk rows last, in two statements, and send the
+second only once a count finds no term row left by the first, so a chunk row stays for
+as long as a term row of its chunk is stored
 ([deletes and mutations](#deletes-and-mutations)).
 
 ## Deletes and mutations
@@ -1852,21 +1853,30 @@ instance transfer's stored bundle and older versions.
   ([a search through the index](#a-search-through-the-index)).
 
 - **Postings** (`chunk_terms`) are removed by lightweight deletes, term rows before
-  chunk rows. `chunks.delete_versions`, which removes a write's own chunks when an
+  chunk rows. A term row carries no writer, so the chunk row is what a user erasure and
+  its census find a chunk's words by. Every delete therefore reads its term rows back:
+  after the delete of term rows it counts the term rows of the same predicate, and it
+  deletes the chunk rows only when the count is zero. The count reads the namespace's
+  term ranges once, as the delete does. A delete of term rows that did not apply leaves
+  the chunk rows in place: the wait on `system.mutations` returns for a mutation that
+  was removed before it ran as it does for one that finished, and the count tells the
+  two apart. `chunks.delete_versions`, which removes a write's own chunks when an
   erasure removed their document meanwhile, and a move's copy that did not land, deletes
-  the versions' postings after their chunk rows, by `(org, namespace, version_id)` with
-  `lightweight_deletes_sync = 0`: the request does not wait for the mutation
-  (`server/knowledge/store/chunk_terms.py`). A read that names no table computes the
-  versions' ids, and the two deletes bind them as a literal set: the oldest release
-  Loom runs on takes no array computed inside a delete as the set of an `IN`. The
-  `chunk_terms.erase` step of an erasure follows `chunks.supersede`, in purge mode and
-  outside it (`server/erasure/store/steps_memory.py`). For a namespace it deletes by
-  `(org, namespace)`. For a user it reads the user's chunk rows, a page of at most 10,000
-  at a time, and deletes each namespace's postings by literal sets of
+  the versions' postings after their chunks, by `(org, namespace, version_id)`
+  (`server/knowledge/store/chunk_terms.py`). It waits for the delete of term rows on
+  every replica (`lightweight_deletes_sync = 2`), counts, and sends the delete of chunk
+  rows with `lightweight_deletes_sync = 0`, which no caller reads back. A read that
+  names no table computes the versions' ids, and the statements bind them as a literal
+  set: the oldest release Loom runs on takes no array computed inside a delete as the
+  set of an `IN`. The `chunk_terms.erase` step of an erasure follows `chunks.supersede`,
+  in purge mode and outside it (`server/erasure/store/steps_memory.py`). For a namespace
+  it deletes by `(org, namespace)`. For a user it reads the user's chunk rows, a page of
+  at most 10,000 at a time, and deletes each namespace's postings by literal sets of
   `(version_id, chunk_idx)`, as many as one bound parameter carries: a mutation on a
   replicated table takes no subquery. It reads no row of `chunks`, whose rows a purge
-  has deleted by then. The residue census counts chunk rows, so a chunk row left behind
-  runs the step again, and the table is in `LIGHTWEIGHT_PURGE_TABLES`, so
+  has deleted by then. The residue census counts chunk rows, so chunk rows the step
+  kept, or a run that stopped between the two deletes, fail the saga with the table in
+  its residue and run the step again, and the table is in `LIGHTWEIGHT_PURGE_TABLES`, so
   `erasure_reclaim` applies its deleted mask. `knowledge.delete` retires a version
   without removing its chunk rows, and the version's postings stay with them. The
   retired-version purge and a retention that drops chunks delete no posting: the

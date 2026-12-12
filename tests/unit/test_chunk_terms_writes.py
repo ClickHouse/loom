@@ -1,8 +1,9 @@
 """The write and delete paths of `loom.chunk_terms`, the postings a view derives from
 loom.chunks at insert: every chunk insert sends the setting that lets a retry complete
 the view's write, no statement changes a stored chunk's text, a write that removes its
-own chunks removes their postings without waiting, and the erasure step follows the
-chunk step in both scopes. The deletes also run on clickhouse-local."""
+own chunks removes their postings, the erasure step follows the chunk step in both
+scopes, and no delete removes a chunk row while a term row of its chunk is stored. The
+deletes also run on clickhouse-local."""
 
 from __future__ import annotations
 
@@ -15,7 +16,7 @@ import pytest
 
 from server.core.ch_writes import mirrored_insert_settings
 from server.erasure.app.saga_steps import NAMESPACE_STEPS, USER_STEPS
-from server.erasure.store import census, steps_memory
+from server.erasure.store import census, mutations, steps_memory
 from server.erasure.store.mutations import LIGHTWEIGHT_PURGE_TABLES, purge_scope
 from server.knowledge.store import chunks as chunks_repo
 from tests.unit import clickhouse_local
@@ -32,15 +33,19 @@ needs_clickhouse = pytest.mark.skipif(
 _CHUNK_INSERT = re.compile(r"INSERT\s+INTO\s+loom\.chunks\b|\.insert\(\s*[\"']loom\.chunks[\"']")
 # An UPDATE that assigns a chunk's text or context, or a column derived from one.
 _TEXT_UPDATE = re.compile(r"\bUPDATE\b[^;]*?\b(?:content|context)(?:_lc)?\s*=(?!=)")
+# How a delete ends: the request waits for it on every replica, or does not wait.
+_WAITED = "SETTINGS lightweight_deletes_sync = 2"
+_NOT_WAITED = "SETTINGS lightweight_deletes_sync = 0"
 
 
 class _Recorder:
     """A client that keeps what it is sent."""
 
-    def __init__(self) -> None:
+    def __init__(self, term_rows: int = 0) -> None:
         self.inserts: list[tuple[str, Any]] = []
         self.executed: list[tuple[str, Any, Any]] = []
         self.read: list[tuple[str, Any]] = []
+        self.term_rows = term_rows  # what a count of the term rows left answers
 
     async def insert(self, table: str, rows: Any, settings: Any = None, **_: Any) -> None:
         self.inserts.append((table, settings))
@@ -50,7 +55,7 @@ class _Recorder:
 
     async def query_one(self, sql: str, params: Any = None, **_: Any) -> Any:
         self.read.append((" ".join(sql.split()), params))
-        return {"here": 1, "there": 1, "ids": [7]}
+        return {"here": 1, "there": 1, "ids": [7], "term_rows": self.term_rows}
 
 
 def _sources() -> dict[str, str]:
@@ -115,12 +120,13 @@ def test_no_statement_updates_the_text_of_loom_chunks() -> None:
     assert sorted(p for p, text in naming.items() if _TEXT_UPDATE.search(_strings(text))) == []
 
 
-async def test_delete_versions_deletes_term_rows_then_chunk_rows_without_waiting() -> None:
+async def test_delete_versions_deletes_term_rows_reads_them_back_then_deletes_chunk_rows() -> None:
     """Fails when a write that deletes its own chunks leaves their postings, deletes the
-    chunk rows before the term rows (a chunk row gone while term rows remain says the
-    postings are gone), waits for either mutation in the request, names a scope wider
-    than the org and namespace, or computes the versions' ids inside a delete, which
-    the oldest release Loom runs on refuses."""
+    chunk rows before the term rows are read back as gone (a term row carries no writer,
+    so one whose chunk row is gone is found by no erasure of the writer), does not wait
+    for the term rows' delete it reads back, waits for the chunk rows' delete, names a
+    scope wider than the org and namespace, or computes the versions' ids inside a
+    delete, which the oldest release Loom runs on refuses."""
     ch = _Recorder()
     await chunks_repo.delete_versions("o", "n", [("guide/setup", 41)], ch=ch)  # type: ignore[arg-type]
     chunk_delete, term_rows, chunk_rows = (sql for sql, _, _ in ch.executed)
@@ -130,24 +136,52 @@ async def test_delete_versions_deletes_term_rows_then_chunk_rows_without_waiting
         "SELECT arrayMap(r -> sipHash64({ns:String}, r.1, r.2), "
         "{rows:Array(Tuple(String, UInt64))}) AS ids"
     )
-    assert ch.read == [(ids_read, versions)]
-    scope = "DELETE FROM loom.chunk_terms WHERE org = {org:String} AND namespace = {ns:String} AND"
-    ids = "version_id IN {ids:Array(UInt64)} SETTINGS lightweight_deletes_sync = 0"
-    assert term_rows == f"{scope} term != '' AND {ids}"
-    assert chunk_rows == f"{scope} term = '' AND {ids}"
-    # The deletes name the ids the read answered.
+    scope = "loom.chunk_terms WHERE org = {org:String} AND namespace = {ns:String} AND"
+    ids = "version_id IN {ids:Array(UInt64)}"
+    # The deletes and the count between them name the ids the read answered.
     bound = {"org": "o", "ns": "n", "ids": [7]}
+    read_back = f"SELECT count() AS term_rows FROM {scope} term != '' AND {ids}"
+    assert ch.read == [(ids_read, versions), (read_back, bound)]
+    assert term_rows == f"DELETE FROM {scope} term != '' AND {ids} {_WAITED}"
+    assert chunk_rows == f"DELETE FROM {scope} term = '' AND {ids} {_NOT_WAITED}"
     assert [params for _, params, _ in ch.executed] == [{"org": "o", **versions}, bound, bound]
+
+    # A term row left: the chunk rows are not deleted.
+    ch = _Recorder(term_rows=1)
+    await chunks_repo.delete_versions("o", "n", [("guide/setup", 41)], ch=ch)  # type: ignore[arg-type]
+    assert [sql.split(" WHERE ")[0] for sql, _, _ in ch.executed] == [
+        "DELETE FROM loom.chunks",
+        "DELETE FROM loom.chunk_terms",
+    ]
+    assert ch.executed[-1][0] == term_rows and ch.read[-1] == (read_back, bound)
 
     ch = _Recorder()
     await chunks_repo.delete_versions("o", "n", [], ch=ch)  # type: ignore[arg-type]
     assert ch.executed == [] and ch.read == []
 
 
-def _kept(tmp_path: Any, *chunks: str) -> clickhouse_local.KeptCH:
+class _TermDeleteLost(clickhouse_local.KeptCH):
+    """A client that answers a delete of term rows of a namespace in `lost` without
+    applying it: what a mutation removed before it ran leaves behind."""
+
+    lost: frozenset[str] = frozenset()
+
+    async def execute(
+        self, sql: str, params: dict[str, Any] | None = None, *, settings: Any = None
+    ) -> None:
+        named = (params or {}).get("ns", ())
+        named = {named} if isinstance(named, str) else set(named)
+        if "DELETE FROM loom.chunk_terms" in sql and "term != ''" in sql and named & self.lost:
+            return
+        await super().execute(sql, params, settings=settings)
+
+
+def _kept(
+    tmp_path: Any, *chunks: str, client: type[clickhouse_local.KeptCH] = clickhouse_local.KeptCH
+) -> Any:
     """The chunk table, the postings table and its view, holding `chunks`."""
     parts = _statements()
-    return clickhouse_local.KeptCH(
+    return client(
         tmp_path,
         _chunks_table(),
         parts["table"],
@@ -195,6 +229,28 @@ async def test_delete_versions_removes_the_versions_postings_and_no_other(tmp_pa
     }
 
 
+@needs_clickhouse
+async def test_delete_versions_keeps_the_chunk_rows_of_term_rows_its_delete_left(
+    tmp_path: Any,
+) -> None:
+    """Fails when a write's delete removes the chunk rows of versions whose term rows it
+    left: the words would stay with no row that names their chunk's writer. The term
+    rows' delete does not apply here; once it does, a second call removes both."""
+    ch = _kept(
+        tmp_path,
+        _chunk("guide", "alpha beta", version=41, user_id="alice"),
+        _chunk("notes", "epsilon", version=41),
+        client=_TermDeleteLost,
+    )
+    stored = await _postings(ch)
+    ch.lost = frozenset({"n"})
+    await chunks_repo.delete_versions("o", "n", [("guide", 41)], ch=ch)
+    assert await _postings(ch) == stored
+    ch.lost = frozenset()
+    await chunks_repo.delete_versions("o", "n", [("guide", 41)], ch=ch)
+    assert await _postings(ch) == {("n", "notes", 41, ""), ("n", "notes", 41, "epsilon")}
+
+
 def test_the_erase_step_follows_the_chunk_step_in_both_scopes() -> None:
     """Fails when the postings step runs before the chunks are stamped or deleted (a
     write between the two would leave postings the step never revisits unless the census
@@ -216,7 +272,8 @@ async def test_the_erase_step_deletes_term_rows_then_chunk_rows(
 ) -> None:
     """Fails when the step, in either scope or mode, issues anything but two lightweight
     deletes of loom.chunk_terms, the term rows first, or reads loom.chunks, whose rows a
-    purge has deleted by then."""
+    purge has deleted by then. The stub answers the count between the two as a delete
+    that applied does: no term row left."""
     run = saga_runner(monkeypatch)
     trace = dict(await run(*scope, purge=purge))
     assert trace["chunk_terms.erase"] == (("LIGHTWEIGHT", "loom.chunk_terms"),) * 2
@@ -312,3 +369,85 @@ async def test_a_namespace_s_postings_are_erased_and_no_other_s(
     assert await step("o", ["n", "second"], ch=ch) == 0  # type: ignore[arg-type]
     with purge_scope(True):
         assert await residue() == 0
+
+
+@needs_clickhouse
+async def test_a_user_s_chunk_rows_stay_while_a_term_row_of_their_chunks_does(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the user step deletes the chunk rows of term rows its delete left. A
+    term row carries no `user_id` and the step finds its work through the chunk rows, so
+    with those gone no later run and no census reaches the user's words. The delete of
+    one namespace's term rows never shows up in system.mutations here, which the wait
+    takes for a mutation that finished: the step deletes the other namespace's postings,
+    keeps this one's chunk rows, and the census counts them, in a purge too. Once the
+    delete applies, the next run removes both kinds and the census reads zero."""
+    monkeypatch.setattr(mutations, "_MUTATION_FIRST_SEEN_GRACE_S", 0.0)
+    _only_postings(monkeypatch)
+    ch = _kept(
+        tmp_path,
+        _chunk("a1", "alpha one", user_id="alice"),
+        _chunk("a2", "alpha three", user_id="alice", namespace="other"),
+        _chunk("b1", "beta one", user_id="bob"),
+        client=_TermDeleteLost,
+    )
+    bob = {("n", "b1", 7, ""), ("n", "b1", 7, "beta"), ("n", "b1", 7, "one")}
+    left = {("other", "a2", 7, ""), ("other", "a2", 7, "alpha"), ("other", "a2", 7, "three")}
+
+    async def residue() -> tuple[int, int]:
+        """The user census, outside a purge and in one."""
+        counts = []
+        for purge in (False, True):
+            with purge_scope(purge):
+                found = await census.table_residue(
+                    "o", "user_id", "alice", ch=ch, spellings=["alice"]
+                )
+            counts.append(found["loom.chunk_terms"])
+        return counts[0], counts[1]
+
+    ch.lost = frozenset({"other"})
+    assert await steps_memory.delete_chunk_terms_by_user("o", "alice", ch=ch) == 1
+    assert await _postings(ch) == bob | left
+    assert await residue() == (1, 1)
+    ch.lost = frozenset()
+    assert await steps_memory.delete_chunk_terms_by_user("o", "alice", ch=ch) == 1
+    assert await _postings(ch) == bob
+    assert await residue() == (0, 0)
+
+
+@needs_clickhouse
+async def test_a_namespace_s_chunk_rows_stay_while_a_term_row_of_it_does(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the namespace step deletes the chunk rows of a namespace whose term
+    rows its delete left: outside a purge the census counts chunk rows, so it would read
+    zero with the namespace's words stored. The term rows' delete never shows up here;
+    the step keeps the chunk rows and the census counts them. Once the delete applies,
+    the next run removes both kinds and the census reads zero."""
+    monkeypatch.setattr(mutations, "_MUTATION_FIRST_SEEN_GRACE_S", 0.0)
+    _only_postings(monkeypatch)
+    ch = _kept(
+        tmp_path,
+        _chunk("d1", "alpha one"),
+        _chunk("d3", "kept words", namespace="kept"),
+        client=_TermDeleteLost,
+    )
+    stored = await _postings(ch)
+
+    async def residue() -> tuple[int, int]:
+        """The namespace census, outside a purge and in one."""
+        counts = []
+        for purge in (False, True):
+            with purge_scope(purge):
+                found = await census.table_residue("o", "namespace", "n", ch=ch)
+            counts.append(found["loom.chunk_terms"])
+        return counts[0], counts[1]
+
+    ch.lost = frozenset({"n"})
+    assert await steps_memory.delete_chunk_terms_by_namespace("o", "n", ch=ch) == 0
+    assert await _postings(ch) == stored
+    assert await residue() == (1, 3)
+    ch.lost = frozenset()
+    assert await steps_memory.delete_chunk_terms_by_namespace("o", "n", ch=ch) == 3
+    assert await _postings(ch) == {t for t in stored if t[0] == "kept"}
+    assert await residue() == (0, 0)

@@ -4,10 +4,13 @@ this module removes them when a write removes its own chunks."""
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Sequence
 
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.chunk_terms import CHUNK_ROWS, TERM_ROWS, version_id_sql
+
+log = logging.getLogger(__name__)
 
 # The ids of the versions bound as `{rows:Array(Tuple(String, UInt64))}` in the namespace
 # bound as `{ns:String}`. A table-less read computes them and the deletes bind its
@@ -19,6 +22,15 @@ _VERSION_IDS = (
 )
 
 
+def _of_versions(rows: str) -> str:
+    """The predicate of one kind of row (`rows`) of the versions bound as
+    `{ids:Array(UInt64)}`."""
+    return (
+        "org = {org:String} AND namespace = {ns:String} "
+        f"AND {rows} AND version_id IN {{ids:Array(UInt64)}}"
+    )
+
+
 async def delete_versions(
     org: str,
     namespace: str,
@@ -27,9 +39,11 @@ async def delete_versions(
     ch: _CHClient | None = None,
 ) -> None:
     """Delete the postings of these (source, version) pairs, after their chunks: the
-    term rows first and the chunk rows last, so a chunk row stays until its postings are
-    gone. The two deletes are not waited for: ClickHouse applies them in the order sent,
-    and no caller reads the rows back."""
+    term rows, then the chunk rows once a count finds no term row of the versions. A
+    term row carries no writer, so the chunk row is what an erasure of the writer and its
+    census find a chunk's words by, and it stays while one of them is stored. The term
+    rows' delete is waited for on every replica, since the count reads it back; the
+    chunk rows' is not: no caller reads those back."""
     if not versions:
         return
     ch = ch or _default_client()
@@ -38,10 +52,24 @@ async def delete_versions(
         params={"ns": namespace, "rows": [(u, int(v)) for u, v in versions]},
     )
     params = {"org": org, "ns": namespace, "ids": [int(i) for i in row["ids"]] if row else []}
-    for rows in (TERM_ROWS, CHUNK_ROWS):
-        await ch.execute(
-            "DELETE FROM loom.chunk_terms WHERE org = {org:String} AND namespace = {ns:String} "
-            f"AND {rows} AND version_id IN {{ids:Array(UInt64)}} "
-            "SETTINGS lightweight_deletes_sync = 0",
-            params=params,
+    await ch.execute(
+        f"DELETE FROM loom.chunk_terms WHERE {_of_versions(TERM_ROWS)} "
+        "SETTINGS lightweight_deletes_sync = 2",
+        params=params,
+    )
+    left = await ch.query_one(
+        f"SELECT count() AS term_rows FROM loom.chunk_terms WHERE {_of_versions(TERM_ROWS)}",
+        params=params,
+    )
+    if left and int(left["term_rows"]):
+        log.warning(
+            "knowledge: %d term rows of loom.chunk_terms are stored after their delete; "
+            "their chunk rows stay for an erasure to find them",
+            int(left["term_rows"]),
         )
+        return
+    await ch.execute(
+        f"DELETE FROM loom.chunk_terms WHERE {_of_versions(CHUNK_ROWS)} "
+        "SETTINGS lightweight_deletes_sync = 0",
+        params=params,
+    )

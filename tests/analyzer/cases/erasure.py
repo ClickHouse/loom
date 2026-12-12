@@ -41,6 +41,9 @@ _ROWS = rows_by_substring(
         "system.mutations": [
             {"mutation_id": "m1", "is_done": 1, "parts_to_do": 0, "latest_fail_reason": ""}
         ],
+        # The postings step's count after its delete of term rows finds none left, so its
+        # delete of chunk rows renders. Before "count()", which it also holds.
+        "count() AS term_rows": [{"term_rows": 0}],
         "count()": [{"n": 1}],
         # A user-scope step's scope reads find one row each, so its bound mutation renders.
         " AS keys": [{"keys": ["k"]}],

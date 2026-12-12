@@ -2744,14 +2744,16 @@ def cases() -> list[Case]:
             "server.knowledge.store.chunks",
             _knowledge,
             {"filters": (False, True)},
-            # A list page with a row, so its chunk counts are read too, and the id of the
-            # deleted version, so the deletes of its postings bind one.
+            # A list page with a row, so its chunk counts are read too, the id of the
+            # deleted version, so the deletes of its postings bind one, and no term row
+            # left by the first of them, so the second renders.
             rows=rows_by_substring(
                 {
                     "content_preview": [
                         {"namespace": NS, "source_uri": "doc://a", "ingested_at": _DT}
                     ],
                     "SELECT arrayMap(r -> sipHash64(": [{"ids": [1]}],
+                    "count() AS term_rows": [{"term_rows": 0}],
                 }
             ),
         ),
