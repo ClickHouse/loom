@@ -360,9 +360,12 @@ recency, `conflicts.list`, `memory.related` and the newest rows of `memory.inspe
 fetch names the located version, so a key written again while the read runs is served at
 the version the read located. A located version the fetch does not return is left out of
 the answer: it was merged away under a newer version of its key, or erased, between the
-two statements, or, for `conflicts.list`, `memory.related` and `memory.inspect`, which do
-not read with sequential consistency, the fetch ran on a replica that does not hold it
-yet ([read-your-writes](#read-your-writes)). The next read lists a key that is still live
+two statements, or, for `conflicts.list` and `memory.related`, which do not read with
+sequential consistency, and for `memory.inspect`, which does only when the Postgres
+authority's barrier sends it to sequential reads (a delivery owed, a write within the
+window, or a Postgres that does not answer; [storage authority](storage-authority.md)),
+the fetch ran on a replica that does not hold it yet
+([read-your-writes](#read-your-writes)). The next read lists a key that is still live
 at its head. What a caller pages by comes from the located rows: `rows_read` and
 `truncated` of `memory.list` and `next_before_version` of `conflicts.list` count a row
 that was left out, so a page can hold fewer rows than its limit and the next page starts
