@@ -484,9 +484,14 @@ regexes over the source with the import bindings read once per file:
   literals. `contracts.idl_names` adds the `~` suffix spellings at 0.7 that let a
   reference whose package is not fully known match.
 - `package_keys.py`: a `package.json`, `pyproject.toml` or `go.mod` gives one
-  `pkg_export` (`npm:<name>`, `pypi:<normalised name>`, `go:<module>`); an import
-  from a third-party package gives one `pkg_import` per name used
-  (`<ecosystem>:<package>#<Name>`, 0.9), at the first use.
+  `pkg_export` (`npm:<name>`, `pypi:<normalised name>`, `go:<module>`). An import from a
+  module that is neither relative nor in the language's standard library (Node's
+  builtins included), a first-party module included, gives one `pkg_import` per imported
+  name (`<ecosystem>:<package>#<Name>`, 0.9): a named or default import at the import
+  line, used or not, and a name read through a TypeScript namespace, a Python module
+  alias (`import m as l`) or a Go package at its first use. An unaliased Go import is
+  used by the name Go tooling assumes from its path (`pgx` for
+  `github.com/jackc/pgx/v5`, `yaml` for `gopkg.in/yaml.v3`).
 
 A file yields at most 200 rows, of which at most 100 `pkg_import`, numbered 1..n per
 kind in source order; a name over 200 characters is dropped. Files over 512 KiB,
@@ -512,13 +517,14 @@ dialect row it keeps among the test facets has no contract counterpart. `ingest_
 runs that step for every file `is_contract_path` admits, outside the rule that lets the
 test facets ride the symbol stage: a file whose last call is removed has the row
 tombstoned. A round reads the live contract rows of those files only, one statement per
-100 paths (`RoundReads`). A file that is
-not parsed again goes through `tombstone_file` in `code/app/index/ingest.py`: one deleted
-at the head, the old path of a rename (git reports a rename as a delete and an add), and
-one the denylist now refuses. It tombstones every live contract row of the path before
-the file row. Unlike the caller-guard and declined-site steps, that step is not best
-effort: a row left live names a caller at a path that no longer exists, so a failed read
-or insert fails the delete, and the next pass deletes the file again.
+100 paths (`RoundReads`), and an edges-only round, whose files reconcile no contract
+fact, reads none. A file that is not parsed again goes through `tombstone_file` in
+`code/app/index/ingest.py`: one deleted at the head, the old path of a rename (git
+reports a rename as a delete and an add), and one the denylist now refuses. It
+tombstones every live contract row of the path before the file row. Unlike the
+caller-guard and declined-site steps, that step is not best effort: a row left live
+names a caller at a path that no longer exists, so a failed read or insert fails the
+delete, and the next pass deletes the file again.
 
 The table is sorted `(org, namespace, facet_kind, name, path, ordinal)`, so a match by
 key is a primary-key range. The reads by path (`code/store/index/contracts.py`, 100

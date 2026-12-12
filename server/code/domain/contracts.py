@@ -49,11 +49,12 @@ ANY_METHOD = "ANY"
 
 # The languages whose files carry contract facts, and the manifests that publish a
 # package. The TypeScript and JavaScript pair mirrors `ingest_parse.TS_LANGS`, written
-# out because a domain module imports no app module. `vue` and `svelte` are the
-# languages a component file has by its path alone, which the backfill selects by; its
-# parse is TypeScript.
+# out because a domain module imports no app module. `vue`, `svelte`, `astro` and
+# `angular_template` are the languages a file parsed as TypeScript has by its path
+# alone, which the backfill selects by.
 CONTRACT_LANGS: frozenset[str] = frozenset(
-    {"typescript", "javascript", "python", "go", "proto", "thrift", "graphql", "vue", "svelte"}
+    {"typescript", "javascript", "python", "go", "proto", "thrift", "graphql"}
+    | {"vue", "svelte", "astro", "angular_template"}
 )
 MANIFESTS: frozenset[str] = frozenset({"package.json", "pyproject.toml", "go.mod"})
 

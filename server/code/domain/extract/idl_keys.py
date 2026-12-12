@@ -69,13 +69,20 @@ _INTERPOLATION_RE = re.compile(r"\$\{[^{}]*\}")
 _GRPC_PATH_RE = re.compile(r"""['"`]/((?:[A-Za-z_]\w*\.)+)([A-Za-z_]\w*)/([A-Za-z_]\w*)['"`]""")
 _TS_STUB_SUFFIXES = ("_pb", "_connect")  # also `_grpc_pb`, `_grpc_web_pb`
 _TS_EXT_RE = re.compile(r"\.(?:[cm]?js|tsx?)$")
-_TS_CLIENT = (
-    r"((?:this\.)?[A-Za-z_$][\w$]*)(?:\s*:[^=;\n]+)?\s*=\s*(?:await\s+)?"
-    r"(?:createPromiseClient|createClient)\s*\(\s*({names})\b"
+# A client bound from a generated service: group 1 the variable, group 2 the service or
+# module (`_clients` keeps those the file imports). The TypeScript annotation is bounded
+# so that a line of `a: a: a: …` costs linear time.
+_TS_CLIENT_RE = re.compile(
+    r"(?<![\w$.])((?:this\.)?[A-Za-z_$][\w$]*)(?:\s*:[^=;\n]{1,120})?\s*=\s*(?:await\s+)?"
+    r"(?:createPromiseClient|createClient)\s*\(\s*([A-Za-z_$][\w$]*)"
 )
-_PY_STUB = r"((?:self\.)?[A-Za-z_]\w*)\s*=\s*({names})\.([A-Za-z_]\w*)Stub\s*\("
-_PY_THRIFT_CLIENT = r"((?:self\.)?[A-Za-z_]\w*)\s*=\s*({names})\.Client\s*\("
-_GO_CLIENT = r"([\w.]+)\s*:?=\s*({names})\.New(\w+)Client\s*\("
+_PY_STUB_RE = re.compile(
+    r"(?<![\w.])((?:self\.)?[A-Za-z_]\w*)\s*=\s*([A-Za-z_][\w.]*)\.([A-Za-z_]\w*)Stub\s*\("
+)
+_PY_THRIFT_CLIENT_RE = re.compile(
+    r"(?<![\w.])((?:self\.)?[A-Za-z_]\w*)\s*=\s*([A-Za-z_]\w*)\.Client\s*\("
+)
+_GO_CLIENT_RE = re.compile(r"(?<![\w.])([\w.]+)\s*:?=\s*([A-Za-z_]\w*)\.New(\w+)Client\s*\(")
 # Generated message accessors: `M.Outer.FromString` keys `Outer`, not `Outer.FromString`
 _PB_ACCESSORS = frozenset({"FromString", "Name", "Value", "Values", "Keys", "Items"})
 _PB_NESTED_RE = re.compile(r"\.([A-Z][a-z]\w*)")
@@ -171,7 +178,7 @@ def graphql_defs(pf: ParsedFile, text: str) -> list[Facet]:
 # ---------------------------------------------------------------------- GraphQL operations
 
 
-def _skip(toks: list[lang_graphql._Tok], i: int, opener: str, closer: str) -> int:
+def _skip(toks: list[lang_graphql.Tok], i: int, opener: str, closer: str) -> int:
     """From the `opener` at `i`, the index past its `closer`."""
     depth = 0
     while i < len(toks):
@@ -184,7 +191,7 @@ def _skip(toks: list[lang_graphql._Tok], i: int, opener: str, closer: str) -> in
 
 
 def _selection(
-    toks: list[lang_graphql._Tok], i: int, root: str, first_line: int, out: list[Facet]
+    toks: list[lang_graphql.Tok], i: int, root: str, first_line: int, out: list[Facet]
 ) -> int:
     """The root fields (depth 1, an alias read through) of the selection set at `i`; the
     index past it."""
@@ -217,7 +224,7 @@ def _selection(
 def graphql_ops(text: str, first_line: int = 1) -> list[Facet]:
     """The root fields each `query`, `mutation` or `subscription` (or a bare `{ … }`
     query) selects, `graphql:<Root>.<field>`, at the field."""
-    toks = lang_graphql._tokens(text)
+    toks = lang_graphql.tokens(text)
     out: list[Facet] = []
     i = 0
     while i < len(toks):
@@ -241,6 +248,7 @@ def graphql_ops(text: str, first_line: int = 1) -> list[Facet]:
 def graphql_literals(text: str) -> list[Facet]:
     """`graphql_ops` over each `gql` / `graphql` template literal and triple-quoted
     `gql(…)` string, its interpolations blanked."""
+    newlines = newline_offsets(text)
     out: list[Facet] = []
     pos = 0
     while m := _GQL_LITERAL_RE.search(text, pos):
@@ -250,7 +258,7 @@ def graphql_literals(text: str) -> list[Facet]:
         body = _INTERPOLATION_RE.sub(
             lambda x: " " + "\n" * x.group().count("\n"), text[m.end() : end]
         )
-        out += graphql_ops(body, text.count("\n", 0, m.end()) + 1)
+        out += graphql_ops(body, line_at(newlines, m.end()))
         pos = end + len(m.group(1))
     return out
 
@@ -320,19 +328,20 @@ def _member_refs(
 
 def _clients(
     text: str,
-    pattern: str,
+    rx: re.Pattern[str],
     names: dict[str, _Origin],
     service: Callable[[re.Match[str]], str],
 ) -> dict[str, tuple[_Origin, Callable[[str, int], str]]]:
-    """The client variables `pattern` binds (`{names}` stands for an alternation of
-    `names`; group 1 the variable, group 2 the name), each with the tail function that
-    keys its method calls `<Svc>.<Method>`, `service` naming the service of a match."""
+    """The client variables `rx` binds from one of `names` (group 1 the variable, group 2
+    the name), each with the tail function that keys its method calls `<Svc>.<Method>`,
+    `service` naming the service of a match."""
     if not names:
         return {}
-    alternation = "|".join(map(re.escape, sorted(names, key=len, reverse=True)))
     out: dict[str, tuple[_Origin, Callable[[str, int], str]]] = {}
-    for m in re.finditer(pattern.format(names=alternation), text):
-        origin = names[m.group(2)]
+    for m in rx.finditer(text):
+        origin = names.get(m.group(2))
+        if origin is None:
+            continue
         # a proto rpc is called in the generated code's case, a Thrift one as declared
         out[m.group(1)] = (origin, _rpc_key(service(m), upper=origin.scheme == "proto"))
     return out
@@ -371,7 +380,7 @@ def ts_refs(text: str, imports: list[TsImport]) -> list[Facet]:
         if imp.namespace:
             spaces[imp.namespace] = (origin, _upper)
     services = {local: origin for local, (origin, _, _) in named.items()}
-    clients = _clients(text, _TS_CLIENT, services, lambda m: named[m.group(2)][1])
+    clients = _clients(text, _TS_CLIENT_RE, services, lambda m: named[m.group(2)][1])
     return [
         *_named_refs(text, newlines, named),
         *_member_refs(text, newlines, spaces),
@@ -429,8 +438,8 @@ def py_refs(text: str, imports: PyImports) -> list[Facet]:
         elif comps[-1].endswith("_pb2_grpc"):
             stubs[local] = _Origin("proto", comps[:-1])
     clients = {
-        **_clients(text, _PY_STUB, stubs, lambda m: m.group(3)),
-        **_clients(text, _PY_THRIFT_CLIENT, services, lambda m: named[m.group(2)][1]),
+        **_clients(text, _PY_STUB_RE, stubs, lambda m: m.group(3)),
+        **_clients(text, _PY_THRIFT_CLIENT_RE, services, lambda m: named[m.group(2)][1]),
     }
     return [
         *_named_refs(text, newlines, named),
@@ -467,7 +476,7 @@ def go_refs(text: str, imports: list[tuple[str, str, int]]) -> list[Facet]:
         for path, alias, _ in imports
         if _go_generated(path)
     }
-    clients = _clients(text, _GO_CLIENT, origins, lambda m: m.group(3))
+    clients = _clients(text, _GO_CLIENT_RE, origins, lambda m: m.group(3))
     return [
         *_member_refs(text, newlines, {a: (o, _go_member) for a, o in origins.items()}),
         *_member_refs(text, newlines, clients, calls=True),

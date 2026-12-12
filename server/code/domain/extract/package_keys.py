@@ -96,15 +96,20 @@ _TS_IMPORT_RE = re.compile(
 )
 # `A`, `B as C`, `type D` in an import list; `A`, `B: C` in a destructured require
 _TS_NAMED_RE = re.compile(rf"(?:\btype\s+)?({_TS_ID})(?:\s*(?:\bas\b|:)\s*({_TS_ID}))?")
+# an unclosed block comment runs to the end, so each `/*` does not rescan the rest
+_TS_COMMENT_RE = re.compile(r"//[^\n]*|/\*.*?(?:\*/|\Z)", re.S)
 
 _PY_FROM_RE = re.compile(
     r"^[^\S\n]*from[^\S\n]+([\w.]+)[^\S\n]+import[^\S\n]+(\([^()]*\)|[^\n#;]+)", re.M
 )
 _PY_IMPORT_RE = re.compile(r"^[^\S\n]*import[^\S\n]+([^\n#;]+)", re.M)
 _PY_NAME_RE = re.compile(r"([\w.*]+)(?:\s+as\s+(\w+))?")
+_PY_COMMENT_RE = re.compile(r"#[^\n]*")
 
 _GO_IMPORT_RE = re.compile(r'^import[^\S\n]*(?:\(([^)]*)\)|((?:[\w.]+[^\S\n]+)?"[^"\n]+"))', re.M)
 _GO_SPEC_RE = re.compile(r'(?:(?<![\w.])([\w.]+)[^\S\n]+)?"([^"\n]+)"')
+_GO_MAJOR_RE = re.compile(r"^v\d+$")
+_NOT_GO_NAME_RE = re.compile(r"\W")
 
 _JSON_NAME = r'"name"\s*:\s*'
 _TOML_PROJECT_RE = re.compile(r"^\[project\][^\S\n]*$", re.M)
@@ -133,6 +138,11 @@ class PyImports:
     modules: tuple[tuple[str, str, int], ...]
 
 
+def _blank(rx: re.Pattern[str], body: str) -> str:
+    """`body` with each match of `rx` blanked, so an offset into it still holds."""
+    return rx.sub(lambda m: " " * len(m.group()), body)
+
+
 def ts_import_bindings(text: str) -> list[TsImport]:
     newlines = newline_offsets(text)
     out: list[TsImport] = []
@@ -143,7 +153,7 @@ def ts_import_bindings(text: str) -> list[TsImport]:
         body, body_at = (m.group(body_group), m.start(body_group)) if body_group else ("", 0)
         named = tuple(
             (n.group(1), n.group(2) or n.group(1), line_at(newlines, body_at + n.start()))
-            for n in _TS_NAMED_RE.finditer(body)
+            for n in _TS_NAMED_RE.finditer(_blank(_TS_COMMENT_RE, body))
         )
         out.append(
             TsImport(
@@ -163,7 +173,7 @@ def py_import_bindings(text: str) -> PyImports:
     newlines = newline_offsets(text)
     froms: list[tuple[str, str, str, int]] = []
     for m in _PY_FROM_RE.finditer(text):
-        for n in _PY_NAME_RE.finditer(m.group(2)):
+        for n in _PY_NAME_RE.finditer(_blank(_PY_COMMENT_RE, m.group(2))):
             line = line_at(newlines, m.start(2) + n.start())
             froms.append((m.group(1), n.group(1), n.group(2) or n.group(1), line))
     modules = [
@@ -174,17 +184,34 @@ def py_import_bindings(text: str) -> PyImports:
     return PyImports(froms=tuple(froms), modules=tuple(modules))
 
 
+def _go_names(path: str) -> list[str]:
+    """The names an unaliased import is used by: the one Go tooling assumes
+    (`imports.ImportPathToAssumedName`: a major-version segment names the segment
+    before it, a `go-` prefix is dropped and the name ends at its first non-identifier
+    character, so `pgx/v5` is `pgx` and `gopkg.in/yaml.v3` is `yaml`), and a
+    major-version segment itself, which a package may be named (`k8s.io/api/core/v1`)."""
+    head, _, base = path.rpartition("/")
+    if head and _GO_MAJOR_RE.match(base):
+        return [_go_assumed(head.rpartition("/")[2]), base]
+    return [_go_assumed(base)]
+
+
+def _go_assumed(segment: str) -> str:
+    """`segment` without a `go-` prefix, up to its first non-identifier character."""
+    return _NOT_GO_NAME_RE.split(segment.removeprefix("go-"), maxsplit=1)[0]
+
+
 def go_import_bindings(text: str) -> list[tuple[str, str, int]]:
-    """(import path, the name it is used by, line) of each Go import; a blank or dot
+    """(import path, a name it is used by, line) of each Go import; a blank or dot
     import is left out, since nothing names it."""
     newlines = newline_offsets(text)
     out: list[tuple[str, str, int]] = []
     for m in _GO_IMPORT_RE.finditer(text):
         group = 1 if m.group(1) is not None else 2
         for s in _GO_SPEC_RE.finditer(m.group(group)):
-            alias, path = s.group(1) or posixpath.basename(s.group(2)), s.group(2)
-            if alias not in ("_", "."):
-                out.append((path, alias, line_at(newlines, m.start(group) + s.start())))
+            path, line = s.group(2), line_at(newlines, m.start(group) + s.start())
+            names = [s.group(1)] if s.group(1) else _go_names(path)
+            out += [(path, name, line) for name in names if name not in ("", "_", ".")]
     return out
 
 

@@ -136,6 +136,17 @@ def test_typescript_imports_of_published_packages() -> None:
     ]
 
 
+def test_comments_in_an_import_list_name_nothing() -> None:
+    text = (
+        "import {\n  OrderClient, // the client\n  /* a type, for now */ Order,\n"
+        '} from "@acme/sdk";\n'
+    )
+    assert _facts("a.ts", text) == [
+        ("pkg_import", "npm:@acme/sdk#OrderClient", 2, 0.9),
+        ("pkg_import", "npm:@acme/sdk#Order", 3, 0.9),
+    ]
+
+
 # ------------------------------------------------------------------ Python
 
 
@@ -208,6 +219,14 @@ def test_python_imports_of_installed_packages() -> None:
     ]
 
 
+def test_comments_in_a_parenthesised_import_name_nothing() -> None:
+    text = "from acme_sdk.client import (  # noqa: F401\n    Foo,  # the client\n    Bar,\n)\n"
+    assert _facts("app/a.py", text) == [
+        ("pkg_import", "pypi:acme_sdk.client#Foo", 2, 0.9),
+        ("pkg_import", "pypi:acme_sdk.client#Bar", 3, 0.9),
+    ]
+
+
 # ------------------------------------------------------------------ Go
 
 
@@ -246,6 +265,24 @@ def test_go_requests_generated_packages_and_module_imports() -> None:
         (f"go:{path}#OrderRequest", 15),
         ("go:github.com/acme/lib/util#Do", 16),
         ("go:google.golang.org/protobuf/proto#Marshal", 17),
+    ]
+
+
+def test_an_unaliased_go_import_is_used_by_the_name_go_tooling_assumes() -> None:
+    text = (
+        "package db\n\nimport (\n"
+        '\t"github.com/jackc/pgx/v5"\n'
+        '\t"gopkg.in/yaml.v3"\n'
+        '\t"github.com/mattn/go-sqlite3"\n'
+        '\t"k8s.io/api/core/v1"\n'
+        ")\n\nfunc f() {\n"
+        "\tpgx.Connect(ctx, dsn)\n\tyaml.Unmarshal(b, &v)\n\tsqlite3.Version()\n\tv1.Pod{}\n}\n"
+    )
+    assert _names("db/db.go", text, "pkg_import") == [
+        "go:github.com/jackc/pgx/v5#Connect",
+        "go:gopkg.in/yaml.v3#Unmarshal",
+        "go:github.com/mattn/go-sqlite3#Version",
+        "go:k8s.io/api/core/v1#Pod",
     ]
 
 

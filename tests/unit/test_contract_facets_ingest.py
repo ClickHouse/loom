@@ -3,7 +3,8 @@
 rows in that table only, a round serves a path's live rows it holds and reads any other
 path from the store, and a file deleted inside a round takes its rows with it. Every
 file that can state a contract fact is key-diffed on ingest whatever the facet ride
-rule says, a round prefetches those files' rows only, and the `--contract-facets`
+rule says, a round prefetches those files' rows only (none in an edges-only round),
+`--contract-facets` selects every file whose ingest states contract facts, and its
 orphan sweep retires the rows of paths the index no longer holds."""
 
 from __future__ import annotations
@@ -227,27 +228,34 @@ async def _ingest_one(store: _IngestStore, path: str, source: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ("path", "lang"),
+    ("path", "parsed_as"),
     [
-        ("src/a.ts", ""),
-        ("src/a.tsx", ""),
-        ("src/a.mjs", ""),
-        ("src/App.vue", ""),
-        ("src/App.svelte", ""),
-        ("app/a.py", ""),
-        ("cmd/a.go", ""),
-        ("api/a.proto", ""),
-        ("api/a.thrift", ""),
-        ("api/schema.graphql", ""),
-        ("package.json", ""),
-        ("svc/pyproject.toml", ""),
-        ("go.mod", ""),
+        ("src/a.ts", "typescript"),
+        ("src/a.tsx", "typescript"),
+        ("src/a.mjs", "javascript"),
+        ("src/App.vue", "javascript"),
+        ("src/App.svelte", "javascript"),
+        ("src/Page.astro", "typescript"),
+        ("src/app.component.html", "typescript"),
+        ("app/a.py", "python"),
+        ("cmd/a.go", "go"),
+        ("api/a.proto", "proto"),
+        ("api/a.thrift", "thrift"),
+        ("api/schema.graphql", "graphql"),
+        ("package.json", "config"),
+        ("svc/pyproject.toml", "config"),
+        ("go.mod", "config"),
     ],
 )
-def test_every_contract_language_and_manifest_is_a_contract_path(path: str, lang: str) -> None:
-    from server.code.app.index.ingest_parse import detect_lang
+def test_every_contract_language_and_manifest_is_a_contract_path(path: str, parsed_as: str) -> None:
+    """By the language its parse has, which ingest keys on, and by the one its path has
+    alone, which the backfill selects by."""
+    from server.code.app.index.ingest_parse import detect_lang, parse_for_ingest
 
-    assert is_contract_path(path, lang or detect_lang(path, b""))
+    pf, _ = parse_for_ingest(path, b"")
+    assert pf is not None and pf.lang == parsed_as
+    assert is_contract_path(path, pf.lang)
+    assert is_contract_path(path, detect_lang(path, b""))
 
 
 @pytest.mark.parametrize("path", ["src/a.rs", "src/A.java", "README.md", "q.sql", "conf/x.json"])
@@ -374,6 +382,14 @@ async def test_a_round_prefetches_the_contract_rows_of_contract_paths_only() -> 
     assert reads._contracts == {p: [] for p in ("api/o.proto", "package.json", "src/a.ts")}
 
 
+async def test_an_edges_only_round_reads_no_contract_row() -> None:
+    repo = _RoundRepo()
+    reads = RoundReads(repo, "o", "n")
+    await reads.prefetch({"src/a.ts": b"export const a = 1;\n"}, edges_only=True)
+    assert "live_contracts_for_paths" not in repo.asked
+    assert repo.asked["live_edges_for_paths"] == [["src/a.ts"]]
+
+
 async def test_a_round_with_no_contract_path_reads_no_contract_row() -> None:
     repo = _RoundRepo()
     reads = RoundReads(repo, "o", "n")
@@ -461,15 +477,54 @@ async def test_the_contract_backfill_takes_every_contract_file_under_the_prefixe
     from server.code.app.index import gitrepo
 
     async def ls_tree(git_dir: str, sha: str) -> list[str]:
-        return ["src/api.ts", "src/App.vue", "src/notes.md", "proto/a.proto", "lib/c.py"]
+        return [
+            "src/api.ts",
+            "src/App.vue",
+            "src/Page.astro",
+            "src/notes.md",
+            "proto/a.proto",
+            "lib/c.py",
+        ]
 
     monkeypatch.setattr(gitrepo, "ls_tree", ls_tree)
     cfg = SimpleNamespace(git_dir="/g", path_prefixes=("src/", "proto/"))
     run = argparse.Namespace(limit=0, contract_facets=True)
     # a repair says nothing about the files it leaves out, so nothing is retired
     paths, tree = await code_backfill._backfill_paths(cfg, run, "c" * 40)
-    assert sorted(paths) == ["proto/a.proto", "src/App.vue", "src/api.ts"] and tree is None
-    assert "repair mode: 3 files that can state a contract fact" in capsys.readouterr().out
+    assert sorted(paths) == ["proto/a.proto", "src/App.vue", "src/Page.astro", "src/api.ts"]
+    assert tree is None
+    assert "repair mode: 4 files that can state a contract fact" in capsys.readouterr().out
+
+
+async def test_the_contract_backfill_takes_every_file_whose_ingest_states_contract_facts(
+    monkeypatch: Any,
+) -> None:
+    """A file parsed through another language's lane (a component as TypeScript) has a
+    language by its path alone that the backfill selects by: every extension the
+    extension table names is selected exactly when its parse is a contract path."""
+    import argparse
+
+    from server.cli import code_backfill
+    from server.code.app.index import gitrepo
+    from server.code.app.index.ingest_parse import parse_for_ingest
+    from server.code.domain.extract.lang_detect import LANG_BY_EXTENSION
+
+    tree = [f"src/a{ext}" for ext in LANG_BY_EXTENSION]
+    tree += ["src/a.py", "src/a.component.html", "src/a.md", "go.mod", "package.json"]
+
+    async def ls_tree(git_dir: str, sha: str) -> list[str]:
+        return tree
+
+    monkeypatch.setattr(gitrepo, "ls_tree", ls_tree)
+    run = argparse.Namespace(limit=0, contract_facets=True)
+    paths, _ = await code_backfill._backfill_paths(
+        SimpleNamespace(git_dir="/g", path_prefixes=()), run, "c" * 40
+    )
+    ingested = {
+        p for p in tree if (pf := parse_for_ingest(p, b"")[0]) and is_contract_path(p, pf.lang)
+    }
+    assert set(paths) == ingested
+    assert {"src/a.vue", "src/a.svelte", "src/a.astro", "src/a.component.html"} <= ingested
 
 
 @pytest.mark.parametrize(

@@ -175,6 +175,11 @@ def test_the_scan_finds_the_patterns() -> None:
     assert len(_ALL) > 300
     assert "server.code.domain.extract.ts_reexports._IMPORT_RE" in names
     assert "server.code.app.index.sql_names._STATED_CLASS_RE" in names
+    # the client bindings are compiled once, a file's names kept after the match
+    assert {
+        f"server.code.domain.extract.idl_keys.{n}"
+        for n in ("_TS_CLIENT_RE", "_PY_STUB_RE", "_PY_THRIFT_CLIENT_RE", "_GO_CLIENT_RE")
+    } <= names
 
 
 @pytest.mark.parametrize("name,pattern", _ALL, ids=[n for n, _ in _ALL])

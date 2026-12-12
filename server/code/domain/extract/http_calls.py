@@ -35,7 +35,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterator
 
-from server.code.domain.contracts import HTTP_CALL, METHODS, call_names
+from server.code.domain.contracts import HOLE, HTTP_CALL, METHODS, call_names
 from server.code.domain.extract.lang_sql_model import Facet
 from server.code.domain.extract.package_keys import TsImport
 from server.code.domain.extract.text_lines import line_at, newline_offsets
@@ -44,7 +44,6 @@ _MAX_ARGS = 1000  # not a setting: how far a call's arguments are read
 _HEURISTIC = 0.9  # a receiver that is a client only by its name and the file's imports
 
 _QUOTES = "'\"`"
-_HOLE = "{}"
 _METHOD_KW_RE = re.compile(r"""\bmethod\s*:\s*['"`]([A-Za-z]+)['"`]""")
 _URL_KW_RE = re.compile(r"\burl\s*:\s*")
 _STR_RE = re.compile(r"""^(['"`])(.*)\1$""", re.S)
@@ -154,7 +153,7 @@ def _joined(operands: list[str | None]) -> str | None:
     when no part is."""
     if all(o is None for o in operands):
         return None
-    return "".join(_HOLE if o is None else o for o in operands)
+    return "".join(HOLE if o is None else o for o in operands)
 
 
 def _literal(operand: str) -> str | None:
