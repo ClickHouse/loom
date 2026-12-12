@@ -1483,8 +1483,12 @@ def test_review_policy_help_says_who_is_covered(capsys: pytest.CaptureFixture[st
     documented = " ".join((cli_proposals.__doc__ or "").split())
     for text in (said, documented):
         assert COVERS in text
-        assert "loom proposals review-policy --namespace team " in text
-        assert "loom proposals review-policy --namespace team independent --apply" in text
+        # The read example, then the turn-on: the first is a prefix of the second, so
+        # only the pair shows that both are there.
+        assert (
+            "loom proposals review-policy --namespace team "
+            "loom proposals review-policy --namespace team independent --apply"
+        ) in text
     assert cli_proposals.REVIEW_COVERS == COVERS
     assert (cli_proposals.NAMESPACE_GET_OP, cli_proposals.REGISTER_OP) == (
         "namespace.get",
