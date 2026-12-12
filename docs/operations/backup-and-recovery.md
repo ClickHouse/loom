@@ -299,8 +299,9 @@ time from the request until the new instance accepts connections for a managed
 point-in-time restore. The total adds every step of
 [restoring one store](#restoring-one-store), `loom migrate`, `loom cell restore` and
 `loom reconcile` included. `loom reconcile` ends with `step times:`, a line for each step it
-ran with its seconds and the rows it handled; with `--json` it prints them as one JSON
-object on stdout, each step with its start and end too, and the report on stderr.
+ran with its seconds and, where it counts them, the rows it handled. With `--json` it prints
+them as one JSON object on stdout, each step with its start and end too, and the report on
+stderr; a step that fails still prints the times of the steps before it.
 
 ### Restoring one store
 

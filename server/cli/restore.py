@@ -20,6 +20,7 @@ import shlex
 import sys
 import time
 from collections.abc import Iterator
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -133,7 +134,7 @@ def _cmd_reconcile(args: argparse.Namespace) -> int:
     if not args.dry_run and not _bucket_client_installed():
         return 2  # an erasure run again lists the document bucket
 
-    steps: list[dict[str, Any]] = []
+    steps: list[StepTime] = []
 
     async def _go(ch: Any) -> int:
         return await reconcile(
@@ -142,11 +143,13 @@ def _cmd_reconcile(args: argparse.Namespace) -> int:
 
     if not args.json:
         return run_connected(_go, org_free=_reconcile_org_free(args))
-    # The step times are then the only thing on stdout.
-    with contextlib.redirect_stdout(sys.stderr):
-        rc = run_connected(_go, org_free=_reconcile_org_free(args))
-    print(json.dumps({"steps": steps}))
-    return rc
+    # The step times are then the only thing on stdout, and they print when a step raises
+    # too: a failed drill still reads the steps before it.
+    try:
+        with contextlib.redirect_stdout(sys.stderr):
+            return run_connected(_go, org_free=_reconcile_org_free(args))
+    finally:
+        print(json.dumps({"steps": [asdict(step) for step in steps]}))
 
 
 def margin() -> timedelta:
@@ -238,15 +241,14 @@ async def reconcile(
     apply: bool,
     live: bool = False,
     ch: Any,
-    steps: list[dict[str, Any]] | None = None,
+    steps: list[StepTime],
 ) -> int:
-    """The command's body; returns its exit code. Each step it runs is added to `steps`
-    with its start, end, seconds and rows, and their times print at its end."""
+    """The command's body; returns its exit code. Each step it runs is added to `steps`, and
+    their times print at its end."""
     why = await _refusal(restored, point, live=live, ch=ch)
     if why:
         print(f"loom reconcile: refused: {why}", file=sys.stderr)
         return 2
-    steps = [] if steps is None else steps
     try:
         return await _reconcile(restored, point, apply=apply, ch=ch, steps=steps)
     finally:
@@ -254,7 +256,7 @@ async def reconcile(
 
 
 async def _reconcile(
-    restored: str, point: datetime, *, apply: bool, ch: Any, steps: list[dict[str, Any]]
+    restored: str, point: datetime, *, apply: bool, ch: Any, steps: list[StepTime]
 ) -> int:
     from server.erasure.app import replay as erasure_replay
     from server.knowledge.app import restore_reconcile as knowledge_reconcile
@@ -280,13 +282,13 @@ async def _reconcile(
         return 2
     failed = 0
     if store == "clickhouse":
-        with _timed(steps, "hold") as step:
+        # No rows: a revision held both from `after` and as a head behind counts twice.
+        with _timed(steps, "hold"):
             # Held first: nothing republished lands before the erasures it predates run.
             memory = await restore_reconcile.hold(after)
             knowledge = await knowledge_reconcile.hold(after)
             behind = await restore_reconcile.hold_heads_behind(ch)
             behind += await knowledge_reconcile.hold_documents_behind(ch)
-            step["rows"] = memory + knowledge + behind
             print(
                 f"  held for publication: {memory} memory revisions, {knowledge} knowledge "
                 f"heads, {behind} heads ClickHouse holds at an older version"
@@ -303,35 +305,38 @@ async def _reconcile(
     # An entry whose run raises is counted and the rest run: what `hold` held is published
     # whatever an erasure did.
     with _timed(steps, "erasures") as step:
-        step["rows"] = len(erasures)
+        step.rows = len(erasures)
         for entry in erasures:
-            status = await _step(erasure_replay.replay(entry, store, point))
+            status = await _run_entry(erasure_replay.replay(entry, store, point))
             print(f"  erasure {entry['id']} ({entry['scope_type']}): {status}")
             failed += status != "completed"
     with _timed(steps, "open_erasures") as step:
-        step["rows"] = len(still_open)
+        step.rows = len(still_open)
         for entry in still_open:
-            failed += await _step(erasure_replay.requeue(entry, store, point)) == "failed"
+            failed += await _run_entry(erasure_replay.requeue(entry, store, point)) == "failed"
     if store == "clickhouse":
         with _timed(steps, "publish") as step:
             memory = await restore_reconcile.publish_held()
             knowledge = await knowledge_reconcile.publish_held()
-            step["rows"] = memory + knowledge
+            step.rows = memory + knowledge
             print(f"  published: {memory} memory revisions, {knowledge} knowledge documents")
     with _timed(steps, "redactions") as step:
-        step["rows"] = len(redactions)
+        step.rows = len(redactions)
         for entry in redactions:
-            state = await _step(restore_reconcile.replay_redaction(entry, store))
+            state = await _run_entry(restore_reconcile.replay_redaction(entry, store))
             print(f"  redaction {entry['memory_id']} v{entry['version']}: {state}")
             failed += state == "failed"
     if failed:
-        print(f"loom reconcile: {failed} step(s) did not complete; run again", file=sys.stderr)
+        print(
+            f"loom reconcile: {failed} erasure(s) or redaction(s) did not complete; run again",
+            file=sys.stderr,
+        )
         return 1
     return 0
 
 
 async def _listed(
-    store: Restored, point: datetime, after: datetime, steps: list[dict[str, Any]]
+    store: Restored, point: datetime, after: datetime, steps: list[StepTime]
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
     """The erasures to run again, those still open and the redactions to run again,
     printed with the sources to ingest again."""
@@ -347,7 +352,7 @@ async def _listed(
         lost: list[dict[str, Any]] = []
         if store == "clickhouse":
             lost = await knowledge_reconcile.dataset_sources_lost(after)
-        step["rows"] = len(erasures) + len(still_open) + len(redactions) + len(lost)
+        step.rows = len(erasures) + len(still_open) + len(redactions) + len(lost)
     print(f"restored: {store}, point {point.isoformat()}, counting from {after.isoformat()}")
     print(f"  erasures completed since, to run again: {len(erasures)}")
     print(
@@ -363,25 +368,42 @@ async def _listed(
     return erasures, still_open, redactions
 
 
+@dataclass(slots=True)
+class StepTime:
+    """One step of a reconcile, as `--json` prints it: its start and end in UTC, its
+    seconds, and the rows it handled where it counts them."""
+
+    step: str
+    started: str
+    ended: str = ""
+    seconds: float = 0.0
+    rows: int | None = None
+
+
 @contextlib.contextmanager
-def _timed(steps: list[dict[str, Any]], name: str) -> Iterator[dict[str, Any]]:
-    """Adds step `name` to `steps` with its start, end and seconds once the block ends;
-    the block sets its `rows` where it counts any. A block that raises is not added."""
-    step: dict[str, Any] = {"step": name, "rows": None, "started": datetime.now(UTC).isoformat()}
+def _timed(steps: list[StepTime], name: str) -> Iterator[StepTime]:
+    """Adds step `name` to `steps` once the block ends; the block sets its `rows` where it
+    counts them. A block that raises is not added."""
+    step = StepTime(step=name, started=_utc_now())
     start = time.monotonic()
     yield step
-    step["ended"] = datetime.now(UTC).isoformat()
-    step["seconds"] = round(time.monotonic() - start, 3)
+    step.ended = _utc_now()
+    step.seconds = round(time.monotonic() - start, 3)
     steps.append(step)
 
 
-def _print_times(steps: list[dict[str, Any]]) -> None:
+def _utc_now() -> str:
+    # One width for every time: isoformat() drops the fraction when it is zero.
+    return datetime.now(UTC).isoformat(timespec="milliseconds")
+
+
+def _print_times(steps: list[StepTime]) -> None:
     if not steps:
         return
     print("step times:")
     for step in steps:
-        rows = "" if step["rows"] is None else f", rows: {step['rows']}"
-        print(f"  {step['step']}: {step['seconds']:.3f} s{rows}")
+        rows = "" if step.rows is None else f", rows: {step.rows}"
+        print(f"  {step.step}: {step.seconds:.3f} s{rows}")
 
 
 # Up to this many sources of one namespace are named one by one; past it, the namespace.
@@ -408,11 +430,11 @@ def _rechunk_lines(held: list[dict[str, Any]]) -> list[str]:
     return lines
 
 
-async def _step(run: Any) -> Any:
+async def _run_entry(run: Any) -> Any:
     """`run`'s result, or "failed" with the error printed."""
     try:
         out = await run
-    except Exception as e:  # noqa: BLE001 — one step's failure must not strand the held rest
+    except Exception as e:  # noqa: BLE001 — one entry's failure must not strand the held rest
         from server.core.error_summary import error_with_code
 
         print(f"  failed: {error_with_code(e)}", file=sys.stderr)
