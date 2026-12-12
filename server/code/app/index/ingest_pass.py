@@ -582,11 +582,13 @@ async def _settle_retired_dependents(
     stop_after: float | None,
     keep: Any,
     after: str,
-) -> None:
-    """The dependents step of the retirement scan. A held model call stops it: the owed
-    record stays in storage, `keep` saves `after`, the position of the page the scan was
-    on, and the hold is raised so the repository waits. Any other failure is recorded in
-    `result.errors` and leaves the record for the next pass."""
+) -> bool:
+    """The dependents step of the retirement scan; False when it failed and the scan
+    stops for this pass. A held model call stops it: the owed record stays in storage,
+    `keep` saves `after`, the position of the page the scan was on, and the hold is
+    raised so the repository waits. Any other failure, including the read of the
+    current symbol keys, is recorded here in `result.errors`, leaves the record in
+    storage for the next pass, and saves `after` as a hold does."""
     from server.code.app.index.reconcile import resolve_owed_dependents
 
     try:
@@ -596,8 +598,12 @@ async def _settle_retired_dependents(
     except customer.HOLDS:
         await keep(after)
         raise
-    except Exception:  # noqa: BLE001 — recorded in result.errors; the record stays
-        pass
+    except Exception as e:  # noqa: BLE001 — recorded here; the record stays
+        result.errors.append(f"retire: dependents: {type(e).__name__}: {caller_text(e)}")
+        logger.warning("code_ingest: retirement dependents failed for %s: %s", cfg.label, e)
+        await keep(after)
+        return False
+    return True
 
 
 async def _retire_refused(
@@ -644,9 +650,10 @@ async def _retire_refused(
                 result.cut(f"{cfg.namespace}:{where}", cfg=cfg)
                 return
             if owed:
-                await _settle_retired_dependents(
+                if not await _settle_retired_dependents(
                     repo, cfg, head, owed, result, stop_after, keep, after
-                )
+                ):
+                    return
                 owed = {}
                 if budget is not None and budget.exhausted():
                     await keep(after)
@@ -662,9 +669,10 @@ async def _retire_refused(
                 batch = refused[start : start + size]
                 await owe_dependents(repo, cfg, owed, batch)
                 done = await _tombstone_gone(repo, cfg, batch)
-                await _settle_retired_dependents(
+                if not await _settle_retired_dependents(
                     repo, cfg, head, owed, result, stop_after, keep, after
-                )
+                ):
+                    return
                 owed = {}
                 logger.info(
                     "code_ingest: %s: retired %d of %d paths the entry's rules refuse",

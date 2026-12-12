@@ -17,6 +17,7 @@ from server.settings import settings
 from tests.unit.code_fixtures import repo_config
 
 PAGE = 3
+_REAL_RESOLVE = reconcile.resolve_owed_dependents  # the autouse fixture replaces it
 
 
 def _cfg() -> Any:
@@ -233,3 +234,59 @@ def test_a_held_dependents_call_after_a_batch_stops_the_scan_at_its_page(
     # once the org is back, the next pass resumes at the same page
     monkeypatch.setattr(reconcile, "resolve_owed_dependents", _held_step([]))
     asyncio.run(w._retire_refused(repo, _cfg(), "h", ingest_budget.CodeIngestResult()))
+
+
+def _failing_symbol_read(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The real dependents step, its symbol-key read raising; returns the paths whose
+    owed record was settled (cleared), which must stay empty."""
+    from server.code.app.index import dependents
+
+    settled: list[str] = []
+
+    async def settle(repo: Any, org: str, ns: str, owed: Any) -> None:
+        settled.extend(owed)
+
+    async def read(*a: Any, **k: Any) -> Any:
+        raise RuntimeError("symbol read down")
+
+    monkeypatch.setattr(reconcile, "resolve_owed_dependents", _REAL_RESOLVE)
+    monkeypatch.setattr(reconcile, "symbol_keys", read)
+    monkeypatch.setattr(dependents, "settle_owed", settle)
+    return settled
+
+
+def test_a_failed_symbol_read_before_the_scan_is_recorded_and_stops_the_scan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.app.index import dependents
+
+    async def owed_record(repo: Any, org: str, ns: str) -> dict[str, Any]:
+        return {"src/f01.py": []}
+
+    settled = _failing_symbol_read(monkeypatch)
+    monkeypatch.setattr(dependents, "read_owed", owed_record)
+    repo = _Repo(_live(8), {w._RETIRE_SCAN_KEY: "src/f02.py"})
+    result = ingest_budget.CodeIngestResult()
+    asyncio.run(w._retire_refused(repo, _cfg(), "h", result, budget=None))
+    assert result.errors == ["retire: dependents: RuntimeError: RuntimeError"]
+    assert settled == []  # the owed record stays in storage
+    assert repo.pages == []  # no page is read after the failure
+    assert repo.state[w._RETIRE_SCAN_KEY] == "src/f02.py"
+
+
+def test_a_failed_symbol_read_after_a_batch_is_recorded_and_stops_the_scan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def owe(repo: Any, cfg: Any, owed: dict[str, Any], paths: list[str]) -> None:
+        owed.update({p: [] for p in paths})
+
+    settled = _failing_symbol_read(monkeypatch)
+    monkeypatch.setattr(reconcile, "owe_dependents", owe)
+    repo = _Repo(["src/a_refused.py", *_live(8)])
+    result = ingest_budget.CodeIngestResult()
+    asyncio.run(w._retire_refused(repo, _cfg(), "h", result, budget=None))
+    assert repo.tombstoned == ["src/a_refused.py"]
+    assert result.errors == ["retire: dependents: RuntimeError: RuntimeError"]
+    assert settled == []
+    assert repo.pages == [""]  # the first page only: the scan stopped at the failure
+    assert repo.state.get(w._RETIRE_SCAN_KEY, "") == ""
