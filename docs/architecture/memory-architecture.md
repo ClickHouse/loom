@@ -1652,7 +1652,7 @@ higher cue rules are left alone.
 The event backfill (cursor `event_backfill`) reads every memory that may name code once
 per `CUE_VERSION`, ten pages a pass, and an hour after it finishes reads the queue once
 more from just before it started to an hour past its end, for the writes an older build's
-passes consumed while both served (rolling-upgrades rule 207). The ref sweep (cursor
+passes consumed while both served (rolling-upgrades rule 208). The ref sweep (cursor
 `event_sweep`) pages through the table as the link sweep pages through the links,
 dropping the refs of memories that are gone and the tombstones older than seven days.
 
