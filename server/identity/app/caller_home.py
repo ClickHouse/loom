@@ -168,7 +168,8 @@ async def default_and_readable(
         deleted = await _deleted(org)
         if settings.effective_identity_provider() == "single-user":
             claimed = [ns for ns in await readable_named_claims(auth, org) if ns not in deleted]
-            return (claimed[0] if claimed else settings.default_namespace), claimed
+            fallback = "" if settings.default_namespace in deleted else settings.default_namespace
+            return (claimed[0] if claimed else fallback), claimed
         admits, extra = await _gate_view(auth, org, home)
         admits = _skipping(deleted, admits)
         named = [] if auth is None else named_claims(auth, org)

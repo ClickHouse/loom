@@ -218,6 +218,13 @@ def test_a_soft_deleted_namespace_is_never_the_default_nor_read_unasked(
     monkeypatch.setattr(home, "readable_named_claims", _claims)
     assert asyncio.run(home.default_and_readable(token, "o")) == ("team-x", ["team-x"])
 
+    # ... and a soft-deleted LOOM_DEFAULT_NAMESPACE is no fallback: the call names one.
+    async def _gone(org: str) -> frozenset[str]:
+        return frozenset({"alice", "team-x", settings.default_namespace})
+
+    monkeypatch.setattr(nk, "deleted", _gone)
+    assert asyncio.run(home.default_and_readable(token, "o")) == ("", [])
+
 
 def test_the_resolver_asks_the_claims_before_it_ranks_grants() -> None:
     src = inspect.getsource(home._pick_default)
