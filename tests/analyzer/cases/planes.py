@@ -599,6 +599,7 @@ async def _conversations(ch: RecordingCH, c: dict[str, Any]) -> None:
         user_id="u1",
         conversation_id="t1" if f else None,
         role="user" if f else None,
+        reach=reach,
         ch=ch,
     )
     await R.saved_message_ids(

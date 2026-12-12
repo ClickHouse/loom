@@ -62,13 +62,15 @@ async def caller_owns(org: str, namespace: str, owner_email: str, auth: AuthInfo
     person = person_behind(auth)
     if person:
         return _person_owns(person, namespace, owner)
-    if not auth.is_service_account or auth.creator:
-        return False  # a delegated or on-behalf token is nobody's own
+    # A delegated or on-behalf token is nobody's own, and an agent sign-up's account owns
+    # only the namespace named after it: the registry is read for that one namespace.
+    if not auth.is_service_account or auth.creator or namespace != owner:
+        return False
     try:
         creator = await read_sa_creator(org, auth.subject)
     except RegistryUnreadable:
         return False
-    return creator is not None and creator.kind == "agent" and creator.subject == namespace == owner
+    return creator is not None and creator.kind == "agent" and creator.subject == namespace
 
 
 async def creator_owns(org: str, namespace: str, owner_email: str, auth: AuthInfo | None) -> bool:

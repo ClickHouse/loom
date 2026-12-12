@@ -10,6 +10,7 @@ import pytest
 from server.auth import service_accounts
 from server.auth.jwt import AuthInfo
 from server.auth.service_accounts import RegistryUnreadable
+from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.knowledge.app import session_reach as app
 from server.knowledge.domain.session_reach import reach_from_rows, reach_sql
 from server.knowledge.store import conversations as conversation_repo
@@ -304,3 +305,58 @@ async def test_session_reach_refuses_when_the_directory_is_unread(
     monkeypatch.setattr(conversation_repo, "session_reach_rows", rows)
     with pytest.raises(BackendUnavailableError):
         await app.session_reach(ORG, ["team"])
+
+
+_BEN = "human:ben@example.com"
+# Ana's thread, and Ben's thread that Ana wrote into last. Every turn is saved by user 'u'
+# (Ben saved a copy of Ana's turn while recording was on: it keeps her as its writer).
+_TEAM_TURNS = (
+    ddl("conversations"),
+    "INSERT INTO loom.conversations (org, namespace, agent, thread_id, msg_id, role, content,"
+    " user_id, is_saved, writer, ts) VALUES"
+    f" ('{ORG}', 'team', 'a', 'ana-t', 'm1', 'user', 'rollout Tuesday', 'u', true,"
+    f" 'human:{ANA}', now() - 300),"
+    f" ('{ORG}', 'team', 'a', 'ben-t', 'm2', 'user', 'rollout Friday', 'u', true,"
+    f" '{_BEN}', now() - 200),"
+    f" ('{ORG}', 'team', 'a', 'ben-t', 'm3', 'user', 'rollout Monday', 'u', true,"
+    f" 'human:{ANA}', now() - 100)",
+)
+
+
+def _ben(*, recording: bool) -> Any:
+    return _reach([_row("team", recording=recording)], ["team"], me=_BEN, mine=(_BEN,))
+
+
+@pytest.mark.asyncio
+@local_only
+async def test_the_thread_list_holds_only_threads_and_turns_in_reach() -> None:
+    ch = LocalCH(*_TEAM_TURNS)
+
+    async def listed(reach: Any) -> list[tuple[str, int, str]]:
+        rows = await conversation_repo.recent_threads(
+            ORG, "team", window_days=30, limit=10, reach=reach, ch=ch
+        )
+        return [(r["thread_id"], r["msg_count"], r["last_content"]) for r in rows]
+
+    # Ana's thread is not listed, and Ana's turn in Ben's thread is neither counted nor
+    # shown as its last turn.
+    assert await listed(_ben(recording=False)) == [("ben-t", 1, "rollout Friday")]
+    assert await listed(_ben(recording=True)) == [
+        ("ben-t", 2, "rollout Monday"),
+        ("ana-t", 1, "rollout Tuesday"),
+    ]
+
+
+@pytest.mark.asyncio
+@local_only
+async def test_the_saved_keyword_search_reads_only_turns_in_reach() -> None:
+    ch = LocalCH(*_TEAM_TURNS)
+
+    async def found(reach: Any) -> set[str]:
+        rows = await conversation_repo.lexical_saved_messages(
+            ORG, "team", "*", ["rollout"], scope=WHOLE_NAMESPACE, user_id="u", reach=reach, ch=ch
+        )
+        return {r["msg_id"] for r in rows}
+
+    assert await found(_ben(recording=False)) == {"m2"}
+    assert await found(_ben(recording=True)) == {"m1", "m2", "m3"}

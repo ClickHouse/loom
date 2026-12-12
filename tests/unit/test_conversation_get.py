@@ -12,15 +12,15 @@ from datetime import datetime
 
 import pytest
 
-from tests.unit.session_reach_fakes import no_directory_rows
+from tests.unit.session_reach_fakes import every_session
 
 
 @pytest.fixture(autouse=True)
-def _no_namespace_directory(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Session reach reads the namespace directory; these tests have none."""
-    from server.knowledge.store import conversations as conversation_repo
+def _every_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests are not about session reach: the caller reads every session."""
+    from server.knowledge.app import conversations as app
 
-    monkeypatch.setattr(conversation_repo, "session_reach_rows", no_directory_rows)
+    monkeypatch.setattr(app, "session_reach", every_session)
 
 
 def _thread(
@@ -189,6 +189,49 @@ async def test_thread_found_without_messages(
     assert out.messages == []
     # No message slice → no list_thread call.
     assert list_called["v"] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("everyone", [True, False])
+async def test_a_thread_with_no_turn_in_reach(
+    monkeypatch: pytest.MonkeyPatch, everyone: bool
+) -> None:
+    """A thread row records no writer, and the titler writes its title from the opening
+    turns: where the caller reads only their own sessions, a thread with none of their
+    turns answers as missing rather than serve another member's title. Where every
+    session is read, the empty thread opens."""
+    from server.knowledge.api.models_conversations import ConversationGetInput
+    from server.knowledge.app import conversations as app
+    from server.knowledge.domain.session_reach import NamespaceReach, Reach
+    from server.knowledge.store import conversations as conversation_repo
+
+    ben = "human:ben@example.com"
+    finance = NamespaceReach(
+        "finance",
+        everyone=everyone,
+        own=False,
+        recording=everyone,
+        not_before_s=0,
+        owner_email="",
+    )
+
+    async def reach(*a, **kw) -> Reach:
+        return Reach(me=ben, mine=(ben,), by_ns={"finance": finance})
+
+    async def fake_fetch_thread(*a, **kw):
+        return _thread()
+
+    async def no_turns(*a, **kw):
+        return 0
+
+    monkeypatch.setattr(app, "session_reach", reach)
+    monkeypatch.setattr(conversation_repo, "fetch_thread", fake_fetch_thread)
+    monkeypatch.setattr(conversation_repo, "count_thread_msgs", no_turns)
+    out = await app.handle_conversation_get(
+        ConversationGetInput(org="clickhouse", namespace="finance", agent="*", thread_id="t-1")
+    )
+    assert out.found is everyone
+    assert out.title == ("Q1 incident response" if everyone else "")
 
 
 @pytest.mark.asyncio

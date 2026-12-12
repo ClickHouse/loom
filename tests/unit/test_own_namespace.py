@@ -140,10 +140,12 @@ async def test_default_cli_service_account_token_is_not_own(
 
 @pytest.mark.asyncio
 async def test_agent_signup_account_owns_its_namespace(monkeypatch: pytest.MonkeyPatch) -> None:
-    _registry(monkeypatch, SACreator(subject="agent-x", inherits=False, kind="agent"))
+    asked = _registry(monkeypatch, SACreator(subject="agent-x", inherits=False, kind="agent"))
     agent = _auth("sa:agent-x", sa=True)
     assert await own.caller_owns(ORG, "agent-x", "agent-x", agent) is True
     assert await own.caller_owns(ORG, "other", "agent-x", agent) is False
+    # Only the namespace named after its owner can be the account's: no read for the other.
+    assert asked == ["sa:agent-x"]
 
 
 @pytest.mark.asyncio

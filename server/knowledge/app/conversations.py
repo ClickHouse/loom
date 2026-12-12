@@ -1065,7 +1065,10 @@ async def _conversation_get_reads(input: ConversationGetInput) -> ConversationGe
     # (handle_conversation_threads), so an append-only thread — built without
     # a prior conversation.create — is real and must be openable. The
     # metadata row is enrichment (title/run_id); absent, those default empty.
-    if thread is None and msg_count == 0:
+    # It records no writer, and the titler writes its title from the opening
+    # turns, so where the caller reads only their own sessions a thread with
+    # none of their turns is missing: its title may summarise another member's.
+    if msg_count == 0 and (thread is None or not reach.by_ns[input.namespace].everyone):
         return ConversationGetOutput(found=False, thread_id=input.thread_id)
     thread_row: Mapping[str, Any] = thread if thread is not None else {}
 
@@ -1374,6 +1377,8 @@ async def handle_conversation_search_saved_messages(
         ]
     if input.search_mode != "semantic":
         tokens = knowledge_bm25.tokenize(input.query)
+        # The vector leg's reach, so every mode reads the same messages.
+        reach = await session_reach(input.org, [input.namespace])
         with traced("ch.query.conversation_saved_lexical", tokens=len(tokens)):
             rows = await conversation_repo.lexical_saved_messages(
                 input.org,
@@ -1386,6 +1391,7 @@ async def handle_conversation_search_saved_messages(
                 role=input.role,
                 # Spare rows, for the messages held back below.
                 limit=candidate_limit + HELD_MARGIN,
+                reach=reach,
             )
         # A message that reads as high is never a keyword hit either: one saved
         # by an earlier build is held back here, as the vector leg holds it back.
@@ -1559,9 +1565,10 @@ async def handle_conversation_threads(input: ConversationThreadsInput) -> Conver
         count_turns=not input.fields or "msg_count" in input.fields,
         last_turn=not input.fields
         or bool({"agent", "last_role", "last_content_excerpt"} & set(input.fields)),
+        reach=await session_reach(input.org, [input.namespace]),
     )
     # Titles live on the conversation_threads metadata table (set by
-    # conversation.create).
+    # conversation.create), read for the listed threads only.
     titles = await conversation_repo.thread_titles(
         input.org, input.namespace, [str(r["thread_id"]) for r in rows]
     )

@@ -12,7 +12,7 @@ import pytest
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.knowledge.domain.conversations import LISTED_MARGIN_CHARS, THREAD_EXCERPT_CHARS
 from server.knowledge.store import conversations as conversation_repo
-from tests.unit.session_reach_fakes import everyone
+from tests.unit.session_reach_fakes import everyone, no_directory_rows
 
 _AT = datetime(2026, 6, 1, 9, 0)
 
@@ -131,7 +131,9 @@ async def test_the_thread_list_counts_turns_as_an_opened_thread_does() -> None:
             ],
         ]
     )
-    rows = await conversation_repo.recent_threads("o", "ns", window_days=30, limit=10, ch=ch)
+    rows = await conversation_repo.recent_threads(
+        "o", "ns", window_days=30, limit=10, reach=REACH, ch=ch
+    )
     ranked, counted = ch.calls[0][0], ch.calls[1][0]
     assert "uniqExact" not in ranked
     assert "uniqExact(msg_id, cityHash64(content))" in counted
@@ -174,6 +176,7 @@ async def test_a_thread_list_reads_the_last_turn_only_when_asked(
     titles = [{"thread_id": "t-1", "title": "Titled"}]
     ch = StubCH([grouped, [keyed_row], titles] if keyed_read else [grouped, titles])
     monkeypatch.setattr(conversation_repo, "_default_client", lambda: ch)
+    monkeypatch.setattr(conversation_repo, "session_reach_rows", no_directory_rows)
     out = await handle_conversation_threads(
         ConversationThreadsInput(org="o", namespace="ns", agent="a", fields=fields)
     )
@@ -214,7 +217,9 @@ async def test_a_thread_gone_from_the_keyed_read_is_left_out() -> None:
             [{"thread_id": "t-1", "n": 4, "last_turn": ("bot", "user", "hi")}],
         ]
     )
-    rows = await conversation_repo.recent_threads("o", "ns", window_days=30, limit=10, ch=ch)
+    rows = await conversation_repo.recent_threads(
+        "o", "ns", window_days=30, limit=10, reach=REACH, ch=ch
+    )
     assert [r["thread_id"] for r in rows] == ["t-1"]
 
 
@@ -222,7 +227,7 @@ async def test_a_thread_gone_from_the_keyed_read_is_left_out() -> None:
 async def test_a_thread_list_that_asks_for_no_turn_or_count_is_one_statement() -> None:
     ch = StubCH([[{"thread_id": "t-1", "msg_count": 5}]])
     rows = await conversation_repo.recent_threads(
-        "o", "ns", window_days=30, limit=10, count_turns=False, last_turn=False, ch=ch
+        "o", "ns", window_days=30, limit=10, count_turns=False, last_turn=False, reach=REACH, ch=ch
     )
     assert len(ch.calls) == 1
     assert rows == [
@@ -239,7 +244,12 @@ async def test_a_thread_list_that_asks_for_no_turn_or_count_is_one_statement() -
 @pytest.mark.asyncio
 async def test_an_empty_thread_list_asks_no_count() -> None:
     ch = StubCH([[]])
-    assert await conversation_repo.recent_threads("o", "ns", window_days=30, limit=10, ch=ch) == []
+    assert (
+        await conversation_repo.recent_threads(
+            "o", "ns", window_days=30, limit=10, reach=REACH, ch=ch
+        )
+        == []
+    )
     assert len(ch.calls) == 1
 
 
@@ -264,7 +274,7 @@ async def test_a_thread_list_that_asks_no_count_reads_no_count() -> None:
         ]
     )
     rows = await conversation_repo.recent_threads(
-        "o", "ns", window_days=30, limit=10, count_turns=False, ch=ch
+        "o", "ns", window_days=30, limit=10, count_turns=False, reach=REACH, ch=ch
     )
     keyed, params = ch.calls[1]
     # No count is selected, and the last turn is read only as far as the listing checks.
@@ -358,7 +368,9 @@ async def test_the_thread_list_counts_one_agents_rows_as_its_opened_thread_does(
             [{"thread_id": "t-1", "n": 5, "last_turn": ("bot", "user", "hi")}],
         ]
     )
-    await conversation_repo.recent_threads("o", "ns", window_days=30, limit=10, agent="bot", ch=ch)
+    await conversation_repo.recent_threads(
+        "o", "ns", window_days=30, limit=10, agent="bot", reach=REACH, ch=ch
+    )
     counted = ch.calls[1][0]
     assert "count() AS n" in counted
     assert "uniqExact" not in counted
@@ -375,7 +387,7 @@ async def test_the_thread_list_pages_past_its_first_page() -> None:
         ]
     )
     rows = await conversation_repo.recent_threads(
-        "o", "ns", window_days=30, limit=2, offset=2, ch=ch
+        "o", "ns", window_days=30, limit=2, offset=2, reach=REACH, ch=ch
     )
     ranked, params = ch.calls[0]
     assert "ORDER BY last_seen DESC, thread_id ASC" in ranked

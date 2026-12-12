@@ -19,6 +19,11 @@ def everyone(*namespaces: str) -> Reach:
     )
 
 
+async def every_session(_org: str, namespaces: list[str]) -> Reach:
+    """`session_reach` that reads every session in each namespace asked for."""
+    return everyone(*namespaces)
+
+
 async def no_directory_rows(*_a: object, **_kw: object) -> list[dict]:
     """`session_reach_rows` for a test with no namespace directory."""
     return []

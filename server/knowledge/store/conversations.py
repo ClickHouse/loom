@@ -702,23 +702,18 @@ async def lexical_saved_messages(
     conversation_id: str | None = None,
     role: str | None = None,
     limit: int = 20,
+    reach: Reach,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """Okapi BM25 over the whole text of `user_id`'s saved messages, best
-    first, rows scoring 0 dropped. The corpus is one user's explicit saves, so
-    its statistics (size, average length, per-token document frequency) are
-    computed in the same statement rather than kept in a term-frequency view.
-    One row per message: a save racing an append can leave two rows of a turn."""
+    """Okapi BM25 over the whole text of `user_id`'s saved messages in the caller's
+    `reach`, best first, rows scoring 0 dropped. The reach and its retention window are
+    the vector leg's, so both legs read the same messages. The corpus is one user's
+    explicit saves, so its statistics (size, average length, per-token document
+    frequency) are computed in the same statement rather than kept in a term-frequency
+    view. One row per message: a save racing an append can leave two rows of a turn."""
     if not tokens:
         return []
     ch = ch or _default_client()
-    where = [
-        "org = {org:String}",
-        "namespace = {ns:String}",
-        "is_saved",
-        "tombstoned_at IS NULL",
-        "user_id = {uid:String}",
-    ]
     params: dict[str, Any] = {
         "org": org,
         "ns": namespace,
@@ -726,6 +721,14 @@ async def lexical_saved_messages(
         "toks": list(tokens),
         "lim": int(limit),
     }
+    where = [
+        "org = {org:String}",
+        "namespace = {ns:String}",
+        "is_saved",
+        "tombstoned_at IS NULL",
+        "user_id = {uid:String}",
+        reach_sql(reach, params, time_column="ts"),
+    ]
     if agent not in ("*", "-"):
         where.append("agent = {agent:String}")
         params["agent"] = agent
@@ -1258,13 +1261,15 @@ async def recent_threads(
     agent: str | None = None,
     count_turns: bool = True,
     last_turn: bool = True,
+    reach: Reach,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """The namespace's threads with a live message in the window. Most recent first, ties
-    by thread_id; `offset` skips that many. Each carries its message count and first/last
-    seen. `count_turns`: the message count is the thread's distinct turns, as an opened
-    thread shows; off, the window's raw row count (for a caller that does not read the
-    count). `last_turn`: the latest message's agent (`last_agent`), role and first
+    """The namespace's threads with a live message in the caller's `reach` in the window.
+    Most recent first, ties by thread_id; `offset` skips that many. Each carries its message
+    count, first/last seen and last turn, all read from the turns in reach. `count_turns`:
+    the message count is the thread's distinct turns, as an opened thread shows; off, the
+    window's raw row count (for a caller that does not read the count). `last_turn`: the
+    latest message's agent (`last_agent`), role and first
     `THREAD_EXCERPT_CHARS + LISTED_MARGIN_CHARS` characters (`last_content`, so the listing
     can check them for a high shape before it cuts the excerpt); off, they are empty. With
     both off the page is one statement."""
@@ -1276,6 +1281,9 @@ async def recent_threads(
         "lim": limit,
         "off": offset,
     }
+    # Both statements: a thread with no turn in reach is not listed, and the count and the
+    # last turn of a listed one are read from the turns in reach.
+    reach_clause = reach_sql(reach, params)
     agent_clause = ""
     if agent:
         agent_clause = " AND agent = {agent:String}"
@@ -1292,6 +1300,7 @@ async def recent_threads(
           AND namespace = {{ns:String}}
           AND ts > now() - toIntervalDay({{wd:UInt32}})
           AND tombstoned_at IS NULL
+          AND {reach_clause}
           {agent_clause}
         GROUP BY thread_id
         ORDER BY last_seen DESC, thread_id ASC
@@ -1324,6 +1333,7 @@ async def recent_threads(
           AND namespace = {{ns:String}}
           AND thread_id IN {{tids:Array(String)}}
           AND tombstoned_at IS NULL
+          AND {reach_clause}
           {agent_clause}
         GROUP BY thread_id
         """,

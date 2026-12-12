@@ -621,8 +621,9 @@ credential (`person_behind`), else the token's own actor (`process:sa:...`). A d
 extraction stores the owner when it is queued and stamps it on replay. A row with no writer
 (`''`, written before writers were recorded or by the previous build) is nobody's.
 
-`conversation.search`, `conversation.get`, `conversation.list` and `memory.recall` read inside
-the caller's session reach (`server/knowledge/app/session_reach.py`):
+`conversation.search`, `conversation.search_saved_messages` (both legs), `conversation.get`,
+`conversation.list`, `conversation.threads` and `memory.recall` read inside the caller's
+session reach (`server/knowledge/app/session_reach.py`):
 
 - In a namespace that is the caller's own, or whose Record conversations switch is on, the
   caller reads every session.
@@ -630,6 +631,10 @@ the caller's session reach (`server/knowledge/app/session_reach.py`):
   with no writer.
 - A turn older than its namespace's retention window (the namespace's days, else the org's,
   else the deployment's) is left out of search before the sweep removes it.
+- A thread is listed, counted and opened only from its turns in reach. Its thread row records
+  no writer, and the titler writes its title from the opening turns, so where the caller reads
+  only their own sessions `conversation.get` answers a thread with none of their turns as
+  missing rather than serve its title.
 
 The writer list is `session_owner()` alone for a token, so a token never reads its creator's
 or a sibling token's sessions. For a person it adds the unrevoked tokens the person made that

@@ -2,9 +2,9 @@
 off, each member reads only the sessions they wrote; with recording on, every session.
 
 Two people write a turn each while recording is on, then an admin turns it off. The
-second member's conversation search, thread read and `memory.recall` then hold no turn of
-the first member's, and the same reads find both once recording is on again (the positive
-control, so an empty answer cannot pass by accident)."""
+second member's conversation search, thread list, thread read and `memory.recall` then hold
+no turn of the first member's, and the same reads find both once recording is on again (the
+positive control, so an empty answer cannot pass by accident)."""
 
 from __future__ import annotations
 
@@ -48,7 +48,7 @@ class _Team:
         self.admin, self.ana, self.ben = (
             person("admin", "admin"),
             person("ana", "writer"),
-            (person("ben", "writer")),
+            person("ben", "writer"),
         )
         self.ok(self.admin, "conversation.set_logging", {"enabled": True})
 
@@ -74,6 +74,13 @@ class _Team:
         query = f"rollout window {self.nonce}"
         hits = self.ok(token, "conversation.search", {"agent": "*", "query": query, "top_k": 20})
         return {h["thread_id"] for h in hits["hits"]}
+
+    def listed(self, token: str) -> set[str]:
+        out = self.ok(token, "conversation.threads", {"agent": "*"})
+        return {t["thread_id"] for t in out["threads"]}
+
+    def opened(self, token: str, thread: str) -> dict[str, Any]:
+        return self.ok(token, "conversation.get", {"agent": "*", "thread_id": thread})
 
     def messages(self, token: str, thread: str) -> int:
         got = self.ok(
@@ -108,10 +115,17 @@ def test_a_member_reads_only_their_own_sessions_with_recording_off(team: _Team) 
     team.recording(False)
     assert team.threads_found(team.ben) == {ben}
     assert team.threads_found(team.ana) == {ana}
+    assert team.listed(team.ben) == {ben}
+    assert team.listed(team.ana) == {ana}
     assert team.messages(team.ben, ana) == 0
     assert team.messages(team.ben, ben) == 1
     assert team.recalled(team.ben) == {ben}
     assert team.recalled(team.ana) == {ana}
+    # A thread row records no writer: its title is not served to a member who holds none
+    # of the thread's turns.
+    team.ok(team.ana, "conversation.create", {"agent": "a", "thread_id": ana, "title": "Tuesday"})
+    assert team.opened(team.ben, ana)["found"] is False
+    assert team.opened(team.ana, ana)["title"] == "Tuesday"
 
 
 def test_recording_on_reads_every_session(team: _Team) -> None:
@@ -119,6 +133,7 @@ def test_recording_on_reads_every_session(team: _Team) -> None:
     team.recording(False)
     team.recording(True)
     assert team.threads_found(team.ben) == {ana, ben}
+    assert team.listed(team.ben) == {ana, ben}
     assert team.messages(team.ben, ana) == 1
     assert team.recalled(team.ben) == {ana, ben}
 
