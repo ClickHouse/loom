@@ -10,8 +10,9 @@ census reads ci.yml and the two files and fails when:
   another storage authority;
 - a check's command names another file, narrows one (`-k`, `-m`, `--deselect`, `::`) or,
   on Lite, leaves out `--auth`;
-- another job or step runs either file, by its path or through a directory it names
-  without `--ignore` for the file;
+- another job or step runs either file, by its path or through a directory a test command
+  names without `--ignore` for the file (a test command that names no path runs pyproject's
+  `testpaths`, `tests`);
 - an isolation file composes a store write of its own (`.command(`, or `INSERT INTO`,
   `ALTER TABLE`, `DELETE FROM` or `TRUNCATE` in its text), or inserts a row straight
   into a table whose rows the Postgres authority holds (`_held_then` alone does, on a
@@ -41,9 +42,12 @@ SERVERS, LITE = "tenant-isolation", "tenant-isolation-lite"
 # Each server mode, with the Postgres major it runs.
 SERVER_MODES = {"clickhouse": None, "postgres-16": "16", "postgres-18": "18"}
 _HARNESS = "python -m tests.integration._lite_server"
+# What starts a test command: pytest, or the Lite harness, which passes its other arguments
+# on to pytest.
+_RUNNERS = {"pytest", _HARNESS.split()[-1]}
 _NARROWED = re.compile(r"(^|\s)(-k|-m|--deselect)(\s|=|$)|::")
-# The directories that hold the two files: a pytest command naming one runs them.
-_PARENTS = {"tests", "tests/integration"}
+# The directories that hold the two files: a test command naming one runs them.
+_PARENTS = {".", "tests", "tests/integration"}
 # The ClickHouse tables whose rows the Postgres authority holds: a row inserted there
 # directly is one the authority never held.
 _AUTHORITY_TABLES = {"loom.memory", "loom.memory_embeddings"}
@@ -94,13 +98,39 @@ def test_each_check_runs_both_files_whole_and_nothing_else() -> None:
         assert not _NARROWED.search(command), command
 
 
+def _test_commands(run: str) -> list[list[str]]:
+    """The arguments of each test command in a step's script."""
+    found = []
+    for line in run.replace("\\\n", " ").splitlines():
+        if line.lstrip().startswith("#"):
+            continue
+        for command in re.split(r"&&|\|\||[;|]", line):
+            words = command.split()
+            starts = [i for i, word in enumerate(words) if word in _RUNNERS]
+            if starts:
+                found.append(words[starts[0] + 1 :])
+    return found
+
+
+def _path(word: str) -> str:
+    """A command word as a path in the checkout: no quotes, node id or leading `./`."""
+    return word.strip("\"'").split("::")[0].rstrip("/").removeprefix("./") or "."
+
+
 def strays(run: str) -> list[str]:
-    """What a command outside the tenant-isolation jobs runs of the two files: a file it
-    names, or one under a directory it names without `--ignore` for it."""
-    words = run.split()
-    named = [w for w in words for path in FILES if path in w and w != f"--ignore={path}"]
-    if "pytest" in run and _PARENTS & {w.rstrip("/") for w in words}:
-        named += [path for path in FILES if f"--ignore={path}" not in words]
+    """What a step outside the tenant-isolation jobs runs of the two files: a file it names,
+    or one under a directory a test command names without `--ignore` for it. A test command
+    that names no path runs `tests` (pyproject's `testpaths`; the Lite harness's default,
+    `tests/integration`, holds the same two files)."""
+    named = [
+        path for w in run.split() for path in FILES if path in w and not w.startswith("--ignore=")
+    ]
+    for args in _test_commands(run):
+        ignored = {_path(a.removeprefix("--ignore=")) for a in args if a.startswith("--ignore=")}
+        # An option's value, such as `-n auto`, is no path in the checkout.
+        paths = {_path(a) for a in args if not a.startswith("-") and (ROOT / _path(a)).exists()}
+        if _PARENTS & (paths or {"tests"}):
+            named += [path for path in FILES if path not in ignored]
     return named
 
 
@@ -120,6 +150,16 @@ def test_a_stray_run_of_the_files_is_found() -> None:
     assert strays("pytest tests/integration -q -m oldest_clickhouse") == list(FILES)
     assert strays(f"pytest -q tests/integration/ {ignored}") == []
     assert strays("ruff check tests") == []
+    # With no path, pytest runs `tests`, and the Lite harness `tests/integration`.
+    assert strays("pytest -q") == list(FILES)
+    assert strays("pytest -n auto") == list(FILES)
+    assert strays(f"{_HARNESS} --auth") == list(FILES)
+    assert strays(f"{_HARNESS} -q -n auto tests/integration") == list(FILES)
+    assert strays("pytest .") == list(FILES)
+    assert strays("pytest -q ./tests/integration") == list(FILES)
+    dotted = " ".join(f"--ignore=./{path}" for path in FILES)
+    assert strays(f"pytest -q {dotted}") == []
+    assert strays("uv sync --locked\npytest \\\n  -q -p no:randomly tests/unit") == []
 
 
 def violations(source: str) -> list[str]:
@@ -127,10 +167,10 @@ def violations(source: str) -> list[str]:
     found = []
     tree = ast.parse(source)
     checked = {
-        id(call)
+        id(node)
         for fn in ast.walk(tree)
         if isinstance(fn, ast.FunctionDef) and fn.name == _AUTHORITY_CHECKED
-        for call in ast.walk(fn)
+        for node in ast.walk(fn)
     }
     for node in ast.walk(tree):
         if isinstance(node, ast.Name) and node.id == "_UNBUILDABLE":

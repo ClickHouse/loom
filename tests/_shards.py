@@ -102,8 +102,10 @@ def test_files(paths: list[Path]) -> list[Path]:
 class Split:
     """The files of the requested part, worked out once per session (`requested`)."""
 
-    def __init__(self, k: int, n: int, args: list[Path], ignored: tuple[Path, ...] = ()) -> None:
-        files = [f for f in test_files(args) if not any(f.is_relative_to(p) for p in ignored)]
+    def __init__(
+        self, k: int, n: int, args: list[Path], ignore_paths: tuple[Path, ...] = ()
+    ) -> None:
+        files = [f for f in test_files(args) if not any(f.is_relative_to(p) for p in ignore_paths)]
         sources = {_name(f): f.read_text(encoding="utf-8", errors="replace") for f in files}
         recorded = json.loads(weights_file().read_text())
         part = assign(weigh(sources, recorded), n)
@@ -135,8 +137,8 @@ def requested(config: pytest.Config) -> Split | None:
         raise pytest.UsageError(str(e)) from e
     if _SPLIT not in config.stash:
         args = [Path(a.split("::", 1)[0]).resolve() for a in config.args]
-        ignored = tuple(Path(p).resolve() for p in config.getoption("ignore") or [])
-        config.stash[_SPLIT] = Split(k, n, args, ignored)
+        ignore_paths = tuple(Path(p).resolve() for p in config.getoption("ignore") or [])
+        config.stash[_SPLIT] = Split(k, n, args, ignore_paths)
     return config.stash[_SPLIT]
 
 

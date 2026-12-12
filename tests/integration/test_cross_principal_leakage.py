@@ -52,6 +52,19 @@ from tests.integration._resources import (
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
+
+@pytest.fixture(scope="module", autouse=True)
+def _server_requires_a_bearer(control_plane_url: str) -> None:
+    """Every case here runs against a server that requires a bearer, as the
+    tenant-isolation job's do: one that admits a call without a token has no tenant
+    boundary to check."""
+    r = httpx.get(f"{control_plane_url}/v1/me/service_accounts", timeout=10.0)
+    assert r.status_code == 401, (
+        f"a call without a bearer got {r.status_code}: run this file against a server "
+        "with LOOM_AUTH_REQUIRED=true"
+    )
+
+
 # Ops that mutate on behalf of the caller's own namespace or are not reads;
 # probing them as B against A only tests the writer gate, which test_grants
 # already covers, and some (namespace.register) would create rows.
@@ -641,18 +654,6 @@ def test_every_read_only_op_is_probed_or_exempt() -> None:
     stale = sorted((exempt | _SKIP_OPS | _CORE) - registered)
     assert not stale, f"leakage lists name ops the registry no longer has: {stale}"
     assert _CORE <= probed, f"core surfaces missing from the walk: {sorted(_CORE - probed)}"
-
-
-@pytest.fixture(scope="module", autouse=True)
-def _server_requires_a_bearer(control_plane_url: str) -> None:
-    """Every case here runs against a server that requires a bearer, as the
-    tenant-isolation job's do: one that admits a call without a token has no tenant
-    boundary to check."""
-    r = httpx.get(f"{control_plane_url}/v1/me/service_accounts", timeout=10.0)
-    assert r.status_code == 401, (
-        f"a call without a bearer got {r.status_code}: run this file against a server "
-        "with LOOM_AUTH_REQUIRED=true"
-    )
 
 
 _SEED_CACHE: dict[str, _Seed] = {}
@@ -9388,8 +9389,6 @@ def test_a_ref_is_never_read_in_a_namespace_the_caller_cannot_read(control_plane
     control)."""
     from server.auth.jwt import mint_token
 
-    if not _sign_in_enforced(control_plane_url):
-        pytest.skip("needs a server that enforces auth (LOOM_AUTH_REQUIRED=true)")
     nonce = _canary()
     org = unique_org("leak-ref")
     ns_a, ns_b = f"a-{uuid.uuid4().hex[:8]}", f"b-{uuid.uuid4().hex[:8]}"

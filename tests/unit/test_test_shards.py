@@ -113,26 +113,6 @@ def test_a_test_file_the_walk_missed_runs_in_part_one(tmp_path: Path) -> None:
     ]
 
 
-def test_an_ignored_file_takes_no_share_of_a_part(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fails when a file pytest's `--ignore` leaves out still counts toward a part, which
-    then finishes early since it does not run the file."""
-    monkeypatch.delenv("LOOM_TEST_SHARD_WEIGHTS", raising=False)
-    names = ["test_a.py", "test_b.py"]
-    for name in names:
-        (tmp_path / name).write_text("def test_one(): ...\n")
-    heavy = tmp_path / "test_heavy.py"
-    heavy.write_text("def test_one(): ...\n" * 10)
-
-    def parts(ignored: tuple[Path, ...]) -> list[list[int]]:
-        splits = [_shards.Split(k, 2, [tmp_path], ignored) for k in (1, 2)]
-        return [[k for k, s in enumerate(splits, 1) if not s.ignores(tmp_path / n)] for n in names]
-
-    assert parts(()) == [[2], [2]]
-    assert parts((heavy,)) == [[1], [2]]
-
-
 def test_a_split_deals_by_the_weights_file_the_environment_names(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -318,6 +298,25 @@ def test_a_directory_argument_skips_the_other_parts_files_before_collecting_them
     parts = [_collect(tree, shard=f"{k}/2", deselect_free=True) for k in (1, 2)]
     assert whole and parts[0] and parts[1]
     assert sorted(parts[0] + parts[1]) == sorted(whole)
+
+
+def test_a_file_pytest_ignores_takes_no_share_of_a_part(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a file pytest's `--ignore` leaves out still counts toward a part, which
+    then finishes early since it does not run the file."""
+    tree = "tests/integration/same_key"
+    heavy, *rest = [
+        f.relative_to(_shards.ROOT).as_posix() for f in _shards.test_files([_shards.ROOT / tree])
+    ]
+    weights = tmp_path / "weights.json"
+    weights.write_text(json.dumps({heavy: 100.0, **dict.fromkeys(rest, 1.0)}))
+    monkeypatch.setenv("LOOM_TEST_SHARD_WEIGHTS", str(weights))
+    parts = [_collect(tree, f"--ignore={heavy}", shard=f"{k}/2") for k in (1, 2)]
+    files = [{node.split("::")[0] for node in part} for part in parts]
+    # Counted, the heavy file would fill part 1 and leave it nothing to run.
+    assert files[0] and files[1]
+    assert files[0] | files[1] == set(rest)
 
 
 def test_a_job_split_by_its_parts_runs_every_share() -> None:
