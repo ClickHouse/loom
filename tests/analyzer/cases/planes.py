@@ -198,6 +198,8 @@ _FILL_INERT = frozenset(
         "_namespace_worklist",
         # days sets two bound parameters, the first day and the row limit.
         "_namespace_findings_history",
+        # The input is the org and the namespace alone, both bound parameters.
+        "sql_access",
     }
 )
 
@@ -261,6 +263,7 @@ HANDLER_MODULES = (
     ("agents", "server.insights.app.agents"),
     ("memory_for_file", "server.memory.app.for_file"),
     ("memory_proposals", "server.memory.app.proposals_ops"),
+    ("sql_access", "server.insights.app.sql_access"),
 )
 
 
@@ -464,6 +467,9 @@ _HANDLER_ROWS = rows_by_substring(
                 "total": 1,
             }
         ],
+        # insights.sql_access: one SQL user covers the namespace, so the read of its
+        # views renders after the scope read.
+        "FROM loom.sql_access FINAL": [{"user_name": "bi", "scope": "namespace", "at": _DT}],
         # namespace.findings_history: one stored day, so the answer builds a code and a
         # day from the row.
         "FROM loom.namespace_finding_counts FINAL": [
@@ -1227,6 +1233,32 @@ async def _list_score(ch: RecordingCH, c: dict[str, Any]) -> None:
         inp,
         TagFilter(("ops", "infra"), "folded_all") if w else None,
         {"include_duplicates": w, "include_superseded": w, "include_proposed": w},
+        {"ref_states": None, "id_prefix": ""},
+    )
+
+
+async def _list_instruction_filters(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """memory.list's instruction-file filters: the refs probe `instruction_state` makes, and
+    the id predicates it (`state`, a refs subquery) and `marker` add to the page, the counts
+    and the score order."""
+    from server.memory.api.models_crud import MemoryListInput
+    from server.memory.app.query import MemoryIdFilter, _list_by_score
+    from server.memory.store import instructions as refs_store
+    from server.memory.store.reads import Identity, count_by_namespace, list_by_namespace
+
+    await refs_store.any_memory_in_state(ORG, NS, ["present", "kept"], ch=ch)
+    ids: MemoryIdFilter = {
+        "ref_states": ["present", "kept"] if c["state"] else None,
+        "id_prefix": "00000000-0000" if c["marker"] else "",
+    }
+    every = Identity(org=ORG, namespace=NS, agent="*", user_id="*", session_id="*")
+    await list_by_namespace(every, scope=WHOLE_NAMESPACE, preview=True, limit=101, ch=ch, **ids)
+    await count_by_namespace(every, scope=WHOLE_NAMESPACE, ch=ch, **ids)
+    await _list_by_score(
+        MemoryListInput(org=ORG, namespace=NS, agent="*", sort_by="score"),
+        None,
+        {"include_duplicates": False, "include_superseded": False, "include_proposed": False},
+        ids,
     )
 
 
@@ -2019,6 +2051,7 @@ async def _curator_question_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     await gaps.latest_gaps(ORG, NS, limit=20, ch=ch)
     await gaps.namespaces_to_build(7, 10, refused=["held"], ch=ch)
+    await gaps.namespaces_to_build(7, 10, refused=["held"], last=["off"], ch=ch)
     await documents.shared_document_exists(ORG, NS, ch=ch)
     query = HybridSearchQuery(
         org=ORG,
@@ -2566,6 +2599,14 @@ def cases() -> list[Case]:
             "server.memory.app.query",
             _list_score,
             {"wildcard": (False, True)},
+        )
+    )
+    out.append(
+        Case(
+            "memory_list_instruction_filters",
+            "server.memory.app.query",
+            _list_instruction_filters,
+            {"state": (False, True), "marker": (False, True)},
         )
     )
     out += [

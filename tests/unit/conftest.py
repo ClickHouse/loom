@@ -700,15 +700,20 @@ def _no_repo_job_sandbox() -> Iterator[None]:
 def org_registry_unread(monkeypatch: pytest.MonkeyPatch) -> None:
     """Unit tests start as a CLI does: the process holds no org registry map and reads the
     one row it needs, here an empty registry that is not required, as a cell has before
-    anything writes `loom.orgs`. The registry's own tests set its state themselves."""
+    anything writes `loom.orgs`; with no router, the deployment's own directory suspends
+    no org. The registry's own tests set its state themselves."""
     from server.core import cell, org_registry
 
     async def _no_row(org: str) -> org_registry.RegistryAnswer:
         return org_registry.RegistryAnswer(None, required=False)
 
+    async def _none_suspended() -> dict[str, str]:
+        return {}
+
     org_registry._reset_for_tests()
     cell._reset_for_tests()
     monkeypatch.setattr(org_registry, "_read_row", _no_row)
+    monkeypatch.setattr(org_registry._local, "_read", _none_suspended)
 
 
 @pytest.fixture(autouse=True)
@@ -1401,6 +1406,21 @@ def _auth_context_left_as_found() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _request_repo_left_as_found() -> Iterator[None]:
+    """Start every test with no request repository or client, and put back what was
+    there: a sync test that publishes one writes the main thread's context, and every
+    later test's search, context.pack and for_file would then leave out what that
+    repository's instruction file carries."""
+    from server.memory.domain import request_repo
+
+    repo_token = request_repo._REQUEST_REPO.set("")
+    client_token = request_repo._REQUEST_CLIENT.set("")
+    yield
+    request_repo._REQUEST_CLIENT.reset(client_token)
+    request_repo._REQUEST_REPO.reset(repo_token)
+
+
+@pytest.fixture(autouse=True)
 def _query_tag_left_as_found() -> Iterator[None]:
     """Restore `ch.query_tag_var` after every test.
 
@@ -1607,13 +1627,14 @@ def _repair_walks_fresh() -> Iterator[None]:
 
 def _reset_deferred_ledgers() -> None:
     from server.core import namespace_write_marks
-    from server.memory.app import drops, graph_write_marks
+    from server.memory.app import drops, graph_write_marks, read_batch
     from server.memory.store import usage as memory_repo_usage
 
     memory_repo_usage._reset_for_tests()
     drops._reset_for_tests()
     namespace_write_marks._reset_for_tests()
     graph_write_marks._reset_for_tests()
+    read_batch._reset_for_tests()
 
 
 @pytest.fixture(autouse=True)
@@ -1634,9 +1655,9 @@ async def _tasks_left_as_found() -> Any:
     servers, the loop's own) are left alone.
 
     Each pass first empties the deferred ledgers (usage, drops, namespace and
-    graph write marks) and stops their timers and flusher: a flush left armed
-    would write into a later test's client and leave a deferred task that
-    `drain_task_sets` counts.
+    graph write marks, the read batch) and stops their timers and flusher: a
+    flush left armed would write into a later test's client and leave a
+    deferred task that `drain_task_sets` counts.
     """
     before = set(asyncio.all_tasks())
     yield

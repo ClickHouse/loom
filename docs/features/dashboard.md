@@ -133,6 +133,25 @@ notice stays until the edit closes, a later attempt succeeds or fails for anothe
 reason, or the drawer moves to another memory. See
 [requiring passing results](regression-suites.md#require-passing-results).
 
+In the Library, **Add document** with pasted text that a required regression suite
+refuses keeps the form open with the title, the address and the text as typed, and shows
+the same notice above its buttons, with the document's address in place of a key. An
+administrator of the place the document goes to, when the pages show that place, reads
+there to record passing results for the hash with `knowledge.suites.submit_results`
+(`source_uri`) and gets the link to the suite's page; anyone else reads that an
+administrator records them. The notice stays while the person types. Each **Add** starts
+without it, so a second refusal is announced again, and it is never drawn beside an
+error line: a link refused before sending or an error from another tab shows alone.
+
+A file is read by a job, so a held file's line reads "Held by a required regression
+suite:" followed by the server's sentence, which names the address, the suite and the
+hash, and the file stays chosen. In an upload of several files the held file's row
+carries that line and the badge **Held by a suite** beside the rows of the files that
+were stored. The summary counts it as held by a suite, apart from the failed ones, and
+**Retry failed** does not send it again: it is stored when it is uploaded after results
+exist for its hash. See
+[requiring passing results](regression-suites.md#require-passing-results).
+
 The drawer of a memory the whole namespace shares has **Schema check** under its other
 sections, with the state, the findings, **Run check**, **History** and the admin's
 controls that a document's preview shows in the Library. It reads when it is opened, so
@@ -155,6 +174,20 @@ this filter, so the choice shows rows only for a search:
 - **Reviews not read.** When the search could not check the reviews, the page shows no
   memory, says "Reviews could not be checked, so no memory is shown." and offers **Retry**.
   A search that failed offers **Retry** too.
+
+A memory that a repository's instruction file carries
+([instruction-file refs](../architecture/memory-architecture.md#instruction-file-refs))
+shows a badge on its row, one per repository: "In AGENTS.md · acme/widgets" while the
+file holds its current text, "AGENTS.md has an older wording · acme/widgets" after the
+memory changed (Loom serves it there until the line is updated), and "Declined in review
+· acme/widgets" for a line a reviewer refused. The badge's tooltip names the commit. The
+**Status** filter has **In an instruction file** and **Declined in review**, which list
+those memories; a server a release behind serves no badge and ignores the filter, so the
+filter then lists nothing. A marker pasted into the search
+(`loom:` followed by 12 and 8 hex digits) lists the memory that carries it in the current
+namespace, or says "No memory in {namespace} carries this marker." with a hint to switch
+namespace. A memory's panel has **Copy id**, and its edit form warns when an instruction
+file carries the memory: the next plan rewrites that line.
 
 A search hit that is a definition whose name another live definition holds with different
 text shows a badge: on its row of a ranked search in Memories, beside its suggested use in
@@ -267,6 +300,19 @@ deleted
 ([how long an unverified source's copies are served](knowledge.md#how-long-an-unverified-sources-copies-are-served)).
 The open section is in the address, so a reload and a copied link show it:
 `/library?namespace=<namespace>&sources=open`. A switch of namespace closes it.
+
+A source whose files a required regression suite holds counts them on its row ("2 held
+by a suite") beside what its last sync listed and wrote, here and on a repository's
+card, and the detail of its files that were not converted reads "held by a required
+suite". The source's details list them under **Held by a required regression suite**:
+each file's address, the suite and its revision, the state of its checks, and the hash
+results are recorded under, with a **Copy hash** button named for the address. Past the
+20 files the server lists, the section says how many more are held. The stored revision
+of a held file stays served, and the next sync writes the file once an administrator of
+the namespace recorded passing results for its hash with
+`knowledge.suites.submit_results`. A token narrowed below the namespace is shown no
+state, and a source whose copies are in a mirror shows no held file. See
+[requiring passing results](regression-suites.md#require-passing-results).
 
 Where the server answers a member's own source worker accounts, the open section shows
 **Worker accounts**: the worker profiles the collection approves, with **Connect my
@@ -436,6 +482,22 @@ copied (read again every ten seconds), that a ready index is in use with the rec
 checked on the namespace's own chunks and its size on disk and in memory, or why
 searches are ranked by brute force. A failed build offers **Build index** again. A viewer
 sees the method and the state; an admin of the namespace changes them.
+
+For every kind of namespace, the dialog's **SQL read access** line says who reads the
+namespace through the [SQL views](../reference/sql-surface.md#who-can-see-a-grant):
+"SQL read access: none", or the count of SQL users and the views they hold, as in
+"SQL read access: 3 SQL users (memories, runs)". Opened, it shows the server's sentence
+and a row for each grant: the SQL user's name, its views, whether the grant names the
+namespace, every namespace of the organization or the whole deployment, and when it was
+last changed. The line is read-only: an operator grants and revokes with
+`loom sql-access`. A member who does not administer the namespace opens the same line
+from **SQL read access** in the namespace's row menu on Namespaces in your org, and
+sees the grants with no names. Where the users' views were not read, where nobody holds
+a view, where the namespace is restricted and where the list stops at 500 users, the
+line shows the server's sentence. A read that fails says that SQL read access could not
+be read, with the server's message. A server that does not serve the operation shows no
+line in the settings, and the dialog the row menu opens says that the server does not
+report SQL read access.
 
 The Library's **Find a passage** names, beside the count of passages, the method that
 ranked their vector leg: **HNSW index**, **Brute force** or both. Where a namespace with
@@ -1376,11 +1438,15 @@ offers **Undo**: after a confirmation it saves the guide's previous text on top 
 revision the draft wrote and keeps the guide's summary; when the guide changed since, it
 restores nothing and says to open the guide to merge. A guide draft also opens in the guide
 editor on top of the guide read now, on its conflict view when the guide changed since the
-draft was read, for a person who wants to change it before saving; any other draft is
-copied, its "How to apply" saying who applies it and where. The tick boxes and **Apply
-selected** are unavailable, with the reason, to a role below writer on the namespace the
-drafts were read in. A card restored from History shows "Read <time>", keeps no outcome, and
-applies nothing until it is read again. The assistant itself writes nothing.
+draft was read, for a person who wants to change it before saving. A relation verb draft
+has **Accept** and **Reject** (the card does not ask for entity type drafts), which send its own
+`namespace.register_ontology` write, the name as accepted or as tombstoned, and then show
+**Accepted** or **Rejected** in their place; both are unavailable, with the reason, to a
+role below admin. Any other draft is copied, its "How to apply" saying who applies it and
+where. The tick boxes and **Apply selected** are unavailable, with the reason, to a role
+below writer on the namespace the drafts were read in. A card restored from History shows
+"Read <time>", keeps no outcome, and applies nothing until it is read again. The assistant
+itself writes nothing.
 
 The Memories page's **Insights** button opens the panel on the starters, with nothing asked
 (also where the chat is not set up: the starters read Loom without it): over a finished
@@ -1545,8 +1611,8 @@ shows the same namespace.
   reaches, and that such a restricted namespace also needs a grant and a token that names
   it. When `namespace.get` cannot answer, the link opens and the server answers each read.
   A URL without `?namespace=`, or a link that stays denied, reads `namespace.get` the same
-  way for a saved pick that neither a claim nor a `namespace.list_mine` row names, and
-  opens it when found live.
+  way for a saved pick that no `namespace.list_mine` row names, a claim the list leaves out
+  included, and opens it when found live.
 - **A link whose `?namespace=` is a collection** opens that collection in the Library
   (`?collection=`), on the default namespace: the header never holds a collection.
 - **A URL without `?namespace=`** opens the default namespace: the saved pick while the
@@ -1556,7 +1622,10 @@ shows the same namespace.
   records opens the first of those on the pages that need no memory namespace; a memory
   page then opens on none and says so. An account that reaches no namespace but reads a
   shared collection (as `collection.list` says, or by a grant of its own when that cannot
-  be read) lands on the Library; a person's own collection alone does not count.
+  be read) lands on the Library; a person's own collection alone does not count. A claim
+  `namespace.list_mine` leaves out (a soft-deleted namespace a sign-in names for its
+  take-back, one a revoked grant caps) is neither landed on nor offered in the picker; the
+  token's claims stand in for the list only when it could not be read.
 - **With no namespace selected**, the memory pages and Skills, Graph, the Review queue,
   Policies and Regression suites, which read only the namespace in use, say so instead of
   reading, and a `?memory=` link opens no memory. The Library opens the person's own files.
@@ -2234,6 +2303,8 @@ routes serve the dashboard; they are not an integration surface.
   whose runs it names.
 - `run.compare_revisions`: the section's **Compare** button reads it, with the same role
   on the same namespaces.
+- `insights.sql_access`: the **SQL read access** line of a namespace's settings and of
+  its row menu reads it, with the viewer role on the namespace.
 - The caller API's `/v1/me/*` routes (the namespace default, sharing summary, service accounts) and
   `/v1/admin/*` routes (worker status) are HTTP endpoints outside the operation registry.
 

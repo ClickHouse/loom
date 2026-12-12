@@ -51,7 +51,7 @@ from server.identity.api.models import (
     _BrowseEntry,
     _NamespaceEntry,
 )
-from server.identity.app import registration, retention_stamp
+from server.identity.app import namespace_kinds, registration, retention_stamp
 from server.identity.domain import join_policy as _jp
 from server.identity.domain.account_ties import owner_moved
 from server.identity.store import grants as grants_repo
@@ -996,12 +996,13 @@ class _Ownership:
 async def _ownership(org: str, namespace: str, row: dict[str, Any]) -> _Ownership:
     """Whether the namespace is the caller's own and, if not, whether a "My coding agent"
     token of this token's person would be; and, in an own namespace whose recording is
-    off with no stored change time, whether anybody ever set the switch."""
+    off with no stored change time, whether anybody ever set the switch. A soft-deleted
+    namespace is nobody's own, as `check_may_set_logging` reads it."""
     from server.auth.context import current_auth
     from server.auth.own_namespace import caller_owns, creator_owns
 
     auth = current_auth()
-    owner = str(row.get("owner_email") or "")
+    owner = str(row.get("owner_email") or "") if row.get("active") else ""
     if not await caller_owns(org, namespace, owner, auth):
         return _Ownership(
             own=False,
@@ -1105,6 +1106,7 @@ async def delete_namespace(org: str, namespace: str) -> NamespaceDeleteOutput:
             row["updated_at"] = max(now, existing["updated_at"])
             with identity_write(org):
                 await ch.insert("loom.namespaces", [row])
+            namespace_kinds.forget(org, namespace)  # its fan-outs here stop reading it at once
         if existing.get("kind") == "collection":
             # The tree last, and on every delete: only it decides access, so a
             # delete cut short before it is retried (the gate still admits it)
