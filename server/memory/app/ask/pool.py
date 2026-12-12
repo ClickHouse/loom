@@ -5,6 +5,7 @@ time."""
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import dataclass
 from dataclasses import field as dc_field
@@ -843,6 +844,7 @@ async def _mark_recheck(run: _AskRun) -> None:
     statement, as the search reads it for its own hits, so the due list, the reader's
     label and the precedent check see them. Fail-open: a failed read leaves them unmarked."""
     from server.core.datetimes import naive_utc_now
+    from server.memory.app.search.dispute_mark import MARK_TIMEOUT_S
     from server.memory.domain import recheck
     from server.memory.store.reads import guidance_heads
     from server.memory.store.rows import IdentityKey
@@ -858,7 +860,8 @@ async def _mark_recheck(run: _AskRun) -> None:
     if not unread:
         return
     try:
-        heads = await guidance_heads(list(unread))
+        # Bounded as the search's own head read is: the state is advisory.
+        heads = await asyncio.wait_for(guidance_heads(list(unread)), MARK_TIMEOUT_S)
     except Exception as e:  # noqa: BLE001 — the recheck state is advisory
         degradations.partial("memory.ask", "recheck_state_unread", e)
         return

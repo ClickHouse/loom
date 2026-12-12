@@ -400,14 +400,15 @@ def _put_memory_stack(st: _PackState, out: MemoryStackOutput) -> None:
             layers.append(layer)
         cite = f"stack:{layer}/{entry.memory_key or entry.memory_type}"
         citations.append(cite)
-        guidance.append(getattr(entry, "use_guidance", None))
+        entry_guidance = getattr(entry, "use_guidance", None)
+        guidance.append(entry_guidance)
         stored = layer in STACK_ROW_LAYERS and entry.memory_key
         row = (entry.namespace or input.namespace, entry.memory_key) if stored else None
         rows.append(row)
         receipts.append(Item(MEMORY, *row) if row else getattr(entry, "_document", None))
         author = author_label([entry.actor]) if layer in STACK_ROW_LAYERS else ""
         label = label_part(f"{layer}/{entry.memory_key}")
-        due = recheck_label(guidance[-1])
+        due = recheck_label(entry_guidance)
         lines.append(one_item(f"- [{label}{author}{due}] {entry.value}"))
     st.put(
         "memory_stack",

@@ -494,15 +494,16 @@ class MemorySetInput(_Identity):
     # interval. Read paths drop a row past its valid_to the way they drop one
     # past expires_at.
     valid_to: datetime | None = None
-    # Flag the row `recheck_due` this many seconds from now and again that long after each
-    # restatement, new value or memory.verify; the row stays served. None keeps the row's
-    # cadence, unless `recheck_at` is sent alone.
+    # Seconds until the still-served row reads `recheck_due`, counted again from each
+    # restatement, new value or memory.verify; unset keeps the row's cadence unless
+    # `recheck_at` is sent alone. At most ten years.
     recheck_after_seconds: RecheckSeconds | None = None
-    # Flag the row `recheck_due` from this time: alone, once, dropping the row's cadence;
-    # with `recheck_after_seconds`, the cadence's first date. The row stays served. None
-    # keeps the row's.
+    # When the still-served row reads `recheck_due`, alone a one-off date that drops the
+    # row's cadence and with `recheck_after_seconds` the cadence's first date; unset keeps
+    # the row's.
     recheck_at: datetime | None = None
-    # Drop the row's recheck time and cadence; refused with either field above.
+    # True drops the row's recheck time and cadence (default false); refused beside
+    # `recheck_at` or `recheck_after_seconds`.
     clear_recheck: bool = False
     pinned: bool = False  # True when written via memory.pin (explicit-save)
     # Call the namespace's classify_endpoint to derive memory_type from `value`.
@@ -1330,15 +1331,14 @@ class MemoryUpdateByIdInput(BaseModel):
     relations: list[Fact] = Field(
         default_factory=list, max_length=MAX_TRIPLES_PER_ROW, json_schema_extra=MCP_HIDDEN
     )
-    # A recheck cadence in seconds, as on memory.set; None keeps the row's, which a new
+    # A recheck cadence in seconds, as on memory.set; unset keeps the row's, which a new
     # value moves forward, unless `recheck_at` is sent alone. Not in the MCP listing.
     recheck_after_seconds: RecheckSeconds | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
-    # One recheck date, as on memory.set: alone, it drops the row's cadence; with
-    # `recheck_after_seconds`, the cadence's first date. None keeps the row's. Not in the
-    # MCP listing.
+    # One recheck date, as on memory.set, alone dropping the row's cadence and with
+    # `recheck_after_seconds` its first date; unset keeps the row's. Not in the MCP listing.
     recheck_at: datetime | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
-    # Drop the row's recheck time and cadence; refused with either field above. Not in the
-    # MCP listing.
+    # True drops the row's recheck time and cadence (default false); refused beside
+    # `recheck_at` or `recheck_after_seconds`. Not in the MCP listing.
     clear_recheck: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
 
     @model_validator(mode="after")
@@ -1420,15 +1420,14 @@ class MemoryUpdateInput(BaseModel):
     relations: list[Fact] = Field(
         default_factory=list, max_length=MAX_TRIPLES_PER_ROW, json_schema_extra=MCP_HIDDEN
     )
-    # A recheck cadence in seconds, as on memory.set; None keeps the row's, which a new
+    # A recheck cadence in seconds, as on memory.set; unset keeps the row's, which a new
     # value moves forward, unless `recheck_at` is sent alone. Not in the MCP listing.
     recheck_after_seconds: RecheckSeconds | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
-    # One recheck date, as on memory.set: alone, it drops the row's cadence; with
-    # `recheck_after_seconds`, the cadence's first date. None keeps the row's. Not in the
-    # MCP listing.
+    # One recheck date, as on memory.set, alone dropping the row's cadence and with
+    # `recheck_after_seconds` its first date; unset keeps the row's. Not in the MCP listing.
     recheck_at: datetime | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
-    # Drop the row's recheck time and cadence; refused with either field above. Not in the
-    # MCP listing.
+    # True drops the row's recheck time and cadence (default false); refused beside
+    # `recheck_at` or `recheck_after_seconds`. Not in the MCP listing.
     clear_recheck: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
 
     @model_validator(mode="after")

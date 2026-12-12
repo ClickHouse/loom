@@ -206,7 +206,10 @@ def test_every_write_input_takes_the_fields_and_refuses_a_clear_with_a_time(
             model(**base, **bad)
 
 
-def test_a_recheck_field_on_a_read_only_row_is_refused_as_an_expiry_is() -> None:
+def test_a_read_only_row_refuses_a_recheck_field_only_where_it_changes_what_a_restatement_writes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(mw, "naive_utc_now", lambda: _NOW)
     locked = _row(lock_mode="read_only", content_sha256="")
     restated = MemorySetInput(
         org="o",
@@ -215,21 +218,28 @@ def test_a_recheck_field_on_a_read_only_row_is_refused_as_an_expiry_is() -> None
         memory_key=locked.memory_key,
         value=locked.value,
     )
-    timed = locked.model_copy(update={"recheck_at": _NOW + timedelta(days=1)})
+    ahead = locked.model_copy(update={"recheck_at": _NOW + timedelta(days=1)})
+    passed = locked.model_copy(update={"recheck_at": _NOW - timedelta(days=1)})
+    weekly = passed.model_copy(update={"recheck_after_seconds": _WEEK})
     assert mw._guard_existing_row(locked, restated, "") == (True, None)
     for row, fields in (
         (locked, {"recheck_after_seconds": _WEEK}),
-        (timed, {"clear_recheck": True}),
-        (timed, {"recheck_at": _NOW + timedelta(days=2)}),
+        (ahead, {"clear_recheck": True}),
+        (ahead, {"recheck_at": _NOW + timedelta(days=2)}),
+        (weekly, {"recheck_after_seconds": 60}),
     ):
         with pytest.raises(HTTPException) as ei:
             mw._guard_existing_row(row, restated.model_copy(update=fields), "")
         assert ei.value.status_code == 423
         assert ei.value.detail["refused_action"] == "expire"
-    # A field that names what the row already holds changes nothing, so the lock admits it.
+    # A field that writes what the plain restatement writes anyway changes nothing, so the
+    # lock admits it: no time to clear, the date the row holds, a passed one-off date the
+    # restatement clears, the cadence the restatement moves forward.
     for row, fields in (
         (locked, {"clear_recheck": True}),
-        (timed, {"recheck_at": timed.recheck_at}),
+        (ahead, {"recheck_at": ahead.recheck_at}),
+        (passed, {"clear_recheck": True}),
+        (weekly, {"recheck_after_seconds": _WEEK}),
     ):
         assert mw._guard_existing_row(row, restated.model_copy(update=fields), "") == (True, None)
 
@@ -742,9 +752,13 @@ async def test_a_precedent_is_not_reused_over_a_row_with_a_recheck_time(
         assert len(looked) == reads
 
 
-def test_a_move_onto_a_read_only_key_is_refused_only_when_its_recheck_time_would_change() -> None:
+def test_a_move_onto_a_read_only_key_is_refused_only_when_its_recheck_time_would_change(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from server.memory.api.models_move import MemoryMoveInput
     from server.memory.app import move
+
+    monkeypatch.setattr(mw, "naive_utc_now", lambda: _NOW)
 
     request = MemoryMoveInput(
         org="o", namespace="ns", agent="claude-code", from_key="a", to_key="b"
@@ -821,3 +835,25 @@ def test_a_hit_whose_guidance_was_dropped_still_keeps_the_precedent_check() -> N
     hit._recheck_at, hit._recheck_read = _NOW + timedelta(days=9), True
     assert _has_recheck_time(hit)
     assert not _has_recheck_time(_hit())
+
+
+@pytest.mark.asyncio
+async def test_an_ask_whose_head_read_fails_answers_with_its_rows_unmarked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.memory.app.ask import pool
+    from server.memory.store import reads
+    from server.observability import degradations
+
+    async def heads(keys: list[Any]) -> dict[Any, dict[str, Any]]:
+        raise TimeoutError
+
+    monkeypatch.setattr(reads, "guidance_heads", heads)
+    injected = _hit(memory_key="injected")
+    injected._row_identity = ("a", "-", "-")
+    run = SimpleNamespace(search_input=SimpleNamespace(org="o", namespace="ns"), ranked=[injected])
+    with degradations.scoped():
+        await pool._mark_recheck(run)
+        noted = degradations.current()
+    assert not injected.recheck_due and injected._recheck_at is None
+    assert any("recheck_state_unread" in n for n in noted)

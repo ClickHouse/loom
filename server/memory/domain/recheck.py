@@ -91,12 +91,13 @@ def names_recheck(request: Any) -> bool:
     )
 
 
-def changes(row: Any, request: Any, now: datetime) -> bool:
-    """Whether a write's own recheck fields change `row`'s columns: a request that names
-    none, or names what the row already holds, changes nothing."""
+def changes(row: Any, request: Any, now: datetime, *, confirmed: bool) -> bool:
+    """Whether a write's own recheck fields give `row` other columns than the same write
+    without them (`confirmed`: as `next_columns` takes it) would: a request that names none,
+    or names what the write writes anyway, changes nothing."""
     return names_recheck(request) and next_columns(
-        row, request, confirmed=False, now=now
-    ) != next_columns(row, confirmed=False, now=now)
+        row, request, confirmed=confirmed, now=now
+    ) != next_columns(row, confirmed=confirmed, now=now)
 
 
 def next_columns(
@@ -115,15 +116,15 @@ def next_columns(
         return _columns(to_naive_utc_second(due), cadence)
     if first is not None:
         return _columns(to_naive_utc_second(first), 0)
-    current = getattr(row, "recheck_at", None)
+    held_at = getattr(row, "recheck_at", None)
     every = int(getattr(row, "recheck_after_seconds", 0) or 0)
     if not confirmed:
-        return _columns(current, every)
+        return _columns(held_at, every)
     if every > 0:
         return _columns(now + timedelta(seconds=every), every)
-    if state(current, now) == "due":
+    if state(held_at, now) == "due":
         return _columns(None, 0)
-    return _columns(current, 0)
+    return _columns(held_at, 0)
 
 
 def _columns(recheck_at: datetime | None, recheck_after_seconds: int) -> dict[str, Any]:

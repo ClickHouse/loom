@@ -200,6 +200,19 @@ async def test_a_restatement_moves_a_cadence_forward_and_an_update_clears_it(ns:
     await ns.call("memory.update", memory_key=DUE, clear_recheck=True)
     cleared = await ns.get(DUE)
     assert cleared["recheck_at"] is None and "recheck_after_seconds" not in cleared
+    # By id: a new value with a date sets that date, the value and nothing else.
+    first = _at(days=3)
+    out = await ns.call(
+        "memory.update_by_id",
+        memory_id=cleared["memory_id"],
+        value=DUE_TEXT + " Bursts up to 1,000 are allowed.",
+        recheck_at=first,
+    )
+    assert out["updated"]
+    revised = await ns.get(DUE)
+    assert revised["recheck_due"] is False and _when(revised["recheck_at"]) == _when(first)
+    assert revised["value"].endswith("1,000 are allowed.") and revised["tags"] == ["vendor"]
+    assert revised["memory_id"] == cleared["memory_id"]
 
     from loom.errors import LoomError
 

@@ -1822,9 +1822,9 @@ WHAT: Save a standing fact and protect it.
 | `expire_reason` | `str` | `''` | Why the expiry is set (at most 512 chars, not starting with `blacklist.sweep:`); '' keeps the row's current reason. |
 | `valid_at` | `datetime \| None` | `None` | Real-world time the fact became true (distinct from created_at and from temporal_anchor). |
 | `valid_to` | `datetime \| None` | `None` | Closing bound of the fact's stated validity ("until 2024"); NULL = open interval. |
-| `recheck_after_seconds` | `int \| None` | `None` | Flag the row `recheck_due` this many seconds from now and again that long after each restatement, new value or memory.verify; the row stays served. |
-| `recheck_at` | `datetime \| None` | `None` | Flag the row `recheck_due` from this time: alone, once, dropping the row's cadence; with `recheck_after_seconds`, the cadence's first date. |
-| `clear_recheck` | `bool` | `False` | Drop the row's recheck time and cadence; refused with either field above. |
+| `recheck_after_seconds` | `int \| None` | `None` | Seconds until the still-served row reads `recheck_due`, counted again from each restatement, new value or memory.verify; unset keeps the row's cadence unless `recheck_at` is sent alone. |
+| `recheck_at` | `datetime \| None` | `None` | When the still-served row reads `recheck_due`, alone a one-off date that drops the row's cadence and with `recheck_after_seconds` the cadence's first date; unset keeps the row's. |
+| `clear_recheck` | `bool` | `False` | True drops the row's recheck time and cadence (default false); refused beside `recheck_at` or `recheck_after_seconds`. |
 | `pinned` | `bool` | `False` | True when written via memory.pin (explicit-save) |
 | `classify` | `bool` | `False` | Call the namespace's classify_endpoint to derive memory_type from `value`. |
 | `if_match_sha256` | `str` | `''` | Require the live row's SHA-256, or 'absent' for no unexpired row under this exact identity (concrete agent required); mismatch is 409, empty skips checking. |
@@ -2516,9 +2516,9 @@ Save a fact to Loom — shared across every AI tool the user runs; native memory
 | `expire_reason` | `str` | `''` | Why the expiry is set (at most 512 chars, not starting with `blacklist.sweep:`); '' keeps the row's current reason. |
 | `valid_at` | `datetime \| None` | `None` | Real-world time the fact became true (distinct from created_at and from temporal_anchor). |
 | `valid_to` | `datetime \| None` | `None` | Closing bound of the fact's stated validity ("until 2024"); NULL = open interval. |
-| `recheck_after_seconds` | `int \| None` | `None` | Flag the row `recheck_due` this many seconds from now and again that long after each restatement, new value or memory.verify; the row stays served. |
-| `recheck_at` | `datetime \| None` | `None` | Flag the row `recheck_due` from this time: alone, once, dropping the row's cadence; with `recheck_after_seconds`, the cadence's first date. |
-| `clear_recheck` | `bool` | `False` | Drop the row's recheck time and cadence; refused with either field above. |
+| `recheck_after_seconds` | `int \| None` | `None` | Seconds until the still-served row reads `recheck_due`, counted again from each restatement, new value or memory.verify; unset keeps the row's cadence unless `recheck_at` is sent alone. |
+| `recheck_at` | `datetime \| None` | `None` | When the still-served row reads `recheck_due`, alone a one-off date that drops the row's cadence and with `recheck_after_seconds` the cadence's first date; unset keeps the row's. |
+| `clear_recheck` | `bool` | `False` | True drops the row's recheck time and cadence (default false); refused beside `recheck_at` or `recheck_after_seconds`. |
 | `pinned` | `bool` | `False` | True when written via memory.pin (explicit-save) |
 | `classify` | `bool` | `False` | Call the namespace's classify_endpoint to derive memory_type from `value`. |
 | `if_match_sha256` | `str` | `''` | Require the live row's SHA-256, or 'absent' for no unexpired row under this exact identity (concrete agent required); mismatch is 409, empty skips checking. |
@@ -2822,9 +2822,9 @@ Key-addressed update: the fact changed or got more specific.
 | `revive` | `bool` | `False` | Allow updating an expired row (else 409 EXPIRED); the update clears its expiry. |
 | `entities` | `list[str] \| None` | `None` | Entities the new value names: [] names none, and unset keeps the row's entities the new value still names. |
 | `relations` | `list[tuple[str, str, str]]` | *(computed)* | The facts the new value states, as MemorySetInput.relations; [] states none. |
-| `recheck_after_seconds` | `int \| None` | `None` | A recheck cadence in seconds, as on memory.set; None keeps the row's, which a new value moves forward, unless `recheck_at` is sent alone. |
-| `recheck_at` | `datetime \| None` | `None` | One recheck date, as on memory.set: alone, it drops the row's cadence; with `recheck_after_seconds`, the cadence's first date. |
-| `clear_recheck` | `bool` | `False` | Drop the row's recheck time and cadence; refused with either field above. |
+| `recheck_after_seconds` | `int \| None` | `None` | A recheck cadence in seconds, as on memory.set; unset keeps the row's, which a new value moves forward, unless `recheck_at` is sent alone. |
+| `recheck_at` | `datetime \| None` | `None` | One recheck date, as on memory.set, alone dropping the row's cadence and with `recheck_after_seconds` its first date; unset keeps the row's. |
+| `clear_recheck` | `bool` | `False` | True drops the row's recheck time and cadence (default false); refused beside `recheck_at` or `recheck_after_seconds`. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2857,9 +2857,9 @@ Update a memory by UUID with an optimistic concurrency check.
 | `revive` | `bool` | `False` | An expired row answers 409 EXPIRED unless the caller says revive=True, which also clears the expiry. |
 | `entities` | `list[str] \| None` | `None` | Entities the new value names: [] names none, and unset keeps the row's entities the new value still names. |
 | `relations` | `list[tuple[str, str, str]]` | *(computed)* | The facts the new value states, as MemorySetInput.relations; [] states none. |
-| `recheck_after_seconds` | `int \| None` | `None` | A recheck cadence in seconds, as on memory.set; None keeps the row's, which a new value moves forward, unless `recheck_at` is sent alone. |
-| `recheck_at` | `datetime \| None` | `None` | One recheck date, as on memory.set: alone, it drops the row's cadence; with `recheck_after_seconds`, the cadence's first date. |
-| `clear_recheck` | `bool` | `False` | Drop the row's recheck time and cadence; refused with either field above. |
+| `recheck_after_seconds` | `int \| None` | `None` | A recheck cadence in seconds, as on memory.set; unset keeps the row's, which a new value moves forward, unless `recheck_at` is sent alone. |
+| `recheck_at` | `datetime \| None` | `None` | One recheck date, as on memory.set, alone dropping the row's cadence and with `recheck_after_seconds` its first date; unset keeps the row's. |
+| `clear_recheck` | `bool` | `False` | True drops the row's recheck time and cadence (default false); refused beside `recheck_at` or `recheck_after_seconds`. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

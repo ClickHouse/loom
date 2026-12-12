@@ -163,7 +163,6 @@ async def _reuse_precedent(
                 answer=prior.answer,
                 source="precedent",
                 memory_keys=_cited,
-                recheck_due=due_keys(run.memories, _cited),
                 results=run.results,
                 embedding_model=run.model,
                 synth_model=prior.synth_model,

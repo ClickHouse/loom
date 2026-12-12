@@ -113,7 +113,7 @@ def _guard_existing_row(
     restated = _content_sha256(input.value) == existing_sha
     if not restated:
         _lock.assert_unlocked(existing, "value", op="memory.set")
-    changes_recheck = recheck.changes(existing, input, naive_utc_now())
+    changes_recheck = recheck.changes(existing, input, naive_utc_now(), confirmed=input._confirms)
     if input.clear_expiry or input.ttl_seconds is not None or changes_recheck:
         _lock.assert_unlocked(existing, "expire", op="memory.set")
     if not getattr(existing, "pinned", False) or input.pinned:
