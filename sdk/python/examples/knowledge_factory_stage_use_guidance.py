@@ -51,8 +51,9 @@ NEEDS: dict[str, list[str]] = {
     GET: ["memory_key"],
 }
 # The second read of a reading: this namespace, the fast preset, which calls no
-# reranker, and `explain`, which holds back no memory hit, so a hit of the first read is
-# not missing from the comparison for a rule of the answer.
+# reranker, and `explain`, under which the answer-first rules withhold no memory hit.
+# The memory section still leaves out a hit the calibration flags below its threshold,
+# so only a key both reads return is compared.
 ACROSS: dict[str, Any] = {"top_k": 10, "namespace_scope": "this", "recipe": "fast", "explain": True}
 # The next steps a hit's guidance can name, in the server's order.
 STEPS = (
@@ -331,9 +332,8 @@ async def question(run: Any) -> None:
     reply = reply_of(rows)
     by_key = {row["key"]: row for row in rows}
     # The reply rests on the published definition and on rows the reader may follow.
-    relied = [by_key[name] for name in reply["built_from"] if name in by_key]
-    sound = key in reply["built_from"] and len(relied) == len(reply["built_from"])
-    sound = sound and all(
+    relied = [by_key[name] for name in reply["built_from"]]
+    sound = key in reply["built_from"] and all(
         (row["governed"] and row["key"] == key) or row["next_step"] == FOLLOW for row in relied
     )
     leads = [row["key"] for row in relied if row["next_step"] != FOLLOW and row["key"] != key]

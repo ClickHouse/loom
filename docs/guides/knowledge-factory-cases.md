@@ -572,9 +572,10 @@ python sdk/python/examples/knowledge_factory.py run --stage use-guidance \
 
 A reading is one pair of reads by the reporter for one query: the `memory.search` of
 the default loop, and `search.query` with `top_k: 10`, `namespace_scope: "this"`,
-`recipe: "fast"` and `explain: true`. With `explain` the memory section of
-`search.query` holds back no hit, so the two reads are compared key by key. The hits of
-`search.query` are its `memory.results`.
+`recipe: "fast"` and `explain: true`. With `explain` the answer-first rules of
+`search.query` withhold no memory hit. Its memory section still leaves out a hit the
+calibration flags below its threshold, so the stage compares the keys both reads return.
+The hits of `search.query` are its `memory.results`.
 
 1. The curator, a service account, writes the note with `memory.set` and
    `if_match_sha256: "absent"`, with no `proposed` field, no source and no memory type.
@@ -701,9 +702,9 @@ The example makes these calls over HTTP with the Python SDK's `call_with_meta`. 
 searches serve the hit field `use_guidance`. Over MCP an agent's search is `loom_search`,
 which is `search.query` and carries the same guidance on its memory hits; `memory.search`
 is not served there, and `memory.verify`, `memory.set` and `memory.get` are reached by
-name through `loom_op`. From the command line `loom memory-search` prints a memory
-search with each hit's guidance. In the dashboard a search result shows its guidance
-label, and a memory's detail has the control that verifies it.
+name through `loom_op`. From the command line `loom memory-search --json-agent` prints a
+memory search with each hit's `use_guidance`. In the dashboard a search result shows its
+guidance label, and a memory's detail has the control that verifies it.
 
 ### Stewardship
 

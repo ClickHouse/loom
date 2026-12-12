@@ -769,8 +769,8 @@ async def test_stage_use_guidance_calls_no_model_written_op_and_every_search_is_
         assert (body["rerank"], body["retrieval_budget"]) == ("none", "fast")
         assert (body["namespace_scope"], body["search_mode"]) == ("this", "rrf")
         assert not {"explain", "live"} & set(body)
-    # And one search across sources: this namespace, the fast preset, nothing held
-    # back, and no live source.
+    # And one search across sources: this namespace, the fast preset, `explain` set,
+    # and no live source.
     across = [call["body"] for call in staged(server, QUERY)]
     assert len(across) == 4
     for body in across:
