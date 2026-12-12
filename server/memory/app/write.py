@@ -48,6 +48,7 @@ from server.memory.app.set_commit import (
 from server.memory.domain import lock as _lock
 from server.memory.domain import provenance as _prov
 from server.memory.domain import review_policy
+from server.memory.domain.entity_sentinels import PARSE_FAILED_SENTINEL
 from server.memory.domain.expire_reasons import carried_reason
 from server.memory.domain.files import files_for_set
 from server.memory.domain.graph_quality import canonical_entities
@@ -55,7 +56,7 @@ from server.memory.domain.procedural_contract import retype_for as _procedural_r
 from server.memory.domain.value_shape import value_shape_advisories
 from server.memory.store import key_write_lock, pg_memory, review_gate
 from server.memory.store.lifecycle import finish_followups
-from server.memory.store.pg_memory import AdmissionContendedError, HeadMoved
+from server.memory.store.pg_memory import ContendedBeforeCommitError, HeadMoved
 from server.memory.store.rows import next_version, version_over
 from server.observability import degradations
 from server.settings import settings
@@ -525,6 +526,17 @@ async def _set_check_if_match(w: _SetWrite) -> None:
     w.existing = existing
 
 
+def _head_entities(w: _SetWrite) -> list[str]:
+    """The entities a write that sends none takes from the head it replaces when it keeps
+    the head's text, as a revision that keeps its value does, so the entity worker does not
+    tag the same text again. The parse-failure mark is not taken: it is about the model's
+    replies, not the text, and an empty list lets the worker try again."""
+    existing = w.existing
+    if existing is None or existing.content_sha256 != w.new_sha:
+        return []
+    return [e for e in existing.entities if e != PARSE_FAILED_SENTINEL]
+
+
 def _set_build_memory_row(w: _SetWrite) -> None:
     """Phase 6 of memory.set: the loom.memory version row, every column filled.
 
@@ -620,8 +632,8 @@ def _set_build_memory_row(w: _SetWrite) -> None:
         # `empty(loom.memory.entities)`, so a row without the caller's entities looks
         # unentitied to the entity_extractor worker, which re-extracts, finds nothing for a
         # short value, and writes its `["_none_"]` sentinel to BOTH tables — destroying the
-        # caller's entities.
-        "entities": canonical_entities(input.entities or []),
+        # caller's entities. The caller's, else the head's when the text is unchanged.
+        "entities": canonical_entities(input.entities or []) or _head_entities(w),
         # The caller's files, else those the value names, else the row's.
         "files": files_for_set(input.files, input.value, serialized_value, existing),
         "concepts": [],
@@ -712,7 +724,7 @@ async def _memory_set_phases(input: MemorySetInput) -> MemorySetOutput:
             return await _memory_set_once(input.model_copy(), embedder=embedder)
         except HeadMoved:
             continue
-    raise AdmissionContendedError(f"{input.memory_key!r} kept changing during this write")
+    raise ContendedBeforeCommitError(f"{input.memory_key!r} kept changing during this write")
 
 
 async def _verdict_generations(w: _SetWrite) -> dict[tuple[str, str], int]:
@@ -864,7 +876,7 @@ async def _set_decided(
             # Writes that are each other's peers commit one at a time; past the
             # deadline the namespace is busier than its admissions can follow.
             if time.monotonic() >= deadline:
-                raise AdmissionContendedError(
+                raise ContendedBeforeCommitError(
                     f"commits to {input.namespace!r} kept changing this write's verdict"
                 ) from None
             _set_build_memory_row(w)  # the next verdict stamps a fresh row

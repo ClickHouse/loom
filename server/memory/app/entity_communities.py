@@ -5,7 +5,9 @@ and how often. This module finds its clusters — deterministic weighted
 label propagation, pure Python, no networkx — and writes one row per
 entity to `loom.entity_communities` with a community id, its size and a
 human-readable label (the highest-degree member). Readers use the latest
-pass per namespace.
+pass per namespace. Once the relink pass has gone past a namespace, a pass
+whose read held every pair of the namespace and found none a live row names
+removes the namespace's rows.
 
 Why label propagation and not Girvan–Newman or Leiden: Girvan–Newman is
 O(m²·n) and only works on toy graphs; Leiden needs a native dependency for one algorithm. Weighted
@@ -28,6 +30,8 @@ from typing import Any, Protocol
 
 from server.core import org_registry
 from server.core.datetimes import naive_utc_now
+from server.memory.app import graph_support
+from server.memory.store import graph_reads
 from server.observability.store.event_reads import MASKED_EVENTS
 from server.workers import pass_context
 
@@ -44,6 +48,8 @@ class _CHClient(Protocol):
     async def insert(
         self, table: str, rows: list[dict[str, Any]], settings: dict[str, Any] | None = None
     ) -> None: ...
+
+    async def execute(self, sql: str, params: dict[str, Any] | None = None) -> Any: ...
 
 
 @dataclass(frozen=True)
@@ -157,6 +163,8 @@ class EntityCommunitiesResult:
     giant: list[str] = field(default_factory=list)
     # "org/ns" of each namespace whose read, partition or write raised; the pass carries on.
     failed: list[str] = field(default_factory=list)
+    # "org/ns" of each namespace whose last pass was removed: no live row names a pair.
+    retired: list[str] = field(default_factory=list)
 
 
 # The graph reads that render communities for any namespace.
@@ -236,29 +244,82 @@ async def _namespaces_with_edges(
 async def _edges(
     ch: _CHClient, org: str, ns: str, cfg: EntityCommunitiesConfig
 ) -> list[dict[str, Any]]:
-    # Current edges only (valid_to open / not superseded); weight = summed
-    # co_occur. Strongest pairs first: the pass keeps the top max_edges
-    # of an oversized graph (the +1 row says whether anything was cut); the
-    # name tiebreak makes the cut inside a weight band the same every pass.
+    """The namespace's strongest current pairs, one past `max_edges_per_namespace` at
+    most: the extra pair says that something was cut. Once the relink pass has gone
+    past the namespace only the pairs a live row names are returned, each with
+    `candidates`, how many pairs were tested, so an entity no such pair names is in no
+    community of this pass (`store.graph_reads.community_pairs_sql`)."""
     return await ch.query_all(
-        """
-        SELECT entity_a, entity_b, sum(co_occur) AS w
-        FROM loom.entity_edges
-        WHERE org = {org:String} AND namespace = {ns:String}
-          AND (valid_to IS NULL OR valid_to >= now())
-          AND invalid_at IS NULL
-        GROUP BY entity_a, entity_b
-        HAVING w >= {min_co:UInt32}
-        ORDER BY w DESC, entity_a, entity_b
-        LIMIT {lim:UInt32}
-        """,
-        params={
-            "org": org,
-            "ns": ns,
-            "min_co": int(cfg.min_co_occur),
-            "lim": int(cfg.max_edges_per_namespace) + 1,
-        },
+        graph_reads.community_pairs_sql(supported=await graph_support.applies(org, ns)),
+        params=_read_bounds(org, ns, cfg),
     )
+
+
+def _read_bounds(org: str, ns: str, cfg: EntityCommunitiesConfig) -> dict[str, Any]:
+    """The parameters of the pass's read of one namespace's pairs."""
+    return {
+        "org": org,
+        "ns": ns,
+        "min_co": int(cfg.min_co_occur),
+        "lim": int(cfg.max_edges_per_namespace) + 1,
+    }
+
+
+async def read_was_cut(ch: _CHClient, org: str, ns: str, cfg: EntityCommunitiesConfig) -> bool:
+    """Whether the namespace holds more pairs than a pass reads. A tested read that was
+    cut tested the strongest pairs only: where it found none a live row names, a
+    weaker pair past the cut can still be named by one."""
+    rows = await ch.query_all(
+        graph_reads.community_pairs_sql(counted=True), params=_read_bounds(org, ns, cfg)
+    )
+    return int(rows[0]["pairs"]) > cfg.max_edges_per_namespace
+
+
+async def has_pass(ch: _CHClient, org: str, ns: str) -> bool:
+    """Whether the namespace holds a row of any pass."""
+    rows = await ch.query_all(
+        f"SELECT 1 AS held FROM {TABLE} "
+        "WHERE org = {org:String} AND namespace = {ns:String} LIMIT 1",
+        params={"org": org, "ns": ns},
+    )
+    return bool(rows)
+
+
+async def retire_passes(ch: _CHClient, org: str, ns: str) -> None:
+    """Remove the namespace's rows of every pass (a lightweight delete), for a namespace
+    where no live row names a pair any more: its readers then find no community, as
+    before its first pass. The caller has shown that: a read that held every pair of
+    the namespace found none a live row names. The rows are the pass's own and name
+    entities only. It waits for the delete: the pass is no request, and a read after it
+    lists none of them."""
+    await ch.execute(
+        "DELETE FROM loom.entity_communities WHERE org = {org:String} AND namespace = {ns:String}",
+        params={"org": org, "ns": ns},
+    )
+
+
+async def _remove_unnamed(
+    ch: _CHClient, org: str, ns: str, cfg: EntityCommunitiesConfig, result: EntityCommunitiesResult
+) -> None:
+    """Remove the earlier passes of a namespace whose read found no pair, where that
+    read was tested and held every pair of the namespace: the entities of those passes
+    are named by no live row. A read that was cut tested the strongest pairs only and
+    has not shown that, so its namespace keeps the pass before it, as a namespace read
+    without the test does."""
+    if not (await graph_support.applies(org, ns) and await has_pass(ch, org, ns)):
+        return
+    key = f"{org}/{ns}"
+    if await read_was_cut(ch, org, ns, cfg):
+        log.info(
+            "entity_communities: %s: no live row names one of its strongest %d pairs;"
+            " its passes are kept",
+            key,
+            cfg.max_edges_per_namespace,
+        )
+        return
+    await retire_passes(ch, org, ns)
+    result.retired.append(key)
+    log.info("entity_communities: %s names no pair; its passes removed", key)
 
 
 def drop_hubs(
@@ -388,11 +449,13 @@ async def _compute_namespace(
     result: EntityCommunitiesResult,
     now: datetime,
 ) -> None:
-    """Read one namespace's edges, partition them and write its communities."""
+    """Read one namespace's edges, partition them and write its communities, or remove
+    its earlier passes where a tested read of every pair finds none."""
     key = f"{org}/{ns}"
     try:
         raw = await _edges(ch, org, ns, cfg)
-        if len(raw) > cfg.max_edges_per_namespace:
+        read = int(raw[0].get("candidates") or len(raw)) if raw else 0
+        if read > cfg.max_edges_per_namespace:
             # Keep the strongest max_edges pairs (the read is
             # weight-descending), as the Graph page does.
             raw = raw[: cfg.max_edges_per_namespace]
@@ -413,6 +476,9 @@ async def _compute_namespace(
         rows, comms = await asyncio.to_thread(_partition, org, ns, edges, cfg, result, now)
         pass_context.check_stop()  # the thread ran on past a lost lease
         if not rows:
+            # A pass with no row cannot replace the one before it.
+            if not raw:
+                await _remove_unnamed(ch, org, ns, cfg, result)
             return
         await ch.insert(TABLE, rows, settings={"async_insert": 0, "wait_for_async_insert": 1})
     # PassStopped and a cancel are BaseExceptions: they still end the pass.

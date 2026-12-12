@@ -71,6 +71,12 @@ def estimate_json_tokens(value: Any) -> int:
     return int(_json_len(value) / 4.0)
 
 
+def utf16_len(text: str) -> int:
+    """JavaScript string length, which Mermaid's maxTextSize compares. A lone surrogate
+    counts one unit, as it does in JavaScript."""
+    return len(text.encode("utf-16-le", errors="surrogatepass")) // 2
+
+
 def estimate_unit_tokens(unit: CodeUnit, *, body: str | None = None) -> int:
     """What serving this unit costs the agent: the JSON-serialized fields
     (keys, quotes, escaped newlines and quotes in the body) at the body's

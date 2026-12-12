@@ -294,6 +294,9 @@ async def _review(
             # Before the repeat's answer below: a promotion is a person's, every time.
             await curator_draft_review.require_acceptance(input, row)
         curator_draft_review.refuse_other_decision(input, row)
+    # The report an accepted draft answers, for the caller's resolve: the review reads
+    # no report and resolves none.
+    report_id = curator_draft_review.report_of(row) if input.decision == "promote" else ""
 
     if row["status"] == target_status:
         return LearningsReviewOutput(
@@ -301,6 +304,7 @@ async def _review(
             new_status=target_status,
             promoted_to_shared=False,
             decided_at=now,
+            report_id=report_id,
         )
 
     promoted_to_shared, knowledge_source_uri = False, None
@@ -353,6 +357,7 @@ async def _review(
         promoted_to_knowledge=knowledge_source_uri is not None,
         knowledge_source_uri=knowledge_source_uri or "",
         decided_at=now,
+        report_id=report_id,
     )
 
 

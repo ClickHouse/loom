@@ -1,8 +1,8 @@
 """The entity extractor sends the values of one namespace, user and session in one model
-call, up to `values_per_call` at a time, and sends a value in a call of its own only when
-the batched answer leaves it out or gives it in another shape, or the provider rejects the
-call for what it carries (400, 413, 422); any other failure fails the call's rows, which
-are retried. CH-free: the reads, the write and the model are fakes."""
+call, up to `entity_extract_call_rows` at a time, and sends a value in a call of its own
+only when the batched answer leaves it out or gives it in another shape, or the provider
+rejects the call for what it carries (400, 413, 422); any other failure fails the call's
+rows, which are retried. CH-free: the reads, the write and the model are fakes."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ import pytest
 from server.llm import customer
 from server.memory import store as memory_repo
 from server.memory.workers import entity_extractor as ee
+from server.settings import settings
 from tests.unit.supervisor_fake import Passes
 from tests.unit.test_entity_scan_windowed import _patch, _Repo
 
@@ -115,8 +116,9 @@ async def test_45_values_make_3_calls(
     if postgres:
         _postgres(monkeypatch)
     wired["rows"] = [_row(i) for i in range(45)]
+    monkeypatch.setattr(settings, "entity_extract_pass_rows", 45)
     model = _model(monkeypatch, _Model())
-    result = await ee.run_pass(ee.EntityExtractorConfig(batch_size=45))
+    result = await ee.run_pass()
     assert [len(c) for c in model.calls] == [20, 20, 5]
     assert _written(wired) == {f"k{i}": [f"service-{i}"] for i in range(45)}
     assert result.fallback_calls == 0 and not result.failures
@@ -171,7 +173,7 @@ async def test_two_users_or_two_sessions_never_share_a_call(
         _row(4, user_id="bob", session_id="s2"),
     ]
     model = _model(monkeypatch, _Model())
-    await ee.run_pass(ee.EntityExtractorConfig(batch_size=5))
+    await ee.run_pass()
     assert model.calls == [[_value(0), _value(2)], [_value(1), _value(4)], [_value(3)]]
     assert _written(wired) == {f"k{i}": [f"service-{i}"] for i in range(5)}
 
@@ -187,7 +189,7 @@ async def test_an_answer_missing_two_ids_makes_2_more_calls(
         return json.dumps(reply)
 
     model = _model(monkeypatch, _Model(without_two))
-    result = await ee.run_pass(ee.EntityExtractorConfig(batch_size=5))
+    result = await ee.run_pass()
     assert model.calls[1:] == [[_value(1)], [_value(3)]]
     assert _written(wired) == {f"k{i}": [f"service-{i}"] for i in range(5)}
     assert result.fallback_calls == 2
@@ -207,7 +209,7 @@ async def test_a_malformed_answer_falls_back_per_value(
 ) -> None:
     wired["rows"] = [_row(i) for i in range(3)]
     model = _model(monkeypatch, _Model(malformed))
-    result = await ee.run_pass(ee.EntityExtractorConfig(batch_size=3))
+    result = await ee.run_pass()
     assert [len(c) for c in model.calls] == [3, 1, 1, 1]
     assert _written(wired) == {f"k{i}": [f"service-{i}"] for i in range(3)}
     assert result.fallback_calls == 3 and result.parse_failures == 0
@@ -225,7 +227,7 @@ async def test_only_a_values_own_unparseable_reply_counts_toward_its_streak(
         return json.dumps({"1": reply["1"], "3": "service"})
 
     model = _model(monkeypatch, _Model(two_bad, alone=lambda text: "no idea"))
-    result = await ee.run_pass(ee.EntityExtractorConfig(batch_size=3))
+    result = await ee.run_pass()
     assert [len(c) for c in model.calls] == [3, 1, 1]
     assert result.parse_failures == 2 and result.fallback_calls == 2
     assert ee._parse_fail_streaks == {ee.identity_key(_row(1)): 1, ee.identity_key(_row(2)): 1}
@@ -238,7 +240,7 @@ async def test_a_call_carries_one_namespaces_values(
 ) -> None:
     wired["rows"] = [_row(0, "a"), _row(1, "b"), _row(2, "a"), _row(3, "b")]
     model = _model(monkeypatch, _Model())
-    await ee.run_pass(ee.EntityExtractorConfig(batch_size=4))
+    await ee.run_pass()
     assert model.calls == [[_value(0), _value(2)], [_value(1), _value(3)]]
 
 
@@ -274,7 +276,7 @@ async def test_a_call_that_fails_for_another_reason_is_not_sent_again_value_by_v
 
     monkeypatch.setattr(model, "complete", down)
     _model(monkeypatch, model)
-    result = await ee.run_pass(ee.EntityExtractorConfig(batch_size=3))
+    result = await ee.run_pass()
     assert len(model.calls) == 1 and len(result.failures) == 3
     assert wired["applied"] == [] and result.fallback_calls == 0
 
@@ -297,7 +299,7 @@ async def test_a_rejected_call_fails_only_the_value_the_provider_rejects(
 
     monkeypatch.setattr(model, "complete", filtered)
     _model(monkeypatch, model)
-    result = await ee.run_pass(ee.EntityExtractorConfig(batch_size=3))
+    result = await ee.run_pass()
     assert len(json.loads(sent[0])) == 3
     assert sent[1:] == [_value(i) for i in range(3)]
     assert _written(wired) == {"k0": ["service-0"], "k2": ["service-2"]}
@@ -326,7 +328,7 @@ async def test_a_held_batched_call_leaves_its_rows_with_no_call_of_their_own(
 
     monkeypatch.setattr(model, "complete", held)
     _model(monkeypatch, model)
-    result = await ee.run_pass(ee.EntityExtractorConfig(batch_size=3))
+    result = await ee.run_pass()
     assert len(model.calls) == 1 and result.skipped_switched_off == 3
     assert result.failures == [] and result.fallback_calls == 0 and wired["applied"] == []
 

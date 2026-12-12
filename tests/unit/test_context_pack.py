@@ -218,16 +218,41 @@ def test_context_pack_section_order_is_independent_of_completion_order(
             ),
         ),
     )
-    monkeypatch.setattr(
-        "server.knowledge.app.conversations.handle_conversation_search",
-        _stub("conversations", NS(hits=[NS(thread_id="t1", msg_id="m1", content_excerpt="chat")])),
+    from datetime import UTC, datetime
+
+    from server.auth.fanout import Split
+    from server.knowledge.app.session_search import SessionPage
+    from server.knowledge.domain.session_refs import SessionHit
+
+    turn = SessionHit(
+        namespace="ns",
+        session_id="t1",
+        msg_id="m1",
+        content_hash=None,
+        said="user",
+        ts=datetime(2026, 11, 1, tzinfo=UTC),
+        writer="",
+        source="conversation",
+        match="lexical",
+        rare_matched=2,
+        turn=1,
+        excerpt="chat",
     )
+    monkeypatch.setattr(
+        "server.knowledge.app.session_search.search",
+        _stub("conversations", SessionPage(hits=[turn])),
+    )
+
+    async def _ns(org: str, ns: str, scope: str | None) -> Split:
+        return Split([ns], [])
+
+    monkeypatch.setattr("server.auth.fanout.namespaces_to_search", _ns)
 
     inp = ContextPackInput(
         org="o",
         namespace="ns",
         agent="a",
-        query="q",
+        query="the deploy queue",
         situation="release",
         include_knowledge=True,
         include_conversations=True,
@@ -266,7 +291,7 @@ def test_context_pack_cites_the_knowledge_section_when_the_hit_carries_one(
         "server.memory.app.profile.handle_profile_render",
         "server.memory.app.search.handle_memory_search",
         "server.memory.app.procedure.handle_procedure_match",
-        "server.knowledge.app.conversations.handle_conversation_search",
+        "server.knowledge.app.session_search.search",
     ):
         install_pack_target(monkeypatch, target, _dead)
 
@@ -497,7 +522,7 @@ def test_context_pack_marks_a_conflicted_memory_on_the_query_path(
         "server.memory.app.stack.handle_memory_stack",
         "server.memory.app.profile.handle_profile_render",
         "server.memory.app.procedure.handle_procedure_match",
-        "server.knowledge.app.conversations.handle_conversation_search",
+        "server.knowledge.app.session_search.search",
         "server.knowledge.app.knowledge_search.handle_knowledge_search",
     ):
         install_pack_target(monkeypatch, target, _dead)
@@ -553,7 +578,7 @@ def test_a_recalled_fact_carries_only_what_its_reader_acts_on(
         "server.memory.app.stack.handle_memory_stack",
         "server.memory.app.profile.handle_profile_render",
         "server.memory.app.procedure.handle_procedure_match",
-        "server.knowledge.app.conversations.handle_conversation_search",
+        "server.knowledge.app.session_search.search",
         "server.knowledge.app.knowledge_search.handle_knowledge_search",
     ):
         install_pack_target(monkeypatch, target, _dead)

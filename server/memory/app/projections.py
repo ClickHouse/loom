@@ -1645,6 +1645,7 @@ async def _repair_contradictory_triples(
 
     all_repairs: list[IntervalRepair] = []
     for i, triple in enumerate(dated):
+        seen = triple.get("seen_at") or at
         # A later triple in this same write for the same subject + relation
         # is the value that should survive; leave its row to its own repair.
         repairs = triple_interval_repairs(
@@ -1655,12 +1656,12 @@ async def _repair_contradictory_triples(
             # A triple that had ended with no start sits a second before its end, not at
             # its arrival, so it never closes a value that began on a later day than that.
             new_valid_at=conflict_date(
-                triple.get("valid_from"), triple.get("valid_to"), triple.get("seen_at") or at
+                triple.get("valid_from"), triple.get("valid_to"), arrived=seen
             ),
             superseded_at=second,
             declared=declared,
             later_batch_objects=other_values(triple, dated[i + 1 :]),
-            new_seen_at=triple.get("seen_at") or at,
+            new_seen_at=seen,
         )
         all_repairs.extend(repairs)
     # One close per start of a value, at its EARLIEST end: a batch carrying the

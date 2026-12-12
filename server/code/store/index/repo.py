@@ -10,6 +10,7 @@ from __future__ import annotations
 from server.code.store.index.answers import AnswersMixin
 from server.code.store.index.cards import CardsMixin
 from server.code.store.index.code_repos import CodeReposMixin
+from server.code.store.index.contracts import ContractsMixin
 from server.code.store.index.coverage import CoverageMixin
 from server.code.store.index.crossref import CrossrefMixin
 from server.code.store.index.edges import EdgesMixin
@@ -41,6 +42,7 @@ class CodeRepo(
     ReviewsMixin,
     CardsMixin,
     FacetsMixin,
+    ContractsMixin,
     GraphStatsMixin,
     ScipStagingMixin,
     StatusMixin,

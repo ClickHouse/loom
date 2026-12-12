@@ -557,22 +557,22 @@ wait for a pooled connection.
 
 These catch a search that is fast and wrong, which HTTP metrics cannot see.
 
-| Metric                                  | Type      | Meaning                                                                                                                           |
-| --------------------------------------- | --------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| `loom.search.results`                   | histogram | results per search; a drift toward 0 is silent breakage                                                                           |
-| `loom.search.top_similarity`            | histogram | cosine of the best hit; the most diagnostic retrieval signal (re-baseline after an embedder change)                               |
-| `loom.search.confidence`                | histogram | the response's `retrieval_confidence`                                                                                             |
-| `loom.search.abstain`                   | counter   | searches that abstained, by `reason`                                                                                              |
-| `loom.search.plane_hits`                | counter   | hits per retrieval plane                                                                                                          |
-| `loom.search.assist`                    | counter   | optional assists engaged (HyDE, rerank, iterative judge), by `kind`                                                               |
-| `loom.search.judged_relevance`          | histogram | an independent LLM judge's rating of sampled searches (`LOOM_RETRIEVAL_JUDGE_SAMPLE_RATE`, default 0)                             |
-| `loom.search.judge_verdict`             | counter   | the judge's verdicts by category                                                                                                  |
-| `loom.search.bm25_stats_failures`       | counter   | BM25 corpus-statistics reads that failed open (the lexical leg ran unweighted), by plane and error                                |
-| `loom.search.session_truncated`         | counter   | session searches whose words matched more turns than `LOOM_CONVERSATION_SEARCH_MAX_CANDIDATES`, by `source`                       |
-| `loom.search.session_hits`              | counter   | session search hits served, by `source` and `match` (`lexical`, `semantic`, `both`)                                               |
-| `loom.knowledge.lexical_tie_group`      | counter   | ranked lexical pages of `knowledge.search`, by `resolution`: how ties at the page's cut were ordered                              |
-| `loom.memory.search.enumeration_shaped` | counter   | searches phrased to enumerate stored records as a class; a signal, not a refusal                                                  |
-| `loom.memory.graph.support_rereads`     | counter   | hops, path frontiers, `facts.list` pages and `facts.related` reads read a second time under the support test, by `loom.operation` |
+| Metric                                  | Type      | Meaning                                                                                                                                                                                         |
+| --------------------------------------- | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `loom.search.results`                   | histogram | results per search; a drift toward 0 is silent breakage                                                                                                                                         |
+| `loom.search.top_similarity`            | histogram | cosine of the best hit; the most diagnostic retrieval signal (re-baseline after an embedder change)                                                                                             |
+| `loom.search.confidence`                | histogram | the response's `retrieval_confidence`                                                                                                                                                           |
+| `loom.search.abstain`                   | counter   | searches that abstained, by `reason`                                                                                                                                                            |
+| `loom.search.plane_hits`                | counter   | hits per retrieval plane                                                                                                                                                                        |
+| `loom.search.assist`                    | counter   | optional assists engaged (HyDE, rerank, iterative judge), by `kind`                                                                                                                             |
+| `loom.search.judged_relevance`          | histogram | an independent LLM judge's rating of sampled searches (`LOOM_RETRIEVAL_JUDGE_SAMPLE_RATE`, default 0)                                                                                           |
+| `loom.search.judge_verdict`             | counter   | the judge's verdicts by category                                                                                                                                                                |
+| `loom.search.bm25_stats_failures`       | counter   | BM25 corpus-statistics reads that failed open (the lexical leg ran unweighted), by plane and error                                                                                              |
+| `loom.search.session_truncated`         | counter   | session searches whose words matched more turns than `LOOM_CONVERSATION_SEARCH_MAX_CANDIDATES`, by `source`                                                                                     |
+| `loom.search.session_hits`              | counter   | session search hits served, by `source` and `match` (`lexical`, `semantic`, `both`)                                                                                                             |
+| `loom.knowledge.lexical_tie_group`      | counter   | ranked lexical pages of `knowledge.search`, by `resolution`: how ties at the page's cut were ordered                                                                                            |
+| `loom.memory.search.enumeration_shaped` | counter   | searches phrased to enumerate stored records as a class; a signal, not a refusal                                                                                                                |
+| `loom.memory.graph.support_rereads`     | counter   | hops, path frontiers, `facts.list` pages, `facts.related` reads and the entity tests of `namespace.summary` and `memory.outline` read a second time under the support test, by `loom.operation` |
 
 - `resolution` of `loom.knowledge.lexical_tie_group`: `none` (the page's cut split no
   group of chunks of one score), `rows` (the group's rows were read and ordered by exact

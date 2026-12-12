@@ -6,10 +6,22 @@ from __future__ import annotations
 import json
 import re
 
+import pytest
+
 from server.memory.domain import memory_stage, served_label
+from server.memory.domain.event_refs import EventFlag
+from server.settings import settings
 
 UNDECIDED = "(undecided)"
 SAID = "(undecided, said=assistant)"
+OUT_OF_DATE = "(out of date: PR #12 merged 2026-12-09)"
+
+
+def _sign_in(monkeypatch: pytest.MonkeyPatch, *, on: bool) -> None:
+    """A server with sign-in (a gateway that requires a token), or one without
+    (`single-user`)."""
+    monkeypatch.setattr(settings, "auth_required", on)
+    monkeypatch.setattr(settings, "identity_provider", "gateway" if on else "single-user")
 
 
 def test_labels() -> None:
@@ -25,14 +37,70 @@ def test_labels() -> None:
 def test_out_of_date_wins() -> None:
     label = served_label.label("undecided", "assistant", out_of_date="renamed in a1b2")
     assert label == "(out of date: renamed in a1b2)"
-    assert served_label.legend([label]) == ""
+    assert served_label.legend([label]) == f"{served_label.OUT_OF_DATE_PART}."
+
+
+def test_line_label_takes_the_event_or_its_dump() -> None:
+    flag = EventFlag.model_validate(
+        {"ref": "#12", "kind": "pr", "state": "merged", "at": "2026-12-09T10:00:00Z", "cue": "w"}
+    )
+    for event in (flag, flag.model_dump(), flag.model_dump(mode="json")):
+        assert served_label.line_label("undecided", "assistant", event) == OUT_OF_DATE
+    assert served_label.line_label("undecided", "assistant", None) == SAID
+    assert served_label.line_label("decided", "", {}) == ""
 
 
 def test_legend_has_no_bare_separator() -> None:
-    for marker, sentence in served_label.LEGEND_PARTS:
-        assert "; " not in sentence and not sentence.endswith(".")
-        word = marker.strip("(").split("=")[0]
-        assert word in sentence, marker
+    for p in served_label.LEGEND_PARTS:
+        assert "; " not in p.sentence and not p.sentence.endswith(".")
+        assert "; " not in p.writer_clause and not p.writer_clause.endswith(".")
+        word = p.marker.strip("(").split("=")[0]
+        assert word in p.sentence, p.marker
+
+
+def test_out_of_date_part_and_clause(monkeypatch: pytest.MonkeyPatch) -> None:
+    _sign_in(monkeypatch, on=True)
+    plain = served_label.legend([OUT_OF_DATE])
+    assert plain == f"{served_label.OUT_OF_DATE_PART}."
+    teammate = served_label.legend([OUT_OF_DATE], writer_shown=True)
+    assert teammate == f"{served_label.OUT_OF_DATE_PART}{served_label.OTHERS_CLAUSE}."
+    # the legend's token cost: 52 for the part, 17 more for the clause
+    assert (len(served_label.OUT_OF_DATE_PART), len(served_label.OTHERS_CLAUSE)) == (207, 66)
+    # the parts keep their order after the undecided ones
+    both = served_label.legend([OUT_OF_DATE, SAID])
+    assert both.endswith(f"; {served_label.OUT_OF_DATE_PART}.")
+
+
+def test_no_writer_clause_without_sign_in(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a server without sign-in prints the someone-else clause: every row there
+    is the one user's, though every line still prints `by=unknown` or a pipeline actor."""
+    _sign_in(monkeypatch, on=False)
+    assert served_label.legend([OUT_OF_DATE], writer_shown=True) == (
+        f"{served_label.OUT_OF_DATE_PART}."
+    )
+    # the said part's clause is no someone-else clause: it stays in both modes
+    assert served_label.WRITER_CLAUSE in served_label.legend([SAID], writer_shown=True)
+    _sign_in(monkeypatch, on=True)
+    assert served_label.OTHERS_CLAUSE in served_label.legend([OUT_OF_DATE], writer_shown=True)
+
+
+def test_legend_once_dedupes_out_of_date_clause(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when `legend_once` does not take a legend line ending in the someone-else
+    clause for a legend: each section with a teammate's labelled line would print it
+    again."""
+    _sign_in(monkeypatch, on=True)
+    both = served_label.legend([SAID, OUT_OF_DATE], writer_shown=True)
+    memories, decisions = f"{both}\n- a line", f"{both}\n- another line"
+    assert served_label.legend_once([memories, decisions]) == [memories, "- another line"]
+    # the first section printed only the out-of-date part: the second keeps the rest, once
+    first = served_label.legend([OUT_OF_DATE], writer_shown=True)
+    second = served_label.legend([SAID, UNDECIDED, OUT_OF_DATE], writer_shown=True)
+    kept = served_label.legend_once([first, second])
+    assert kept == [
+        first,
+        f"{served_label.UNDECIDED_PART}; {served_label.SAID_PART}{served_label.WRITER_CLAUSE}; "
+        f"{served_label.RULE_PART}.",
+    ]
 
 
 def test_writer_clause() -> None:

@@ -44,7 +44,7 @@ from server.auth.passwords import (
     PASSWORD_MIN_LENGTH,
     hash_password_off_loop,
 )
-from server.core import grant_cache, leases
+from server.core import grant_cache, leases, write_deadline
 from server.core.ch import get_client, sequential_reads, set_query_tag
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import GrantBusyError
@@ -185,6 +185,7 @@ async def self_signup(input: SelfSignupInput, request: Request) -> SelfSignupOut
         raise _rate_limited(f"at most {HUMAN_SIGNUPS_PER_HOUR} sign-ups per address per hour")
     # A cell signs up only into an org it holds (no principal yet: nothing places one),
     # checked after the per-address limit so a refused sign-up costs a counted attempt.
+    write_deadline.start()  # before the check that admits the org
     await tenancy.ensure_held(org, None)
     # The name's claim, then the email's: each check-then-insert runs under its
     # deployment-wide claim, so a second sign-up on any replica is refused.
@@ -621,6 +622,7 @@ async def agent_signup(input: AgentSignupInput, request: Request) -> AgentSignup
         )
     org = signup_org(input.org)
     # A cell signs up only into an org it holds (no principal yet: nothing places one).
+    write_deadline.start()  # before the check that admits the org
     await tenancy.ensure_held(org, None)
     async with _claimed(name_claim(org, namespace)), _account_claimed(org, namespace):
         with sequential_reads():
