@@ -116,9 +116,9 @@ def bind_request(op_name: str, request_id: str) -> None:
 
 def sli_columns(op_name: str, transport: str) -> dict[str, Any]:
     """The ledger row's SLI columns for a call of `op_name` (`emit_agent_event`
-    keywords): its transport, its SLO class and the budget it is held to."""
+    keywords): its transport, its SLO class and the budget it is judged by."""
     from server.observability import sli
-    from server.observability.budgets import effective_budget_ms
+    from server.observability.budgets import judged_budget_ms
     from server.operations.base import Role
     from server.operations.registry import OPERATIONS_BY_NAME
 
@@ -132,7 +132,7 @@ def sli_columns(op_name: str, transport: str) -> dict[str, Any]:
             writes=not op.read_only,
             admin=op.required_role >= Role.ADMIN,
         ),
-        "budget_ms": effective_budget_ms(op.name, op.budget_p99_ms),
+        "budget_ms": judged_budget_ms(op.name, op.budget_p99_ms),
     }
 
 
@@ -196,9 +196,9 @@ async def emit_budget_violation(
     SLO alerts read the stream (`admin_repo.budget_violations`). The
     identity columns are typed on the event; the reading rides the payload.
 
-    `budget_ms` is the already-resolved effective budget. overage_ratio uses a
-    finite sentinel (1e9) when budget_ms=0: float('inf') serializes to the
-    non-standard JSON `Infinity`, which CH can't parse.
+    `budget_ms` is the budget the request is judged by (`budgets.judged_budget_ms`).
+    overage_ratio uses a finite sentinel (1e9) when budget_ms=0: float('inf') serializes to
+    the non-standard JSON `Infinity`, which CH can't parse.
 
     `consumer` rides the event's payload; None reads the
     request-scoped value the transport published.

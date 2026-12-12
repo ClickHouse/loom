@@ -292,8 +292,21 @@ Each request row also carries its service-level columns:
   read-only, else `read`.
 - `status_class`: `ok`; `client` for a 4xx refusal or a retried idempotency key still
   running; `server` otherwise.
-- `budget_ms`: the latency budget the request was held to. A budget of 0 (an override that
-  forces violations) makes every successful request slow.
+- `budget_ms`: the latency budget the request was held to, its gates' own waits added (see
+  below). A budget of 0 (an override that forces violations) makes every successful request
+  slow.
+
+A request's `latency_ms`, which its budget and its `budget.violated` row are judged on, runs
+from the outermost ASGI layer, where the server first holds the request, to the handler's
+return: middleware, the body read, the gates and the handler all count. A gate's wait that
+depends on the caller or the namespace rather than on the op is added to its `budget_ms` as
+well, so it does not count against the op: the MCP rate tier's retry sleep, the
+restricted-access audit row, the first-write namespace registration, the history policy's
+reads and, for a call that sends an idempotency key, the claim and the replay read. In an
+MCP batch the first `tools/call` or `prompts/get` entry carries the time before the batch,
+and each later one is timed from the end of the one before it. A refusal before the handler
+is recorded at 0 ms. The wait before the outermost layer, while the event loop is busy, is
+`loom.event_loop.lag_ms`.
 
 A call that names no org or namespace is recorded under the ones the gate admitted it
 against (a code op's default is the deployment's code namespace), so the row is that
@@ -337,7 +350,7 @@ Refusals before a call is admitted:
 A refreshable materialized view folds the ledger into `loom_telemetry.sli_minute` once a
 minute (requests, server and client errors, rate-limited requests, which are among the
 client errors, over-budget successes, latency quantiles, kept 400 days; latency is the
-handler's time, the one the budgets are set against, not the gates before it), for SLO
+request's `latency_ms`, the time the budgets are set against, the gates included), for SLO
 dashboards and alert rules to read without scanning the ledger. It resumes from when
 ClickHouse took each row (`ingested_at`), not from the row's `ts`, so a row whose flush
 was delayed is still counted once, in the minute of its `ts`; a row is folded at least 70
@@ -595,6 +608,7 @@ A level is expected to be non-zero and to drain.
 | `loom.vector_index.builds`                                                                  | counter   | vector index builds begun again from an empty partition, by `index` (the index table) and `reason`: a reset's `set`, `erasure` or `reembed`; `worn` (a key held twice, or dead rows past the bound); `purge` (a purge request newer than the build's start); `stale` (another model or width, or a process below the index's migration since the build began)                                                                                                                                                              |
 | `loom.process.open_fds`, `loom.process.fd_limit`                                            | gauge     | open descriptors and the soft limit per process (the `service.instance.id` resource attribute); a rising line is a leak                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `loom.admission.in_use`, `loom.admission.refused_total`                                     | gauge     | what each process admission pool holds (`pool`), and the requests each refused with 429 `SERVER_BUSY` or, for a body larger than its pool, 413 (`reason`, cumulative); per process, see [process admission](../../architecture/failure-and-recovery.md#process-admission)                                                                                                                                                                                                                                                  |
+| `loom.event_loop.lag_ms`                                                                    | gauge     | the longest a timer on the server process's event loop ran late since the last export, from a task that sleeps 100 ms at a time: the wait a request sees before its time starts, and the delay every awaited step pays on resume; per process, exported where metrics are on                                                                                                                                                                                                                                               |
 | `loom.host.disk.free_bytes`, `loom.host.disk.total_bytes`                                   | gauge     | bytes free and total on the disk that holds `var/`                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `loom.ch.mutations_pending`                                                                 | gauge     | unfinished ClickHouse mutations                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `loom.ch.table.active_parts`, `wide_parts`, `patch_parts`, `bytes_on_disk`, `rows_per_mark` | gauge     | per table (`loom.table`) for the housekept tables                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
