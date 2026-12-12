@@ -6,8 +6,7 @@ whenever the part was written.
 
 Every delete here is the mutation the server sends to a link table,
 `ALTER TABLE … DELETE`: it writes the part again without the links. The cases hold on
-every supported ClickHouse release; run them against the oldest with `LOOM_CH_PORT`
-set to a server of that release migrated from empty."""
+every supported ClickHouse release, and CI runs them on the oldest one too."""
 
 from __future__ import annotations
 
@@ -35,6 +34,8 @@ from tests.integration.same_key._rows import (
     _today,
     _walks_to,
 )
+
+pytestmark = pytest.mark.oldest_clickhouse
 
 # What the triple writer stores for "favourite_city".
 PARIS = ("user", "favourit_city", "paris")

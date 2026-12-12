@@ -256,6 +256,16 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     (`decisions.py` and `decision.py`) and names whose numbers differ (`windows 10` and
     `windows 1.0`). N-1 keeps folding a new such mention into its look-alike until it stops
     serving; N splits a stored fold the next time a write names that mention.
+    N keeps a final "s" that is not a plural ending (`tomas`, `kubernetes`), which N-1
+    cuts (`toma`, `kubernete`), so the two builds write separate nodes for such a name
+    until N-1 stops serving. N's lookups by name match both spellings. Given the bare name
+    (`Tomas`), N-1's `facts.list`, `facts.related` and `memory.timeline` match both as
+    well, because they also try the name in lower case. Its `facts.traverse` walks from
+    the cut spelling when that one has edges, else from the name in lower case; its
+    `facts.path` and its `memory.search` entity filter find only the cut one. A
+    single-valued fact N writes for `tomas` leaves open the value a row holds for `toma`,
+    which N-1 would have closed: both stay current until the row that states the older one
+    is superseded, expires or is deleted.
 14. **An erasure N-1 runs misses the tables N adds.** N-1's saga and its census do not
     know `entity_triple_rows`, `entity_edge_rows` and `entity_type_rows`, so an erasure
     it runs during the rollout leaves their rows in its scope and still records the saga
