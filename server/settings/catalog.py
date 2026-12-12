@@ -1696,8 +1696,8 @@ class CodeSettings(BaseModel):
     code_embed_recovery_idle_interval_seconds: int = 120
     # The pending scan reads above a version watermark; once per this many
     # seconds it scans from version 0 to catch late rows. 0 = always from 0.
-    # Also the longest an org whose key the provider refused (401) waits before it
-    # is asked again (its default when this is 0).
+    # Also the longest an org whose key the provider refused (401, Gemini's 400
+    # API_KEY_INVALID) waits before it is asked again (its default when this is 0).
     code_embed_recovery_full_scan_seconds: int = 1800
     # Embed attempts per stub before it is poisoned (`embed_failed_at` set) and skipped.
     code_embed_max_attempts: int = 8
@@ -5453,8 +5453,9 @@ class ProviderSettings(ModelSettings):
     )
     # Seconds a background job leaves the work of an identity the gateway refused (an
     # answer listed under "refused") before it calls for it again; 0 calls again at once.
-    # The memory embedding worker leaves a writer's memories as long when the embedding
-    # provider refuses the key (401), with no embedding attempt spent.
+    # The memory embedding worker leaves an identity's memories as long when the
+    # embedding provider refuses the key (a 401 outside the bearer mode, or Gemini's
+    # 400 API_KEY_INVALID), with no embedding attempt spent.
     inference_refusal_cooldown_seconds: float = Field(600.0, ge=0)
     # Seconds between each process's reads of the orgs whose model calls are
     # switched off (loom.org_model_calls) and of the operators' extraction
@@ -5953,10 +5954,10 @@ class RateLimitSettings(BaseModel):
     # token that earns only refusals empties its own bucket, not its org's. 1.0 = the
     # org bucket's size; a trusted caller draws none.
     ratelimit_subject_fraction: Annotated[float, LIVE] = Field(default=1.0, gt=0, le=1)
-    # Share rate buckets across one server's web workers via a memory-mapped
-    # file, so a keep-alive client pinned to one worker sees the full cap.
-    # auto = when web_workers > 1; on = always; off = per-process buckets
-    # divided by replicas × workers.
+    # Share rate buckets across one server's web workers via a memory-mapped file, so a
+    # keep-alive client pinned to one worker sees the full rate. auto = when
+    # web_workers > 1; on = always; off = per-process buckets whose rate is divided by
+    # replicas × workers.
     ratelimit_shared: Literal["auto", "on", "off"] = "auto"
     # Bucket file; "" = one per server in the runtime dir (server/core/runtime_files.py).
     # The file is 0600 and never opened through a symlink. Set it for two servers
@@ -6029,10 +6030,11 @@ class RuntimeSettings(BaseModel):
     # embeddings, and rerank only as named, since a reranker is a model call.
     reads_llm_free: bool = False
 
-    # The rate limiter divides every cap by the deployment's replica count so
-    # the replicas' sum matches the target (approximate, not cluster-strict).
-    # The count is the hosts with a live serving loom.instances row; this is
-    # its floor, and the count while those rows cannot be read.
+    # The rate limiter divides every bucket's rate by the deployment's replica count so
+    # the replicas' sum matches the target (approximate, not cluster-strict); each
+    # replica keeps the whole capacity, except skill.delete's, which is divided too. The
+    # count is the hosts with a live serving loom.instances row; this is its floor, and
+    # the count while those rows cannot be read.
     replica_count: int = Field(default=1, ge=1)
     # False for a process no load balancer routes to (a workers-only
     # container): its instance row does not count as a replica.

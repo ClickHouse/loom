@@ -140,9 +140,13 @@ PreparedCandidate = tuple[str, str, int, int]
 # Decision-preservation also holds for the two gates that look at OTHER
 # candidates, which is the part worth being careful about:
 #   * `min_gap`: removing candidates can only LOWER the runner-up score, which
-#     widens the gap. And a genuine near-tie has both candidates within ~0.02 of
-#     `best`, hence both above min_score, hence both inside the window — so the
-#     tie is preserved and still rejected.
+#     widens the gap. A runner-up that closes the gap scores above
+#     best - min_gap, which for a best of at least min_score + min_gap is above
+#     min_score, inside the bounds. Under that, the runner-up can score below
+#     min_score (ten characters score 0.952 against one more and 0.947 against
+#     one fewer), so a best in [min_score, min_score + min_gap) takes a second
+#     pass over what the bounds admit down to best - min_gap. A mention whose
+#     best is outside that band skips it.
 #   * `normalized_entropy`: computed only over scores >= min_score, every one of
 #     which the filter provably keeps.
 # Blocking: two more steps, both exact, on top of the length bound above:
@@ -288,6 +292,9 @@ def _blocked_positions(
     downstream stable sort breaks score ties alphabetically."""
     lo, hi = _length_window(m_len, min_score)
     clo, chi = _length_window(m_clen, min_score)
+    # A gate at or under zero admits every length: stop at the longest name held.
+    hi = min(hi, max(prepared.by_len, default=0))
+    chi = min(chi, max(prepared.by_clen, default=0))
     positions: set[int] = set()
     for length in range(lo, hi + 1):
         positions.update(prepared.by_len.get(length, ()))
@@ -384,6 +391,19 @@ def choose_canonical_candidate(
         return EntityResolutionDecision(mention, mention, 1.0, "self")
     best, best_score = scored[0]
     second = scored[1][1] if len(scored) > 1 else 0.0
+    # A runner-up within min_gap of a best under min_score + min_gap can itself score
+    # under min_score, where the bounds dropped it: score what they admit down to
+    # best - min_gap, less a rounding margin.
+    floor = best_score - min_gap - 1e-9
+    if min_score <= best_score and floor < min_score and best_score - second >= min_gap:
+        kept = {name for name, _ in scored}
+        for i in _blocked_positions(prepared, m_len, m_clen, floor):
+            if prepared[i][0] not in kept and _overlap_admits(
+                prepared, i, m_len, m_clen, m_chars, m_cchars, floor
+            ):
+                score = _prepared_similarity(mention, prepared[i][0], m_compact, prepared[i][1])
+                if best_score - score < min_gap:
+                    return EntityResolutionDecision(mention, mention, 1.0, "self")
     entropy = normalized_entropy([score for _, score in scored if score >= min_score])
     if (
         best_score >= min_score
