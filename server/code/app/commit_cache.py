@@ -10,7 +10,6 @@ Each kind's process cache is the caller's module-level `TtlCache` named
 from __future__ import annotations
 
 import asyncio
-import copy
 import hashlib
 import json
 import logging
@@ -28,10 +27,12 @@ logger = logging.getLogger(__name__)
 
 _KIND = re.compile(r"[a-z][a-z0-9_]{0,31}")
 _COMMIT = re.compile(r"[0-9a-f]{40}")
-# What a build answers: its payload and the degradation notes it took.
-type _Built = tuple[dict[str, Any], list[degradations.Entry]]
-# (org, namespace, key, commit) -> the build of that entry in flight in this process
-_RUNNING: dict[tuple[str, str, str, str], asyncio.Task[_Built]] = {}
+# (org, namespace, key, commit): one entry of one kind
+type _Entry = tuple[str, str, str, str]
+# What a build answers: its payload's canonical JSON and the degradation notes it took.
+type _Built = tuple[str, list[degradations.Entry]]
+# The build of each entry in flight in this process
+_RUNNING: dict[_Entry, asyncio.Task[_Built]] = {}
 
 
 def canonical_json(value: Any) -> str:
@@ -86,11 +87,13 @@ class CommitCache:
     ) -> None:
         """Store `payload` for `parts` at `commit` in both levels; a payload over
         `code_search_memo_max_payload_bytes` stays in the process cache only."""
+        await self._store((org, ns, self.key(parts), commit), canonical_json(payload))
+
+    async def _store(self, entry: _Entry, text: str) -> None:
+        org, ns, key, commit = entry
         if not _COMMIT.fullmatch(commit):
             return
-        key = self.key(parts)
-        text = canonical_json(payload)
-        self._l1.put((org, ns, key, commit), text)
+        self._l1.put(entry, text)
         cap = settings.code_search_memo_max_payload_bytes
         if cap and (size := len(text.encode())) > cap:
             logger.debug("commit cache %s: %d bytes kept in process only", self.kind, size)
@@ -111,41 +114,35 @@ class CommitCache:
         commit: str,
         build: Callable[[], Awaitable[dict[str, Any]]],
     ) -> dict[str, Any]:
-        """The stored payload, else `build()`'s. Concurrent misses of one entry in this
-        process share one build, which a caller's cancellation does not stop; a failed
-        build raises in each of them, and the next call builds again. The build is stored
-        only when it noted no degradation and called no `degradations.unkeepable()` (as a
-        build whose graph stamp moved does), and each caller's response lists its notes."""
+        """The stored payload, else `build()`'s, as a fresh object parsed from its canonical
+        JSON on either path, so a built answer has the shape a stored one has. Concurrent
+        misses of one entry in this process share one build, which a caller's cancellation
+        does not stop; a failed build raises in each of them, and the next call builds
+        again. The build is stored only when it noted no degradation and called no
+        `degradations.unkeepable()` (as a build whose graph stamp moved does), and each
+        caller's response lists its notes."""
         if (hit := await self.get(org, ns, parts, commit=commit)) is not None:
             return hit
         flight = (org, ns, self.key(parts), commit)
         if (task := _RUNNING.get(flight)) is None:
-            task = asyncio.create_task(
-                self._build(org, ns, parts, commit, build), name=f"code.commit.{self.kind}"
-            )
+            task = asyncio.create_task(self._build(flight, build), name=f"code.commit.{self.kind}")
             _RUNNING[flight] = task
             task.add_done_callback(partial(_finished, flight))
-        payload, noted = await asyncio.shield(task)
+        text, noted = await asyncio.shield(task)
         degradations.restore(noted)
-        return copy.deepcopy(payload)
+        built: dict[str, Any] = json.loads(text)
+        return built
 
-    async def _build(
-        self,
-        org: str,
-        ns: str,
-        parts: Mapping[str, Any],
-        commit: str,
-        build: Callable[[], Awaitable[dict[str, Any]]],
-    ) -> _Built:
+    async def _build(self, entry: _Entry, build: Callable[[], Awaitable[dict[str, Any]]]) -> _Built:
         with degradations.scoped() as noted:
-            payload = await build()
+            text = canonical_json(await build())
             kept = degradations.keepable()
         if kept:
-            await self.put(org, ns, parts, commit=commit, payload=payload)
-        return payload, noted
+            await self._store(entry, text)
+        return text, noted
 
 
-def _finished(flight: tuple[str, str, str, str], task: asyncio.Task[_Built]) -> None:
+def _finished(flight: _Entry, task: asyncio.Task[_Built]) -> None:
     """Forget a finished build. Its failure is each waiter's; reading it here keeps a build
     every waiter left from being logged as a failure nobody retrieved."""
     _RUNNING.pop(flight, None)
