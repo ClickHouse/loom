@@ -29,9 +29,11 @@ page.
 `known_as_of` counts the versions written at or before the instant and returns the newest.
 `as_of` reads what is held now and returns the version whose content held on the date:
 its stated `valid_at` when it has one, else the event date it carries, else the time of
-the key's first write. Send both to ask what Loom believed at `known_as_of` about the
-date `as_of`. `version` cannot be combined with either. `stated_dates_only: true` makes
-an `as_of` read count only versions with a stated `valid_at`.
+the key's first write. A version whose start would fall on or after its `valid_to` held
+from an unknown time until that end, and answers with a null `valid_from`. Send both to
+ask what Loom believed at `known_as_of` about the date `as_of`. `version` cannot be
+combined with either. `stated_dates_only: true` makes an `as_of` read count only versions
+with a stated `valid_at`.
 
 ```bash
 curl -s -X POST "$LOOM_BASE_URL/v1/memory.get" \
@@ -62,7 +64,7 @@ A `value` answer also carries:
 | `recorded_at`   | When the version was written.                                                                                               |
 | `superseded_at` | When the next version of the key was written; null when it is the newest.                                                   |
 | `since`         | `current` when the key still holds this content, `changed` when it does not, `deleted` when the key has been deleted since. |
-| `valid_from`    | The date the version holds from.                                                                                            |
+| `valid_from`    | The date the version holds from; null when it held from an unknown time until its `valid_to`.                               |
 | `valid_basis`   | Where `valid_from` comes from: `stated`, `anchor` (the event date) or `first_write`.                                        |
 | `withheld`      | `refused` when the text matches a deletion: the answer names the version and omits its text.                                |
 

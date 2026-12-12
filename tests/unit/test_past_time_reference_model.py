@@ -217,6 +217,8 @@ def _model(
         if asked is None:
             continue
         start = row.valid_at or row.temporal_anchor or row.created_at
+        if row.valid_to is not None and start >= row.valid_to:
+            start = datetime.min  # held from an unknown time until its end
         if row.source_trace.startswith("amend:"):
             if row.valid_to is not None and start <= asked < row.valid_to:
                 said = ("holds", row)

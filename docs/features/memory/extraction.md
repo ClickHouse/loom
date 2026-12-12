@@ -117,8 +117,10 @@ day. The prompt asks for no `valid_at`, `temporal_confidence`, occurrence record
 of the latest timestamped turn the fact cites, when the fact's `temporal_anchor` names no
 other day or time of day; else from the call's own
 `valid_at`; else from the fact's `temporal_anchor` when that is not in the future; else
-from the observation date. From the work, only knowledge about the codebase that a later
-session in the repository can reuse without reading the code again is kept:
+from the observation date. A fact that ended on or before that time keeps no `valid_at`,
+nor do its triples and edges: it held from an unknown time until its `valid_to`. From the
+work, only knowledge about the codebase that a later session in the repository can reuse
+without reading the code again is kept:
 
 - how a behaviour is reached across definitions or files, as one claim for the whole path;
 - a relation between definitions that reading one of them does not show;

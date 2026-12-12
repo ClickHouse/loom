@@ -38,6 +38,7 @@ from server.memory.domain.graph_quality import (
     restates_current,
 )
 from server.memory.domain.memory_types import is_definition
+from server.memory.domain.past_time import start_before_end
 from server.memory.domain.temporal_sql import EDGE_HOLDER_SQL, GRAPH_HOLDER_SQL
 from server.memory.domain.triples_follow_rows import SortKey
 from server.memory.store import entity_type_rows
@@ -188,8 +189,10 @@ async def write_entity_edges(
             continue
         # Edge validity window from the memory's valid_at / valid_to (extractor
         # populates valid_to on closed-window state changes). NULL = still valid.
-        entry_valid_from = parse_iso_dt(getattr(entry, "valid_at", "") or "")
         entry_valid_to = parse_iso_dt(getattr(entry, "valid_to", "") or "")
+        entry_valid_from = start_before_end(
+            parse_iso_dt(getattr(entry, "valid_at", "") or ""), entry_valid_to
+        )
         # Enumerate pairs by OFFSET, not by first index. Both orders visit the
         # same C(N,2) pairs, but the cap truncates, and `ents` is sorted — so
         # i-major order would spend the whole budget on the alphabetically-first
@@ -535,11 +538,15 @@ async def write_entity_triples(
         _conf = float(getattr(entry, "confidence", 1.0) or 1.0)
         # Triple validity from the parent's valid_at/valid_to, falling back to
         # temporal_anchor (an event triple is valid from the date it's ABOUT,
-        # and non-pipeline writers often carry only the anchor). NULL = always.
-        _entry_valid_from = parse_iso_dt(getattr(entry, "valid_at", "") or "") or parse_iso_dt(
-            getattr(entry, "temporal_anchor", "") or ""
-        )
+        # and non-pipeline writers often carry only the anchor). NULL = always,
+        # and NULL when that start is not before the end: an ended fact's anchor
+        # is the date it ended.
         _entry_valid_to = parse_iso_dt(getattr(entry, "valid_to", "") or "")
+        _entry_valid_from = start_before_end(
+            parse_iso_dt(getattr(entry, "valid_at", "") or "")
+            or parse_iso_dt(getattr(entry, "temporal_anchor", "") or ""),
+            _entry_valid_to,
+        )
         kept = 0
 
         # Bind per-iteration values as defaults so the closure captures THIS

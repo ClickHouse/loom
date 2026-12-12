@@ -9,6 +9,7 @@ With V the counted versions are walked newest first. A version whose content sta
 or before V decides: it answers while V is before its end, and after its end the answer
 is that the content had ended, so an older version never resumes. A version that starts
 after V is skipped, so the version it replaced still answers for the dates before it. A
+version whose start is not before its end held from an unknown time until that end. A
 bounded correction (`source_trace` starting `amend:`) decides only inside its own span.
 
 Pure: no I/O, and no store type. A caller passes rows of any type with the columns of
@@ -109,6 +110,21 @@ def world_start(row: HeldVersion) -> tuple[datetime, StartBasis]:
     return as_aware_utc(row.created_at), "first_write"
 
 
+def start_before_end[T: datetime](start: T | None, end: datetime | None) -> T | None:
+    """`start`, or None when it is not before `end`. A fact said to have ended on a
+    date, with no start given, held from an unknown time until then: its anchor (the
+    date of the change) and the time it was said fall on or after that end."""
+    if start is None or end is None or as_aware_utc(start) < as_aware_utc(end):
+        return start
+    return None
+
+
+def held_from(row: HeldVersion) -> datetime | None:
+    """The version's world start (`world_start`), or None when it held from an unknown
+    time until its end (`start_before_end`)."""
+    return start_before_end(world_start(row)[0], row.valid_to)
+
+
 def is_correction(source_trace: str) -> bool:
     """Whether a version is a bounded correction: its `source_trace` starts `amend:`."""
     return is_amend(source_trace)
@@ -180,9 +196,11 @@ def decide[R: HeldVersion](
     newest_first = sorted(rows, key=lambda r: r.version, reverse=True)
 
     def answer(verdict: Verdict, row: R, last_delete: R | None = None) -> Decision[R]:
-        start, basis = world_start(row)
+        basis = world_start(row)[1]
         dated = _status_dated(row, newest_first, truncated)
-        return Decision(verdict, row, start, basis, status_dated=dated, last_delete=last_delete)
+        return Decision(
+            verdict, row, held_from(row), basis, status_dated=dated, last_delete=last_delete
+        )
 
     def state(row: R, last_delete: R | None) -> Decision[R]:
         if served is not None and row.status not in served:
@@ -233,13 +251,13 @@ def decide[R: HeldVersion](
 
     asked = as_aware_utc(world)
     for row in live:
-        start = world_start(row)[0]
+        start = held_from(row)
         end = None if row.valid_to is None else as_aware_utc(row.valid_to)
         if is_correction(row.source_trace):
-            if end is not None and start <= asked < end:
+            if end is not None and (start is None or start <= asked) and asked < end:
                 return state(row, last_delete)
             continue
-        if start > asked:
+        if start is not None and start > asked:
             continue
         if end is not None and asked >= end:
             return answer("ended", row, last_delete)

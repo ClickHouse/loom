@@ -48,6 +48,7 @@ from server.memory.domain.forget_requests import (
     replacement_facts,
 )
 from server.memory.domain.ownership import ownership_of, user_names_in
+from server.memory.domain.past_time import start_before_end
 from server.memory.domain.premise_facts import premise_facts_from_messages
 from server.memory.domain.recall_echoes import key_tokens, recall_echoes
 from server.observability import degradations
@@ -1197,7 +1198,9 @@ async def _step_bulk_write(
                 derived=derived,
                 temporal_anchor=fact.get("temporal_anchor"),
                 temporal_confidence=float(fact.get("temporal_confidence") or 0.0),
-                valid_at=fact_valid_at,
+                # A fact that ended before it was said keeps no start: every fallback
+                # above falls on or after its end.
+                valid_at=start_before_end(fact_valid_at, fact_valid_to),
                 valid_to=fact_valid_to,
                 files=[str(p) for p in (fact.get("files") or []) if str(p).strip()],
                 concepts=[str(c) for c in (fact.get("concepts") or []) if str(c).strip()],

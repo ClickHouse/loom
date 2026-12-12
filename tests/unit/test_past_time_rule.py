@@ -228,6 +228,29 @@ def test_unknown_dates_use_first_write_and_say_so() -> None:
     assert (kept.verdict, kept.valid_basis, kept.date_not_stated) == ("value", "stated", False)
 
 
+def test_a_fact_that_ended_with_no_start_holds_until_its_end() -> None:
+    """A fact said to have ended on a date, with no start given, holds at every world
+    time before that end and has ended at it. Its anchor is the date of the change and
+    its first write is later still, so neither is its start: the answer reports no
+    start, and still names where the rule would have taken one. Fails when the anchor
+    or the first write is taken as the start, which no world time is inside."""
+    ended = Row(k(20), "A", created_at=day(20), temporal_anchor=day(15), valid_to=day(15))
+    got = ask([ended], k(21), day(1))
+    assert (got.verdict, got.valid_from, got.valid_basis) == ("value", None, "anchor")
+    assert text(ask([ended], k(21), day(15) - US)) == "A"
+    assert text(ask([ended], k(21), day(15))) == "ended"
+    unanchored = replace(ended, temporal_anchor=None)
+    assert ask([unanchored], k(21), day(1)).valid_basis == "first_write"
+    assert text(ask([unanchored], k(21), day(14))) == "A"
+    # A start stated on the end day is no start either.
+    stated = replace(ended, temporal_anchor=None, valid_at=day(15))
+    assert text(ask([stated], k(21), day(1))) == "A"
+    # The rule does not move a start that is before the end.
+    bounded = replace(ended, temporal_anchor=day(5))
+    assert text(ask([bounded], k(21), day(4))) == "no_recorded_assertion"
+    assert ask([bounded], k(21), day(6)).valid_from == world_start(bounded)[0]
+
+
 def test_record_basis_serves_any_status_when_served_is_none() -> None:
     """On a record question the op passes what its own read with no time field applies:
     with no served set a head answers whatever its status, and a passed `valid_to`
