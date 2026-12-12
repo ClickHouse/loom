@@ -6411,6 +6411,11 @@ fn conversation_get() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "conversation.get:turns"
     );
+    assert_eq!(
+        encoded["deletable"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "conversation.get:deletable"
+    );
 }
 #[test]
 fn conversation_update() {
@@ -6429,15 +6434,30 @@ fn conversation_update() {
 }
 #[test]
 fn conversation_delete() {
-    let value: clickhouse_loom::ConversationDeleteInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"agent\":\"sample\",\"thread_id\":\"sample\",\"confirm_thread_id\":\"sample\"}").unwrap();
+    let value: clickhouse_loom::ConversationDeleteInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"agent\":\"sample\",\"confirm_thread_id\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     let value: clickhouse_loom::ConversationDeleteOutput = serde_json::from_str(
-        "{\"tombstoned_at\":\"sample\",\"thread_id\":\"sample\",\"rows_affected\":{},\"total\":1}",
+        "{\"thread_id\":\"sample\",\"erasure_id\":\"sample\",\"status\":\"in_progress\"}",
     )
     .unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["deleted_at"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "conversation.delete:deleted_at"
+    );
+    assert_eq!(
+        encoded["rows_affected"],
+        serde_json::from_str::<serde_json::Value>("{}").unwrap(),
+        "conversation.delete:rows_affected"
+    );
+    assert_eq!(
+        encoded["total"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "conversation.delete:total"
+    );
 }
 #[test]
 fn conversation_list() {

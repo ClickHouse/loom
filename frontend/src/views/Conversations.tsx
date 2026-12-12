@@ -19,6 +19,7 @@ import { canWrite, useNamespaceRoleRead } from "../lib/namespaceRole";
 import { RowSkeleton, Skeleton } from "../components/Skeleton";
 import { ListRow, LoadingSkeleton, PageHeader, SectionHeading } from "../components/ui";
 import { ListPager } from "../components/ui/ListPager";
+import { RowMenu } from "../components/ui/RowMenu";
 import { ListState } from "../components/ui/ListState";
 import { ListTime } from "../components/ui/ListTime";
 import { ListToolbar, ListToolbarSearch } from "../components/ui/ListToolbar";
@@ -35,7 +36,7 @@ import { SessionBriefsSection } from "../components/SessionBriefsSection";
 import { PageContainer } from "../layout/PageContainer";
 import { ScopeBadge } from "../components/ScopeBadge";
 import { ThreadReplayDialog, threadTitle, UNTITLED_THREAD, type ReplayThread } from "../components/ThreadReplayDialog";
-import { ThreadActions } from "../flows/ThreadActions";
+import { deleteSession, ThreadActions } from "../flows/ThreadActions";
 
 const THREADS_PAGE = 30;
 
@@ -304,7 +305,9 @@ export function Conversations() {
       const newest = items.reduce((a, b) => (b.ts > a.ts ? b : a)).ts;
       // Evidence hits only: kept for memories, never recorded, so there is no thread to open.
       const recorded = items.some((h) => h.source !== "evidence");
-      return { key, thread_id, namespace, agent: known?.agent, title, newest, recorded, hits: items };
+      // The server says it per hit, the same for every hit of a session.
+      const deletable = items.some((h) => h.deletable === true);
+      return { key, thread_id, namespace, agent: known?.agent, title, newest, recorded, deletable, hits: items };
     });
   }, [hits, threads, identity.namespace]);
 
@@ -333,6 +336,12 @@ export function Conversations() {
   const closeThreadDialog = () => {
     setOpenThread(null);
     closeEntryThread();
+  };
+
+  // After a session delete: the lists read again, so the session leaves them.
+  const afterDelete = () => {
+    setThreadsRetry((n) => n + 1);
+    if (hits !== null) void run(hitsFor);
   };
 
   // Deep-link from a memory's "View source conversation" → open that thread.
@@ -709,7 +718,32 @@ export function Conversations() {
               </>
             );
             return (
-              <ListRow key={g.key} data-thread-row="" data-focus-key={`hit:${g.key}`}>
+              <ListRow
+                key={g.key}
+                data-thread-row=""
+                data-focus-key={`hit:${g.key}`}
+                trailing={
+                  g.deletable && (
+                    <RowMenu
+                      name={g.title || UNTITLED_THREAD}
+                      items={[
+                        {
+                          label: "Delete my session",
+                          icon: "trash",
+                          danger: true,
+                          onSelect: () =>
+                            void deleteSession(
+                              { org: identity.org, namespace: g.namespace },
+                              g.agent || "-",
+                              g.thread_id,
+                              g.title || UNTITLED_THREAD,
+                            ).then((sent) => sent && afterDelete()),
+                        },
+                      ]}
+                    />
+                  )
+                }
+              >
                 {g.recorded ? (
                   <button
                     type="button"
@@ -770,7 +804,15 @@ export function Conversations() {
         </div>
       )}
 
-      <ThreadReplayDialog identity={identity} thread={openThread} onClose={closeThreadDialog} />
+      <ThreadReplayDialog
+        identity={identity}
+        thread={openThread}
+        onClose={closeThreadDialog}
+        onDeleted={() => {
+          closeThreadDialog();
+          afterDelete();
+        }}
+      />
     </PageContainer>
   );
 }

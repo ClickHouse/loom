@@ -7132,8 +7132,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # Dominated by the LLM round-trip.
     "conversation.compact": 3500,
     "conversation.create": 30,
-    # Three bulk ALTER UPDATEs, mutations_sync=2.
-    "conversation.delete": 600,
+    # Runs the session's purging erasure inline, like erasure.request.
+    "conversation.delete": 2000,
     "conversation.get": 100,
     "conversation.list": 80,
     "conversation.list_saved_messages": 150,

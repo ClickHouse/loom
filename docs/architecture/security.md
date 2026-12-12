@@ -645,6 +645,16 @@ session reach (`server/knowledge/app/session_reach.py`):
   (`knowledge.app.conversations.readable_turns`). A namespace directory or a turn read that
   fails links nothing instead of refusing the read.
 
+`conversation.delete` (writer role) applies the same writer list to whole sessions
+(`delete_verdict`, `server/knowledge/domain/session_reach.py`). It reads every writer of
+the session, its recorded and kept turns, live or deleted, in one statement
+(`session_lexical.session_writers`). An admin of the namespace may delete any session. Any
+other caller may delete only a session whose writers are all in its list. A caller who
+wrote none of it is answered 404, as for a missing session, so the answer never confirms
+that someone else's session exists. One who wrote part of it gets 403, whose message names
+no other writer, since a row with no writer or another writer's row needs an admin. Search
+hits and `conversation.get` answer `deletable` by the same rule.
+
 The writer list is `session_owner()` alone for a token, so a token never reads its creator's
 or a sibling token's sessions. For a person it adds the unrevoked tokens the person made that
 read through the person's grants (`inherit_creator_grants`), read from

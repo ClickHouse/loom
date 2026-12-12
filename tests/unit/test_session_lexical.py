@@ -10,6 +10,7 @@ import pytest
 
 from server.knowledge.domain.session_reach import NamespaceReach, Reach
 from server.knowledge.store import session_lexical as S
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 from tests.unit.session_reach_fakes import everyone
 
 
@@ -289,3 +290,33 @@ async def test_the_evidence_reads_inside_the_reach_and_its_retention_window() ->
     assert params["reach_mine_ns"] == ["ns"] and params["reach_floor_ns"] == ["ns"]
     # the retention window is on the evidence's own time column
     assert "toUnixTimestamp(observed_at) >= transform(toString(namespace)" in sql
+
+
+async def test_session_writers_read_every_row_of_the_session() -> None:
+    ch = Recorder([{"namespace": "ns", "session_id": "t", "writer": "human:a"}])
+    assert await S.session_writers("o", [], ch=ch) == {} and ch.calls == []
+    got = await S.session_writers("o", [("ns", "t"), ("ns", "s"), ("ns", "t")], ch=ch)
+    assert got == {("ns", "t"): {"human:a"}}
+    sql, params, _ = ch.calls[0]
+    # deleted rows count too: a writer deletes only a session that was all theirs
+    assert "tombstoned_at" not in sql and params["pairs"] == [("ns", "s"), ("ns", "t")]
+    assert "FROM loom.conversations" in sql and "FROM loom.memory_evidence" in sql
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse is not installed")
+async def test_session_writers_against_the_schema() -> None:
+    ch = LocalCH(
+        ddl("conversations"),
+        ddl("memory_evidence"),
+        "INSERT INTO loom.conversations (org, namespace, agent, thread_id, msg_id, role,"
+        " writer, tombstoned_at) VALUES"
+        " ('o', 'ns', 'a', 't', 'm1', 'user', 'human:a', NULL),"
+        " ('o', 'ns', 'b', 't', 'm2', 'user', 'human:b', now()),"
+        " ('o', 'ns', 'a', 'u', 'm1', 'user', 'human:a', NULL),"
+        " ('x', 'ns', 'a', 't', 'm3', 'user', 'human:x', NULL)",
+        "INSERT INTO loom.memory_evidence (org, namespace, session_id, writer) VALUES"
+        " ('o', 'ns', 't', ''), ('o', 'ns', 'v', 'human:a')",
+    )
+    got = await S.session_writers("o", [("ns", "t"), ("ns", "v"), ("ns", "w")], ch=ch)
+    # a deleted turn and an unrecorded kept turn are writers too; another org's are not
+    assert got == {("ns", "t"): {"human:a", "human:b", ""}, ("ns", "v"): {"human:a"}}

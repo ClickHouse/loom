@@ -157,9 +157,19 @@ public final class ConversationWindow {
     return -1;
   }
 
-  /** Soft-delete the thread with {@code conversation.delete}, which needs the {@code admin} role. */
+  /**
+   * Delete the thread for good with {@code conversation.delete}: an admin of the namespace may, and
+   * so may the writer of every turn in it. A thread with no turn of this token's is left as it is,
+   * so clearing a memory that holds nothing is not an error.
+   */
   public void delete(String threadId) {
-    client.conversationDelete(requireId(threadId));
+    try {
+      client.conversationDelete(requireId(threadId));
+    } catch (LoomException e) {
+      if (e.status() != 404) {
+        throw e;
+      }
+    }
   }
 
   /**

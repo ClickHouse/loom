@@ -1396,7 +1396,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "turns — turns are immutable once appended."
     ),
     "conversation.delete": (
-        "Soft-delete (tombstone) one conversation thread. Only call on explicit delete request."
+        "Delete one session you wrote, by its search-hit `ref` or `thread_id`: its turns and the "
+        "turns kept for extraction are removed for good; learned memories stay. Only call on an "
+        "explicit delete request."
     ),
     # ---- Context pack ----
     "context.pack": (

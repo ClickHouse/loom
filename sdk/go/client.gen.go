@@ -6167,7 +6167,10 @@ func (s ConversationService) Create(ctx context.Context, threadID string, opts .
 }
 
 // Delete calls conversation.delete.
-func (s ConversationService) Delete(ctx context.Context, in ConversationDeleteInput) (*ConversationDeleteOutput, error) {
+// Use WithInput to supply additional request fields.
+func (s ConversationService) Delete(ctx context.Context, confirmThreadID string, opts ...Option[ConversationDeleteInput]) (*ConversationDeleteOutput, error) {
+	in := applyOptions(opts)
+	in.ConfirmThreadID = confirmThreadID
 	if in.Agent == "" {
 		in.Agent = s.client.identity.Agent
 	}

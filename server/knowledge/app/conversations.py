@@ -11,16 +11,26 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
+from server.auth import authz
+from server.auth.fail_closed import note_answered_unverified
 from server.auth.fanout import namespaces_to_search
 from server.core import ch_params
 from server.core.cursors import decode_cursor as _decode_cursor
 from server.core.cursors import encode_cursor as _encode_cursor
 from server.core.datetimes import naive_utc_now, to_naive_utc
-from server.core.errors import AuthInsufficientError, ValidationError
+from server.core.errors import (
+    AuthInsufficientError,
+    NotFoundError,
+    OverloadedError,
+    ValidationError,
+)
 from server.core.naming import SENTINEL, named
 from server.core.past_time import CLOCK_MARGIN_S
 from server.embedding import get_embedder
 from server.embedding.documents import document_vector
+from server.erasure.app import handlers as erasure_handlers
+from server.erasure.app import ledger_reads
+from server.erasure.app.saga_steps import SESSION_STEPS
 from server.identity.app.conversation_logging import (
     check_may_set_logging,
     set_conversation_logging,
@@ -66,7 +76,7 @@ from server.knowledge.api.models_conversations import (
     _SessionTurn,
 )
 from server.knowledge.app import session_search
-from server.knowledge.app.session_reach import session_reach, token_creators
+from server.knowledge.app.session_reach import my_writer_list, session_reach, token_creators
 from server.knowledge.app.session_search import SessionQuery
 from server.knowledge.domain.conversations import (
     EMBEDDED_EXCERPT_CHARS,
@@ -74,6 +84,7 @@ from server.knowledge.domain.conversations import (
     THREAD_EXCERPT_CHARS,
     metadata_object,
 )
+from server.knowledge.domain.session_reach import delete_verdict
 from server.knowledge.domain.session_refs import (
     SessionRef,
     by_label,
@@ -91,6 +102,7 @@ from server.memory.domain.sensitivity import (
 from server.observability.budget_shape import note_budget_shape
 from server.observability.genai import staged
 from server.observability.otel import traced
+from server.operations.base import Role
 from server.operations.read_projection import project_rows
 from server.settings.budgets import llm_max_tokens
 
@@ -1038,51 +1050,125 @@ async def handle_conversation_update(
     )
 
 
+# Not a setting: one person's unfinished session deletes; the intake fence reads 100 open
+# sagas a page (`refusals.py`), so a person cannot fill it.
+SESSION_SAGAS_PER_REQUESTER = 3
+
+
 async def handle_conversation_delete(
     input: ConversationDeleteInput,
 ) -> ConversationDeleteOutput:
-    """Soft-delete one thread (messages, thread row, and embeddings no other agent holds).
+    """Delete one session for good through a session erasure saga (`erase_session`): its
+    recorded turns, thread row and embeddings and the turns kept for extraction, every
+    agent's. An admin of the namespace may delete any session; anyone else only one every
+    row of which they wrote (`delete_verdict`). A caller who wrote none of it is answered as
+    for a missing session, never with a 403 that would confirm it exists.
 
-    Tombstone, not hard-delete: rows disappear from reader queries
-    immediately because the read paths filter `tombstoned_at IS NULL`; the
-    retention TTL on `loom.conversations`, when set, hard-deletes the messages.
-    For user/namespace-wide erasure use `erasure.request` with `scope_type`
-    `user_id` or `namespace`.
-    """
+    Under the session's cluster lease, a saga of the session still running is answered as it
+    stands, and a requester with `SESSION_SAGAS_PER_REQUESTER` unfinished session deletes is
+    refused with a retryable 503 until one ends. Until every replica knows the session scope,
+    `erase_session` answers a retryable 503 (rolling upgrades)."""
     from fastapi import HTTPException
 
     from server.knowledge.store import conversations as conversation_repo
 
-    if input.confirm_thread_id != input.thread_id:
+    org, namespace, session_id = input.org, input.namespace, input.session_id
+    if input.confirm_thread_id != session_id:
         raise HTTPException(
             status_code=400,
             detail={
                 "code": "CONFIRM_THREAD_ID_MISMATCH",
                 "message": (
-                    "`confirm_thread_id` must equal `thread_id`. "
-                    "Mid-weight defense against destructive UI-dropdown "
+                    "`confirm_thread_id` must equal the session id (`thread_id`, or the id "
+                    "inside `ref`). Mid-weight defense against destructive UI-dropdown "
                     "accidents."
                 ),
             },
         )
+    await _authorize_session_delete(org, namespace, session_id)
 
-    now = naive_utc_now()
-    async with conversation_repo.saved_message_write_lock(
-        input.org, input.namespace, input.thread_id
-    ):
-        counts = await conversation_repo.tombstone_thread(
-            input.org,
-            input.namespace,
-            input.agent,
-            input.thread_id,
-            when=now,
+    requester = session_owner() or "conversation.delete"
+    async with conversation_repo.saved_message_write_lock(org, namespace, session_id):
+        # One read inside the lease, so two deletes of a session on two replicas open one saga.
+        open_sagas = await ledger_reads.open_session_sagas(
+            org, namespace, session_id, requester=requester
         )
+        for saga in open_sagas:
+            if (saga["namespace"], saga["session_id"]) == (namespace, session_id):
+                return ConversationDeleteOutput(
+                    thread_id=session_id,
+                    erasure_id=str(saga["erasure_id"]),
+                    status="failed" if saga["state"] == "failed" else "in_progress",
+                )
+        if sum(saga["requester"] == requester for saga in open_sagas) >= (
+            SESSION_SAGAS_PER_REQUESTER
+        ):
+            raise OverloadedError(
+                "your earlier session deletes have not finished; retry in a minute",
+                retry_after_s=60,
+            )
+        out = await erasure_handlers.erase_session(org, namespace, session_id, requester=requester)
+    rows = {step.step: step.rows_affected for step in out.steps if step.step in _SESSION_STEPS}
     return ConversationDeleteOutput(
-        tombstoned_at=now,
-        thread_id=input.thread_id,
-        rows_affected=counts,
-        total=sum(counts.values()),
+        thread_id=session_id,
+        erasure_id=out.erasure_id,
+        status=out.status,
+        # A failed saga carries a completed_at too: it ended, but deleted nothing for good.
+        deleted_at=out.completed_at if out.status == "completed" else None,
+        rows_affected=rows,
+        total=sum(rows.values()),
     )
+
+
+# The steps that delete a session's rows; the saga's census step deletes nothing.
+_SESSION_STEPS = frozenset(name for name, _ in SESSION_STEPS)
+
+
+async def _authorize_session_delete(org: str, namespace: str, session_id: str) -> None:
+    """Refuse the delete unless `delete_verdict` allows it: a 404 for a caller who wrote
+    none of the session (or a session with no rows), a 403 that names no other writer for
+    one who wrote part of it, which they already read."""
+    writers, admin = await asyncio.gather(
+        session_lexical.session_writers(org, [(namespace, session_id)]),
+        authz.row_reach(org, namespace, Role.ADMIN),
+    )
+    mine = () if admin else await my_writer_list(org, session_owner())
+    verdict = delete_verdict(writers.get((namespace, session_id), set()), mine, admin=bool(admin))
+    if verdict == "allowed":
+        return
+    if admin is None:  # the admin check could not be read: the refusal is the server's
+        note_answered_unverified()
+    if verdict == "part":
+        raise await authz.scope_refusal(
+            f"part of session {session_id} was written by another writer or before Loom "
+            f"recorded writers; an admin of {namespace} can delete it",
+            Role.ADMIN,
+            org,
+            namespace,
+        )
+    raise NotFoundError(f"no session {session_id} of yours in {namespace}")
+
+
+async def deletable_sessions(
+    org: str, sessions: set[tuple[str, str]], mine: tuple[str, ...]
+) -> set[tuple[str, str]]:
+    """Those of `sessions` (namespace, session id) the caller may delete, by the rule
+    `conversation.delete` applies (`delete_verdict`), with `mine` the caller's writer list:
+    one statement for the writers of all of them and one admin check per namespace."""
+    if not sessions:
+        return set()
+    namespaces = sorted({namespace for namespace, _ in sessions})
+    writers, admin_flags = await asyncio.gather(
+        session_lexical.session_writers(org, sorted(sessions)),
+        asyncio.gather(*(authz.row_reach(org, ns, Role.ADMIN) for ns in namespaces)),
+    )
+    admin_of = {ns for ns, admin in zip(namespaces, admin_flags, strict=True) if admin}
+    return {
+        session
+        for session in sessions
+        if delete_verdict(writers.get(session, set()), mine, admin=session[0] in admin_of)
+        == "allowed"
+    }
 
 
 async def handle_conversation_get(
@@ -1149,7 +1235,10 @@ async def _read_around_ref(input: ConversationGetInput, ref: SessionRef) -> Conv
     rows = await asyncio.to_thread(without_high, rows, lambda r: str(r["turn_text"]))
     if not any(int(r["n"]) == ref.turn for r in rows):
         return missing
-    turns = await _session_turns(org, sid, rows, reach.mine, own=readable.own, cut=input.max_chars)
+    turns, may_delete = await asyncio.gather(
+        _session_turns(org, sid, rows, reach.mine, own=readable.own, cut=input.max_chars),
+        deletable_sessions(org, {(namespace, sid)}, reach.mine),
+    )
     thread = thread or {}
     return ConversationGetOutput(
         found=True,
@@ -1161,6 +1250,7 @@ async def _read_around_ref(input: ConversationGetInput, ref: SessionRef) -> Conv
         updated_at=thread.get("updated_at"),
         msg_count=int(rows[0]["total"]),
         turns=turns,
+        deletable=bool(may_delete),
     )
 
 
@@ -1276,6 +1366,7 @@ async def _conversation_get_reads(
             for r in page
         ]
 
+    session = (input.namespace, input.thread_id)
     return ConversationGetOutput(
         found=True,
         thread_id=thread_id,
@@ -1290,6 +1381,7 @@ async def _conversation_get_reads(
         msg_count=msg_count,
         messages=messages,
         next_cursor=next_cursor,
+        deletable=bool(await deletable_sessions(input.org, {session}, reach.mine)),
     )
 
 
@@ -1396,10 +1488,12 @@ async def readable_turns(
 
 
 async def handle_conversation_search(
-    input: ConversationSearchInput,
+    input: ConversationSearchInput, *, deletable: bool = True
 ) -> ConversationSearchOutput:
     """Past-session turns by words, phrase or meaning (`session_search`). The identity
-    sentinel "-" the SDKs stamp on run_id and user_id filters nothing here."""
+    sentinel "-" the SDKs stamp on run_id and user_id filters nothing here. Each hit says
+    whether the caller may delete its session (`deletable_sessions`), unless a caller that
+    never shows it passes `deletable=False` and saves the reads."""
     scope = _conversation_read_scope()
     namespaces, skipped = await namespaces_to_search(
         input.org, input.namespace, input.namespace_scope
@@ -1428,15 +1522,20 @@ async def handle_conversation_search(
             repo=input.repo,
         )
     )
+    sessions = {(h.namespace, h.session_id) for h in page.hits}
+    may_delete = await deletable_sessions(input.org, sessions, page.mine) if deletable else set()
     return ConversationSearchOutput(
-        hits=[_wire_hit(h, home=input.namespace) for h in page.hits],
+        hits=[
+            _wire_hit(h, home=input.namespace, deletable=(h.namespace, h.session_id) in may_delete)
+            for h in page.hits
+        ],
         namespaces_skipped=skipped,
         lexical_truncated=page.lexical_truncated,
         empty_note=page.empty_note,
     )
 
 
-def _wire_hit(hit: SessionHit, *, home: str) -> _ConversationHit:
+def _wire_hit(hit: SessionHit, *, home: str, deletable: bool) -> _ConversationHit:
     return _ConversationHit(
         ref=hit.ref,
         thread_id=hit.session_id,
@@ -1449,6 +1548,7 @@ def _wire_hit(hit: SessionHit, *, home: str) -> _ConversationHit:
         namespace="" if hit.namespace == home else hit.namespace,
         source=hit.source,
         match=hit.match,
+        deletable=deletable,
     )
 
 

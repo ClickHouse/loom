@@ -176,7 +176,8 @@ class LoomChatMemoryRepositoryTest {
   }
 
   @Test
-  void clearThroughTheMemoryNeedsAdmin() {
+  void clearThroughTheMemoryOfAPartWrittenThreadThrows() {
+    repo.saveAll("c", List.of(new UserMessage("old")));
     loom.admin = false;
     ChatMemory memory = MessageWindowChatMemory.builder().chatMemoryRepository(repo).build();
     LoomException e = assertThrows(LoomException.class, () -> memory.clear("c"));

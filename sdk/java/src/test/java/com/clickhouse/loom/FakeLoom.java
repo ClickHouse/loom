@@ -20,7 +20,7 @@ import java.util.Map;
 /**
  * An in-memory stand-in for Loom's conversation ops over HTTP, for tests that need state across
  * calls: append (with the logging switch and {@code msg_id} dedup that counts tombstoned turns),
- * get (paged), create, delete (soft, admin only) and threads. Every call is recorded.
+ * get (paged), create, delete (for good, 404 for a thread with no turns) and threads. Every call is recorded.
  */
 public final class FakeLoom implements AutoCloseable {
   private static final ObjectMapper JSON = new ObjectMapper();
@@ -59,7 +59,7 @@ public final class FakeLoom implements AutoCloseable {
   /** Whether the namespace records conversations ({@code conversation.set_logging}). */
   public volatile boolean logging = true;
 
-  /** False answers {@code conversation.delete} with 403, as for a writer token. */
+  /** False answers {@code conversation.delete} with 403, as for a writer of part of the thread. */
   public volatile boolean admin = true;
 
   /** When set, the next append answers {@code stored} and {@code reason} with it and stores nothing. */
@@ -229,29 +229,23 @@ public final class FakeLoom implements AutoCloseable {
         out.putNull("next_cursor");
       }
       case "conversation.delete" -> {
-        if (!admin) {
-          throw new Refusal(403, "FORBIDDEN", "conversation.delete needs the admin role");
-        }
         if (!threadId.equals(in.path("confirm_thread_id").asText())) {
           throw new Refusal(400, "CONFIRM_THREAD_ID_MISMATCH", "confirm_thread_id must equal thread_id");
         }
         Thread t = threads.get(threadId);
-        int total = 0;
-        if (t != null) {
-          for (Message m : t.messages) {
-            if (!m.tombstoned) {
-              m.tombstoned = true;
-              total++;
-            }
-          }
-          if (t.row != null) {
-            t.row = null;
-            total++;
-          }
+        if (t == null) {
+          throw new Refusal(404, "NOT_FOUND", "no session " + threadId + " of yours");
         }
+        if (!admin) {
+          throw new Refusal(
+              403, "FORBIDDEN", "part of session " + threadId + " was written by another writer");
+        }
+        threads.remove(threadId);
         out.put("thread_id", threadId);
-        out.put("tombstoned_at", "2026-01-01T00:00:00");
-        out.put("total", total);
+        out.put("erasure_id", "e-" + threadId);
+        out.put("status", "completed");
+        out.put("deleted_at", "2026-01-01T00:00:00");
+        out.put("total", t.messages.size() + (t.row == null ? 0 : 1));
       }
       case "conversation.threads" -> {
         int offset = in.path("offset").asInt(0);

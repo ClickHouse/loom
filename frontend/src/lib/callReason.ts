@@ -123,7 +123,7 @@ export const PAGE_OP_MIN_ROLE = {
   "webhook.list": "admin",
   // A Conversations thread row's Rename and Delete.
   "conversation.update": "writer",
-  "conversation.delete": "admin",
+  "conversation.delete": "writer",
   // A run's grade, and a session brief's Delete.
   "run.grade": "writer",
   "session.brief_delete": "writer",

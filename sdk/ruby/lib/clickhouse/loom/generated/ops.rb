@@ -97,7 +97,7 @@ module ClickHouse
         "conversation.append" => OpSpec.new("conversation.append", "conversation", "append", true, false, "writer", "stable", %w[org namespace agent thread_id msg_id role content reasoning user_id run_id metadata tokens].freeze, %w[org namespace agent thread_id role content].freeze),
         "conversation.compact" => OpSpec.new("conversation.compact", "conversation", "compact", true, false, "writer", "experimental", %w[org namespace agent thread_id keep_recent min_to_compact].freeze, %w[org namespace agent thread_id].freeze),
         "conversation.create" => OpSpec.new("conversation.create", "conversation", "create", true, false, "writer", "experimental", %w[org namespace agent thread_id title metadata run_id user_id].freeze, %w[org namespace agent thread_id].freeze),
-        "conversation.delete" => OpSpec.new("conversation.delete", "conversation", "delete", true, false, "admin", "experimental", %w[org namespace agent thread_id confirm_thread_id].freeze, %w[org namespace agent thread_id confirm_thread_id].freeze),
+        "conversation.delete" => OpSpec.new("conversation.delete", "conversation", "delete", true, false, "writer", "experimental", %w[org namespace agent thread_id ref confirm_thread_id].freeze, %w[org namespace agent confirm_thread_id].freeze),
         "conversation.get" => OpSpec.new("conversation.get", "conversation", "get", true, true, "viewer", "experimental", %w[org namespace agent thread_id ref window max_chars include_messages limit offset order].freeze, %w[org namespace agent].freeze),
         "conversation.import" => OpSpec.new("conversation.import", "conversation", "import", true, false, "writer", "experimental", %w[org namespace agent thread_id msg_id role content reasoning user_id run_id metadata tokens ts source_class].freeze, %w[org namespace agent thread_id role content].freeze),
         "conversation.list" => OpSpec.new("conversation.list", "conversation", "list", true, true, "viewer", "experimental", %w[org namespace agent thread_id run_id limit cursor].freeze, %w[org namespace agent thread_id].freeze),
@@ -1094,9 +1094,9 @@ module ClickHouse
           call_op("conversation.create", body, fields, request_options)
         end
 
-        # `conversation.delete` (admin, writes, Idempotency-Key, experimental).
-        # Soft-delete one thread: its messages, thread row and embeddings no other agent holds.
-        # Required: org, namespace, agent, thread_id, confirm_thread_id.
+        # `conversation.delete` (writer, writes, Idempotency-Key, experimental).
+        # Delete one session for good: its recorded turns, thread row and embeddings, and the
+        # Required: org, namespace, agent, confirm_thread_id.
         def delete(body = nil, request_options: nil, **fields)
           call_op("conversation.delete", body, fields, request_options)
         end

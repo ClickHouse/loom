@@ -3654,11 +3654,12 @@ type ConversationCreateOutput struct {
 
 // ConversationDeleteInput is the request to conversation.delete.
 type ConversationDeleteInput struct {
-	Org             string `json:"org"`
-	Namespace       string `json:"namespace"`
-	Agent           string `json:"agent"`
-	ThreadID        string `json:"thread_id"`
-	ConfirmThreadID string `json:"confirm_thread_id"`
+	Org             string           `json:"org"`
+	Namespace       string           `json:"namespace"`
+	Agent           string           `json:"agent"`
+	ThreadID        Optional[string] `json:"thread_id,omitempty"`
+	Ref             Optional[string] `json:"ref,omitempty"`
+	ConfirmThreadID string           `json:"confirm_thread_id"`
 }
 
 // ConversationDeleteOutput is the response from conversation.delete.
@@ -3667,10 +3668,12 @@ type ConversationDeleteOutput struct {
 	DidYouMean   *map[string]string `json:"did_you_mean,omitempty"`
 	Mirrored     *bool              `json:"mirrored,omitempty"`
 	Degraded     *[]string          `json:"degraded,omitempty"`
-	TombstonedAt string             `json:"tombstoned_at"`
 	ThreadID     string             `json:"thread_id"`
-	RowsAffected map[string]int64   `json:"rows_affected"`
-	Total        int64              `json:"total"`
+	ErasureID    string             `json:"erasure_id"`
+	Status       string             `json:"status"`
+	DeletedAt    Optional[string]   `json:"deleted_at,omitempty"`
+	RowsAffected *map[string]int64  `json:"rows_affected,omitempty"`
+	Total        *int64             `json:"total,omitempty"`
 }
 
 // ConversationEntry is a model used by Loom operations.
@@ -3723,6 +3726,7 @@ type ConversationGetOutput struct {
 	Source      *string                     `json:"source,omitempty"`
 	Namespace   *string                     `json:"namespace,omitempty"`
 	Turns       *[]SessionTurn              `json:"turns,omitempty"`
+	Deletable   *bool                       `json:"deletable,omitempty"`
 }
 
 // ConversationHit is a model used by Loom operations.
@@ -3738,6 +3742,7 @@ type ConversationHit struct {
 	Namespace      *string `json:"namespace,omitempty"`
 	Source         *string `json:"source,omitempty"`
 	Match          string  `json:"match"`
+	Deletable      *bool   `json:"deletable,omitempty"`
 }
 
 // ConversationImportInput is the request to conversation.import.

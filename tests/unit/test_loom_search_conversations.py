@@ -92,7 +92,7 @@ def legs(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def profile(*_args: Any, **_kwargs: Any) -> list[dict[str, Any]]:
         return []
 
-    async def conversations(inp: ConversationSearchInput) -> ConversationSearchOutput:
+    async def conversations(inp: ConversationSearchInput, **_: Any) -> ConversationSearchOutput:
         legs["asked"].append(inp)
         return ConversationSearchOutput(hits=[_turn(1), _turn(2), _turn(3)])
 

@@ -2064,9 +2064,9 @@ OPS: dict[str, OpSpec] = {
         "ConversationDeleteBody",
         "ConversationDeleteOutput",
         True,
-        "admin",
+        "writer",
         "experimental",
-        600,
+        2000,
         True,
         False,
     ),
@@ -11001,30 +11001,34 @@ class ConversationCreateOutput(TypedDict, total=False):
 
 
 class ConversationDeleteInput(TypedDict, total=False):
-    "Soft-delete one thread: its messages, thread row and embeddings no other agent holds."
+    "Delete one session for good: its recorded turns, thread row and embeddings, and the"
 
     org: Required[str]
     namespace: Required[str]
     agent: Required[str]
-    thread_id: Required[str]
+    thread_id: NotRequired[Optional[str]]
+    ref: NotRequired[Optional[str]]
     confirm_thread_id: Required[str]
 
 
 class ConversationDeleteBody(TypedDict, total=False):
-    "Soft-delete one thread: its messages, thread row and embeddings no other agent holds."
+    "Delete one session for good: its recorded turns, thread row and embeddings, and the"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
-    thread_id: Required[str]
+    thread_id: NotRequired[Optional[str]]
+    ref: NotRequired[Optional[str]]
     confirm_thread_id: Required[str]
 
 
 class ConversationDeleteOutput(TypedDict, total=False):
-    tombstoned_at: Required[str]  # date-time as ISO-8601 text
     thread_id: Required[str]
-    rows_affected: Required[dict[str, int]]
-    total: Required[int]
+    erasure_id: Required[str]
+    status: Required[Literal["in_progress", "completed", "failed"]]
+    deleted_at: NotRequired[Optional[str]]
+    rows_affected: NotRequired[dict[str, int]]
+    total: NotRequired[int]
 
 
 class ConversationGetInput(TypedDict, total=False):
@@ -11075,6 +11079,7 @@ class ConversationGetOutput(TypedDict, total=False):
     source: NotRequired[Literal["conversation", "evidence", ""]]
     namespace: NotRequired[str]
     turns: NotRequired[list["SessionTurn"]]
+    deletable: NotRequired[bool]
 
 
 class ConversationEntry(TypedDict, total=False):
@@ -11336,6 +11341,7 @@ class ConversationHit(TypedDict, total=False):
     namespace: NotRequired[str]
     source: NotRequired[Literal["conversation", "evidence"]]
     match: Required[Literal["lexical", "semantic", "both"]]
+    deletable: NotRequired[bool]
 
 
 class ConversationSearchSavedMessagesInput(TypedDict, total=False):

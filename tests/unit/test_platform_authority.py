@@ -39,7 +39,7 @@ from server.identity.app import namespace as namespace_app
 from server.identity.app import namespace_classification as classification
 from server.identity.app import orgs as org_admin
 from server.insights.app import admin_routes
-from server.knowledge.app import sources
+from server.knowledge.app import conversations, sources
 from server.memory.api.models_copy_rules import (
     MemoryCopyRuleDeleteInput,
     MemoryCopyRuleRunInput,
@@ -600,6 +600,16 @@ async def _set_logging(namespace: str) -> None:
         await _auth_on(lambda: conversation_logging.check_may_set_logging(HOME, namespace))
 
 
+async def _delete_session(namespace: str) -> None:
+    """conversation.delete's check on a session of `namespace` the caller wrote part of."""
+    writers = AsyncMock(return_value={(namespace, "s"): {"me", ""}})
+    with (
+        patch.object(conversations.session_lexical, "session_writers", writers),
+        patch.object(conversations, "my_writer_list", AsyncMock(return_value=("me",))),
+    ):
+        await conversations._authorize_session_delete(HOME, namespace, "s")
+
+
 def _copy(from_namespace: str, to_namespace: str) -> Awaitable[Any]:
     asked = MemoryCopyToInput(
         from_org=HOME, from_namespace=from_namespace, memory_key="k", to_namespace=to_namespace
@@ -722,6 +732,7 @@ NOTED_WHERE_READ: dict[str, Callable[[AuthInfo, str], Any]] = {
     "inbox watch": lambda a, ns: watch_routes._resolve_key(HOME, ns, False, "", a),
     "recording switch": lambda a, ns: _set_logging(ns),
     "repository group edit": lambda a, ns: _group_edit(ns),
+    "part-written session delete": lambda a, ns: _delete_session(ns),
 }
 # A caller that cannot read an inbox's owner namespace is told no inbox is there.
 _INBOX_UNSEEN = frozenset({"inbox poster", "coverage watch, the owner", "inbox watch"})
@@ -904,6 +915,9 @@ NOTE_DECIDERS: dict[str, tuple[str, ...]] = {
         "erasure of a namespace list",
     ),
     "server/identity/app/conversation_logging.py:check_may_set_logging": ("recording switch",),
+    "server/knowledge/app/conversations.py:_authorize_session_delete": (
+        "part-written session delete",
+    ),
     "server/identity/app/instance_transfers.py:_admin": ("instance transfer",),
     "server/identity/app/orgs.py:_admin": ("org administration",),
     "server/identity/app/namespace.py:require_admin_of_existing": (

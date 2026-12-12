@@ -20,6 +20,7 @@ const searchConversations = vi.fn();
 const getNamespace = vi.fn();
 const setConversationLogging = vi.fn();
 const listConversationMessages = vi.fn();
+const deleteThread = vi.fn();
 vi.mock("../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api")>();
   return {
@@ -31,6 +32,7 @@ vi.mock("../api", async (importOriginal) => {
     getNamespace: (...args: unknown[]) => getNamespace(...args),
     setConversationLogging: (...args: unknown[]) => setConversationLogging(...args),
     listConversationMessages: (...args: unknown[]) => listConversationMessages(...args),
+    deleteThread: (...args: unknown[]) => deleteThread(...args),
   };
 });
 const roleHere = vi.hoisted(() => ({ role: "admin" as "admin" | "writer" | "viewer", loading: false }));
@@ -908,5 +910,86 @@ describe("Conversations: thread pages", () => {
       "Page 2 of 2",
     );
     expect(screen.queryByText("No conversations yet in this namespace")).toBeNull();
+  });
+});
+
+describe("Conversations: Delete my session", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    roleHere.role = "writer";
+    useStore.setState({
+      authed: true,
+      whoami: { authenticated: false },
+      identity: { org: "dev", namespace: "ns-a", agent: "loom-ui" },
+      view: "sessions",
+    });
+    listConversationThreads.mockResolvedValue({ threads: [] });
+    getNamespace.mockResolvedValue({ conversation_logging_enabled: true });
+    listMemories.mockResolvedValue(noMemories);
+    deleteThread.mockResolvedValue({ total: 3, status: "completed", deleted_at: "2026-01-01T00:00:00" });
+  });
+  afterEach(() => {
+    cleanup();
+    roleHere.role = "admin";
+    useStore.setState({ identity: null, whoami: null });
+  });
+
+  const search = async () => {
+    render(
+      <>
+        <Conversations />
+        <ConfirmViewport />
+      </>,
+    );
+    const box = screen.getByLabelText("Search conversation transcripts");
+    fireEvent.change(box, { target: { value: "said" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+  };
+
+  it("offers it on a hit the server says the caller may delete, and searches again after", async () => {
+    const user = userEvent.setup();
+    searchConversations.mockResolvedValue({
+      hits: [
+        { ...hit("thread-m", "said by me"), deletable: true },
+        { ...hit("thread-o", "said by others"), deletable: false },
+      ],
+    });
+    await search();
+    await screen.findByText("said by others");
+    // Only the deletable session has the menu.
+    expect(screen.queryByRole("button", { name: /Actions for .*said by others/ })).toBeNull();
+    await user.click(screen.getByRole("button", { name: /Actions for .*said by me/ }));
+    await user.click(await screen.findByRole("menuitem", { name: "Delete my session" }));
+    await user.click(await screen.findByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(deleteThread).toHaveBeenCalledTimes(1));
+    const [scope, agent, threadId] = deleteThread.mock.calls[0];
+    expect(scope).toMatchObject({ org: "dev", namespace: "ns-a" });
+    expect([agent, threadId]).toEqual(["-", "thread-m"]);
+    await waitFor(() => expect(searchConversations).toHaveBeenCalledTimes(2));
+  });
+
+  it("offers it in the thread dialog when conversation.get says so, and closes the dialog after", async () => {
+    const user = userEvent.setup();
+    searchConversations.mockResolvedValue({ hits: [hit("thread-m", "said by me")] });
+    getConversationThread.mockResolvedValueOnce({ ...detail("thread-m", "Mine"), deletable: true });
+    await search();
+    await user.click(await screen.findByText("said by me"));
+    const dialog = await screen.findByRole("dialog", { name: "Mine" });
+    await user.click(await within(dialog).findByRole("button", { name: "Delete my session" }));
+    await user.click(await screen.findByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(deleteThread).toHaveBeenCalledTimes(1));
+    expect(deleteThread.mock.calls[0].slice(1)).toEqual(["claude-code", "thread-m"]);
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Mine" })).toBeNull());
+  });
+
+  it("offers nothing in a thread conversation.get does not call deletable", async () => {
+    const user = userEvent.setup();
+    searchConversations.mockResolvedValue({ hits: [hit("thread-o", "said by others")] });
+    getConversationThread.mockResolvedValueOnce(detail("thread-o", "Theirs"));
+    await search();
+    await user.click(await screen.findByText("said by others"));
+    const dialog = await screen.findByRole("dialog", { name: "Theirs" });
+    await within(dialog).findByText("body of thread-o");
+    expect(within(dialog).queryByRole("button", { name: "Delete my session" })).toBeNull();
   });
 });

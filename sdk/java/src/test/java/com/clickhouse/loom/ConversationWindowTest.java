@@ -256,14 +256,21 @@ class ConversationWindowTest {
     assertEquals("t", del.get("confirm_thread_id").asText());
     assertEquals(List.of(), window.read("t"));
 
-    // The deleted turns' ids still dedupe; a fresh log keeps the new turn from colliding.
+    // A fresh log keeps the new turn's id apart from the deleted ones.
     window.replace("t", List.of(U2));
     assertNotEquals(before, loom.threadMetadata("t").get(ConversationWindow.LOG).asText());
     assertEquals(List.of(U2), window.read("t"));
   }
 
   @Test
+  void deletingAThreadWithNothingStoredIsNotAnError() {
+    window.delete("never-used"); // the server's 404: nothing of this token's to delete
+    assertEquals(1, loom.calls("conversation.delete").size());
+  }
+
+  @Test
   void deleteWithoutAdminIsTheServersRefusal() {
+    window.replace("t", List.of(U1));
     loom.admin = false;
     LoomException e = assertThrows(LoomException.class, () -> window.delete("t"));
     assertEquals(403, e.status());

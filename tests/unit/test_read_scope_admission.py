@@ -573,7 +573,7 @@ async def test_the_conversation_leg_answers_nothing_under_a_bounded_scope(monkey
     from server.knowledge.app import conversations
     from server.memory.app.loom_search import fanout
 
-    async def _boom(_input: Any) -> Any:
+    async def _boom(_input: Any, **_: Any) -> Any:
         raise AssertionError("the conversation search ran under a bounded scope")
 
     monkeypatch.setattr(conversations, "handle_conversation_search", _boom)
