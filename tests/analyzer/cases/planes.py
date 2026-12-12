@@ -1953,6 +1953,15 @@ async def _live_triple_holders(ch: RecordingCH, c: dict[str, Any]) -> None:
     await graph_holders.live_holders(ORG, NS, [("alice", "know", "bob")], ch=ch, rows=[_UUID])
 
 
+async def _single_valued_settle_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The reads of a settle after a row stops holding its facts: the facts the rows
+    link, by the link table's sort key, and every observation of their relations."""
+    from server.memory.store import graph_settle
+
+    await graph_settle.linked_facts(ORG, NS, [_UUID], ch=ch)
+    await graph_settle.relation_rows(ORG, NS, [("alice", "lives_in")], ch=ch)
+
+
 async def _restored_pair_link_rows(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The rows a drop of pair links reads after its DELETE, with the sort key the
     links it writes back name each row by."""
@@ -2644,6 +2653,12 @@ def cases() -> list[Case]:
                 "live_triple_holders",
                 "server.memory.app.graph_holders",
                 _live_triple_holders,
+                {},
+            ),
+            Case(
+                "single_valued_settle_reads",
+                "server.memory.store.graph_settle",
+                _single_valued_settle_reads,
                 {},
             ),
             Case(

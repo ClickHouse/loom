@@ -72,6 +72,9 @@ NOT_SERVING = {
     "server/memory/store/graph_relink.py::_FACET_ONLY_SQL": (
         "repair: the relink pass leaves facet triples unlinked"
     ),
+    "server/memory/store/graph_settle.py::RELATION_ROWS_SQL": (
+        "repair: the observations of a single-valued relation, to keep one value current"
+    ),
     # The communities worker's list of namespaces: names no entity.
     "server/memory/app/entity_communities.py::_opted_in_namespaces": (
         "the namespaces the communities pass covers"

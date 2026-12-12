@@ -16,7 +16,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-import time
 import uuid
 from collections.abc import AsyncIterator
 from typing import Any
@@ -94,7 +93,7 @@ class _Row:
     def __init__(self, auth: AuthInfo, org: str, namespace: str) -> None:
         self.auth, self.org, self.namespace = auth, org, namespace
         self.request_id = uuid.uuid4().hex
-        self.started = time.perf_counter()
+        self.started = request_work.request_began()
         self.written = False
         self.work = request_work.begin()
         cost_accumulator.begin_op()  # the answer's spend lands on this row
@@ -145,7 +144,7 @@ class _Row:
                     "session_id": "-",
                 },
                 request_id=self.request_id,
-                latency_ms=int((time.perf_counter() - self.started) * 1000),
+                latency_ms=request_work.ms_since(self.started),
                 success=error is None,
                 error_code=code,
                 error=None if code == _CLIENT_CLOSED else error,

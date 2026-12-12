@@ -1213,6 +1213,38 @@ London undone over Paris and then revised or retired away leaves Paris current f
 on, and its earlier interval stays as history. A value that ended on its own stays
 ended.
 
+A value is current only while a live row holds it. A delete and a rejection close none
+of the row's facts, so the value stays open and counts for nothing: the relation is
+read as having no value, and the newest value a live row still holds is stated again as
+above. The interval repair of those markers leaves out the open values no live row
+holds, which are newer and would close them as they start, so it ends nothing of the
+retired row's. An insert into `loom.memory` that carries a deleted, rejected or `high`
+row schedules this beside the response, for the single-valued relations the row links
+(read by `memory_id`, the link table's sort key: a row with no link costs that one
+read). It runs in the process that writes the row to ClickHouse under either memory
+authority, one at a time a namespace, each for every row retired since the one before
+began. A superseded row is left to the follow. A write that makes a row `high` through
+`memory.set`, `memory.update`, `memory.bulk_set` or the sensitivity sweep also closes
+the facts no other live row holds and keeps one value current itself. A row that
+expired by time is settled by the expiry sweep's write. The settle has no record and no
+repair pass: a process that dies before it runs leaves the relation empty, never the
+retired value, until the next write that touches the relation
+([failure and recovery](failure-and-recovery.md#consistency-boundaries)).
+
+A write that may make a row a holder again and states nothing (a restore, a rollback
+page, an accepted proposal, an expiry pass, a touch or a write that keeps the value of a
+row that was expired, ended or `high`) runs the interval repair for the open values of
+the single-valued relations the row links that a live row holds: the value stated again
+while the row held none is the older, and ends when the row's value starts. One value
+stays current. Such a write can land while a retirement's settle runs, so each looks
+after it wrote: the settle reads again, once its markers are in, which of the values it
+left out a live row holds by then, and one that is held takes part in the repair and
+ends the markers; the write's repair is scheduled once its row is in ClickHouse, which
+under the Postgres authority is after its publication and not at its commit, and reads
+the markers that landed before it. A publication its lease leaves to the delivery
+worker is not waited for: both values stay current until the next write of the
+relation.
+
 ### Undo
 
 A retirement writes no operator edge: its lineage is the row's `superseded_by` and its
@@ -1338,7 +1370,10 @@ when the newer starts. Every triple row is placed by one key,
 `(start day, seen_at, object)`: its start is its `valid_from`, or, undated, its
 `seen_at`, the arrival of the write that stored it to the microsecond, plus one
 microsecond per triple stated before it in that write (`last_seen`, `invalid_at`,
-`valid_from` and `valid_to` stay whole seconds, the arrival's for the first two).
+`valid_from` and `valid_to` stay whole seconds, the arrival's for the first two). A new
+undated triple whose `valid_to` had passed when it arrived starts a second before that
+end instead (`conflict_date`), so a fact said to have ended never closes a value that
+began on a later day than that second, such as the value that replaced it.
 
 Values on different days order by day: Rome from July, imported after London was stated
 undated in October, closes when London was seen, and London undated on Oct 5 closes when

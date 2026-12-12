@@ -1700,10 +1700,22 @@ async def handle_memory_touch(
             # nothing. Called once the rows are in, so a call that raises after that
             # (holder cleanup cancelled, a publication that fails) still records it.
             for existing, row in zip(touched, touch_rows, strict=True):
-                graph_write_marks.note_revision(existing, row, str(row["content_sha256"]))
+                graph_write_marks.mark_revision(existing, row, str(row["content_sha256"]))
+
+        async def settled() -> None:
+            # The single-valued relations of a row that holds again are settled once the
+            # rows are in ClickHouse, which under Postgres is after their publication:
+            # the settle reads the holders there.
+            for existing, row in zip(touched, touch_rows, strict=True):
+                graph_write_marks.settle_revision(existing, row, str(row["content_sha256"]))
 
         await memory_repo.insert_versions_over_heads(
-            touch_rows, touched, ch=ch, exact=expected_version is not None, on_commit=revived
+            touch_rows,
+            touched,
+            ch=ch,
+            exact=expected_version is not None,
+            on_commit=revived,
+            landed=settled,
         )
         # search filters on the denormalized memory_embeddings.expires_at, so mirror the new
         # expiry there or a touched row vanishes from search at its old expiry. A versioned
