@@ -90,7 +90,11 @@ hit of the published definition says the same: disputed with the other definitio
 dispute, and disputed again.
 
 `run --stage NAME` adds an opt-in stage after the stages of the default loop, each in a
-module of its own. `run --stage stewardship` runs `knowledge_factory_stage_stewardship.py`:
+module of its own. `run --stage use-guidance` runs
+`knowledge_factory_stage_use_guidance.py` with the note of
+`knowledge_factory_fixture/stage-use-guidance/`: every hit of the reader's two searches
+carries use guidance, and the note reads as a lead until a person has reviewed it.
+`run --stage stewardship` runs `knowledge_factory_stage_stewardship.py`:
 the corrected definition gets a steward and a dated review that names the hash of the
 text that was read. `run --stage skill` runs `knowledge_factory_stage_skill.py` with the
 skill of `knowledge_factory_fixture/stage-skill/`: a draft is served to no fetch, a run

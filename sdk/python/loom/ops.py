@@ -8632,6 +8632,7 @@ class CodeIndexStatusOutput(TypedDict, total=False):
     chunks_total: NotRequired[int]
     chunks_embedded: NotRequired[int]
     embedding_coverage: NotRequired[float]
+    event_coverage: NotRequired[Optional["EventCoverage"]]
 
 
 class CodeCompilerTier(TypedDict, total=False):
@@ -8674,6 +8675,30 @@ class CodeWorkerStatus(TypedDict, total=False):
     consecutive_failures: NotRequired[int]
     total_runs: NotRequired[int]
     last_error: NotRequired[str]
+
+
+class EventCoverage(TypedDict, total=False):
+    repo: Required[str]
+    repo_tag: Required[str]
+    state: Required[Literal["on", "partial", "off"]]
+    cause: NotRequired[
+        Literal[
+            "",
+            "repo_not_indexed",
+            "forge_unsupported",
+            "pr_history_off",
+            "link_worker_off",
+            "awaiting_first_index",
+            "forge_merged_only",
+            "no_github_token",
+            "added_without_token",
+            "issue_sync_off",
+        ]
+    ]
+    reason: NotRequired[str]
+    setting: NotRequired[str]
+    action: NotRequired[str]
+    line: NotRequired[str]
 
 
 class CodeMapInput(TypedDict, total=False):
@@ -24567,6 +24592,7 @@ class OrgClaimed(TypedDict, total=False):
     owner_claim_version: Required[int]
     owner_claim_expires_at: Required[Optional[str]]
     claimed_at: Required[Optional[str]]
+    suspended_at: NotRequired[Optional[str]]
     owner_claim: Required[str]
     claim_url: Required[str]
 
@@ -24592,6 +24618,7 @@ class OrgGetOutput(TypedDict, total=False):
     owner_claim_version: Required[int]
     owner_claim_expires_at: Required[Optional[str]]
     claimed_at: Required[Optional[str]]
+    suspended_at: NotRequired[Optional[str]]
 
 
 class OrgListInput(TypedDict, total=False):
@@ -24680,6 +24707,7 @@ class OrgUpdateInput(TypedDict, total=False):
     version: Required[int]
     display_name: NotRequired[Optional[str]]
     reissue_owner_claim: NotRequired[bool]
+    state: NotRequired[Optional[Literal["active", "suspended"]]]
     remove_org_admin: NotRequired[str]
 
 
@@ -24688,6 +24716,7 @@ class OrgUpdateBody(TypedDict, total=False):
     version: Required[int]
     display_name: NotRequired[Optional[str]]
     reissue_owner_claim: NotRequired[bool]
+    state: NotRequired[Optional[Literal["active", "suspended"]]]
     remove_org_admin: NotRequired[str]
 
 
