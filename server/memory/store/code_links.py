@@ -13,12 +13,16 @@ from typing import Any, TypedDict, cast, get_origin, get_type_hints
 from server.core.ch_params import chunks, fitting
 from server.core.datetimes import naive_utc_now
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
-from server.memory.domain.code_link_keys import IDENTITY, LINK_KEY, QueuePosition
+from server.memory.domain.code_link_keys import IDENTITY, LINK_KEY, REF_KEY, QueuePosition
 from server.memory.domain.temporal_sql import served_status_sql
 from server.memory.store.sql import FILE_LISTING_VISIBLE
 from server.settings import settings
 
 TABLE = "loom.memory_code_links"
+# The PR and issue refs (`server.memory.store.event_refs`), which the sweep, the drop of
+# erased memories' rows and the queue's heads read too; named here so the two stores stay
+# apart.
+REFS_TABLE = "loom.memory_event_refs"
 
 
 class Former(TypedDict):
@@ -120,21 +124,23 @@ async def insert(rows: list[LinkRow], *, ch: _CHClient | None = None) -> None:
         return
     ch = ch or _default_client()
     await ch.insert(TABLE, cast(list[dict[str, Any]], rows))
-    await _drop_links_of_erased(ch, rows)
+    await drop_rows_of_erased(ch, TABLE, cast(list[Mapping[str, Any]], rows))
 
 
-async def _drop_links_of_erased(ch: _CHClient, rows: list[LinkRow]) -> None:
-    """Delete the links just written for memories that are gone, in the orgs with a recent
-    erasure: a writer that read before it would bring back what it removed. `sweep_page`
-    retries what this misses."""
+async def drop_rows_of_erased(ch: _CHClient, table: str, rows: Sequence[Mapping[str, Any]]) -> None:
+    """Delete the rows of `table` (keyed by org and memory_id) just written for memories
+    that are gone, in the orgs with a recent erasure: a writer that read before it would
+    bring back what it removed. `sweep_page` retries what this misses."""
     by_org: dict[str, set[str]] = defaultdict(set)
     for r in rows:
         by_org[r["org"]].add(r["memory_id"])
-    erasing = await _erasing(ch, sorted(by_org))
-    await _drop_unlinkable(ch, {org: ids for org, ids in by_org.items() if org in erasing})
+    erasing = await erasing_orgs(ch, sorted(by_org))
+    await _drop_unlinkable(
+        ch, {org: ids for org, ids in by_org.items() if org in erasing}, table=table
+    )
 
 
-async def _erasing(ch: _CHClient, orgs: list[str]) -> set[str]:
+async def erasing_orgs(ch: _CHClient, orgs: list[str]) -> set[str]:
     """The orgs among `orgs` with an erasure not finished, or finished in the last day; a
     failed one that is never retried stops counting a day after it ended."""
     rows = await ch.query_all(
@@ -147,6 +153,14 @@ async def _erasing(ch: _CHClient, orgs: list[str]) -> set[str]:
 
 _KEY_COLUMNS = LINK_KEY
 _KEY = ", ".join(LINK_KEY)
+
+
+def _key_types(key: Sequence[str]) -> tuple[str, ...]:
+    """The ClickHouse types of a sort key's columns: `memory_id` a UUID, the rest text."""
+    return tuple("UUID" if c == "memory_id" else "String" for c in key)
+
+
+_KEY_TYPES = _key_types(LINK_KEY)
 
 
 def _past(columns: Sequence[str], types: Sequence[str]) -> str:
@@ -164,80 +178,92 @@ def _past_params(after: Sequence[Any]) -> dict[str, Any]:
     return {f"a{i}": v for i, v in enumerate(after)}
 
 
-# link rows a sweep page reads per memory write a pass links: a key-only read
+# rows a sweep page reads per memory write a pass links: a key-only read
 SWEEP_ROWS_PER_WRITE = 10
-_KEY_TYPES = ("String",) * 5 + ("UUID",)
+# the sort key of each table the sweep pages through
+_SORT_KEY = {TABLE: LINK_KEY, REFS_TABLE: REF_KEY}
 
 
 async def sweep_page(
-    after: tuple[str, ...] | None, limit: int, *, ch: _CHClient | None = None
+    after: tuple[str, ...] | None,
+    limit: int,
+    *,
+    table: str = TABLE,
+    ch: _CHClient | None = None,
 ) -> tuple[tuple[str, ...] | None, int]:
-    """Drop unlinkable memories' links and old tombstones among the next `limit` ×
-    `SWEEP_ROWS_PER_WRITE` link rows after `after`; returns the next page's start (None
-    at the table's end) and the memories."""
+    """Drop unlinkable memories' rows and old tombstones among the next `limit` ×
+    `SWEEP_ROWS_PER_WRITE` rows of `table` (the links, or the PR and issue refs) after
+    `after`, in the order of its sort key; returns the next page's start (None at the
+    table's end) and the memories."""
     ch = ch or _default_client()
     rows_per_page = int(limit) * SWEEP_ROWS_PER_WRITE
-    since = f"WHERE {_past(_KEY_COLUMNS, _KEY_TYPES)}" if after else ""
+    key = _SORT_KEY[table]
+    columns = ", ".join(key)
+    since = f"WHERE {_past(key, _key_types(key))}" if after else ""
     rows = await ch.query_all(
         # memory_id as stored: an alias of that name would be what WHERE and ORDER BY
         # read, a String against the cursor's UUID
-        f"SELECT {_KEY} FROM {TABLE} {since} ORDER BY {_KEY} LIMIT {{lim:UInt32}}",
+        f"SELECT {columns} FROM {table} {since} ORDER BY {columns} LIMIT {{lim:UInt32}}",
         params={"lim": rows_per_page, **_past_params(after or ())},
     )
     by_org: dict[str, set[str]] = defaultdict(set)
     for r in rows:
         by_org[str(r["org"])].add(str(r["memory_id"]))
-    dropped = await _drop_unlinkable(ch, by_org)
-    await _purge_tombstones(ch, [tuple(r[c] for c in _KEY_COLUMNS) for r in rows])
+    dropped = await _drop_unlinkable(ch, by_org, table=table)
+    keys = [tuple(r[c] for c in key) for r in rows]
+    await _purge_tombstones(ch, keys, table=table)
     full = len(rows) == rows_per_page
-    last = tuple(str(rows[-1][c]) for c in _KEY_COLUMNS) if full else None
+    last = tuple(str(rows[-1][c]) for c in key) if full else None
     return last, dropped
 
 
-# days a link's tombstone is kept before every version of its key is deleted
+# days a tombstone is kept before every version of its key is deleted
 TOMBSTONE_DAYS = 7
-_KEY_TUPLES = "Array(Tuple(String, String, String, String, String, UUID))"
-_ROW_TUPLES = "Array(Tuple(String, String, String, String, String, UUID, UInt64))"
-_FINAL = f"FROM {TABLE} FINAL"
 
 
-async def _purge_tombstones(ch: _CHClient, keys: list[tuple[Any, ...]]) -> None:
-    """Delete every version of those of `keys` whose newest row is a tombstone older
-    than `TOMBSTONE_DAYS`, up to that tombstone: the tombstone alone would bring the
-    versions under it back, and a row written since the read stays."""
+async def _purge_tombstones(ch: _CHClient, keys: list[tuple[Any, ...]], *, table: str) -> None:
+    """Delete every version of those of `keys` (rows of `table` by its sort key) whose
+    newest row is a tombstone older than `TOMBSTONE_DAYS`, up to that tombstone: the
+    tombstone alone would bring the versions under it back, and a row written since the
+    read stays."""
     if not keys:
         return
+    key = _SORT_KEY[table]
+    columns = ", ".join(key)
+    types = _key_types(key)
+    key_tuples = f"Array(Tuple({', '.join(types)}))"
+    row_tuples = f"Array(Tuple({', '.join(types)}, UInt64))"
     old = await query_all_sliced(
         ch,
-        f"SELECT {_KEY}, version {_FINAL} WHERE ({_KEY}) IN {{keys:{_KEY_TUPLES}}} "
-        "AND tombstoned_at < now() - INTERVAL {days:UInt32} DAY",
+        f"SELECT {columns}, version FROM {table} FINAL WHERE ({columns}) IN "
+        f"{{keys:{key_tuples}}} AND tombstoned_at < now() - INTERVAL {{days:UInt32}} DAY",
         {"keys": keys, "days": TOMBSTONE_DAYS},
         "keys",
     )
-    last = {tuple(r[c] for c in _KEY_COLUMNS): r["version"] for r in old}
+    last = {tuple(r[c] for c in key): r["version"] for r in old}
     rows = await query_all_sliced(
         ch,
-        f"SELECT {_KEY}, version FROM {TABLE} WHERE ({_KEY}) IN {{keys:{_KEY_TUPLES}}}",
+        f"SELECT {columns}, version FROM {table} WHERE ({columns}) IN {{keys:{key_tuples}}}",
         {"keys": list(last)},
         "keys",
     )
     under = [
-        (*key, r["version"])
-        for r in rows
-        if r["version"] <= last[key := tuple(r[c] for c in _KEY_COLUMNS)]
+        (*k, r["version"]) for r in rows if r["version"] <= last[k := tuple(r[c] for c in key)]
     ]
     for part in chunks(under):
         await ch.execute(
-            f"DELETE FROM {TABLE} WHERE ({_KEY}, version) IN {{rows:{_ROW_TUPLES}}} "
+            f"DELETE FROM {table} WHERE ({columns}, version) IN {{rows:{row_tuples}}} "
             "SETTINGS lightweight_deletes_sync = 2",
             params={"rows": part},
         )
 
 
-async def _drop_unlinkable(ch: _CHClient, by_org: dict[str, set[str]]) -> int:
-    """Delete the links older than this read of the memories in `by_org` that are
-    unlinkable: gone, tombstoned, or a raw tool observation (a key that starts `obs:`);
-    returns how many memories that was."""
+async def _drop_unlinkable(
+    ch: _CHClient, by_org: dict[str, set[str]], *, table: str = TABLE
+) -> int:
+    """Delete the rows of `table` (the links unless given) older than this read of the
+    memories in `by_org` that are unlinkable: gone, tombstoned, or a raw tool observation
+    (a key that starts `obs:`); returns how many memories that was."""
     dropped = 0
     for org, ids in by_org.items():
         before = time.time_ns()
@@ -252,7 +278,7 @@ async def _drop_unlinkable(ch: _CHClient, by_org: dict[str, set[str]]) -> int:
         unlinkable = sorted(ids - {str(r["mid"]) for r in linkable})
         for part in chunks(unlinkable):
             await ch.execute(
-                f"DELETE FROM {TABLE} WHERE org = {{org:String}} "
+                f"DELETE FROM {table} WHERE org = {{org:String}} "
                 "AND memory_id IN {ids:Array(UUID)} AND version < {before:UInt64} "
                 "SETTINGS lightweight_deletes_sync = 2",
                 params={"org": org, "ids": part, "before": before},
@@ -616,8 +642,8 @@ SELECT org, namespace, agent, user_id, session_id, memory_key, actor,
        toString(memory_id) AS mid, value, tags, files,
        toString(content_sha256) AS sha,
        CAST(status AS String) AS status, tombstoned_at,
-       pinned, lock_mode, lock_until, verified_by, verified_sha256, sensitivity,
-       valid_to, invalid_at, temporal_anchor
+       pinned, lock_mode, lock_until, verified_by, verified_sha256, verified_at,
+       sensitivity, updated_at, memory_type, valid_to, invalid_at, temporal_anchor
 FROM loom.memory FINAL
 """
 
@@ -768,17 +794,23 @@ async def _heads(
     ch: _CHClient, idents: list[tuple[str, ...]], code_namespaces: Sequence[str] | None = None
 ) -> list[dict[str, Any]]:
     """The head rows of `idents`; with `code_namespaces`, only of those that may name code:
-    tagged `repo:`, written in one of them, or linked (an untagged one loses its links)."""
+    tagged `repo:`, written in one of them, linked (an untagged one loses its links) or
+    holding PR and issue refs (one of no repository any more loses them). The refs are
+    read without FINAL: an extra head costs one extract."""
     if not idents:
         return []
     may_name_code = ""
     params: dict[str, Any] = {"ident": idents}
     if code_namespaces is not None:
+        identity = ", ".join(IDENTITY)
         may_name_code = (
             " AND (arrayExists(t -> startsWith(t, 'repo:'), tags) "
             "OR namespace IN {cns:Array(String)} "
             f"OR memory_id IN (SELECT memory_id FROM {TABLE} WHERE org IN {{orgs:Array(String)}} "
-            f"AND ({', '.join(IDENTITY)}) IN {{ident:{_IDENTS}}}))"
+            f"AND ({identity}) IN {{ident:{_IDENTS}}}) "
+            f"OR memory_id IN (SELECT memory_id FROM {REFS_TABLE} "
+            "WHERE org IN {orgs:Array(String)} AND tombstoned_at IS NULL "
+            f"AND ({identity}) IN {{ident:{_IDENTS}}}))"
         )
         params |= {"cns": list(code_namespaces), "orgs": sorted({i[0] for i in idents})}
     return await query_all_sliced(

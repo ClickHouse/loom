@@ -578,7 +578,9 @@ async def _clickgap_map_lesson_window(
 # first-version defaults: a pin, a review verdict and a char limit are
 # loom-side decisions the export knows nothing of. Every column the import does
 # not set at all (attestation, locks, conflict links, sensitivity, ...) is
-# carried forward too.
+# carried forward too. A rejection's reason is carried only over the text it
+# was given for: it can quote that text, and a redaction of the rejected
+# version reaches only the later versions that copy it.
 _CLICKGAP_LOOM_OWNED = frozenset({"pinned", "status", "char_limit"})
 
 
@@ -587,8 +589,10 @@ async def _clickgap_carry_forward(
 ) -> list[dict[str, Any]]:
     """A lesson already imported gets its new version through
     build_memory_version_row, so a re-run refreshes the lesson's own columns
-    and keeps every other one; a new lesson gets its first-version row
-    completed to every persisted column (build_first_version_row)."""
+    and keeps every other one but a rejection reason given for other text; a
+    new lesson gets its first-version row completed to every persisted column
+    (build_first_version_row)."""
+    from server.core.hashing import hash_text
     from server.memory.store import (
         build_first_version_row,
         build_memory_version_row,
@@ -604,6 +608,8 @@ async def _clickgap_carry_forward(
             out.append(build_first_version_row(r, now=w.now))
             continue
         overrides = {k: v for k, v in r.items() if k not in _CLICKGAP_LOOM_OWNED}
+        if hash_text(prior.content_sha256) != r["content_sha256"]:
+            overrides["rejection_reason"] = ""
         out.append(build_memory_version_row(prior, **overrides))
     return out
 

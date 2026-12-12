@@ -194,6 +194,7 @@ async def test_the_score_list_orders_and_serves_the_raised_counters(
         MemoryListInput(org=ORG, namespace=NS, agent="x", sort_by="score"),
         None,
         {"include_duplicates": False, "include_superseded": False, "include_proposed": False},
+        {"ref_states": None, "id_prefix": ""},
     )
     assert [e.memory_key for e in out.entries] == ["seeded", "used", "unused"]
     assert {
@@ -292,6 +293,7 @@ async def test_a_key_in_two_sessions_orders_by_the_memory_the_fold_wrote_last(
         MemoryListInput(org=ORG, namespace=NS, agent="z", session_id="s1", sort_by="score"),
         None,
         {"include_duplicates": False, "include_superseded": False, "include_proposed": False},
+        {"ref_states": None, "id_prefix": ""},
     )
     # Served at its totals, ranked at its write's counts.
     assert [(e.memory_key, e.recall_count) for e in out.entries] == [("j", 1), ("k", 2)]

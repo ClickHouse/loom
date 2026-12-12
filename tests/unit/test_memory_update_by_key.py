@@ -201,7 +201,9 @@ async def test_an_update_left_pending_still_follows_what_it_retired(
     async def _pending(*_: Any, **__: Any) -> Any:
         return pg_lease.PublicationPending()
 
-    async def _retires(org: str, existing: Any, value: str, ch: Any, policy: Any, follows: Any):
+    async def _retires(
+        org: str, existing: Any, value: str, tags: Any, ch: Any, policy: Any, follows: Any, **_: Any
+    ):
         follows.append(Follow("loser-id", _ID_A))
 
     monkeypatch.setattr(update_mod, "_land_revision", _pending)

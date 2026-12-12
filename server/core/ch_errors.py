@@ -34,6 +34,12 @@ WIDTH_MISMATCH_CODE = 190
 # A statement names a table or a database that does not exist.
 UNKNOWN_TABLE_CODE = 60
 UNKNOWN_DATABASE_CODE = 81
+# A read past its `max_rows_to_read`, `max_bytes_to_read` or `max_execution_time`.
+TOO_MANY_ROWS_CODE = 158
+TOO_MANY_BYTES_CODE = 307
+TIMEOUT_EXCEEDED_CODE = 159  # not a setting: ClickHouse's error code
+# The server, the user or the query ran out of memory (MEMORY_LIMIT_EXCEEDED).
+MEMORY_LIMIT_EXCEEDED_CODE = 241  # not a setting: ClickHouse's error code
 
 
 def is_transient_network_error(e: BaseException) -> bool:
@@ -92,7 +98,7 @@ def is_shared_memory_limit(e: BaseException) -> bool:
     share: a state that passes, not a refusal of this statement."""
     return (
         isinstance(e, DatabaseError)
-        and error_code(e) == 241
+        and error_code(e) == MEMORY_LIMIT_EXCEEDED_CODE
         and any(scope in str(e).lower() for scope in _SHARED_MEMORY)
     )
 

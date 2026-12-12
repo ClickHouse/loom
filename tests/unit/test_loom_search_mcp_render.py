@@ -16,6 +16,7 @@ import json
 import sys
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -28,6 +29,8 @@ from tests.unit.test_mcp_lean_results import PAYLOAD as _SEARCH
 
 FIXTURE = Path(__file__).with_name("fixtures") / "loom_search_mcp_answers.json"
 ORG = "acme"
+# The request id every call of the harness is bound to.
+REQUEST_ID = "5f0c2a1e-7b3d-4e9a-8c61-0d2f4a6b8c1e"
 
 _KNOWLEDGE = {
     "results": [
@@ -312,7 +315,7 @@ def _make_harness(monkeypatch: pytest.MonkeyPatch) -> Any:
     from server.memory.app.loom_search import handler as handler_mod
     from server.transport import mcp_outcome, mcp_runs, mcp_tools
 
-    state: dict[str, Any] = {"payload": "full", "asked": []}
+    state: dict[str, Any] = {"payload": "full", "asked": [], "ledger_ids": []}
 
     async def _sections(**kw: Any) -> dict[str, Any]:
         state["asked"].append({k: v for k, v in kw.items() if k != "tracker_plan"})
@@ -326,6 +329,9 @@ def _make_harness(monkeypatch: pytest.MonkeyPatch) -> Any:
 
     async def _allowed(*_a: Any, **_k: Any) -> None:
         return None
+
+    async def _rows(*_a: Any, **kw: Any) -> None:
+        state["ledger_ids"].append(kw["request_id"])
 
     async def _level(*_a: Any, **_k: Any) -> str:
         return "off"
@@ -354,7 +360,9 @@ def _make_harness(monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr("server.code.app.member_writes.authorize_op", _allowed)
     monkeypatch.setattr("server.auth.personal_namespace.ensure_personal_namespace_cached", _allowed)
     monkeypatch.setattr("server.identity.app.restricted_access.note_restricted_access", _allowed)
-    monkeypatch.setattr("server.transport.post_rows.post_handler_rows", _allowed)
+    monkeypatch.setattr("server.transport.post_rows.post_handler_rows", _rows)
+    # A call's request id is a fresh UUID; the recorded answers hold this one.
+    monkeypatch.setattr(mcp_call, "uuid", SimpleNamespace(uuid4=lambda: REQUEST_ID))
     monkeypatch.setattr("server.observability.capture_consent.resolve", _level)
     monkeypatch.setattr("server.observability.capture_consent.resolve_most_restrictive", _level)
     monkeypatch.setattr(ratelimit_mod, "get_limiter", lambda: _Limiter())
@@ -912,6 +920,145 @@ def test_the_lean_pack_keeps_the_line() -> None:
     # A pack that served no section is the line alone, with `memories` among the named.
     alone = {"rendered": line, "section_meta": {"memories": {"skipped": "reviewed_only"}}}
     assert lean_pack(alone) == {"rendered": line}
+
+
+_NOTE = "rerank: input_order_kept (ReadTimeout)"
+
+
+def _rendered(payload: dict[str, Any], request_id: str = REQUEST_ID) -> dict[str, Any]:
+    """The search tool's result for `payload`, as the transport renders it for a call
+    bound to `request_id`."""
+    from server.transport.mcp_outcome import _search_answer
+
+    call = SimpleNamespace(
+        arguments={"query": "q"}, rl_ns="alice", mcp_session_id="", request_id=request_id
+    )
+    result = SimpleNamespace(model_dump=lambda: copy.deepcopy(payload))
+    return _search_answer(call, result)  # type: ignore[arg-type]
+
+
+def test_a_search_that_found_nothing_usable_shows_its_request_id_in_the_text(harness: Any) -> None:
+    """Fails when the id is in the structure only, or is not the id the call was bound
+    to: the one its ledger and read record rows carry, which is what a report names."""
+    call, state = harness
+    result = call("s-none", {"query": "q"}, "empty")
+    (ledger_id,) = state["ledger_ids"]
+    assert ledger_id == REQUEST_ID
+    assert result["content"][0]["text"].splitlines()[-1] == f"Request id: {ledger_id}"
+    assert result["structuredContent"]["request_id"] == ledger_id
+    # After the line that says the answer is degraded, and with the id of its own call.
+    degraded = _rendered({**_payload("full"), "degraded": [_NOTE]}, "another-id")
+    assert degraded["content"][0]["text"].endswith(f"\nDegraded: {_NOTE}.\nRequest id: another-id")
+    assert degraded["structuredContent"]["request_id"] == "another-id"
+
+
+_HIT = {"memory_key": "k", "content_excerpt": "text"}
+_PASSAGE = {"source_uri": "loom://runbooks/freeze", "content": "text"}
+
+
+def _sections(memory: dict[str, Any], knowledge: Any = None, **top: Any) -> dict[str, Any]:
+    section = {"results": [_HIT], "abstain": False, "retrieval_risk": "medium", **memory}
+    return {"memory": section, "knowledge": knowledge or {"results": []}, **top}
+
+
+_ABSTAINS = {"abstain": True, "retrieval_risk": "abstain"}
+_FOUND = {"results": [_PASSAGE]}
+# (case, answer, whether the result shows the request id)
+_RULE: list[tuple[str, Any, bool]] = [
+    ("memory abstains, knowledge holds a hit", _sections(_ABSTAINS, _FOUND), False),
+    ("no memory hit, a knowledge hit", _sections({"results": []}, _FOUND), False),
+    ("neither section holds a hit", _sections({"results": []}), True),
+    ("memory abstains, no knowledge hit", _sections(_ABSTAINS), True),
+    (
+        "a failed knowledge leg holds no hit",
+        _sections({"results": []}, {"error": "knowledge leg timed out", "results": []}),
+        True,
+    ),
+    ("a high retrieval risk with hits", _sections({"retrieval_risk": "high"}, _FOUND), True),
+    ("a degraded entry with hits", _sections({}, _FOUND, degraded=[_NOTE]), True),
+    ("usable memory hits", _sections({}), False),
+    ("an empty degraded list", _sections({}, degraded=[]), False),
+    ("an answer that is no object", [], False),
+    ("a section that is no object", {"memory": "x", "knowledge": {}}, False),
+    (
+        "results that are no list",
+        {"memory": {"results": None}, "knowledge": {"results": []}, "degraded": [_NOTE]},
+        False,
+    ),
+    ("a missing section", {"memory": {"results": []}}, False),
+]
+
+
+@pytest.mark.parametrize(
+    ("answer", "shown"), [row[1:] for row in _RULE], ids=[row[0] for row in _RULE]
+)
+def test_the_request_id_rule(answer: Any, shown: bool) -> None:
+    """One case a row of the rule. Fails when a case flips: an answer with usable hits
+    would pay for an id, or one that found nothing would leave its caller no id to
+    report."""
+    from server.transport.mcp_outcome import found_nothing_usable
+
+    assert found_nothing_usable(answer) is shown
+
+
+def test_a_search_with_hits_is_unchanged() -> None:
+    """Fails when a byte of a usable result changes: it is the renderer's answer, with no
+    line and no key added."""
+    from server.transport import mcp_tools
+
+    payload = _payload("no_block")
+    plain = mcp_tools.search_answer(copy.deepcopy(payload), {"query": "q"}, "alice", "")
+    served = _rendered(payload)
+    assert json.dumps(served, default=str) == json.dumps(plain, default=str)
+    assert "Request id" not in served["content"][0]["text"]
+    assert "request_id" not in served["structuredContent"]
+
+
+def test_a_hundred_mixed_results_show_an_id_only_where_nothing_was_found() -> None:
+    """A hundred generated answers through the rule and the renderer. Fails when one
+    shows an id its hits do not call for, or lacks the id on either channel."""
+    import random
+
+    from server.transport.mcp_outcome import found_nothing_usable
+
+    rng = random.Random(1766)
+    shown = 0
+    for i in range(100):
+        memory_hits, knowledge_hits = rng.randrange(3), rng.randrange(3)
+        abstain = rng.random() < 0.3
+        risk = "abstain" if abstain else rng.choice(["low", "medium", "high"])
+        notes = [_NOTE] if rng.random() < 0.2 else []
+        payload = {
+            "memory": {
+                "results": [
+                    {"memory_key": f"k{n}", "content_excerpt": "text"} for n in range(memory_hits)
+                ],
+                "abstain": abstain,
+                "retrieval_risk": risk,
+            },
+            "knowledge": {"results": [dict(_PASSAGE) for _ in range(knowledge_hits)]},
+            "profile": {"results": []},
+            "conversations": {"results": []},
+            **({"degraded": notes} if notes else {}),
+        }
+        # The rule, stated apart from the function under test.
+        if notes or risk == "high":
+            expected = True
+        elif knowledge_hits:
+            expected = False
+        else:
+            expected = abstain or memory_hits == 0
+        request_id = f"request-{i}"
+        answer = _rendered(payload, request_id)
+        text, structured = answer["content"][0]["text"], answer["structuredContent"]
+        assert found_nothing_usable(structured) is expected, payload
+        assert text.endswith(f"\nRequest id: {request_id}") is expected, payload
+        assert ("Request id:" in text) is expected, payload
+        assert (structured.get("request_id") == request_id) is expected, payload
+        assert ("request_id" in structured) is expected, payload
+        shown += expected
+    # Both outcomes are among the hundred.
+    assert 20 < shown < 80
 
 
 if __name__ == "__main__" and "--write" in sys.argv:

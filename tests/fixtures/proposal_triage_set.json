@@ -2,7 +2,7 @@
   "about": "A labelled set of pending proposals. Each case holds one key, the writes that put it in the queue, the decision a script sends for it and the code that decision answers. The set is decided over HTTP with no model. It counts calls and undecided keys; it does not measure a reviewer's time.",
   "fields": {
     "seed": "writes made before the plan is read: a proposal of the case's key (`propose`, filed under a user when the step carries `user_id`), a fact under another key (`set`), a deletion (`delete`), a required regression suite that covers the case's key (`require`, the suite's name), graded runs that relied on the case's key (`graded`, the grade, with `runs`, their number, under no user) or a fact under another key and no user that the case's proposal is recorded as contradicting (`conflict`, the fact's key, with its `value`), by the writer as `release-bot` unless `as` and `agent` say otherwise",
-    "needs": "what the case's seed asks of the server; a case whose need is not met is left out and named. `clickhouse_conflict_write`: the conflict is recorded by a ClickHouse write, which the rows of the Postgres memory authority lack",
+    "needs": "what the case's seed asks of the server; a case whose need is not met is left out and named. `clickhouse_conflict_write`: the conflict is recorded by a ClickHouse write, which the rows of the Postgres memory authority lack; `no_sign_in`: a server without sign-in, where every namespace is the caller's own",
     "listed": "for a person, what that person's `memory.proposals` answer serves for the case's proposal when the plan is read: `advice`, `reasons` (the codes of `advice_reasons`, in order) and, where the case states them, `ready`, `graded_passes`, `conflict_with` (the literal `[]`, or `some` for a list that is not empty) and `checks` (`null`)",
     "after_plan": "writes made between the plan and the decision",
     "by": "who sends the decision",
@@ -133,14 +133,25 @@
     },
     {
       "key": "release_freeze",
-      "about": "A service-account acceptance: the call is refused whole and names no key.",
+      "about": "A service-account acceptance on a server without sign-in, where every namespace is the caller's own: no person reviewed it and the account wrote no session memory under the key, so the key is left as it is. Where sign-in is on, the call is refused whole.",
       "seed": [{ "propose": "Releases freeze on the last Friday of the quarter" }],
+      "needs": "no_sign_in",
       "decision": "accept",
       "by": "triage_bot",
       "hash": "read",
-      "http": 403,
-      "code": "AUTH_INSUFFICIENT",
-      "replayed": "AUTH_INSUFFICIENT",
+      "code": "not_writer",
+      "replayed": "not_writer",
+      "pending": 1
+    },
+    {
+      "key": "retro_room",
+      "about": "A reopen of a proposal that is still pending: only a rejected proposal reopens.",
+      "seed": [{ "propose": "Retrospectives meet in room 4B" }],
+      "decision": "reopen",
+      "by": "reviewer",
+      "hash": "listed",
+      "code": "not_rejected",
+      "replayed": "not_rejected",
       "pending": 1
     },
     {

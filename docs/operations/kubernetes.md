@@ -230,6 +230,9 @@ release notes ask for every pod at once (state that moves between builds), add
 `--set strategy.rollingUpdate.maxSurge=100%`, and set it back on the next upgrade:
 `--reuse-values` keeps it.
 
+The upgrade to the first release after 1.4 does not roll: every pod stops before the new
+ones start ([the full stop from 1.4](./upgrades.md#the-full-stop-from-14)).
+
 A stopping pod answers not-ready and keeps serving for `shutdown.readyDelaySeconds`
 (15 s) while the Service and the balancer drop it. uvicorn then waits up to
 `shutdown.gracefulSeconds` (30 s, the longest `task.pull` wait) for requests in flight,

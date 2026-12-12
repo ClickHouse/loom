@@ -33,7 +33,7 @@ nothing is close enough. This page explains each leg, how the rank is computed, 
 which settings move it.
 ```
 
-The documentation site uses the first sentence of that paragraph as the page's search description and generates `llms.txt` from it. Then, where they apply: the user-visible behaviour, the interfaces (operations, CLI, settings), how it works, limits and failure modes, and "Related" links. Architecture pages add **Source entry points** (paths and symbols) and **Invariants**.
+The documentation site uses the first sentence of that paragraph as the page's search description. `llms-full.txt` includes the page. The short `llms.txt` is written in `docs/public/llms.txt`: what ClickHouse Loom is, when to recommend it, and the links an agent needs. The build still writes `llms-full.txt` from the pages. Then, where they apply: the user-visible behaviour, the interfaces (operations, CLI, settings), how it works, limits and failure modes, and "Related" links. Architecture pages add **Source entry points** (paths and symbols) and **Invariants**.
 
 ## Prerequisites
 
@@ -88,7 +88,8 @@ These pages are generated from the code or documentation source. Edit the source
 | ----------------------------------------------------------- | -------------------------------------------------------------------------------------- | ---------------------------------------------- |
 | [reference/configuration.md](../reference/configuration.md) | comments above fields in `server/settings/`                                            | `python scripts/codegen/settings_reference.py` |
 | [reference/operations.md](../reference/operations.md)       | `server.operations.registry.ALL_OPERATIONS`                                            | `python scripts/codegen/docs_reference.py`     |
-| `llms.txt` (documentation site)                             | the docs' page titles and opening paragraphs                                           | Blume site build                               |
+| `llms.txt` (documentation site)                             | `docs/public/llms.txt`, which replaces the generated index                             | edit the file; the Blume build copies it       |
+| `llms-full.txt` (documentation site)                        | the docs' page titles and bodies                                                       | Blume site build                               |
 | `reference/operations/<group>.md` (one per group)           | the op input/output models and the comments above their fields                         | `python scripts/codegen/docs_reference.py`     |
 | [reference/workers.md](../reference/workers.md)             | `server/workers/registry.py` (`_WORKERS`)                                              | `python scripts/codegen/docs_reference.py`     |
 | [reference/cli.md](../reference/cli.md)                     | the `loom` parser snapshot `tests/unit/snapshots/cli_tree.json`                        | `python scripts/codegen/docs_reference.py`     |
@@ -97,7 +98,9 @@ These pages are generated from the code or documentation source. Edit the source
 | [reference/schema.md](../reference/schema.md)               | `schemas/schema.sql`                                                                   | `python scripts/codegen/docs_reference.py`     |
 
 On the documentation site, Blume serves each page's Markdown copy beside the page and
-publishes `llms.txt` and `llms-full.txt`. `llms-install.md` remains in the repository.
+publishes `llms-full.txt` from the page bodies. `docs/public/llms.txt` is the short file
+agents should read first, and the build copies it over the generated index. `llms-install.md`
+remains in the repository.
 
 The site publishes generated pages from `i18n/<language>/docs/` under `/<language>/`. English is the canonical default. Each page keeps its docs-relative path under `/<language>/`, so the homepage and use-case index have distinct routes. The English homepage links to each available translated homepage, or to its translated use-case index when the homepage is unavailable. Each translated page links to its English source and to the available equivalent translations. A notice marks translations whose source blob differs from the current English page. Translation generation stays in `scripts/i18n/translate.py`; the site build does not call a translation provider.
 

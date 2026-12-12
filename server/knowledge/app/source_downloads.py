@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import time
 from collections.abc import AsyncIterator, Iterator
 from contextlib import AsyncExitStack, contextmanager
 from dataclasses import dataclass
@@ -55,13 +54,13 @@ def download_request(org: str, namespace: str) -> Iterator[None]:
         "impersonated_by": auth.impersonated_by if auth is not None else "",
         "transport": "http",
     }
-    began = time.perf_counter()
+    began = request_work.request_began()
     with required_call_exit(**metadata, run_id=""):
         yield
         if request_work.mirror_marked():
             emit_agent_event(
                 **metadata,
-                latency_ms=int((time.perf_counter() - began) * 1000),
+                latency_ms=request_work.ms_since(began),
                 success=True,
                 error_code="",
             )

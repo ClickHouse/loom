@@ -73,6 +73,16 @@ def test_decide_links_marks_the_older_side() -> None:
     assert links[0].older_id == "n1" and links[0].newer_id == "p2"
 
 
+def test_decide_links_retires_no_row_behind_an_undecided_peer() -> None:
+    # A backdated decided row is the older side of a later-dated idea: it is not retired.
+    idea = {**_peer("p2", "k2", NEW, "2023-05-30"), "undecided": True}
+    assert vu.decide_links("n1", "k", OLD, "2023-05-23", [idea]) == []
+    # An older idea still retires behind the decided row.
+    idea = {**_peer("p1", "k1", OLD, "2023-05-23"), "undecided": True}
+    links = vu.decide_links("n1", "k", NEW, "2023-05-30", [idea])
+    assert [(ln.older_id, ln.newer_id) for ln in links] == [("p1", "n1")]
+
+
 def test_decide_links_links_every_older_peer() -> None:
     peers = [
         _peer("p1", "k1", "User's personal best for 5k is 25 minutes", "2023-05-23"),
@@ -344,3 +354,43 @@ async def test_set_from_messages_starts_its_link_count_at_zero(
     )
     assert hm.last_value_updates_linked.get() == 0
     assert hm.detect_updates_override.get() is True
+
+
+async def test_undecided_row_supersedes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    # An undecided row disputes nothing: value-update linking never retires an older
+    # neighbour behind it, while a decided row of the same batch is still linked.
+    from types import SimpleNamespace
+
+    from server.memory.app import bulk_set, key_supersession
+    from server.memory.app.bulk_rows import _BulkWriteState
+
+    linked: list[list[str]] = []
+
+    async def link(*, rows: list[dict[str, Any]], **_: Any) -> Any:
+        linked.append([r["memory_key"] for r in rows])
+        return SimpleNamespace(links=[], follow_links=[])
+
+    async def supersede(**_: Any) -> int:
+        return 0
+
+    monkeypatch.setattr(vu, "link_value_updates", link)
+    monkeypatch.setattr(key_supersession, "supersede_same_key_rows", supersede)
+    state = _BulkWriteState()
+    coding = "source:claude-code"
+    state.memory_rows = [
+        {
+            "memory_key": "ci_cache",
+            "memory_type": "preference",
+            "tags": [coding, "source_role:assistant"],
+            "version": 1,
+        },
+        {
+            "memory_key": "package_manager",
+            "memory_type": "preference",
+            "tags": [coding, "source_role:user"],
+            "version": 1,
+        },
+    ]
+    write = SimpleNamespace(org="o", namespace="ns", agent="a", detect_updates=True)
+    await bulk_set._bulk_post_insert_links(None, write, state, [])  # type: ignore[arg-type]
+    assert linked == [["package_manager"]]

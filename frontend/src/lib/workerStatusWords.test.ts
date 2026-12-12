@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { workerAccountStatusWords, workerStatusWords } from "./workerStatusWords";
+import { workerAccountStatusWords, workerCapabilityStatusWords, workerStatusWords } from "./workerStatusWords";
 
 describe("workerStatusWords", () => {
   // Fails when a status loses its sentence, or when an unknown word is dropped or
@@ -29,5 +29,21 @@ describe("workerStatusWords", () => {
     expect(workerAccountStatusWords("unavailable")).toBe("The source worker is unavailable");
     expect(workerAccountStatusWords("quarantined")).toBe("quarantined");
     expect(workerAccountStatusWords("toString")).toBe("toString");
+  });
+
+  // Fails when a refused read of what a server supports is blamed on the source, when an
+  // answer that could not be read names a selected resource, when a read only the person
+  // repeats is said to be tried again, or when the other words lose their sentences.
+  it("a capabilities answer's refusal is worded for the account, and any other word as a status", () => {
+    expect(workerCapabilityStatusWords("denied")).toBe("Not available for this account");
+    expect(workerCapabilityStatusWords("unsupported")).toBe("This server's answer could not be read.");
+    expect(workerCapabilityStatusWords("reconnect")).toBe(
+      "Needs reconnecting: disconnect, then connect your account again.",
+    );
+    expect(workerCapabilityStatusWords("unavailable")).toBe("The source worker is unavailable");
+    expect(workerCapabilityStatusWords("overloaded")).toBe("The source worker is busy: try again.");
+    expect(workerCapabilityStatusWords("timeout")).toBe("The source worker did not answer in time");
+    expect(workerCapabilityStatusWords("quarantined")).toBe("quarantined");
+    expect(workerCapabilityStatusWords("toString")).toBe("toString");
   });
 });

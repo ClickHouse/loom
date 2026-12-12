@@ -1,4 +1,4 @@
-"""In-process LRU cache for embedding results, with lazy TTL eviction.
+"""In-process LRU cache for embedding results, each kept `embedding_cache_ttl_s`.
 
 Keyed by (org, model, normalized_text): one org never shares an entry, an
 in-flight call or a shared-tier row with another, since a fast answer would
@@ -13,12 +13,11 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import hashlib
-import time
-from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 
 from server.core.background import TaskSet
 from server.core.errors import ModelCallRefused
+from server.core.ttl_cache import TtlCache
 from server.embedding.normalize import normalize_whitespace, query_text
 from server.llm import customer
 from server.observability.genai import request_org
@@ -51,37 +50,33 @@ def batch_key(model: str, text: str, org: str) -> str:
     return hashlib.sha1(raw).hexdigest()
 
 
-class _LRU:
-    def __init__(self, max_size: int, ttl_s: float) -> None:
-        self.max_size = max_size
-        self.ttl_s = ttl_s
-        self._store: OrderedDict[str, tuple[float, list[float]]] = OrderedDict()
-        self.hits = 0
-        self.misses = 0
-
-    def get(self, key: str) -> list[float] | None:
-        entry = self._store.get(key)
-        if entry is None:
-            self.misses += 1
-            return None
-        expires_at, vec = entry
-        if expires_at < time.monotonic():
-            del self._store[key]
-            self.misses += 1
-            return None
-        self._store.move_to_end(key)
-        self.hits += 1
-        return vec
-
-    def put(self, key: str, vec: list[float]) -> None:
-        if key in self._store:
-            self._store.move_to_end(key)
-        self._store[key] = (time.monotonic() + self.ttl_s, vec)
-        while len(self._store) > self.max_size:
-            self._store.popitem(last=False)
+# key -> vector, sized by its own setting (0 keeps nothing), with this process's hits and
+# misses beside it.
+_cache: TtlCache[str, list[float]] = TtlCache(
+    lambda: settings.embedding_cache_ttl_s,
+    name="embedding.vectors",
+    maxsize=lambda: settings.embedding_cache_size,
+)
+hits = 0
+misses = 0
 
 
-_cache = _LRU(max_size=settings.embedding_cache_size, ttl_s=settings.embedding_cache_ttl_s)
+def lookup(key: str) -> list[float] | None:
+    """The vector kept under `key`, counted as a hit or a miss."""
+    global hits, misses
+    vec = _cache.get(key)
+    if vec is None:
+        misses += 1
+    else:
+        hits += 1
+    return vec
+
+
+def keep(key: str, vec: list[float]) -> None:
+    """Keep `vec` under `key`, unless `embedding_cache_size` is 0."""
+    if settings.embedding_cache_size > 0:
+        _cache.put(key, vec)
+
 
 # key -> the future of the provider call embedding that text right now.
 _INFLIGHT: dict[str, asyncio.Future[list[float]]] = {}
@@ -114,7 +109,7 @@ async def cached_embed(
         _last_tier.set("miss")
         return await fetch(query_text(text)), False
     k = _key(model, text, org)
-    hit = _cache.get(k)
+    hit = lookup(k)
     if hit is not None:
         _last_tier.set("process")
         return hit, True
@@ -169,12 +164,12 @@ async def _embed_uncached(
 ) -> tuple[list[float], bool]:
     shared = await _shared_get(model, k, text, dim)
     if shared is not None:
-        _cache.put(k, shared)
+        keep(k, shared)
         _last_tier.set("shared")
         return shared, True
     # The provider embeds the text the key hashes.
     vec = await fetch(query_text(text))
-    _cache.put(k, vec)
+    keep(k, vec)
     _last_tier.set("miss")
     _shared_put(model, k, text, vec, org)
     return vec, False
@@ -270,14 +265,14 @@ def clear_for_model_transition() -> None:
     """Only under drained admission: model labels can hide changed endpoints."""
     if any(not future.done() for future in _INFLIGHT.values()):
         raise RuntimeError("Embedding calls have not drained")
-    _cache._store.clear()
+    _cache.clear()
 
 
 def stats() -> dict[str, int]:
     return {
-        "size": len(_cache._store),
-        "hits": _cache.hits,
-        "misses": _cache.misses,
+        "size": len(_cache),
+        "hits": hits,
+        "misses": misses,
         "shared_hits": shared_hits,
         "shared_misses": shared_misses,
         "shared_errors": shared_errors,

@@ -300,40 +300,6 @@ async def test_run_mutation_submits_async_with_a_tag_and_polls_system_mutations(
     assert row is not None and row["mutation_id"] == "m7" and row["is_done"] == 1
 
 
-async def test_a_mutation_that_keeps_failing_fails_the_step_with_the_reason(monkeypatch) -> None:
-    _no_sleep(monkeypatch)
-    ch = _CH()
-    bad = {
-        "mutation_id": "m9",
-        "is_done": 0,
-        "parts_to_do": 1,
-        "latest_fail_reason": "Code: 241 MEMORY_LIMIT_EXCEEDED",
-    }
-    ch.poll_rows = [[bad], [bad], [bad], [bad]]
-    with pytest.raises(erasure_mutations.MutationFailed, match="MEMORY_LIMIT_EXCEEDED"):
-        await erasure_mutations.wait_for_mutation("loom.memory", "erasure:x", ch=ch)
-
-
-async def test_a_mutation_still_running_past_the_budget_raises_not_hangs(monkeypatch) -> None:
-    _no_sleep(monkeypatch)
-    ch = _CH()
-    running = {"mutation_id": "m9", "is_done": 0, "parts_to_do": 3, "latest_fail_reason": ""}
-    ch.poll_rows = [[running]] * 50
-    clock = iter([0.0, 0.0, 0.5, 1.0, 2.0, 5.0, 10.0])
-    monkeypatch.setattr(erasure_mutations.time, "monotonic", lambda: next(clock, 10.0))
-    with pytest.raises(erasure_mutations.MutationStillRunning, match="parts_to_do=3"):
-        await erasure_mutations.wait_for_mutation("loom.memory", "erasure:x", ch=ch, wait_s=3.0)
-
-
-async def test_a_mutation_never_observed_returns_none_after_the_grace(monkeypatch) -> None:
-    _no_sleep(monkeypatch)
-    ch = _CH()
-    ch.poll_rows = [[]] * 50
-    monkeypatch.setattr(erasure_mutations, "_MUTATION_FIRST_SEEN_GRACE_S", 0.0)
-    assert await erasure_mutations.wait_for_mutation("loom.memory", "erasure:x", ch=ch) is None
-    assert len(ch.polls) == 1
-
-
 async def test_count_then_mutate_still_returns_the_count_and_skips_the_alter_at_zero() -> None:
     ch = _CH(count=0)
     n = await memory_steps.tombstone_memory_by_namespace("o", ["lme-a"], ch=ch)

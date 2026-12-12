@@ -203,7 +203,7 @@ async def test_a_high_row_re_set_with_fewer_entities_ends_the_dropped_ones(ch, o
     else:
         new = value if how == "same value" else value + "."
         await _high_set(org, "s1", "contact", new, **narrowed)
-    assert await _open_edge_pairs(ch, org) == {("alice smith", "bob jone")}
+    assert await _open_edge_pairs(ch, org) == {("alice smith", "bob jones")}
 
 
 async def test_a_relabel_to_high_closes_mined_facts_and_keeps_declared_edges(ch, org) -> None:
@@ -1066,7 +1066,7 @@ async def test_a_bulk_making_hundreds_of_rows_high_drops_every_mined_link(
     execute = type(ch).execute
 
     async def counted(self: Any, sql: str, *args: Any, **kwargs: Any) -> Any:
-        if "DELETE FROM loom.entity_edge_rows" in sql:
+        if "ALTER TABLE loom.entity_edge_rows DELETE" in sql:
             deletes.append(sql)
         return await execute(self, sql, *args, **kwargs)
 

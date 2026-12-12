@@ -9,6 +9,7 @@ import contextlib
 import dataclasses
 import json
 import os
+import time
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -16,7 +17,8 @@ from typing import Any
 import httpx
 import pytest
 
-from tests.integration._resources import unique_org
+from tests.integration._resources import past_rate_limit, past_rate_limit_sync, unique_org
+from tests.integration._sources import seed_source
 
 WORKER = "sa:fleet:scout"
 HOME = "fleet-scout"
@@ -671,3 +673,458 @@ def test_an_erasure_during_a_turn_ends_it_and_leaves_no_row(
         ).result_rows[0][0]
         assert left == 0, table
     assert put(1000).status_code == 409
+
+
+ASSIGN = "knowledge.source.worker_assign"
+PREVIEW = "knowledge.source.worker_assign_preview"
+LOCK_TABLE = "loom._migration_lock"
+
+
+def _send(
+    base: str, token: str, op: str, body: dict[str, Any], request_id: str = "", key: str = ""
+) -> httpx.Response:
+    """The answer to one call, sent again past a rate limit's refusal. `request_id` is
+    the id the server tags the call's statements with; `key` is an idempotency key."""
+    headers = {"Authorization": f"Bearer {token}"}
+    if request_id:
+        headers["X-Request-Id"] = request_id
+    if key:
+        headers["Idempotency-Key"] = key
+    return past_rate_limit_sync(
+        lambda: httpx.post(f"{base}/v1/{op}", json=body, headers=headers, timeout=30)
+    )
+
+
+def _written(ch_client: Any, org: str) -> dict[str, list[tuple[Any, ...]]]:
+    """What a call on a source of `org`'s home can leave behind: the registry rows with
+    their versions, the sync state rows, the audit rows and the org's replay rows."""
+    scope = "org = {org:String} AND namespace = {ns:String}"
+    reads = {
+        "registry": "SELECT name, version, active, items_json, config_json "
+        f"FROM loom.knowledge_sources FINAL WHERE {scope}",
+        "state": "SELECT state_key, state_value, detail, updated_at "
+        f"FROM loom.code_index_state FINAL WHERE {scope}",
+        "audit": f"SELECT event_type, request_id FROM loom.audit_log WHERE {scope}",
+    }
+    at = {"org": org, "ns": HOME}
+    out = {
+        table: sorted(ch_client.query(sql, parameters=at).result_rows)
+        for table, sql in reads.items()
+    }
+    out["replay"] = sorted(
+        ch_client.query(
+            "SELECT operation FROM loom.idempotency FINAL WHERE org = {org:String}",
+            parameters={"org": org},
+        ).result_rows
+    )
+    return out
+
+
+def _statements(ch_client: Any, op: str, request_id: str) -> list[tuple[str, list[str]]]:
+    """Each statement the server ran for the calls of `op` whose request id starts with
+    `request_id`, as (kind, tables), from the query log."""
+    ch_client.command("SYSTEM FLUSH LOGS query_log")
+    rows = ch_client.query(
+        "SELECT query_kind, tables FROM system.query_log WHERE type = 'QueryFinish' "
+        "AND startsWith(log_comment, {tag:String}) ORDER BY event_time_microseconds",
+        parameters={"tag": f"{op} {request_id}"},
+    ).result_rows
+    return [(str(kind), [str(t) for t in tables]) for kind, tables in rows]
+
+
+def _inserts(statements: list[tuple[str, list[str]]], table: str) -> int:
+    """How many of the statements insert into `table`."""
+    return sum(1 for kind, tables in statements if kind == "Insert" and table in tables)
+
+
+def test_a_preview_writes_no_row_no_state_and_no_audit_entry(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when a preview of a new source or of a change writes a registry version, a
+    sync state row, an audit row or a replay row, or takes the namespace's sources
+    lease. The assignment and a keyed request beside it show that each of those tables
+    takes a row from this caller, and that the query log shows a lease being taken."""
+    org = worker_source_org(unique_org("assigned-preview-rows"))
+    _agent_home(ch_client, org)
+    host = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
+    run = uuid.uuid4().hex[:8]
+    body = _assignment(org)
+
+    empty = _written(ch_client, org)
+    assert empty == {"registry": [], "state": [], "audit": [], "replay": []}
+    new = _send(control_plane_url, host, PREVIEW, body, f"pv-{run}-new", key=f"k-{run}-new")
+    assert new.status_code == 200, new.text[:300]
+    assert (new.json()["created"], new.json()["changed"]) == (True, True)
+    assert _written(ch_client, org) == empty
+
+    # The same caller's assignment and a keyed request write to each of the four.
+    made = _send(control_plane_url, host, ASSIGN, body, f"as-{run}", key=f"k-{run}-assign")
+    assert made.status_code == 200, made.text[:300]
+    request = {"org": org, "namespace": HOME, "name": "notes", "full": False}
+    asked = _send(
+        control_plane_url, host, "knowledge.source.sync_now", request, key=f"k-{run}-sync"
+    )
+    assert asked.status_code == 200, asked.text[:300]
+    stored = _written(ch_client, org)
+    assert [row[0] for row in stored["registry"]] == ["notes"]
+    assert stored["state"] and stored["replay"] == [("knowledge.source.sync_now",)]
+    assert (ASSIGN, f"as-{run}") in stored["audit"]
+
+    change = {**body, "items": [{"id": "page-0"}, {"id": "page-9"}]}
+    for n in range(2):
+        # The second call repeats the first one's key: a replayed answer would be a row.
+        seen = _send(
+            control_plane_url, host, PREVIEW, change, f"pv-{run}-change-{n}", key=f"k-{run}-change"
+        )
+        assert seen.status_code == 200, seen.text[:300]
+        assert (seen.json()["created"], seen.json()["changed"]) == (False, True)
+    assert _written(ch_client, org) == stored
+
+    # Every statement of the three previews is a read, and none names the lease table;
+    # the assignment's statements do, so a preview that took the lease would show here.
+    previews = _statements(ch_client, PREVIEW, f"pv-{run}-")
+    assert previews and {kind for kind, _tables in previews} == {"Select"}, previews
+    assert not [tables for _kind, tables in previews if LOCK_TABLE in tables]
+    assigned = _statements(ch_client, ASSIGN, f"as-{run}")
+    assert _inserts(assigned, LOCK_TABLE) == 1, assigned
+    assert _inserts(assigned, "loom.knowledge_sources") == 1, assigned
+
+
+@pytest.mark.parametrize(
+    ("selection", "items"),
+    [("selected", ["page-0", "page-1", "page-2"]), ("listed", ["space-1"])],
+)
+def test_a_preview_answers_the_rule_the_stored_source_then_shows(
+    control_plane_url: str,
+    mint_test_token: Any,
+    ch_client: Any,
+    worker_source_org: Any,
+    selection: str,
+    items: list[str],
+) -> None:
+    """Fails when the previewed rule differs from the rule `knowledge.source.inspect`
+    answers once the source is assigned, or when one of the three plain fields
+    disagrees with that rule and the items the source then shows."""
+    org = worker_source_org(unique_org("assigned-preview-rule"))
+    _agent_home(ch_client, org)
+    host = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
+    body = {**_assignment(org), "selection": selection, "items": [{"id": i} for i in items]}
+    seen = _send(control_plane_url, host, PREVIEW, body)
+    assert seen.status_code == 200, seen.text[:300]
+    preview = seen.json()
+    made = _send(control_plane_url, host, ASSIGN, body)
+    assert made.status_code == 200, made.text[:300]
+    named = {"org": org, "namespace": HOME, "name": "notes"}
+    shown = _send(control_plane_url, host, "knowledge.source.inspect", named).json()
+
+    rule = shown["access_rule"]
+    assert preview["access_rule"] == rule
+    assert rule["reader_policy"] == "collection_wide"
+    assert preview["stores_copy"] is rule["stores_copy"] is True
+    assert preview["includes_later_matches"] is rule["later_matches"] is (selection == "listed")
+    assert preview["item_count"] == len(shown["items"]) == len(items)
+    assert preview["name"] == shown["name"] == "notes"
+
+
+def test_a_preview_of_a_change_says_what_would_change(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when a preview of a new source names an id, when a preview of a changed
+    item list does not say a row would be written, or when the stored assignment sent
+    again reads as a change."""
+    org = worker_source_org(unique_org("assigned-preview-change"))
+    _agent_home(ch_client, org)
+    host = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
+    body = _assignment(org)
+
+    def preview(sent: dict[str, Any]) -> tuple[Any, ...]:
+        seen = _send(control_plane_url, host, PREVIEW, sent)
+        assert seen.status_code == 200, seen.text[:300]
+        out = seen.json()
+        return out["name"], out["source_id"], out["created"], out["changed"], out["item_count"]
+
+    # The name is answered as the assignment stores it.
+    assert preview({**body, "name": " Notes "}) == ("notes", "", True, True, 3)
+    made = _send(control_plane_url, host, ASSIGN, body)
+    assert made.status_code == 200, made.text[:300]
+    source_id = made.json()["source_id"]
+    fewer = {**body, "items": [{"id": "page-0"}]}
+    assert preview(fewer) == ("notes", source_id, False, True, 1)
+    assert preview(body) == ("notes", source_id, False, False, 3)
+    # The preview of the change wrote none of it: the assignment still finds it to make.
+    changed = _send(control_plane_url, host, ASSIGN, fewer).json()
+    assert (changed["source_id"], changed["created"], changed["changed"]) == (
+        source_id,
+        False,
+        True,
+    )
+
+
+def test_the_assignment_answer_is_unchanged(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when the assignment's answer gains one of the preview's fields."""
+    org = worker_source_org(unique_org("assigned-answer"))
+    _agent_home(ch_client, org)
+    host = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
+    for created in (True, False):
+        made = _send(control_plane_url, host, ASSIGN, _assignment(org))
+        assert made.status_code == 200, made.text[:300]
+        answer = made.json()
+        assert set(answer) == {"name", "source_id", "created", "changed"}
+        assert (answer["name"], answer["created"], answer["changed"]) == ("notes", created, created)
+
+
+@dataclasses.dataclass
+class _Stage:
+    """One refusal's own org, with what its case needs to set the refusal up."""
+
+    base: str
+    mint: Any
+    ch: Any
+    org: str
+
+    def token(self, subject: str = HOST, role: str = "admin", **claims: Any) -> str:
+        return str(
+            self.mint(org=self.org, namespaces=[HOME], roles=[role], subject=subject, **claims)
+        )
+
+    def body(self, **changes: Any) -> dict[str, Any]:
+        return {**_assignment(self.org), **changes}
+
+    def assign(self) -> None:
+        made = _send(self.base, self.token(), ASSIGN, self.body())
+        assert made.status_code == 200, made.text[:300]
+
+
+def _lent(stage: _Stage) -> tuple[str, dict[str, Any]]:
+    stage.ch.insert(
+        "loom.namespace_grants",
+        [[stage.org, HOME, "sa:fleet:mate", "viewer", WORKER, 1]],
+        column_names=["org", "namespace", "subject", "role", "granted_by", "version"],
+    )
+    return stage.token(), stage.body()
+
+
+def _managed(stage: _Stage) -> tuple[str, dict[str, Any]]:
+    stage.assign()
+    return stage.token(subject="other-admin"), stage.body(generation=2)
+
+
+def _replaced(stage: _Stage) -> tuple[str, dict[str, Any]]:
+    stage.assign()
+    return stage.token(), stage.body(ref="notes-2")
+
+
+def _native(stage: _Stage) -> tuple[str, dict[str, Any]]:
+    seed_source(stage.ch, stage.org, HOME, name="notes")
+    return stage.token(), stage.body()
+
+
+def _full(stage: _Stage) -> tuple[str, dict[str, Any]]:
+    from server.settings import settings
+
+    for n in range(settings.knowledge_sources_max_per_namespace):
+        seed_source(stage.ch, stage.org, HOME, name=f"decks-{n}")
+    return stage.token(), stage.body()
+
+
+def _retiring(stage: _Stage) -> tuple[str, dict[str, Any]]:
+    stage.assign()
+    remove = {"org": stage.org, "namespace": HOME, "name": "notes", "confirm": "notes"}
+    removed = _send(stage.base, stage.token(), "knowledge.source.remove", remove)
+    assert removed.status_code == 200, removed.text[:300]
+    return stage.token(), stage.body()
+
+
+def _erasing(stage: _Stage) -> tuple[str, dict[str, Any]]:
+    stage.ch.insert(
+        "loom.erasure_requests",
+        [[uuid.uuid4(), stage.org, "namespace", HOME, "test", "in_progress", "", time.time_ns()]],
+        column_names=[
+            "id",
+            "org",
+            "scope_type",
+            "scope_value",
+            "requester",
+            "status",
+            "failure_reason",
+            "version",
+        ],
+    )
+    return stage.token(), stage.body()
+
+
+# Each refusal of the assignment: its status, its code, and what sets it up and answers
+# the token and the body both operations are then sent.
+_REFUSALS: dict[str, tuple[int, str, Any]] = {
+    "a writer": (403, "AUTH_INSUFFICIENT", lambda s: (s.token(role="writer"), s.body())),
+    "a token bounded below the namespace": (
+        403,
+        "AUTH_INSUFFICIENT",
+        lambda s: (s.token(read_user_id="dana"), s.body()),
+    ),
+    "the worker subject itself": (
+        403,
+        "SOURCE_WORKER_SELF_ASSIGNED",
+        lambda s: (s.token(subject=WORKER), s.body()),
+    ),
+    "an agent's subject outside its own namespace": (
+        422,
+        "SOURCE_WORKER_NAMESPACE",
+        lambda s: (s.token(), s.body(worker_subject="sa:fleet:other")),
+    ),
+    "a namespace its agent has lent": (409, "SOURCE_WORKER_NAMESPACE_SHARED", _lent),
+    "a bad name": (422, "BAD_NAME", lambda s: (s.token(), s.body(name="No!"))),
+    "a bad configuration": (422, "BAD_CONFIG", lambda s: (s.token(), s.body(generation=0))),
+    "another administrator's source": (403, "SOURCE_MANAGED_BY_REGISTRANT", _managed),
+    "another connection": (409, "SOURCE_REPLACED", _replaced),
+    "a native source of the name": (422, "SOURCE_EXISTS", _native),
+    "a full namespace": (422, "SOURCE_QUOTA", _full),
+    "a name still retiring": (409, "SOURCE_RETIRING", _retiring),
+    "an erasure that will still run": (409, "ERASURE_RUNNING", _erasing),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_REFUSALS))
+def test_a_preview_refuses_what_the_assignment_refuses(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any, case: str
+) -> None:
+    """Fails when a preview answers a rule for an assignment that is refused, answers
+    the refusal with another status or code than the assignment does, or leaves a row."""
+    status, code, stage_up = _REFUSALS[case]
+    org = worker_source_org(unique_org("assigned-preview-refusal"))
+    _agent_home(ch_client, org)
+    token, body = stage_up(_Stage(control_plane_url, mint_test_token, ch_client, org))
+    before = _written(ch_client, org)
+    preview = _send(control_plane_url, token, PREVIEW, body)
+    assert _written(ch_client, org) == before
+    assignment = _send(control_plane_url, token, ASSIGN, body)
+    for answer in (preview, assignment):
+        assert answer.status_code == status, answer.text[:300]
+        assert answer.json()["detail"]["code"] == code, answer.text[:300]
+        # A refusal carries no part of the answer.
+        assert set(answer.json()) == {"detail"}
+    assert before["registry"] == _written(ch_client, org)["registry"]
+
+
+@pytest.mark.asyncio
+async def test_a_preview_refuses_while_the_fleet_does_not_all_read_an_assigned_source(
+    monkeypatch: pytest.MonkeyPatch, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when a preview answers a rule while a live process may run a build that
+    drops an assignment's worker subject: the assignment is refused then. Both handlers
+    run in this process, where the fleet's answer can be set."""
+    os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
+    from unittest.mock import AsyncMock
+
+    from server.auth.context import current_auth_var
+    from server.auth.jwt import AuthInfo
+    from server.core import pg
+    from server.core.ch import get_client
+    from server.core.errors import OverloadedError
+    from server.knowledge.api import models_sources as models
+    from server.knowledge.app import assigned_sources as assigned
+    from server.operations.base import Role
+
+    org = worker_source_org(unique_org("assigned-preview-fleet"))
+    _agent_home(ch_client, org)
+    host = AuthInfo(
+        subject=HOST, org=org, namespaces=(HOME,), roles=(Role.ADMIN,), is_service_account=True
+    )
+    monkeypatch.setattr(assigned.machines, "fleet_at", AsyncMock(return_value=False))
+    ch = get_client()
+    token = current_auth_var.set(host)
+    try:
+        await ch.connect()
+        for handler, model in (
+            (
+                assigned.handle_knowledge_source_worker_assign_preview,
+                models.KnowledgeSourceWorkerAssignPreviewInput,
+            ),
+            (
+                assigned.handle_knowledge_source_worker_assign,
+                models.KnowledgeSourceWorkerAssignInput,
+            ),
+        ):
+            with pytest.raises(OverloadedError) as refused:
+                await handler(model(**_assignment(org)))
+            assert refused.value.status_code == 503
+            assert refused.value.to_detail()["retry_after_s"] == 30
+        assert _written(ch_client, org)["registry"] == []
+        # With the fleet rolled out the same preview answers.
+        monkeypatch.setattr(assigned.machines, "fleet_at", AsyncMock(return_value=True))
+        out = await assigned.handle_knowledge_source_worker_assign_preview(
+            models.KnowledgeSourceWorkerAssignPreviewInput(**_assignment(org))
+        )
+        assert (out.created, out.changed, out.source_id) == (True, True, "")
+    finally:
+        current_auth_var.reset(token)
+        await ch.disconnect()
+        if pg.enabled():
+            await pg.close_pool()
+
+
+@pytest.mark.asyncio
+async def test_previews_beside_assignments_write_only_the_assignments(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """A hundred previews beside ten assignments of one name, ten in flight with each
+    assignment. Fails when the registry holds a version no assignment wrote, when an
+    assignment is refused (a preview that held the sources lease past the assignment's
+    wait answers it OVERLOADED), when a preview answers a state no assignment produced,
+    or when a preview's statement is a write or names the lease table."""
+    org = worker_source_org(unique_org("assigned-preview-load"))
+    _agent_home(ch_client, org)
+    host = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
+    run = uuid.uuid4().hex[:8]
+    # Ten lists that differ, so each assignment writes a row; and one no assignment sends.
+    lists = [[{"id": f"page-{n}"} for n in range(size)] for size in range(1, 11)]
+    never = [{"id": "never-assigned"}]
+
+    async with httpx.AsyncClient(
+        base_url=control_plane_url, headers={"Authorization": f"Bearer {host}"}, timeout=60
+    ) as client:
+
+        async def call(op: str, items: list[dict[str, str]], request_id: str) -> httpx.Response:
+            body = {**_assignment(org), "items": items}
+            tagged = {"X-Request-Id": request_id}
+            return await past_rate_limit(
+                lambda: client.post(f"/v1/{op}", json=body, headers=tagged)
+            )
+
+        source_id = ""
+        for wave, items in enumerate(lists):
+            sent = [never if n % 2 else items for n in range(10)]
+            previews = [call(PREVIEW, sent[n], f"pv-{run}-{wave}-{n}") for n in range(10)]
+            made, *seen = await asyncio.gather(call(ASSIGN, items, f"as-{run}-{wave}"), *previews)
+            assert made.status_code == 200, made.text[:300]
+            answer = made.json()
+            assert (answer["created"], answer["changed"]) == (wave == 0, True)
+            source_id = source_id or answer["source_id"]
+            assert answer["source_id"] == source_id
+            for n, preview in enumerate(seen):
+                assert preview.status_code == 200, preview.text[:300]
+                out = preview.json()
+                assert out["item_count"] == len(sent[n])
+                if out["created"]:
+                    # Only before the first assignment landed is there no source.
+                    assert wave == 0 and (out["source_id"], out["changed"]) == ("", True)
+                    continue
+                assert out["source_id"] == source_id
+                # A list no assignment stored is always a change.
+                assert out["changed"] or sent[n] == items
+
+    stored = ch_client.query(
+        "SELECT items_json FROM loom.knowledge_sources FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND name = 'notes'",
+        parameters={"org": org, "ns": HOME},
+    ).result_rows
+    assert [json.loads(row[0]) for row in stored] == [lists[-1]]
+    # The registry took ten rows, one an assignment, and no preview's statement wrote.
+    assigned = _statements(ch_client, ASSIGN, f"as-{run}-")
+    assert _inserts(assigned, "loom.knowledge_sources") == 10, assigned
+    assert _inserts(assigned, LOCK_TABLE) == 10, assigned
+    previews = _statements(ch_client, PREVIEW, f"pv-{run}-")
+    assert previews and {kind for kind, _tables in previews} == {"Select"}, previews
+    assert not [tables for _kind, tables in previews if LOCK_TABLE in tables]

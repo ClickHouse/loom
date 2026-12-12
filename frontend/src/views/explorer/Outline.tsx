@@ -4,7 +4,15 @@ import { Button } from "@clickhouse/click-ui/Button";
 import { Icon } from "@clickhouse/click-ui/Icon";
 import { IconButton } from "../../components/IconButton";
 import { DirectionIcon, directionWord } from "./Direction";
-import { relationLabel, shorten, type Selection, type VisibleTree, type WalkModel, type XNode } from "./model";
+import {
+  edgeSource,
+  relationLabel,
+  shorten,
+  type Selection,
+  type VisibleTree,
+  type WalkModel,
+  type XNode,
+} from "./model";
 
 /**
  * Outline — the walk as a tree a keyboard can read. One row per drawn node in tree order,
@@ -241,7 +249,7 @@ export function Outline({
                       ) : (
                         relation
                       )}{" "}
-                      with {shorten(parent, 20)}
+                      with {shorten(edgeSource(n) ?? parent, 20)}
                     </span>
                   ) : (
                     <span className="tabular-nums shrink-0">hop {n.hop}</span>
@@ -284,7 +292,7 @@ export function Outline({
               )}
               {parent && (
                 <IconButton
-                  label={`Select the edge: ${relation} with ${parent}`}
+                  label={`Select the edge: ${relation} with ${edgeSource(n) ?? parent}`}
                   onClick={() => onSelect(edgeSelected ? null : { kind: "edge", parent, child: n.entity })}
                   icon="share-network"
                   size="sm"

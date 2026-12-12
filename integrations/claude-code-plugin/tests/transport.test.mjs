@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
 import zlib from "node:zlib";
-import { postBounded, postFireAndForget, requestJson } from "../lib/loom-client.mjs";
+import { postBounded, postBoundedResult, postFireAndForget, repoHeader, requestJson } from "../lib/loom-client.mjs";
 import { EndpointError } from "../lib/mcp-endpoint.mjs";
 
 // No credential from this machine may reach the fake servers below.
@@ -49,6 +49,39 @@ test("postBounded returns the body of a 2xx answer and sends the bearer", async 
     assert.equal(s.seen[0].url, "/v1/x.y");
     assert.equal(s.seen[0].headers.authorization, "Bearer t0k");
     assert.deepEqual(JSON.parse(s.seen[0].body), { a: 1 });
+  } finally {
+    await s.close();
+  }
+});
+
+test("repoHeader names the scope's repository, and the client only for one whose instruction files the server reads", () => {
+  const scope = { repo: { id: "0123456789", slug: "o/r" } };
+  assert.deepEqual(repoHeader(scope, "claude-code"), {
+    "X-Loom-Repo": "repo:0123456789",
+    "X-Loom-Client": "claude-code",
+  });
+  assert.deepEqual(repoHeader(scope, "codex"), { "X-Loom-Repo": "repo:0123456789", "X-Loom-Client": "codex" });
+  assert.deepEqual(repoHeader(scope, "cursor"), { "X-Loom-Repo": "repo:0123456789" });
+  // No repository (outside a checkout, or a checkout with no remote): nothing to name.
+  assert.deepEqual(repoHeader({ repo: null }, "claude-code"), {});
+  assert.deepEqual(repoHeader(null), {});
+});
+
+test("postBounded and postBoundedResult add the headers a caller passes to that request alone", async () => {
+  const s = await server(json(200, { ok: 1 }));
+  try {
+    const headers = repoHeader({ repo: { id: "0123456789" } }, "codex");
+    await postBounded("x.y", {}, { token: "t", serverUrl: s.url, headers });
+    await postBoundedResult("x.y", {}, { token: "t", serverUrl: s.url, headers });
+    await postBounded("x.y", {}, { token: "t", serverUrl: s.url });
+    assert.deepEqual(
+      s.seen.map((r) => [r.headers["x-loom-repo"], r.headers["x-loom-client"], r.headers.authorization]),
+      [
+        ["repo:0123456789", "codex", "Bearer t"],
+        ["repo:0123456789", "codex", "Bearer t"],
+        [undefined, undefined, "Bearer t"],
+      ],
+    );
   } finally {
     await s.close();
   }

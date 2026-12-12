@@ -100,7 +100,7 @@ def test_past_its_cap_only_the_least_recent_keys_count_is_lost(
 ) -> None:
     monkeypatch.setattr(settings, "budget_violation_audit_interval_s", 60.0)
     monkeypatch.setattr(settings, "budget_violation_audit_burst", 1)
-    monkeypatch.setattr(_common._BUDGET_WINDOWS, "maxsize", 2)
+    monkeypatch.setattr(_common._BUDGET_WINDOWS, "_maxsize", 2)
     _reset()
     g = _common._budget_violation_gate
     for ns in ("a", "b"):

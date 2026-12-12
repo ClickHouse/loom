@@ -28,7 +28,7 @@ async function fixture(t, response, mode = "first", switches = {}) {
     let body = "";
     req.on("data", (chunk) => (body += chunk));
     req.on("end", () => {
-      requests.push({ url: req.url, body: JSON.parse(body) });
+      requests.push({ url: req.url, body: JSON.parse(body), headers: req.headers });
       res.setHeader("content-type", "application/json");
       res.end(JSON.stringify(typeof response === "function" ? response(req.url) : response));
     });
@@ -408,6 +408,27 @@ test("a record linked to a file of the checkout is one line at the prompt, and a
     { namespace: pack.body.namespace, asked: "src/loader.py", extra: ["code-app"] },
   );
   assert.match(tags[0], /^repo:[0-9a-f]{10}$/);
+});
+
+test("the prompt recall and the file lookup name the session's repository and the hook's client", async (t) => {
+  const repo = `repo:${repoIdentity("https://git.example/acme/app.git").id}`;
+  const named = (r) => [r.url, r.headers["x-loom-repo"], r.headers["x-loom-client"]];
+  for (const client of ["claude-code", "codex"]) {
+    const { requests, start, tmp } = await checkoutFixture(t);
+    const asClient = client === "codex" ? "codex" : "";
+    await start(HOOK, "UserPromptSubmit", { prompt: QUESTIONS[0] }, asClient);
+    const read = { tool_name: "Read", tool_input: { file_path: path.join(tmp, "src/loader.py") } };
+    await start(FILE_HOOK, "PostToolUse", { ...read, tool_response: { type: "text" } }, asClient);
+    assert.deepEqual(requests.map(named), [
+      ["/v1/context.pack", repo, client],
+      ["/v1/memory.for_file", repo, client],
+    ]);
+  }
+  // A folder outside a checkout names no repository, and so no client either.
+  const switches = { GIT_CEILING_DIRECTORIES: os.tmpdir() };
+  const { requests, run } = await fixture(t, PACK, "first", switches);
+  await run(QUESTIONS[0]);
+  assert.deepEqual(requests.map(named), [["/v1/context.pack", undefined, undefined]]);
 });
 
 test("a record recalled whole at the prompt is not added again at a read of its file", async (t) => {

@@ -44,26 +44,33 @@ class PathEdge:
 
 @dataclass
 class Side:
-    """One end of the search: what it has reached and how."""
+    """One end of the search: what it has reached and how. `spellings` are the other
+    spellings a stored node can have for `root` (`repo` for `repos`); the side starts
+    from all of them at depth 0, and a chain ends at whichever one it reached."""
 
     root: str
     depth: int = 0
     frontier: list[str] = field(default_factory=list)
     # entity -> (parent entity, edge parent->entity as fetched: src=parent, dst=entity)
     parents: dict[str, tuple[str, PathEdge]] = field(default_factory=dict)
+    spellings: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.frontier:
-            self.frontier = [self.root]
+            self.frontier = list(self.roots)
+
+    @property
+    def roots(self) -> tuple[str, ...]:
+        return tuple(dict.fromkeys((self.root, *self.spellings)))
 
     @property
     def visited(self) -> set[str]:
-        return {self.root, *self.parents}
+        return {*self.roots, *self.parents}
 
     def depth_of(self, entity: str) -> int:
         d = 0
         cur = entity
-        while cur != self.root:
+        while cur not in self.roots:
             cur = self.parents[cur][0]
             d += 1
         return d
@@ -105,13 +112,14 @@ def absorb(side: Side, rows: Iterable[Mapping[str, Any]]) -> list[str]:
 
 
 def chain_to_root(side: Side, entity: str) -> tuple[list[str], list[PathEdge]]:
-    """Entities and edges from `entity` back to the side's root, root FIRST.
+    """Entities and edges from `entity` back to the side's root (the spelling of it the
+    chain reached), root FIRST.
 
     Edges are oriented root-wards -> outwards (src nearer the root)."""
     nodes = [entity]
     edges: list[PathEdge] = []
     cur = entity
-    while cur != side.root:
+    while cur not in side.roots:
         parent, edge = side.parents[cur]
         edges.append(edge)
         nodes.append(parent)

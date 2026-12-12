@@ -128,3 +128,35 @@ async def test_a_correction_keeps_capture_origin_only_for_unchanged_content(
         "original", text, capture_origin="codex", capture_sha256=sha256_value("original")
     )
     assert row["capture_origin"] == expected_origin
+
+
+def test_a_copy_of_a_head_that_ended_with_no_known_start_takes_the_spans_end() -> None:
+    """A head that ended with no start known reads as held from the earliest time, so
+    every span ends after its start: the copy above the correction states the span's end
+    as its start, and the head answers before the span. Fails when the copy keeps the
+    unknown start, which a build reading only the copy's own columns would serve inside
+    the span."""
+    fact_end = (_START + timedelta(days=20)).replace(tzinfo=None)
+    head = MemoryRow(
+        memory_id="11111111-1111-1111-1111-111111111111",
+        org="o",
+        namespace="n",
+        agent="a",
+        user_id="-",
+        session_id="-",
+        memory_key="k",
+        memory_type="semantic",
+        value="A",
+        content_sha256=sha256_value("A"),
+        version=1,
+        confidence=1.0,
+        pinned=False,
+        expires_at=None,
+        created_at=(_START + timedelta(days=25)).replace(tzinfo=None),
+        temporal_anchor=fact_end,
+        valid_to=fact_end,
+    )
+    span_end = _START + timedelta(days=10)
+    row, moved = amend._head_copy(head, version=7, end=span_end)
+    assert moved
+    assert row["valid_at"] == span_end

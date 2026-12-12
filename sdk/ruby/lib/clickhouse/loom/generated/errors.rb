@@ -240,7 +240,7 @@ module ClickHouse
       CODE = "CHAR_LIMIT_EXCEEDED"
     end
 
-    # `CHECKS_REQUIRED`: HTTP 409. 409 — a write holds new served text under a memory key a required regression suite covers, and the suite holds no satisfied checks for that exact text at its current revision.
+    # `CHECKS_REQUIRED`: HTTP 409. 409 — a write holds new served text under a memory key or a document address a required regression suite covers, and the suite holds no satisfied checks for that exact text at its current revision.
     class ChecksRequired < Error
       CODE = "CHECKS_REQUIRED"
     end
@@ -765,7 +765,7 @@ module ClickHouse
       CODE = "ORG_SIGNUP_NEEDS_QUOTA"
     end
 
-    # `ORG_SUSPENDED`: HTTP 403. 403 — the org a call acts in is not active in this cell's org registry: suspended, or in a state this build does not know (docs/architecture/cells.md, "The org registry").
+    # `ORG_SUSPENDED`: HTTP 403. 403 — the org a call acts in is not active in this cell's org registry, or with no router in the deployment's own org directory: suspended, or in a state this build does not know…
     class OrgSuspended < Error
       CODE = "ORG_SUSPENDED"
     end

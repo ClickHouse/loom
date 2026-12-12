@@ -53,15 +53,22 @@ def requirement_change(
     keys: tuple[Sequence[str], Sequence[str]],
     prefixes: tuple[Sequence[str], Sequence[str]],
     case_ids: tuple[Sequence[str], Sequence[str]],
+    *,
+    addresses: tuple[Sequence[str], Sequence[str]],
+    address_prefixes: tuple[Sequence[str], Sequence[str]],
 ) -> dict[str, Any] | None:
     """What a publish records about its suite's requirement, None when it records
     nothing. `was` and `required` are the requirement before and after; each of `keys`,
-    `prefixes` and `case_ids` is the current revision's list and the next one's. A record
-    is due when the requirement changes, and when a required suite loses a key, a prefix
-    or a case: each lets through a proposal the suite held. It names the keys and the
-    prefixes and counts the cases: a case id can say what its case checks, and every
-    reader of the namespace reads the audit log."""
-    gone = [sorted(set(before) - set(after)) for before, after in (keys, prefixes, case_ids)]
+    `prefixes`, `case_ids`, `addresses` and `address_prefixes` is the list in force
+    before the publish and the one after it. A record is due when the requirement
+    changes, and when a required suite loses a key, a key prefix, a document address,
+    an address prefix or a case: each lets through a write the suite held. It names the
+    keys, the addresses and the prefixes and counts the cases: a case id can say what
+    its case checks, and every reader of the namespace reads the audit log."""
+    gone = [
+        sorted(set(before) - set(after))
+        for before, after in (keys, prefixes, case_ids, addresses, address_prefixes)
+    ]
     if required == was and not (was and any(gone)):
         return None
     return {
@@ -69,6 +76,8 @@ def requirement_change(
         "required": required,
         "keys_removed": gone[0],
         "prefixes_removed": gone[1],
+        "addresses_removed": gone[3],
+        "address_prefixes_removed": gone[4],
         "cases_removed": len(gone[2]),
     }
 

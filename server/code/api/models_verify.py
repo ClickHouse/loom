@@ -66,7 +66,7 @@ class CodeVerifyOutput(BaseModel):
     #                                      every callee the index holds before its bounds
     #   ctor_edges_absent                  not_established: the subject (unused) or object
     #                                      (calls) is a constructor and the tier answering
-    #                                      for it predates constructor calls through
+    #                                      for it may lack constructor calls through
     #                                      factories; `floors.epistemic`
     #                                      is "lower_bound" with `floors.causes`
     #   ambiguous / unused_* / defines_* / contains_*  other kinds, see handler

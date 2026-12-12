@@ -723,6 +723,8 @@ _WORKERS: tuple[_Worker, ...] = (
         "server.memory.workers.entity_communities",
         "entity_communities_enabled",
         "entity_communities_interval_seconds",
+        # a pass that stopped at its time budget mid-walk: the rest follows soon
+        behind_interval="entity_communities_behind_interval_seconds",
     ),
     _Worker(
         "code_graph_stats",
@@ -1054,6 +1056,7 @@ ORG_PICKS: dict[str, OrgPicks] = {
     "memory_code_links": _picks(
         (
             "server.memory.app.code_links.link_memories",
+            "server.memory.app.event_refs.extract_memories",
             "server.memory.app.code_link_recheck.recheck_all",
         )
     ),

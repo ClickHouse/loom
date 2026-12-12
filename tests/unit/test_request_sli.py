@@ -1302,6 +1302,10 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/memory/app/handlers.py", "_history_namespace_of_id", cond),
         ("server/identity/app/registration.py", "refused_as_in_use", cond),
         ("server/identity/app/registration.py", "namespace_claimable", cond),
+        # A namespace a sync records in or names as unwritable: an unverified verdict marks.
+        ("server/memory/app/instructions.py", "_reaches", cond),
+        # Who may switch a namespace's recording: an unread admin check marks.
+        ("server/identity/app/conversation_logging.py", "check_may_set_logging", cond),
         # The wording of a refusal another check decided.
         ("server/memory/app/decision_extract.py", "_readable_names", never),
         # (the ADMIN check refused the link; this picks 403 or NOT_A_TRACKER_NAMESPACE)
@@ -1331,6 +1335,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # A worker registration the op's gate admitted the caller to read: list and
         # inspect show it either way; this picks whether its binding is shown.
         ("server/knowledge/app/sources.py", "_role", never),
+        # The SQL users whose grant covers a namespace are listed either way; this picks
+        # whether their names are shown.
+        ("server/insights/app/sql_access.py", "handle_insights_sql_access", never),
     }
 
 

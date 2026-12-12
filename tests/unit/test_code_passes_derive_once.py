@@ -366,6 +366,8 @@ async def _link_pass(monkeypatch: pytest.MonkeyPatch) -> tuple[list[Any], list[A
         "backfill": '{"done": true}',
         "repos": json.dumps([[e["org"], e["namespace"]] for e in ENTRIES] + [[*PAGE]]),
         "sweep": json.dumps({"done_at": 4e9}),
+        "event_backfill": json.dumps({"done": True, "caught_up": True, "cue_version": 1}),
+        "event_sweep": json.dumps({"done_at": 4e9}),
     }
     linked: list[tuple[str, str, list[str]]] = []
     rechecked: list[tuple[str, str]] = []

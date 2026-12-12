@@ -232,7 +232,9 @@ async def test_a_clickhouse_restore_is_reconciled(
             ch_client.insert(f"loom.{t}", rows.result_rows, column_names=rows.column_names)
     assert _ch_text(ch_client, o.org, _SECRET) > 0  # the erased memory came back
 
-    rc = await cli_restore.reconcile("clickhouse", point, apply=True, live=True, ch=stores)
+    rc = await cli_restore.reconcile(
+        "clickhouse", point, apply=True, live=True, ch=stores, steps=[]
+    )
     # `loom reconcile` refuses while any org holds source worker history: the orgs
     # name the test that left it.
     assert rc == 0, f"orgs that hold source worker history: {worker_history_orgs(ch_client)}"
@@ -296,7 +298,7 @@ async def test_a_postgres_restore_is_reconciled(
     )
     assert heads == 1  # the erased memory is a live head again
 
-    rc = await cli_restore.reconcile("postgres", point, apply=True, live=True, ch=stores)
+    rc = await cli_restore.reconcile("postgres", point, apply=True, live=True, ch=stores, steps=[])
     assert rc == 0, f"orgs that hold source worker history: {worker_history_orgs(ch_client)}"
     assert not await pg.fetchval(
         "SELECT count(*) FROM loom.memory_current WHERE org = $1 AND user_id = 'u1'", o.org
@@ -437,7 +439,9 @@ async def test_no_report_names_a_revision_the_authority_lost_before_or_after_the
 
     await loss.lose()
     before = await _reports(loss)
-    rc = await cli_restore.reconcile("postgres", loss.point, apply=True, live=True, ch=stores)
+    rc = await cli_restore.reconcile(
+        "postgres", loss.point, apply=True, live=True, ch=stores, steps=[]
+    )
     assert rc == 0, f"orgs that hold source worker history: {worker_history_orgs(ch_client)}"
     after = await _reports(loss)
     for op in REPORTS:
@@ -509,7 +513,9 @@ async def test_a_point_read_a_listing_and_an_inspection_return_no_revision_the_a
         assert reads["memory.history gone"]["rows"] == [], reads["memory.history gone"]
 
     await served()
-    rc = await cli_restore.reconcile("postgres", loss.point, apply=True, live=True, ch=stores)
+    rc = await cli_restore.reconcile(
+        "postgres", loss.point, apply=True, live=True, ch=stores, steps=[]
+    )
     assert rc == 0, f"orgs that hold source worker history: {worker_history_orgs(ch_client)}"
     await served()
 

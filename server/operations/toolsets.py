@@ -117,7 +117,6 @@ _MCP_HIDDEN_OPS: frozenset[str] = frozenset(
         # indecision. SDK + HTTP keep the per-store endpoints reachable.
         "memory.search",
         "knowledge.search",
-        "conversation.search",
         # ---- Code plane ----
         # Feedback telemetry (plugin hooks/bots call it; chat never should).
         "code.outcome",
@@ -257,7 +256,7 @@ _MCP_CODING_OPS: frozenset[str] = frozenset(
 
 # What a coding-agent plugin's connection leaves out of the `coding` roster: the ops
 # its hooks run for the session. The session-start and prompt hooks load the context
-# pack, and the Stop and PreCompact hooks write the working-memory note. A client that
+# pack, and the Stop, PreCompact and SessionEnd hooks write the working-memory note. A client that
 # defers schemas still sends every listed tool's name with a session's first request,
 # so the listing carries no call a hook has made. Each stays callable through
 # `loom_op`, and a roster joined to `coding` that names one still lists it.
@@ -437,6 +436,10 @@ ASSISTANT_FORCED_ARGS: dict[str, dict[str, object]] = {
     # the built-in chat's default bound on one tool result
     # (`assistant_max_tool_result_chars`, 20,000) and still say how many wait.
     "namespace.worklist": {"limit": 5},
+    # No ontology drafts: five of them citing five rows each nearly fill that bound, and a
+    # person accepts or rejects them on the tune card, which calls namespace.tune itself.
+    # No chat turn waits on the entity-type model call either.
+    "namespace.tune": {"max_ontology_proposals": 0, "draft_entity_types": False},
 }
 
 # Per op, the list arguments an assistant call bounds, with the most values each takes:

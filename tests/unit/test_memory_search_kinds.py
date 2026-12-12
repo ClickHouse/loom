@@ -602,7 +602,13 @@ def test_loom_search_judges_its_lead_in_rank_order_then_serves_the_kinds_first(m
         return MemorySearchOutput(results=[foreign, lesson], embedding_model="fake")
 
     turn = _ConversationHit(
-        thread_id="t", msg_id="m", role="user", content_excerpt="ttl", ts=datetime.now(UTC)
+        ref="session:t#1",
+        thread_id="t",
+        msg_id="m",
+        said="user",
+        content_excerpt="ttl",
+        ts=datetime.now(UTC),
+        match="lexical",
     )
     _stub_loom_search_legs(monkeypatch, [turn])
     monkeypatch.setattr(fanout, "memory_with_repo_decisions", memory_leg)

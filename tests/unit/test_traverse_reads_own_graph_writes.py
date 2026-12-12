@@ -97,7 +97,7 @@ def server(monkeypatch: pytest.MonkeyPatch):
     s = _Server()
     for name in ("begin", "end", "note_writes", "snapshot"):
         monkeypatch.setattr(gp, name, getattr(s, name))
-    monkeypatch.setattr(facts_handler, "_memo", facts_handler._WalkMemo())
+    facts_handler.reset_traverse_cache()
     return s
 
 
@@ -158,7 +158,9 @@ async def test_another_processs_write_retires_the_memo_whatever_this_hosts_clock
     server.skew_s = 60.0
     state = _walk_counter(monkeypatch, server)
     await facts_handler.handle_facts_traverse(_walk())
-    (_, stamp, _) = next(iter(facts_handler._memo.cache.values()))
+    kept = facts_handler._walks.get(facts_handler._traverse_key(_walk()))
+    assert kept is not None
+    (_, stamp, _) = kept
     assert stamp <= state["read_at"][0]  # stamped before the graph was read
     server.another_process_writes()
     await facts_handler.handle_facts_traverse(_walk())
@@ -198,10 +200,10 @@ async def test_inside_the_window_a_path_reads_sequentially_over_pairs_and_typed(
     monkeypatch.setattr(settings, "ch_read_your_writes", True)
     sequential: list[bool] = []
 
-    async def search(inp: FactsPathInput, a: str, b: str) -> FactsPathOutput:
+    async def search(inp: FactsPathInput, a: list[str], b: list[str]) -> FactsPathOutput:
         sequential.append(ch_mod.sequential_reads_active())
         return FactsPathOutput(
-            entity_a=a, entity_b=b, found=False, path=[], edges=[], hops=0, truncated=False
+            entity_a=a[0], entity_b=b[0], found=False, path=[], edges=[], hops=0, truncated=False
         )
 
     monkeypatch.setattr(facts_handler, "_path_search", search)
@@ -444,7 +446,7 @@ async def test_unreadable_marks_walk_uncached_and_never_fail(
     server.fail_reads = True
     await facts_handler.handle_facts_traverse(_walk())
     await facts_handler.handle_facts_traverse(_walk())
-    assert state["walks"] == 2 and facts_handler._memo.cache == {}
+    assert state["walks"] == 2 and len(facts_handler._walks) == 0
 
 
 @pytest.mark.asyncio
@@ -477,7 +479,7 @@ async def test_an_unread_relink_cursor_fails_the_walk_and_the_path_and_remembers
             await facts_handler.handle_facts_traverse(_walk())
         with pytest.raises(ConnectionError, match="cursor unread"):
             await facts_handler.handle_facts_path(path)
-    assert len(reads) == 4 and facts_handler._memo.cache == {}
+    assert len(reads) == 4 and len(facts_handler._walks) == 0
     assert not graph_support._seen.passed("o", "n")
 
 

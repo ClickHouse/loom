@@ -20,6 +20,7 @@ from server.core import org_quota
 from server.core.ch import own_write_reads
 from server.core.datetimes import naive_utc_now
 from server.core.errors import ValidationError
+from server.core.hashing import sha256_document_text
 from server.core.leases import LeaseUnavailable
 from server.core.logging_config import request_id_var
 from server.core.naming import present
@@ -35,7 +36,8 @@ from server.knowledge.api.models_knowledge import (
     MoveReason,
     _KnowledgeMoveResult,
 )
-from server.knowledge.app import chunk_writes, ingest_jobs, ingest_run, writes
+from server.knowledge.app import chunk_writes, document_gate, ingest_jobs, ingest_run, writes
+from server.knowledge.domain.document_gate import NO_NEW_TEXT, DocumentAdmission
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.knowledge.store import blobs
 from server.knowledge.store import chunks as chunks_repo
@@ -112,6 +114,18 @@ async def handle_knowledge_move(input: KnowledgeMoveInput) -> KnowledgeMoveOutpu
         started = await blobs.ch_now_s()
         read = await documents_repo.get_many_by_uris(input.org, input.namespace, uris)
         docs = {d.source_uri: d for d in read}
+        # One read of the required regression suites where the documents go, before the
+        # first is moved: one held document refuses the call, and nothing moves. A
+        # document written after this read answers busy (`_claimed`), so no row the
+        # admission does not name reaches the store.
+        admission = await document_gate.admit(
+            input.org,
+            to,
+            # The hash of the title and text the copy stores, never the stored column.
+            [(d.source_uri, sha256_document_text(f"{d.title}\n{d.content}")) for d in read],
+        )
+        if admission.held:
+            raise document_gate.refusal(admission)
         # A few sources at a time, each under its own claims. A failure that is not one
         # source's (`_BUSY`) is raised once every source has answered, so the moves that
         # finished are audited.
@@ -126,7 +140,7 @@ async def handle_knowledge_move(input: KnowledgeMoveInput) -> KnowledgeMoveOutpu
         async def one(uri: str) -> None:
             async with slots:
                 try:
-                    reasons[uri] = await _move(docs.get(uri), to, started, moved)
+                    reasons[uri] = await _move(docs.get(uri), to, started, moved, admission)
                 except Exception as e:  # noqa: BLE001 — raised below, after the others
                     failures.append(e)
 
@@ -173,7 +187,13 @@ async def _audit_moved(input: KnowledgeMoveInput, to: str, moved: list[str]) -> 
     )
 
 
-async def _move(doc: DocumentRow | None, dst: str, started: int, moved: set[str]) -> MoveReason:
+async def _move(
+    doc: DocumentRow | None,
+    dst: str,
+    started: int,
+    moved: set[str],
+    admission: DocumentAdmission,
+) -> MoveReason:
     """One document: its reason, "" once moved, and its source added to `moved` once its
     tombstone is in. Its originals are stored first, outside the claims, once no whole copy
     is found where it goes; the checks, its chunks, tables and row, and its delete where it
@@ -212,7 +232,7 @@ async def _move(doc: DocumentRow | None, dst: str, started: int, moved: set[str]
                 ) as held_second:
                     if held_second:
                         reason = await _claimed(
-                            doc, there, copying, dst, originals, arrived, started, moved
+                            doc, there, copying, dst, originals, arrived, started, moved, admission
                         )
     except _BUSY:
         reason = "busy"
@@ -243,6 +263,7 @@ async def _claimed(
     arrived: int,
     started: int,
     moved: set[str],
+    admission: DocumentAdmission,
 ) -> MoveReason:
     """The move under the claims, of `doc` over `there`, both as read before them; with
     `copying` false, `there` is an earlier move's whole copy and only the delete is left."""
@@ -267,7 +288,7 @@ async def _claimed(
     # now and is written again on a later call.
     if not copying and (now_there is None or await _earlier_copy(doc, now_there) != "whole"):
         return "busy"
-    copy = await _copy(doc, dst, there, originals) if copying else None
+    copy = await _copy(doc, dst, there, originals, admission) if copying else None
     try:
         # An erasure registered since the call's first read may have passed the copy, this
         # one or an earlier move's, already: read again before the source goes.
@@ -340,7 +361,11 @@ def _table_shapes(catalogs: list[dict[str, Any]]) -> list[tuple[Any, ...]]:
 
 
 async def _copy(
-    doc: DocumentRow, dst: str, there: DocumentRow | None, originals: dict[str, Any]
+    doc: DocumentRow,
+    dst: str,
+    there: DocumentRow | None,
+    originals: dict[str, Any],
+    admission: DocumentAdmission,
 ) -> _Copy:
     """Write `doc` into `dst` over `there` (a deleted document at its source, an earlier
     move's incomplete copy, or none): its chunks and table rows copied inside ClickHouse,
@@ -395,6 +420,7 @@ async def _copy(
             with org_quota.retiring(1):
                 await documents_repo.insert_one(
                     row,
+                    admission=admission,
                     over=over,
                     sources_added=copy.sources_added,
                     retire_older=True,
@@ -444,6 +470,7 @@ async def _delete_source(doc: DocumentRow) -> None:
             documents_repo.build_document_row(
                 doc, version=documents_repo.version_past(doc.version), superseded_at=naive_utc_now()
             ),
+            admission=NO_NEW_TEXT,
             over=doc.version,
             sources_added=-documents_repo.live_source(doc),
             retire_older=True,

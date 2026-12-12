@@ -231,6 +231,22 @@ def test_resource_profile_and_transport_settings(config):
     assert not transport.proxy_headers
 
 
+def test_watch_sessions_defaults_to_32_and_refuses_257(config):
+    assert "watch_sessions" not in config["read_limits"]
+    [digest] = profile_digests(json.dumps(config).encode())
+    assert _parse_settings(json.dumps(config).encode()).read_limits.watch_sessions == 32
+    for accepted in (0, 1, 256):
+        config["read_limits"]["watch_sessions"] = accepted
+        settings = _parse_settings(json.dumps(config).encode())
+        assert settings.read_limits.watch_sessions == accepted
+        # The limit is the worker's, not a profile's: no digest moves with it.
+        assert profile_digests(json.dumps(config).encode()) == [digest]
+    for refused in (257, -1, 1.0, "32", True, None):
+        config["read_limits"]["watch_sessions"] = refused
+        with pytest.raises(StartupError, match="^invalid worker configuration$"):
+            _parse_settings(json.dumps(config).encode())
+
+
 @pytest.mark.parametrize("limit", ["content", "wire"])
 def test_refuses_slot_limits_above_the_worker_byte_budget(config, limit):
     settings = config["read_limits"]

@@ -47,4 +47,25 @@ Run one read-only SQL SELECT (or WITH) over the tables `insights.catalog` lists,
 | `truncated` | `bool` | More rows matched than `limit`; narrow the statement or aggregate. |
 | `sql_digest` | `str` | The digest the request ledger records for `sql` (`sha256:<hex>/<length>`), which a citation of the statement is checked against. |
 
+## `insights.sql_access`
+
+List the SQL users whose `loom sql-access` grant covers this namespace: the views each holds, whether the grant names the namespace, its organization or the whole deployment, and the answer in one…
+
+`POST /v1/insights.sql_access` · MCP `loom_insights_sql_access` · role `viewer` · read · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `grants` | `list[SqlAccessGrant]` | One entry for each SQL user whose grant covers the namespace, by user name. |
+| `total` | `int` | How many SQL users `grants` lists. |
+| `truncated` | `bool` | More SQL users are granted than the 500 listed. |
+| `views_unread` | `bool` | ClickHouse refused the read of the users' grants: every entry's `views` is null. |
+| `restricted` | `bool` | The namespace is restricted: the SQL views leave it out, so `grants` is empty. |
+| `restricted_in_configuration_only` | `bool` | Only the server's repository configuration restricts the namespace; the SQL views still serve it, and `grants` lists who reads it. |
+| `statement` | `str` | The answer in one or two sentences, the same on every surface. |
+
 <!-- prettier-ignore-end -->

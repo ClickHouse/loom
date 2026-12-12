@@ -6,7 +6,8 @@ holds exactly the rows the lookup counts for a word. content_excerpt_lc,
 content_excerpt_stem and content_excerpt_lemma keep none: the lexical legs OR
 them together, and with a memory_key or cosine disjunct, so an index on one
 keeps every granule, and real queries kept every granule even on stem and
-lemma. memory_evidence keeps none either."""
+lemma. memory_evidence carries one, on content_lc, which session search's words
+ranking narrows by (server/knowledge/store/session_lexical.py)."""
 
 from __future__ import annotations
 
@@ -55,7 +56,10 @@ def test_the_migration_builds_nothing_at_boot() -> None:
     assert "MATERIALIZE INDEX" not in body and "MATERIALIZE COLUMN" not in body
 
 
-def test_memory_evidence_keeps_content_lc_without_a_text_index() -> None:
+def test_memory_evidence_indexes_content_lc_alone() -> None:
     table = ddl("memory_evidence")
     assert "`content_lc` String MATERIALIZED lowerUTF8(content)" in table
-    assert "INDEX " not in table
+    index = "INDEX content_lc_text content_lc TYPE text(tokenizer = splitByNonAlpha)"
+    assert index in table and table.count("INDEX ") == 1
+    # Built in merges: an excluded index would cover only unmerged parts.
+    assert "content_lc_text" not in table[table.index("\nSETTINGS ") :]

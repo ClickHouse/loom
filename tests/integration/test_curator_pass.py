@@ -1384,7 +1384,10 @@ async def test_a_repeated_question_with_a_shared_document_is_draftable(
         "met": True,
         "changed_by": "namespace_admin",
     }
-    assert setup["no_mirrored_source"]["met"] is True
+    # A mirrored source is no prerequisite, and this namespace has none: the answer
+    # sends no note.
+    assert "no_mirrored_source" not in setup
+    assert (served["mirrored_source"], served["mirrored_source_note"]) == (False, "")
 
 
 async def test_a_question_answered_only_by_a_users_own_document_has_no_evidence(

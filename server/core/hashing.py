@@ -21,7 +21,7 @@ from __future__ import annotations
 import hashlib
 import json
 import unicodedata
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from typing import Any
 
 
@@ -75,21 +75,111 @@ def served_content_sha256(value: Any) -> str:
 
 
 def served_row_value(row: Mapping[str, Any]) -> Any:
-    """The full persisted JSON value, never a display excerpt or stored hash."""
+    """The value the row serves, as `SERVED_VALUE` of `memory.store.sql` reads it, never a
+    display excerpt or stored hash. `value` is the stored text or the served projection. A
+    row built for a new value, whose column is its text, reads as the value sent."""
     encoded = row.get("value_json") or "{}"
     if isinstance(encoded, dict):
         encoded = json.dumps(encoded)
+    text = row.get("value")
     # The native JSON column holds objects, while strings and other scalar values live
-    # in the text column. The SERVED_VALUE projection parses an object from the row's
-    # text instead: the same object, but for a row stored with ClickHouse's date
-    # inference on, whose column holds a string that reads as a date in another spelling.
-    raw = str(encoded) if len(str(encoded)) > 2 else row.get("value")
+    # in the text column.
+    column = len(str(encoded)) > 2
+    raw = str(encoded) if column else text
     if not raw:
         return None
     try:
-        return json.loads(raw)
+        value = json.loads(raw)
     except (json.JSONDecodeError, ValueError, TypeError):
         return raw
+    if column and isinstance(text, str) and text != raw:
+        return _spell_as_written(value, text, raw)
+    return value
+
+
+def _spell_as_written(value: Any, text: str, encoded: str) -> Any:
+    """`value`, a row's JSON column `encoded` parsed, with each string in the spelling it
+    has at the same path of `text`, the text stored beside the column. The column of a row
+    stored with ClickHouse's date inference on renders a string that reads as a date in
+    another spelling, and `SERVED_VALUE` serves the string as the text holds it. A text
+    the JSON type does not parse to an object (a string, unparsed text, a repeated key or
+    path) leaves the column as it is, which is what `SERVED_VALUE` serves for it. A column
+    that is not the object of the text, as a restore can store one, gives the text as
+    `json.loads` reads it: the object `SERVED_VALUE` casts, with the null members, empty
+    objects, whole floats and dotted keys the cast drops, renders as integers or nests."""
+    try:
+        written = json.loads(text, object_pairs_hook=_no_repeated_key)
+    except (ValueError, RecursionError):
+        return value
+    if not isinstance(written, dict):
+        return value
+    named = [(path, part) for path, _, _, part in _leaves(written)]
+    theirs = dict(named)
+    if len(theirs) != len(named):
+        return value
+    ours = list(_leaves(value))
+    # The column renders as a string what no number type of it holds, so a string is
+    # compared by its path alone.
+    same = len(ours) == len(theirs) and all(
+        path in theirs and (isinstance(part, str) or _same_number(part, theirs[path]))
+        for path, _, _, part in ours
+    )
+    if not same and not _repeats_a_key(encoded):
+        return written
+    for path, holder, place, part in ours:
+        spelled = theirs.get(path)
+        if isinstance(part, str) and isinstance(spelled, str):
+            holder[place] = spelled
+    return value
+
+
+def _same_number(ours: Any, theirs: Any) -> bool:
+    """Whether `ours`, a number or boolean of the column, is `theirs`, the leaf of the text
+    at its path. The column holds a float, and an integer beside a float in an array, as
+    a double, and renders a whole one from 2**53 up as an integer of its shortest digits,
+    so two numbers that differ are compared as doubles."""
+    if ours == theirs:
+        return True
+    try:
+        return isinstance(theirs, (int, float)) and float(ours) == float(theirs)
+    except OverflowError:
+        # An integer no double holds, which only a column not parsed from the text has.
+        return False
+
+
+def _no_repeated_key(members: list[tuple[str, Any]]) -> dict[str, Any]:
+    parsed = dict(members)
+    if len(parsed) != len(members):
+        raise ValueError("a repeated key")
+    return parsed
+
+
+def _repeats_a_key(encoded: str) -> bool:
+    """Whether the column's rendering names a key twice: the JSON type renders a key that
+    is also the start of a dotted key once for each, and a parse keeps the last, so the
+    leaves of such a column are not those of its text."""
+    try:
+        json.loads(encoded, object_pairs_hook=_no_repeated_key)
+    except ValueError:
+        return True
+    return False
+
+
+def _leaves(value: Any) -> Iterator[tuple[tuple[Any, ...], Any, Any, Any]]:
+    """Each leaf of a parsed JSON value: its path, the object or array that holds it, its
+    place there, and the leaf. A key is split at its dots, as the JSON type names a path,
+    so `{"a.b": "x"}` and the `{"a":{"b":"x"}}` the column renders name one path. A null
+    is no leaf: the JSON type keeps no null member. An empty object or array holds no
+    leaf, so two values that differ only by one have the same leaves."""
+    pending: list[tuple[tuple[Any, ...], Any, Any, Any]] = [((), None, None, value)]
+    while pending:
+        path, holder, place, part = pending.pop()
+        if isinstance(part, dict):
+            pending.extend((path + tuple(k.split(".")), part, k, v) for k, v in part.items())
+        elif isinstance(part, list):
+            pending.extend(((*path, at), part, at, v) for at, v in enumerate(part))
+        elif part is not None and holder is not None:
+            yield path, holder, place, part
 
 
 def canonical_document_text(text: str) -> str:

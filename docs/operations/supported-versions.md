@@ -18,7 +18,8 @@ branch, with the fix merged to `main` first. A patch carries no migration: a fix
 change ships only in the next minor release ([numbering](../development/migrations.md#numbering)); a
 deployment on N−1 gets it by upgrading through N to that release. An upgrade follows
 [upgrades](./upgrades.md); two adjacent versions serve side by side while one replaces the other
-([rolling upgrades](../architecture/rolling-upgrades.md)).
+([rolling upgrades](../architecture/rolling-upgrades.md)), except into the first release after
+1.4, [a full stop](./upgrades.md#the-full-stop-from-14).
 
 ## SDKs and servers
 

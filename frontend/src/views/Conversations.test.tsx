@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConversationHit, ConversationThreadDetail, ConversationThreadSummary, MemoryListResponse } from "../api";
 import { useStore } from "../lib/state";
 import { Conversations } from "./Conversations";
+import { ConfirmViewport } from "../components/ConfirmDialog";
 import { must } from "../test/must";
 
 // Conversations stays mounted while threads open and close and while the namespace
@@ -101,7 +102,7 @@ const noMemories: MemoryListResponse = { entries: [], truncated: false, total: 0
 const hit = (thread_id: string, content_excerpt: string): ConversationHit => ({
   thread_id,
   msg_id: `${thread_id}-m1`,
-  role: "user",
+  said: "user",
   content_excerpt,
   ts: new Date().toISOString(),
 });
@@ -161,7 +162,7 @@ describe("Conversations: answers follow the current thread and namespace", () =>
 
   it("clears namespace A's hits and Record conversations switch on a change to B", async () => {
     listConversationThreads.mockResolvedValue({ threads: [summary("thread-a", "Title A")] });
-    const nsB = deferred<{ conversation_logging_enabled: boolean }>();
+    const nsB = deferred<{ conversation_logging_enabled: boolean; own: boolean }>();
     getNamespace.mockResolvedValueOnce({ conversation_logging_enabled: true }).mockReturnValueOnce(nsB.promise);
     searchConversations.mockResolvedValueOnce({ hits: [hit("thread-a", "said in A")] });
     setConversationLogging.mockResolvedValue({});
@@ -183,7 +184,8 @@ describe("Conversations: answers follow the current thread and namespace", () =>
     await act(async () => lateA.resolve({ hits: [hit("thread-a", "late from A")] }));
     expect(screen.queryByText("late from A")).toBeNull();
 
-    await act(async () => nsB.resolve({ conversation_logging_enabled: false }));
+    // With sign-in off every namespace is the caller's own: no confirmation.
+    await act(async () => nsB.resolve({ conversation_logging_enabled: false, own: true }));
     const recording = await screen.findByRole("switch", { name: "Record conversations" });
     expect(recording).not.toBeChecked();
     fireEvent.click(recording);
@@ -462,6 +464,108 @@ describe("Conversations: answers follow the current thread and namespace", () =>
     }
   });
 
+  const writer = { authenticated: true, subject: "w@x", org: "dev", roles: ["WRITER"], namespaces: ["ns-a"] };
+
+  it("lets a writer flip the switch in their own namespace, with no confirmation", async () => {
+    roleHere.role = "writer";
+    useStore.setState({ whoami: writer });
+    try {
+      listConversationThreads.mockResolvedValue({ threads: [] });
+      getNamespace.mockResolvedValue({ conversation_logging_enabled: false, own: true });
+      setConversationLogging.mockResolvedValue({});
+      listMemories.mockResolvedValue(noMemories);
+      render(<Conversations />);
+      const sw = await screen.findByRole("switch", { name: "Record conversations" });
+      expect(sw).toBeEnabled();
+      expect(sw).not.toHaveAccessibleDescription();
+      // In an own namespace the tooltip says nothing of everyone's sessions.
+      const user = userEvent.setup();
+      const about = screen.getByRole("button", { name: "About recording" });
+      await user.hover(about);
+      await waitFor(() =>
+        expect(about).toHaveAccessibleDescription(
+          "When off, new conversation turns are not stored for this namespace.",
+        ),
+      );
+      await user.unhover(about);
+      fireEvent.click(sw);
+      await waitFor(() => expect(setConversationLogging).toHaveBeenCalledTimes(1));
+      expect(setConversationLogging.mock.calls[0][1]).toBe(true);
+      // Turned off from here, it stays off: the plugin's record_sessions never turns on a
+      // switch someone set.
+      fireEvent.click(sw);
+      await waitFor(() => expect(setConversationLogging).toHaveBeenCalledTimes(2));
+      expect(setConversationLogging.mock.calls[1][1]).toBe(false);
+    } finally {
+      roleHere.role = "admin";
+    }
+  });
+
+  it("keeps a shared namespace's switch with its admins", async () => {
+    roleHere.role = "writer";
+    useStore.setState({ whoami: writer });
+    try {
+      listConversationThreads.mockResolvedValue({ threads: [] });
+      getNamespace.mockResolvedValue({ conversation_logging_enabled: false, own: false });
+      listMemories.mockResolvedValue(noMemories);
+      render(<Conversations />);
+      const sw = await screen.findByRole("switch", { name: "Record conversations" });
+      expect(sw).toBeDisabled();
+      expect(sw).toHaveAccessibleDescription("Needs admin on ns-a. An admin of it can grant that.");
+      // A server that answers no `own` is read as shared: the switch stays an admin's.
+      cleanup();
+      getNamespace.mockResolvedValue({ conversation_logging_enabled: false });
+      render(<Conversations />);
+      expect(await screen.findByRole("switch", { name: "Record conversations" })).toBeDisabled();
+    } finally {
+      roleHere.role = "admin";
+    }
+  });
+
+  it("asks an admin to confirm before a shared namespace records everyone, and not to stop", async () => {
+    const user = userEvent.setup();
+    listConversationThreads.mockResolvedValue({ threads: [] });
+    getNamespace.mockResolvedValue({ conversation_logging_enabled: false, own: false });
+    setConversationLogging.mockResolvedValue({});
+    listMemories.mockResolvedValue(noMemories);
+    render(
+      <>
+        <Conversations />
+        <ConfirmViewport />
+      </>,
+    );
+    const sw = await screen.findByRole("switch", { name: "Record conversations" });
+    // The info button says what turning it on means here.
+    const about = screen.getByRole("button", { name: "About recording" });
+    await user.hover(about);
+    await waitFor(() =>
+      expect(about).toHaveAccessibleDescription(
+        "When off, new conversation turns are not stored for this namespace. When on, it records everyone's coding sessions (prompts and text replies, secrets removed), and its members can search them.",
+      ),
+    );
+    await user.unhover(about);
+    await user.click(sw);
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toHaveTextContent(
+      "ns-a records everyone's coding sessions (prompts and text replies, secrets removed), and its members can search them.",
+    );
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(setConversationLogging).not.toHaveBeenCalled();
+    expect(sw).not.toBeChecked();
+
+    await user.click(sw);
+    await user.click(await screen.findByRole("button", { name: "Record everyone's sessions" }));
+    await waitFor(() => expect(setConversationLogging).toHaveBeenCalledTimes(1));
+    expect(setConversationLogging.mock.calls[0][1]).toBe(true);
+    expect(sw).toBeChecked();
+    // Turning it off needs no confirmation.
+    await user.click(sw);
+    await waitFor(() => expect(setConversationLogging).toHaveBeenCalledTimes(2));
+    expect(setConversationLogging.mock.calls[1][1]).toBe(false);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
   it("keeps two agents' turns that share an id apart", async () => {
     listConversationThreads.mockResolvedValue({ threads: [summary("thread-d", "Title D")] });
     getNamespace.mockResolvedValue({ conversation_logging_enabled: true });
@@ -517,7 +621,7 @@ describe("Conversations: answers follow the current thread and namespace", () =>
     getNamespace.mockResolvedValue({ conversation_logging_enabled: true });
     const now = new Date().toISOString();
     searchConversations.mockResolvedValueOnce({
-      hits: [{ thread_id: "thread-s", msg_id: "1", role: "user", content_excerpt: "ship the fix", ts: now }],
+      hits: [{ thread_id: "thread-s", msg_id: "1", said: "user", content_excerpt: "ship the fix", ts: now }],
     });
     getConversationThread.mockResolvedValue({
       ...detail("thread-s", "Title S"),

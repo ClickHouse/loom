@@ -5,7 +5,7 @@ LLM call and the write.
 A coding session's context is its transcript: every prompt, reply, tool call
 and tool result, resent to the model each turn. It outgrows the window, the
 client compacts it, and the next session starts from nothing but a bookmark
-(goal, tree, files, last reply). What a later session needs to
+(goal, tree, files, last check, last reply). What a later session needs to
 carry the work on is smaller than the transcript and larger than the
 bookmark: why the current approach was chosen, what was tried and dropped,
 what is still open, what comes next, and where the detail lives.

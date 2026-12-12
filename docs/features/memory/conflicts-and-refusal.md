@@ -44,8 +44,9 @@ judged:
   `conflict_with`.
 - Under `newest_wins`, a value of the same shape with a different fill ("The office
   lease ends in 2025" → "... 2027") is an update: the older row retires (`refines`),
-  unless the peer's `valid_at` is later than the new row's, or the peer's source stands
-  above the new row's ([standing](#standing)): either answers `conflict`.
+  unless the peer's `valid_at` is later than the new row's (a new row that ended with no
+  start is dated a second before its `valid_to`), or the peer's source stands above the
+  new row's ([standing](#standing)): either answers `conflict`.
 
 A `decision` row is identified by its key (category and scenario), not its text: in the
 write-time conflict check, a peer under another key is never a merge, a duplicate, a
@@ -63,6 +64,18 @@ identity does not retire it, and a negative outcome's quarantine skips it. A
 user, under another key or in another session, folds into that row, unless either is a
 `definition`: a definition is written as its own row and is never the row an entry folds
 into.
+
+A memory nobody decided (`stage=undecided`, see [stage and
+speaker](extraction.md#stage-and-speaker)) disputes nothing. Written, it is never a
+conflict or a refinement: its `conflict` or `refines` verdict answers `clear` with no
+peers. Under `newest_wins` its key retires no row, and neither the value-update pass nor a
+templated pair inside one batch retires a row behind it. It owes the conflict resolver no
+judgement. A merge, a duplicate, the blacklist and a pinned peer's refusal still apply. A
+decided write leaves every undecided peer, whoever wrote it, out of its conflict and out
+of what it asks the resolver to judge, a key only an idea holds in another session
+included. The idea stays `active` and labelled until someone decides it, unless a decided
+write retires it under `newest_wins` (a templated substitution or the same key) or the
+value-update pass retires it behind a later-dated row. A pinned row is decided.
 
 No verdict on the write calls an LLM. The [conflict resolver](#the-conflict-resolver)
 judges flagged and nearby pairs afterwards.
@@ -379,6 +392,9 @@ carries `applied_policy` and both rows' origins.
 
 It also re-checks pairs flagged before it judged them, so a false flag is cleared once (a
 definition's flags excepted: it is never judged, only its dead flags released).
+An undecided row is judged against no peer it does not flag: with no flag it leaves the
+queue without a call, and with flags it is judged against those peers alone. An undecided
+peer joins a decided row's judgement only when the row flags it.
 A pinned row is never touched, a row that changed since it was judged is left to its
 next judgement, and each written version is judged once. A judgement costs about $0.005,
 and the resolver spends at most a quarter of a namespace's daily cost cap

@@ -7,9 +7,10 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field, replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
+from server.core.datetimes import as_aware_utc
 from server.memory.domain.memory_types import DEFINITION
 
 
@@ -33,6 +34,9 @@ class ConflictPeer:
     # retires the peer only if this is not later than the new row's own valid_at —
     # arrival order is the clock only when the calendar cannot tell.
     valid_at: datetime | None = None
+    # The peer reads undecided (`memory_stage`): an idea nobody decided is no rule to
+    # contradict, so a write's verdict and its resolver mark leave it out.
+    undecided: bool = False
 
 
 @dataclass(frozen=True)
@@ -368,12 +372,26 @@ def _as_datetime(v: Any) -> datetime | None:
     return None
 
 
+def conflict_date(
+    valid_at: datetime | None, valid_to: datetime | None, at: datetime
+) -> datetime | None:
+    """The date a new fact arriving at `at` is ordered against its peers by
+    (`later_valid_peers`, the triple interval repair): its start; else, for a fact that
+    had ended by `at` with no start, a second before its end, so a peer that started at
+    that end (the fact that replaced it) is later: `later_valid_peers` never retires it,
+    and the repair, which compares start days, never closes it when it starts on a later
+    day. A fact whose end is still to come has no date: it is ordered by its arrival."""
+    if valid_at is not None or valid_to is None or as_aware_utc(valid_to) > as_aware_utc(at):
+        return valid_at
+    return valid_to - timedelta(seconds=1)
+
+
 def later_valid_peers(
     peers: list[ConflictPeer], new_valid_at: datetime | None
 ) -> list[ConflictPeer]:
-    """The contradicted peers whose fact is dated AFTER the new row's.
-    Both dates must be known; a peer or a new row without a `valid_at` falls back to
-    arrival order and is never in this list."""
+    """The contradicted peers whose fact is dated AFTER the new row's (`conflict_date`).
+    Both dates must be known; a peer without a `valid_at`, or a new row with no date,
+    falls back to arrival order and is never in this list."""
     if new_valid_at is None:
         return []
     ref = _as_datetime(new_valid_at)

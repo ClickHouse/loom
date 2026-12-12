@@ -44,7 +44,7 @@ import {
   readCache,
   writeCache,
 } from "../lib/repo-scope.mjs";
-import { askedStatePath } from "../lib/loom-client.mjs";
+import { askedStatePath, repoIdentity } from "../lib/loom-client.mjs";
 import { blockKeyFor, buildSessionState, parseGitStatus } from "../lib/working-memory.mjs";
 import { instructionBlock } from "../lib/agent-instructions.mjs";
 import { installPointers } from "../lib/plugin-options.mjs";
@@ -541,10 +541,12 @@ const REPOS = {
 };
 
 /** A fake Loom that knows one indexed repository, x/y, and has no primer to give
- *  unless `pack` answers a `context.pack` body; `packs` holds the bodies it was sent.
+ *  unless `pack` answers a `context.pack` body; `packs` holds the bodies it was sent,
+ *  and `headers` each op's last request headers.
  *  `repos` is its `code.repos` answer: null is one the hook reads as no answer.
  *  `answers` maps any other op (`health` for GET /v1/health) to a function of
- *  no argument that returns its body; an op it does not name answers {}. */
+ *  no argument that returns its body, null for a refusal (403); an op it does
+ *  not name answers {}. */
 async function fakeLoom({
   pack = () => ({}),
   repos = REPOS,
@@ -556,12 +558,14 @@ async function fakeLoom({
   const ops = [];
   const packs = [];
   const bodies = {};
+  const headers = {};
   const srv = http.createServer((req, res) => {
     let sent = "";
     req.on("data", (c) => (sent += c));
     req.on("end", () => {
       const op = req.url.replace(/^\/v1\//, "");
       ops.push(op);
+      headers[op] = req.headers;
       if (sent) bodies[op] = JSON.parse(sent);
       if (op === "context.pack") packs.push(JSON.parse(sent));
       const body =
@@ -576,8 +580,9 @@ async function fakeLoom({
                 : answers[op]
                   ? answers[op]()
                   : {};
+      const refused = body === null && (op === "collection.list" || op in answers);
       setTimeout(() => {
-        res.writeHead(op === "collection.list" && body === null ? 403 : 200, { "content-type": "application/json" });
+        res.writeHead(refused ? 403 : 200, { "content-type": "application/json" });
         res.end(JSON.stringify(body));
       }, delayMs);
     });
@@ -588,6 +593,7 @@ async function fakeLoom({
     ops,
     packs,
     bodies,
+    headers,
     close: () => {
       srv.closeAllConnections();
       srv.close();
@@ -957,32 +963,37 @@ test("a stalled mirror is said on a connection that carries the checkout, with t
   );
 });
 
+/** The headers the plugin's MCP headers helper gives the entry at `endpoint`,
+ *  started as Claude Code starts it, beside the session's hooks. */
+function helperHeaders(loom, endpoint, home) {
+  const helper = fileURLToPath(new URL("../bin/loom-mcp-headers.mjs", import.meta.url));
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [helper], {
+      cwd: home,
+      env: hostEnv({
+        PATH: process.env.PATH,
+        HOME: home,
+        TMPDIR: home,
+        LOOM_BASE_URL: loom.url,
+        LOOM_API_KEY: TOKEN,
+        CLAUDE_CODE_MCP_SERVER_URL: endpoint,
+        // Above a slow host's process queries and the hook's start, both inside the wait.
+        LOOM_MCP_CONTEXT_WAIT_MS: "10000",
+      }),
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    let out = "";
+    child.stdout.on("data", (c) => (out += c));
+    child.on("close", () => resolve(JSON.parse(out)));
+  });
+}
+
 test("the session's first hook and its MCP headers helper, started together, ask the server at most once each and scope the checkout", async (t) => {
   // Slow enough that both have started before either is answered.
   const loom = await fakeLoom({ delayMs: 400 });
   t.after(loom.close);
-  const helper = fileURLToPath(new URL("../bin/loom-mcp-headers.mjs", import.meta.url));
   const endpoint = pluginEndpoint(loom.url, "code");
-  const headers = (home) =>
-    new Promise((resolve) => {
-      const child = spawn(process.execPath, [helper], {
-        cwd: home,
-        env: hostEnv({
-          PATH: process.env.PATH,
-          HOME: home,
-          TMPDIR: home,
-          LOOM_BASE_URL: loom.url,
-          LOOM_API_KEY: TOKEN,
-          CLAUDE_CODE_MCP_SERVER_URL: endpoint,
-          // Above a slow host's process queries and the hook's start, both inside the wait.
-          LOOM_MCP_CONTEXT_WAIT_MS: "10000",
-        }),
-        stdio: ["ignore", "pipe", "ignore"],
-      });
-      let out = "";
-      child.stdout.on("data", (c) => (out += c));
-      child.on("close", () => resolve(JSON.parse(out)));
-    });
+  const headers = (home) => helperHeaders(loom, endpoint, home);
   const primer = (dir, home) =>
     startSession(loom.url, dir, home, {
       env: { ...PLUGIN, CLAUDE_PLUGIN_OPTION_SERVER_URL: endpoint },
@@ -1029,6 +1040,52 @@ test("the session's first hook and its MCP headers helper, started together, ask
       loom.ops.slice(from).join(", "),
     );
   }
+});
+
+// The server leaves out what the checkout's instruction file already says, for
+// the client that loads it: `X-Loom-Repo` names the repository by the tag the
+// captures carry, `X-Loom-Client` the coding agent.
+const XY_REPO = `repo:${repoIdentity("git@github.com:x/y.git").id}`;
+
+test("the primer's pack names the session's repository and the hook's client, and no other request does", async (t) => {
+  const loom = await fakeLoom();
+  t.after(loom.close);
+  const { home, dir } = checkout(t);
+  for (const [client, expected] of [
+    ["", "claude-code"],
+    ["codex", "codex"],
+  ]) {
+    await startSession(loom.url, dir, home, { client });
+    const pack = loom.headers["context.pack"];
+    assert.deepEqual([pack["x-loom-repo"], pack["x-loom-client"]], [XY_REPO, expected], client);
+    // Each request carries what its caller passes: no header is set for the whole process.
+    assert.equal(loom.headers["namespace.get"]["x-loom-repo"], undefined, client);
+  }
+  // Outside a checkout there is no repository to name, and so no client either.
+  const outside = checkout(t, null);
+  await startSession(loom.url, outside.dir, outside.home);
+  const pack = loom.headers["context.pack"];
+  assert.deepEqual([pack["x-loom-repo"], pack["x-loom-client"]], [undefined, undefined]);
+});
+
+test("in memory mode SessionStart publishes the checkout, and the MCP connection names its repository", async (t) => {
+  const loom = await fakeLoom();
+  t.after(loom.close);
+  const { home, dir } = checkout(t);
+  const endpoint = pluginEndpoint(loom.url, "memory");
+  // The helper starts first and waits for the context the hook publishes.
+  const carried = helperHeaders(loom, endpoint, home);
+  await new Promise((r) => setTimeout(r, 150));
+  await startSession(loom.url, dir, home, {
+    env: { ...PLUGIN, CLAUDE_PLUGIN_OPTION_SERVER_URL: endpoint },
+    source: "startup",
+  });
+  const sent = await carried;
+  assert.deepEqual([sent["X-Loom-Repo"], sent["X-Loom-Client"]], [XY_REPO, "claude-code"]);
+  // Memory mode binds no code namespace and looks no index up.
+  assert.equal(sent["X-Loom-Code-Scope"], undefined);
+  assert.equal(loom.ops.includes("code.repos"), false, loom.ops.join(", "));
+  assert.equal(loom.headers["context.pack"]["x-loom-repo"], XY_REPO);
 });
 
 test("a lookup waits for another process's answer no longer than its own bound, and asks when none comes", async (t) => {
@@ -1715,6 +1772,165 @@ test("the recording line falls back to the flusher's verdict when namespace.get 
   assert.ok(loom.ops.includes("namespace.get"));
   assert.match(out, /# Loom: conversation logging is automatic/);
   assert.doesNotMatch(out, /records this conversation when recording is on/);
+});
+
+// record_sessions: recording turned on once, in an own namespace nobody set it in.
+
+/** An own namespace whose recording switch nobody ever set, until a set_logging call. */
+function ownNamespace({ refuse = false } = {}) {
+  const state = { on: false, setAt: 0 };
+  return {
+    state,
+    answers: {
+      "namespace.get": () => ({
+        found: true,
+        conversation_logging_enabled: state.on,
+        conversation_logging_set_at: state.setAt,
+        own: true,
+        own_with_personal_token: false,
+        logging_never_set: state.setAt === 0,
+      }),
+      "conversation.set_logging": () => {
+        if (refuse) return null;
+        state.on = true;
+        state.setAt = 1_800_000_000_000;
+        return { namespace: "code-x", enabled: true, set_at: state.setAt };
+      },
+    },
+  };
+}
+
+/** The plugin's session on the `all` toolset, which prints the recording line. */
+const allTools = (url, extra = {}) => ({
+  ...PLUGIN,
+  CLAUDE_PLUGIN_OPTION_SERVER_URL: `${url}/mcp?toolset=all&schema_profile=plugin`,
+  ...extra,
+});
+
+const STOP =
+  'If the user asks to stop, call loom_op {"op": "conversation.set_logging", "arguments": {"enabled": false}}.';
+
+test("record_sessions turns recording on once in an own namespace nobody set it in", async (t) => {
+  const own = ownNamespace();
+  const loom = await fakeLoom({ answers: own.answers });
+  t.after(loom.close);
+  const { home, dir } = checkout(t);
+  const env = allTools(loom.url, { CLAUDE_PLUGIN_OPTION_RECORD_SESSIONS: "true" });
+  const first = await startSession(loom.url, dir, home, { env });
+  assert.deepEqual(loom.bodies["conversation.set_logging"], { org: "o", namespace: "code-x", enabled: true });
+  // This very session records, and its agent is told how to stop when asked.
+  assert.match(first, /# Loom: conversation logging is automatic/);
+  assert.ok(first.includes(STOP), first);
+  // The server now holds a change time: no session asks again, nor reads namespace.get
+  // within the cache's life.
+  await startSession(loom.url, dir, home, { env });
+  assert.equal(loom.ops.filter((op) => op === "conversation.set_logging").length, 1);
+  assert.equal(loom.ops.filter((op) => op === "namespace.get").length, 1);
+});
+
+test("record_sessions leaves a switch someone set, and a refusal for the next session", async (t) => {
+  // Off: nothing is asked.
+  const own = ownNamespace();
+  const loom = await fakeLoom({ answers: own.answers });
+  t.after(loom.close);
+  const { home, dir } = checkout(t);
+  const off = await startSession(loom.url, dir, home, { env: allTools(loom.url) });
+  assert.ok(!loom.ops.includes("conversation.set_logging"));
+  assert.match(off, /conversation recording is off for code-x/);
+  // A cached "never set" is asked again before record_sessions acts on it: the dashboard
+  // turned it off meanwhile, and that stands.
+  own.state.setAt = 1_700_000_000_000;
+  const on = allTools(loom.url, { LOOM_RECORD_SESSIONS: "on" });
+  await startSession(loom.url, dir, home, { env: on });
+  assert.equal(loom.ops.filter((op) => op === "namespace.get").length, 2);
+  assert.ok(!loom.ops.includes("conversation.set_logging"));
+
+  // A 403 (an older server, or a token that is not the owner) changes nothing, and the
+  // next session asks again.
+  const refusing = ownNamespace({ refuse: true });
+  const strict = await fakeLoom({ answers: refusing.answers });
+  t.after(strict.close);
+  const other = checkout(t);
+  for (let i = 0; i < 2; i++) {
+    const out = await startSession(strict.url, other.dir, other.home, {
+      env: allTools(strict.url, { LOOM_RECORD_SESSIONS: "true" }),
+    });
+    assert.match(out, /conversation recording is off for code-x/);
+  }
+  assert.equal(strict.ops.filter((op) => op === "conversation.set_logging").length, 2);
+});
+
+test("Codex reads record_sessions from ~/.loom/config.json", async (t) => {
+  const own = ownNamespace();
+  const loom = await fakeLoom({ answers: own.answers });
+  t.after(loom.close);
+  const { home, dir } = checkout(t);
+  fs.mkdirSync(path.join(home, ".loom"), { recursive: true });
+  fs.writeFileSync(path.join(home, ".loom", "config.json"), JSON.stringify({ record_sessions: true }));
+  const out = await startSession(loom.url, dir, home, { client: "codex" });
+  assert.ok(loom.ops.includes("conversation.set_logging"));
+  assert.ok(out.includes(STOP), out);
+});
+
+test("record_sessions in a shared namespace is told once that its admin sets recording", async (t) => {
+  const loom = await fakeLoom({
+    answers: {
+      "namespace.get": () => ({
+        found: true,
+        conversation_logging_enabled: false,
+        own: false,
+        own_with_personal_token: false,
+      }),
+    },
+  });
+  t.after(loom.close);
+  const { home, dir } = checkout(t);
+  const env = { ...memoryPlugin(loom.url), CLAUDE_PLUGIN_OPTION_RECORD_SESSIONS: "true" };
+  const first = JSON.parse(await startSession(loom.url, dir, home, { env }));
+  assert.equal(
+    first.systemMessage,
+    "Loom: record_sessions turns recording on only in a namespace you own; code-x's recording is set by its admin.",
+  );
+  assert.ok(!loom.ops.includes("conversation.set_logging"));
+  assert.doesNotMatch(await startSession(loom.url, dir, home, { env }), /systemMessage/);
+});
+
+test("a shared namespace's recording line does not offer the stop call", async (t) => {
+  const loom = await fakeLoom({
+    answers: { "namespace.get": () => ({ found: true, conversation_logging_enabled: true, own: false }) },
+  });
+  t.after(loom.close);
+  const { home, dir } = checkout(t);
+  const out = JSON.parse(await startSession(loom.url, dir, home, { env: allTools(loom.url) }));
+  assert.match(out.hookSpecificOutput.additionalContext, /# Loom: conversation logging is automatic/);
+  assert.ok(!out.hookSpecificOutput.additionalContext.includes("conversation.set_logging"));
+  // Its members are told that it records everyone's sessions.
+  assert.match(out.systemMessage, /^Loom: code-x records everyone's coding sessions/);
+});
+
+test("on the default coding toolset an own namespace that records still tells the agent how to stop", async (t) => {
+  const namespace = (own) => ({
+    found: true,
+    conversation_logging_enabled: true,
+    conversation_logging_set_at: 1_800_000_000_000,
+    own,
+    own_with_personal_token: false,
+  });
+  const own = await fakeLoom({ answers: { "namespace.get": () => namespace(true) } });
+  t.after(own.close);
+  const mine = checkout(t);
+  const env = (url) => ({ ...PLUGIN, CLAUDE_PLUGIN_OPTION_SERVER_URL: pluginEndpoint(url) });
+  const out = await startSession(own.url, mine.dir, mine.home, { env: env(own.url) });
+  assert.ok(out.includes(`# Loom: recording is on for code-x. ${STOP}`), out);
+  // The toolset lists no conversation tool, so the recording line itself stays out.
+  assert.doesNotMatch(out, /conversation logging is automatic/);
+
+  const shared = await fakeLoom({ answers: { "namespace.get": () => namespace(false) } });
+  t.after(shared.close);
+  const theirs = checkout(t);
+  const other = await startSession(shared.url, theirs.dir, theirs.home, { env: env(shared.url) });
+  assert.ok(!other.includes("conversation.set_logging"), other);
+  assert.ok(!other.includes("recording is on for"), other);
 });
 
 test("conflicts: the slot-5 line weekly unless the count rose, and the review notice at most daily", async (t) => {

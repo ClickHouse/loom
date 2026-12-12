@@ -542,3 +542,93 @@ async def test_the_bulk_audit_counts_a_conflict_only_once_its_mark_landed(monkey
     await bulk_set._bulk_run_projections(None, write, state, plan, None, {}, {})
     assert state.results[0].conflict_verdict == "clear"
     assert audited == [[]]
+
+
+# An assistant-only rule of a coding session's capture: it reads undecided (`memory_stage`).
+_IDEA = {"memory_type": "preference", "tags": ["source:claude-code", "source_role:assistant"]}
+
+
+def _peer(mid: str, *, pinned: bool = False) -> ConflictPeer:
+    return ConflictPeer(memory_id=mid, memory_key=mid, similarity=0.9, pinned=pinned, canonical="")
+
+
+def _ideas(n: int, **labels: Any):
+    """`_rows(n)` whose memory rows read undecided, with `labels` over them."""
+    m, e, ix, r = _rows(n)
+    for row in m:
+        row.update({**_IDEA, "pinned": False, **labels})
+    return m, e, ix, r
+
+
+def test_undecided_write_disputes_nothing(monkeypatch) -> None:
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "memory_conflict_resolver_enabled", True)
+    m, e, ix, r = _ideas(3)
+    verdicts = {
+        0: ConflictResult(verdict="conflict", peers=[_peer("p0")], review=True),
+        1: ConflictResult(verdict="refines", peers=[_peer("p1")], refined_peers=[_peer("p1")]),
+        2: ConflictResult(verdict="clear", peers=[], review=True),
+    }
+    plan = apply_bulk_verdicts(m, e, ix, r, verdicts, stale_rows=(), landed_rows=_landing(m))
+    assert [x.conflict_verdict for x in r] == ["clear", "clear", "clear"]
+    assert all(x.peers == [] for x in r)
+    assert not plan.conflict_marks and not plan.conflicted
+    assert not plan.refines and not plan.refined
+    # No resolver judgement is owed: no row carries the owed mark.
+    assert all("conflict_checked_at" not in row for row in plan.embedding_rows)
+    assert len(plan.memory_rows) == 3
+
+
+def test_undecided_still_rejected_by_pin() -> None:
+    # A pinned peer refuses an undecided preference as it refuses any write.
+    m, e, ix, r = _ideas(1)
+    v = ConflictResult(verdict="rejected", peers=[_peer("P", pinned=True)], pinned_blocker_id="P")
+    plan = apply_bulk_verdicts(m, e, ix, r, {0: v}, stale_rows=(), landed_rows=_landing(m, 0))
+    assert plan.rejected_pinned == ["k0"] and plan.memory_rows == []
+    assert r[0].conflict_verdict == "rejected" and r[0].version == 0
+
+
+def test_undecided_decision_beside_pin_is_clear() -> None:
+    # A key-identified type skips the pinned short-circuit, so a close pinned peer gives
+    # an undecided decision only `conflict`, which an undecided row never lands.
+    m, e, ix, r = _ideas(1, memory_type="decision")
+    v = ConflictResult(verdict="conflict", peers=[_peer("P", pinned=True)], review=True)
+    plan = apply_bulk_verdicts(m, e, ix, r, {0: v}, stale_rows=(), landed_rows=_landing(m))
+    assert r[0].conflict_verdict == "clear" and not plan.conflict_marks
+    assert [x["memory_key"] for x in plan.memory_rows] == ["k0"]
+
+
+def test_undecided_duplicate_and_merge_stand() -> None:
+    m, e, ix, r = _ideas(2)
+    verdicts = {
+        0: ConflictResult(verdict="merge", peers=[_peer("p0")], existing_memory_id="p0"),
+        1: ConflictResult(verdict="duplicate", peers=[_peer("p1")], duplicate_of_id="p1"),
+    }
+    plan = apply_bulk_verdicts(m, e, ix, r, verdicts, stale_rows=(), landed_rows=_landing(m, 0))
+    assert plan.merged == ["k0"] and plan.reinforce_ids == ["p0"]
+    assert plan.duplicates == ["k1"] and plan.memory_rows[0]["duplicate_of"] == "p1"
+    assert [x.conflict_verdict for x in r] == ["merge", "duplicate"]
+
+
+def test_pinned_write_is_decided() -> None:
+    # A pin is a person standing behind the row: its conflict stands.
+    m, e, ix, r = _ideas(1, pinned=True)
+    v = ConflictResult(verdict="conflict", peers=[_peer("p0")], review=True)
+    plan = apply_bulk_verdicts(m, e, ix, r, {0: v}, stale_rows=(), landed_rows=_landing(m))
+    assert r[0].conflict_verdict == "conflict" and plan.conflict_marks == [("id0", ["p0"])]
+
+
+def test_decided_write_unchanged(monkeypatch) -> None:
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "memory_conflict_resolver_enabled", True)
+    m, e, ix, r = _ideas(2, tags=["source:claude-code", "source_role:user"])
+    verdicts = {
+        0: ConflictResult(verdict="conflict", peers=[_peer("p0")], review=True),
+        1: ConflictResult(verdict="refines", peers=[_peer("p1")], refined_peers=[_peer("p1")]),
+    }
+    plan = apply_bulk_verdicts(m, e, ix, r, verdicts, stale_rows=(), landed_rows=_landing(m))
+    assert [x.conflict_verdict for x in r] == ["conflict", "refines"]
+    assert plan.conflict_marks == [("id0", ["p0"])] and plan.refined == ["k1"]
+    assert "conflict_checked_at" in plan.embedding_rows[0]

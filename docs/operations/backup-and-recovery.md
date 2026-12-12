@@ -226,6 +226,19 @@ the same pattern, a `grants.revoke`. With the workers off, none acts on a restor
 before that removal is issued. Stop the process and start the deployment as usual once
 they are issued.
 
+Token revocations, signing keys and bots live in ClickHouse under either authority, so a
+restore of ClickHouse loses those written after the backup: a revoked token, a disabled or
+replaced bot and a retired key work again, and so do the tokens a subject cutoff (an SSO
+adopt, an admin revoke, an org admin removal) or a SCIM deactivation ended. With sign-in on,
+once every process has stopped and before the restore, record them with the deployment's
+configuration as [step 2 of restoring Lite](#restoring-lite) does:
+`loom revoke-token --list --json`, `loom signing-key list` and `loom bot list`. After the
+restore, before the deployment serves, issue each again by its `kind`, as steps 3 and 4
+there do: `loom revoke-token`, `loom bot disable` or the bot's last `loom bot create`, and
+`loom signing-key retire` from the command line, then each other cutoff, SCIM deactivation
+and org admin removal through the server started with its workers off on an address no
+client is configured for, as above.
+
 ## Verifying the audit log after a restore
 
 `python dev/verify_audit_chain.py [--org X] [--ts-since YYYY-MM-DD] [--json]` recomputes
@@ -298,7 +311,10 @@ store's restore time is what the chosen restore takes on the cell's size: the dr
 time from the request until the new instance accepts connections for a managed
 point-in-time restore. The total adds every step of
 [restoring one store](#restoring-one-store), `loom migrate`, `loom cell restore` and
-`loom reconcile` included.
+`loom reconcile` included. `loom reconcile` ends with `step times:`, a line for each step it
+ran with its seconds and, where it counts them, the rows it handled. With `--json` it prints
+them as one JSON object on stdout, each step with its start and end too, and the report on
+stderr; a step that fails still prints the times of the steps before it.
 
 ### Restoring one store
 

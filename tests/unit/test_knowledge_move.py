@@ -121,7 +121,9 @@ def store(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def deleted_blob(*args: Any, **kwargs: Any) -> None:
         state["blobs_deleted"] = True
 
-    async def copy(doc: DocumentRow, dst: str, there: Any, originals: Any) -> move._Copy:
+    async def copy(
+        doc: DocumentRow, dst: str, there: Any, originals: Any, admission: Any
+    ) -> move._Copy:
         failure = state["fail"].get(doc.source_uri)
         if failure is not None:
             raise failure
@@ -812,7 +814,9 @@ async def test_a_cancel_after_one_source_moved_still_audits_it(
     store["src"] = {u: _doc("src", u) for u in uris}
     gate = asyncio.Event()
 
-    async def copy(doc: DocumentRow, dst: str, there: Any, originals: Any) -> move._Copy:
+    async def copy(
+        doc: DocumentRow, dst: str, there: Any, originals: Any, admission: Any
+    ) -> move._Copy:
         if doc.source_uri == "doc://2":
             await gate.wait()  # still copying when the request is cancelled
         return move._Copy(doc, dst, 99, [], ["m"], 1)
@@ -1250,3 +1254,43 @@ async def test_a_copy_over_an_earlier_incomplete_copy_counts_nothing_off(
     assert _answers(await _run()) == [(URI, False, "busy")]
     assert "read" not in _take_back(tallied["calls"])
     assert org_quota.usage(ORG, org_quota.DOCUMENTS) == 1
+
+
+async def test_a_move_with_one_held_document_moves_none(
+    store: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A required regression suite of the namespace the documents go to holds one of
+    them: the whole request is refused before a claim, a copy or a stored original, and
+    the refusal names the held address with the hash of its text."""
+    from server.core.errors import ChecksRequiredError
+    from server.core.hashing import sha256_document_text
+    from server.knowledge.app import suite_checks
+
+    other = "doc://b.md"
+    store["src"][other] = _doc("src", other, content="covered text")
+    asked: list[Any] = []
+
+    async def for_documents(org: str, ns: str, contents: Any, **kw: Any) -> dict[Any, Any]:
+        asked.append((org, ns, sorted(uri for uri, _ in contents)))
+        return {
+            pair: suite_checks.Checks("billing", 2, "missing", 0, 0, 0, True)
+            for pair in contents
+            if pair[0] == other
+        }
+
+    async def no_head(org: str, ns: str, uris: list[str], **kw: Any) -> dict[str, Any]:
+        return {}
+
+    monkeypatch.setattr(suite_checks, "for_documents", for_documents)
+    monkeypatch.setattr(move.documents_repo, "document_heads", no_head)
+    with pytest.raises(ChecksRequiredError) as refused:
+        await _run(uris=[URI, other])
+    [held] = refused.value.held
+    assert (held.source_uri, held.content_sha256) == (
+        other,
+        sha256_document_text("A\ncovered text"),
+    )
+    # One read, of the suites where the documents go.
+    assert asked == [(ORG, "dst", [URI, other])]
+    assert store["copied"] == [] and store["deleted"] == [] and store["originals"] == []
+    assert store["events"] == [] and store["audited"] == []

@@ -27,6 +27,7 @@ from server.core.pg_lease import PublicationPending
 from server.core.vectors import codes_state
 from server.embedding import get_embedder
 from server.knowledge.api.models_knowledge import (
+    DocumentChecksHeld,
     KnowledgeAddInput,
     KnowledgeAddOutput,
     KnowledgeBulkAddInput,
@@ -44,9 +45,10 @@ from server.knowledge.api.models_knowledge import (
     _KnowledgeBulkEntry,
     _KnowledgeBulkEntryResult,
 )
-from server.knowledge.app import chunk_writes
+from server.knowledge.app import chunk_writes, document_gate
 from server.knowledge.domain import access_list, source_fields
 from server.knowledge.domain.chunking import Chunk, chunk_context, chunk_document, embedding_text
+from server.knowledge.domain.document_gate import NO_NEW_TEXT, DocumentAdmission
 from server.knowledge.domain.sources import (
     SOURCE_METADATA_OWNERS,
     SYNC_WORKER_ACTOR,
@@ -405,6 +407,27 @@ def chunk_text(content: str, *, what: str = "the content") -> list[Chunk]:
     return chunks
 
 
+async def _storable_and_admitted(
+    input: KnowledgeUpsertInput | KnowledgeAddInput, author: dict[str, str]
+) -> DocumentAdmission:
+    """The two checks a single-document write makes before it stores anything: the row
+    is one the store can hold (`check_storable`), and no required regression suite
+    holds its title and text (`document_gate.require`, 409 `CHECKS_REQUIRED`). Both
+    come before the original's bytes, the embedding call and any chunk row. Returns the
+    admission the document insert takes."""
+    from server.knowledge.store import documents as documents_repo
+
+    documents_repo.check_storable(
+        [{**author, "org": input.org, "namespace": input.namespace, "source_uri": input.source_uri}]
+    )
+    return await document_gate.require(
+        input.org,
+        input.namespace,
+        input.source_uri,
+        _content_sha256(f"{input.title}\n{input.content}"),
+    )
+
+
 async def _duplicate_of(input: KnowledgeUpsertInput) -> str:
     """The live document under another `source_uri` with this title and content, or ''."""
     from server.knowledge.store import chunks as knowledge_repo
@@ -504,10 +527,8 @@ async def handle_knowledge_upsert(
     stamp = _author_for(prior, input.content, stamp, _fresh_sha(input))
     _require_source_tags_kept(prior, writer, stamp["actor"], input.tags)
     _require_source_metadata_kept(prior, writer, stamp["actor"], input.metadata)
-    # Refused before anything is written, the original's bytes included.
-    documents_repo.check_storable(
-        [{**stamp, "org": input.org, "namespace": input.namespace, "source_uri": input.source_uri}]
-    )
+    # Refused or held before anything is written, the original's bytes included.
+    admission = await _storable_and_admitted(input, stamp)
     sources_added = documents_repo.new_source(prior)
     await org_quota.refuse(input.org, org_quota.DOCUMENTS, sources_added)
     chunks = chunk_text(input.content)
@@ -571,6 +592,7 @@ async def handle_knowledge_upsert(
             # this one (`pg_documents.HeadMoved`).
             await documents_repo.insert_one(
                 doc_row,
+                admission=admission,
                 over=documents_repo.version_of(prior) if read_version is None else read_version,
                 sources_added=sources_added,
                 # A count before the prior read may miss a newly committed chunk;
@@ -718,10 +740,8 @@ async def handle_knowledge_add(input: KnowledgeAddInput) -> KnowledgeAddOutput:
     author = _author_for(prior, input.content, author, _fresh_sha(input))
     _require_source_tags_kept(prior, writer, author["actor"], input.tags)
     _require_source_metadata_kept(prior, writer, author["actor"], input.metadata)
-    # Refused before anything is written, the original's bytes included.
-    documents_repo.check_storable(
-        [{**author, "org": input.org, "namespace": input.namespace, "source_uri": input.source_uri}]
-    )
+    # Refused or held before anything is written, the original's bytes included.
+    admission = await _storable_and_admitted(input, author)
     sources_added = documents_repo.new_source(prior)
     await org_quota.refuse(input.org, org_quota.DOCUMENTS, sources_added)
     original = await _resolve_blob(input, _original_of(prior, author), uploader=uploader)
@@ -747,6 +767,7 @@ async def handle_knowledge_add(input: KnowledgeAddInput) -> KnowledgeAddOutput:
         with traced("ch.insert.documents", table="loom.documents"):
             await documents_repo.insert_one(
                 doc_row,
+                admission=admission,
                 over=documents_repo.version_of(prior),
                 sources_added=sources_added,
                 built_from=_live_id(prior),
@@ -858,6 +879,7 @@ async def _delete(input: KnowledgeDeleteInput) -> KnowledgeDeleteOutput:
         try:
             await documents_repo.insert_one(
                 documents_repo.build_document_row(doc, version=tombstone, superseded_at=now),
+                admission=NO_NEW_TEXT,
                 over=doc.version,
                 sources_added=-1,
                 retire_older=True,
@@ -897,7 +919,10 @@ async def _delete(input: KnowledgeDeleteInput) -> KnowledgeDeleteOutput:
 
 
 async def _edit_ingested(
-    input: KnowledgeUpdateMetadataInput, read: DocumentRow, edited: dict[str, Any]
+    input: KnowledgeUpdateMetadataInput,
+    read: DocumentRow,
+    edited: dict[str, Any],
+    admission: DocumentAdmission,
 ) -> None:
     """A metadata edit of an ingested document, under the source's claim (which
     an ingest's publish and a dataset approval take): its datasets are carried
@@ -926,7 +951,9 @@ async def _edit_ingested(
             documents_repo.check_storable([row])  # refused before the datasets are carried
             await datasets.carry(org, ns, uri, live.version, version)
             try:
-                await documents_repo.insert_one(row, over=live.version, sources_added=0)
+                await documents_repo.insert_one(
+                    row, admission=admission, over=live.version, sources_added=0
+                )
             except BaseException as e:  # re-raised: an edit that did not land forgets them
                 if not published_anyway(e):
                     # Shielded: a cancelled request's cleanup still runs.
@@ -991,13 +1018,24 @@ async def handle_knowledge_update_metadata(
     )
     pending: PublicationPending | None = None
     read_version = existing.version  # the version the reindex rewrites over
+    if changed:
+        # A changed title is new text under the address, which a required regression
+        # suite holds; a description or tag edit keeps the head's hash and passes.
+        # Before the datasets are carried and the row is written.
+        admission = await document_gate.require(
+            input.org,
+            input.namespace,
+            input.source_uri,
+            _content_sha256(f"{next_title}\n{existing.content}"),
+        )
     if changed and existing.ingestion_id:
-        await _edit_ingested(input, existing, edited)
+        await _edit_ingested(input, existing, edited, admission)
     elif changed:
         read_version = documents_repo.version_past(existing.version)
         try:
             await documents_repo.insert_one(
                 documents_repo.build_document_row(existing, version=read_version, **edited),
+                admission=admission,
                 over=existing.version,
                 sources_added=0,
             )
@@ -1214,10 +1252,23 @@ async def handle_knowledge_bulk_add(
     # Every entry is checked before any is chunked or embedded: a refusal writes nothing.
     authors = _checked_authors(input, priors, author)
     unchanged = await _unchanged(input, priors, embedder.model_name) if input.replace else set()
+    # One read of the required regression suites for the entries that would be written,
+    # before any is chunked or embedded: a held entry is left out and listed, and the
+    # rest are written.
+    admission = await document_gate.admit(
+        input.org,
+        input.namespace,
+        [
+            (e.source_uri, _content_sha256(f"{e.title}\n{e.content}"))
+            for e in input.entries
+            if e.source_uri not in unchanged
+        ],
+    )
+    held = {h.source_uri for h in admission.held}
     writing = [
         (entry, entry_author)
         for entry, entry_author in zip(input.entries, authors, strict=True)
-        if entry.source_uri not in unchanged
+        if entry.source_uri not in unchanged and entry.source_uri not in held
     ]
     written = {entry.source_uri for entry, _ in writing}
     sources_added = sum(documents_repo.new_source(priors.get(u)) for u in written)
@@ -1301,6 +1352,7 @@ async def handle_knowledge_bulk_add(
         await chunk_writes.insert_chunks(chunk_rows)
         await documents_repo.insert_many(
             doc_rows,
+            admission=admission,
             over={uri: d.version for uri, d in replaced.items()},
             sources_added=sources_added,
             built_from=[i for i in map(_live_id, replaced.values()) if i],
@@ -1323,6 +1375,9 @@ async def handle_knowledge_bulk_add(
     return KnowledgeBulkAddOutput(
         written=results,
         unchanged=[u for u in uris if u in unchanged],
+        skipped_checks_required=[
+            DocumentChecksHeld(**entry) for entry in document_gate.held_wire(admission)
+        ],
         embedding_model=embedder.model_name,
         embedding_dim=embedder.dim,
     )
@@ -1401,6 +1456,7 @@ async def _bulk_delete(input: KnowledgeBulkDeleteInput) -> KnowledgeBulkDeleteOu
         try:
             await documents_repo.insert_many(
                 doc_rows,
+                admission=NO_NEW_TEXT,
                 over={d.source_uri: d.version for d in existing_docs},
                 sources_added=-len(doc_rows),
                 retire_older=live_uris,

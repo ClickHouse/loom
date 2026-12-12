@@ -89,9 +89,9 @@ async def test_append_then_list_chronological(agent) -> None:
 async def test_search_semantic_returns_relevant(agent) -> None:
     """search() ranks semantically-similar rows above unrelated ones.
 
-    Search is cosineDistance over OpenAI embeddings, not literal substring,
-    so a question about "preferences" can match a statement of one, and
-    an unrelated chitchat row stays out of the top hits.
+    Search fuses the turns' words with cosine similarity over their embeddings,
+    so a question about "preferences" can match a statement of one, and an
+    unrelated chitchat row stays out of the top hits.
     """
     tid = f"thr-{uuid.uuid4().hex[:6]}"
     await agent.conversations.append(
@@ -119,7 +119,7 @@ async def test_search_filters_by_role(agent) -> None:
     await agent.conversations.append(tid, uuid.uuid4().hex, "assistant", "marker xyz")
 
     only_user = await agent.conversations.search("marker", role="user", top_k=10)
-    roles = {h["role"] for h in only_user["hits"]}
+    roles = {h["said"] for h in only_user["hits"]}
     assert roles == {"user"}
 
 
@@ -207,7 +207,8 @@ async def test_thread_scope_isolation(agent) -> None:
 @pytest.mark.asyncio
 async def test_a_compacted_turn_leaves_search(agent, ch_client) -> None:
     """conversation.compact tombstones the summarised turns' embeddings with the turns,
-    so search returns only what conversation.list still shows."""
+    so search returns only what conversation.list still shows. The summary is embedded
+    but, as a system turn, is not a hit: search serves what the user and assistant said."""
     tid = f"thr-{uuid.uuid4().hex[:6]}"
     nonce = uuid.uuid4().hex[:10]
     old = [uuid.uuid4().hex for _ in range(4)]
@@ -230,8 +231,7 @@ async def test_a_compacted_turn_leaves_search(agent, ch_client) -> None:
     hit_ids = {h["msg_id"] for h in after["hits"]}
     assert not hit_ids & set(old), after["hits"]
     assert hit_ids <= listed
-    # The summary is embedded: the compacted content is still found through it.
-    assert out["summary_msg_id"] in hit_ids, after["hits"]
+    assert out["summary_msg_id"] not in hit_ids, after["hits"]
     [summary] = [r for r in rows if r["msg_id"] == out["summary_msg_id"]]
     stored = ch_client.query(
         "SELECT agent, thread_id, role, content_excerpt, embedding_dim > 0, tombstoned_at, "
@@ -485,7 +485,7 @@ async def test_the_embedding_row_keeps_the_embedded_text_and_a_hit_shows_its_sta
     agent, ch_client
 ) -> None:
     """A long turn's embedding row keeps the 2,048 characters its vector was built
-    from, which a re-embed reads; a search hit shows the first 240."""
+    from, which a re-embed reads; a search hit shows 200 characters around the match."""
     tid = f"thr-{uuid.uuid4().hex[:6]}"
     nonce = uuid.uuid4().hex[:10]
     content = f"gazelle {nonce} " * 200  # about 3,800 characters, all on topic
@@ -525,7 +525,7 @@ async def test_the_embedding_row_keeps_the_embedded_text_and_a_hit_shows_its_sta
 
     hits = await agent.conversations.search(f"gazelle {nonce}", thread_id=tid)
     [hit] = [h for h in hits["hits"] if h["msg_id"] == mid]
-    assert hit["content_excerpt"] == content[:240]
+    assert hit["content_excerpt"] == " ".join(content.split())[:200] + "…"
 
 
 @pytest.mark.asyncio
@@ -1028,3 +1028,64 @@ async def test_conversation_import_persists_ts_provenance_dedupes_and_enforces_r
         parameters=params,
     ).result_rows
     assert expired_emb_rows[0][0] == 0
+
+
+@pytest.mark.asyncio
+async def test_import_reply_carries_indexed(agent, ch_client) -> None:
+    """Each import reply says whether its turn holds a search vector, and why not; a
+    re-sent import reports the vector it found."""
+    from datetime import UTC, timedelta
+
+    tid = f"idx-{uuid.uuid4().hex[:8]}"
+    ts = (datetime.now(UTC) - timedelta(days=1)).isoformat()
+    api_key = "sk-" + "proj-" + uuid.uuid4().hex + uuid.uuid4().hex[:8]
+    turns = {
+        "plain": ("user", "the deploy moved to friday"),
+        "system": ("system", "compaction summary of the thread"),
+        "secret": ("user", f"for the nightly export use the key {api_key}"),
+    }
+
+    async def send(msg_id: str) -> dict:
+        role, content = turns[msg_id]
+        body = {"thread_id": tid, "msg_id": msg_id, "role": role, "content": content, "ts": ts}
+        return await agent.call("conversation.import", body, idempotency_key=uuid.uuid4().hex)
+
+    def vector_reply(r: dict) -> tuple:
+        return (r["stored"], r["reason"], r["indexed"], r["not_indexed"])
+
+    assert vector_reply(await send("plain")) == (True, "", True, "")
+    assert vector_reply(await send("system")) == (True, "", False, "role")
+    assert vector_reply(await send("secret")) == (True, "", False, "high_sensitivity")
+    assert vector_reply(await send("plain")) == (True, "duplicate", True, "")
+    assert vector_reply(await send("system")) == (True, "duplicate", False, "role")
+
+    rows = ch_client.query(
+        "SELECT msg_id FROM loom.conversation_embeddings FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND thread_id = {tid:String} "
+        "AND tombstoned_at IS NULL AND embedding_dim > 0",
+        parameters={"org": agent.org, "ns": agent.namespace, "tid": tid},
+    ).result_rows
+    assert [r[0] for r in rows] == ["plain"]
+
+
+@pytest.mark.asyncio
+async def test_an_exact_error_code_is_found_by_its_words_with_a_ref(agent) -> None:
+    """The words ranking finds a turn by an identifier the embedding may not carry, and
+    a phrase keeps only the turns holding its words in order."""
+    tid = f"thr-{uuid.uuid4().hex[:6]}"
+    code = f"ECONNRESET{uuid.uuid4().hex[:6]}"
+    await agent.conversations.append(tid, uuid.uuid4().hex, "user", "deploy the proxy")
+    await agent.conversations.append(
+        tid, uuid.uuid4().hex, "assistant", f"the deploy failed with {code} twice"
+    )
+
+    async def search(**body: object) -> list[dict]:
+        payload = {**agent.conversations._identity(None), "top_k": 5, **body}
+        out = await agent.transport.post("/v1/conversation.search", payload)
+        return out["hits"]
+
+    [hit] = await search(query=code, search_mode="lexical")
+    assert (hit["ref"], hit["said"], hit["match"]) == (f"session:{tid}#2", "assistant", "lexical")
+    assert code in hit["content_excerpt"]
+    assert [h["ref"] for h in await search(phrase=f"failed with {code}")] == [hit["ref"]]
+    assert await search(phrase=f"{code} failed") == []

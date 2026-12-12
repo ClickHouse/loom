@@ -33,6 +33,7 @@ from server.memory.api.models_procedure import (
 )
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app.stack import recall_guidance_for_rows
+from server.memory.domain.procedural_contract import PROCEDURAL_TYPE
 from server.memory.domain.procedure_evidence import two_axis_score
 from server.memory.domain.procedure_graph import utility_from_stats
 from server.memory.domain.sensitivity import ATTRIBUTE_TAG_PREFIX, SENSITIVITY_TAG_PREFIX
@@ -123,7 +124,7 @@ async def handle_procedure_add(input: ProcedureAddInput) -> ProcedureAddOutput:
         session_id=input.session_id,
         memory_key=memory_key,
         value=value,
-        memory_type="procedural",
+        memory_type=PROCEDURAL_TYPE,
         tags=[_PROCEDURE_TAG, *input.tags],
     )
     result = await handle_memory_set(set_in)
@@ -238,7 +239,7 @@ async def handle_procedure_match(input: ProcedureMatchInput) -> ProcedureMatchOu
         agent=input.agent,
         user_id=input.user_id,
         query=input.situation,
-        memory_type="procedural",
+        memory_type=PROCEDURAL_TYPE,
         tags=list(input.tags),
         top_k=per_key_fetch(input.top_k),
         namespace_scope=input.namespace_scope,
@@ -405,7 +406,7 @@ async def handle_procedure_list(input: ProcedureListInput) -> ProcedureListOutpu
         user_id=input.user_id,
         session_id=input.session_id,
         prefix=_PROCEDURE_KEY_PREFIX + input.prefix,
-        memory_type="procedural",
+        memory_type=PROCEDURAL_TYPE,
         limit=input.limit,
     )
     list_out = await handle_memory_list(list_in)

@@ -128,6 +128,9 @@ export async function searchMemory(
     // only when true; a server that does not know the field answers unfiltered hits and
     // names it in `ignored_args`.
     reviewed_only?: boolean;
+    // Hears the answer's `X-Request-Id` ("" without the header), which a report of this
+    // search names.
+    onRequestId?: (id: string) => void;
   } & RequestOpts = {},
 ): Promise<{
   results: SearchHit[];
@@ -155,7 +158,11 @@ export async function searchMemory(
   // threshold — surface it so weak hits aren't shown as confident answers.
   abstain?: boolean;
   abstain_reason?: string;
+  /** Why the search abstained, as a code; "" when it did not. */
+  abstain_code?: string;
   retrieval_risk?: string;
+  /** What the term leg did. */
+  term_leg?: string;
 }> {
   const body: Record<string, unknown> = {
     // Operator browse: span every agent's memories by default (an explicit
@@ -188,7 +195,9 @@ export async function searchMemory(
   if (opts.as_of) body["as_of"] = opts.as_of;
   if (opts.stated_dates_only) body["stated_dates_only"] = true;
   if (opts.reviewed_only) body["reviewed_only"] = true;
-  return post("/v1/memory.search", body, opts.signal);
+  return opts.onRequestId
+    ? post("/v1/memory.search", body, opts.signal, { onRequestId: opts.onRequestId })
+    : post("/v1/memory.search", body, opts.signal);
 }
 
 /** One past search, as recorded in `loom.search_trace_log`. */

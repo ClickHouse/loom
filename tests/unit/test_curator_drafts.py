@@ -93,6 +93,8 @@ class _World:
         self.found = True
         self.cited: list[Any] = []
         self.eligibility = ""
+        # How each read of step 8 was asked to count: marked askers alone, or everyone.
+        self.marked_only: list[bool] = []
         # What the dry run answers or raises, and the writes it was sent.
         self.dry_run: Any = MemorySetOutput(
             version=0, memory_key="k", conflict_verdict="clear", noop=True, dry_run=True
@@ -181,8 +183,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
             ]
         )
 
-    async def eligibility(org: str, namespace: str, gap: BuiltGap, built_s: int) -> str:
+    async def eligibility(
+        org: str, namespace: str, gap: BuiltGap, built_s: int, *, marked_only: bool = False
+    ) -> str:
         assert built_s == STARTED - 3600
+        w.marked_only.append(marked_only)
         return w.eligibility
 
     async def handle_memory_set(input: MemorySetInput) -> MemorySetOutput:
@@ -840,6 +845,29 @@ async def test_a_gap_an_erasure_reached_is_not_drafted_from(world: _World) -> No
     await world.step(walked)
     assert _codes(walked) == ["erasure"] and world.queue == {} and world.dry_runs == []
     assert walked.shown == {}
+
+
+async def test_step_eight_counts_the_askers_the_walk_counted(world: _World) -> None:
+    """Fails when the draft step counts every asker in a namespace where the walk
+    counted marked askers alone, when it counts marked askers alone in any other, or
+    when a gap whose marked askers fell under the floor since the walk is drafted or
+    remembered."""
+    plain = world.walk((_gap(1), [_hit()]))
+    await world.step(plain)
+    assert world.marked_only == [False] and _codes(plain) == ["drafted"]
+
+    world.marked_only.clear()
+    mirrored = world.walk((_gap(2), [_hit()]))
+    mirrored.marked_only = True
+    await world.step(mirrored)
+    assert world.marked_only == [True] and _codes(mirrored) == ["drafted"]
+
+    world.eligibility = "older_misses"
+    waiting = world.walk((_gap(3), [_hit()]))
+    waiting.marked_only = True
+    await world.step(waiting)
+    assert _codes(waiting) == ["older_misses"] and waiting.shown == {}
+    assert len(world.queue) == 2 and len(world.dry_runs) == 2
 
 
 async def test_only_passages_of_one_revision_of_one_document_are_shown(world: _World) -> None:

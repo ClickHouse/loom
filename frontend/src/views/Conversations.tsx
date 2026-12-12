@@ -13,7 +13,8 @@ import {
 } from "../api";
 import { useStore, useIdentity } from "../lib/state";
 import { closeEntryThread, openEntryThread } from "./conversationsEntry";
-import { callReason } from "../lib/callReason";
+import { callReason, roleReason } from "../lib/callReason";
+import { confirmAction } from "../components/ConfirmDialog";
 import { canWrite, useNamespaceRoleRead } from "../lib/namespaceRole";
 import { RowSkeleton, Skeleton } from "../components/Skeleton";
 import { ListRow, LoadingSkeleton, PageHeader, SectionHeading } from "../components/ui";
@@ -37,6 +38,11 @@ import { ThreadReplayDialog, threadTitle, UNTITLED_THREAD, type ReplayThread } f
 import { ThreadActions } from "../flows/ThreadActions";
 
 const THREADS_PAGE = 30;
+
+/** What turning recording on means in a shared namespace (the plugin's notice to its members
+ *  says the same). */
+const RECORDS_EVERYONE =
+  "records everyone's coding sessions (prompts and text replies, secrets removed), and its members can search them.";
 
 // The fields the Sessions list reads of a thread.
 const THREADS_FIELDS = ["thread_id", "agent", "msg_count", "title", "last_role", "last_seen", "last_content_excerpt"];
@@ -90,6 +96,8 @@ export function Conversations() {
   const [agentFilter, setAgentFilter] = useState("*");
   // The namespace's Record conversations switch (null = not yet loaded).
   const [loggingEnabled, setLoggingEnabled] = useState<boolean | null>(null);
+  // The namespace is the caller's own: a writer sets its switch, with no confirmation.
+  const [ownNamespace, setOwnNamespace] = useState(false);
   // That read failed: the switch stays unknown, and the empty state offers no connect.
   const [loggingUnread, setLoggingUnread] = useState(false);
   // Recent threads landing — populated on mount so a user with no
@@ -148,6 +156,7 @@ export function Conversations() {
     setThreadsTotal(undefined);
     setAgentFilter("*");
     setLoggingEnabled(null);
+    setOwnNamespace(false);
     setLoggingUnread(false);
   }
   // Answers already in flight for the namespace left are dropped by their sequence numbers.
@@ -219,6 +228,7 @@ export function Conversations() {
         .then((n) => {
           if (!live()) return;
           setLoggingEnabled(n?.conversation_logging_enabled ?? true);
+          setOwnNamespace(n?.own === true);
           setLoggingUnread(false);
         })
         .catch(() => {
@@ -282,7 +292,7 @@ export function Conversations() {
       const namespace = items[0].namespace || identity.namespace;
       const known = namespace === identity.namespace ? listed.get(thread_id) : undefined;
       // Named as the list names it, else by the earliest thing the user said among the hits.
-      const firstUser = [...items].sort((a, b) => a.ts.localeCompare(b.ts)).find((h) => h.role === "user");
+      const firstUser = [...items].sort((a, b) => a.ts.localeCompare(b.ts)).find((h) => h.said === "user");
       const title = (known && listedTitle(known)) || threadTitle("", firstUser?.content_excerpt);
       const newest = items.reduce((a, b) => (b.ts > a.ts ? b : a)).ts;
       return { key, thread_id, namespace, agent: known?.agent, title, newest, hits: items };
@@ -323,8 +333,11 @@ export function Conversations() {
     clearPendingConversationThread();
   }, [pendingConversationThread, openThreadDialog, clearPendingConversationThread]);
 
-  // Each stays in view for a role that cannot call it, with the role it needs.
-  const loggingReason = callReason("conversation.set_logging", roleRead, whoami, identity.namespace);
+  // Each stays in view for a role that cannot call it, with the role it needs. A writer sets
+  // the switch of their own namespace; elsewhere it is an admin's.
+  const loggingReason = ownNamespace
+    ? callReason("conversation.set_logging", roleRead, whoami, identity.namespace)
+    : roleReason("admin", roleRead, whoami, identity.namespace);
   const canSetLogging = loggingReason === null;
   const renameReason = callReason("conversation.update", roleRead, whoami, identity.namespace);
   const deleteReason = callReason("conversation.delete", roleRead, whoami, identity.namespace);
@@ -333,6 +346,16 @@ export function Conversations() {
     if (loggingEnabled === null) return;
     const next = !loggingEnabled;
     const gen = scopeGen.current;
+    // Turning a shared namespace's recording on lets every member read every session.
+    if (next && !ownNamespace) {
+      const ok = await confirmAction({
+        title: `Record everyone's sessions in ${identity.namespace}?`,
+        message: `${identity.namespace} ${RECORDS_EVERYONE}`,
+        confirmLabel: "Record everyone's sessions",
+        cancelLabel: "Cancel",
+      });
+      if (!ok || gen !== scopeGen.current) return;
+    }
     setLoggingEnabled(next); // optimistic
     try {
       await setConversationLogging(identity, next);
@@ -495,11 +518,13 @@ export function Conversations() {
         icon="info-in-circle"
         size="xs"
         label="About recording"
-        tooltip={
-          loggingReason
-            ? `${loggingReason} When off, new conversation turns are not stored for this namespace.`
-            : "When off, new conversation turns are not stored for this namespace."
-        }
+        tooltip={[
+          loggingReason,
+          "When off, new conversation turns are not stored for this namespace.",
+          ownNamespace ? "" : `When on, it ${RECORDS_EVERYONE}`,
+        ]
+          .filter(Boolean)
+          .join(" ")}
       />
       {loggingReason && (
         <span id={loggingWhyId} className="sr-only">
@@ -693,9 +718,11 @@ export function Conversations() {
                     // The row's own hover is this tint already: a matching turn takes the full text colour.
                     className="list-row-control -mx-1 flex w-[calc(100%+0.5rem)] min-w-0 items-center gap-2 rounded px-1 py-0.5 text-left text-xs text-text-muted hover:text-text"
                   >
-                    <span className="inline-flex shrink-0">
-                      <Badge text={sentenceCase(h.role)} state="neutral" size="sm" />
-                    </span>
+                    {h.said && (
+                      <span className="inline-flex shrink-0">
+                        <Badge text={sentenceCase(h.said)} state="neutral" size="sm" />
+                      </span>
+                    )}
                     {/* A space for the line's name ("user Are refunds…"); the flex gap draws it. */}{" "}
                     <span className="min-w-0 flex-1 truncate">
                       {emphasize(truncate(h.content_excerpt || "", 280), hitsFor)}

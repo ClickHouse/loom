@@ -27,7 +27,7 @@ from server.knowledge.api.models_gaps import (
     _KnowledgeGap,
 )
 from server.knowledge.app.people import one_person, token_person
-from server.knowledge.domain.gaps import normalize_query
+from server.knowledge.domain.gaps import RECORDED_RULE_MIRROR, normalize_query
 from server.knowledge.store import gaps as gaps_store
 from server.memory.domain.sensitivity import detect_sensitivity, reads_high
 from server.observability.genai import current_capture_level, current_operation
@@ -93,6 +93,9 @@ def record_miss(
             "user_id": end_user or "-",
             "asker": asker,
             "normalized": normalized,
+            # The first return above is the rule the mark states: no request that read
+            # a mirror reaches this row.
+            "recorded_rule": RECORDED_RULE_MIRROR,
         }
         if recordings.in_flight >= settings.knowledge_gaps_max_in_flight:
             recordings.dropped += 1

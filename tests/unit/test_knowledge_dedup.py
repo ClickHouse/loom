@@ -19,6 +19,7 @@ import pytest
 
 from server.core import pg
 from server.core.pg import PostgresUnavailableError
+from server.knowledge.domain.document_gate import DocumentAdmission
 
 
 def _content_sha256(text: str, title: str = "") -> str:
@@ -49,7 +50,15 @@ def stub_writes(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     from server.knowledge.store import documents as documents_repo
 
     async def fake_doc_insert(
-        row, *, over=0, sources_added=0, retire_older=False, built_from="", chunked=False, ch=None
+        row,
+        *,
+        admission,
+        over=0,
+        sources_added=0,
+        retire_older=False,
+        built_from="",
+        chunked=False,
+        ch=None,
     ):
         captured["doc"], captured["chunked"] = row, chunked
 
@@ -501,7 +510,7 @@ async def test_a_refused_metadata_edit_forgets_the_datasets_it_carried(
         "cancel": asyncio.CancelledError,
     }[refusal]
     with pytest.raises(expected):
-        await writes._edit_ingested(edit, live, {"title": "T"})
+        await writes._edit_ingested(edit, live, {"title": "T"}, DocumentAdmission("o", "n"))
     assert len(carried) == 1 and carried[0] > live.version
     assert forgotten == [{"only": carried[0]}]
 
@@ -668,7 +677,7 @@ async def test_a_metadata_edit_postgres_cannot_store_carries_no_dataset(
     monkeypatch.setattr(datasets, "carry", carry)
     edit = KnowledgeUpdateMetadataInput(org="o", namespace="n", source_uri="a\x00.csv", title="T")
     with pytest.raises(ValidationError):
-        await writes._edit_ingested(edit, live, {"title": "T"})
+        await writes._edit_ingested(edit, live, {"title": "T"}, DocumentAdmission("o", "n"))
     assert carried == []
 
 

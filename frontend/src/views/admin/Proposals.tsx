@@ -19,8 +19,9 @@ import {
 } from "../../api";
 import { type CuratorRequest, curatorStatus, type OpinionOnProposal, opinionsByProposal } from "../../api/curator";
 import { setViewParam, urlParam, useIdentity, useStore } from "../../lib/state";
-import { useNamespaceRoleRead } from "../../lib/namespaceRole";
+import { needsRole, useNamespaceRoleRead } from "../../lib/namespaceRole";
 import { callReason } from "../../lib/callReason";
+import { hasAdminClaim } from "../../lib/role";
 import { useAbortableEffect } from "../../lib/hooks";
 import { openButtonRows, useRowNav } from "../../lib/useRowNav";
 import { useRowSelection } from "../../lib/useRowSelection";
@@ -167,7 +168,14 @@ export function ProposalsPanel() {
   const whoami = useStore((s) => s.whoami);
   const roleRead = useNamespaceRoleRead(identity.namespace);
   // Accept and Reject stay in view for a role that cannot decide, with the role it needs.
-  const decideReason = callReason("memory.proposal_decide", roleRead, whoami, identity.namespace);
+  // A writer decides only the session memories it wrote, in a namespace that is its own;
+  // this panel does not tell those apart, so it offers decisions to an administrator.
+  const decideReason =
+    hasAdminClaim(whoami) || roleRead.role === "admin"
+      ? null
+      : roleRead.role
+        ? needsRole("admin", identity.namespace)
+        : callReason("memory.proposal_decide", roleRead, whoami, identity.namespace);
 
   // A person accepts: signed in and no service account, or with sign-in off the single
   // user of a server only this machine reaches, who has no second person to wait for.
@@ -230,6 +238,11 @@ export function ProposalsPanel() {
   // The opinion reads that failed so far: a pass takes the failure off the line only when
   // none failed while it was out, the read after Load more included.
   const failedReads = useRef(0);
+  // The opinion reads asked so far, and per row the number of the read whose answer it
+  // shows: the read after Load more and a read of every row listed can name the same row
+  // while both are out.
+  const readsAsked = useRef(0);
+  const shownRead = useRef(new Map<string, number>());
   // Reads the opinions on `page`'s rows. The read that `leads` is the one whose request the
   // line shows: no other sets it, so the poll does not stop on a read that named other
   // rows. A read that fails, whichever it was, keeps what its rows held and puts its
@@ -243,15 +256,21 @@ export function ProposalsPanel() {
     leads: boolean,
   ): Promise<"open" | "ended" | null> => {
     const ids = page.map((p) => p.memory_id).slice(0, OPINION_IDS_MAX);
-    // The page's rows take what this read answers; the rows of other pages keep theirs.
-    const land = (read: Map<string, OpinionOnProposal>) =>
+    if (!readsOpinions || ids.length === 0) return Promise.resolve(null);
+    const asked = ++readsAsked.current;
+    // The page's rows take what this read answers; the rows of other pages keep theirs,
+    // and so does a row that shows the answer of a read asked after this one.
+    const land = (read: Map<string, OpinionOnProposal>) => {
+      const shown = shownRead.current;
+      const newer = new Set(ids.filter((id) => (shown.get(id) ?? 0) > asked));
+      for (const id of ids) if (!newer.has(id)) shown.set(id, asked);
       setOpinions((held) => {
         const next = new Map(held);
-        for (const id of ids) next.delete(id);
-        for (const [id, opinion] of read) next.set(id, opinion);
+        for (const id of ids) if (!newer.has(id)) next.delete(id);
+        for (const [id, opinion] of read) if (!newer.has(id)) next.set(id, opinion);
         return next;
       });
-    if (!readsOpinions || ids.length === 0) return Promise.resolve(null);
+    };
     return curatorStatus(scope, { limit: 1, sections: ["opinions"], memoryIds: ids, signal })
       .then((r) => {
         if (signal.aborted) return null;
@@ -317,6 +336,7 @@ export function ProposalsPanel() {
     (signal) => {
       if (!readsOpinions || !firstPage?.length) {
         setRequest(NO_REQUEST);
+        shownRead.current.clear();
         return void setOpinions(new Map());
       }
       const all = rows ?? firstPage;
@@ -1034,6 +1054,8 @@ const UNDECIDED = new Map([
   ["proposer_unknown", "No proposer is recorded, so it cannot be accepted. Reject it and propose it again."],
   ["value_refused", "An earlier deletion refuses this text. Delete the proposal."],
   ["checks_required", "A required suite's checks are not satisfied for this text."],
+  ["not_writer", "Only its writer decides this here; an administrator decides the rest."],
+  ["not_rejected", "Not dropped, so there is nothing to bring back."],
 ]);
 
 /** Why `proposal` was left undecided: the words of its result's code, or the server's

@@ -17,6 +17,7 @@ import {
   type SearchHit,
   type SearchTraceLogRow,
 } from "../api";
+import { type NewReportSearch, searchReference } from "../api/reports";
 import { PastTimeControl, usePastTime } from "../components/PastTimeControl";
 import { NOT_ANSWERED, SINCE, WITHHELD_WORDS } from "../lib/pastTimeWords";
 import { useStore, useIdentity } from "../lib/state";
@@ -43,6 +44,7 @@ import { sharedMine } from "../lib/sharedReads";
 import { PHONE_QUERY, useMedia } from "../lib/useMedia";
 import { signed, termText, whyTerms } from "../lib/whyNote";
 import { AskAboutThis, exact, quoted } from "../components/AskAboutThis";
+import { ReportMissingButton } from "../flows/ReportProblemButton";
 
 // One recorded search, expanded in place. A person reading "my agent answered badly an
 // hour ago" needs more than the top score and the first eight keys — they need every key
@@ -643,6 +645,10 @@ export function RecallLab() {
   const [rankedError, setRankedError] = useState<string | null>(null);
   // A result set the search abstained on stays collapsed until the user opts in.
   const [showWeak, setShowWeak] = useState(false);
+  // What a report of missing knowledge would name of the search on screen: its request
+  // id and verdict. None for a search at another time, for a ranked search that failed
+  // and for an answer that carried no id.
+  const [unfound, setUnfound] = useState<NewReportSearch | null>(null);
   // The time the search is asked at, from the address; none searches today's memory.
   const [time, setTime] = usePastTime();
   const { knownAsOf, asOf } = time;
@@ -691,6 +697,7 @@ export function RecallLab() {
     setTakenUp(null);
     setCoverage(null);
     setAbstain(false);
+    setUnfound(null);
     setRankedError(null);
     setShowWeak(false);
     setError(null);
@@ -703,6 +710,7 @@ export function RecallLab() {
     if (q.length < 2) {
       setRows(null);
       setTakenUp(null);
+      setUnfound(null);
       setError(null);
       setRankedError(null);
       // A query cleared mid-flight drops that answer below, so its "Scoring…" ends here.
@@ -751,18 +759,23 @@ export function RecallLab() {
           );
           setCoverage(then.coverage);
           setAbstain(false);
+          setUnfound(null);
           setModel(then.embedding_model ?? "");
           return;
         }
         // The two reads the Memories list makes for a search, with the same arguments; the
         // second scope adds its field to the ranked one.
         const scoped = scope === "taken_up";
+        let requestId = "";
         const search = searchMemory(identity, q, {
           top_k: 50,
           explain: true,
           legs: ["memory"],
           ...(scoped ? { namespace_scope: "taken_up" as const } : {}),
           signal: ac.signal,
+          onRequestId: (id) => {
+            requestId = id;
+          },
         });
         search.catch(() => {}); // awaited below; a rejection before then is not unhandled
         const kw = await listMemories(identity, KEYWORD_PAGE, {
@@ -894,6 +907,7 @@ export function RecallLab() {
         void Promise.all(Array.from({ length: LOOKUPS_IN_FLIGHT }, lookup));
         // Keyword matches are real matches: the list hedges only when there are none.
         setAbstain(Boolean(r?.abstain) && keyword.size === 0);
+        setUnfound(r && requestId ? searchReference(requestId, r) : null);
         setModel(r?.embedding_model ?? "");
         setRankedError(failure);
         setLoading(false);
@@ -901,6 +915,7 @@ export function RecallLab() {
         if (ac.signal.aborted) return;
         setError(e);
         setRows([]);
+        setUnfound(null);
       } finally {
         if (!ac.signal.aborted) setLoading(false);
       }
@@ -912,6 +927,11 @@ export function RecallLab() {
   }, [query, identity, attempt, knownAsOf, asOf, scope]);
 
   const showResults = !abstain || showWeak;
+  // Where a report of the search on screen is filed: the namespace it read.
+  const place = useMemo(
+    () => ({ org: identity.org, namespace: identity.namespace }),
+    [identity.org, identity.namespace],
+  );
   const scoresTable = useMemo(() => {
     if (rows == null || rows.length === 0 || !showResults) return null;
     const topScore = Math.max(0, ...rows.map((row) => row.hit?.rank_score ?? 0));
@@ -1048,6 +1068,7 @@ export function RecallLab() {
                   ? "Nothing this namespace held at the time asked matches that query."
                   : "Nothing in this namespace scored against that query."
               }
+              actions={unfound && <ReportMissingButton place={place} search={unfound} />}
             />
           )}
 
@@ -1064,7 +1085,8 @@ export function RecallLab() {
                         Show {rows.length} anyway
                       </Button>
                     </>
-                  )}
+                  )}{" "}
+                  {unfound && <ReportMissingButton place={place} search={unfound} />}
                 </div>
               )}
               {scoresTable}

@@ -303,6 +303,7 @@ class SearchMixin(CodeRepoBase):
         # recall@15 0.994 (188/202 identical), x10 1.000.
         # Inert until loom.code_summaries carries the codec.
         cards_settings = vector_search_settings(
+            limit=pool,
             table="loom.code_summaries",
             fetch_multiplier=float(settings.code_search_cards_fetch_multiplier),
         )
@@ -381,7 +382,7 @@ class SearchMixin(CodeRepoBase):
               {scope_sql}
             ORDER BY distance ASC
             LIMIT {{pool:UInt32}}
-            {vector_search_settings(table=table)}
+            {vector_search_settings(limit=pool, table=table)}
             """,
             {
                 "org": org,
@@ -428,7 +429,7 @@ class SearchMixin(CodeRepoBase):
               {scope_sql}
             ORDER BY distance ASC
             LIMIT {{n:UInt32}}
-            {vector_search_settings(table=table)}
+            {vector_search_settings(limit=n, table=table)}
             """,
             {
                 "org": org,

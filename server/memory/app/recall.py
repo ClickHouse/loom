@@ -11,6 +11,7 @@ from server.core.ch import get_client, sequential_reads
 from server.core.cursors import decode_cursor, encode_cursor
 from server.core.errors import AuthInsufficientError
 from server.core.naming import named
+from server.knowledge.app.session_reach import session_reach
 from server.memory.api.models_temporal import MemoryRecallInput, MemoryRecallOutput, _RecallTurn
 from server.memory.domain import recall as svc
 from server.observability import degradations
@@ -63,6 +64,7 @@ async def handle_memory_recall(input: MemoryRecallInput) -> MemoryRecallOutput:
 
     ch = get_client()
     flt = svc.RecallFilter(
+        reach=await session_reach(input.org, [input.namespace]),
         tokens=tokens,
         match=input.match,
         since=input.since,

@@ -83,6 +83,7 @@ class OrgDirectory(Protocol):
         *,
         display_name: str | None = None,
         claim: tuple[bytes, int, int] | None = None,
+        state: org_names.OrgState | None = None,
     ) -> dict[str, Any]: ...
 
     async def claimed(self, name: str, claim_version: int, claim_hash: bytes) -> dict[str, Any]: ...
@@ -140,10 +141,13 @@ class _Router:
         *,
         display_name: str | None = None,
         claim: tuple[bytes, int, int] | None = None,
+        state: org_names.OrgState | None = None,
     ) -> dict[str, Any]:
         body: dict[str, Any] = {"name": name, "version": version, "actor": actor}
         if display_name is not None:
             body["display_name"] = display_name
+        if state is not None:
+            body["state"] = state
         if claim is not None:
             body["owner_claim_sha256"] = claim[0].hex()
             body["owner_claim_version"] = claim[1]
@@ -201,12 +205,14 @@ async def update_row(
     *,
     display_name: str | None = None,
     claim: tuple[bytes, int] | None = None,
+    state: org_names.OrgState | None = None,
 ) -> dict[str, Any]:
-    """Change org `name`'s row at `version`: its display name, or with `claim` (hash, claim
-    version) a reissued owner claim. The row at the next version."""
+    """Change org `name`'s row at `version`: its display name, with `claim` (hash, claim
+    version) a reissued owner claim, or with `state` a suspension or a reactivation. The
+    row at the next version."""
     reissued = (*claim, _ttl_s()) if claim else None
     return await org_directory().update(
-        name, version, actor, display_name=display_name, claim=reissued
+        name, version, actor, display_name=display_name, claim=reissued, state=state
     )
 
 

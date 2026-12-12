@@ -39,7 +39,7 @@ from server.core.logging_config import configure_logging
 from server.insights.app.provider_barrier import participant_lifespan
 from server.knowledge.app.mcp_worker_runtime import source_worker_runtime
 from server.memory.app import embedder_calibration
-from server.observability import get_emitter
+from server.observability import get_emitter, loop_lag
 from server.operations.capabilities import operation_rows
 from server.operations.registry import retains_no_payload
 from server.settings import settings
@@ -338,12 +338,14 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     )
     # Each process evaluates its own ClickHouse and migrations gates before its first probe.
     await _readiness.run_startup_gates()
+    boot.build_embedder()
     if lease.held:
         supervisor.start_all()
     else:
         logging.getLogger(__name__).info(
             "WorkerSupervisor: not started in pid %s — %s", os.getpid(), lease.reason
         )
+    boot.freeze_startup_heap()  # no await since start_all(): no worker has run yet
     lease_loop = boot.start_lease_loop(lease, supervisor, ch)
     if lease_loop is not None:
         track(lease_loop)
@@ -370,11 +372,12 @@ async def _with_repo_umask(target: FastAPI) -> AsyncIterator[None]:
     """`lifespan` under the code repos umask, so with `code_repos_shared_gid` set every
     clone, checkout and workers child this process starts writes group-writable files.
     The previous umask comes back once the lifespan ends, after the inline workers stop
-    or a failed start."""
+    or a failed start. The event loop's lag is sampled after the lifespan has started."""
     with repo_umask():
         async with (
             source_worker_runtime(settings.knowledge_source_worker_routes_file),
             lifespan(target),
+            loop_lag.sampling(),
         ):
             yield
 

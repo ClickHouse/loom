@@ -48,6 +48,17 @@ _ROWS = rows_by_substring(
         # graph keys and document uris are read as hashes of their key columns
         ") AS h FROM ": [{"h": 1}],
         "AS id FROM (SELECT record_id": [{"id": _ID}],
+        # one summary of the user's memories, so the steps that retire summaries render
+        "toString(memory_id) AS id FROM (SELECT ": [
+            {
+                "ns": "n",
+                "agent": "a",
+                "user_id": "bob",
+                "session_id": "-",
+                "memory_key": "k",
+                "id": _ID,
+            }
+        ],
         "AS id FROM loom.memory ": [{"id": _ID}],
         "SELECT DISTINCT namespace, memory_key FROM loom.shared": [
             {"namespace": "n", "memory_key": "k"}

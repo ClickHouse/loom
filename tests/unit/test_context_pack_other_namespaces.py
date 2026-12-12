@@ -273,6 +273,48 @@ def test_an_acknowledged_grant_is_served_and_an_unacknowledged_one_is_not(
     assert world.listed.count("team-unopened") == 0
 
 
+def test_a_pin_an_instruction_file_of_the_repository_carries_is_not_served(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a pin that an instruction file of the request's repository already
+    carries, at its current text, is served, or when another pin is left out with it."""
+    from server.memory.app import instruction_hide
+    from server.memory.store.instructions import RefRow
+
+    stated = "a" * 64
+    world.take_up(
+        "team",
+        rows=[
+            _row("team", "rules/lint", "Run make lint before a push.", content_sha256=stated),
+            _row("team", "rules/review", "Every change has a reviewer.", day=2),
+        ],
+    )
+    ref = RefRow(
+        namespace="team",
+        memory_id="00000000-0000-4000-8000-000000000001",
+        agent="claude-code",
+        memory_key="rules/lint",
+        content_sha8=stated[:8],
+        loaded_by=("claude-code",),
+    )
+
+    async def _has_refs(org: str, **_: Any) -> bool:
+        return True
+
+    async def _refs(org: str, repo_id: str, **_: Any) -> dict[Any, RefRow]:
+        return {ref.key: ref}
+
+    monkeypatch.setattr(instruction_hide.store, "org_has_refs", _has_refs)
+    monkeypatch.setattr(instruction_hide.store, "refs_for_repo", _refs)
+    # The pack runs in its own event loop: the request's headers, as the hide reads them.
+    monkeypatch.setattr(instruction_hide, "current_request_repo", lambda: "0123456789")
+    monkeypatch.setattr(instruction_hide, "current_request_client", lambda: "claude-code")
+    section = world.pack().sections["other_namespaces"]
+    assert "rules/review" in section and "rules/lint" not in section
+    monkeypatch.setattr(instruction_hide, "current_request_client", lambda: "codex")
+    assert "rules/lint" in world.pack().sections["other_namespaces"]
+
+
 def test_a_namespace_the_helper_leaves_out_is_not_served(world: _World) -> None:
     """Fails when the section reads a namespace `taken_up` did not return."""
     world.take_up("team", rows=[_row("team", "rule", "A team rule.")])

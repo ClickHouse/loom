@@ -17,12 +17,13 @@ from typing import Any, get_args
 
 from server.code.domain.scope import current_code_scope
 from server.core.datetimes import utc_now as _now
+from server.core.ttl_cache import RECENT_USE_S, TtlCache
 from server.knowledge.domain.synced_from import document_part, imported_line
 from server.memory.api.models_loom_search import SearchInput, SearchOutput
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app.loom_search.answer_first import withheld_note
 from server.memory.app.loom_search.tracker_leg import tracker_text_lines
-from server.memory.domain import code_change
+from server.memory.domain import code_change, served_label
 from server.memory.domain.context_layout import (
     DISPUTE_UNSHOWN,
     dispute_item_line,
@@ -896,28 +897,21 @@ READER_RULE_POINTER = (
     "\nReading rule: as given at this session's first search — the fact row or CURRENT FACTS "
     "line beats a digest, trust the most recent, cite each claim with its [memory_key]."
 )
-_INSTRUCTED_TTL_S = 12 * 3600
-_INSTRUCTED_CAP = 5000
-_INSTRUCTED: dict[str, float] = {}
+# The MCP sessions that received the reading rule in the last 12 hours.
+_INSTRUCTED: TtlCache[str, bool] = TtlCache(
+    12 * 3600.0, name="transport.mcp_instructed", maxsize=5000, fresh_s=RECENT_USE_S
+)
 
 
-def _instructions_due(session_id: str, *, now: float | None = None) -> bool:
+def _instructions_due(session_id: str) -> bool:
     """True when this MCP session has not yet received the reading rule (or
-    the client has no session id).
-    Marks the session on a True answer; entries expire after 12 h."""
+    the client has no session id). Marks the session on a True answer."""
     sid = str(session_id or "").strip()
     if not sid:
         return True
-    import time as _t
-
-    t = _t.monotonic() if now is None else now
-    seen = _INSTRUCTED.get(sid)
-    if seen is not None and t - seen < _INSTRUCTED_TTL_S:
+    if sid in _INSTRUCTED:
         return False
-    if len(_INSTRUCTED) >= _INSTRUCTED_CAP:
-        for k in sorted(_INSTRUCTED, key=lambda sid: _INSTRUCTED[sid])[: _INSTRUCTED_CAP // 10]:
-            _INSTRUCTED.pop(k, None)
-    _INSTRUCTED[sid] = t
+    _INSTRUCTED.put(sid, True)
     return True
 
 
@@ -950,7 +944,9 @@ def _memory_section_lines(
     reading rule rides once, ahead of the block. Without a block (a later
     page) the agent reads the plain hit lines, which carry the block line's
     note for a hit that names code (`code_change.hit_note`), under the block's
-    sentence on what was compared.
+    sentence on what was compared. An undecided hit's line carries its label
+    (`served_label.label`) before its served text and no `[use: …]`, under the legend
+    of the labels printed (`served_label.legend`).
 
     The block prints the other claims of a disputed definition under its paragraph
     (`render_reader_block`). The plain lines print them too: under the hit's line, one
@@ -992,6 +988,9 @@ def _memory_section_lines(
     if compared := code_change.compared(h.get("code_state") or "" for h in mem_hits[:top_k]):
         out.append(compared)
     shown = mem_hits[:top_k]
+    labels = [served_label.label(h.get("stage") or "", h.get("said_by") or "") for h in shown]
+    if legend := served_label.legend(labels):
+        out.append(legend)
     disputes = [
         (
             str(h.get("memory_key") or "")
@@ -1003,20 +1002,29 @@ def _memory_section_lines(
     ]
     leads, under = place_dispute_items(disputes)
     read_named = False
-    for h, lead, claims, noted in zip(shown, leads, under, unshown_notes(disputes), strict=True):
-        excerpt = (h.get("content_excerpt") or "").replace("\n", " ").strip()
+    for h, lbl, lead, claims, noted in zip(
+        shown, labels, leads, under, unshown_notes(disputes), strict=True
+    ):
+        served = served_label.text(
+            h.get("content_excerpt") or "",
+            h.get("stage") or "",
+            h.get("memory_type") or "",
+            json_text=True,
+        )
+        excerpt = served.replace("\n", " ").strip()
         ns_label = h.get("namespace") or "-"
         code = code_change.hit_note(h)
         why = why_note(h) if explain else (h.get("explanation") or "").replace("\n", " ").strip()
         rest = rest_mark(h)
-        said = f"{lead} " if lead else ""
+        said = served_label.lead(lbl) + (f"{lead} " if lead else "")
         note = ""
         if noted and not claims:
             # No item is printed under the hit: the note ends its own text.
             note, read_named = unshown_note(read=not read_named), True
         out.append(
             f"  - [{h.get('memory_key')}] (ns={ns_label}){code} {said}{excerpt[:200]}{rest}{note}"
-            + (f" [use: {step}]" if (step := _next_step(h)) else "")
+            # A step beside the label would be a second instruction on one line.
+            + (f" [use: {step}]" if (step := _next_step(h)) and not lbl else "")
             + ((f" [why: {why}]" if explain else f" ({why})") if why else "")
         )
         for claim in claims:

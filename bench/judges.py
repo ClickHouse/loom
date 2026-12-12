@@ -47,8 +47,11 @@ async def achat(
     system: str = "",
     timeout_s: float = 120.0,
     api_key: str = "",
+    json_object: bool = False,
 ) -> tuple[str, dict[str, int]]:
     """One completion: (reply text, {"prompt_tokens", "completion_tokens"}).
+    `json_object` asks an OpenAI-compatible model for a JSON object; the Messages API
+    has no such switch, so a Claude model is asked by the prompt alone.
     An HTTP error the model's traits do not explain raises `httpx.HTTPStatusError`."""
     claude = is_claude(model)
     if claude:
@@ -74,7 +77,7 @@ async def achat(
             system=system,
             user=prompt,
             max_tokens=max_tokens,
-            response_format=None,
+            response_format={"type": "json_object"} if json_object else None,
             temperature=0.0,
             effort="",
         )

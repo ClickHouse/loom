@@ -140,6 +140,124 @@ describe("MemoryCard", () => {
   });
 });
 
+describe("MemoryCard stage", () => {
+  afterEach(() => cleanup());
+
+  // An assistant-only preference from a coding session: undecided by the server's stage,
+  // with no decision:proposed tag at all.
+  const idea: MemoryListEntry = {
+    ...entry,
+    memory_key: "ci/caching",
+    memory_type: "preference",
+    pinned: false,
+    tags: ["source:claude-code", "source_role:assistant"],
+    stage: "undecided",
+  };
+  const card = (e: MemoryListEntry, onStageClick?: () => void) => (
+    <MemoryCard
+      identity={identity}
+      entry={e}
+      onSelect={() => {}}
+      onStageClick={onStageClick}
+      active={false}
+      value="x"
+    />
+  );
+
+  it("undecided badge from stage: the badge, its words and a chip that says how to decide it", async () => {
+    const onStageClick = vi.fn();
+    const { container } = render(card(idea, onStageClick));
+    expect(screen.getByText("Undecided")).toBeInTheDocument();
+    const open = screen.getByRole("button", { name: "ci/caching" });
+    expect(open).toHaveAccessibleDescription(/undecided: put forward in a session, never decided/);
+    // The badge sits in the open button; the control is the chip beside it.
+    const chip = screen.getByRole("button", { name: "Filter by Undecided" });
+    expect(open).not.toContainElement(chip);
+    chip.focus();
+    await screen.findByRole("tooltip");
+    expect(chip).toHaveAccessibleDescription(/pin it/);
+    expect(chip).toHaveAccessibleDescription(/edit it/);
+    await userEvent.click(chip);
+    expect(onStageClick).toHaveBeenCalledTimes(1);
+    expect(container.querySelector("[title]")).toBeNull();
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("no badge on a pinned proposed row: a pin decided it", () => {
+    render(card({ ...idea, pinned: true, tags: [...idea.tags, "decision:proposed"], stage: "decided" }, vi.fn()));
+    expect(screen.queryByText("Undecided")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Filter by Undecided" })).toBeNull();
+    expect(screen.queryByText(/proposed/)).toBeNull();
+  });
+
+  it("shows no badge from a server a release behind, which sends no stage", () => {
+    const { stage: _, ...older } = idea;
+    render(card(older, vi.fn()));
+    expect(screen.queryByText("Undecided")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Filter by Undecided" })).toBeNull();
+  });
+});
+
+// One badge per ref: what the repository's file holds of the memory, said on the card and
+// in the open button's description (the tooltip opens on hover only, inside the button).
+describe("MemoryCard instruction-file badges", () => {
+  afterEach(() => cleanup());
+  const ref = {
+    repo: "repo:0123456789",
+    repo_name: "acme/app",
+    path: "AGENTS.md",
+    commit: "0123456789abcdef0123456789abcdef01234567",
+    state: "present" as const,
+    current: true,
+  };
+  const card = (refs: MemoryListEntry["instruction_refs"]) =>
+    render(
+      <MemoryCard
+        identity={identity}
+        entry={{ ...entry, instruction_refs: refs }}
+        onSelect={() => {}}
+        active={false}
+        value="oat milk"
+      />,
+    );
+  const open = () => screen.getByRole("button", { name: "prefs/coffee" });
+
+  it("says the file and repository of a line at the current wording, a kept line too", () => {
+    const { container } = card([ref, { ...ref, repo: "repo:9876543210", repo_name: "acme/web", state: "kept" }]);
+    expect(screen.getByText("In AGENTS.md · acme/app")).toBeInTheDocument();
+    expect(screen.getByText("In AGENTS.md · acme/web")).toBeInTheDocument();
+    expect(open()).toHaveAccessibleDescription(/In AGENTS\.md · acme\/app \(commit 0123456789ab\)/);
+    expect(container.textContent).not.toContain("0123456789abcdef");
+  });
+
+  it("says a line at an older wording is still served, and a declined rewrite", () => {
+    card([{ ...ref, current: false, rewrite_declined: true }]);
+    expect(screen.getByText("AGENTS.md has an older wording · acme/app")).toBeInTheDocument();
+    expect(open()).toHaveAccessibleDescription(
+      /Loom serves this memory there until the line is updated; a rewrite was declined in review · commit 0123456789ab/,
+    );
+  });
+
+  it("says a declined line, and names no commit for a ref without one", () => {
+    card([{ ...ref, state: "declined", current: false, commit: "" }]);
+    expect(screen.getByText("Declined in review · acme/app")).toBeInTheDocument();
+    expect(open()).not.toHaveAccessibleDescription(/commit/);
+  });
+
+  it("cuts a long path to 40 characters from its end, and names a repository it has no name for", () => {
+    const path = ".claude/rules/backend/services/payments/ledger/AGENTS.md";
+    card([{ ...ref, path, repo_name: "" }]);
+    const shown = `…${path.slice(-39)}`;
+    expect(shown).toHaveLength(40);
+    expect(screen.getByText(`In ${shown} · a repository`)).toBeInTheDocument();
+  });
+
+  it("shows no badge for a memory without refs", () => {
+    card(undefined);
+    expect(screen.queryByText(/ · /)).toBeNull();
+  });
+});
+
 describe("valuePairs", () => {
   it("reads an object or a JSON object string, and nothing else", () => {
     expect(valuePairs({ a: 1, b: [1, 2], c: { d: true }, e: null })).toBe('a: 1 · b: 1, 2 · c: {"d":true} · e: null');

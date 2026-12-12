@@ -825,6 +825,20 @@ async def _refuse_stale_rows(
             raise PeerErased()
 
 
+async def _held_refusal(conn: Any, stored: list[dict[str, Any]]) -> LoomServerError | None:
+    """What the refused-value check answers `stored`, returned and not raised: an
+    unfinished erasure's 503 or a refused value's 422. The commit raises it once it has
+    admitted the rows over their locked heads, so a writer the review rule turns away
+    is told that, and nothing of what the namespace refuses."""
+    from server.memory.store import refusals
+
+    try:
+        await refusals.check_postgres(conn, stored)
+    except LoomServerError as refusal:
+        return refusal
+    return None
+
+
 def _links(row: Mapping[str, Any]) -> list[UUID]:
     """The memories a verdict linked the row to: its canonical and its conflicts."""
     ids = [str(row.get("duplicate_of") or ""), *(str(i) for i in row.get("conflict_with") or [])]
@@ -897,6 +911,32 @@ def _version_delivery_targets(
     ]
 
 
+async def _advance(
+    conn: Any,
+    scopes: list[tuple[str, str]],
+    per_scope: dict[tuple[str, str], int],
+    admission: Admission | None,
+) -> dict[tuple[str, str], int]:
+    """Advance each namespace's generation by its rows of the batch, which locks it, and
+    return the new ones. Refuses a copy whose source moved (HeadMoved) and a commit
+    whose captured generation moved over rows its gap check does not clear
+    (AdmissionMoved)."""
+    bumped = await conn.fetch(
+        _BUMP, [s[0] for s in scopes], [s[1] for s in scopes], [per_scope[s] for s in scopes]
+    )
+    last = {(b["org"], b["scope"]): int(b["generation"]) for b in bumped}
+    await _refuse_moved_sources(conn, scopes, admission)
+    if admission is not None:
+        moved = {
+            s: last[s] - per_scope[s]
+            for s in scopes
+            if s in admission.generations and last[s] - per_scope[s] != admission.generations[s]
+        }
+        if moved and not await _gap_cleared(conn, admission, moved):
+            raise AdmissionMoved(moved)
+    return last
+
+
 def _checked_keys(keys: list[IdentityKey], admission: Admission | None) -> list[IdentityKey]:
     """The written keys and the admission's guard heads, each head locked once."""
     if admission is None or not admission.head_keys:
@@ -928,7 +968,8 @@ async def commit_versions(
     a generation the admission captured has moved; the admission's `recheck` raises
     whatever refusal the head at commit calls for. `writer` and `rules`: who the request
     writes as and the review rules read for the rows' namespaces before this call, which
-    the admission judges under each head's lock (`review_policy.enforce_policy`)."""
+    the admission judges under each head's lock (`review_policy.enforce_policy`). What
+    the refused-value check answers is raised after the admission (`_held_refusal`)."""
     started = time.monotonic()
     stored = [encode_row(r) for r in rows]
     if any(r["namespace"] in POLICY_SCOPE_NAMES for r in stored):
@@ -953,26 +994,18 @@ async def commit_versions(
         # Before _BUMP, so the namespace's commits do not queue behind these reads; the
         # refusal locks taken above order them (storage-authority.md, "The write path").
         await _refuse_stale_rows(conn, stored, admission)
-        await refusals.check_postgres(conn, stored)
-        bumped = await conn.fetch(
-            _BUMP, [s[0] for s in scopes], [s[1] for s in scopes], [per_scope[s] for s in scopes]
-        )
-        last = {(b["org"], b["scope"]): int(b["generation"]) for b in bumped}
-        await _refuse_moved_sources(conn, scopes, admission)
-        if admission is not None:
-            moved = {
-                s: last[s] - per_scope[s]
-                for s in scopes
-                if s in admission.generations and last[s] - per_scope[s] != admission.generations[s]
-            }
-            if moved and not await _gap_cleared(conn, admission, moved):
-                raise AdmissionMoved(moved)
+        refused = await _held_refusal(conn, stored)
+        # A commit that holds a refusal takes no generation: it stores nothing.
+        last = await _advance(conn, scopes, per_scope, admission) if refused is None else {}
         # Each written key's head, locked: checked against what the write read, and a row
         # not embedded over one that was owes its vectors' retirement (`_replaces_vectors`).
         recheck = admission.recheck if admission is not None else None
         locked = await conn.fetch(_LOCK_HEADS, *_key_arrays(check_keys))
         current = {identity_key(h): decode_row(h["row"]) for h in locked}
         admit(stored, current, writer=writer, rules=rules, suite=required)
+        if refused is not None:
+            # After the admission, as `checked_write` orders them: the review rule first.
+            raise refused
         for k in check_keys:
             head = current.get(k)
             if recheck is not None:
@@ -2439,6 +2472,7 @@ def _scrubbed(row: MemoryRow, journal: Mapping[str, Any]) -> MemoryRow:
             "value_text": REDACTED_VALUE,
             "value_json": "{}",
             "evidence": "",
+            "rejection_reason": "",
             "entities": [],
             "concepts": [],
             "redacted_at": datetime.fromisoformat(journal["redacted_at"]),
@@ -2935,15 +2969,20 @@ def _redacted_in(*, journal: bool, scrubbed_too: bool = False) -> str:
     text (`$9`, `redaction_lineage.later_copies`), and the user's profile versions folded
     from the memory: the rows `redaction._REDACTED_ROWS` chooses, in the heads or in the
     journal (`journal`). The named version takes the latest call's time and reason; a copy
-    or a profile version already redacted keeps its first, and is left out unless
-    `scrubbed_too` (a retry waits out its publishers all the same)."""
+    or a profile version already scrubbed keeps its first, and is left out unless
+    `scrubbed_too` (a retry waits out its publishers all the same). One redacted with its
+    rejection reason left, as a build one release behind leaves it, is not scrubbed yet
+    (`redaction._UNSCRUBBED`)."""
     f = _JOURNAL_FIELDS if journal else _HEAD_FIELDS
     p = _PROFILE_JOURNAL_FIELDS if journal else _HEAD_FIELDS
     key = (
         f"user_id = $3 AND {f['agent']} = $5 AND {f['session_id']} = $6 AND {f['memory_key']} = $7"
     )
-    unscrubbed = "" if scrubbed_too else f" AND {f['redacted_at']} IS NULL"
-    profile_unscrubbed = "" if scrubbed_too else f" AND {p['redacted_at']} IS NULL"
+    reason_left = "row->>'rejection_reason' <> ''"
+    unscrubbed = "" if scrubbed_too else f" AND ({f['redacted_at']} IS NULL OR {reason_left})"
+    profile_unscrubbed = (
+        "" if scrubbed_too else f" AND ({p['redacted_at']} IS NULL OR {reason_left})"
+    )
     return (
         f"org = $1 AND namespace = $2 AND (({key} AND memory_id = $4::uuid AND (version = $8 "
         f"OR (version = ANY($9::bigint[]){unscrubbed}))) "
@@ -2959,6 +2998,7 @@ _SCRUB_VALUES = {
     "value": f"'{REDACTED_VALUE}'",
     "value_json": "'{}'",
     "evidence": "''",
+    "rejection_reason": "''",
     "entities": "'[]'::jsonb",
     "concepts": "'[]'::jsonb",
 }

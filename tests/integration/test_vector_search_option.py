@@ -32,6 +32,8 @@ from tests.integration import _vector_index
 from tests.integration._eventually import eventually, overrides_adopted
 from tests.integration._resources import past_rate_limit, unique_org
 
+pytestmark = pytest.mark.oldest_clickhouse
+
 NS = "docs"
 MIN_CHUNKS = "knowledge_vector_index_min_chunks"
 SUBJECTS = ("otters", "herons", "badgers", "lynxes", "marmots", "ibises", "tapirs", "gannets")

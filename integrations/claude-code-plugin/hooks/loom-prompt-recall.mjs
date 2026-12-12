@@ -37,6 +37,7 @@ import {
   postBounded,
   promptRecallMode,
   readStdinJson,
+  repoHeader,
   requestTimeoutMs,
   resolveScope,
   resolveServerUrl,
@@ -180,7 +181,8 @@ async function main() {
   const res = await postBounded(
     "context.pack",
     recallBody(scope, payload, prompt, { budget: BUDGET, topK: TOP_K, deadlineMs: bound, excludeKeys }),
-    { token, serverUrl: resolveServerUrl(), timeoutMs: bound },
+    // The server leaves out what the checkout's instruction file already says.
+    { token, serverUrl: resolveServerUrl(), timeoutMs: bound, headers: repoHeader(scope) },
   );
   if (!acceptPack(res, MIN_CONF)) {
     scheduleExit(0);

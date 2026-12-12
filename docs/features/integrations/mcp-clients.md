@@ -581,6 +581,27 @@ client that supports MCP OAuth connects with the bare URL and a browser sign-in,
 a Loom JWT for the signed-in user. Details: [MCP reference](../../reference/mcp.md#oauth),
 [configuration](../../reference/configuration.md#auth).
 
+## A search that found nothing usable
+
+An MCP client reads no response header, so a search result that found nothing usable
+carries the request id of its call. A
+[report of missing knowledge](agent-instructions.md#reporting-a-problem-with-knowledge-that-is-not-yours-to-change)
+names that id in `search`.
+
+A `loom_search` result carries the id when the memory section abstains or holds no hit
+and the knowledge section holds no hit; or the memory section's `retrieval_risk` is
+`high`; or the answer's `degraded` has an entry. It shows the id twice:
+`Request id: <id>` as the last line of its text, after the `Degraded:` line when there
+is one, and the key `request_id` in its structured result. A memory section that
+abstains while the knowledge section holds a hit carries no id, and neither does the
+result of any other tool. The rule reads the memory and knowledge sections alone: an
+answer whose only hits are profile, conversation, tracker or live source hits carries
+the id. A call that fails answers as any failed tool call, with no such line.
+
+The id is the one the call's read record and event rows carry. It matches a read record
+only under the caller's own subject, org and namespace, so it gives a reader of the
+result no reach.
+
 ## Checking the connection
 
 - The client lists `loom_*` tools after a restart. A `401` in the client means the

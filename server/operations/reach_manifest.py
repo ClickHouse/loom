@@ -279,6 +279,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "conversation.import": ("sdk_method",),
     "conversation.list": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "conversation.list_saved_messages": ("sdk_method",),
@@ -286,11 +287,14 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "conversation.saved_status": ("sdk_method",),
     "conversation.search": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "conversation.search_saved_messages": ("sdk_method",),
     "conversation.set_logging": (
         "sdk_method",
+        "sdk_example",
+        "plugin_hook",
         "dashboard",
     ),
     "conversation.threads": (
@@ -445,6 +449,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "insights.query": (
         "sdk_method",
         "sdk_example",
+    ),
+    "insights.sql_access": (
+        "sdk_method",
+        "dashboard",
     ),
     "instance.bundle.get_part": (
         "sdk_method",
@@ -660,6 +668,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "knowledge.source.list": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "knowledge.source.live": ("sdk_method",),
@@ -704,17 +713,34 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "knowledge.source.worker_approve": ("sdk_method",),
-    "knowledge.source.worker_assign": ("sdk_method",),
-    "knowledge.source.worker_capabilities": ("sdk_method",),
+    "knowledge.source.worker_assign": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "knowledge.source.worker_assign_preview": (
+        "sdk_method",
+        "sdk_example",
+        "dashboard",
+    ),
+    "knowledge.source.worker_capabilities": (
+        "sdk_method",
+        "dashboard",
+    ),
     "knowledge.source.worker_disconnect": (
         "sdk_method",
         "dashboard",
     ),
     "knowledge.source.worker_enroll": ("sdk_method",),
     "knowledge.source.worker_link": ("sdk_method",),
-    "knowledge.source.worker_preview": ("sdk_method",),
+    "knowledge.source.worker_preview": (
+        "sdk_method",
+        "dashboard",
+    ),
     "knowledge.source.worker_profiles": ("sdk_method",),
-    "knowledge.source.worker_register": ("sdk_method",),
+    "knowledge.source.worker_register": (
+        "sdk_method",
+        "dashboard",
+    ),
     "knowledge.source.worker_resources": ("sdk_method",),
     "knowledge.source.worker_unlink": ("sdk_method",),
     "knowledge.suites.add_draft": ("sdk_method",),
@@ -890,6 +916,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "memory.extraction_retry_mine": ("sdk_method",),
     "memory.extraction_status": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "memory.extraction_status_mine": ("sdk_method",),
@@ -926,6 +953,8 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "memory.instructions_plan": ("sdk_method",),
+    "memory.instructions_sync": ("sdk_method",),
     "memory.keys": ("sdk_method",),
     "memory.lineage": (
         "sdk_method",

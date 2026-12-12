@@ -468,6 +468,7 @@ def _row(status: str = "active", duplicate_of: str = "") -> SimpleNamespace:
     now = datetime(2026, 9, 12, tzinfo=UTC)
     return SimpleNamespace(
         memory_id="11111111-1111-1111-1111-111111111111",
+        namespace="n",
         memory_key="k",
         value={"t": 1},
         memory_type="semantic",

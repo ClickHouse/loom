@@ -48,6 +48,11 @@ const fetchMock = vi.fn(async (path: string, init: { body: string }) => {
   if (path === "/v1/namespace.get") return answer({ found: true, ...stored });
   if (path === "/v1/curator.status")
     return needs ? answer(needs) : new Response(JSON.stringify({ detail: "no answer" }), { status: 503 });
+  // The dialog's SQL read access line, from a server without the operation: no line.
+  if (path === "/v1/insights.sql_access")
+    return new Response(JSON.stringify({ detail: { code: "NOT_FOUND", message: "unknown operation" } }), {
+      status: 404,
+    });
   if (path !== "/v1/namespace.register") throw new Error(`unexpected call: ${path}`);
   if (body.curator_mode !== undefined) stored = { ...stored, curator_mode: body.curator_mode };
   if (body.requires_approval !== undefined) stored = { ...stored, requires_approval: body.requires_approval };

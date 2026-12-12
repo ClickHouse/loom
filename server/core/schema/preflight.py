@@ -27,8 +27,10 @@ if TYPE_CHECKING:
 # migrations write it: its refreshable view runs as the user that created it.
 TELEMETRY_GRANTS = "CREATE DATABASE, CREATE TABLE, CREATE VIEW, INSERT, SELECT"
 # The oldest server that applies every migration: 26.3 still gates stem() and
-# 25.12 the text index. CI tests the latest release (dev/clickhouse_release.sh);
-# features of newer servers (the Quantized codec, aiEmbed) are probed where used.
+# 25.12 the text index. CI tests the latest release and, for the integration cases
+# that depend on the release, the newest patch of this one: dev/clickhouse_release.sh
+# reads the line below as it is written (tests/unit/test_ci_clickhouse_pin.py).
+# Features of newer servers (the Quantized codec, aiEmbed) are probed where used.
 MIN_VERSION = (26, 4)
 # The grants on loom.* each kind of process needs. A server, whether it
 # migrates or not, sets retention TTLs (ALTER TABLE), compacts (OPTIMIZE),

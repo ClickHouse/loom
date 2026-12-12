@@ -2635,7 +2635,7 @@ def test_a_logout_whose_key_read_lags_still_ends_the_key(_world, token: str) -> 
 
 
 def test_past_its_cap_a_recently_polled_device_is_still_slowed_down(monkeypatch) -> None:
-    monkeypatch.setattr(device._last_polls, "maxsize", 2)
+    monkeypatch.setattr(device._last_polls, "_maxsize", 2)
     device._last_polls.clear()
     assert [device._polled_too_soon(d) for d in ("a", "b", "c")] == [False] * 3
     assert device._polled_too_soon("c") and device._polled_too_soon("b")

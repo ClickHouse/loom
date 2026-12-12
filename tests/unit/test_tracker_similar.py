@@ -7,15 +7,16 @@ vector leg's null, `tracker_unavailable` when nothing was read)."""
 
 from __future__ import annotations
 
+import time
 from datetime import datetime
 from typing import Any
 
 import pytest
 
 import server.tracker.store.source as src
-import server.tracker.store.source.base as src_base
 import server.tracker.store.source.qa_intel as qi
 from server.code.app.symbol import trace as code_trace
+from server.core import ttl_cache
 from server.observability import degradations
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
@@ -26,6 +27,7 @@ from server.tracker.app import source as tsrc
 from server.tracker.domain import similar as sim
 from server.tracker.domain.errors import TrackerUnavailable
 from tests.unit._tracker_config import tracker_credentials_json, tracker_sources_json
+from tests.unit.clock_fake import ManualClock
 
 ORG, NS, REPO = "clickhouse", "tracker-clickhouse", "ClickHouse/ClickHouse"
 PRIV, PREPO = "tracker-example-private", "ClickHouse/example-private"
@@ -363,8 +365,11 @@ async def test_frames_item_vocab_and_vector_statements(monkeypatch) -> None:
     assert "arrayJoin(arrayDistinct(tokens(lower(" in sql and "HAVING df >= 3" in sql
     assert "is_private = 0 AND splitByChar('#', source_id)[1] IN {repos:Array(String)}" in sql
     assert stats["df"] == {"avgweighted": 14}
-    key = next(k for k in src_base._cache if "|similar_vocab|" in k)
-    assert src_base._cache[key][0] - __import__("time").monotonic() > 3000
+    # past the row TTL and inside the IDF TTL the vocabulary is not read again
+    calls = len(up.calls)
+    monkeypatch.setattr(ttl_cache, "time", ManualClock(t=time.monotonic() + 3000))
+    assert (await s.token_stats(ORG, NS))["df"] == {"avgweighted": 14}
+    assert len(up.calls) == calls
     # the vector leg names QA's own column and skips zero vectors
     await s.similar_vector(ORG, NS, number=117352, before=before)
     sql, params, _ = up.calls[-1]

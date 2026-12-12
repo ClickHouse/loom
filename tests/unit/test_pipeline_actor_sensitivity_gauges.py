@@ -26,6 +26,7 @@ from server.memory.store.sensitivity_sweep_sql import SORT_KEY
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 from tests.unit.clock_fake import ManualClock
 from tests.unit.memory_rows import memory_head
+from tests.unit.principals import principal
 
 # ------------------------------------------------------------- (a) principal
 
@@ -158,7 +159,7 @@ def _input(**kw: Any):
 
 
 def test_the_queue_payload_carries_the_enqueuer_and_the_rebuild_strips_it() -> None:
-    set_current_auth(SimpleNamespace(org="o", subject="b5-memo-bench", is_service_account=True))
+    set_current_auth(principal(org="o", subject="b5-memo-bench"))
     try:
         payload, n_msgs, _chars = payload_for(_input(), scope=WHOLE_NAMESPACE, rule_agent="a")
     finally:

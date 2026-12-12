@@ -318,6 +318,7 @@ describe("Setup's remembered connect choice", () => {
     const admin: WhoAmI = { authenticated: true, subject: "a@x", org: ORG, roles: ["ADMIN"] };
     seed(admin, [], MEMORY_NS);
     render(<Setup />);
+    await userEvent.click(await screen.findByRole("radio", { name: "Standard token" }, WAIT));
     await userEvent.click(await screen.findByRole("button", { name: /Create token/ }, WAIT));
     const picker = await screen.findByLabelText(/^Connect/, undefined, WAIT);
     expect(picker).toHaveTextContent("Claude Code");
@@ -328,6 +329,7 @@ describe("Setup's remembered connect choice", () => {
     const admin: WhoAmI = { authenticated: true, subject: "a@x", org: ORG, roles: ["ADMIN"] };
     seed(admin, [], MEMORY_NS);
     render(<Setup />);
+    await userEvent.click(await screen.findByRole("radio", { name: "Standard token" }, WAIT));
     await userEvent.click(await screen.findByRole("button", { name: /Create token/ }, WAIT));
     expect(await screen.findByLabelText(/^Connect/, undefined, WAIT)).toHaveTextContent("Claude Code");
     localStorage.clear();

@@ -14,13 +14,21 @@ brought back. `loom reconcile` runs the same cleanup under the Postgres authorit
 from __future__ import annotations
 
 import argparse
+import contextlib
+import json
 import shlex
 import sys
+import time
+from collections.abc import Iterator
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from server.cli._apply import add_apply_flags
 from server.cli._ch import OrgFree, reads, run_connected, writes
+
+if TYPE_CHECKING:
+    from server.erasure.app.replay import Restored
 
 
 def _add_reconcile_parser(sub: Any) -> None:
@@ -50,6 +58,12 @@ def _add_reconcile_parser(sub: Any) -> None:
         help="run although a worker reported a pass within two workers-lease terms "
         "(LOOM_SUPERVISOR_LEASE_TTL_S, a minute by default); refused on a cell (LOOM_CELL), "
         "where the org stop wait does not cover this command's publishes",
+    )
+    p.add_argument(
+        "--json",
+        action="store_true",
+        help="print each step's start, end, seconds and rows as one JSON object on stdout, "
+        "and the report on stderr",
     )
     add_apply_flags(p, writes="run the erasures and redactions again and publish")
     p.set_defaults(func=_cmd_reconcile)
@@ -120,12 +134,22 @@ def _cmd_reconcile(args: argparse.Namespace) -> int:
     if not args.dry_run and not _bucket_client_installed():
         return 2  # an erasure run again lists the document bucket
 
+    steps: list[StepTime] = []
+
     async def _go(ch: Any) -> int:
         return await reconcile(
-            args.restored, point, apply=not args.dry_run, live=args.allow_live, ch=ch
+            args.restored, point, apply=not args.dry_run, live=args.allow_live, ch=ch, steps=steps
         )
 
-    return run_connected(_go, org_free=_reconcile_org_free(args))
+    if not args.json:
+        return run_connected(_go, org_free=_reconcile_org_free(args))
+    # The step times are then the only thing on stdout, and they print when a step raises
+    # too: a failed drill still reads the steps before it.
+    try:
+        with contextlib.redirect_stdout(sys.stderr):
+            return run_connected(_go, org_free=_reconcile_org_free(args))
+    finally:
+        print(json.dumps({"steps": [asdict(step) for step in steps]}))
 
 
 def margin() -> timedelta:
@@ -211,43 +235,44 @@ async def _restore_private_sources(ch: Any, *, apply: bool) -> None:
 
 
 async def reconcile(
-    restored: str, point: datetime, *, apply: bool, live: bool = False, ch: Any
+    restored: str,
+    point: datetime,
+    *,
+    apply: bool,
+    live: bool = False,
+    ch: Any,
+    steps: list[StepTime],
 ) -> int:
-    """The command's body; returns its exit code."""
-    from server.erasure.app import replay as erasure_replay
-    from server.knowledge.app import restore_reconcile as knowledge_reconcile
-    from server.memory.app import restore_reconcile
-
+    """The command's body; returns its exit code. Each step it runs is added to `steps`, and
+    their times print at its end."""
     why = await _refusal(restored, point, live=live, ch=ch)
     if why:
         print(f"loom reconcile: refused: {why}", file=sys.stderr)
         return 2
-    store: erasure_replay.Restored = "clickhouse" if restored == "clickhouse" else "postgres"
+    try:
+        return await _reconcile(restored, point, apply=apply, ch=ch, steps=steps)
+    finally:
+        _print_times(steps)
+
+
+async def _reconcile(
+    restored: str, point: datetime, *, apply: bool, ch: Any, steps: list[StepTime]
+) -> int:
+    from server.erasure.app import replay as erasure_replay
+    from server.knowledge.app import restore_reconcile as knowledge_reconcile
+    from server.memory.app import restore_reconcile
+
+    store: Restored = "clickhouse" if restored == "clickhouse" else "postgres"
     # Revisions and redactions from `margin()` before the point: one could draw its time
     # before the point and commit after it, and running either again changes nothing
     # else. Erasures from the point alone: every step of one ran before its completion,
     # so one completed before the point is in the restored store, and running it again
     # would delete what the user wrote after it.
     after = point - margin()
-    erasures = await erasure_replay.completed_since(store, point)
-    still_open = await erasure_replay.still_open(store)
-    redactions = await restore_reconcile.redactions_lost_by(store, after)
-    print(f"restored: {store}, point {point.isoformat()}, counting from {after.isoformat()}")
-    print(f"  erasures completed since, to run again: {len(erasures)}")
-    print(
-        f"  erasures still open: {len(still_open)}, left to the recovery worker unless "
-        "the restored ledger shows them ended"
-    )
-    print(f"  redactions to run again: {len(redactions)}")
-    if store == "clickhouse":
-        # A dataset's rows live in ClickHouse alone too, and only an ingest builds them.
-        for s in await knowledge_reconcile.dataset_sources_lost(after):
-            print(
-                f"  to ingest again (its datasets may miss rows): org {s['org']}, "
-                f"namespace {s['namespace']}, source_uri {s['source_uri']}"
-            )
+    erasures, still_open, redactions = await _listed(store, point, after, steps)
     if not apply:
-        return await _private_sources(ch, apply=False)
+        with _timed(steps, "source_cleanup"):
+            return await _private_sources(ch, apply=False)
     from server.code.app.index import repo_registry
 
     # A redaction checks the code registry (`require_registry_read`), which only a
@@ -257,43 +282,128 @@ async def reconcile(
         return 2
     failed = 0
     if store == "clickhouse":
-        # Held first: nothing republished lands before the erasures it predates run.
-        memory = await restore_reconcile.hold(after)
-        knowledge = await knowledge_reconcile.hold(after)
-        behind = await restore_reconcile.hold_heads_behind(ch)
-        behind += await knowledge_reconcile.hold_documents_behind(ch)
-        print(
-            f"  held for publication: {memory} memory revisions, {knowledge} knowledge heads, "
-            f"{behind} heads ClickHouse holds at an older version"
-        )
-        # A document's chunks live in ClickHouse alone: the restore lost those of every
-        # live head held here, which `loom rechunk` builds again from the stored content.
-        for line in _rechunk_lines(await knowledge_reconcile.held_sources()):
-            print(line)
+        # No rows: a revision held both from `after` and as a head behind counts twice.
+        with _timed(steps, "hold"):
+            # Held first: nothing republished lands before the erasures it predates run.
+            memory = await restore_reconcile.hold(after)
+            knowledge = await knowledge_reconcile.hold(after)
+            behind = await restore_reconcile.hold_heads_behind(ch)
+            behind += await knowledge_reconcile.hold_documents_behind(ch)
+            print(
+                f"  held for publication: {memory} memory revisions, {knowledge} knowledge "
+                f"heads, {behind} heads ClickHouse holds at an older version"
+            )
+            # A document's chunks live in ClickHouse alone: the restore lost those of every
+            # live head held here, which `loom rechunk` rebuilds from the stored content.
+            for line in _rechunk_lines(await knowledge_reconcile.held_sources()):
+                print(line)
     # Connection cleanup is fail-fast: no restored document may publish with
     # retained provider authority, even when an unrelated erasure replay can retry.
-    if await _private_sources(ch, apply=True):
-        return 1
-    # A step that raises is counted and the rest run: what `hold` held is published
+    with _timed(steps, "source_cleanup"):
+        if await _private_sources(ch, apply=True):
+            return 1
+    # An entry whose run raises is counted and the rest run: what `hold` held is published
     # whatever an erasure did.
-    for entry in erasures:
-        status = await _step(erasure_replay.replay(entry, store, point))
-        print(f"  erasure {entry['id']} ({entry['scope_type']}): {status}")
-        failed += status != "completed"
-    for entry in still_open:
-        failed += await _step(erasure_replay.requeue(entry, store, point)) == "failed"
+    with _timed(steps, "erasures") as step:
+        step.rows = len(erasures)
+        for entry in erasures:
+            status = await _run_entry(erasure_replay.replay(entry, store, point))
+            print(f"  erasure {entry['id']} ({entry['scope_type']}): {status}")
+            failed += status != "completed"
+    with _timed(steps, "open_erasures") as step:
+        step.rows = len(still_open)
+        for entry in still_open:
+            failed += await _run_entry(erasure_replay.requeue(entry, store, point)) == "failed"
     if store == "clickhouse":
-        memory = await restore_reconcile.publish_held()
-        knowledge = await knowledge_reconcile.publish_held()
-        print(f"  published: {memory} memory revisions, {knowledge} knowledge documents")
-    for entry in redactions:
-        state = await _step(restore_reconcile.replay_redaction(entry, store))
-        print(f"  redaction {entry['memory_id']} v{entry['version']}: {state}")
-        failed += state == "failed"
+        with _timed(steps, "publish") as step:
+            memory = await restore_reconcile.publish_held()
+            knowledge = await knowledge_reconcile.publish_held()
+            step.rows = memory + knowledge
+            print(f"  published: {memory} memory revisions, {knowledge} knowledge documents")
+    with _timed(steps, "redactions") as step:
+        step.rows = len(redactions)
+        for entry in redactions:
+            state = await _run_entry(restore_reconcile.replay_redaction(entry, store))
+            print(f"  redaction {entry['memory_id']} v{entry['version']}: {state}")
+            failed += state == "failed"
     if failed:
-        print(f"loom reconcile: {failed} step(s) did not complete; run again", file=sys.stderr)
+        print(
+            f"loom reconcile: {failed} erasure(s) or redaction(s) did not complete; run again",
+            file=sys.stderr,
+        )
         return 1
     return 0
+
+
+async def _listed(
+    store: Restored, point: datetime, after: datetime, steps: list[StepTime]
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    """The erasures to run again, those still open and the redactions to run again,
+    printed with the sources to ingest again."""
+    from server.erasure.app import replay as erasure_replay
+    from server.knowledge.app import restore_reconcile as knowledge_reconcile
+    from server.memory.app import restore_reconcile
+
+    with _timed(steps, "list") as step:
+        erasures = await erasure_replay.completed_since(store, point)
+        still_open = await erasure_replay.still_open(store)
+        redactions = await restore_reconcile.redactions_lost_by(store, after)
+        # A dataset's rows live in ClickHouse alone too, and only an ingest builds them.
+        lost: list[dict[str, Any]] = []
+        if store == "clickhouse":
+            lost = await knowledge_reconcile.dataset_sources_lost(after)
+        step.rows = len(erasures) + len(still_open) + len(redactions) + len(lost)
+    print(f"restored: {store}, point {point.isoformat()}, counting from {after.isoformat()}")
+    print(f"  erasures completed since, to run again: {len(erasures)}")
+    print(
+        f"  erasures still open: {len(still_open)}, left to the recovery worker unless "
+        "the restored ledger shows them ended"
+    )
+    print(f"  redactions to run again: {len(redactions)}")
+    for s in lost:
+        print(
+            f"  to ingest again (its datasets may miss rows): org {s['org']}, "
+            f"namespace {s['namespace']}, source_uri {s['source_uri']}"
+        )
+    return erasures, still_open, redactions
+
+
+@dataclass(slots=True)
+class StepTime:
+    """One step of a reconcile, as `--json` prints it: its start and end in UTC, its
+    seconds, and the rows it handled where it counts them."""
+
+    step: str
+    started: str
+    ended: str = ""
+    seconds: float = 0.0
+    rows: int | None = None
+
+
+@contextlib.contextmanager
+def _timed(steps: list[StepTime], name: str) -> Iterator[StepTime]:
+    """Adds step `name` to `steps` once the block ends; the block sets its `rows` where it
+    counts them. A block that raises is not added."""
+    step = StepTime(step=name, started=_utc_now())
+    start = time.monotonic()
+    yield step
+    step.ended = _utc_now()
+    step.seconds = round(time.monotonic() - start, 3)
+    steps.append(step)
+
+
+def _utc_now() -> str:
+    # One width for every time: isoformat() drops the fraction when it is zero.
+    return datetime.now(UTC).isoformat(timespec="milliseconds")
+
+
+def _print_times(steps: list[StepTime]) -> None:
+    if not steps:
+        return
+    print("step times:")
+    for step in steps:
+        rows = "" if step.rows is None else f", rows: {step.rows}"
+        print(f"  {step.step}: {step.seconds:.3f} s{rows}")
 
 
 # Up to this many sources of one namespace are named one by one; past it, the namespace.
@@ -320,11 +430,11 @@ def _rechunk_lines(held: list[dict[str, Any]]) -> list[str]:
     return lines
 
 
-async def _step(run: Any) -> Any:
+async def _run_entry(run: Any) -> Any:
     """`run`'s result, or "failed" with the error printed."""
     try:
         out = await run
-    except Exception as e:  # noqa: BLE001 — one step's failure must not strand the held rest
+    except Exception as e:  # noqa: BLE001 — one entry's failure must not strand the held rest
         from server.core.error_summary import error_with_code
 
         print(f"  failed: {error_with_code(e)}", file=sys.stderr)

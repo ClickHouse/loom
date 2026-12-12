@@ -457,7 +457,7 @@ async def test_a_query_triple_names_an_error_facet_as_it_is_stored(
             return LLMResult(text=text, tokens_in=1, tokens_out=1, provider="fake", model="m")
 
     monkeypatch.setattr(llm_client, "get_llm_client", lambda: _LLM())
-    monkeypatch.setattr(search_llm, "_QUERY_ENTITY_CACHE", {})
+    search_llm._QUERY_ENTITY_CACHE.clear()
     (triple,) = await search_llm.extract_query_triples_llm("what causes error:Timeouts")
     (stored,) = facet_triples("bot", [], [], ["error:Timeouts"], [])
     assert triple[2] == stored[2] == "error:timeouts"
@@ -467,7 +467,8 @@ def test_a_prose_name_that_starts_with_error_is_normalised_as_prose() -> None:
     from server.memory.domain.graph_quality import canonical_entity_text
 
     assert canonical_entity_text("Error: the Thing's") == "error: the thing"
-    assert canonical_entity_text("error:`Timeouts`") == "error: timeout"  # markup is a blank
+    assert canonical_entity_text("error:`Timeouts`") == "error: timeouts"  # markup is a blank
+    assert canonical_entity_text("error:`Failures`") == "error: failure"  # prose is singular
     assert canonical_entity_text("error:Timeouts") == "error:timeouts"
 
 

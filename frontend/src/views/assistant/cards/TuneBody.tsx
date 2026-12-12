@@ -1,9 +1,11 @@
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import {
+  decideOntologyDraft,
   saveNamespaceGuide,
   type NamespaceTune,
+  type TuneApply,
   type TuneApplyResult,
   type TuneApplyStatus,
   type TuneProposal,
@@ -42,11 +44,13 @@ const STATUS_WORDS: Record<TuneApplyStatus, string> = {
  * the ticked drafts, and its confirm sends them, by id, in one namespace.tune_apply (a
  * writer's). Each draft then shows what the answer said in place of its tick box: an applied
  * guide draft can be undone, and one that changed since the read offers to read the drafts
- * again. A guide draft also opens in the guide editor on top of the guide read now; any
- * other draft is copied, and its "How to apply" says who applies it. The assistant applies
- * nothing. The controls write to the namespace the drafts were read in and follow the
- * person's role there, not in the header's. The outcomes are this card's state: a read
- * again starts without them, and they are not stored with the conversation.
+ * again. A guide draft also opens in the guide editor on top of the guide read now. An
+ * ontology draft has Accept and Reject, each sending the draft's own
+ * namespace.register_ontology write (an admin's). Any other draft is copied, and its "How
+ * to apply" says who applies it. The assistant applies nothing. The controls write to the
+ * namespace the drafts were read in and follow the person's role there, not in the
+ * header's. The outcomes are this card's state: a read again starts without them, and
+ * they are not stored with the conversation.
  */
 export function TuneBody({
   tune,
@@ -68,12 +72,18 @@ export function TuneBody({
   const [reviewing, setReviewing] = useState(false);
   const [outcomes, setOutcomes] = useState<Record<string, TuneApplyResult>>({});
   const [undone, setUndone] = useState<ReadonlySet<string>>(new Set());
+  const [decided, setDecided] = useState<Record<string, "Accepted" | "Rejected">>({});
+  // The drafts whose Accept or Reject is in flight: each locks only its own buttons.
+  const [deciding, setDeciding] = useState<ReadonlySet<string>>(new Set());
   const reasonId = useId();
+  // The draft whose outcome takes the focus its removed Accept or Reject button had.
+  const focusOutcome = useRef<string | null>(null);
   if (!identity) return null;
   const scope = { org: identity.org, namespace: tune.namespace };
   const stale = fresh ? null : staleReason(readAt);
   const applyReason = stale ?? callReason("namespace.tune_apply", roleRead, whoami, tune.namespace);
   const guideReason = stale ?? callReason("namespace.guide_set", roleRead, whoami, tune.namespace);
+  const ontologyReason = stale ?? callReason("namespace.register_ontology", roleRead, whoami, tune.namespace);
 
   const applicable = tune.proposals.filter(tuneApplies);
   // A draft has its tick box until it has an outcome; a failed one can be sent again.
@@ -121,6 +131,62 @@ export function TuneBody({
     }
   };
 
+  const decide = async (p: TuneProposal, write: TuneApply, word: "Accepted" | "Rejected") => {
+    setDeciding((was) => new Set(was).add(p.id));
+    try {
+      await decideOntologyDraft(write);
+      focusOutcome.current = p.id;
+      setDecided((was) => ({ ...was, [p.id]: word }));
+      announceAssistant(`${p.title}: ${word}`);
+    } catch (e) {
+      toastError(word === "Accepted" ? "Accepting the draft failed" : "Rejecting the draft failed", e);
+    } finally {
+      setDeciding((was) => {
+        const next = new Set(was);
+        next.delete(p.id);
+        return next;
+      });
+    }
+  };
+
+  const ontologyActions = (p: TuneProposal, reject: TuneApply) =>
+    decided[p.id] ? (
+      <p
+        className="text-sm font-medium text-text"
+        data-testid="tune-outcome"
+        tabIndex={-1}
+        ref={(el) => {
+          // Only when the focus was left nowhere: a person who moved on keeps their place.
+          const lost = !document.activeElement || document.activeElement === document.body;
+          if (el && focusOutcome.current === p.id && lost) el.focus();
+          if (el && focusOutcome.current === p.id) focusOutcome.current = null;
+        }}
+      >
+        {decided[p.id]}
+      </p>
+    ) : (
+      <div className="flex flex-wrap items-start gap-3">
+        {(
+          [
+            ["Accept", p.apply, "Accepted"],
+            ["Reject", reject, "Rejected"],
+          ] as const
+        ).map(([label, write, word]) => (
+          <Unavailable key={label} reason={ontologyReason}>
+            <Button
+              type="secondary"
+              htmlType="button"
+              disabled={deciding.has(p.id)}
+              aria-label={`${label} ${p.proposed}`}
+              onClick={() => void decide(p, write, word)}
+            >
+              {label}
+            </Button>
+          </Unavailable>
+        ))}
+      </div>
+    );
+
   const outcome = (p: TuneProposal) => {
     const r = outcomes[p.id];
     if (!r) return null;
@@ -153,6 +219,7 @@ export function TuneBody({
 
   const actions = (p: TuneProposal) => {
     const a = p.apply;
+    if (p.reject) return ontologyActions(p, p.reject);
     if (!tuneApplies(p) && !((a.via ?? "op") === "op" && a.op === "namespace.guide_set"))
       return <CopyButton text={JSON.stringify(a.args, null, 2)} label="Copy the change" className="self-start" />;
     return (

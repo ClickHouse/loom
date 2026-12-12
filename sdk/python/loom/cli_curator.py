@@ -17,7 +17,9 @@ the readers were not counted, and the pin line then says that facts read by many
 readers are not listed. For a namespace
 in `assist` mode it also prints what the model work of the
 newest pass did, how many of the questions people keep asking it drafted an answer to,
-how many a shared document could answer and why not the others, what the curator spent
+how many a shared document could answer and why not the others, in a namespace with a
+mirrored document source which searches count there and how many questions wait for
+searches recorded before that rule to expire, what the curator spent
 of its share of the namespace's daily cost cap, and one line per opinion: whether the
 model read the pending proposal as fitting the namespace's guide, why, and the
 proposal's key, then how many proposals need a new opinion with one line each: whether
@@ -554,7 +556,7 @@ def _state(answer: Mapping[str, Any]) -> list[str]:
             f"{_line(last.get('status'))}{outcome}{took}{counted}"
         )
         out += _model(last) + _questions(last)
-    return out + _budget(answer)
+    return out + _mirrored(answer) + _budget(answer)
 
 
 # What the model line says after each `model` code of the newest pass; a code this build
@@ -600,6 +602,28 @@ def _questions(last: Mapping[str, Any]) -> list[str]:
             for e in entries
         )
     ]
+
+
+def _mirrored(answer: Mapping[str, Any]) -> list[str]:
+    """For a namespace in `assist` mode with a mirrored source: the server's note on
+    which searches count there, then how many questions of the newest pass wait for
+    searches recorded before the rule to expire. No line in another mode, without a
+    mirrored source, or from a server that sends no note; no waiting line at 0."""
+    note = answer.get("mirrored_source_note")
+    if answer.get("mode") != "assist" or not answer.get("mirrored_source") or not note:
+        return []
+    last = answer.get("last_pass")
+    counted = last.get("questions") if isinstance(last, Mapping) else None
+    waiting = sum(
+        int(e.get("count") or 0)
+        for e in (counted if isinstance(counted, list) else ())
+        if isinstance(e, Mapping) and e.get("code") == "older_misses"
+    )
+    out = [_line(note)]
+    if waiting > 0:
+        said = _plural(waiting, "question")
+        out.append(f"Waiting for {said} recorded before this rule to expire.")
+    return out
 
 
 def _titled(code: object) -> str:

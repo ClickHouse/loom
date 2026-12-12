@@ -190,7 +190,7 @@ async def test_bulk_write_step_carries_bulk_phases_onto_the_state(
     from server.memory.app import bulk_set as bulk_set_mod
     from server.memory.app import pipeline_state as pipeline_state
 
-    async def _fake_bulk(bulk_input: Any) -> MemoryBulkSetOutput:
+    async def _fake_bulk(bulk_input: Any, **_kw: Any) -> MemoryBulkSetOutput:
         return MemoryBulkSetOutput(
             written=[_BulkSetResult(memory_key="home", version=1)],
             stage_ms={"embed": 12.5, "total": 40.0},
@@ -272,7 +272,7 @@ async def test_a_refused_entry_is_not_written_but_its_keys_written_twin_is(
     from server.memory.app import bulk_set as bulk_set_mod
     from server.memory.app import pipeline_state as pipeline_state
 
-    async def _fake_bulk(bulk_input: Any) -> MemoryBulkSetOutput:
+    async def _fake_bulk(bulk_input: Any, **_kw: Any) -> MemoryBulkSetOutput:
         return MemoryBulkSetOutput(
             written=[
                 _BulkSetResult(memory_key="home", version=0, conflict_verdict=BLACKLISTED),
@@ -301,7 +301,7 @@ async def test_a_pinned_or_locked_refusal_is_not_written_but_a_restatement_is(
     from server.memory.app import bulk_set as bulk_set_mod
     from server.memory.app import pipeline_state as pipeline_state
 
-    async def _fake_bulk(bulk_input: Any) -> MemoryBulkSetOutput:
+    async def _fake_bulk(bulk_input: Any, **_kw: Any) -> MemoryBulkSetOutput:
         return MemoryBulkSetOutput(
             written=[
                 _BulkSetResult(memory_key="home", version=0, conflict_verdict=PINNED),

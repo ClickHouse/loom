@@ -36,6 +36,7 @@ _FANOUT = "server.code.app.search_fanout.authorize"
 _PROMOTE = "server.memory.app.copy_ops.handle_memory_cross_promote"
 _COPY = "server.memory.app.copy_ops.handle_memory_copy_to"
 _READABLE_INBOX = "server.tasks.app.common._load_readable_inbox"
+_INSTRUCTIONS = "server.memory.app.instructions.resolve_namespaces"
 
 # (op, field) -> the function that authorizes the field's value.
 AUTHORIZED: dict[tuple[str, str], str] = {
@@ -122,6 +123,12 @@ AUTHORIZED: dict[tuple[str, str], str] = {
     ("instance.export", "namespaces"): "server.identity.app.instance_transfers._admin",
     ("code.coverage.watch", "inbox"): "server.code.app.coverage_watch._authorize",
     ("code.coverage.unwatch", "inbox"): "server.code.app.coverage_watch._authorize",
+    # each named namespace passes row_reach at the op's role (viewer for a plan, writer
+    # for a sync) or is refused; an optional one that fails is skipped
+    ("memory.instructions_plan", "namespaces"): _INSTRUCTIONS,
+    ("memory.instructions_plan", "optional_namespaces"): _INSTRUCTIONS,
+    ("memory.instructions_sync", "namespaces"): _INSTRUCTIONS,
+    ("memory.instructions_sync", "optional_namespaces"): _INSTRUCTIONS,
 }
 
 

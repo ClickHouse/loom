@@ -25,13 +25,15 @@ from server.core import org_quota
 from server.core.ch import own_write_reads
 from server.core.datetimes import naive_utc_now
 from server.core.errors import BackendUnavailableError, PreconditionFailedError
+from server.core.hashing import sha256_document_text
 from server.core.logging_config import request_id_var
 from server.core.pg_lease import PublicationPending
 from server.core.shielded import shielded
 from server.erasure.app import ledger_reads
 from server.erasure.domain.scopes import may_cover
 from server.knowledge.api.models_knowledge import KnowledgeRestoreInput, KnowledgeRestoreOutput
-from server.knowledge.app import chunk_writes, ingest_run
+from server.knowledge.app import chunk_writes, document_gate, ingest_run
+from server.knowledge.domain.document_gate import NO_NEW_TEXT, DocumentAdmission
 from server.knowledge.store import blobs
 from server.knowledge.store import chunks as chunks_repo
 from server.knowledge.store import documents as documents_repo
@@ -137,6 +139,11 @@ async def _claimed(doc: DocumentRow, at: datetime, call: _Call) -> KnowledgeRest
     # Under the Postgres authority a document whose keys it cannot store is refused (422)
     # before anything is brought back: its write-back and its undo would both be refused.
     documents_repo.check_storable([doc.model_dump()])
+    # Held by a required regression suite before anything is brought back: the hash of
+    # the title and text the write-back stores, never the stored column.
+    admission = await document_gate.require(
+        org, ns, uri, sha256_document_text(f"{doc.title}\n{doc.content}")
+    )
     async with ingest_run.claim_source(org, ns, uri) as held:
         if not held:
             raise BackendUnavailableError(
@@ -165,7 +172,7 @@ async def _claimed(doc: DocumentRow, at: datetime, call: _Call) -> KnowledgeRest
             if not versions:  # live leftovers of a cut-off restore: retire them again
                 await _relist(doc, ingestions, at)
             return _answer(doc, restored=False, reason="not_restorable")
-        return await _write_back(doc, versions, ingestions, at, call)
+        return await _write_back(doc, versions, ingestions, at, call, admission)
 
 
 async def _write_back(
@@ -174,6 +181,7 @@ async def _write_back(
     ingestions: list[int],
     at: datetime,
     call: _Call,
+    admission: DocumentAdmission,
 ) -> KnowledgeRestoreOutput:
     """Make the deleted revision live, then take it back if an erasure turned up meanwhile.
     `versions` empty means the delete's rows are gone (a cut-off restore's leftovers). A
@@ -203,6 +211,7 @@ async def _write_back(
             documents_repo.build_document_row(
                 doc, version=restored_version, superseded_at=None, **dropped
             ),
+            admission=admission,
             over=doc.version,
             sources_added=documents_repo.new_source(doc),
         )
@@ -271,6 +280,7 @@ async def _undo(
                         version=documents_repo.version_past(max(restored, newest.version)),
                         superseded_at=newest.superseded_at or at,
                     ),
+                    admission=NO_NEW_TEXT,
                     over=newest.version,
                     # Live only when the restored row landed.
                     sources_added=-documents_repo.live_source(newest),

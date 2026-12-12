@@ -2,9 +2,11 @@
 
 Both profile builders read the same rows: the user's current facts, nothing
 superseded, rejected, in status `proposed` (not a fact yet), a duplicate, past its
-stated end or TTL, nothing about someone else, no decision recorded as proposed
-(`decision:proposed`), no stored request to forget, and never a `high` row (readable
-by key only, never folded into a profile). The free-text fold also keeps to facts the
+stated end or TTL, nothing about someone else, nothing undecided (a decision recorded
+as proposed, or a coding capture's idea nobody decided, `memory_stage`), no stored
+request to forget, and never a `high` row (readable by key only, never folded into a
+profile). A fact's value is served without the hedge it was stored with while nobody
+had decided it (`memory_stage.decided_value`). The free-text fold also keeps to facts the
 extractor keyed on the user (`user_…`).
 
 A structured profile carries its tags (`profile_tags`): the hash of the schema
@@ -26,10 +28,12 @@ from typing import Any
 from server.core.ch import statement_timeout
 from server.core.repo_base import _CHClient, _default_client
 from server.identity.domain.read_scope import ReadFilters, scope_and
+from server.memory.domain import memory_stage, served_label
 from server.memory.store.lifecycle import served_rows
 
-# `{types:Array(String)}` is the caller's parameter.
-CURRENT_FACTS = """
+# `{types:Array(String)}` is the caller's parameter, so the string is no f-string.
+CURRENT_FACTS = (
+    """
     tombstoned_at IS NULL
     -- a high row is readable by key only, never folded into the profile
     AND sensitivity != 'high'
@@ -41,9 +45,13 @@ CURRENT_FACTS = """
     AND NOT arrayExists(t -> startsWith(t, 'attribute:'), tags)
     AND NOT has(tags, 'about:other')
     AND NOT has(tags, 'forget')
-    -- a decision recorded as proposed was put forward, not chosen: no standing fact yet
-    AND NOT has(tags, 'decision:proposed')
+    -- an undecided memory (a decision recorded as proposed, an idea a coding session
+    -- floated) was put forward, not chosen: no standing fact yet
 """
+    + "    AND NOT "
+    + memory_stage.UNDECIDED_SQL
+    + "\n"
+)
 
 # The memory types a structured profile reads.
 STRUCTURED_TYPES = ["semantic", "preference", "decision"]
@@ -153,6 +161,8 @@ async def user_facts(
         """,
         params=params,
     )
+    for r in rows:
+        r["value"] = served_label.served_json(str(r["value"] or ""), memory_stage.decided_value)
     return await served_rows(rows)
 
 

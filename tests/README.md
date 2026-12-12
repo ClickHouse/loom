@@ -14,13 +14,14 @@
 
 Marks must be registered (`strict_markers`). An unknown mark fails collection.
 
-| Marker        | Meaning                                                           | Where it runs                |
-| ------------- | ----------------------------------------------------------------- | ---------------------------- |
-| none          | ordinary test of its directory's layer                            | the directory's job          |
-| `slow`        | takes more than a few seconds                                     | `integration`                |
-| `destructive` | stops merges, or drops or rewrites shared objects                 | a disposable ClickHouse only |
-| `provider`    | calls a real LLM or embedding provider                            | skips without its key        |
-| `recovery`    | kills, restarts or resumes a worker, saga or migration mid-flight | `integration`                |
+| Marker              | Meaning                                                               | Where it runs                                                              |
+| ------------------- | --------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| none                | ordinary test of its directory's layer                                | the directory's job                                                        |
+| `slow`              | takes more than a few seconds                                         | `integration`                                                              |
+| `destructive`       | stops merges, or drops or rewrites shared objects                     | a disposable ClickHouse only                                               |
+| `provider`          | calls a real LLM or embedding provider                                | skips without its key                                                      |
+| `recovery`          | kills, restarts or resumes a worker, saga or migration mid-flight     | `integration`                                                              |
+| `oldest_clickhouse` | an integration file whose behaviour depends on the ClickHouse release | `integration`, and `integration-oldest` on the oldest release Loom runs on |
 
 `pytest.mark.flaky` (rerunfailures) hides a flake instead of fixing it. The inventory lists every use as a smell.
 
@@ -39,7 +40,7 @@ Marks must be registered (`strict_markers`). An unknown mark fails collection.
   - the LLM and embedder singletons. A test double left in either cache fails the test, and the embedding cache is emptied after every test;
   - a test double bound at import: a repository module outside `tests/` and dot directories (`server/`, `scripts/`, `bench/`, ...) first imported while a test patches a name it imports (`from pkg import Name` under `patch("pkg.Name")`) would keep the double for the rest of the process. A double is a mock (an autospec'd function included), an instance of a class defined under `tests/`, or a function or class defined under `tests/`; a `SimpleNamespace`, a `partial` or a plain value is not one. After such a test every repository module first imported in it, `tests/` helpers included, is dropped (reset, not failed), so the next import binds the real names. A module first imported in a module-, class- or session-scoped fixture's setup is outside that window.
 
-  They also empty the module caches (search key axis, corpus stats, error codes, deferred ledgers) before and after every test.
+  They also empty the module caches (search key axis, corpus stats, error codes, deferred ledgers) before and after every test. `tests/conftest.py` unfreezes the garbage collector after every test of every suite, since the server's startup freezes its heap (reset, not failed).
 
 - **Async tests.** The event loop is session-scoped (`asyncio_mode = "auto"`), so `@pytest.mark.asyncio` is optional. Use `await asyncio.sleep(...)`, never `time.sleep`. To wait for a condition, poll with a bounded `time.monotonic()` deadline rather than a fixed sleep. A test that leaves the process's Postgres pool on another loop (one `asyncio.run` opened, or a function loop) fails at its teardown, as does an integration test that leaves the ClickHouse client connected there (`tests/_loop_state.py`): while such a pool is held, every `pg.close_pool()` on the session loop raises `ProcessStopping`. Await that work in an async test instead; a test that needs a loop of its own patches in a registry of its own (`pg._pools`, `pg._opening` and `pg._closing`).
 - **Deterministic time and randomness.** Inject a clock (a `_utcnow`-style seam) instead of comparing with the wall clock, and pass seeds explicitly. A dated fixture compared against today's date will eventually fail. A new test that waits on a sub-second cleanup deadline read by `pg`, `pg_migrate`, `cell_control` or `provider_barrier`, or by the test's own loop (a native-command drain), takes the `pg_clock` fixture from `tests/unit/conftest.py` and runs on a function loop, so a paused process cannot spend the deadline. A module with its own clock is added to the fixture before its first such test. A test whose close child can cancel itself stays on the wall clock with bounds far above a pause. If a close (`Owner.close`, `pg.close_owned`) looped on a cancelled close child, it would always be ready to run, a manual clock would never reach its deadline, and the test would hang (the suite has no per-test timeout) instead of failing.

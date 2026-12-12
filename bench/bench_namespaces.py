@@ -163,6 +163,13 @@ def remember_bench_namespace(org: str, namespace: str) -> None:
         _MINTED.append((org, namespace))
 
 
+def forget_bench_namespace(org: str, namespace: str) -> None:
+    """Drop a namespace whose erasure was accepted, so the exit block does not submit it
+    again."""
+    with contextlib.suppress(ValueError):
+        _MINTED.remove((org, namespace))
+
+
 def minted_bench_namespaces(org: str | None = None) -> list[str]:
     return [ns for o, ns in _MINTED if org is None or o == org]
 
@@ -272,8 +279,9 @@ def erase_bench_namespaces_sync(
     return submitted
 
 
-def _minted_since(start: int, org: str) -> list[str]:
-    return [ns for o, ns in _MINTED[start:] if o == org]
+def _minted_since(before: set[tuple[str, str]], org: str) -> list[str]:
+    """The names remembered since `before` was taken and not forgotten since."""
+    return [ns for o, ns in _MINTED if o == org and (o, ns) not in before]
 
 
 @contextlib.asynccontextmanager
@@ -282,20 +290,20 @@ async def erase_on_exit(post: AsyncPost, *, org: str, keep: bool = False) -> Asy
     success, after an error, and after Ctrl-C (`asyncio.run` cancels the main
     task, and the cleanup still runs before the interrupt propagates). `post`
     must stay usable until the block exits, so open the client outside it."""
-    start = len(_MINTED)
+    before = set(_MINTED)
     try:
         yield
     finally:
         if not keep:
-            await erase_bench_namespaces(post, org=org, namespaces=_minted_since(start, org))
+            await erase_bench_namespaces(post, org=org, namespaces=_minted_since(before, org))
 
 
 @contextlib.contextmanager
 def erase_on_exit_sync(post: SyncPost, *, org: str, keep: bool = False) -> Iterator[None]:
     """`erase_on_exit` for a harness with a synchronous POST helper."""
-    start = len(_MINTED)
+    before = set(_MINTED)
     try:
         yield
     finally:
         if not keep:
-            erase_bench_namespaces_sync(post, org=org, namespaces=_minted_since(start, org))
+            erase_bench_namespaces_sync(post, org=org, namespaces=_minted_since(before, org))

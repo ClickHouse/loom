@@ -201,6 +201,12 @@ service:
 | `failed`          | `rate_limited`, `upstream_unavailable`, `timeout`, `protocol`, `internal` | Loom, the upstream or the reader failed.                                                              | None: the turn is retried by itself, each wait twice the last up to six hours.              |
 | `revoked`         |                                                                           | The reader reported that access was withdrawn; Loom retired the source's copies.                      | Assign the source again.                                                                    |
 
+A document whose text a [required regression suite](../features/regression-suites.md#a-document)
+holds is counted `failed` by the worker, and its turn goes on. The source's status
+lists it in `sync.checks_held` with its address and the hash to record results for, and
+counts it in `sync.checks_held_total`
+([turns](../features/knowledge.md#a-source-assigned-to-a-worker-subject)).
+
 A source that shows no status and no `sync.last_synced_at` was never claimed. The
 worker is not running, its token does not hold the writer role on the namespace or is
 not a service account's own, its subject is not the assignment's `worker_subject`, or
@@ -428,6 +434,10 @@ does not hold.
 
 A turn that failed retires no copy. It is retried from the committed checkpoint, after
 six hours at the default full-listing interval.
+
+A page whose text a required regression suite holds is counted `failed` and the turn
+goes on; the source's status lists the page with its hash
+([read the status](#read-the-status)).
 
 ## A table of documents in a team's own ClickHouse
 

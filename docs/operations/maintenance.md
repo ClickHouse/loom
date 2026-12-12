@@ -46,6 +46,17 @@ before ClickHouse applies it; watch `system.mutations`.
     or thread again; the orphan-vector sweep tombstones a deleted memory's leftover
     vector, and an erasure's verify step finds the row and retries. `--in-database` reads
     each table once, as its statement starts, so run it while nothing redacts or erases.
+- **`memory.reindex`** is an operation, not a subcommand: call it with an admin session,
+  `loom call memory.reindex --org <org> --namespace <ns> [force:=true] [cursor=<next_cursor>]`
+  ([session commands](../reference/cli.md)). It re-embeds one namespace's memories from
+  their stored values: those with no vector of the configured model (another model's, or
+  a stub still waiting or marked `embed_failed_at` after its attempts ran out), or every
+  one with `force:=true`. Each call reads up to `limit` memories, newest first; pass its
+  `next_cursor` back as `cursor` until it comes back null. A memory whose text is too
+  long for the model (by Loom's own count, or the provider's 400, 413 or 422) is left as
+  it was and counted in `left_out`, and the walk goes on past it. Any other failure, or a
+  provider that refuses a one-word text too, fails the call: run it again with the same
+  `cursor` once the cause is fixed.
 - **A model of another width.** On ClickHouse 26.8 or later a fresh install codes its
   vector columns (`Quantized`) where `enable_quantized_codec` can be on
   ([ClickHouse](../architecture/clickhouse.md#gated-clickhouse-settings)), and a coded
@@ -60,7 +71,10 @@ before ClickHouse applies it; watch `system.mutations`.
 - **`loom lexical-stats-rebuild --org ORG --namespace NS`** recomputes the BM25 document
   frequencies from live rows. The term-frequency views see only inserts, so supersession,
   tombstones and bulk deletes leave stale vocabulary behind until this runs
-  (`--no-memory` / `--no-knowledge` skip a side). It writes immediately.
+  (`--no-memory` / `--no-knowledge` / `--no-sessions` skip a side). It writes
+  immediately. `--backfill`, with no org or namespace, fills the session statistics of
+  every namespace after an upgrade the migration refused to fill at boot
+  ([upgrades](./upgrades.md#session-searchs-word-indexes-and-statistics)).
 - **`loom reextract --org ORG --namespace SRC --into DST`** replays a namespace's stored
   `set_from_messages` transcripts through a running server's current extractor into
   another namespace (`--token` is a writer token for `DST`, else `$LOOM_API_KEY`, else
@@ -156,11 +170,12 @@ census found rows in runs again even if the checkpoint lists it as done.
 after that time instead of the failed ones (UTC unless the timestamp names an offset):
 after a rollout, the erasures the previous build ran, and any erasure whose census a
 read receipt landed after. For those it counts, and with `--resume` deletes, three
-things in the saga's scope: the orphan row links (rows of `entity_triple_rows` and
-`entity_edge_rows` whose memory has no live row and no row written since the saga's
-census), the read receipts that landed after the census: a namespace's stamped
-before the second its census finished in, a user's stamped up to the second the erasure
-was recorded in ([read receipts](../architecture/read-receipts.md#erasure)), and the
+things in the saga's scope: the orphan row links (rows of `entity_triple_rows`,
+`entity_edge_rows` and `entity_type_rows` whose memory has no live row and no row
+written since the saga's census), the read receipts that landed after the census: a
+namespace's stamped before the second its census finished in, a user's stamped up to
+the second the erasure was recorded in
+([read receipts](../architecture/read-receipts.md#erasure)), and the
 rows of the history of shared copies (`loom.shared_versions`) stamped before the second
 the census finished in, which an erasure run by a build without the table left: a
 namespace's rows, or the rows of the copies promoted from a user's memories. The
