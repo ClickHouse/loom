@@ -94,8 +94,10 @@ log = logging.getLogger(__name__)
 
 WORKER = "knowledge_chunk_terms"
 ACTOR = "process:knowledge-chunk-terms"
-# The work a pass starts: a batch begun inside it ends at its statements' limits.
-PASS_BUDGET_SECONDS = 50.0  # not a setting: the pass deadline is derived from it
+# The work a pass starts: a batch begun inside it ends at its statements' limits, so a
+# pass whose last fill runs to its limit still ends inside the pass deadline. A pass
+# cancelled there resumes from the cursor it wrote before the batch.
+PASS_BUDGET_SECONDS = 50.0  # not a setting: it is the pass interval less the state's writes
 # The version ids one read of a namespace's orphans keeps in its `terms` row.
 ORPHANS_PER_READ = 500  # not a setting: bounds the row and one delete's id set
 # How long after it began to record a fill's start the pass may still send the fill: the
