@@ -953,6 +953,45 @@ async def _unlinked_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await code_links.link_states(ORG, NS, ["00000000-0000-0000-0000-000000000001"], ch=ch)
 
 
+_REF_MID = "00000000-0000-0000-0000-000000000001"
+_REF = {"org": ORG, "namespace": NS, "memory_id": _REF_MID, "code_namespace": "code-a", "ref": "12"}
+# The ref sweep reads a page and finds its memory gone and one ref long tombstoned; an
+# insert lands in an org with an erasure under way.
+_REF_ROWS = rows_by_substring(
+    {
+        "ORDER BY org, namespace, memory_id, code_namespace, ref LIMIT": [_REF],
+        "FROM loom.memory_event_refs FINAL WHERE (": [_REF | {"version": 3}],
+        "version FROM loom.memory_event_refs WHERE": [_REF | {"version": 2}],
+        "FROM loom.erasure_requests": [{"org": ORG}],
+    }
+)
+
+
+async def _event_refs(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from server.memory.domain.code_link_keys import REF_KEY
+    from server.memory.store import code_links, event_refs
+
+    keys = [(NS, _REF_MID)]
+    await event_refs.refs_for_memories(ORG, keys, ch=ch)
+    await event_refs.cued_for_memories(ORG, keys, ch=ch)
+    await event_refs.cued_in_namespace(
+        ORG,
+        NS,
+        cns="code-a" if c["scoped"] else "",
+        keys=["k"] if c["scoped"] else (),
+        limit=5,
+        ch=ch,
+    )
+    await event_refs.code_namespaces_of(ORG, NS, ch=ch)
+    await event_refs.ref_repos(ch=ch)
+    head = {"namespace": NS, "agent": AGENT, "user_id": "-", "session_id": "-", "memory_key": "k"}
+    await event_refs.first_written(ORG, [head | {"mid": _REF_MID, "sha": "a" * 64}], ch=ch)
+    after = (ORG, NS, _REF_MID, "code-a", "12") if c["scoped"] else None
+    await code_links.sweep_page(after, 5, table=event_refs.TABLE, key=REF_KEY, ch=ch)
+    row = event_refs.ref_row(_REF, written_at=datetime(2026, 1, 1))
+    await event_refs.insert([row], ch=ch)
+
+
 def cases() -> list[Case]:
     return [
         Case(
@@ -1110,5 +1149,12 @@ def cases() -> list[Case]:
             "server.memory.store.code_links",
             _unlinked_reads,
             {"scoped": (False, True)},
+        ),
+        Case(
+            "event_refs.reads",
+            "server.memory.store.event_refs",
+            _event_refs,
+            {"scoped": (False, True)},
+            rows=_REF_ROWS,
         ),
     ]

@@ -117,6 +117,10 @@ async def tombstone_source_links_by_user(
 # erasure finished: that data stays, even once memory.delete tombstones it (it
 # can still be restored).
 ROW_LINK_TABLES = ("loom.entity_triple_rows", "loom.entity_edge_rows")
+# What the re-verify checks: the row links, and the PR and issue refs a build without
+# loom.memory_event_refs left (rolling-upgrades rule 202). The saga's own graph steps
+# delete from ROW_LINK_TABLES alone; `code_links.delete` owns the refs.
+ORPHAN_LINK_TABLES = (*ROW_LINK_TABLES, "loom.memory_event_refs")
 _KEY_LINK_TABLES = ("loom.entity_triple_memories", "loom.entity_edge_memories")
 # Entity-graph link tables: no soft-delete column → ALTER DELETE. A user's key
 # links are found by the user's keys, row links by the writer they carry, which
@@ -186,7 +190,7 @@ async def count_orphan_row_links(
     """Orphan row links in scope, per table."""
     ch = ch or _default_client()
     out: dict[str, int] = {}
-    for table in ROW_LINK_TABLES:
+    for table in ORPHAN_LINK_TABLES:
         orphans = _orphan_row_links(table, scope_type, scope_value, verified_at)
         # A memory written a moment ago on another replica must count as live.
         row = await ch.query_one(
@@ -228,7 +232,7 @@ async def delete_orphan_row_links(
     can still lose one."""
     ch = ch or _default_client()
     total = 0
-    for table in ROW_LINK_TABLES:
+    for table in ORPHAN_LINK_TABLES:
         orphans = _orphan_row_links(table, scope_type, scope_value, verified_at)
         found = await ch.query_all(
             f"SELECT DISTINCT toString(memory_id) AS id FROM {table} "
@@ -408,11 +412,12 @@ async def tombstone_summaries_by_user(
 async def _retire_summaries(
     org: str, user_id: str, *, ch: _CHClient
 ) -> tuple[int, list[dict[str, Any]]]:
-    """The summaries' loom.memory_embeddings and loom.memory rows, and their code links:
-    a link's `suggestion` holds a rewrite of the row's text, and this is a mutation, so
-    the link queue never sees it. The loom.memory rows are only tombstoned, even in a
-    purge, so no new link or read finds them live while the steps that read their keys
-    still can. Returns the count and the bound slices."""
+    """The summaries' loom.memory_embeddings and loom.memory rows, and their code links
+    and event refs: a link's `suggestion` holds a rewrite of the row's text, a ref the
+    summary's key, and this is a mutation, so the link queue never sees it. The
+    loom.memory rows are only tombstoned, even in a purge, so no new link or read finds
+    them live while the steps that read their keys still can. Returns the count and the
+    bound slices."""
     slices = await consolidated_slices(org, user_id, ch=ch)
     total = 0
     for params in slices:
@@ -427,13 +432,10 @@ async def _retire_summaries(
     # after the tombstones, as every link delete: a link written meanwhile for a row read
     # as live goes too, and so does one a rebuilt summary's old text gave it
     for part in chunks((await user_summary_rows(org, user_id, ch=ch)).ids):
-        total += await delete_scoped(
-            "loom.memory_code_links",
-            org=org,
-            scope_where=SUMMARY_IDS_IN,
-            params={"ids": part},
-            ch=ch,
-        )
+        for table in ("loom.memory_code_links", "loom.memory_event_refs"):
+            total += await delete_scoped(
+                table, org=org, scope_where=SUMMARY_IDS_IN, params={"ids": part}, ch=ch
+            )
     return total, slices
 
 

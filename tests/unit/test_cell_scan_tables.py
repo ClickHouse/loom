@@ -125,6 +125,7 @@ _DATA_TABLES = frozenset(
         "loom.memory_doc_stats",
         "loom.memory_drops",
         "loom.memory_embeddings",
+        "loom.memory_event_refs",
         "loom.memory_evidence",
         "loom.memory_exposure_breadth_hourly",
         "loom.memory_exposures",

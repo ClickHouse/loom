@@ -212,6 +212,44 @@ async def test_only_orphan_row_links_go_and_later_writes_stay(ch: Any) -> None:
     assert await hygiene._re_verify_run(ch, args) == 0
 
 
+def _ref_row(org: str, memory_id: str) -> dict[str, Any]:
+    return {
+        "org": org,
+        "namespace": NS,
+        "memory_id": memory_id,
+        "code_namespace": "code-widgets",
+        "ref": "12",
+        "agent": "a",
+        "user_id": "u1",
+        "memory_key": "k",
+        "cue": "waiting",
+        "cue_version": 1,
+        "inputs_hash": "h",
+        "written_at": datetime(2026, 12, 1),
+        "version": 1,
+    }
+
+
+async def test_event_refs_left_by_an_older_saga(ch: Any) -> None:
+    """A saga of a build without loom.memory_event_refs left its refs (rolling-upgrades
+    rule 202): they go, and the refs of a memory written since stay."""
+    from server.cli import hygiene
+
+    org = unique_org("re-verify")
+    now = datetime.now(UTC).replace(tzinfo=None)
+    erasure_id = await _completed_saga(org, now, now)
+    orphan_id, later_id = str(uuid.uuid4()), str(uuid.uuid4())
+    await ch.insert("loom.memory", [_memory_row(org, "later", later_id)])
+    await ch.insert("loom.memory_event_refs", [_ref_row(org, orphan_id), _ref_row(org, later_id)])
+    refs = "SELECT toString(memory_id) AS id FROM loom.memory_event_refs WHERE org = {org:String}"
+
+    args = _args(org, erasure_id, now - timedelta(minutes=1))
+    assert await hygiene._re_verify_run(ch, args) == 1
+    args.resume = True
+    assert await hygiene._re_verify_run(ch, args) == 0
+    assert {str(r["id"]) for r in await ch.query_all(refs, params={"org": org})} == {later_id}
+
+
 async def test_a_later_memory_soft_deleted_keeps_its_link(ch: Any) -> None:
     # memory.delete tombstones a row that can still be restored. One written after
     # the erasure finished is not the saga's, so its link is not an orphan. A memory

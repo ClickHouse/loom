@@ -1014,6 +1014,11 @@ async def test_a_repository_that_fails_parks_its_memories_and_the_cursor_moves_o
     monkeypatch.setattr(
         code_links, "code_namespace_for", lambda org, ns, tags: f"code-{tags[0][5:]}"
     )
+
+    async def no_refs(org, heads, result):
+        return None
+
+    monkeypatch.setattr(code_links.event_refs, "extract_org", no_refs)
     result = code_link_pass.PassResult()
     cursor = await code_links.link_queued(None, 100, result, refused=[])
     # k11's repository failed: it waits behind the `*` marker, retried every pass
@@ -1934,7 +1939,7 @@ async def test_a_finished_sweep_waits_before_its_next_cycle(monkeypatch) -> None
 
     pages: list[Any] = []
 
-    async def sweep_page(after, limit):
+    async def sweep_page(after, limit, *, table, key):
         pages.append(after)
         return None, 0
 
@@ -5113,6 +5118,10 @@ async def test_the_policy_drops_the_links_of_a_memory_that_is_gone(world) -> Non
     }
 
 
+async def _no_event_backfill(batch, result, *, refused):
+    return None
+
+
 @pytest.mark.asyncio
 async def test_a_stalled_queue_is_backfilled_once_while_it_catches_up(monkeypatch) -> None:
     from server.memory.workers import code_links as worker
@@ -5138,13 +5147,14 @@ async def test_a_stalled_queue_is_backfilled_once_while_it_catches_up(monkeypatc
         scans.append(after)
         return None  # one page: done
 
-    async def sweep_unlinkable(cursor, limit, result):
+    async def sweep_unlinkable(cursor, limit, result, **_):
         return cursor
 
     monkeypatch.setattr(code_links.code, "link_cursor", link_cursor)
     monkeypatch.setattr(code_links.code, "set_link_cursor", set_link_cursor)
     monkeypatch.setattr(code_links.code, "configured_code_namespaces", lambda: [["o", "c"]])
     monkeypatch.setattr(code_links.store, "queue_horizon", queue_horizon)
+    monkeypatch.setattr(code_links.event_refs, "event_backfill", _no_event_backfill)
     for fn in (link_queued, backfill, sweep_unlinkable):
         monkeypatch.setattr(code_links, fn.__name__, fn)
     for _ in range(5):
@@ -5181,8 +5191,8 @@ async def test_an_unread_registry_links_nothing_but_still_sweeps(
         calls.append("link")
         return position
 
-    async def sweep_unlinkable(cursor, limit, result):
-        calls.append("sweep")
+    async def sweep_unlinkable(cursor, limit, result, *, table=code_links.store.TABLE, key=()):
+        calls.append(f"sweep {table}")
         return cursor
 
     def unread() -> list[list[str]]:
@@ -5195,7 +5205,64 @@ async def test_an_unread_registry_links_nothing_but_still_sweeps(
     monkeypatch.setattr(code_links, "link_queued", link_queued)
     monkeypatch.setattr(code_links, "sweep_unlinkable", sweep_unlinkable)
     await worker._link_writes(10, code_link_pass.PassResult())
-    assert calls == ["sweep"] and cursors["repos"] == '[["o", "c"]]'
+    # both sweeps run: the links' and the event refs'
+    assert calls == ["sweep loom.memory_code_links", "sweep loom.memory_event_refs"]
+    assert cursors["repos"] == '[["o", "c"]]'
+
+
+@pytest.mark.asyncio
+async def test_a_pass_runs_the_event_backfill_and_sweeps_refs_on_their_own_cursor(
+    monkeypatch,
+) -> None:
+    from server.memory.domain.code_link_keys import LINK_KEY, REF_KEY
+    from server.memory.workers import code_links as worker
+
+    cursors = {
+        "queue": json.dumps([100, 0, "", "", "", "", "", ""]),
+        "backfill": '{"done": true}',
+        "repos": '[["o", "c"]]',
+        "sweep": '{"after": ["links"]}',
+        "event_sweep": '{"after": ["refs"]}',
+    }
+    refused_seen: list[Any] = []
+    sweeps: list[tuple[Any, str, Any]] = []
+
+    async def link_cursor(name):
+        return cursors.get(name, "")
+
+    async def set_link_cursor(name, value):
+        cursors[name] = value
+
+    async def queue_horizon():
+        return 0
+
+    async def link_queued(position, batch, result, *, refused):
+        return position
+
+    async def event_backfill(batch, result, *, refused):
+        refused_seen.append(refused)
+
+    async def sweep_unlinkable(
+        cursor, limit, result, *, table=code_links.store.TABLE, key=LINK_KEY
+    ):
+        sweeps.append((cursor["after"], table, key))
+        return {"after": [table]}
+
+    monkeypatch.setattr(code_links.code, "link_cursor", link_cursor)
+    monkeypatch.setattr(code_links.code, "set_link_cursor", set_link_cursor)
+    monkeypatch.setattr(code_links.code, "configured_code_namespaces", lambda: [["o", "c"]])
+    monkeypatch.setattr(code_links.store, "queue_horizon", queue_horizon)
+    monkeypatch.setattr(code_links.event_refs, "event_backfill", event_backfill)
+    monkeypatch.setattr(code_links, "link_queued", link_queued)
+    monkeypatch.setattr(code_links, "sweep_unlinkable", sweep_unlinkable)
+    await worker._link_writes(10, code_link_pass.PassResult())
+    assert len(refused_seen) == 1
+    assert sweeps == [
+        (["links"], "loom.memory_code_links", LINK_KEY),
+        (["refs"], "loom.memory_event_refs", REF_KEY),
+    ]
+    assert json.loads(cursors["sweep"]) == {"after": ["loom.memory_code_links"]}
+    assert json.loads(cursors["event_sweep"]) == {"after": ["loom.memory_event_refs"]}
 
 
 @pytest.mark.asyncio
@@ -5285,13 +5352,14 @@ async def test_an_empty_registry_snapshot_neither_links_nor_restarts_the_backfil
         scans.append(after)
         return None
 
-    async def sweep_unlinkable(cursor, limit, result):
+    async def sweep_unlinkable(cursor, limit, result, **_):
         return cursor
 
     monkeypatch.setattr(code_links.code, "link_cursor", link_cursor)
     monkeypatch.setattr(code_links.code, "set_link_cursor", set_link_cursor)
     monkeypatch.setattr(code_links.code, "configured_code_namespaces", lambda: configured.pop(0))
     monkeypatch.setattr(code_links.store, "queue_horizon", queue_horizon)
+    monkeypatch.setattr(code_links.event_refs, "event_backfill", _no_event_backfill)
     for fn in (link_queued, backfill, sweep_unlinkable):
         monkeypatch.setattr(code_links, fn.__name__, fn)
     await worker._link_writes(10, code_link_pass.PassResult())  # the registry read failed
