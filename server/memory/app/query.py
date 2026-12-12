@@ -213,16 +213,12 @@ _STATUS_FLAGS: tuple[
 
 
 class MemoryIdFilter(TypedDict):
-    """The id filters of a list, as the store's list and count reads take them: the ids an
-    `instruction_state` matched (None = no such filter) and the id prefix a `marker`
-    names ('' = none)."""
+    """The id filters of a list, as the store's list and count reads take them: the ref
+    states an `instruction_state` matches (None = no such filter) and the id prefix a
+    `marker` names ('' = none)."""
 
-    memory_ids: list[str] | None
+    ref_states: list[str] | None
     id_prefix: str
-
-
-# A list with neither filter.
-_NO_ID_FILTER: MemoryIdFilter = {"memory_ids": None, "id_prefix": ""}
 
 
 # The ref states each `instruction_state` lists: a line a reviewer kept is still in the file.
@@ -232,19 +228,25 @@ _INSTRUCTION_STATES: dict[str, tuple[str, ...]] = {
 }
 
 
-async def _memory_id_filter(input: MemoryListInput) -> MemoryIdFilter:
-    """The id filters `instruction_state` and `marker` ask for. The state reads the
-    namespace's refs; the marker needs no read: a marker in an open rules PR has no ref
-    yet, so the list matches it against loom.memory itself."""
+async def _memory_id_filter(input: MemoryListInput) -> MemoryIdFilter | None:
+    """The id filters `instruction_state` and `marker` ask for, or None when no memory is in
+    the asked state, so the list reads nothing in loom.memory. The state is gated by the
+    per-replica cache the entries' refs read behind, so the two agree, and an org that never
+    synced pays no refs read. The marker needs no read: a marker in an open rules PR has no
+    ref yet, so the list matches it against loom.memory itself."""
+    from server.memory.app import instruction_hide
     from server.memory.store import instructions as refs_store
 
-    memory_ids = None
+    ref_states = None
     if input.instruction_state:
-        memory_ids = await refs_store.memory_ids_in_state(
-            input.org, input.namespace, _INSTRUCTION_STATES[input.instruction_state]
-        )
+        ref_states = list(_INSTRUCTION_STATES[input.instruction_state])
+        if not (
+            await instruction_hide.org_has_refs_cached(input.org)
+            and await refs_store.any_memory_in_state(input.org, input.namespace, ref_states)
+        ):
+            return None
     id_prefix = uuid_prefix(parse_marker(input.marker)[0]) if input.marker else ""
-    return {"memory_ids": memory_ids, "id_prefix": id_prefix}
+    return {"ref_states": ref_states, "id_prefix": id_prefix}
 
 
 async def _instruction_refs(
@@ -334,12 +336,11 @@ async def _handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
     from server.memory.app.served_superseded import served_flags
 
     _served = served_flags(input)  # duplicates and superseded rows
-    ids = await _memory_id_filter(input)
-    if ids["memory_ids"] == []:
-        # No memory is in the asked instruction-file state: nothing to read in loom.memory.
-        return _project_entries(MemoryListOutput(entries=[], truncated=False), keep)
 
     if input.sort_by == "score":
+        ids = await _memory_id_filter(input)
+        if ids is None:
+            return _project_entries(MemoryListOutput(entries=[], truncated=False), keep)
         return _project_entries(await _list_by_score(input, tag_filter, _served, ids), keep)
 
     # The namespace's newest version is the change watermark. A poller that sends the one it
@@ -355,6 +356,13 @@ async def _handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
             truncated=False,
             namespace_version=namespace_version,
             unchanged=True,
+        )
+    # After the watermark, so a poll that learns "nothing moved" reads no ref.
+    ids = await _memory_id_filter(input)
+    if ids is None:
+        return _project_entries(
+            MemoryListOutput(entries=[], truncated=False, namespace_version=namespace_version),
+            keep,
         )
 
     # A caller that wants the number and not the page gets the two counts and no rows (asking
@@ -494,7 +502,7 @@ async def _list_counts(
         namespace_version,
         _today_start.date().isoformat(),
     )
-    remembered = bool(namespace_version) and ids["memory_ids"] is None
+    remembered = bool(namespace_version) and ids["ref_states"] is None
     cached = _list_counts_cache.get(count_key) if remembered else None
     if cached is not None:
         total, today = cached
@@ -560,7 +568,7 @@ async def _list_by_score(
     input: MemoryListInput,
     tag_filter: TagFilter | None,
     served: ServedFlags,
-    ids: MemoryIdFilter = _NO_ID_FILTER,
+    ids: MemoryIdFilter,
 ) -> MemoryListOutput:
     """sort_by="score": `evidence_count + recall_count*0.5` DESC with the optional
     per-memory_type `quotas` cap; tags match in any case."""
