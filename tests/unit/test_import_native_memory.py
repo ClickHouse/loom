@@ -1,0 +1,1454 @@
+"""`loom import-native-memory` against a fake Loom: the dry run and the target it names,
+the probe, the writes and their tags, a re-import of what changed, the undo of one batch,
+the notes it leaves out (personal, off the record, deleted in Loom, refused), the run
+budget, rate limits, exit codes, and that it writes no file of the coding agent's."""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import io
+import json
+import os
+import re
+import shutil
+import subprocess
+import threading
+import time
+import urllib.error
+import urllib.request
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from server.cli import import_native_memory as inm
+from server.cli import native_memory
+from server.cli._apply import APPLY_HINT, dry_run_hint
+from server.cli._ingest_off_record import (
+    LEDGER_ONLY,
+    LEDGER_UNREADABLE,
+    LedgerScope,
+)
+from server.cli._ingest_sessions import StatusLine
+from server.cli.client_state import offhold_path, session_record_path
+from server.core.hashing import sha256_value
+from tests.unit.transcript_source_fixtures import clean_client_env, ms, write_session_record
+
+ROOT = Path(__file__).resolve().parents[2]
+NS = "acme"
+ME = "alice@example.com"
+
+
+def _jwt(claims: dict[str, Any]) -> str:
+    def part(d: dict[str, Any]) -> str:
+        return base64.urlsafe_b64encode(json.dumps(d).encode()).rstrip(b"=").decode()
+
+    return f"{part({'alg': 'none'})}.{part(claims)}.sig"
+
+
+TOKEN = _jwt({"sub": ME, "org": "o", "namespaces": [NS]})
+SECRET = "sk-ant-api03-" + "Q" * 40
+
+
+# ---- the fake Loom -----------------------------------------------------------------------
+
+
+class _Resp:
+    def __init__(self, body: dict[str, Any]) -> None:
+        self._raw = json.dumps(body).encode()
+        self.status = 200
+
+    def __enter__(self) -> _Resp:
+        return self
+
+    def __exit__(self, *a: Any) -> None:
+        return None
+
+    def read(self) -> bytes:
+        return self._raw
+
+
+def _error(url: str, status: int, detail: Any, headers: dict[str, str] | None = None) -> Exception:
+    raw = json.dumps({"detail": detail}).encode()
+    return urllib.error.HTTPError(url, status, "Error", headers or {}, io.BytesIO(raw))  # type: ignore[arg-type]
+
+
+class Loom:
+    """The memory ops an import and an undo call, over one namespace's rows: `heads`
+    holds each key's versions, newest first. Knobs: `namespace` (namespace.get's answer,
+    or None to fail it), `grants` (rows, or None to fail grants.list), `review` (writes
+    are stored as proposals), `probe` (key -> a dry run's answer), `scripted` ((op, key)
+    -> answers before the real one), `busy` (op -> the `retry_after_s` of each 429 it
+    answers first), `runs` ((namespace, session) -> run.list runs), `run_list_429`
+    (run.list's 429s first), `down` (no answer), `on_run_list` (called per run.list)."""
+
+    def __init__(self) -> None:
+        self.heads: dict[str, list[dict[str, Any]]] = {}
+        self.namespace: dict[str, Any] | None = {
+            "found": True,
+            "namespace": NS,
+            "own": True,
+            "visibility": "private",
+            "retention_days": 0,
+        }
+        self.grants: list[dict[str, Any]] | None = []
+        self.grants_truncated = False
+        self.review = False
+        self.probe: dict[str, dict[str, Any]] = {}
+        self.scripted: dict[tuple[str, str], list[tuple[int, Any]]] = {}
+        self.busy: dict[str, list[Any]] = {}
+        self.runs: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        self.run_list_429 = 0
+        self.down = False
+        self.on_run_list: Callable[[], None] = lambda: None
+        self.requests: list[tuple[str, dict[str, Any]]] = []
+        self.refused: list[str] = []  # texts a deletion made Loom refuse
+        self._lock = threading.Lock()
+        self._tick = 0
+
+    def posted(self, op: str) -> list[dict[str, Any]]:
+        return [b for name, b in self.requests if name == op]
+
+    def writes(self) -> list[dict[str, Any]]:
+        return [b for b in self.posted("memory.set") if not b.get("dry_run")]
+
+    def put(self, key: str, value: Any, tags: list[str], **row: Any) -> dict[str, Any]:
+        """Add a version over `key`'s head, as another writer would."""
+        with self._lock:
+            return self._put(key, value, tags, **row)
+
+    def _put(self, key: str, value: Any, tags: list[str], **row: Any) -> dict[str, Any]:
+        versions = self.heads.setdefault(key, [])
+        self._tick += 1
+        new = {
+            "memory_key": key,
+            "value": value,
+            "content_sha256": sha256_value(value) if value is not None else row.pop("sha"),
+            "tags": list(tags),
+            "status": "active",
+            "version": versions[0]["version"] + 1 if versions else 1,
+            "tombstoned_at": None,
+            "memory_type": "semantic",
+            "evidence_count": 1,
+            **row,
+        }
+        versions.insert(0, new)
+        return new
+
+    def head(self, key: str) -> dict[str, Any]:
+        return self.heads[key][0]
+
+    def live(self) -> dict[str, str]:
+        return {
+            k: v[0]["value"]
+            for k, v in self.heads.items()
+            if not v[0]["tombstoned_at"] and v[0]["status"] != "rejected"
+        }
+
+    def urlopen(self, req: Any, timeout: float = 0) -> _Resp:
+        url = req.full_url
+        op = url.rsplit("/v1/", 1)[-1]
+        body = json.loads(req.data or b"{}")
+        with self._lock:
+            self.requests.append((op, body))
+            if self.down:
+                raise urllib.error.URLError("connection refused")
+            if op == "run.list":
+                self.on_run_list()
+                if self.run_list_429:
+                    self.run_list_429 -= 1
+                    raise _error(url, 429, {"code": "RATE_LIMITED"}, {"Retry-After": "1"})
+            if self.busy.get(op):
+                wait = self.busy[op].pop(0)
+                detail = {"code": "RATE_LIMITED", "message": "slow down"}
+                raise _error(url, 429, {**detail, **({"retry_after_s": wait} if wait else {})})
+            if answers := self.scripted.get((op, body.get("memory_key", ""))):
+                status, out = answers.pop(0)
+            else:
+                status, out = getattr(self, "_" + op.replace(".", "_"))(body)
+        if status != 200:
+            raise _error(url, status, out)
+        return _Resp(out)
+
+    def _namespace_get(self, b: dict[str, Any]) -> tuple[int, Any]:
+        if self.namespace is None:
+            return 500, {"code": "INTERNAL", "message": "boom"}
+        return 200, self.namespace
+
+    def _grants_list(self, b: dict[str, Any]) -> tuple[int, Any]:
+        if self.grants is None:
+            return 403, {"code": "FORBIDDEN", "message": "admin only"}
+        return 200, {"rows": self.grants, "truncated": self.grants_truncated}
+
+    def _run_list(self, b: dict[str, Any]) -> tuple[int, Any]:
+        return 200, {"runs": self.runs.get((b["namespace"], b["session_id"]), [])}
+
+    def _memory_list(self, b: dict[str, Any]) -> tuple[int, Any]:
+        assert (b["org"], b["namespace"]) == ("o", NS)
+        assert b["include_proposed"] and b["include_duplicates"] and b["include_superseded"]
+        rows = []
+        for key in sorted(self.heads):
+            head = self.heads[key][0]
+            if not key.startswith(b["prefix"]) or head["status"] == "rejected":
+                continue
+            if head["tombstoned_at"] and not b.get("include_tombstoned"):
+                continue
+            if any(t not in head["tags"] for t in b.get("tags") or []):
+                continue
+            rows.append({f: head.get(f) for f in b["fields"]})
+        page = rows[b["offset"] : b["offset"] + b["limit"]]
+        more = b["offset"] + len(page) < len(rows)
+        return 200, {"entries": page, "truncated": more, "rows_read": len(page)}
+
+    def _memory_set(self, b: dict[str, Any]) -> tuple[int, Any]:
+        key = b["memory_key"]
+        versions = self.heads.get(key, [])
+        head = versions[0] if versions else None
+        present = head is not None and not head["tombstoned_at"]
+        want = b.get("if_match_sha256", "")
+        if (want == "absent" and present) or (
+            want not in ("", "absent") and (not present or head["content_sha256"] != want)  # type: ignore[index]
+        ):
+            return 409, {"code": "PRECONDITION_FAILED", "message": "if_match_sha256 differs"}
+        if b.get("dry_run"):
+            verdict = "update" if present else "new"
+            return 200, {"dry_run": True, "conflict_verdict": verdict, **self.probe.get(key, {})}
+        if any(text in b["value"] for text in self.refused):
+            # The deletion's refusal is checked at the commit, after a dry run answered.
+            return 422, {
+                "code": "VALIDATION_FAILED",
+                "message": "The value is refused by a previous deletion",
+                "reason": "forgotten",
+            }
+        status = "proposed" if self.review else "active"
+        row = self._put(key, b["value"], b["tags"], status=status, memory_type=b["memory_type"])
+        row.update(source_class=b["source_class"], source_resource_id=b.get("source_resource_id"))
+        return 200, {"status": status, "version": row["version"], "noop": False}
+
+    def _memory_history(self, b: dict[str, Any]) -> tuple[int, Any]:
+        return 200, {"rows": [dict(r) for r in self.heads.get(b["memory_key"], [])[: b["limit"]]]}
+
+    def _memory_delete_version(self, b: dict[str, Any]) -> tuple[int, Any]:
+        head = self.heads[b["memory_key"]][0]
+        if head["version"] != b["version"]:
+            return 200, {"deleted": False, "reason": "version_changed"}
+        self._put(
+            b["memory_key"], None, head["tags"], sha=head["content_sha256"], tombstoned_at="now"
+        )
+        self.refused.append(head["value"])
+        return 200, {"tombstoned": True}
+
+
+# ---- the machine -------------------------------------------------------------------------
+
+
+@dataclass
+class Env:
+    home: Path
+    project: Path
+    tmp: Path
+    loom: Loom
+    slept: list[float]
+
+    @property
+    def folder(self) -> Path:
+        """The project's Claude Code auto memory folder."""
+        return (
+            self.home
+            / ".claude"
+            / "projects"
+            / native_memory.project_folder(self.project)
+            / "memory"
+        )
+
+    @property
+    def codex(self) -> Path:
+        return self.home / ".codex" / "memories_v2"
+
+    def key(self, stem: str) -> str:
+        return f"native/claude-code/p-acme/{stem}"
+
+
+@pytest.fixture
+def env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Env:
+    home = clean_client_env(monkeypatch, tmp_path)
+    for name in ("LOOM_AGENT", "LOOM_REPO_REMOTE", "LOOM_BASE_URL", "LOOM_NATIVE_MEMORY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("CLAUDE_CODE_PROJECT_DIR_NAME", raising=False)
+    project = tmp_path / "acme"
+    project.mkdir()
+    slept: list[float] = []
+    real_sleep = time.sleep
+
+    def sleep(s: float) -> None:
+        # A subprocess wait polls with sleeps under 0.1 s; those are not the import's.
+        if s < 0.5:
+            real_sleep(s)
+        else:
+            slept.append(s)
+
+    monkeypatch.setattr(time, "sleep", sleep)
+    loom = Loom()
+    monkeypatch.setattr(urllib.request, "urlopen", loom.urlopen)
+    return Env(home, project.resolve(), tmp_path / "tmp", loom, slept)
+
+
+NOW = datetime.now(UTC).replace(microsecond=0)
+
+
+def note(
+    folder: Path,
+    name: str,
+    body: str,
+    *,
+    kind: str = "project",
+    origin: str = "",
+    at: datetime | None = None,
+) -> Path:
+    """A Claude Code topic file, as Claude Code writes it, last changed at `at`."""
+    path = folder / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    meta = f"type: {kind}\n" + (f"metadata:\n  originSessionId: {origin}\n" if origin else "")
+    path.write_text(f"---\nname: {name}\ndescription: \n{meta}---\n{body}\n", encoding="utf-8")
+    when = (at or NOW).timestamp()
+    os.utime(path, (when, when))
+    return path
+
+
+def _args(*argv: str) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(prog="loom")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    inm._add_native_import_parser(sub)
+    return parser.parse_args(["import-native-memory", *argv])
+
+
+BASE = ("--server-url", "http://x", "--namespace", NS, "--token", TOKEN)
+
+
+def run(*argv: str) -> int:
+    args = _args(*BASE, *argv)
+    return int(args.func(args))
+
+
+def imp(env: Env, *argv: str, client: str = "claude-code") -> int:
+    return run("--client", client, "--project", str(env.project), *argv)
+
+
+def undo(batch: str, *argv: str) -> int:
+    return run("--client", "claude-code", "--undo", batch, *argv)
+
+
+def out_of(capsys: pytest.CaptureFixture[str]) -> str:
+    return capsys.readouterr().out
+
+
+def batch_of(out: str) -> str:
+    m = re.search(r"--undo (imp_[0-9a-f]{16}) --apply", out)
+    assert m, out
+    return m.group(1)
+
+
+# ---- the dry run -------------------------------------------------------------------------
+
+
+def test_dry_run_lists_entries_and_target(env: Env, capsys: pytest.CaptureFixture[str]) -> None:
+    """Fails when a dry run writes, or its listing names a wrong folder, target or key."""
+    note(env.folder, "MEMORY.md", "- index")
+    note(env.folder, "build.md", "make lint before a push")
+    note(env.folder, "layout.md", "the server is in server/", kind="reference")
+    assert imp(env) == 0
+    out = out_of(capsys)
+    rel = native_memory.project_folder(env.project)
+    assert out.splitlines()[:4] == [
+        "Importing Claude Code auto memory (dry run)",
+        f"  from:    ~/.claude/projects/{rel}/memory (2 files)",
+        "  into:    acme on http://x as agent claude-code; project notes tagged project:acme",
+        "  readers: only you can read acme",
+    ]
+    assert f"  new        {env.key('build')}  (build.md)" in out
+    assert f"  new        {env.key('layout')}  (layout.md)" in out
+    assert "Total: 2 new." in out
+    assert env.loom.writes() == []
+    probes = env.loom.posted("memory.set")
+    assert {p["memory_key"] for p in probes} == {env.key("build"), env.key("layout")}
+    assert all(p["dry_run"] is True and p["if_match_sha256"] == "absent" for p in probes)
+    assert "Undo this import" not in out
+
+
+def test_dry_run_prints_no_hint_itself(env: Env, capsys: pytest.CaptureFixture[str]) -> None:
+    note(env.folder, "a.md", "one fact")
+    args = _args(*BASE, "--client", "claude-code", "--project", str(env.project))
+    assert args.func(args) == 0
+    assert APPLY_HINT not in out_of(capsys)
+    # The dispatcher prints it after a successful dry run.
+    assert dry_run_hint(args, 0) == APPLY_HINT
+
+
+def test_dry_run_probe_reports_merges(env: Env, capsys: pytest.CaptureFixture[str]) -> None:
+    note(env.folder, "a.md", "one fact")
+    env.loom.probe[env.key("a")] = {"conflict_verdict": "merge", "merged_into_key": "team/build"}
+    args = _args(*BASE, "--client", "claude-code", "--project", str(env.project))
+    assert args.func(args) == 0
+    out = out_of(capsys)
+    assert (
+        f"  in Loom    {env.key('a')}  (a.md) — already held under team/build; not written" in out
+    )
+    assert "Nothing to write" in out
+    # --apply would write nothing either.
+    assert dry_run_hint(args, 0) is None
+
+
+def test_no_request_for_locally_skipped_entries(
+    env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the text of a note the run skips on this machine is sent anywhere."""
+    env.loom.grants = [{"subject": "bob@example.com", "role": "writer", "status": "active"}]
+    note(env.folder, "huge.md", "x" * 16_001)
+    note(env.folder, "me.md", "my private note", kind="user")
+    (env.folder / "torn.md").write_bytes(b"\xff\xfe")
+    note(env.folder, "ok.md", "a project fact")
+    assert imp(env, "--apply") == 0
+    out = out_of(capsys)
+    sent = json.dumps(env.loom.requests)
+    assert "my private note" not in sent and "x" * 100 not in sent
+    assert {b["memory_key"] for b in env.loom.posted("memory.set")} == {env.key("ok")}
+    assert "  skipped    huge.md — longer than 16,000 characters" in out
+    assert "  skipped    torn.md — could not be read" in out
+    assert "  skipped    me.md — personal note; 1 person or agent with a grant could read it" in out
+
+
+@pytest.mark.parametrize("case", ["namespace_window", "deleted_without_window", "neither"])
+def test_retention_note_printed(env: Env, capsys: pytest.CaptureFixture[str], case: str) -> None:
+    """The namespace's own window is named: a note it removes comes back as new. A
+    deletion needs no note: Loom refuses deleted text, whatever window removes the row."""
+    note(env.folder, "a.md", "one fact")
+    if case == "namespace_window":
+        env.loom.namespace["retention_days"] = 30  # type: ignore[index]
+    if case == "deleted_without_window":
+        env.loom.put(env.key("a"), "old", [], tombstoned_at="then")
+    assert imp(env) == 0
+    notes = [line for line in out_of(capsys).splitlines() if line.startswith("  note:")]
+    if case == "namespace_window":
+        assert notes == [
+            "  note:    acme removes memories 30 days after their first write (its own "
+            "retention_days; an org or server window is not shown here); a note it removes "
+            "is written again by a later import"
+        ]
+    else:
+        assert notes == []
+
+
+def test_unknown_format_lists_no_removed(env: Env, capsys: pytest.CaptureFixture[str]) -> None:
+    """Fails when a Codex file this reader cannot parse lists its imported sections as
+    gone from Codex."""
+    (env.home / ".codex").mkdir()
+    (env.home / ".codex" / "config.toml").write_text("[features]\nmemories = true\n")
+    env.codex.mkdir(parents=True)
+    (env.codex / "memory_summary.md").write_text("v1\n## General Tips\nrun make lint\n")
+    assert imp(env, "--apply", client="codex") == 0
+    key = "native/codex/global/memory_summary#general-tips"
+    assert env.loom.live() == {key: "run make lint"}
+    assert "native-type:tips" in env.loom.head(key)["tags"]
+    assert not any(t.startswith("project:") for t in env.loom.head(key)["tags"])
+    capsys.readouterr()
+    (env.codex / "memory_summary.md").write_text("v2\n# something new\n")
+    assert imp(env, client="codex") == 0
+    out = out_of(capsys)
+    assert "  skipped    memory_summary.md — unknown format" in out
+    assert "removed" not in out
+
+
+def test_removed_entry_is_reported_not_deleted(
+    env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    note(env.folder, "a.md", "one")
+    gone = note(env.folder, "b.md", "two")
+    assert imp(env, "--apply") == 0
+    gone.unlink()
+    capsys.readouterr()
+    assert imp(env, "--apply") == 0
+    out = out_of(capsys)
+    assert (
+        f"  removed    {env.key('b')} — no longer in Claude Code auto memory; Loom keeps it "
+        "until you delete it"
+    ) in out
+    assert env.key("b") in env.loom.live()
+    assert "Total: 1 unchanged, 1 removed." in out
+
+
+# ---- the run budget and the status line --------------------------------------------------
+
+
+def test_entries_past_the_run_budget_are_later_520_entries(
+    env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a run probes or writes more than RUN_BUDGET notes, or the next run
+    does not continue where it stopped."""
+    for i in range(520):
+        note(env.folder, f"n{i:03}.md", f"fact {i}")
+    assert imp(env, "--apply") == 0
+    out = out_of(capsys)
+    assert len(env.loom.writes()) == 500
+    assert len(env.loom.posted("memory.set")) == 1000
+    assert (
+        "  later      20 more notes, not checked yet: a run checks and writes at most 500; "
+        "run the import again after this one"
+    ) in out
+    assert "Total: 500 new, 20 later." in out
+    env.loom.requests.clear()
+    assert imp(env, "--apply") == 0
+    assert "Total: 20 new, 500 unchanged." in out_of(capsys)
+    assert len(env.loom.writes()) == 20
+    assert len(env.loom.live()) == 520
+
+
+def test_entries_past_the_run_budget_are_later_501_origin_sessions(
+    env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for i in range(501):
+        note(env.folder, f"n{i:03}.md", f"fact {i}", origin=f"S{i:03}")
+    assert imp(env) == 0
+    out = out_of(capsys)
+    sessions = {b["session_id"] for b in env.loom.posted("run.list")}
+    assert len(sessions) == 500
+    assert "Total: 500 new, 1 later." in out
+    assert "off the record" not in out
+
+
+def test_sixty_origin_sessions_are_all_checked(
+    env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for i in range(60):
+        note(env.folder, f"n{i:02}.md", f"fact {i}", origin=f"S{i:02}")
+    note(env.folder, "again.md", "same session", origin="s00")
+    assert imp(env) == 0
+    assert len({b["session_id"].lower() for b in env.loom.posted("run.list")}) == 60
+    assert len(env.loom.posted("run.list")) == 60
+    assert "Total: 61 new." in out_of(capsys)
+
+
+class _Terminal(io.StringIO):
+    def __init__(self, tty: bool, log: list[tuple[str, str]], name: str) -> None:
+        super().__init__()
+        self._tty, self._log, self._name = tty, log, name
+
+    def isatty(self) -> bool:
+        return self._tty
+
+    def write(self, s: str) -> int:
+        self._log.append((self._name, s))
+        return super().write(s)
+
+
+@pytest.mark.parametrize("tty", [True, False])
+def test_status_line_on_a_terminal(env: Env, monkeypatch: pytest.MonkeyPatch, tty: bool) -> None:
+    """Fails when the status line draws before 2 s, hides a 429 wait, is left on screen
+    under the listing, or reaches a stream that is not a terminal."""
+    log: list[tuple[str, str]] = []
+    err, out = _Terminal(tty, log, "err"), _Terminal(False, log, "out")
+    monkeypatch.setattr("sys.stdout", out)
+    clock = [100.0]
+    monkeypatch.setattr(inm, "StatusLine", lambda: StatusLine(err, clock=lambda: clock[0]))
+    monkeypatch.setattr(shutil, "get_terminal_size", lambda *a: os.terminal_size((200, 50)))
+
+    def tick() -> None:
+        clock[0] += 1.0
+
+    env.loom.on_run_list = tick
+    for i in range(5):
+        note(env.folder, f"n{i}.md", f"fact {i}", origin=f"S{i}")
+    env.loom.runs[(NS, "S3")] = []
+    assert imp(env) == 0
+    drawn = "".join(s for name, s in log if name == "err")
+    if not tty:
+        assert "\r" not in drawn
+        return
+    assert "checking off-the-record marks: 1/5" not in drawn
+    assert "checking off-the-record marks: 2/5" not in drawn
+    assert "checking off-the-record marks: 3/5 sessions" in drawn
+    first_out = next(i for i, (name, _) in enumerate(log) if name == "out")
+    assert log[first_out - 1][0] == "err" and log[first_out - 1][1].endswith("\r")
+    assert not any(name == "err" for name, _ in log[first_out:])
+
+
+def test_status_line_draws_a_429_wait_at_once(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    log: list[tuple[str, str]] = []
+    err = _Terminal(True, log, "err")
+    monkeypatch.setattr(inm, "StatusLine", lambda: StatusLine(err, clock=lambda: 0.0))
+    note(env.folder, "a.md", "fact", origin="S1")
+    env.loom.run_list_429 = 1
+    assert imp(env) == 0
+    drawn = "".join(s for _, s in log)
+    assert "waiting 1 s: the server limits run.list to 10 a second by default" in drawn
+    assert env.slept == [1.0]
+
+
+# ---- apply, re-import, undo --------------------------------------------------------------
+
+
+def test_apply_writes_imported_rows_with_tags(
+    env: Env, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LOOM_REPO_REMOTE", "git@github.com:acme/server.git")
+    note(env.folder, "feedback_tests.md", "run the focused tests", kind="feedback")
+    note(env.folder, "user_role.md", "a backend engineer", kind="user")
+    assert imp(env, "--apply") == 0
+    out = out_of(capsys)
+    batch = batch_of(out)
+    scope = inm.project_scope(env.project)[0]
+    assert re.fullmatch(r"[0-9a-f]{10}", scope)
+    writes = {b["memory_key"]: b for b in env.loom.writes()}
+    feedback = writes[f"native/claude-code/{scope}/feedback-tests"]
+    assert feedback == {
+        "org": "o",
+        "namespace": NS,
+        "agent": "claude-code",
+        "memory_key": f"native/claude-code/{scope}/feedback-tests",
+        "memory_type": "preference",
+        "value": "run the focused tests",
+        "tags": [
+            "source:native-memory",
+            "native-type:feedback",
+            f"import-batch:{batch}",
+            f"repo:{scope}",
+        ],
+        "source_class": "imported",
+        "source_resource_id": "claude-code-memory:feedback_tests.md",
+        "if_match_sha256": "absent",
+    }
+    # A note about the person carries no project tag.
+    assert writes[f"native/claude-code/{scope}/user-role"]["tags"] == [
+        "source:native-memory",
+        "native-type:user",
+        f"import-batch:{batch}",
+    ]
+    assert f"project notes tagged repo:{scope}" in out
+    assert "Now served: 2 of 2 entries in acme." in out
+    assert (
+        f"Undo this import: loom import-native-memory --client claude-code --namespace acme "
+        f"--undo {batch} --apply"
+    ) in out
+
+
+def test_changed_entry_writes_if_match_live_sha(
+    env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = note(env.folder, "a.md", "first")
+    assert imp(env, "--apply") == 0
+    first_sha = env.loom.head(env.key("a"))["content_sha256"]
+    path.write_text("---\ntype: project\n---\nsecond\n")
+    capsys.readouterr()
+    env.loom.requests.clear()
+    assert imp(env, "--apply") == 0
+    out = out_of(capsys)
+    assert f"  changed    {env.key('a')}  (a.md)" in out
+    (write,) = env.loom.writes()
+    assert write["if_match_sha256"] == first_sha
+    assert [v["value"] for v in env.loom.heads[env.key("a")]] == ["second", "first"]
+
+
+def test_unchanged_entry_is_not_written(env: Env, capsys: pytest.CaptureFixture[str]) -> None:
+    """Fails when a re-import with no edits sends a note's text again."""
+    note(env.folder, "a.md", "one fact")
+    assert imp(env, "--apply") == 0
+    capsys.readouterr()
+    env.loom.requests.clear()
+    assert imp(env, "--apply") == 0
+    out = out_of(capsys)
+    assert f"  unchanged  {env.key('a')}  (a.md)" in out
+    assert "Nothing to write: every entry is already in acme." in out
+    assert "Undo this import" not in out
+    assert env.loom.posted("memory.set") == []
+    assert len(env.loom.heads[env.key("a")]) == 1
+
+
+def test_undo_removes_exactly_the_batch(env: Env, capsys: pytest.CaptureFixture[str]) -> None:
+    note(env.folder, "a.md", "one")
+    assert imp(env, "--apply") == 0
+    first = batch_of(out_of(capsys))
+    note(env.folder, "b.md", "two")
+    assert imp(env, "--apply") == 0
+    second = batch_of(out_of(capsys))
+    env.loom.put("team/other", "not ours", [f"import-batch:{first}"])
+    assert undo(first) == 0
+    out = out_of(capsys)
+    assert f"  removed    {env.key('a')}" in out
+    assert f"Undo of {first}: 1 removed, 0 withdrawn, 0 restored, 0 kept." in out
+    assert out.rstrip().splitlines()[-1].startswith("With --apply, Loom then refuses the")
+    assert env.loom.posted("memory.delete_version") == []
+    assert undo(first, "--apply") == 0
+    out = out_of(capsys)
+    assert env.loom.live() == {env.key("b"): "two", "team/other": "not ours"}
+    assert out.rstrip().splitlines()[-1] == (
+        "Loom now refuses the removed text: a later import lists these notes as deleted, and "
+        "with --include-deleted writes one again once its text no longer holds what was "
+        "removed."
+    )
+    assert undo(second, "--apply") == 0
+    assert env.loom.live() == {"team/other": "not ours"}
+
+
+def test_undo_lists_proposed_and_duplicate_rows(
+    env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    env.loom.put(env.key("a"), "one", ["import-batch:imp_0123456789abcdef"], status="duplicate")
+    assert undo("imp_0123456789abcdef", "--apply") == 0
+    (body,) = env.loom.posted("memory.list")
+    assert body["include_proposed"] and body["include_duplicates"] and body["include_superseded"]
+    assert body["tags"] == ["import-batch:imp_0123456789abcdef"]
+    assert body["prefix"] == "native/claude-code/"
+    assert env.loom.live() == {}
+
+
+def test_undo_restores_prior_version(env: Env, capsys: pytest.CaptureFixture[str]) -> None:
+    path = note(env.folder, "a.md", "first")
+    assert imp(env, "--apply") == 0
+    first = batch_of(out_of(capsys))
+    path.write_text("---\ntype: project\n---\nsecond\n")
+    assert imp(env, "--apply") == 0
+    second = batch_of(out_of(capsys))
+    head = env.loom.head(env.key("a"))
+    assert undo(second, "--apply") == 0
+    out = out_of(capsys)
+    assert f"  restored   {env.key('a')} (version 1)" in out
+    restore = env.loom.writes()[-1]
+    assert restore["value"] == "first" and restore["if_match_sha256"] == head["content_sha256"]
+    assert restore["tags"] == env.loom.heads[env.key("a")][2]["tags"]
+    assert f"import-batch:{first}" in restore["tags"]
+    assert env.loom.live() == {env.key("a"): "first"}
+    assert "refuses" not in out
+
+
+def test_undo_keeps_rows_edited_since(env: Env, capsys: pytest.CaptureFixture[str]) -> None:
+    note(env.folder, "a.md", "one")
+    note(env.folder, "b.md", "two")
+    assert imp(env, "--apply") == 0
+    batch = batch_of(out_of(capsys))
+    env.loom.put(env.key("a"), "edited in Loom", env.loom.head(env.key("a"))["tags"])
+    # b changes between the undo's read and its delete.
+    env.loom.scripted[("memory.delete_version", env.key("b"))] = [
+        (200, {"deleted": False, "reason": "version_changed"})
+    ]
+    assert undo(batch, "--apply") == 0
+    out = out_of(capsys)
+    assert f"  kept       {env.key('a')} — changed since the import" in out
+    assert f"  kept       {env.key('b')} — changed since the import" in out
+    assert env.loom.live() == {env.key("a"): "edited in Loom", env.key("b"): "two"}
+
+
+def test_undo_withdraws_proposals(env: Env, capsys: pytest.CaptureFixture[str]) -> None:
+    env.loom.review = True
+    note(env.folder, "a.md", "one")
+    assert imp(env, "--apply") == 0
+    batch = batch_of(out_of(capsys))
+    assert env.loom.head(env.key("a"))["status"] == "proposed"
+    assert undo(batch, "--apply") == 0
+    out = out_of(capsys)
+    assert f"  withdrawn  {env.key('a')} — proposal withdrawn" in out
+    assert f"Undo of {batch}: 0 removed, 1 withdrawn, 0 restored, 0 kept." in out
+    assert env.loom.live() == {}
+
+
+def test_reimport_after_undo_needs_include_deleted(
+    env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a note whose key was deleted is written without --include-deleted, or
+    when Loom's refusal of the deleted text reads as a failure."""
+    path = note(env.folder, "a.md", "one")
+    assert imp(env, "--apply") == 0
+    batch = batch_of(out_of(capsys))
+    assert undo(batch, "--apply") == 0
+    assert out_of(capsys).rstrip().splitlines()[-1].startswith("Loom now refuses")
+    env.loom.requests.clear()
+    assert imp(env, "--apply") == 0
+    out = out_of(capsys)
+    assert (
+        f"  deleted    {env.key('a')}  (a.md) — deleted in Loom; not imported again "
+        "(--include-deleted imports it)"
+    ) in out
+    assert env.loom.posted("memory.set") == []
+    # The same text: Loom refuses what was deleted.
+    assert imp(env, "--include-deleted", "--apply") == 0
+    out = out_of(capsys)
+    assert (
+        f"  deleted    {env.key('a')}  (a.md) — its text was deleted in Loom, which refuses "
+        "it; not imported again"
+    ) in out
+    assert "Total: 1 deleted." in out
+    assert env.loom.live() == {}
+    path.write_text("---\ntype: project\n---\ntwo\n", encoding="utf-8")
+    assert imp(env, "--apply") == 0
+    assert f"  deleted    {env.key('a')}" in out_of(capsys)
+    assert imp(env, "--include-deleted", "--apply") == 0
+    out = out_of(capsys)
+    assert (
+        f"  new        {env.key('a')}  (a.md) — was deleted in Loom; written again because of "
+        "--include-deleted"
+    ) in out
+    assert env.loom.writes()[-1]["if_match_sha256"] == "absent"
+    assert env.loom.live() == {env.key("a"): "two"}
+
+
+def test_text_deleted_under_another_key_is_refused_not_failed(
+    env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    note(env.folder, "a.md", "the staging cluster runs three replicas")
+    env.loom.refused.append("runs three replicas")
+    assert imp(env, "--apply") == 0
+    out = out_of(capsys)
+    assert f"  deleted    {env.key('a')}  (a.md) — its text was deleted in Loom" in out
+    assert "Undo this import" not in out
+
+
+_ADMINS = [
+    {"subject": ME, "role": "admin", "status": "active"},
+    *({"subject": f"admin{i}@example.com", "role": "admin", "status": "active"} for i in range(4)),
+]
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["other_admins", "no_other_admin_grant", "readers_failed", "truncated_without_other_admin"],
+)
+def test_proposals_print_admins_and_keep_on_warning(
+    env: Env, capsys: pytest.CaptureFixture[str], case: str
+) -> None:
+    env.loom.review = True
+    note(env.folder, "a.md", "one")
+    note(env.folder, "b.md", "two")
+    if case == "other_admins":
+        env.loom.grants = _ADMINS
+    elif case == "no_other_admin_grant":
+        env.loom.grants = [{"subject": "bob@example.com", "role": "writer", "status": "active"}]
+    elif case == "readers_failed":
+        env.loom.grants = None
+    else:
+        env.loom.grants = [{"subject": ME, "role": "admin", "status": "active"}]
+        env.loom.grants_truncated = True
+    assert imp(env, "--apply") == 0
+    out = out_of(capsys)
+    want = {
+        "other_admins": "admin0@example.com, admin1@example.com, admin2@example.com and 1 "
+        "more can accept them in the dashboard under Review queue → Proposals.",
+        "no_other_admin_grant": "No one else holds an admin grant on acme: ask an org admin "
+        "to review them.",
+        "readers_failed": "An admin of acme other than you can accept them in the dashboard "
+        "under Review queue → Proposals.",
+        "truncated_without_other_admin": "An admin of acme other than you can accept them in "
+        "the dashboard under Review queue → Proposals.",
+    }[case]
+    assert f"2 of these writes wait for review: acme needs a reviewer other than you. {want}" in out
+    assert "Keep Claude Code auto memory on until they are accepted." in out
+    assert "Now served: 0 of 2 entries in acme." in out
+
+
+def test_advisory_review_counts_as_a_proposal(env: Env, capsys: pytest.CaptureFixture[str]) -> None:
+    note(env.folder, "a.md", "one")
+    env.loom.scripted[("memory.set", env.key("a"))] = [
+        (200, {"dry_run": True, "conflict_verdict": "new"}),
+        (200, {"status": "active", "advisories": ["review_required: a second admin"]}),
+    ]
+    assert imp(env, "--apply") == 0
+    out = out_of(capsys)
+    assert "1 of these writes waits for review" in out
+    assert "Now served: 0 of 1 entries in acme." in out
+
+
+# ---- what the run leaves out -------------------------------------------------------------
+
+
+@pytest.mark.parametrize("case", ["alone", "shared", "shared_with_flag", "public", "not_own"])
+def test_personal_skipped_unless_alone_or_flag(
+    env: Env, capsys: pytest.CaptureFixture[str], case: str
+) -> None:
+    note(env.folder, "me.md", "prefers short answers", kind="user")
+    note(env.folder, "fact.md", "a project fact")
+    if case in ("shared", "shared_with_flag"):
+        env.loom.grants = [
+            {"subject": ME, "role": "admin", "status": "active"},
+            {"subject": "bob@example.com", "role": "writer", "status": "active"},
+            {"subject": "carol@example.com", "role": "reader", "status": "revoked"},
+        ]
+    if case == "public":
+        env.loom.namespace["visibility"] = "public"  # type: ignore[index]
+    if case == "not_own":
+        env.loom.namespace["own"] = False  # type: ignore[index]
+    flags = ("--include-personal",) if case == "shared_with_flag" else ()
+    assert imp(env, "--apply", *flags) == 0
+    out = out_of(capsys)
+    written = {b["memory_key"] for b in env.loom.writes()}
+    if case in ("alone", "shared_with_flag"):
+        assert written == {env.key("me"), env.key("fact")}
+    else:
+        assert written == {env.key("fact")}
+    readers = next(line for line in out.splitlines() if line.startswith("  readers:"))
+    if case == "alone":
+        assert readers == "  readers: only you can read acme"
+    elif case == "shared":
+        assert readers == (
+            "  readers: 2 people and agents with a grant can read acme; personal notes are skipped"
+        )
+        assert "me.md — personal note; 2 people and agents with a grant could read it" in out
+    elif case == "shared_with_flag":
+        assert readers == "  readers: 2 people and agents with a grant can read acme"
+    elif case == "not_own":
+        assert readers == (
+            "  readers: acme is not your own namespace; 0 people and agents with a grant on it; "
+            "personal notes are skipped"
+        )
+        assert "me.md — personal note; acme is not your own namespace" in out
+    else:
+        assert readers == "  readers: acme is public in o; personal notes are skipped"
+        assert "everyone in the org could read it (--include-personal imports it)" in out
+
+
+@pytest.mark.parametrize("fails", ["namespace.get", "grants.list"])
+def test_readers_failure_is_not_alone(
+    env: Env, capsys: pytest.CaptureFixture[str], fails: str
+) -> None:
+    note(env.folder, "me.md", "prefers short answers", kind="user")
+    if fails == "namespace.get":
+        env.loom.namespace = None
+    else:
+        env.loom.grants = None
+    assert imp(env, "--apply") == 0
+    out = out_of(capsys)
+    assert env.loom.writes() == []
+    why = (
+        "HTTP 500 INTERNAL: boom" if fails == "namespace.get" else "HTTP 403 FORBIDDEN: admin only"
+    )
+    assert f"  readers: unknown ({why}); personal notes are skipped" in out
+    assert f"me.md — personal note; who could read it is unknown ({why})" in out
+
+
+def _span(start: datetime, end: datetime | None) -> tuple[int, int | None]:
+    return ms(start), None if end is None else ms(end)
+
+
+def _codex_on(env: Env) -> None:
+    (env.home / ".codex").mkdir(exist_ok=True)
+    (env.home / ".codex" / "config.toml").write_text("[features]\nmemories = true\n")
+    env.codex.mkdir(parents=True, exist_ok=True)
+
+
+def _sweep(env: Env, now: datetime) -> None:
+    """The plugin's own sweep of its state folder, as it runs at session start."""
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+    lib = (ROOT / "integrations" / "claude-code-plugin" / "lib" / "durable-state.mjs").as_uri()
+    script = f"import({json.dumps(lib)}).then(m => m.sweepDurable({{ now: {ms(now)} }}))"
+    subprocess.run(
+        [node, "-e", script],
+        env={**os.environ, "HOME": str(env.home)},
+        check=True,
+        timeout=60,
+    )
+
+
+_OFF_CASES = [
+    "origin_off",
+    "unreadable",
+    "offhold_of_origin",
+    "ledger_off",
+    "ledger_off_in_plugin_namespace",
+    "ledger_429_then_ok",
+    "plugin_namespace_unresolved",
+    "no_origin_any_off",
+    "codex_off_before",
+    "edited_in_other_off_span",
+    "edited_on_record_after_off_span",
+    "other_client_ignored",
+    "other_project_ignored",
+    "main_root_absent_counts",
+    "main_root_from_git_fallback_counts",
+    "custom_dir_counts_all",
+    "import_root_unknown_counts_all",
+    "origin_in_other_project_counts",
+    "offhold_counts",
+    "clean_before_off",
+    "old_off_span_transcript_gone",
+    "codex_old_off_span_transcript_gone",
+]
+
+
+def _off_setup(env: Env, monkeypatch: pytest.MonkeyPatch, case: str) -> str | None:
+    """Write case's notes and plugin state; the skip detail the note must get (None: it is
+    imported)."""
+    t = NOW - timedelta(hours=1)
+    before, after = t - timedelta(minutes=10), t + timedelta(minutes=10)
+    here, other = str(env.project), str(env.project.parent / "other")
+
+    def began(d: datetime) -> str:
+        return f"changed after an off-the-record session began ({d.date().isoformat()})"
+
+    if case.startswith("codex_"):
+        _codex_on(env)
+        (env.codex / "memory_summary.md").write_text("v1\n## General Tips\nrun make lint\n")
+        when = (before if case == "codex_off_before" else t - timedelta(days=100)).timestamp()
+        os.utime(env.codex / "memory_summary.md", (when, when))
+        start = t - timedelta(days=100, minutes=20) if "old" in case else before
+        rec = write_session_record(
+            env.home, "S", spans=[_span(start, start + timedelta(minutes=30))], client="codex"
+        )
+        if "old" in case:
+            old = (NOW - timedelta(days=100)).timestamp()
+            os.utime(rec, (old, old))
+            _sweep(env, NOW)
+            assert rec.exists()
+        return began(start)
+    from_origin = {"origin_off", "unreadable", "offhold_of_origin"}
+    from_origin |= {"plugin_namespace_unresolved", *(c for c in _OFF_CASES if "ledger" in c)}
+    origin = "O" if case in from_origin else ""
+    note(env.folder, "a.md", "a project fact", origin=origin, at=t)
+    if case == "origin_off":
+        write_session_record(env.home, "O", spans=[_span(before, None)], main_root=here)
+        return began(before)
+    if case == "unreadable":
+        write_session_record(env.home, "O").write_text("{")
+        return None  # checked below: the whole run fails closed
+    if case == "offhold_of_origin":
+        path = offhold_path("O", tmp=env.tmp)
+        path.write_text(
+            json.dumps({"v": 1, "session": "O", "spans": [], "transcript": "", "at_ms": 1})
+        )
+        os.chmod(path, 0o600)
+        return None
+    if case == "ledger_off":
+        env.loom.runs[(NS, "O")] = [{"metadata": {"off_record": True, "off_record_spans": 1}}]
+        return f"its session: {LEDGER_ONLY}"
+    if case == "ledger_off_in_plugin_namespace":
+        monkeypatch.setenv("LOOM_NAMESPACE", "coding")
+        env.loom.runs[("coding", "O")] = [{"metadata": {"off_record": True, "off_record_spans": 1}}]
+        return f"its session: {LEDGER_ONLY}"
+    if case == "ledger_429_then_ok":
+        env.loom.run_list_429 = 1
+        return ""
+    if case == "plugin_namespace_unresolved":
+        monkeypatch.setattr(LedgerScope, "namespaces", lambda self, project: None)
+        return f"its session: {LEDGER_UNREADABLE}"
+    span = [_span(before, after)]
+    if case == "no_origin_any_off":
+        write_session_record(env.home, "S", spans=span, main_root=here)
+        return began(before)
+    if case == "edited_in_other_off_span":
+        write_session_record(env.home, "S", spans=[_span(before, after)], main_root=here)
+        return began(before)
+    if case == "edited_on_record_after_off_span":
+        # The note last changed after the span closed: the span began before, so an edit
+        # made inside it may still be in the file.
+        earlier = before - timedelta(minutes=30)
+        write_session_record(env.home, "S", spans=[_span(earlier, before)], main_root=here)
+        return began(earlier)
+    if case == "other_client_ignored":
+        write_session_record(env.home, "S", spans=span, client="codex", main_root=here)
+        return ""
+    if case == "other_project_ignored":
+        write_session_record(env.home, "S", spans=span, main_root=other)
+        return ""
+    if case == "main_root_absent_counts":
+        # A record written before the plugin stamped `main_root`.
+        write_session_record(env.home, "S", spans=span)
+        return began(before)
+    if case == "main_root_from_git_fallback_counts":
+        # Started in a subdirectory where git gave no answer: the plugin stamps "".
+        write_session_record(env.home, "S", spans=span, main_root="")
+        return began(before)
+    if case == "custom_dir_counts_all":
+        custom = env.home / "notes"
+        note(custom, "a.md", "a project fact", at=t)
+        (env.home / ".claude").mkdir(exist_ok=True)
+        (env.home / ".claude" / "settings.json").write_text(
+            json.dumps({"autoMemoryDirectory": str(custom)})
+        )
+        write_session_record(env.home, "S", spans=span, main_root=other)
+        return began(before)
+    if case == "import_root_unknown_counts_all":
+        monkeypatch.setattr(native_memory, "_git", lambda *a, **k: None)
+        (env.project / ".git").mkdir()
+        write_session_record(env.home, "S", spans=span, main_root=other)
+        return began(before)
+    if case == "origin_in_other_project_counts":
+        note(env.folder, "a.md", "a project fact", origin="O", at=t)
+        write_session_record(env.home, "O", spans=span, main_root=other)
+        return began(before)
+    if case == "offhold_counts":
+        path = offhold_path("S", tmp=env.tmp)
+        body = {"v": 1, "session": "S", "spans": [list(span[0])], "transcript": "", "at_ms": 1}
+        path.write_text(json.dumps(body))
+        os.chmod(path, 0o600)
+        return began(before)
+    if case == "clean_before_off":
+        write_session_record(env.home, "S", spans=[_span(after, None)], main_root=here)
+        return ""
+    assert case == "old_off_span_transcript_gone"
+    old_t = NOW - timedelta(days=100)
+    note(env.folder, "a.md", "a project fact", origin="O", at=old_t)
+    start = old_t - timedelta(minutes=10)
+    rec = write_session_record(
+        env.home,
+        "S",
+        spans=[_span(start, old_t + timedelta(minutes=10))],
+        main_root=here,
+        transcript=str(env.home / "gone.jsonl"),
+    )
+    os.utime(rec, (old_t.timestamp(), old_t.timestamp()))
+    _sweep(env, NOW)
+    assert rec.exists()
+    return began(start)
+
+
+@pytest.mark.parametrize("case", _OFF_CASES)
+def test_off_record_entries_skipped(
+    env: Env, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """Fails when a note an off-the-record session may have written is sent, or when a
+    session that cannot reach the note's folder skips it."""
+    want = _off_setup(env, monkeypatch, case)
+    client = "codex" if case.startswith("codex_") else "claude-code"
+    assert imp(env, "--apply", client=client) == 0
+    out = out_of(capsys)
+    if case == "unreadable":
+        assert "could not tell whether it was written off the record (not JSON)" in out
+        assert env.loom.posted("memory.set") == []
+        return
+    if case == "offhold_of_origin":
+        # An offhold file without spans holds its session off from its start, which no
+        # file says, and counts for every folder.
+        assert "may have changed during an off-the-record session whose start is unknown" in out
+        assert env.loom.posted("memory.set") == []
+        return
+    if want:
+        assert f"— {want} (--include-off-record imports it)" in out, out
+        assert env.loom.posted("memory.set") == []
+        assert "(1 off the record)" in out
+        if case.startswith("old") or case.startswith("codex_old"):
+            assert env.loom.posted("run.list") == []
+    else:
+        assert len(env.loom.writes()) == 1, out
+    if case == "ledger_429_then_ok":
+        assert len(env.loom.posted("run.list")) == 2
+        assert env.slept == [1.0]
+
+
+def test_include_off_record_imports_and_checks_nothing(
+    env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    t = NOW - timedelta(hours=1)
+    note(env.folder, "a.md", "a project fact", origin="O", at=t)
+    write_session_record(env.home, "O", spans=[_span(t - timedelta(minutes=5), None)])
+    assert imp(env, "--include-off-record", "--apply") == 0
+    assert len(env.loom.writes()) == 1
+    assert env.loom.posted("run.list") == []
+
+
+def test_off_record_skips_are_counted_in_total(
+    env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    t = NOW - timedelta(hours=1)
+    env.loom.grants = [{"subject": "bob@example.com", "role": "writer", "status": "active"}]
+    note(env.folder, "a.md", "one", at=t)
+    note(env.folder, "b.md", "two", at=t)
+    note(env.folder, "c.md", "three", at=t - timedelta(days=2))
+    note(env.folder, "me.md", "mine", kind="user")
+    write_session_record(
+        env.home, "S", spans=[_span(t - timedelta(minutes=5), None)], main_root=str(env.project)
+    )
+    assert imp(env) == 0
+    assert "Total: 1 new, 3 skipped (2 off the record)." in out_of(capsys)
+
+
+# ---- calls -------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("step", ["probe", "write"])
+def test_rate_limited_call_waits_and_resends(
+    env: Env, capsys: pytest.CaptureFixture[str], step: str
+) -> None:
+    note(env.folder, "a.md", "one")
+    probe = (200, {"dry_run": True, "conflict_verdict": "new"})
+    busy = (429, {"code": "RATE_LIMITED", "retry_after_s": 3})
+    write = (200, {"status": "active"})
+    env.loom.scripted[("memory.set", env.key("a"))] = (
+        [busy, probe, write] if step == "probe" else [probe, busy, write]
+    )
+    assert imp(env, "--apply") == 0
+    assert env.slept == [3.0]
+    assert f"  new        {env.key('a')}  (a.md)" in out_of(capsys)
+
+
+@pytest.mark.parametrize("case", ["server_error", "rate_limited_after_retries", "no_answer"])
+def test_probe_error_is_failed(env: Env, capsys: pytest.CaptureFixture[str], case: str) -> None:
+    note(env.folder, "a.md", "one")
+    key = ("memory.set", env.key("a"))
+    if case == "server_error":
+        env.loom.scripted[key] = [(500, {"code": "INTERNAL", "message": "boom"})]
+        want = "— HTTP 500 INTERNAL: boom"
+    elif case == "rate_limited_after_retries":
+        env.loom.scripted[key] = [(429, {"code": "RATE_LIMITED", "message": "slow"})] * 7
+        want = "— HTTP 429 RATE_LIMITED: slow; run it again later"
+    else:
+        original = env.loom.urlopen
+
+        def urlopen(req: Any, timeout: float = 0) -> Any:
+            if req.full_url.endswith("/memory.set"):
+                raise urllib.error.URLError("refused")
+            return original(req, timeout)
+
+        urllib.request.urlopen = urlopen  # type: ignore[assignment]  # restored by the fixture
+        want = "— no answer from Loom: URLError: <urlopen error refused>"
+    assert imp(env, "--apply") == 1
+    out = out_of(capsys)
+    assert f"  failed     {env.key('a')}  (a.md) {want}" in out
+    assert env.loom.writes() == []
+    if case == "rate_limited_after_retries":
+        assert env.slept == [2.0] * 6
+
+
+@pytest.mark.parametrize(
+    ("detail", "want"),
+    [
+        ({"retry_after_s": 3}, 3.0),
+        ({}, 2.0),
+        ({"retry_after_s": True}, 2.0),
+        ({"retry_after_s": 300}, 30.0),
+        ({"retry_after_s": 0.2}, 1.0),
+        ("busy", 2.0),
+    ],
+    ids=["named", "absent", "bool", "over_30", "under_1", "not_an_object"],
+)
+def test_wait_s(detail: Any, want: float) -> None:
+    assert inm.wait_s({"detail": detail}) == want
+
+
+@pytest.mark.parametrize("case", ["first_run", "re_import"])
+def test_merged_entry_is_never_written(
+    env: Env, capsys: pytest.CaptureFixture[str], case: str
+) -> None:
+    note(env.folder, "a.md", "make lint before a push")
+    env.loom.put("team/lint", "make lint before a push", [])
+    env.loom.probe[env.key("a")] = {"conflict_verdict": "merge", "merged_into_key": "team/lint"}
+    if case == "re_import":
+        assert imp(env, "--apply") == 0
+        capsys.readouterr()
+    assert imp(env, "--apply") == 0
+    out = out_of(capsys)
+    assert f"  in Loom    {env.key('a')}  (a.md) — already held under team/lint; not written" in out
+    assert env.loom.writes() == []
+    assert env.loom.head("team/lint")["version"] == 1
+    assert env.key("a") not in env.loom.heads
+
+
+def test_merge_on_write_is_not_counted_as_a_write(
+    env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    note(env.folder, "a.md", "one")
+    env.loom.scripted[("memory.set", env.key("a"))] = [
+        (200, {"dry_run": True, "conflict_verdict": "new"}),
+        (200, {"noop": True, "conflict_verdict": "merge", "merged_into_key": "team/x"}),
+    ]
+    assert imp(env, "--apply") == 0
+    out = out_of(capsys)
+    assert "already held under team/x; not written" in out
+    assert "Undo this import" not in out
+
+
+def test_duplicate_probe_is_not_written(env: Env, capsys: pytest.CaptureFixture[str]) -> None:
+    note(env.folder, "a.md", "one")
+    env.loom.probe[env.key("a")] = {
+        "conflict_verdict": "duplicate",
+        "duplicate_of": "m-1",
+        "peers": [{"memory_id": "m-1", "memory_key": "team/one"}],
+    }
+    assert imp(env, "--apply") == 0
+    assert "already held under team/one; not written" in out_of(capsys)
+    assert env.loom.writes() == []
+
+
+def test_duplicate_row_is_in_loom(env: Env, capsys: pytest.CaptureFixture[str]) -> None:
+    note(env.folder, "a.md", "one")
+    env.loom.put(env.key("a"), "one", [], status="duplicate")
+    assert imp(env, "--apply") == 0
+    out = out_of(capsys)
+    assert (
+        f"  in Loom    {env.key('a')}  (a.md) — stored in Loom as a duplicate; not written" in out
+    )
+    assert env.loom.posted("memory.set") == []
+
+
+def test_key_holding_a_fact_under_review_is_held(
+    env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    note(env.folder, "a.md", "new text")
+    env.loom.put(env.key("a"), "accepted text", [])
+    env.loom.scripted[("memory.set", env.key("a"))] = [
+        (409, {"code": "KEY_HOLDS_FACT", "message": "the key holds an accepted fact"})
+    ]
+    assert imp(env, "--apply") == 0
+    out = out_of(capsys)
+    assert (
+        f"  held       {env.key('a')}  (a.md) — acme requires independent review and this key "
+        "holds an accepted fact; an admin revises it in Loom"
+    ) in out
+    assert env.loom.writes() == []
+
+
+def test_rejected_proposal_is_not_reimported(env: Env, capsys: pytest.CaptureFixture[str]) -> None:
+    note(env.folder, "a.md", "one")
+    env.loom.put(env.key("a"), "one", [], status="rejected")
+    assert imp(env, "--apply") == 0
+    out = out_of(capsys)
+    assert (
+        f"  rejected   {env.key('a')}  (a.md) — an admin rejected it in review; not imported again"
+    ) in out
+    assert env.loom.writes() == []
+    assert env.loom.posted("memory.history")[0]["limit"] == 1
+
+
+def test_conflict_409_reported_per_entry(env: Env, capsys: pytest.CaptureFixture[str]) -> None:
+    note(env.folder, "a.md", "one")
+    env.loom.scripted[("memory.set", env.key("a"))] = [
+        (200, {"dry_run": True, "conflict_verdict": "new"}),
+        (409, {"code": "PRECONDITION_FAILED", "message": "differs"}),
+    ]
+    assert imp(env, "--apply") == 1
+    assert "changed in Loom during the import; run it again" in out_of(capsys)
+
+
+def test_superseded_row_is_retired_not_rewritten(
+    env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    note(env.folder, "a.md", "one")
+    env.loom.put(env.key("a"), "one", [], status="superseded")
+    assert imp(env, "--apply") == 0
+    out = out_of(capsys)
+    assert (
+        f"  retired    {env.key('a')}  (a.md) — Loom replaced it with a later fact; not "
+        "imported again"
+    ) in out
+    assert env.loom.posted("memory.set") == []
+
+
+def test_proposed_row_is_pending(env: Env, capsys: pytest.CaptureFixture[str]) -> None:
+    note(env.folder, "a.md", "one")
+    env.loom.put(env.key("a"), "one", [], status="proposed")
+    assert imp(env, "--apply") == 0
+    out = out_of(capsys)
+    assert f"  pending    {env.key('a')}  (a.md) — waiting for review in Loom" in out
+    assert "Nothing to write: every entry is already in acme." in out
+
+
+@pytest.mark.parametrize("days", [1, 30])
+def test_deleted_in_loom_is_not_reimported(
+    env: Env, capsys: pytest.CaptureFixture[str], days: int
+) -> None:
+    note(env.folder, "a.md", "one")
+    env.loom.namespace["retention_days"] = days  # type: ignore[index]
+    env.loom.put(env.key("a"), None, [], sha=sha256_value("one"), tombstoned_at="then")
+    assert imp(env, "--apply") == 0
+    out = out_of(capsys)
+    assert f"  deleted    {env.key('a')}  (a.md)" in out
+    assert f"acme removes memories {days} days after their first write" in out
+    assert env.loom.posted("memory.set") == []
+
+
+def test_key_gone_with_its_history_is_new(env: Env, capsys: pytest.CaptureFixture[str]) -> None:
+    note(env.folder, "a.md", "one")
+    assert imp(env, "--apply") == 0
+    del env.loom.heads[env.key("a")]  # erased: no version is left
+    capsys.readouterr()
+    assert imp(env, "--apply") == 0
+    assert f"  new        {env.key('a')}  (a.md)" in out_of(capsys)
+    assert env.loom.writes()[-1]["if_match_sha256"] == "absent"
+
+
+@pytest.mark.parametrize(
+    ("case", "rc", "message"),
+    [
+        ("done", 0, ""),
+        ("no_native_memory", 3, "ERROR: no Claude Code auto memory found for"),
+        ("list_failed", 1, "ERROR: HTTP 500"),
+        ("entry_failed", 1, ""),
+        ("undo_unknown_batch", 3, "ERROR: no rows of import imp_0000000000000000 in acme"),
+        ("undo_with_project", 2, "ERROR: --undo takes no --project or --include-* flag"),
+        ("undo_bad_batch", 2, "ERROR: --undo takes a batch id like imp_0123456789abcdef"),
+        ("no_token", 2, "ERROR: --token is required"),
+        ("agent", 2, "ERROR:"),
+    ],
+)
+def test_exit_codes(
+    env: Env,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+    rc: int,
+    message: str,
+) -> None:
+    if case != "no_native_memory":
+        note(env.folder, "a.md", "one")
+    if case == "list_failed":
+        env.loom.scripted[("memory.list", "")] = [(500, {"code": "INTERNAL", "message": "x"})]
+    if case == "entry_failed":
+        env.loom.scripted[("memory.set", env.key("a"))] = [(500, {"code": "INTERNAL"})]
+    base = ("--server-url", "http://x", "--namespace", NS)
+    if case == "undo_unknown_batch":
+        got = undo("imp_0000000000000000")
+    elif case == "undo_with_project":
+        got = undo("imp_0000000000000000", "--project", str(env.project))
+    elif case == "undo_bad_batch":
+        got = undo("batch-1")
+    elif case in ("no_token", "agent"):
+        if case == "agent":
+            monkeypatch.setenv("LOOM_CLIENT_ID", "agent-1")
+            monkeypatch.setenv("LOOM_WORKLOAD_TOKEN", "w")
+        args = _args(*base, "--client", "claude-code", "--project", str(env.project))
+        got = int(args.func(args))
+    else:
+        got = imp(env, "--apply")
+    assert got == rc
+    if message:
+        assert message in capsys.readouterr().err
+    if case in ("undo_with_project", "undo_bad_batch", "no_token", "agent"):
+        assert env.loom.requests == []
+
+
+def test_secrets_redacted_before_print_and_write(
+    env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    note(env.folder, "a.md", f"the key is {SECRET} and the token {TOKEN}")
+    assert imp(env, "--apply") == 0
+    captured = capsys.readouterr()
+    sent = json.dumps(env.loom.requests)
+    assert SECRET not in sent and SECRET not in captured.out + captured.err
+    (write,) = env.loom.writes()
+    assert "[redacted]" in write["value"]
+    assert TOKEN.split(".")[1] not in write["value"]
+
+
+def _tree(root: Path) -> dict[str, tuple[int, int]]:
+    return {
+        str(p.relative_to(root)): (p.stat().st_mtime_ns, p.stat().st_size)
+        for p in sorted(root.rglob("*"))
+        if p.is_file()
+    }
+
+
+def test_import_writes_no_harness_file(env: Env, capsys: pytest.CaptureFixture[str]) -> None:
+    """Fails when an import, a re-import or an undo changes a file under the home folder
+    or the temp folder: the notes, the coding agent's settings and the plugin's state are
+    only read."""
+    note(env.folder, "a.md", "one", at=NOW - timedelta(days=4))
+    span = _span(NOW - timedelta(days=3), NOW - timedelta(days=2))
+    write_session_record(env.home, "S", spans=[span], main_root=str(env.project))
+    (env.home / ".claude" / "settings.json").write_text("{}")
+    before = _tree(env.home), _tree(env.tmp)
+    assert imp(env, "--apply") == 0
+    batch = batch_of(out_of(capsys))
+    assert imp(env, "--apply") == 0
+    assert undo(batch, "--apply") == 0
+    assert (_tree(env.home), _tree(env.tmp)) == before
+    assert session_record_path("S", home=env.home).exists()

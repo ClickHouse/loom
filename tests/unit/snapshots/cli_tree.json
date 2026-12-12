@@ -14646,6 +14646,272 @@
       }
      ]
     },
+    "import-native-memory": {
+     "prog": "loom import-native-memory",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": true,
+     "allow_abbrev": true,
+     "defaults": {
+      "dry_run": true,
+      "apply_gated": true,
+      "func": "server.cli.import_native_memory:cmd_import_native_memory"
+     },
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": []
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": [
+        "help",
+        "client",
+        "project",
+        "include_personal",
+        "include_off_record",
+        "include_deleted",
+        "undo",
+        "org",
+        "namespace",
+        "agent",
+        "server_url",
+        "token",
+        "dry_run",
+        "dry_run"
+       ]
+      }
+     ],
+     "mutually_exclusive": [
+      {
+       "required": false,
+       "dests": [
+        "dry_run",
+        "dry_run"
+       ]
+      }
+     ],
+     "arguments": [
+      {
+       "option_strings": [
+        "-h",
+        "--help"
+       ],
+       "dest": "help",
+       "action": "_HelpAction",
+       "default": "==SUPPRESS==",
+       "const": null,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "show this help message and exit",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--client"
+       ],
+       "dest": "client",
+       "action": "_StoreAction",
+       "default": null,
+       "const": null,
+       "choices": [
+        "claude-code",
+        "codex"
+       ],
+       "nargs": null,
+       "type": null,
+       "required": true,
+       "help": "whose native memory",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--project"
+       ],
+       "dest": "project",
+       "action": "_StoreAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "the project whose notes to import (default: the git checkout of this directory)",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--include-personal"
+       ],
+       "dest": "include_personal",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "also import notes about you where others can read them",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--include-off-record"
+       ],
+       "dest": "include_off_record",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "also import notes an off-the-record session may have written",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--include-deleted"
+       ],
+       "dest": "include_deleted",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "also write notes whose key was deleted in Loom (by you, an admin or --undo); the dry run lists them",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--undo"
+       ],
+       "dest": "undo",
+       "action": "_StoreAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "remove what the import with this batch id (imp_…) wrote",
+       "metavar": "BATCH"
+      },
+      {
+       "option_strings": [
+        "--org"
+       ],
+       "dest": "org",
+       "action": "_StoreAction",
+       "default": "",
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "default: the token's org",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--namespace"
+       ],
+       "dest": "namespace",
+       "action": "_StoreAction",
+       "default": "",
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "default: where the plugin hooks write (LOOM_NAMESPACE, ~/.loom/config.json, the token's first namespace, coding)",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--agent"
+       ],
+       "dest": "agent",
+       "action": "_StoreAction",
+       "default": "",
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "default: LOOM_AGENT, ~/.loom/config.json agent, else the client id",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--server-url"
+       ],
+       "dest": "server_url",
+       "action": "_StoreAction",
+       "default": "http://localhost:7777",
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "Loom server URL (default LOOM_BASE_URL, else http://localhost:7777).",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--token"
+       ],
+       "dest": "token",
+       "action": "_StoreAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "JWT to authenticate with. Defaults to LOOM_API_KEY, then ~/.loom/token.",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--apply"
+       ],
+       "dest": "dry_run",
+       "action": "_StoreFalseAction",
+       "default": true,
+       "const": false,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "write the entries, or with --undo remove the import's rows (default: dry run)",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--dry-run"
+       ],
+       "dest": "dry_run",
+       "action": "_StoreTrueAction",
+       "default": true,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "report what --apply would write, write nothing (the default)",
+       "metavar": null
+      }
+     ]
+    },
     "claim-release": {
      "prog": "loom claim-release",
      "usage": null,
@@ -23772,6 +24038,7 @@
     "import-clickgap": "loom import-clickgap",
     "import-recall": "loom import-recall",
     "import-brain": "loom import-brain",
+    "import-native-memory": "loom import-native-memory",
     "claim-release": "loom claim-release",
     "mint-token": "loom mint-token",
     "revoke-token": "loom revoke-token",
@@ -24000,6 +24267,11 @@
      "dest": "import-brain",
      "help": "Import a markdown agent 'brain' directory into Loom: MEMORY.md (always-injected HOT layer) → profile.set sections; memory/contexts/*.md (read-on-demand WARM layer) → knowledge.add docs. Completes the migration alongside import-recall (the deep vector layer). Missing files are skipped, never crash.",
      "metavar": "import-brain"
+    },
+    {
+     "dest": "import-native-memory",
+     "help": "Import Claude Code auto memory notes or Codex memories into Loom: listed unless --apply; a re-import writes what changed; --undo removes one import.",
+     "metavar": "import-native-memory"
     },
     {
      "dest": "claim-release",

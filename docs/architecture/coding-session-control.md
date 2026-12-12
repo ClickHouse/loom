@@ -504,6 +504,46 @@ guess, because an import of the folder's notes skips those an off-the-record spa
 in that project covers, and `""` counts for every folder. A readable record keeps what it holds;
 a record without the key reads as `""`, and one whose `main_root` is not a string is unreadable.
 
+### Importing the notes
+
+`loom import-native-memory` (`server/cli/import_native_memory.py`) writes the notes as
+memories, one per Claude Code topic file and one per section of a Codex memory file
+(`server/cli/native_entries.py`). A key names the client, the project scope (the
+repository's `repo:` tag without its prefix, else `p-<folder name>`, Codex's summary
+`global`), the file and the section, never the text, so a later run finds it again and
+compares the live row's `content_sha256` with the note's. Every op goes through one caller
+(`OpCaller`) that waits out a 429 by its `retry_after_s` and sends again; any other answer,
+a 5xx included, is the entry's.
+
+A note's text leaves the machine only after three local checks:
+
+- **Parse and size.** An unreadable file, an unknown Codex format or a note over 16,000
+  characters is skipped, and a skipped file keeps its imported sections from reading as
+  removed.
+- **Personal notes.** Claude Code's `user` notes and Codex's profile and preference
+  sections go only into a namespace that is the caller's own, private and granted to
+  nobody else (`namespace.get`, one `grants.list` page); a failed read counts as shared.
+- **Off the record.** A note file says only when it last changed, so every session that
+  could reach its folder counts: the ever-off session records and the offhold files of
+  this user (`client_state.ever_off_records`), other than the other client's and, for a
+  Claude Code folder, other than those whose `main_root` names another project's folder.
+  A record without a root, a custom folder and every Codex folder count for all. Any such
+  off span that began at or before the note's last change skips it; so does the note's
+  origin session when its record, offhold file or run ledger says off (`off_view`). A
+  record or folder that cannot be read skips every note.
+
+The rest are probed with `memory.set` `dry_run`, at most 500 per run in four threads, and
+with `--apply` written with `if_match_sha256` set to the live sha, or `absent` for a new
+key, so a row changed meanwhile is never overwritten. A merge or a duplicate writes
+nothing. A tombstoned key is not written again without `--include-deleted`, and a deletion
+also makes Loom refuse the deleted text under any key (`memory.delete_version` records it),
+which the import lists as `deleted` rather than failed.
+
+Each run tags its writes `import-batch:imp_<16 hex>`. `--undo` lists the batch's rows and
+reads each key's history: a key changed since the import is kept, one the import revised
+gets the version before it back through `memory.set` with `if_match_sha256`, and one it
+created is deleted with `memory.delete_version` at the version it read.
+
 ## Transcript import
 
 `loom ingest-transcript` imports the sessions coding tools keep on this machine

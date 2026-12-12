@@ -87,15 +87,20 @@ def test_unreadable_records(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cas
 
 
 def test_unknown_keys_are_ignored_and_closes_may_be_absent(tmp_path: Path) -> None:
-    path = write_session_record(tmp_path, "s1", spans=[(5, None)])
+    path = write_session_record(tmp_path, "s1", spans=[(5, None)], main_root="/h/acme")
     record = json.loads(path.read_text())
     del record["closes"]
     path.write_text(json.dumps({**record, "later_field": {"x": 1}}))
     assert cs.session_record("s1", home=tmp_path) == cs.SessionRecord(
-        session="s1", ever_off=True, spans=((5, None),)
+        session="s1",
+        ever_off=True,
+        spans=((5, None),),
+        client="claude-code",
+        main_root="/h/acme",
     )
-    path.write_text(json.dumps({**record, "closes": [[5, 3]]}))
-    assert isinstance(cs.session_record("s1", home=tmp_path), cs.Unreadable)
+    for wrong in ({"closes": [[5, 3]]}, {"main_root": 3}):
+        path.write_text(json.dumps({**record, **wrong}))
+        assert isinstance(cs.session_record("s1", home=tmp_path), cs.Unreadable)
     path.write_text(json.dumps({**record, "closes": [[9, "ab12"]]}))
     got = cs.session_record("s1", home=tmp_path)
     assert isinstance(got, cs.SessionRecord) and got.closes == ((9, "ab12"),)
@@ -112,7 +117,100 @@ def test_fixture_record_parses(tmp_path: Path) -> None:
         ever_off=True,
         spans=((1765000300000, 1765000900000), (1765001500000, None)),
         inherited_before_ms=1765000000000,
+        client="claude-code",
+        main_root="/home/u/acme",
     )
+
+
+def _offhold(tmp: Path, session_id: str, spans: list[list[int | None]]) -> Path:
+    """The plugin's offhold file (lib/session-lineage.mjs `holdOff`), as it writes it."""
+    path = cs.offhold_path(session_id, tmp=tmp)
+    body = {"v": 1, "session": session_id, "transcript": "", "spans": spans, "at_ms": 7}
+    path.write_text(json.dumps(body), encoding="utf-8")
+    os.chmod(path, 0o600)
+    return path
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "none",
+        "missing_directory",
+        "ever_off_and_never_off",
+        "offhold",
+        "offhold_of_another_user",
+        "unreadable_record",
+        "torn_offhold",
+        "no_main_root",
+        "main_root_not_a_string",
+        "unknown_extra_key",
+        "fixture",
+    ],
+)
+def test_ever_off_records(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str) -> None:
+    """Fails when an import's off check could miss a session that went off the record on
+    this machine, or read an unreadable one as none (it must fail closed)."""
+    home, tmp = tmp_path / "home", tmp_path / "tmp"
+    tmp.mkdir()
+    want: list[cs.SessionRecord] | type[cs.Unreadable] = []
+    if case not in ("missing_directory", "offhold_of_another_user"):
+        write_session_record(home, "never", ever_off=False)
+    off = cs.SessionRecord("s1", True, ((5, 9),), client="claude-code", main_root="/h/acme")
+    if case == "ever_off_and_never_off":
+        write_session_record(home, "s1", spans=[(5, 9)], main_root="/h/acme")
+        want = [off]
+    elif case == "offhold":
+        _offhold(tmp, "s2", [[3, None]])
+        want = [cs.SessionRecord("s2", True, ((3, None),))]
+    elif case == "offhold_of_another_user":
+        path = _offhold(tmp, "s2", [[3, None]])
+        _other_uid(path, monkeypatch)
+    elif case == "unreadable_record":
+        write_session_record(home, "s1", spans=[(5, 9)]).write_text('{"v": 1,')
+        want = cs.Unreadable
+    elif case == "torn_offhold":
+        _offhold(tmp, "s2", [[3, None]]).write_text('{"v": 1, "sess')
+        want = cs.Unreadable
+    elif case == "no_main_root":
+        write_session_record(home, "s1", spans=[(5, 9)])
+        want = [cs.SessionRecord("s1", True, ((5, 9),), client="claude-code")]
+    elif case == "main_root_not_a_string":
+        write_session_record(home, "s1", spans=[(5, 9)], main_root=["/h/acme"])
+        want = cs.Unreadable
+    elif case == "unknown_extra_key":
+        write_session_record(home, "s1", spans=[(5, 9)], main_root="/h/acme", later={"x": 1})
+        want = [off]
+    elif case == "fixture":
+        fixture = json.loads(FIXTURE.read_text())
+        cs.session_record_path(fixture["session"], home=home).write_text(FIXTURE.read_text())
+        spans = ((1765000300000, 1765000900000), (1765001500000, None))
+        want = [
+            cs.SessionRecord(
+                fixture["session"],
+                True,
+                spans,
+                inherited_before_ms=1765000000000,
+                client="claude-code",
+                main_root="/home/u/acme",
+            )
+        ]
+    got = cs.ever_off_records(home=home, tmp=tmp)
+    if want is cs.Unreadable:
+        assert isinstance(got, cs.Unreadable) and got.reason, got
+    else:
+        assert got == want
+
+
+def test_ever_off_records_unreadable_folder(tmp_path: Path) -> None:
+    if os.geteuid() == 0:
+        pytest.skip("root reads a folder whatever its mode")
+    folder = write_session_record(tmp_path, "s1", spans=[(1, 2)]).parent
+    folder.chmod(0)
+    try:
+        got = cs.ever_off_records(home=tmp_path, tmp=tmp_path)
+    finally:
+        folder.chmod(0o700)
+    assert isinstance(got, cs.Unreadable) and "EACCES" in got.reason, got
 
 
 def test_record_path_matches_the_plugin_layout() -> None:
