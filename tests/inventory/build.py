@@ -72,6 +72,7 @@ TIERS: tuple[str, ...] = (
 
 _LANG_WORKFLOWS: tuple[str, ...] = (
     "cmake",
+    "csharp",
     "fbs",
     "go",
     "graphql",

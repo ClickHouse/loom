@@ -27,11 +27,11 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { hookClient } from "../lib/hook-client.mjs";
 import {
   envNumber,
   envSwitch,
   gitToplevel,
-  hookClient,
   pathUnder,
   planeEnabled,
   postBounded,

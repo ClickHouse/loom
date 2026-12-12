@@ -698,22 +698,28 @@ async def test_a_lane_language_s_text_rows_are_named_not_re_read_yet_once_it_par
 ) -> None:
     from server.code.app.index import ingest_parse
 
-    text_exts = [{"ext": ".cs", "files": 7}, {"ext": ".scala", "files": 2}]
-    # this build has no C# lane: the files are a text-only language like any other
-    out = await _coverage_with(monkeypatch, text_exts=text_exts)
-    assert [(t.name, t.files, t.next_step) for t in out.text_languages] == [
-        ("C#", 7, ""),
-        ("Scala", 2, ""),
+    text_exts = [
+        {"ext": ".cs", "files": 7},
+        {"ext": ".kt", "files": 3},
+        {"ext": ".scala", "files": 2},
     ]
-    # a build with the lane: these rows predate it, and the step re-reads them
-    monkeypatch.setattr(ingest_parse, "FAST_TIER_LANGS", ingest_parse.FAST_TIER_LANGS | {"csharp"})
+    # this build reads C#: its text rows predate the lane, and the step re-reads them; it
+    # has no Kotlin lane, so the Kotlin files are a text-only language like any other
     out = await _coverage_with(monkeypatch, text_exts=text_exts)
-    csharp, scala = out.text_languages
+    csharp, kotlin, scala = out.text_languages
     assert (csharp.name, csharp.extensions, csharp.files) == ("C# (not re-read yet)", [".cs"], 7)
     assert csharp.next_step == (
         "loom code backfill --org clickhouse --namespace code-clickhouse --languages csharp --embed"
     )
-    assert (scala.name, scala.next_step) == ("Scala", "")
+    assert [(t.name, t.files, t.next_step) for t in (kotlin, scala)] == [
+        ("Kotlin", 3, ""),
+        ("Scala", 2, ""),
+    ]
+    # a build with the Kotlin lane names its rows the same way
+    monkeypatch.setattr(ingest_parse, "FAST_TIER_LANGS", ingest_parse.FAST_TIER_LANGS | {"kotlin"})
+    out = await _coverage_with(monkeypatch, text_exts=text_exts)
+    assert out.text_languages[1].name == "Kotlin (not re-read yet)"
+    assert out.text_languages[1].next_step.endswith("--languages kotlin --embed")
 
 
 @pytest.mark.asyncio
