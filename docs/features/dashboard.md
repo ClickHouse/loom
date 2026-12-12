@@ -2065,8 +2065,9 @@ The **Curator** tab (`?tab=curator`) shows a namespace admin the
 [curator's report](../architecture/curator.md#the-dashboard-tab), one card per section:
 **Proposals** (how many wait, how long the oldest has waited, how many were filed and
 decided in the last 7 days, and a link to the Proposals tab), **Drafted answers** (how
-many of the curator's drafts wait for review against the 20 that may, and a link for each
-that opens its review in the Learnings tab), **Stewardship** (how many
+many of the curator's drafts wait for review against the 20 that may, a link for each
+that opens its review in the Learnings tab, and, in a namespace with a mirrored document
+source, which searches the curator counts there), **Stewardship** (how many
 items are in each review state and how many have nobody to act, the inbox of the
 [weekly reminder](../architecture/stewardship.md#reminders) or that reminders are off or
 not posted, the newest reminder with a link to its task, and a link to the Stewardship

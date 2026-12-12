@@ -771,7 +771,10 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     exited and neither `system.processes` nor `system.asynchronous_inserts` shows an
     insert into either table ([knowledge gaps](knowledge-gaps.md#rolling-upgrades)).
     `tests/unit/test_knowledge_gaps.py` checks the refusals; the mixed-version gate does
-    not.
+    not. A miss N-1 records carries no rule mark (`recorded_rule` reads 0): in a
+    namespace with a mirrored source the curator does not count it, so drafts there wait
+    until such misses leave the 7-day count
+    ([the curator](curator.md#questions-in-a-mirrored-namespace)).
 49. **A document source's items** (`loom.knowledge_sources.source_kind`, `items_json`,
     `secret_enc`, migration `096_knowledge_source_items.sql`): N writes a source whose
     items the id-list `config` can hold (only non-recursive folders, at most 20 of

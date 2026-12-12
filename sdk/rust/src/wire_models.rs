@@ -23347,6 +23347,10 @@ pub struct CuratorStatusOutput {
     pub last_pass: Option<CuratorLastPass>,
     #[serde(default = "default_curator_status_output_setup")]
     pub setup: Vec<CuratorSetup>,
+    #[serde(default = "default_curator_status_output_mirrored_source")]
+    pub mirrored_source: bool,
+    #[serde(default = "default_curator_status_output_mirrored_source_note")]
+    pub mirrored_source_note: String,
     #[serde(default = "default_curator_status_output_proposals")]
     pub proposals: Option<CuratorProposals>,
     #[serde(default = "default_curator_status_output_flagged")]
@@ -82450,6 +82454,12 @@ fn default_curator_status_output_last_pass() -> Option<CuratorLastPass> {
 }
 fn default_curator_status_output_setup() -> Vec<CuratorSetup> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_curator_status_output_mirrored_source() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_curator_status_output_mirrored_source_note() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_curator_proposals_pending() -> Integer {
     serde_json::from_str("0").expect("schema default")

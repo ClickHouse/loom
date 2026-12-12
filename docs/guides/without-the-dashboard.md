@@ -411,6 +411,16 @@ questions: 1 draftable (A shared document could answer it), 2 no_evidence (No sh
 budget: the curator spent $0.0000 of its $1.2500 share in 24 hours; the namespace $0.4000 of its $5.0000 daily cost cap
 ```
 
+In a namespace with a mirrored document source, two lines follow the questions line:
+which searches the curator counts there, and how many questions wait for searches
+recorded without that rule to leave the count
+([questions in a mirrored namespace](../architecture/curator.md#questions-in-a-mirrored-namespace)):
+
+```console
+Questions asked through the MCP search tool, knowledge.search or the assistant read the mirrored source and are not counted. Drafts come from memory.search calls over HTTP, an SDK or the CLI.
+Waiting for 2 questions recorded before this rule to expire.
+```
+
 `--json` prints every entry, met or not, under `setup`.
 
 Then it prints one line per section and one per finding: why the fact is listed, its key and

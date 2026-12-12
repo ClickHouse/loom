@@ -15436,6 +15436,16 @@ fn curator_status() {
         "curator.status:setup"
     );
     assert_eq!(
+        encoded["mirrored_source"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "curator.status:mirrored_source"
+    );
+    assert_eq!(
+        encoded["mirrored_source_note"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "curator.status:mirrored_source_note"
+    );
+    assert_eq!(
         encoded["proposals"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "curator.status:proposals"

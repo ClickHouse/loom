@@ -4609,25 +4609,27 @@ type CuratorStatusInput struct {
 
 // CuratorStatusOutput is the response from curator.status.
 type CuratorStatusOutput struct {
-	IgnoredArgs *[]string                    `json:"ignored_args,omitempty"`
-	DidYouMean  *map[string]string           `json:"did_you_mean,omitempty"`
-	Mirrored    *bool                        `json:"mirrored,omitempty"`
-	Degraded    *[]string                    `json:"degraded,omitempty"`
-	Mode        *string                      `json:"mode,omitempty"`
-	State       Optional[string]             `json:"state,omitempty"`
-	NextDueAt   Optional[string]             `json:"next_due_at,omitempty"`
-	LastPass    Optional[CuratorLastPass]    `json:"last_pass,omitempty"`
-	Setup       *[]CuratorSetup              `json:"setup,omitempty"`
-	Proposals   Optional[CuratorProposals]   `json:"proposals,omitempty"`
-	Flagged     Optional[CuratorFlagged]     `json:"flagged,omitempty"`
-	Stale       Optional[CuratorFindings]    `json:"stale,omitempty"`
-	Primer      Optional[CuratorPrimer]      `json:"primer,omitempty"`
-	Pin         Optional[CuratorFindings]    `json:"pin,omitempty"`
-	Unpin       Optional[CuratorFindings]    `json:"unpin,omitempty"`
-	Opinions    Optional[CuratorOpinions]    `json:"opinions,omitempty"`
-	Budget      Optional[CuratorBudget]      `json:"budget,omitempty"`
-	Stewardship Optional[CuratorStewardship] `json:"stewardship,omitempty"`
-	Drafts      Optional[CuratorDrafts]      `json:"drafts,omitempty"`
+	IgnoredArgs        *[]string                    `json:"ignored_args,omitempty"`
+	DidYouMean         *map[string]string           `json:"did_you_mean,omitempty"`
+	Mirrored           *bool                        `json:"mirrored,omitempty"`
+	Degraded           *[]string                    `json:"degraded,omitempty"`
+	Mode               *string                      `json:"mode,omitempty"`
+	State              Optional[string]             `json:"state,omitempty"`
+	NextDueAt          Optional[string]             `json:"next_due_at,omitempty"`
+	LastPass           Optional[CuratorLastPass]    `json:"last_pass,omitempty"`
+	Setup              *[]CuratorSetup              `json:"setup,omitempty"`
+	MirroredSource     *bool                        `json:"mirrored_source,omitempty"`
+	MirroredSourceNote *string                      `json:"mirrored_source_note,omitempty"`
+	Proposals          Optional[CuratorProposals]   `json:"proposals,omitempty"`
+	Flagged            Optional[CuratorFlagged]     `json:"flagged,omitempty"`
+	Stale              Optional[CuratorFindings]    `json:"stale,omitempty"`
+	Primer             Optional[CuratorPrimer]      `json:"primer,omitempty"`
+	Pin                Optional[CuratorFindings]    `json:"pin,omitempty"`
+	Unpin              Optional[CuratorFindings]    `json:"unpin,omitempty"`
+	Opinions           Optional[CuratorOpinions]    `json:"opinions,omitempty"`
+	Budget             Optional[CuratorBudget]      `json:"budget,omitempty"`
+	Stewardship        Optional[CuratorStewardship] `json:"stewardship,omitempty"`
+	Drafts             Optional[CuratorDrafts]      `json:"drafts,omitempty"`
 }
 
 // CuratorStewardship is a model used by Loom operations.
