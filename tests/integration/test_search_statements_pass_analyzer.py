@@ -1408,15 +1408,14 @@ def test_storage_housekeeping_statements_pass_the_analyzer(ch_client) -> None:
 
 
 async def test_lexical_stats_refresh_statements_pass_the_analyzer(ch_client) -> None:
-    """The two refreshable views' SELECTs (data branch UNION ALL
+    """The three refreshable views' SELECTs (data branch UNION ALL
     sentinel branch, each with the self-referencing mark subquery), plus the
     two reader statements of _fetch_bm25_corpus_stats they feed. Plain WHERE everywhere; the CI
-    database holds both roll-ups with their ts_hwm column."""
+    database holds the roll-ups with their ts_hwm column."""
     from server.memory.app import search_bm25
 
-    statements: list[tuple[str, dict[str, Any]]] = [
-        (view_select(view), {}) for view in ("memory_term_freq_refresh", "memory_doc_stats_refresh")
-    ]
+    views = ("memory_term_freq_refresh", "memory_doc_stats_refresh", "memory_spelling_freq_refresh")
+    statements: list[tuple[str, dict[str, Any]]] = [(view_select(view), {}) for view in views]
 
     class _Reader:
         def __init__(self) -> None:

@@ -5833,7 +5833,7 @@
           "default": 6,
           "minimum": 0,
           "type": "integer",
-          "description": "A query of at most this many words embeds each all-lowercase word of 4+ letters in the identifier spelling the caller's rows in the addressed namespace use most (\"datalakecatalog\" -> \"DataLakeCatalog\"; never \"what\" -> \"What\"). A bounded read of each word's rows through two text indexes, beside the embed, reused for a minute; fail-open. 0 = off."
+          "description": "A query of at most this many words embeds each all-lowercase word of 4+ letters in the identifier spelling the caller's rows in the addressed namespace use most (\"datalakecatalog\" -> \"DataLakeCatalog\"; never \"what\" -> \"What\"). One read beside the embed, reused for a minute: of the spelling roll-up by key for a whole-namespace caller, of the caller's own rows for a narrowed one; fail-open. 0 = off."
         },
         "memory_search_recency_pool_weight": {
           "default": 0.0,
@@ -5891,7 +5891,7 @@
           "default": 0.4,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds the query-spelling lookup may take; it overlaps the embed on a cache miss. Its reads are bounded in rows and time whatever the namespace's size, and its identifier read stops at three eighths of this bound."
+          "description": "Seconds the query-spelling lookup may take; it overlaps the embed on a cache miss. A whole-namespace lookup reads the spelling roll-up by key; a narrowed one reads the caller's own rows."
         },
         "memory_search_tier_stop_similarity": {
           "default": 0.4,

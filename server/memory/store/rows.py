@@ -628,12 +628,11 @@ def build_first_version_row(
 # Canonical column list for loom.memory_embeddings — the mirror table. Every
 # searchable write funnels through build_embedding_row so no path silently omits
 # a column (omitting one lands the schema DEFAULT, which FINAL then surfaces over
-# the prior real value). MATERIALIZED columns (content_excerpt_lc, _stem,
-# _cased and _plain) are CH-derived and intentionally absent.
-# content_excerpt_lemma is populated app-side (lemmagen3) — see
-# build_embedding_row — so the lemma lexical column needs no server-side
-# <lemmatizers> dictionary (unavailable on ClickHouse Cloud). Defaults mirror
-# the DDL.
+# the prior real value). MATERIALIZED columns (content_excerpt_lc / _stem) are
+# CH-derived and intentionally absent. content_excerpt_lemma is populated
+# app-side (lemmagen3) — see build_embedding_row — so the lemma lexical column
+# needs no server-side <lemmatizers> dictionary (unavailable on ClickHouse
+# Cloud). Defaults mirror the DDL.
 EMBEDDING_PERSISTED_COLS: dict[str, Any] = {
     "content_excerpt_lemma": "",
     "org": "",

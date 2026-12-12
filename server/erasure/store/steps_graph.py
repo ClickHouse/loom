@@ -49,6 +49,7 @@ from server.erasure.store.scope_reads import (
 from server.erasure.store.steps_memory import (
     delete_memory_versions_by_user,
     delete_shared_versions_by_user,
+    rebuild_spellings_by_user,
     tombstone_memory_chunks_by_user,
     tombstone_shared_by_user,
     tombstone_shared_embeddings_by_user,
@@ -450,8 +451,17 @@ async def tombstone_consolidated_dependents_by_user(
     return total
 
 
+async def _retire_search_rows(
+    org: str, user_id: str, *, ch: _CHClient
+) -> tuple[int, list[dict[str, Any]]]:
+    """The search rows written since the first steps: the summaries (`_retire_summaries`)
+    and the shared copies promoted since. Returns the count and the summaries' slices."""
+    total, slices = await _retire_summaries(org, user_id, ch=ch)
+    total += await tombstone_shared_embeddings_by_user(org, user_id, ch=ch)
+    return total, slices
+
+
 _SUMMARY_DERIVED_STEPS = (
-    tombstone_shared_embeddings_by_user,
     tombstone_shared_by_user,
     delete_shared_versions_by_user,
     tombstone_memory_chunks_by_user,
@@ -466,13 +476,17 @@ async def retire_memory_by_user(org: str, user_id: str, *, ch: _CHClient | None 
     `_purge_memory_by_user`; otherwise it retires what a write made live since the first
     steps: the summaries built from the user's memories (while the user's rows still
     name them), the shared copies promoted from either, the user's rows, then the cached
-    answers and precedents that quote either."""
+    answers and precedents that quote either. Once the search rows are retired, it
+    rebuilds the spelling counts of the user's namespaces: the user saga's one rebuild,
+    which a rerun of the step runs again."""
     ch = ch or _default_client()
     if purge_mode():
         return await _purge_memory_by_user(org, user_id, ch=ch)
-    total, _ = await _retire_summaries(org, user_id, ch=ch)
+    total, _ = await _retire_search_rows(org, user_id, ch=ch)
+    # the spelling counts, now that no search row of the user or built from theirs is
+    # live; it waits for a refresh pass, then for each namespace's claim
+    total += await rebuild_spellings_by_user(org, user_id, ch=ch)
     # a copy promoted since `shared.tombstone`: the user-scope census does not count loom.shared
-    total += await tombstone_shared_embeddings_by_user(org, user_id, ch=ch)
     total += await tombstone_shared_by_user(org, user_id, ch=ch)
     # ... and its history, which the user-scope census counts
     total += await delete_shared_versions_by_user(org, user_id, ch=ch)
@@ -498,7 +512,10 @@ async def _purge_memory_by_user(org: str, user_id: str, *, ch: _CHClient) -> int
         await tombstone_scoped(
             "loom.memory", org=org, scope_where=UID, params={"uid": user_id}, ch=ch
         )
-    total, slices = await _retire_summaries(org, user_id, ch=ch)
+    total, slices = await _retire_search_rows(org, user_id, ch=ch)
+    # the spelling counts, while the user's rows still name the namespaces; it waits as
+    # in the saga
+    total += await rebuild_spellings_by_user(org, user_id, ch=ch)
     # the answers before the history goes, as in the saga
     total += await _delete_quoting_answers(org, user_id, ch=ch)
     for step in _SUMMARY_DERIVED_STEPS:

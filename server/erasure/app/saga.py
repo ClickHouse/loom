@@ -53,6 +53,7 @@ from server.erasure.domain.scopes import (
     parse_purge_flag,
     shown_scope,
 )
+from server.erasure.domain.step_claims import StepClaimBusy
 from server.erasure.store import census as erasure_census
 from server.erasure.store import ledger as erasure_ledger
 from server.erasure.store import mutations as erasure_mutations
@@ -62,7 +63,6 @@ from server.erasure.store.rows import CheckpointRow, RequestRow, VerifyColumns, 
 from server.knowledge.app.mcp_worker_credentials import CleanupProgressed
 from server.memory.app import webhooks
 from server.memory.app.provenance import writer_actor
-from server.memory.app.run_feedback import ClaimBusyError
 from server.observability import audit
 
 log = logging.getLogger(__name__)
@@ -79,17 +79,19 @@ _TRANSIENT_FAILURES = (
 
 def _gives_back_attempt(e: BaseException) -> bool:
     """Whether a failed run does not count its attempt: a step found a claim another
-    erasure's step holds (`ClaimBusyError.by_erasure`). That step keeps it for at most
-    one mutation wait, and claims are taken in namespace order, so no two wait on each
-    other. A claim a retraction holds counts: steady retraction traffic, which `take`
-    does not queue behind, then still ends the saga abandoned for a person to see.
+    erasure's step holds (`StepClaimBusy.by_erasure`): a namespace's credit-retraction
+    claim, which that step keeps for at most one mutation wait, or its spelling rebuild
+    claim, kept for one delete and fold. Claims are taken in namespace order, so no two
+    wait on each other. A claim a retraction or a CLI rebuild holds counts: steady
+    retraction traffic, which `take` does not queue behind, then still ends the saga
+    abandoned for a person to see.
     A step that found this process's Postgres connections or sessions all in use
     (`pg.PgPoolBusyError`, `pg.PgSessionBusyError`) does not count either: their holders
     all end, and overload never abandons a deletion. Nor does a worker-credential pass
     that deleted rows and left more (`CleanupProgressed`): each such pass leaves fewer
     accounts, so the passes end."""
     cause = getattr(e, "cause", None)
-    if isinstance(cause, ClaimBusyError) and cause.by_erasure:
+    if isinstance(cause, StepClaimBusy) and cause.by_erasure:
         return True
     if isinstance(cause, CleanupProgressed):
         return True
@@ -128,7 +130,7 @@ def _held_by_another_run(e: BaseException) -> bool:
     copy of a saga whose mutation outlasts the stale threshold): that run writes the saga's
     row, so this one writes nothing, no failed checkpoint, audit row or census."""
     cause = getattr(e, "cause", None)
-    return isinstance(cause, ClaimBusyError) and cause.same_saga
+    return isinstance(cause, StepClaimBusy) and cause.same_saga
 
 
 def audit_namespace(scope_type: str, scope_value: str) -> str:

@@ -4397,8 +4397,9 @@ class MemorySearchSettings(BaseModel):
     # A query of at most this many words embeds each all-lowercase word of 4+
     # letters in the identifier spelling the caller's rows in the addressed
     # namespace use most ("datalakecatalog" -> "DataLakeCatalog"; never
-    # "what" -> "What"). A bounded read of each word's rows through two text
-    # indexes, beside the embed, reused for a minute; fail-open. 0 = off.
+    # "what" -> "What"). One read beside the embed, reused for a minute: of the
+    # spelling roll-up by key for a whole-namespace caller, of the caller's own rows
+    # for a narrowed one; fail-open. 0 = off.
     memory_search_query_spelling_max_words: Annotated[int, LIVE] = Field(default=6, ge=0)
     # Body length (chars) for bodies="excerpt" (the MCP search default); a decision or
     # constraint row keeps its stored excerpt.
@@ -4538,8 +4539,8 @@ class MemorySearchSettings(BaseModel):
 
     # ---- timeouts, budgets and caches ----
     # Seconds the query-spelling lookup may take; it overlaps the embed on a cache miss.
-    # Its reads are bounded in rows and time whatever the namespace's size, and its
-    # identifier read stops at three eighths of this bound.
+    # A whole-namespace lookup reads the spelling roll-up by key; a narrowed one reads
+    # the caller's own rows.
     memory_search_spelling_lookup_timeout_s: Annotated[float, LIVE] = Field(default=0.4, gt=0)
 
 

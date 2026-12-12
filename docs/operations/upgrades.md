@@ -208,38 +208,19 @@ slower store or many more parts make that likely. The build is the
 `MATERIALIZE INDEX embedding_dim_minmax` row in `system.mutations`: `parts_to_do` shows how
 far it has got, and `is_done` is 1 once it has run.
 
-## The spelling word indexes on memory_embeddings
+## The spelling roll-up
 
-Migration 185 adds two `MATERIALIZED` columns to `memory_embeddings`,
-`content_excerpt_cased` and `content_excerpt_plain`, and a text index on each, for the
-spelling lookup of `memory.search`
-([text indexes](../architecture/clickhouse.md#text-indexes-and-lexical-search)). It
-changes metadata only and applies in seconds on any table: inserts and merges write
-both columns and both indexes into every new part. The parts the table already has stay
-without them until they are built, out of band:
+Migration 199 adds `loom.memory_spelling_freq`, the spelling counts a whole-namespace
+`memory.search` reads for its query spelling, and its refresh view. The view's first pass, a
+minute after the migration, folds every served row `memory_embeddings` already holds: it
+reads `content_excerpt` of each row once, and later passes read only the rows written since.
+Until that first pass commits, such a search finds no spelling and embeds its query as
+typed. `SYSTEM WAIT VIEW loom.memory_spelling_freq_refresh` returns once a running pass has
+finished, and `system.view_refreshes` shows the view's last success.
 
-```bash
-python -P -m scripts.ops.materialize_partitions --table memory_embeddings \
-    --column content_excerpt_cased --column content_excerpt_plain \
-    --index content_excerpt_cased_text --index content_excerpt_plain_text --yes
-```
-
-Without `--yes` it prints what each partition lacks. With it, it builds one partition at a
-time in a single mutation, waits for it, checks every part of the partition, issues the
-mutation once more when a build wrote nothing (as one issued right after its `ADD INDEX`
-can on ClickHouse Cloud), and fails if the partition still lacks something. A rerun skips
-finished partitions, so the build can be stopped between partitions. Each build reads
-`content_excerpt` and writes two columns and two posting lists for every row of the
-partition, every tenant's: time it on one partition before the rest. An erasure step
-issued during a partition's build waits for it, and fails past `erasure_mutation_wait_s`
-(3600 s), so run the build when no erasure is in flight, or raise that wait for it. On
-Loom Lite the tables are small: run the command once.
-
-Before a partition is built, the lookup still answers on it: its substring test reads the
-partition as before, the columns are computed only for rows that hold the word, and each
-read is bounded. A rare word in a namespace with more unbuilt rows than the bound may be
-kept as typed until the build reaches them. The `memory_spelling_build` check of
-`ops.health` warns, naming the command, while any part lacks a column or an index.
+The same migration drops the word columns and text indexes migration 185 added to
+`memory_embeddings` (`content_excerpt_cased`, `content_excerpt_plain`), which no release
+reads.
 
 ## Session search's word indexes and statistics
 
@@ -277,9 +258,9 @@ nothing and is recorded.
 ## The refresh grant at boot
 
 Every Loom process refuses to boot when its ClickHouse user lacks `SYSTEM REFRESH VIEW` on
-the Loom database ([deployment](./deployment.md)): a user erasure waits on the spend
-rollup's refresh with it. Before the upgrade, check the grant as that user:
-`CHECK GRANT SYSTEM REFRESH VIEW ON loom.*` must answer 1 (name the database
+the Loom database ([deployment](./deployment.md)): an erasure waits on the spend rollup's
+refresh and refreshes the spelling roll-up with it. Before the upgrade, check the grant as
+that user: `CHECK GRANT SYSTEM REFRESH VIEW ON loom.*` must answer 1 (name the database
 `LOOM_CH_DATABASE` sets), or run `loom doctor` from the new image with the deployment's
 settings, whose `clickhouse_preflight` line fails with the `GRANT` to run. A
 `GRANT CURRENT GRANTS ON loom.*` from an admin covers it.

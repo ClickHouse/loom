@@ -47,6 +47,7 @@ from server.erasure.store.predicates import (
     USER_COMMUNITY_ROWS,
     USER_CONFLICT_RECORD_IDS,
     USER_GRAPH_KEYS,
+    USER_LIVE_SEARCH_NAMESPACES,
     USER_MEMORY_KEYS,
     USER_PARENT_KEYS,
     USER_PRECEDENT_KEYS,
@@ -67,6 +68,7 @@ from server.knowledge.domain.source_bindings import (
     WORKER_HISTORY,
     worker_owner_rows,
 )
+from server.memory.domain.spelling_rollup_sql import TABLE as SPELLING_TABLE
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -627,6 +629,16 @@ _CENSUS: tuple[Substrate, ...] = (
     Substrate(
         "loom.memory_vectors", "1", UID, "memory_vectors.drop", "memory_vectors.drop", final=False
     ),
+    # The spelling counts a whole-namespace search reads and its trace shows. No user
+    # axis: the user scope counts the namespaces where a search row of the user is still
+    # live, whose counts may still hold it, and `memory.retire` rebuilds them.
+    Substrate(
+        SPELLING_TABLE,
+        "1",
+        USER_LIVE_SEARCH_NAMESPACES,
+        "term_aggregates.delete",
+        "memory.retire",
+    ),
 )
 
 # Steps that mutate a table the census does not count, with the reason. The
@@ -656,6 +668,9 @@ _CENSUS: tuple[Substrate, ...] = (
 #   procedure_runs / query_nodes / session_outcomes / term_aggregates .delete
 #                                    — derived ledgers without a read path
 #                                       into memory content; not censused.
+#                                       The spelling counts that
+#                                       term_aggregates.delete also deletes
+#                                       are read by a search: a census row.
 #   code_index.purge                 — the repository index; its two
 #                                       content tables are census rows, the
 #                                       rest are derived from them.
@@ -731,7 +746,8 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     "procedure_runs.delete": ("loom.procedure_runs",),
     "query_nodes.delete": ("loom.query_nodes",),
     "session_outcomes.delete": SESSION_OUTCOME_TABLES,
-    "term_aggregates.delete": TERM_AGGREGATE_TABLES,
+    # The spelling counts are a census row; the other aggregates are not.
+    "term_aggregates.delete": tuple(t for t in TERM_AGGREGATE_TABLES if t != SPELLING_TABLE),
     "code_index.purge": CODE_INDEX_STEP_ONLY_TABLES,
     # Who began each still-open run (KeeperMap: ids and user ids, no run text);
     # dropped beside the runs, not counted.

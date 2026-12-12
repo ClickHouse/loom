@@ -16,10 +16,10 @@ before another process can take it over. There are no fencing tokens: a statemen
 already sent still lands.
 
 `cluster_lease` holds a name for a block and cancels the block once the lease is
-lost; `take` returns a `Lease` to release yourself. `holding` is a claim: a
-check-then-insert (a sign-up's "is the name free", an OAuth code's "not consumed
-yet") runs under it, so two replicas inside ClickHouse's visibility lag cannot both
-pass the check. The boot migrator and the
+lost, `cluster_leases` several names; `take` returns a `Lease` to release yourself.
+`holding` is a claim: a check-then-insert (a sign-up's "is the name free", an OAuth
+code's "not consumed yet") runs under it, so two replicas inside ClickHouse's
+visibility lag cannot both pass the check. The boot migrator and the
 supervisor's lease thread block, and use `server.core.schema.migrate_lease`, which
 runs the same statements on a synchronous client.
 """
@@ -34,7 +34,7 @@ import socket
 import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Any
 
 from server.core.background import TaskSet
@@ -474,6 +474,28 @@ async def cluster_lease(name: str, *, ttl_s: float, **options: Any) -> AsyncIter
         raise LeaseBusy(name)
     async with lease.renewed():
         yield lease
+
+
+@asynccontextmanager
+async def cluster_leases(
+    names: list[str], *, ttl_s: float, **options: Any
+) -> AsyncIterator[list[Lease]]:
+    """Hold every name of `names` for the block, as `cluster_lease` holds one. They are
+    taken in sorted order, so of two holders that share names neither holds one the
+    other waits for while it waits for one the other holds. When the block raises, each
+    lease is left to expire (`Lease.let_expire`): a statement the block sent may still
+    land, and no other holder may start before it has landed or stopped."""
+    async with AsyncExitStack() as stack:
+        held = [
+            await stack.enter_async_context(cluster_lease(name, ttl_s=ttl_s, **options))
+            for name in sorted(names)
+        ]
+        try:
+            yield held
+        except BaseException:
+            for lease in held:
+                lease.let_expire()
+            raise
 
 
 async def _live_holder_name(name: str, ch: Any) -> str | None:

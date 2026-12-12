@@ -69,10 +69,14 @@ before ClickHouse applies it; watch `system.mutations`.
   `knowledge.upsert` from its stored content, so documents pick up the current chunking,
   chunk context and vectors (`--source-uri` for one document). Dry run until `--apply`.
 - **`loom lexical-stats-rebuild --org ORG --namespace NS`** recomputes the BM25 document
-  frequencies from live rows. The term-frequency views see only inserts, so supersession,
-  tombstones and bulk deletes leave stale vocabulary behind until this runs
-  (`--no-memory` / `--no-knowledge` / `--no-sessions` skip a side). It writes
-  immediately. `--backfill`, with no org or namespace, fills the session statistics of
+  frequencies, and the spelling counts of memory search's query spelling, from live rows.
+  The views that fold them see only inserts, so supersession, tombstones and bulk deletes
+  leave stale vocabulary behind until this runs (`--no-memory` / `--no-knowledge` /
+  `--no-sessions` skip a side). It writes immediately. The spelling counts are rebuilt under
+  a claim on the namespace that an erasure's rebuild also takes: the command waits up to
+  five minutes for another rebuild of the namespace to finish, then fails with `LeaseBusy`.
+  A run stopped mid-rebuild leaves the claim to expire within three minutes, as its fold
+  may still land. `--backfill`, with no org or namespace, fills the session statistics of
   every namespace after an upgrade the migration refused to fill at boot
   ([upgrades](./upgrades.md#session-searchs-word-indexes-and-statistics)).
 - **`loom reextract --org ORG --namespace SRC --into DST`** replays a namespace's stored

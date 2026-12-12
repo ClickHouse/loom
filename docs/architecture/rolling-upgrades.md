@@ -4226,6 +4226,21 @@ full stop covers it.
      `tests/unit/test_code_status_ops.py` checks the recompute, and the mixed-version gate
      does not check this rule.
 
+216. **The spelling roll-up** (`loom.memory_spelling_freq`, migration
+     `199_memory_spelling_freq.sql`): N-1 neither reads nor writes it, and its refresh view
+     folds the rows either build writes. A search N-1 serves keeps its own spelling lookup.
+     An erasure N-1 runs has no step for the roll-up and its census does not count it, so a
+     namespace erasure leaves the namespace's spelling counts and a user erasure leaves the
+     user's spellings counted in the user's namespaces. Once N-1 stops serving, run
+     `loom lexical-stats-rebuild --org <org> --namespace <ns> --no-knowledge` for each
+     namespace an erasure completed since the rollout began reached, every namespace of the
+     org for a user erasure: it folds the counts again from the rows left. A rollback to N-1
+     leaves the table and its view in place, and once N serves again the same rebuild covers
+     the erasures N-1 completed meanwhile. The same migration drops two columns of
+     `memory_embeddings` and their text indexes, which no release reads.
+     `tests/unit/test_erasure_term_aggregates.py` checks N's steps, and the mixed-version
+     gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

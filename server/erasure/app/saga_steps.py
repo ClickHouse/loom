@@ -652,6 +652,8 @@ USER_STEPS: tuple[UserStep, ...] = (
     ("session_outcomes.delete", memory_steps.delete_session_outcomes_by_user),
     # Last of the steps that find rows by the user's memory keys: a purge deletes
     # the memory rows here, not in `memory.tombstone`, so those steps can read them.
+    # It also rebuilds the spelling counts of the user's namespaces, after the last
+    # search row built from the user's rows is retired.
     ("memory.retire", graph_steps.retire_memory_by_user),
     # The knowledge the user wrote, in any namespace of the org; chunks first, as for a
     # namespace.

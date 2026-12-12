@@ -1,28 +1,38 @@
-"""The query spelling lookup against ClickHouse: it counts, at their latest
-version, the rows the search may read that spell each word as a whole word,
-in bounded reads, and its counts pick what the full counts pick wherever the
-decision rule says they do (`pick_spellings`)."""
+"""The query spelling lookup against ClickHouse.
+
+A whole-namespace lookup reads the spelling roll-up (`loom.memory_spelling_freq`) in one
+statement, and its counts pick what the full counts over the default read set pick. The
+refresh, the late-row fold and the rebuild count each row once however often they fold
+it, a rebuild waits for another of the same namespace, and a user erasure leaves no
+spelling only that user wrote. A narrowed lookup counts the caller's own rows at their
+latest version, and never another user's or session's.
+"""
 
 from __future__ import annotations
 
 import asyncio
-import random
 import time
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
 
-from server.memory.domain.query_spelling import MIN_ROWS, WORD_PATTERN, pick_spellings
+from server.core import leases
+from server.erasure.store import census
+from server.erasure.store import mutations as erasure_mutations
+from server.erasure.store import steps_graph as graph_steps
+from server.erasure.store.steps_memory import _fold_spellings_past, rebuild_spellings_by_user
+from server.memory.domain import spelling_rollup_sql
+from server.memory.domain.query_spelling import WORD_PATTERN, pick_spellings
 from server.memory.domain.search_sql import _build_where
 from server.memory.domain.search_types import SearchQuery
-from server.memory.store import query_spellings as store
-from server.memory.store.query_spellings import spelling_rows
+from server.memory.domain.spelling_rollup_sql import TABLE, rebuild_claim
+from server.memory.store import bm25_stats, term_freq
+from server.memory.store.query_spellings import namespace_spelling_rows, spelling_rows
 
 MODEL = "fake-spelling-test"
-# Sorts after every other test's org, and each case's namespace after every earlier
-# case's: in a sequential run no other part spans a case's rows, so read_rows is the lookup's.
+_MEMORY_IDENTITY = ["org", "namespace", "agent", "user_id", "session_id", "memory_key"]
 ORG = "~spelling"
 # The stored vector column is quantized at Loom's standard width.
 VEC = [0.1] * 3072
@@ -41,13 +51,24 @@ class _Async:
 
 
 @pytest.fixture
+async def ach() -> Any:
+    from server.core.ch import get_client
+
+    c = get_client()
+    await c.connect()
+    yield c
+    await c.disconnect()
+
+
+@pytest.fixture
 def ns(ch_client: Any) -> Any:
     name = f"test-spelling-{time.time_ns()}-{uuid.uuid4().hex[:6]}"
     yield name
-    ch_client.command(
-        "DELETE FROM loom.memory_embeddings WHERE org = {org:String} AND namespace = {ns:String}",
-        parameters={"org": ORG, "ns": name},
-    )
+    for table in ("loom.memory", "loom.memory_embeddings", TABLE):
+        ch_client.command(
+            f"DELETE FROM {table} WHERE org = {{org:String}} AND namespace = {{ns:String}}",
+            parameters={"org": ORG, "ns": name},
+        )
 
 
 def _insert(ch: Any, ns: str, rows: list[tuple[str, str, str, str, int]], **extra: Any) -> None:
@@ -74,50 +95,6 @@ def _insert(ch: Any, ns: str, rows: list[tuple[str, str, str, str, int]], **extr
     )
 
 
-def _fill(
-    ch: Any,
-    ns: str,
-    n: int,
-    content: str,
-    *,
-    user_id: str = "u",
-    agents: int = 1,
-    every: int = 0,
-    other: str = "",
-    part_rows: int = 4096,
-) -> None:
-    """`n` rows of `content` (every `every`-th row `other` instead), built on the server, under
-    `agents` agents named a0.. (or `a` for one), in parts of `part_rows` rows (a multiple of
-    4096) whose key ranges overlap, the keys sorting as strings."""
-    agent = "'a'" if agents == 1 else f"concat('a', toString(number % {agents}))"
-    text = "{content:String}"
-    if every:
-        text = f"if(number % {every} = 0, {{other:String}}, {{content:String}})"
-    ch.command(
-        f"""
-        INSERT INTO loom.memory_embeddings
-            (org, namespace, agent, memory_key, content_excerpt, user_id, session_id, version,
-             memory_type, scope, embedding_model, embedding_dim, embedding,
-             memory_key_embedding_dim, memory_key_embedding)
-        SELECT {{org:String}}, {{ns:String}}, {agent}, concat('f', toString(number)), {text},
-               {{user:String}}, 's', 1, 'semantic', 'private', {{model:String}}, 3072,
-               arrayWithConstant(3072, toBFloat16(0.1)), 3072,
-               arrayWithConstant(3072, toBFloat16(0.1))
-        FROM numbers({n})
-        SETTINGS max_block_size = 4096, max_insert_block_size = {part_rows},
-            min_insert_block_size_rows = {part_rows}, min_insert_block_size_bytes = 0
-        """,
-        parameters={
-            "org": ORG,
-            "ns": ns,
-            "content": content,
-            "other": other,
-            "user": user_id,
-            "model": MODEL,
-        },
-    )
-
-
 def _q(ns: str, **kw: Any) -> SearchQuery:
     return SearchQuery(
         org=ORG,
@@ -131,15 +108,14 @@ def _q(ns: str, **kw: Any) -> SearchQuery:
     )
 
 
-def _counts(ch: Any, q: SearchQuery, tokens: list[str], tag: str = "") -> dict[str, int]:
-    return asyncio.run(spelling_rows(_Async(ch, tag), q, tokens))
+def _counts(ch: Any, q: SearchQuery, tokens: list[str]) -> dict[str, int]:
+    """The narrowed lookup's counts."""
+    return asyncio.run(spelling_rows(_Async(ch), q, tokens))
 
 
 def _full_counts(ch: Any, q: SearchQuery, tokens: list[str]) -> dict[str, int]:
-    """Every row's vote, as the lookup counted before it was bounded: a read of
-    the whole read set at its latest version."""
+    """Every row's vote: a read of the whole read set at its latest version."""
     where, params = _build_where(q)
-    where.append("multiSearchAnyCaseInsensitive(e.content_excerpt, {tokens:Array(String)})")
     params.update({"tokens": tokens, "word_re": WORD_PATTERN})
     rows = ch.query(
         f"""
@@ -158,25 +134,188 @@ def _full_counts(ch: Any, q: SearchQuery, tokens: list[str]) -> dict[str, int]:
     return {str(r["spelling"]): int(r["n"]) for r in rows}
 
 
-def _read(ch: Any, tag: str) -> list[tuple[int, str]]:
-    """(read_rows, exception) of each statement tagged `tag`."""
-    ch.command("SYSTEM FLUSH LOGS")
-    return [
-        (int(r), str(e))
-        for r, e in ch.query(
-            "SELECT read_rows, exception FROM system.query_log "
-            "WHERE log_comment = {tag:String} AND type != 'QueryStart' "
-            "AND event_date >= yesterday()",
-            parameters={"tag": tag},
-        ).result_rows
+async def _rollup(ch: Any, ns: str, tokens: list[str]) -> dict[str, int]:
+    return await namespace_spelling_rows(ch, ORG, ns, tokens)
+
+
+async def _rebuild(ch: Any, ns: str) -> None:
+    await term_freq.rebuild(ch, org=ORG, namespace=ns, planes=("spelling",))
+
+
+def _served_status_rows(ch: Any, ns: str) -> None:
+    """Rows of every status and of the types a default search leaves out, deleted
+    rows, rows without a vector and re-versioned keys."""
+    _insert(ch, ns, [(f"c{i}", "the DataLakeCatalog engine", "u", "s", 1) for i in range(3)])
+    _insert(ch, ns, [(f"p{i}", "a datalakecatalog note", "u", "s", 1) for i in range(1)])
+    _insert(ch, ns, [("k1", "the PREWHERE clause", "u", "s", 1)], status="conflicted")
+    _insert(ch, ns, [("k2", "the PREWHERE clause", "u", "s", 1)])
+    for status in ("tombstoned", "duplicate", "superseded", "rejected", "proposed"):
+        _insert(ch, ns, [(status, "the DATALAKECATALOG engine", "u", "s", 1)], status=status)
+    for memory_type in ("episodic", "profile", "reflection"):
+        _insert(
+            ch,
+            ns,
+            [(memory_type, "the DATALAKECATALOG engine", "u", "s", 1)],
+            memory_type=memory_type,
+        )
+    _insert(ch, ns, [("stub", "the DATALAKECATALOG engine", "u", "s", 1)], embedding_dim=0)
+    # A key re-versioned away from a spelling, and one re-versioned onto it.
+    _insert(ch, ns, [("old", "the DATALAKECATALOG engine", "u", "s", 1)])
+    _insert(ch, ns, [("old", "nothing to see", "u", "s", 2)])
+    _insert(ch, ns, [("new", "a datalakecatalog note", "u", "s", 1)])
+    _insert(ch, ns, [("new", "the DataLakeCatalog engine", "u", "s", 2)])
+
+
+@pytest.mark.parametrize("slice_rows", [spelling_rollup_sql.SLICE_ROWS, 2])
+async def test_the_rollup_counts_what_the_full_counts_count(
+    ch_client, ach, ns, monkeypatch, slice_rows
+):
+    # A rebuild that folds the namespace a few keys a statement counts the same: every
+    # version of a key falls in one slice.
+    monkeypatch.setattr(spelling_rollup_sql, "SLICE_ROWS", slice_rows)
+    _served_status_rows(ch_client, ns)
+    await _rebuild(ach, ns)
+    tokens = ["datalakecatalog", "prewhere"]
+    full = _full_counts(ch_client, _q(ns), tokens)
+    assert full == {"DataLakeCatalog": 4, "datalakecatalog": 1, "PREWHERE": 2}
+    assert await _rollup(ach, ns, tokens) == full
+    assert pick_spellings(tokens, full) == {
+        "datalakecatalog": "DataLakeCatalog",
+        "prewhere": "PREWHERE",
+    }
+
+
+async def test_the_refresh_folds_the_served_rows(ch_client, ach, ns):
+    # Rows written now are folded by the first pass once they are 10 s old; the
+    # rebuild's counts are the refresh's.
+    now = time.time_ns()
+    rows = [(f"c{i}", "the DataLakeCatalog engine", "u", "s", now) for i in range(3)]
+    _insert(ch_client, ns, rows)
+    _insert(ch_client, ns, [("t", "the DATALAKECATALOG engine", "u", "s", now)], status="proposed")
+    _insert(
+        ch_client, ns, [("e", "the DATALAKECATALOG engine", "u", "s", now)], memory_type="episodic"
+    )
+    await _fold_spellings_past(ach, ORG, [ns])
+    folded = await _rollup(ach, ns, ["datalakecatalog"])
+    assert folded == {"DataLakeCatalog": 3}
+    await _rebuild(ach, ns)
+    assert await _rollup(ach, ns, ["datalakecatalog"]) == folded
+
+
+async def test_a_late_row_is_folded_once(ch_client, ach, ns):
+    _insert(ch_client, ns, [(f"c{i}", "the DataLakeCatalog engine", "u", "s", 1) for i in range(2)])
+    rows = [
+        {
+            "org": ORG,
+            "namespace": ns,
+            "agent": "a",
+            "user_id": "u",
+            "session_id": "s",
+            "memory_key": f"c{i}",
+            "version": 1,
+            "embedding_dim": len(VEC),
+            "tombstoned_at": None,
+        }
+        for i in range(2)
     ]
+    assert await bm25_stats.index_late_rows(rows, ch=ach) == 2
+    assert await _rollup(ach, ns, ["datalakecatalog"]) == {"DataLakeCatalog": 2}
+    # A repeat, as from a retried write, changes no count.
+    assert await bm25_stats.index_late_rows(rows, ch=ach) == 2
+    assert await _rollup(ach, ns, ["datalakecatalog"]) == {"DataLakeCatalog": 2}
 
 
-def _same_picks(ch: Any, q: SearchQuery, tokens: list[str]) -> dict[str, str]:
-    """The lookup's picks, asserted equal to the full counts' picks."""
-    picks = pick_spellings(tokens, _counts(ch, q, tokens))
-    assert picks == pick_spellings(tokens, _full_counts(ch, q, tokens))
-    return picks
+async def test_the_whole_namespace_lookup_is_one_read_of_the_rollup(ch_client, ach, ns):
+    _insert(ch_client, ns, [(f"c{i}", "the DataLakeCatalog engine", "u", "s", 1) for i in range(2)])
+    await _rebuild(ach, ns)
+    tag = f"spelling-{uuid.uuid4().hex}"
+    got = await namespace_spelling_rows(
+        _Async(ch_client, tag), ORG, ns, ["datalakecatalog", "prewhere"]
+    )
+    assert got == {"DataLakeCatalog": 2}
+    ch_client.command("SYSTEM FLUSH LOGS query_log")
+    logged = ch_client.query(
+        "SELECT tables FROM system.query_log WHERE log_comment = {tag:String} "
+        "AND type = 'QueryFinish' AND event_date >= yesterday()",
+        parameters={"tag": tag},
+    ).result_rows
+    assert [list(tables) for (tables,) in logged] == [[TABLE]]
+
+
+async def test_a_user_erasure_leaves_no_spelling_only_that_user_wrote(ch_client, ach, ns):
+    # Written just before the erasure: no pass has folded the live versions yet, and
+    # one that runs after the rebuild must not fold them either.
+    now = time.time_ns()
+    _insert(
+        ch_client,
+        ns,
+        [(f"a{i}", "the DataLakeCatalog engine", "alice", "s", now) for i in range(2)],
+    )
+    _insert(ch_client, ns, [("b1", "the PREWHERE clause", "bob", "s", now)])
+    _insert(ch_client, ns, [("b2", "the DataLakeCatalog engine", "bob", "s", now)])
+    await _rebuild(ach, ns)
+    tokens = ["datalakecatalog", "prewhere"]
+    assert await _rollup(ach, ns, tokens) == {"DataLakeCatalog": 3, "PREWHERE": 1}
+    # alice deleted her keys just before the erasure: each key's newest version is
+    # tombstoned, so `memory_embeddings.tombstone` finds nothing live to stamp and the
+    # older live versions stay unstamped.
+    rows = [(f"a{i}", "the DataLakeCatalog engine", "alice", "s", now + 1) for i in range(2)]
+    erased_at = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+    _insert(ch_client, ns, rows, status="tombstoned", tombstoned_at=erased_at)
+    # bob's own DataLakeCatalog row stays; alice's two leave the count.
+    assert await rebuild_spellings_by_user(ORG, "alice", ch=ach) > 0
+    assert await _rollup(ach, ns, tokens) == {"DataLakeCatalog": 1, "PREWHERE": 1}
+    # Every pass from here on reads rows old enough to hold alice's live versions.
+    await _fold_spellings_past(ach, ORG, [ns])
+    assert await _rollup(ach, ns, tokens) == {"DataLakeCatalog": 1, "PREWHERE": 1}
+    residue = await census.table_residue(ORG, "user_id", "alice", ch=ach, spellings=["alice"])
+    assert residue[TABLE] == 0
+
+
+@pytest.mark.parametrize("purge", [False, True])
+async def test_memory_retire_rebuilds_the_counts_after_retiring_a_summary_written_since(
+    ch_client, ach, ns, purge
+):
+    # A summary of alice's memory, under another identity, written after
+    # `consolidated.tombstone` ran: `memory.retire` retires its search row, then rebuilds
+    # the counts, which lose its words with it.
+    ch_client.insert(
+        "loom.memory",
+        [[ORG, ns, "a", "alice", "s", "a1", "fact", "alice's note", 1, []]],
+        column_names=[*_MEMORY_IDENTITY, "memory_type", "value", "version", "tags"],
+    )
+    summary = [("topic", "the DataLakeCatalog engine", "-", "-", 1)]
+    _insert(ch_client, ns, summary, tags=["consolidated", "src:a1"])
+    _insert(ch_client, ns, [("b1", "the PREWHERE clause", "bob", "s", 1)])
+    await _rebuild(ach, ns)
+    tokens = ["datalakecatalog", "prewhere"]
+    assert await _rollup(ach, ns, tokens) == {"DataLakeCatalog": 1, "PREWHERE": 1}
+    with erasure_mutations.step_scope("memory.retire"), erasure_mutations.purge_scope(purge):
+        await graph_steps.retire_memory_by_user(ORG, "alice", ch=ach)
+    assert await _rollup(ach, ns, tokens) == {"PREWHERE": 1}
+
+
+async def test_a_rebuild_waits_while_another_holds_the_namespace(ch_client, ach, ns):
+    # A fold lands when it ends: one rebuild at a time per namespace, so no fold that read
+    # rows another rebuild's erasure has since tombstoned lands after that one's delete.
+    _insert(ch_client, ns, [(f"c{i}", "the DataLakeCatalog engine", "u", "s", 1) for i in range(2)])
+    other = await leases.take(rebuild_claim(ORG, ns), ttl_s=30, ch=ach)
+    assert other is not None
+    rebuild = asyncio.create_task(_rebuild(ach, ns))
+    await asyncio.sleep(2)
+    assert not rebuild.done()
+    await other.release()
+    await rebuild
+    assert await _rollup(ach, ns, ["datalakecatalog"]) == {"DataLakeCatalog": 2}
+
+
+async def test_the_user_census_counts_the_rollup_while_a_search_row_of_the_user_lives(
+    ch_client, ach, ns
+):
+    _insert(ch_client, ns, [("a1", "the DataLakeCatalog engine", "alice", "s", 1)])
+    await _rebuild(ach, ns)
+    residue = await census.table_residue(ORG, "user_id", "alice", ch=ach, spellings=["alice"])
+    assert residue[TABLE] == 2  # DataLakeCatalog and engine
 
 
 def test_a_user_pinned_read_never_sees_another_users_spelling(ch_client, ns):
@@ -194,235 +333,31 @@ def test_a_session_pinned_read_never_sees_another_sessions_spelling(ch_client, n
     }
 
 
-def test_only_the_latest_version_votes(ch_client, ns):
-    # Two inserts, so the old versions sit in their own part until a merge.
-    # The newer version holds no identifier spelling, so the cased index skips
-    # its granule and FINAL returns the older one. One such vote stays: under
-    # MIN_ROWS it rewrites nothing. Two are checked against the newest version.
+def test_a_narrowed_read_counts_the_latest_version(ch_client, ns):
     _insert(ch_client, ns, [("k1", "DataLakeCatalog", "u", "s", 1)])
     _insert(ch_client, ns, [("k1", "datalakecatalog", "u", "s", 2)])
-    # A merge of the two parts drops the stale vote first.
-    q = _q(ns)
-    assert _counts(ch_client, q, ["datalakecatalog"]) in ({"DataLakeCatalog": 1}, {})
-    assert _same_picks(ch_client, q, ["datalakecatalog"]) == {}
-    _insert(ch_client, ns, [("k2", "DataLakeCatalog", "u", "s", 1)])
-    _insert(ch_client, ns, [("k2", "other words", "u", "s", 2)])
-    assert _counts(ch_client, q, ["datalakecatalog"]).get("DataLakeCatalog", 0) < MIN_ROWS
-    assert _same_picks(ch_client, q, ["datalakecatalog"]) == {}
-
-
-def test_stale_rows_of_one_spelling_leave_the_pick_to_another(ch_client, ns):
-    # The unchecked rows lead DataLake 4 to 3. Two of its keys have a newer
-    # version without the word in a granule the index skips, so the current
-    # rows lead DATALAKE 3 to 2.
-    _insert(ch_client, ns, [(f"a{i}", "DataLake notes", "u", "s", 1) for i in range(1, 5)])
-    _insert(ch_client, ns, [(f"b{i}", "DATALAKE notes", "u", "s", 1) for i in range(1, 4)])
-    _insert(ch_client, ns, [(f"a{i}", "other words", "u", "s", 2) for i in (1, 2)])
-    assert _same_picks(ch_client, _q(ns), ["datalake"]) == {"datalake": "DATALAKE"}
-
-
-def test_a_newer_identifier_spelling_votes(ch_client, ns):
-    _insert(ch_client, ns, [("k1", "datalakecatalog", "u", "s", 1)])
-    _insert(ch_client, ns, [("k1", "DataLakeCatalog", "u", "s", 2)])
-    assert _counts(ch_client, _q(ns), ["datalakecatalog"]) == {"DataLakeCatalog": 1}
-
-
-def test_a_deleted_row_does_not_vote(ch_client, ns):
-    # The status index skips a tombstone's granule (exact mode is off), so one deleted row can
-    # still vote; two are checked and drop out. k2 and k3 share both inserts and a word k1 lacks,
-    # so a merge drops both their votes or neither: a lone vote is never checked.
-    _insert(ch_client, ns, [("k1", "DataLakeCatalog", "u", "s", 1)])
-    _insert(ch_client, ns, [("k1", "DataLakeCatalog", "u", "s", 2)], status="tombstoned")
-    q = _q(ns)
-    assert _same_picks(ch_client, q, ["datalakecatalog"]) == {}
-    keys = ("k2", "k3")
-    _insert(ch_client, ns, [(k, "DataLakeTable", "u", "s", 1) for k in keys])
-    _insert(ch_client, ns, [(k, "DataLakeTable", "u", "s", 2) for k in keys], status="tombstoned")
-    assert _counts(ch_client, q, ["datalaketable"]) == {}
-    assert _same_picks(ch_client, q, ["datalaketable"]) == {}
-
-
-def test_only_whole_words_count(ch_client, ns):
-    rows = [
-        (f"k{i}", "datalakecatalogue datalakecatalog2 x_datalakecatalog", "u", "s", 1)
-        for i in range(3)
-    ]
-    _insert(ch_client, ns, [*rows, ("real", "the DataLakeCatalog engine", "u", "s", 1)])
-    assert _counts(ch_client, _q(ns), ["datalakecatalog"]) == {"DataLakeCatalog": 1}
-
-
-def test_a_common_word_does_not_crowd_out_a_rare_one(ch_client, ns):
-    common = [(f"k{i}", "kafka consumer lag", "u", "s", 1) for i in range(300)]
-    rare = [(f"r{i}", "the DataLakeCatalog engine", "u", "s", 1) for i in range(5)]
-    _insert(ch_client, ns, [*common, *rare])
-    q = _q(ns)
-    got = _counts(ch_client, q, ["kafka", "datalakecatalog"])
-    # kafka has no identifier spelling, so it is not counted at all.
-    assert "kafka" not in got and got["DataLakeCatalog"] >= 2
-    assert _same_picks(ch_client, q, ["kafka", "datalakecatalog"]) == {
-        "datalakecatalog": "DataLakeCatalog"
-    }
-
-
-def test_a_row_votes_once_per_spelling(ch_client, ns):
+    _insert(ch_client, ns, [("k2", "datalakecatalog", "u", "s", 1)])
+    _insert(ch_client, ns, [("k2", "DataLakeCatalog", "u", "s", 2)])
+    _insert(ch_client, ns, [("k3", "DataLakeCatalog", "u", "s", 1)])
+    erased_at = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
     _insert(
         ch_client,
         ns,
-        [
-            *[(f"k{i}", "DataLake DataLake DataLake: results", "u", "s", 1) for i in range(2)],
-            *[(f"p{i}", "we read the datalake", "u", "s", 1) for i in range(3)],
-        ],
+        [("k3", "DataLakeCatalog", "u", "s", 2)],
+        status="tombstoned",
+        tombstoned_at=erased_at,
     )
-    q = _q(ns)
-    # Two rows of DataLake: the plain read stops at 2 // LEAD + 1 uses.
-    assert _counts(ch_client, q, ["datalake"]) == {"DataLake": 2, "datalake": 2}
-    assert _same_picks(ch_client, q, ["datalake"]) == {}
+    q = _q(ns, user_id="u")
+    assert _counts(ch_client, q, ["datalakecatalog"]) == {
+        "DataLakeCatalog": 1,
+        "datalakecatalog": 1,
+    }
 
 
-def test_a_common_word_does_not_read_the_namespace(ch_client, ns):
-    _fill(ch_client, ns, 6_000, "the kafka consumer does work")
-    _insert(ch_client, ns, [(f"r{i}", "the DataLakeCatalog engine", "u", "s", 1) for i in range(5)])
-    q, tag = _q(ns), f"spelling-{uuid.uuid4().hex}"
-    got = _counts(ch_client, q, ["does", "datalakecatalog"], tag)
-    assert "does" not in got
-    assert (
-        pick_spellings(["does", "datalakecatalog"], got)
-        == pick_spellings(
-            ["does", "datalakecatalog"], _full_counts(ch_client, q, ["does", "datalakecatalog"])
-        )
-        == {"datalakecatalog": "DataLakeCatalog"}
-    )
-    assert sum(r for r, _ in _read(ch_client, tag)) < 6_000 // 5
-
-
-def test_a_common_identifier_word_reads_a_bounded_slice(ch_client, ns):
-    n, every, part_rows = 36_000, 10, 12_288
-    _fill(
-        ch_client,
-        ns,
-        n,
-        "the kafka consumer lag",
-        every=every,
-        other="the JSON parser fails",
-        part_rows=part_rows,
-    )
-    _insert(ch_client, ns, [(f"p{i}", "open the json file", "u", "s", 1) for i in range(10)])
-    q, tag = _q(ns), f"spelling-{uuid.uuid4().hex}"
-    got = _counts(ch_client, q, ["json"], tag)
-    # 10 plain uses need 20 current rows of JSON, and get them.
-    assert got == {"JSON": 20, "json": 10}
-    assert (
-        pick_spellings(["json"], got)
-        == pick_spellings(["json"], _full_counts(ch_client, q, ["json"]))
-        == {"json": "JSON"}
-    )
-    # The ceiling is what a tenfold slice reads on its own, 640 rows of JSON at one row in
-    # `every`, so that slice fails whatever FINAL reads ahead. The lookup reads the granules
-    # holding its 64 rows and FINAL's two streams read ahead under three granules of each
-    # overlapping part, well under it. The cap is pinned, not imported: a larger COUNT_CAP
-    # must not raise the ceiling.
-    cap = 64
-    assert sum(r for r, _ in _read(ch_client, tag)) < 10 * cap * every
-
-
-def test_identifier_parts_do_not_widen_the_gate(ch_client, ns):
-    _fill(ch_client, ns, 6_000, "set DATA_DIR and USER_ID from Data_Lake")
-    _insert(ch_client, ns, [(f"r{i}", "the DATA layer", "u", "s", 1) for i in range(3)])
-    q, tag = _q(ns), f"spelling-{uuid.uuid4().hex}"
-    got = _counts(ch_client, q, ["data"], tag)
-    assert got == {"DATA": 2}
-    assert (
-        pick_spellings(["data"], got)
-        == pick_spellings(["data"], _full_counts(ch_client, q, ["data"]))
-        == {"data": "DATA"}
-    )
-    assert sum(r for r, _ in _read(ch_client, tag)) < 6_000 // 5
-
-
-def test_a_word_written_outside_the_read_set_keeps_its_answer_bounded(ch_client, ns):
-    # The primary key cannot narrow a user-pinned read with agent '*' over 200
-    # agents, so the identifier read walks other users' granules until its
-    # cap, its time bound or the end; whichever comes first, it answers.
-    _fill(ch_client, ns, 6_000, "the JSON parser", user_id="other", agents=200)
-    _insert(ch_client, ns, [(f"r{i}", "the JSON parser", "u", "s", 1) for i in range(3)])
-    q, tag = _q(ns, user_id="u"), f"spelling-{uuid.uuid4().hex}"
-    got = _counts(ch_client, q, ["json"], tag)
-    assert set(got) <= {"JSON"} and got.get("JSON", 0) <= 3
-    picks = pick_spellings(["json"], got)
-    assert picks in ({}, pick_spellings(["json"], _full_counts(ch_client, q, ["json"])))
-    assert all(not e for _, e in _read(ch_client, tag))
-
-
-def test_a_plain_read_past_the_bound_keeps_the_word(ch_client, ns, monkeypatch):
-    # A lower bound stands in for a namespace of 65,536+ such rows.
-    monkeypatch.setattr(store, "READ_ROWS_BOUND", 2_048)
-    _fill(ch_client, ns, 6_000, "open the json file", user_id="other", agents=200)
-    _insert(ch_client, ns, [(f"r{i}", "the JSON parser", "u", "s", 1) for i in range(2)])
-    q, tag = _q(ns, user_id="u"), f"spelling-{uuid.uuid4().hex}"
-    got = _counts(ch_client, q, ["json"], tag)
-    assert got == {"JSON": 2, "json": 2}
-    assert pick_spellings(["json"], got) == {}
-    # The full counts rewrite it; the refused read keeps it as typed.
-    assert pick_spellings(["json"], _full_counts(ch_client, q, ["json"])) == {"json": "JSON"}
-    refused = [r for r, e in _read(ch_client, tag) if "TOO_MANY_ROWS" in e]
-    assert refused == [0]
-
-
-def test_a_word_common_in_both_spellings_embeds_as_typed(ch_client, ns):
-    _insert(ch_client, ns, [(f"c{i}", "the JSON parser", "u", "s", 1) for i in range(100)])
-    _insert(ch_client, ns, [(f"p{i}", "a json file", "u", "s", 1) for i in range(40)])
-    q = _q(ns)
-    got = _counts(ch_client, q, ["json"])
-    assert got == {"JSON": 64, "json": 33}
-    assert pick_spellings(["json"], got) == {}
-    assert _full_counts(ch_client, q, ["json"]) == {"JSON": 100, "json": 40}
-    assert pick_spellings(["json"], {"JSON": 100, "json": 40}) == {"json": "JSON"}
-
-
-def test_the_word_columns_hold_the_right_words(ch_client, ns):
-    text = "Run DataLakeCatalog and PREWHERE, not What or data_lake DATA_DIR json2 Json"
-    _insert(ch_client, ns, [("k1", text, "u", "s", 1)])
-    ((cased, plain),) = ch_client.query(
-        "SELECT content_excerpt_cased, content_excerpt_plain FROM loom.memory_embeddings "
-        "WHERE org = {org:String} AND namespace = {ns:String}",
-        parameters={"org": ORG, "ns": ns},
-    ).result_rows
-    assert set(cased.split()) == {"datalakecatalog", "prewhere"}
-    assert set(plain.split()) == {"what", "json"}
-
-
-@pytest.mark.parametrize("newer", ["text", "earlier_month", "bare_tombstone"])
-def test_a_newer_version_in_a_skipped_granule_does_not_vote(ch_client, ns, newer):
-    _insert(ch_client, ns, [(k, "the DataLakeCatalog engine", "u", "s", 1) for k in ("k2", "k3")])
-    if newer == "earlier_month":
-        _insert(
-            ch_client,
-            ns,
-            [("k1", "the DataLakeCatalog engine", "u", "s", 1)],
-            created_at=datetime(2020, 1, 15),
-        )
-    else:
-        _insert(ch_client, ns, [("k1", "the DataLakeCatalog engine", "u", "s", 1)])
-    _fill(ch_client, ns, 2_000, "plain filler words")
-    if newer == "bare_tombstone":
-        _insert(ch_client, ns, [("k1", "", "u", "s", 2)], status="tombstoned")
-    else:
-        _insert(ch_client, ns, [("k1", "plain words", "u", "s", 2)])
-    q = _q(ns)
-    assert _counts(ch_client, q, ["datalakecatalog"]) == {"DataLakeCatalog": 2}
-    assert _same_picks(ch_client, q, ["datalakecatalog"]) == {"datalakecatalog": "DataLakeCatalog"}
-
-
-def test_picks_match_the_full_scan_below_the_cap(ch_client, ns):
-    rng = random.Random(7)
-    words = ["DataLake", "datalake", "Datalake", "DATALAKE", "data_lake", "datalake2", "x"]
-    rows = []
-    for i in range(120):
-        text = " ".join(rng.choice(words) for _ in range(rng.randrange(1, 4)))
-        rows.append((f"k{i % 50}", text, "u", "s", rng.randrange(1, 4)))
-    _insert(ch_client, ns, rows[:60])
-    _insert(ch_client, ns, rows[60:])
-    q = _q(ns)
-    counts = _full_counts(ch_client, q, ["datalake"])
-    assert sum(n for s, n in counts.items() if s != s.lower() and s != "Datalake") < 64
-    _same_picks(ch_client, q, ["datalake"])
+def test_a_narrowed_read_counts_whole_words_once_per_row(ch_client, ns):
+    rows = [
+        ("k1", "datalakecatalogue datalakecatalog2 x_datalakecatalog", "u", "s", 1),
+        ("k2", "the DataLakeCatalog DataLakeCatalog engine", "u", "s", 1),
+    ]
+    _insert(ch_client, ns, rows)
+    assert _counts(ch_client, _q(ns, user_id="u"), ["datalakecatalog"]) == {"DataLakeCatalog": 1}

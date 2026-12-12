@@ -168,15 +168,16 @@ def _cmd_rechunk(args: argparse.Namespace) -> int:
 
 
 # ----------------------------------------------------------------------
-# loom lexical-stats-rebuild — recompute BM25 document frequency from live rows
+# loom lexical-stats-rebuild — recompute BM25 document frequency and spelling counts
 # ----------------------------------------------------------------------
 
 
 def _cmd_lexical_stats_rebuild(args: argparse.Namespace) -> int:
     """Recompute BM25 document frequency for a namespace from its live rows
-    (knowledge chunks, memory excerpts, session turns). Run after bulk deletes /
-    supersessions or on a schedule; the views only see inserts. `--backfill` fills the
-    session statistics of every namespace instead."""
+    (knowledge chunks, memory excerpts, session turns), and the spelling counts of its
+    memory excerpts. Run after bulk deletes / supersessions or on a schedule; the views
+    only see inserts. `--backfill` fills the session statistics of every namespace
+    instead."""
 
     from server.memory.store import term_freq as term_freq_repo
 
@@ -202,7 +203,10 @@ def _cmd_lexical_stats_rebuild(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 2
-    planes = tuple(p for p in term_freq_repo.PLANES if getattr(args, p, True))
+    # The spelling counts are of memory excerpts: --no-memory skips them too.
+    planes = tuple(
+        p for p in term_freq_repo.PLANES if getattr(args, "memory" if p == "spelling" else p, True)
+    )
 
     async def _run(ch: Any) -> int:
         deleted = await term_freq_repo.rebuild(

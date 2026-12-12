@@ -1,14 +1,12 @@
 """The ops plane's statements: the deployment self-checks' reads of
-`system.parts` / `system.part_log`, the parts an out-of-band build has not
-reached yet, the pending embedding stubs, the op mix over `agent_events`, and
-ops.incidents' ClickHouse ping."""
+`system.parts` / `system.part_log`, the pending embedding stubs, the op mix
+over `agent_events`, and ops.incidents' ClickHouse ping."""
 
 from __future__ import annotations
 
 from typing import Any
 
 from server.core.repo_base import _CHClient, _default_client
-from server.core.schema import build_check
 from server.observability.store.event_reads import MASKED_EVENTS
 
 # not a setting: the op whose own polls a request share must not count, since a client
@@ -140,23 +138,3 @@ async def request_errors_by_class(
             params={"org": org, "minutes": int(minutes), "polls": INCIDENTS_OP},
         )
     )
-
-
-async def parts_lacking(
-    table: str, columns: list[str], indexes: dict[str, str], *, ch: _CHClient | None = None
-) -> dict[str, int]:
-    """name -> active parts of loom.<table> that do not store it, for each of
-    the MATERIALIZED `columns` and each text index in `indexes` (name ->
-    its expression), as `server.core.schema.build_check` tells them."""
-    ch = ch or _default_client()
-    parts = await ch.query_all(build_check.PARTS_SQL, {"table": table})
-    total = sum(int(r["parts"]) for r in parts)
-    stored = await ch.query_all(build_check.COLUMN_PARTS_SQL, {"table": table, "columns": columns})
-    out = {c: total - sum(int(r["parts"]) for r in stored if r["column"] == c) for c in columns}
-    for name, expr in indexes.items():
-        plan = await ch.query_all(
-            build_check.index_probe_sql(f"loom.{table}", expr, in_partition=False)
-        )
-        explain = "\n".join(str(v) for r in plan for v in r.values())
-        out[name] = build_check.parts_lacking_index(explain, name) if explain else 0
-    return out

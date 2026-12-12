@@ -133,16 +133,15 @@ returns `status` (`ok`, `warn` or `fail`), `detail` and `repair`. A failed probe
 way when the in-process supervisor runs the workers: no `last_error`, outcome numbers
 and flags only.
 
-| Check                    | Looks at                                                                                                                                          |
-| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `clickhouse_parts`       | active parts per table, and merges that failed in the last 15 minutes                                                                             |
-| `memory_spelling_build`  | `memory_embeddings` parts without the spelling word columns or indexes ([upgrades](./upgrades.md#the-spelling-word-indexes-on-memory_embeddings)) |
-| `workers`                | recent worker pass failures                                                                                                                       |
-| `embedding_stubs`        | memory embedding rows still waiting for a vector                                                                                                  |
-| `schema_contracts`       | high-risk tables and columns against the schema dump                                                                                              |
-| `memory_schema_contract` | the persisted `loom.memory` columns against the schema dump                                                                                       |
-| `op_mix`                 | the recent operation mix in `loom.agent_events`                                                                                                   |
-| `procedure_plane`        | `loom.procedure_runs` and the procedure keys recorded on the ledger                                                                               |
+| Check                    | Looks at                                                              |
+| ------------------------ | --------------------------------------------------------------------- |
+| `clickhouse_parts`       | active parts per table, and merges that failed in the last 15 minutes |
+| `workers`                | recent worker pass failures                                           |
+| `embedding_stubs`        | memory embedding rows still waiting for a vector                      |
+| `schema_contracts`       | high-risk tables and columns against the schema dump                  |
+| `memory_schema_contract` | the persisted `loom.memory` columns against the schema dump           |
+| `op_mix`                 | the recent operation mix in `loom.agent_events`                       |
+| `procedure_plane`        | `loom.procedure_runs` and the procedure keys recorded on the ledger   |
 
 ### ops.incidents
 
