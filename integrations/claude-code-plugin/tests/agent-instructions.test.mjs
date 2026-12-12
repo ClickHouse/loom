@@ -116,6 +116,7 @@ const OLD = BLOCK.replace("## Loom", "## Loom (older)");
 
 test("withBlock appends once, replaces in place and keeps the rest of the file byte for byte", () => {
   assert.equal(withBlock("", BLOCK), `${BLOCK}\n`);
+  assert.equal(withBlock("\uFEFF", BLOCK), `\uFEFF${BLOCK}\n`, "a byte order mark alone is an empty file");
   assert.equal(withBlock("# Rules\n", BLOCK), `# Rules\n\n${BLOCK}\n`);
   assert.equal(withBlock("# Rules", BLOCK), `# Rules\n\n${BLOCK}\n`);
   assert.equal(withBlock("# Rules\n\n", BLOCK), `# Rules\n\n${BLOCK}\n`);
@@ -139,7 +140,7 @@ test("a file with CRLF line endings keeps them: the block is written with the fi
 });
 
 test("withoutBlock undoes withBlock", () => {
-  for (const original of ["", "# Rules\n", "# Rules\n\ntext\n", "# Rules\r\n"]) {
+  for (const original of ["", "\uFEFF", "# Rules\n", "# Rules\n\ntext\n", "# Rules\r\n", "\uFEFF# Rules\n"]) {
     assert.equal(withoutBlock(withBlock(original, BLOCK)), original);
   }
   // The text comes back whole; a file that ended with no newline, or with a blank line, ends with one.
@@ -165,14 +166,21 @@ test("withBlock puts a missing block above a block loom instructions sync genera
     [`# Rules\n\n${SYNC}\n`, `# Rules\n\n${BLOCK}\n\n${SYNC}\n`],
     [`${SYNC}\n`, `${BLOCK}\n\n${SYNC}\n`],
     [crlf(`# Rules\n\n${SYNC}\n`), crlf(`# Rules\n\n${BLOCK}\n\n${SYNC}\n`)],
+    [`\uFEFF${SYNC}\n`, `\uFEFF${BLOCK}\n\n${SYNC}\n`],
   ];
   for (const [original, written] of cases) {
     assert.equal(withBlock(original, BLOCK), written);
     assert.equal(withBlock(written, BLOCK), written, "a second write changes nothing");
     assert.equal(withoutBlock(written), original);
   }
-  // A blank line parts the two blocks and the text above them.
+  // A blank line parts the two blocks and the text above them; the one above stays after a removal.
   assert.equal(withBlock(`# Rules\n${SYNC}\n`, BLOCK), `# Rules\n\n${BLOCK}\n\n${SYNC}\n`);
+  assert.equal(withoutBlock(withBlock(`# Rules\n${SYNC}\n`, BLOCK)), `# Rules\n\n${SYNC}\n`);
+  // A block below the generated one, where an older plugin put it, is replaced where it is.
+  assert.equal(withBlock(`# Rules\n\n${SYNC}\n\n${OLD}\n`, BLOCK), `# Rules\n\n${SYNC}\n\n${BLOCK}\n`);
+  // A header line inside a code fence counts, as the sync command counts it.
+  const fenced = (t) => `# Rules\n\n\`\`\`md\n${t}\n\`\`\`\n`;
+  assert.equal(withBlock(fenced(SYNC), BLOCK), fenced(`\n${BLOCK}\n\n${SYNC}`));
   // The header's words inside a line are no generated block.
   const quoted = `Sync writes \`${SYNC.split("\n")[0]}\`.\n`;
   assert.equal(withBlock(quoted, BLOCK), `${quoted}\n${BLOCK}\n`);

@@ -43,8 +43,11 @@ const END = "<!-- loom:end -->";
 const BLOCK_RE = /<!-- loom:start[^>\n]*-->(?:(?!<!-- loom:start)[\s\S])*?<!-- loom:end -->/;
 /** A marker's opening, whole or cut short: outside a block it is unpaired. */
 const MARKER_RE = /<!-- loom:(?:start|end)/;
-/** The first line of a block `loom instructions sync` writes. */
+/** The first line of a block `loom instructions sync` writes. A line inside a
+ *  code fence counts, as it does for the sync command, so both take the same
+ *  block for the generated one. */
 const SYNC_LINE_RE = /^<!-- loom-sync: generated from /m;
+const BOM = "﻿";
 
 // Nothing has searched the index for the agent: the block says when a search
 // of it is worth a request, and asks for none before the agent's own search.
@@ -76,16 +79,18 @@ export function instructionBlock() {
 
 /** `text` holding `block`: in place of the block it has, else above a block
  *  `loom instructions sync` generated, which stays last, else after its last
- *  line. The block takes the line ending the file uses. */
+ *  line. The block takes the line ending the file uses. A byte order mark
+ *  stays first, and the rules read the text after it. */
 export function withBlock(text, block) {
+  if (text.startsWith(BOM)) return BOM + withBlock(text.slice(1), block);
   const eol = text.includes("\r\n") ? "\r\n" : "\n";
   const own = block.replaceAll("\n", eol);
   if (BLOCK_RE.test(text)) return text.replace(BLOCK_RE, () => own);
-  const sync = SYNC_LINE_RE.exec(text);
-  if (sync) {
-    const before = text.slice(0, sync.index);
+  const at = text.search(SYNC_LINE_RE);
+  if (at >= 0) {
+    const before = text.slice(0, at);
     const gap = !before || before.endsWith(eol + eol) ? "" : eol;
-    return `${before}${gap}${own}${eol}${eol}${text.slice(sync.index)}`;
+    return `${before}${gap}${own}${eol}${eol}${text.slice(at)}`;
   }
   const gap = !text || text.endsWith(eol + eol) ? "" : text.endsWith(eol) ? eol : eol + eol;
   return `${text}${gap}${own}${eol}`;
@@ -93,8 +98,11 @@ export function withBlock(text, block) {
 
 /** `text` without its block and the blank line setup put before it. A file
  *  that ended with no line ending, or with a blank line, before setup added
- *  the block ends with one line ending after it. */
+ *  the block ends with one line ending after it. A blank line setup added
+ *  between the text and a block it put above a generated block stays. A byte
+ *  order mark stays first. */
 export function withoutBlock(text) {
+  if (text.startsWith(BOM)) return BOM + withoutBlock(text.slice(1));
   const found = BLOCK_RE.exec(text);
   if (!found) return text;
   const before = text.slice(0, found.index);
