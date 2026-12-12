@@ -102,8 +102,8 @@ async def worker_boot(monkeypatch):
     monkeypatch.setattr(worker_main, "_drain", drain)
     monkeypatch.setattr(child, "beat", AsyncMock())
     monkeypatch.setattr(embedder_calibration, "stop_refresh_loop", lambda: None)
-    # The real freeze collects the whole test process's heap, seconds once other tests have
-    # filled it; test_workers_child.py pins where the child freezes.
+    # The real freeze collects the whole test process's heap, which takes seconds once other
+    # tests have filled it; test_workers_child.py runs the real one.
     monkeypatch.setattr(boot, "build_embedder", lambda: events.append("embedder built"))
     monkeypatch.setattr(boot, "freeze_startup_heap", lambda: events.append("heap frozen"))
     return SimpleNamespace(
