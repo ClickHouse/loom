@@ -392,8 +392,9 @@ Tree-sitter modules import lazily, so a server with the code workers off boots w
 
 Python search responses omit a prefixed class docstring when the skeleton already contains its text.
 
-Files without a tree fall back to whole-line windows; lanes without a grammar, and Ruby,
-cut on their symbol spans (`lane_units.span_chunks`, one chunk per method for Ruby). A chunk id is
+Files without a tree fall back to whole-line windows; lanes without a grammar, Ruby and C#
+cut on their symbol spans (`lane_units.span_chunks`: one chunk per method for Ruby and C#,
+and one per C# type that holds no method). A chunk id is
 `uuid5("loom://code/{namespace}/{path}#{scope}@{sha16}")`. It is content-addressed, so
 an unchanged chunk keeps its id and hash and the embed step skips it without a lookup.
 Identical chunks in one file get an ordinal suffix.

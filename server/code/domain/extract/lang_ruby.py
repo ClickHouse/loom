@@ -14,9 +14,8 @@ from collections import deque
 from typing import Any
 
 from server.code.domain.extract import bounded_parse
-from server.code.domain.extract.lane_units import OwnedSite, SiteRule, ancestor_dirs
+from server.code.domain.extract.lane_units import OwnedSite, SiteRule, ancestor_dirs, dotted_scope
 from server.code.domain.extract.lang_code_islands import CodeSqlUnits, IslandGrammar, code_sql_units
-from server.code.domain.extract.lang_python import module_scope
 from server.code.domain.extract.lang_shell_islands import PLACEHOLDER
 from server.code.domain.extract.lang_sql_model import Facet
 from server.code.domain.extract.treesitter import ParsedFile, Symbol, node_text
@@ -199,14 +198,6 @@ def _parser() -> Any:
     return tree_sitter.Parser(tree_sitter.Language(tree_sitter_ruby.language()))
 
 
-def ruby_scope(path: str) -> str:
-    """The dotted scope a file's definitions are qualified by: `lib/a/b.rb` → `lib.a.b`,
-    `Rakefile` → `root.Rakefile`. Always dotted, because the name gate classes a definition
-    by the shape of its scope and reads one without a `.` as native."""
-    scope = module_scope(path)
-    return scope if "." in scope else f"root.{scope}"
-
-
 def _squash(text: str) -> str:
     return " ".join(text.split())
 
@@ -280,7 +271,7 @@ class _Reader:
     """The symbols and requires of one file, read from its tree without recursion."""
 
     def __init__(self, pf: ParsedFile) -> None:
-        self.pf, self.source, self.scope = pf, pf.source, ruby_scope(pf.path)
+        self.pf, self.source, self.scope = pf, pf.source, dotted_scope(pf.path)
         self.requires: list[str] = []
         self.defined: set[tuple[str, ...]] = set()  # the classes and modules read so far
         # the lone constants each hidden scope took, by the node that opens the scope
@@ -922,7 +913,7 @@ RUBY_ISLANDS = IslandGrammar(
     concat_node="binary",
     assign_nodes=(("assignment", "left", "right"),),
     aug_assign_node=("operator_assignment", "left", "operator", "right"),
-    scope=ruby_scope,
+    scope=dotted_scope,
 )
 
 
@@ -984,7 +975,6 @@ __all__ = [
     "resolve_imports",
     "ruby_callee",
     "ruby_file_dialect",
-    "ruby_scope",
     "ruby_sql_units",
     "wanted_paths",
 ]

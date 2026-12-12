@@ -4,6 +4,7 @@ language's islands, or a line-window lane) and the facts that ride its symbols."
 from __future__ import annotations
 
 import functools
+import importlib
 import logging
 from typing import Any
 
@@ -316,6 +317,12 @@ def _parse_ruby(path: str, source: bytes) -> ParsedFile:
     return pf
 
 
+def _parse_csharp(path: str, source: bytes) -> ParsedFile:
+    from server.code.domain.extract.lang_csharp import parse_csharp
+
+    return parse_csharp(path, source)
+
+
 def _parse_thrift(path: str, source: bytes) -> ParsedFile:
     from server.code.domain.extract.lang_thrift import parse_thrift
 
@@ -468,6 +475,7 @@ _PARSERS = {
     "go": _parse_go,
     "java": _parse_java,
     "ruby": _parse_ruby,
+    "csharp": _parse_csharp,
     "vue": _parse_vue,
     "svelte": _parse_svelte,
     "astro": _parse_astro,
@@ -493,44 +501,31 @@ _LANE_INCLUDE_LANGS: frozenset[str] = frozenset(
 # it by joining `_PARSERS`.
 FAST_TIER_LANGS: frozenset[str] = frozenset(_PARSERS)
 
-# The lanes cut on their symbol spans and bound by their reference sites (`lane_units`):
-# those without a grammar, and Ruby, which stays out of the stamped chunker and edge walker
-LANE_UNIT_LANGS: frozenset[str] = frozenset(
-    {"proto", "thrift", "gotemplate", "hcl", "k8s", "jsonnet", "lua", "graphql", "ruby"}
-)
+# The lanes cut on their symbol spans and bound by their reference sites (`lane_units`), by
+# their module under `server.code.domain.extract`: those without a grammar, and the grammar
+# lanes that stay out of the stamped chunker and edge walker (Ruby, C#)
+_LANE_MODULES: dict[str, str] = {
+    "csharp": "lang_csharp",
+    "gotemplate": "lang_gotemplate",
+    "graphql": "lang_graphql",
+    "hcl": "lang_hcl",
+    "jsonnet": "lang_jsonnet",
+    "k8s": "lang_k8s",
+    "lua": "lang_lua",
+    "proto": "lang_proto",
+    "ruby": "lang_ruby",
+    "thrift": "lang_thrift",
+}
+LANE_UNIT_LANGS: frozenset[str] = frozenset(_LANE_MODULES)
 
 
 def _lane_module(lang: str) -> Any:
     """The lane module of a `LANE_UNIT_LANGS` lane: `parse_*`, `reference_sites`,
-    `SITE_RULES`, `CHUNK_OPTIONS`, `wanted_paths` / `resolve_imports` for a lane with
-    imports, and `facets` for one with facet rows."""
-    from server.code.domain.extract import lang_gotemplate, lang_hcl, lang_k8s, lang_proto
-
-    if lang == "hcl":
-        return lang_hcl
-    if lang == "k8s":
-        return lang_k8s
-    if lang == "jsonnet":
-        from server.code.domain.extract import lang_jsonnet
-
-        return lang_jsonnet
-    if lang == "lua":
-        from server.code.domain.extract import lang_lua
-
-        return lang_lua
-    if lang == "thrift":
-        from server.code.domain.extract import lang_thrift
-
-        return lang_thrift
-    if lang == "graphql":
-        from server.code.domain.extract import lang_graphql
-
-        return lang_graphql
-    if lang == "ruby":
-        from server.code.domain.extract import lang_ruby
-
-        return lang_ruby
-    return lang_proto if lang == "proto" else lang_gotemplate
+    `SITE_RULES`, `CHUNK_OPTIONS`, `TOP_LEVEL_UNIT` for a lane whose top-level code binds
+    from the file, `wanted_paths` / `resolve_imports` for a lane with imports, and `facets`
+    for one with facet rows. A language outside `LANE_UNIT_LANGS` raises `KeyError`: every
+    caller asks for a member."""
+    return importlib.import_module(f"server.code.domain.extract.{_LANE_MODULES[lang]}")
 
 
 def _shell_islands_on() -> bool:

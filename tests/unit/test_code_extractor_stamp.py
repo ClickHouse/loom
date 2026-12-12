@@ -99,6 +99,14 @@ NON_EXTRACTOR_MODULES: dict[str, str] = {
         "islands — a lane module outside the stamp like lang_go.py; rows arrive by a "
         "targeted backfill"
     ),
+    "lang_csharp.py": (
+        "C# types, members, call sites, `new` and base lists — a lane module outside the "
+        "stamp like lang_ruby.py; rows arrive by `loom code backfill --languages csharp`"
+    ),
+    "lane_tree.py": (
+        "the iterative walk the grammar lanes outside the stamp share (lang_csharp.py): "
+        "declarations and reference sites; its rows arrive with its lanes' backfills"
+    ),
     "lang_lua.py": (
         "lua functions, call sites and require candidates — a lane module outside the "
         "stamp like lang_proto.py; rows arrive by a targeted backfill"

@@ -1,0 +1,171 @@
+"""The lane parts the grammar lanes outside the stamp share (`lane_units`): the dotted file
+scope, the file's own unit for top-level sites, the units `span_chunks` cuts with
+`leaf_kinds`, and the lane module table every caller looks a lane up in."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import pytest
+
+from server.code.app.index.ingest_parse import LANE_UNIT_LANGS, _lane_module
+from server.code.domain.extract.lane_units import (
+    SiteRule,
+    bind_lane_sites,
+    bind_sites,
+    dotted_scope,
+    lane_file_unit,
+    span_chunks,
+)
+from server.code.domain.extract.treesitter import ParsedFile, Symbol, file_symbol_id
+
+_RULES = {"call": SiteRule("calls", frozenset({"function"}))}
+
+
+def _sym(qn: str, kind: str, start: int, end: int, *, has_body: bool = True) -> Symbol:
+    return Symbol(
+        qualified_name=qn,
+        name=qn.rsplit("::", 1)[-1],
+        kind=kind,
+        signature="",
+        path="src/A.cs",
+        start_line=start,
+        end_line=end,
+        has_body=has_body,
+    )
+
+
+def _pf(source: str, *symbols: Symbol) -> ParsedFile:
+    return ParsedFile(path="src/A.cs", lang="csharp", symbols=list(symbols), source=source.encode())
+
+
+def test_dotted_scope() -> None:
+    assert dotted_scope("Program.cs") == "root.Program"
+    assert dotted_scope("src/A/B.cs") == "src.A.B"
+    assert dotted_scope("Rakefile") == "root.Rakefile"
+    assert dotted_scope("lib/a/b.rb") == "lib.a.b"
+
+
+def test_lane_file_unit_is_the_file_pseudo_symbol() -> None:
+    unit = lane_file_unit(_pf("a\nb\n"))
+    assert (unit.id, unit.qualified_name, unit.name, unit.kind) == (
+        file_symbol_id("src/A.cs"),
+        "src/A.cs",
+        "A.cs",
+        "file",
+    )
+    assert (unit.start_line, unit.end_line) == (1, 3)
+
+
+def test_bind_sites_top_level_binds_from_the_file_unit() -> None:
+    pf = _pf("Log();\nvoid Log() { }\n", _sym("src.A::Log", "function", 2, 2))
+    sites = [(1, "Log", "call", -1)]
+    assert bind_sites(pf, sites, {}, _RULES) == []
+    (edge,) = bind_sites(pf, sites, {}, _RULES, top_level=lane_file_unit(pf))
+    assert (edge.from_symbol_id, edge.from_qualified_name, edge.to_qualified_name) == (
+        file_symbol_id("src/A.cs"),
+        "src/A.cs",
+        "src.A::Log",
+    )
+    assert (edge.line, edge.confidence) == (1, 1.0)
+    # a site with no owner index and no enclosing symbol too
+    (edge,) = bind_sites(pf, [(1, "Log", "call")], {}, _RULES, top_level=lane_file_unit(pf))
+    assert edge.from_symbol_id == file_symbol_id("src/A.cs")
+
+
+def test_bind_lane_sites_reads_TOP_LEVEL_UNIT() -> None:
+    pf = _pf("Log();\nvoid Log() { }\n", _sym("src.A::Log", "function", 2, 2))
+    sites = [(1, "Log", "call", -1)]
+    with_unit = SimpleNamespace(SITE_RULES=_RULES, TOP_LEVEL_UNIT=True)
+    assert [e.from_qualified_name for e in bind_lane_sites(pf, with_unit, sites, {})] == [
+        "src/A.cs"
+    ]
+    assert bind_lane_sites(pf, SimpleNamespace(SITE_RULES=_RULES), sites, {}) == []
+
+
+_TYPES = """enum Status
+{
+    Draft,
+}
+
+record LineItem(string Sku);
+
+class Invoice
+{
+    int x;
+
+    void Total()
+    {
+    }
+}
+"""
+
+
+def _units(pf: ParsedFile, **options: object) -> list[tuple[str, str, int, int]]:
+    chunks = span_chunks(pf, 6000, unit_kinds=frozenset({"function"}), **options)  # type: ignore[arg-type]
+    return [(c.kind, c.scope, c.start_line, c.end_line) for c in chunks]
+
+
+def test_span_chunks_leaf_kind_without_units_is_a_unit() -> None:
+    pf = _pf(
+        _TYPES,
+        _sym("src.A::Status", "enum", 1, 4),
+        _sym("src.A::LineItem", "class", 6, 6),
+        _sym("src.A::Invoice", "class", 8, 15),
+        _sym("src.A::Invoice::Total", "function", 12, 14),
+    )
+    leaves = frozenset({"enum", "class"})
+    assert _units(pf, leaf_kinds=leaves) == [
+        ("function", "src.A::Status", 1, 4),
+        ("function", "src.A::LineItem", 6, 6),
+        ("other", "", 8, 10),
+        ("function", "src.A::Invoice::Total", 12, 14),
+        ("other", "", 15, 15),
+    ]
+    # without leaf kinds the types are lines between units, as a Ruby class is
+    assert _units(pf) == [
+        ("other", "", 1, 10),
+        ("function", "src.A::Invoice::Total", 12, 14),
+        ("other", "", 15, 15),
+    ]
+
+
+def test_span_chunks_type_holding_methods_is_not_a_leaf() -> None:
+    pf = _pf(
+        _TYPES,
+        _sym("src.A::Invoice", "class", 8, 15),
+        _sym("src.A::Invoice::Total", "function", 12, 14),
+        _sym("src.A::Invoice::Kind", "enum", 10, 10),  # a nested leaf beside the method
+    )
+    units = [u for u in _units(pf, leaf_kinds=frozenset({"enum", "class"})) if u[0] == "function"]
+    assert units == [
+        ("function", "src.A::Invoice::Kind", 10, 10),
+        ("function", "src.A::Invoice::Total", 12, 14),
+    ]
+
+
+def test_bodyless_unit_kind_is_not_a_unit() -> None:
+    src = "interface IAudit\n{\n    void Audit();\n    void Log();\n}\n"
+    pf = _pf(
+        src,
+        _sym("src.A::IAudit", "interface", 1, 5),
+        _sym("src.A::IAudit::Audit", "function", 3, 3, has_body=False),
+        _sym("src.A::IAudit::Log", "function", 4, 4, has_body=False),
+    )
+    assert _units(pf) == [("other", "", 1, 5)]
+    # as a leaf kind the interface is the unit, its members listed in its chunk
+    (chunk,) = span_chunks(
+        pf, 6000, unit_kinds=frozenset({"function"}), leaf_kinds=frozenset({"interface"})
+    )
+    assert (chunk.kind, chunk.scope) == ("function", "src.A::IAudit")
+    assert chunk.symbol_ids == [s.id for s in pf.symbols]
+
+
+def test_lane_modules_table_matches_LANE_UNIT_LANGS() -> None:
+    for lang in sorted(LANE_UNIT_LANGS):
+        lane = _lane_module(lang)
+        assert lane.__name__ == f"server.code.domain.extract.lang_{lang}", lang
+        assert callable(lane.reference_sites) and lane.SITE_RULES and lane.CHUNK_OPTIONS, lang
+    assert "csharp" in LANE_UNIT_LANGS
+    with pytest.raises(KeyError):
+        _lane_module("python")
