@@ -13,6 +13,7 @@ see org-wide; everyone else only their accessible namespaces).
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Annotated
 
 from pydantic import BaseModel, Field
 
@@ -20,6 +21,9 @@ from server.operations.read_projection import ProjectedRow
 
 _MAX_LIMIT = 500
 _DEFAULT_LIMIT = 50
+# As many actors as one page filters on: a principal has two spellings, the bare
+# subject an audited op's row holds and the `kind:subject` of a memory write's row.
+_MAX_ACTORS = 20  # not a setting: the bound of one bound array of exact values
 
 
 class AuditListInput(BaseModel):
@@ -27,6 +31,14 @@ class AuditListInput(BaseModel):
     # None: every namespace the caller may read; naming one it cannot read gives an empty page.
     namespace: str | None = None
     event_type: str | None = None  # exact match
+    actor: list[Annotated[str, Field(min_length=1, max_length=512)]] | None = Field(
+        default=None,
+        min_length=1,
+        max_length=_MAX_ACTORS,
+        description="Only rows whose actor is exactly one of these (a subject, or"
+        " `human:<subject>` or `process:<subject>` on a memory write's row), at most 20;"
+        " unset: every actor.",
+    )
     since: datetime | None = None  # only rows ts >= since
     # At most this many rows per page, newest first; 1 to 500.
     limit: int = Field(default=_DEFAULT_LIMIT, ge=1, le=_MAX_LIMIT)

@@ -96,7 +96,7 @@ async def test_a_clear_mutates_by_bound_parameters_only(locked: int) -> None:
 
     class _ClearCH(_CH):
         async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
-            if "SELECT * FROM loom.memory FINAL" in sql:
+            if "LIMIT {clear_limit:UInt32}" in sql:
                 return []
             return await super().query_all(sql, params)
 

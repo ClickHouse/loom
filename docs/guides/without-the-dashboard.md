@@ -322,6 +322,8 @@ the reports they filed and adds evidence to them. A list answers at most `limit`
 $ loom call knowledge.reports.list states:='["open","taken","needs_evidence"]'
 $ loom call knowledge.reports.list assigned_to_me:=true
 $ loom call knowledge.reports.list filed_by_me:=true
+$ loom call knowledge.reports.list group_by:='["target"]'
+$ loom call knowledge.reports.list target_kind=memory target_key=<key> target_version=<revision>
 $ loom call knowledge.reports.get report_id=<id>
 $ loom call knowledge.reports.update report_id=<id> action=take
 $ loom call knowledge.reports.update report_id=<id> action=release
@@ -336,7 +338,10 @@ $ loom call memory.search query='…' --show-request-id
 $ loom call knowledge.reports.submit kind=missing problem='…' search:='{"request_id":"<id>","op":"memory.search","abstain_code":"<code>"}'
 ```
 
-In order: the open reports, the reports you took, the reports you filed, one report with
+In order: the open reports, the reports you took, the reports you filed, the revisions
+that reports are about with the reports, reporters and runs counted for each (at most
+`limit` rows, the one reported last first), the reports about one revision (the
+`target_version_text` of such a row, always beside its `target_key`), one report with
 its words, take it, release it, dismiss it, ask its reporter for evidence, reopen it, link
 a related report, add evidence as its reporter, resolve it with the published revision
 that corrected the target, and resolve a report with no target by naming the memory that
@@ -398,7 +403,8 @@ that is not met, with who can change it
 ([what the curator needs](../architecture/curator.md#what-the-curator-needs)). A
 namespace whose mode is `off` prints none, and what model opinions and a draftable
 question need is listed only in `assist` mode. There a questions line follows the last
-pass, with how many of the questions people keep asking a shared document could answer,
+pass, with how many of its questions (the questions people keep asking and the open
+missing-knowledge reports) a shared document could answer,
 how many the pass drafted an answer to and why not the others, and then a budget line:
 
 ```console
@@ -453,16 +459,19 @@ weekly reminder. It reads `off` when the namespace named none, and
 the namespace owns. Under it is the newest reminder, with its week and its status.
 
 A namespace in `assist` mode with drafted answers waiting for review also prints a
-`drafts` line and one line per draft: its key, whether its question is still kept and
-the quote check's verdict, with the reason of one that is not `found`:
+`drafts` line and one line per draft: its key, whether its question is still kept, or
+the id of the missing-knowledge report it answers, and the quote check's verdict, with
+the reason of one that is not `found`:
 
 ```console
-drafts: 2 of 20 waiting for review
+drafts: 3 of 20 waiting for review
   curator/gap/3f9a1c0b7d2e: question current, evidence found
   curator/gap/a81b22c94f10: question expired, evidence unchecked (superseded)
+  curator/report/7c1d0a9e44b2: report 0d4c6f0e5b7a4c1e9a3f2b8d6e1c7a90, evidence found
 ```
 
-No question, drafted answer or passage is printed. `--json` prints the
+No question, report text, drafted answer or passage is printed. `knowledge.reports.get`
+reads the report a draft answers. `--json` prints the
 [`drafts` section](../architecture/curator.md#drafts), with each draft's question and
 the passage around its quotes, and `learnings.list` serves the drafted answer and its
 hash. To decide a draft, pass that hash to `learnings.review` as `approved_sha256`,
@@ -525,9 +534,12 @@ request curq-1799999940: done, 2 of 2 answered, $0.0026
 `loom curator mode` sets whether the curator's scheduled pass reads a namespace you
 administer: `off`, `findings`, under which the pass reports what `loom curator status`
 reports and calls no model, or `assist`, under which it also asks a model whether each
-pending proposal fits the namespace's guide. In `assist` mode the curator sends content
-of this namespace to the deployment's model provider: the guide and the text of each
-pending proposal of its shared scope that is not marked `high`
+pending proposal fits the namespace's guide and drafts an answer to a question people
+keep asking, or to an open missing-knowledge report, from a shared document. In `assist`
+mode the curator sends content of this namespace to the deployment's model provider:
+the guide, the text of each pending proposal of its shared scope that is not marked
+`high`, the questions people keep asking, the text of open missing-knowledge reports,
+cut to 600 characters, and the passages of its shared documents that answer them
 ([a model's opinion on a proposal](../features/memory/writing.md#a-models-opinion-on-a-proposal)).
 The command reads the namespace, prints the row it would send and sends nothing until
 you add `--apply`:
@@ -585,7 +597,7 @@ review: 2 waiting, settled by writer (stewardship.review)
 proposal: 3 waiting, settled by writer (memory.proposal_decide)
   The row was written as a proposal and waits for a person to accept or reject it. An admin of the namespace decides it; in a namespace that is its writer's own, the writer keeps or drops a session memory it wrote. Its served count holds the reads of every live copy of its key; 0 means no read returned the key, and a read returns a proposal only when it asks for proposals.
 curator_draft: 2 waiting, settled by admin (learnings.review)
-  The curator drafted an answer to a repeated question from a shared document. It is a candidate, not a fact, and no reader is served it until an admin accepts or rejects it.
+  The curator drafted an answer to a repeated question or to a missing-knowledge report from a shared document. It is a candidate, not a fact, and no reader is served it until an admin accepts or rejects it.
 skill_draft: 1 waiting, settled by admin (skill.decide)
   A saved revision of one of the namespace's skills is a draft: no reader is served it until an admin publishes it or sends it back.
 correction: 1 waiting, settled by admin (knowledge.corrections.apply)

@@ -236,7 +236,7 @@ def test_a_failed_grant_read_serves_the_last_answer_then_refuses(
 def test_past_its_cap_the_least_recently_read_subject_reads_again(
     ch: _CH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(grant_cache._entries, "maxsize", 2)
+    monkeypatch.setattr(grant_cache._entries, "_maxsize", 2)
     for subject in ("alice", "bob", "alice", "carol", "alice", "carol"):
         asyncio.run(grant_cache.grant_map(ORG, subject))
     assert ch.grant_reads == 3

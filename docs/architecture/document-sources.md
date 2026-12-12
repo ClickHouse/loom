@@ -179,7 +179,8 @@ refusal unhandled.
 
 An assigned source's `knowledge.source.worker.put` answers the 409 to the worker, which
 counts the document `failed`, sends no other put for it in the turn and goes on. The
-hash is in the refusal; the source's status lists no held document. The worker sends
+put is recorded in the source's sync state, and the source's status lists it in the same
+two fields ([a put a required suite holds](#a-worker-subjects-turn)). The worker sends
 the document again when a listing names it: at the source's next full listing
 (`LOOM_KNOWLEDGE_SOURCE_SYNC_FULL_INTERVAL_SECONDS`), or sooner where the source lists
 every document each turn or the document changes upstream.
@@ -598,6 +599,64 @@ own it and is held as before; one that was full only by the request the acceptan
 replaced is no longer full, so its commit that carries `absent` is refused as any such
 commit of a turn that is not full, and the accepted turn runs next. A source that is not
 assigned to a worker subject holds no retirement, and takes `accept_absent` as `full`.
+
+**A put a required suite holds.** A put of new text under an address a
+[required regression suite](regression-suites.md#every-write-of-a-document) covers is
+answered 409 `CHECKS_REQUIRED`, and the worker keeps nothing of the refusal. The put
+handler records it in the source's sync state, under `checks_held`, in the mapping a
+synced source's held file has: the copy's address, the `content_sha256` results are
+recorded under, the suite, its revision and what its results say. The entry is built
+from the refusal as the server holds it, so it carries the state and the counts
+whatever the caller was served. `knowledge.source.list` and `inspect` serve the record
+as `sync.checks_held` (the first 20 by address) and `sync.checks_held_total`, to every
+reader of the namespace; a token narrowed below the namespace reads no state and no
+counts.
+
+- **The key.** An entry is keyed by the 64 hex characters that end the copy's address.
+  It holds no document id and no upstream revision, each of which may be 2,048 bytes:
+  the worker decides what it sends, so nothing reads a revision. The state holds
+  counts, codes and, for a held put, the address, the hash and the suite's name; never
+  a document's id, title, link or text.
+- **What removes an entry.** A later put of the document that is admitted, answered
+  `stored` or `unchanged`; a commit whose `observations` name the document; a full
+  listing that completes without a held put of the document, because the document left
+  the upstream or its upstream text is the stored copy's again; and, for every entry,
+  a turn that ends `revoked`. `too_large`, `over_cap` and `over_budget` change nothing.
+- **The mark and the sweep.** A full listing spans turns of 40 uploads, so no turn id
+  says which entries a listing saw. A held put of a turn that lists everything marks
+  its entry (`listed`), and a held put never clears a mark. The commit that records a
+  completed full listing keeps the marked entries and clears their marks. A turn that
+  ends `partial` or with an error sweeps nothing, so an entry marked by a listing that
+  did not complete survives one completed listing more. A full listing that sends no
+  put for a document (the source is at its cap, the model gateway refused, the fetch
+  failed) drops its entry, and the next put that is held records it again.
+- **The bound.** The record holds 500 entries. Past it a held put of a full turn is
+  counted (`checks_held_over_pending`) and not recorded, and the sweep serves that
+  count as `checks_held_over`, which `sync.checks_held_total` adds. A held put of any
+  other turn past the bound changes nothing and is counted by the next full listing.
+  The count is exact after a full listing that completed without starting over, and an
+  estimate until then.
+- **The write.** The change is computed first on the state the turn's proof read, with
+  no statement: an admitted put of a document the record does not name, and a repeated
+  hold of an unchanged, marked entry, take no lease and write nothing. A put that
+  changes the record waits at most one second for the namespace's source lease, proves
+  the turn again, reads the state again and applies the change to that read, so a
+  commit that landed since the proof keeps its checkpoint, and no record lands for a
+  source a removal or an erasure retired. That is the lease, two reads for the proof,
+  one read of the state and one insert. A full listing writes the state once for each
+  held entry it reaches, and a turn that lists changes once for each new or changed
+  entry; at the bound the state row holds about 170 kB of JSON, which the turn proof,
+  the claim and the two status reads read. The sweep, the observed removals and the
+  clearing ride the commit's own write.
+- **A record that cannot be written changes no answer.** The refusal is the gate and
+  the record is a report: a lease busy past a second, a lost claim, a lease store or a
+  ClickHouse that cannot answer are logged by exception type, with no address and no
+  hash, and the put answers what it would have. The next put of the document, or the
+  next full listing that completes, sets the record right.
+- **No release between puts.** An entry's suite, revision, state and counts are those
+  of the document's last held put. Once results are recorded the document is written
+  by the next listing that names it: the next full listing, or at once after
+  `knowledge.source.sync_now` with `full: true`.
 
 **Revoked access.** Under the namespace's source lease, a last commit with
 `error: access_revoked` queues a retirement entry with `reason` `revoked` and writes the
@@ -2709,6 +2768,12 @@ mirror legs beside the lists in `loom.documents`, so they stay in ClickHouse. An
 implementing pull request that needs another table (for a stopped source's cleanup, or a
 crawl's exclusions) adds it with its placement and erasure classification.
 
+A source's record of held writes is three keys of the JSON `detail` of its sync state
+row, with no column of their own: `checks_held` (at most 500 entries, by file id for a
+source Loom syncs and by the end of the copy's address for an assigned source),
+`checks_held_over` and, for an assigned source, `checks_held_over_pending`. They hold
+addresses, hashes, suite names, states and counts, and no text, title or link.
+
 ## Erasure and audit
 
 What every implementing pull request must hold; each specifies its steps, leases,
@@ -2727,6 +2792,13 @@ statements and census keys against these, and its tests pin each one:
   registry keeps them, so a resume or a replay after a restore still reaches them. A
   `user_id` erasure touches no mirror row (the sync writes them as `-`), and its census
   and export name none.
+- A source's record of held writes lives and dies with its sync state row: it is served
+  by no op once the source is removed, reset when a source of the name is registered
+  again, and deleted with the namespace's other rows of the table by the namespace's
+  erasure. An assigned source's record is written only after the turn is proved again
+  under the namespace's source lease, so none is written for a source a removal or an
+  erasure retired. A `user_id` erasure has no step for it: an entry names no user and
+  holds no content. A held put writes no audit row.
 - Each namespace step resolves its mirrors once and persists `mirror_marked` in
   `loom.erasure_requests` and, under the Postgres authority, `loom.erasure_ledger`
   before counting or deleting that scope. Failure-tail verification does the same;

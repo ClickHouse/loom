@@ -6,6 +6,7 @@ const NEEDED_FOR: Record<string, string> = {
   pass: "a pass",
   opinions: "model opinions",
   drafts: "a draftable question",
+  repeated_questions: "a draft from a repeated question",
 };
 
 /** Who can change a prerequisite, by the server's role code; a code this build has no

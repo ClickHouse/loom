@@ -43,9 +43,9 @@ def _clean(monkeypatch: pytest.MonkeyPatch):
     # A key so the constructor doesn't raise; the client is mocked anyway.
     monkeypatch.setenv("GEMINI_API_KEY", "test-key-123")
     monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
-    cache_mod._cache._store.clear()
+    cache_mod._cache.clear()
     yield
-    cache_mod._cache._store.clear()
+    cache_mod._cache.clear()
 
 
 def _wire(monkeypatch: pytest.MonkeyPatch, payloads: list[dict]) -> _FakeClient:

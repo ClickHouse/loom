@@ -2800,7 +2800,7 @@ async def test_the_middleware_keeps_acted_for_refusal_text_out_of_the_response(
 def test_past_its_cap_the_least_recently_placed_org_is_forgotten(monkeypatch) -> None:
     from server.core.errors import WrongCellError
 
-    monkeypatch.setattr(tenancy._elsewhere, "maxsize", 2)
+    monkeypatch.setattr(tenancy._elsewhere, "_maxsize", 2)
     for org in ("a", "b", "c"):
         if org == "c":
             assert tenancy._elsewhere.get("a") == "us-1"  # a is now the most recent

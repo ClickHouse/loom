@@ -1,6 +1,7 @@
 """Run the knowledge factory loop against a disposable Loom deployment with three tokens:
-a weekly report fails on an outdated definition, the reporter files a problem report
-against the revision it read, a writer records its investigation as a correction and
+a weekly report fails on an outdated definition, a scripted person says the definition
+is wrong, the reporter files that turn as a problem report against the revision it
+read, a writer records its investigation as a correction and
 closes it with a change plan that cites the source document, the source document
 changes and the accept of that plan is refused as stale, the writer's next attempt cites
 the changed document, an administrator accepts that plan by its hash, which publishes
@@ -41,6 +42,7 @@ import sys
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -84,10 +86,11 @@ SOURCE_URI = "urn:loom:example:kf:data-dictionary"
 SOURCE_TITLE = "Data dictionary"
 QUESTION = "What is an active account?"
 GOAL = "Prepare the weekly account report"
-# What the reporter saw, in run 1's reflection and in its report: not the fix, so no
-# column name and no figure.
-PROBLEM = "The definition names a column the numbers source does not have."
 GRADER = "fixture-grader"
+# The two texts `curation.json` holds for the report: what the reporter itself saw, which
+# run 1's reflection records, and the turn of a scripted person, which is the report's
+# problem text unchanged. Neither names the fix, so neither holds a column name or a figure.
+OBSERVATION, PROBLEM_TURN = "observation", "problem_turn"
 # The name of the correction plan's one item and of the stage the curator records, and
 # the two reasons: sentences that hold no column name and no figure.
 PLAN_ITEM = "definition"
@@ -108,9 +111,29 @@ REGISTERED = "{role}_namespace_registered_with_the_marker"
 COLLECTION = "col-kf-{run_id}-{name}"
 CREATED = "{name}_collection_created_with_the_marker"
 RUN_HEADER = "X-Loom-Run-Id"
-# The read behind the revision a run stage prints, and the one behind a copy.
+# The read behind the revision a run stage prints, the one behind a copy, and the one
+# behind the revision a report names.
 SERVED_READ = "run.reliance: the newest version the run was served"
 COPY_READ = "memory.search: scope shared, the term leg off"
+REPORTED_READ = "memory.get before the report"
+# As many reports as one `knowledge.reports.list` returns.
+REPORT_ROWS = 200
+# The audit read of the report stage: pages of 500 rows, at most 20 of them, from the
+# client's clock at the start of `setup` less five minutes, which only bounds the read.
+AUDIT_ROWS, AUDIT_PAGES, AUDIT_SLACK_S = 500, 20, 300
+# The events a memory write leaves in the audit log, each with `memory_key` in its
+# subject. Such a row names its writer as kind and subject; an audited op's row holds
+# the bare subject.
+MEMORY_WRITES = (
+    "memory.set",
+    "memory.update",
+    "memory.update_by_id",
+    "memory.bulk_set",
+    "memory.revision",
+)
+# What the proof that the personal request stayed personal covers: a document write
+# leaves no audit row of its own.
+PERSONAL_COVERS = "reports and memory rows"
 NAMESPACE_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,127}")
 # What is wrong with a base URL the SDK refuses, which it does when a client is built.
 ADDRESS = "not an http or https URL with a host"
@@ -176,6 +199,7 @@ NEEDS: dict[str, list[str]] = {
         "evidence",
     ],
     "knowledge.reports.get": ["report_id"],
+    "knowledge.reports.list": ["limit"],
     "knowledge.reports.update": ["report_id", "action", "resolution_revision"],
     "procedure.add": ["name", "situation", "steps"],
     "run.begin": ["goal"],
@@ -184,7 +208,7 @@ NEEDS: dict[str, list[str]] = {
     "run.get": ["run_id"],
     "run.reliance": ["run_id"],
     "run.grade": ["run_id", "grade", "source", "reason"],
-    "audit.list": ["event_type"],
+    "audit.list": ["event_type", "namespace", "since", "limit", "cursor", "actor"],
     "memory.proposals": [],
     "memory.proposal_decide": ["memory_keys", "decision", "approved_sha256", "reason"],
     "memory.provenance": ["memory_key"],
@@ -502,6 +526,10 @@ def classify(status: int, detail: dict[str, Any]) -> str:
 class Held:
     """What a later stage needs from an earlier one."""
 
+    # Setup: the client's clock when it began less the slack, as the audit read's
+    # `since`, and the id of the definition's row, whose first write that read starts at.
+    since: str = ""
+    first_row: str = ""
     # Setup: the hash and the promotion of revision 1.
     first_sha256: str = ""
     first_event: str = ""
@@ -579,6 +607,10 @@ def load_fixture(module: ModuleType | None = None) -> tuple[dict[str, Any], list
             data[name] = text if name.endswith(".md") else json.loads(text)
         except (OSError, ValueError) as error:
             misses.append(miss("fixture", name, type(error).__name__))
+    curation = data.get("curation.json")
+    for text in (OBSERVATION, PROBLEM_TURN) if isinstance(curation, dict) else ():
+        if not (isinstance(curation.get(text), str) and curation[text]):
+            misses.append(miss("fixture", "curation.json", f"holds no text under {text}"))
     return data, misses
 
 
@@ -662,6 +694,26 @@ def revision(row: dict[str, Any], namespace: str, key: str, read: str) -> dict[s
         "sha256": str(row.get("content_sha256") or ""),
         "read": read,
     }
+
+
+def spellings(subject: str, kind: str) -> list[str]:
+    """The two actors the audit log names one principal by: the bare subject on the row
+    of an audited op, and `kind:subject` on the row of a memory write, where the kind is
+    `human` for a person's token and `process` for a service account's."""
+    return [subject, f"{kind}:{subject}"]
+
+
+def written(row: dict[str, Any]) -> dict[str, Any]:
+    """What one audit row says a memory write stored: its subject, which holds the
+    `memory_key`, the row's `memory_id` and the `content_sha256`, and never the value.
+    Empty for a row of another event and for a subject that is no object."""
+    if row.get("event_type") not in MEMORY_WRITES:
+        return {}
+    try:
+        subject = json.loads(row.get("subject") or "")
+    except ValueError:
+        return {}
+    return dict(subject) if isinstance(subject, dict) else {}
 
 
 def served_revision(got: dict[str, Any], namespace: str, key: str) -> dict[str, Any] | str:
@@ -1399,6 +1451,8 @@ class Factory:
         run reads: revision 1 of the definition, the data dictionary, the procedure and
         the reporter's personal request. The reviewer then reads the shared copy its
         promotion wrote."""
+        started = datetime.now(UTC) - timedelta(seconds=AUDIT_SLACK_S)
+        self.held.since = started.isoformat()
         await self.register_namespaces()
         first = self.fixture["definition.json"]
         fields = {"agent": "-", "memory_key": DEFINITION_KEY, "memory_type": "definition"}
@@ -1428,6 +1482,7 @@ class Factory:
         read = "memory.get before the first promotion"
         self.entry()["revision"] = revision(row, self.team, DEFINITION_KEY, read)
         self.held.first_sha256, self.held.first_event = row["content_sha256"], event
+        self.held.first_row = str(row.get("memory_id") or "")
         self.held.doc_id = published.get("doc_id")
         self.result["ids"].update(doc_id=published.get("doc_id"), promotion_events=[event])
         self.entry()["copy"] = await self.shared_copy(first)
@@ -1454,7 +1509,9 @@ class Factory:
         report = produced["report"]
         closing: dict[str, Any] = {"memories_used": [DEFINITION_KEY, PROCEDURE_KEY]}
         if report and report["active_rate"] is None:
-            closing["reflection"] = {"what_failed": [PROBLEM], "evidence": [DEFINITION_KEY]}
+            # The reporter's own sentence: no person has spoken yet.
+            observation = self.fixture["curation.json"][OBSERVATION]
+            closing["reflection"] = {"what_failed": [observation], "evidence": [DEFINITION_KEY]}
         closed = await self.call(
             REPORTER,
             "run.complete",
@@ -1603,30 +1660,128 @@ class Factory:
 
     # ---- stage 3: report ---------------------------------------------------------------
 
-    async def report(self) -> None:
-        """The reporter reads the definition's source row and files a report against
-        that revision, citing run 1 and its reflection. Sent a second time, the report
-        is the same one. The reviewer takes it, and its resolution is refused while the
-        row holds no newer revision. Only its reporter and an administrator read a
-        report, so the reviewer reads it and hands the curator the target it names and
-        its id."""
-        row = await self.definition_until(REPORTER, self.held.first_sha256)
-        read = revision(row, self.team, DEFINITION_KEY, "memory.get before the report")
-        run_1 = self.result["runs"]["run_1"]["run_id"]
-        cited = [f"run:{run_1}", f"reflection:{run_1}"]
-        # `run_id` names the run that met the problem.
-        filing = {
-            "agent": "-",
-            "run_id": run_1,
-            "kind": "outdated",
-            "target_kind": "memory",
-            "target_key": DEFINITION_KEY,
-            "target_version": read["version"],
-            "target_sha256": read["sha256"],
-            "problem": PROBLEM,
-            "evidence": cited,
-        }
-        self.held.filing = filing
+    async def report_lists(self) -> dict[str, list[dict[str, Any]]]:
+        """The reports of the two namespaces, each listed whole by an administrator of
+        it: the reviewer for the team namespace, and the reporter for its own, which it
+        administers because it registered it. A report lives in the namespace of its
+        target, so a report on the personal request would be in one of the two. No
+        filter is sent: the stored reporter is the person a token stands for, which
+        need not be the subject `whoami` answers. Loom reads the list with sequential
+        consistency, so it is not repeated."""
+        team = await self.call(REVIEWER, "knowledge.reports.list", limit=REPORT_ROWS)
+        own = await self.call(
+            REPORTER, "knowledge.reports.list", namespace=self.own, limit=REPORT_ROWS
+        )
+        return {"team": list(team.get("reports") or []), "own": list(own.get("reports") or [])}
+
+    async def audit_rows(self, since: str, actors: list[str]) -> tuple[list[dict[str, Any]], bool]:
+        """Every audit row of the team namespace from `since` on whose actor is one of
+        `actors`, newest first, as the reviewer reads it: pages of `AUDIT_ROWS`, read to
+        the last one, with the filters sent again with every cursor. Loom filters by
+        actor, so no row of another principal is read. Returns the rows and whether the
+        server applied the filter: a build that does not know `actor` serves the page
+        unfiltered and names the field in `ignored_args`. The stage stops at the page
+        bound."""
+        filters = {"namespace": self.team, "since": since, "limit": AUDIT_ROWS, "actor": actors}
+        rows: list[dict[str, Any]] = []
+        applied, cursor = True, ""
+        for _ in range(AUDIT_PAGES):
+            page = await self.call(
+                REVIEWER, "audit.list", **filters, **({"cursor": cursor} if cursor else {})
+            )
+            rows += page.get("rows") or []
+            applied = applied and "actor" not in (page.get("ignored_args") or [])
+            cursor = str(page.get("next_cursor") or "")
+            if not cursor:
+                return rows, applied
+        bound = f"more than {AUDIT_PAGES} pages of {AUDIT_ROWS} rows"
+        raise Stop("failed", f"audit.list: {bound} for the team namespace since {since}")
+
+    async def setup_write(self) -> dict[str, Any] | None:
+        """The audit row of the definition's first write, which `setup` made as the
+        reviewer: the row the reporter's rows are read from. A memory write's row names
+        no request, so the write is recognised by what its subject holds: the key, the
+        id of the row `setup` read back and the hash of the first text. The newest such
+        row is taken: a store that writes a second row for a revision writes it later.
+        A log that does not show a write known to have happened proves nothing about a
+        write that must not have, so the read is repeated until it holds the row. None
+        when the wait is spent or the server did not apply the actor filter."""
+        held = self.held
+        first = {"memory_key": DEFINITION_KEY, "memory_id": held.first_row}
+        first["content_sha256"] = held.first_sha256
+
+        def row(got: tuple[list[dict[str, Any]], bool]) -> dict[str, Any] | None:
+            rows = got[0] if got[1] else []
+            return next((r for r in rows if first.items() <= written(r).items()), None)
+
+        actors = spellings(self.subjects[REVIEWER], "human")
+        got, _, _ = await self.until(
+            lambda: self.audit_rows(self.held.since, actors),
+            lambda got: row(got) is not None or not got[1],
+        )
+        found = row(got)
+        unfiltered = "" if got[1] else "the server did not apply the actor filter; "
+        absent = "" if found else f"{unfiltered}no row of the write since {self.held.since}"
+        self.check("audit_log_shows_the_setup_write", found is not None, absent)
+        return found
+
+    async def reader_writes(self, run_1: str) -> list[str] | str:
+        """The keys the reporter wrote in the team namespace, as the audit log holds
+        them: the distinct `memory_key` of its memory-write rows from the definition's
+        first write on, so a row an earlier run left under a reused namespace name is
+        outside the read. The actor is the one the server set from the token. Run 1's
+        `run.complete` writes its reflection as the reporter, which is the one write
+        the reporter's part of the loop makes there: a read that finds no row has not
+        matched the reporter's rows and fails. The run's id is written as the run's
+        name. `not_read` when the log does not show the definition's first write: the
+        check is then not made."""
+        control = await self.setup_write()
+        if control is None:
+            return "not_read"
+        actors = spellings(self.subjects[REPORTER], "process")
+        rows, applied = await self.audit_rows(str(control["ts"]), actors)
+        writes = [found for found in map(written, rows) if found]
+        keys = [str(found.get("memory_key") or "") for found in writes]
+        others = [key for key in keys if key != f"reflection:{run_1}"]
+        only = bool(keys) and not others
+        unfiltered = "" if applied else "the server did not apply the actor filter"
+        absent = f"{len(others)} row(s) of another key" if others else "no row of the reflection"
+        detail = unfiltered or ("" if only else absent)
+        self.check("reader_wrote_only_its_reflection_to_the_team", applied and only, detail)
+        return sorted({key.replace(run_1, "run_1") for key in keys})
+
+    async def personal_key_found(self) -> bool:
+        """Whether the reporter reads the personal request's key in the team namespace,
+        under its own agent name or as a row of the whole namespace. A read by key that
+        finds no row of the agent it names falls back to the row of any agent, so the
+        two reads cover every agent's row of the key."""
+        own = await self.call(REPORTER, "memory.get", memory_key=PERSONAL_KEY)
+        shared = await self.call(REPORTER, "memory.get", agent="-", memory_key=PERSONAL_KEY)
+        found = is_found(own) or is_found(shared)
+        self.check("personal_request_absent_from_the_team_namespace", not found)
+        return found
+
+    async def receipt(self, run_id: str) -> dict[str, Any] | str:
+        """The revision of the definition the run's receipt holds, read here and never
+        copied from the run's stage: the shared copy a governed hit is served from,
+        which a promotion writes at a version of its own, so it is not the version of
+        the source row a report names. The read is repeated until it lists the version
+        the run's stage recorded, and made once when that stage recorded none."""
+
+        def named(got: dict[str, Any]) -> dict[str, Any] | str:
+            return served_revision(got, self.team, DEFINITION_KEY)
+
+        async def read() -> dict[str, Any]:
+            return await self.call(REPORTER, "run.reliance", run_id=run_id)
+
+        recorded = self.entry("run_1").get("revision")
+        if recorded == "not_recorded":
+            return named(await read())
+        return named(await self.shown(read, lambda got: named(got) == recorded))
+
+    async def file(self, filing: dict[str, Any], read: dict[str, Any]) -> dict[str, str]:
+        """Submit the report twice, have the reviewer take it and try to resolve it
+        with the reported revision, and read it back. Returns the report's id."""
         filed = await self.call(REPORTER, "knowledge.reports.submit", **filing)
         named = {"report_id": str(filed.get("report_id") or "")}
         opened = (filed.get("state"), filed.get("version")) == ("open", 1)
@@ -1650,14 +1805,64 @@ class Factory:
         target = {"kind": got.get("target_kind"), "namespace": self.team}
         target.update(key=got.get("target_key"), version=got.get("target_version_text"))
         same = target == {name: read[name] for name in target}
-        unchanged = got.get("target_changed") is False and got.get("evidence") == cited
+        unchanged = got.get("target_changed") is False and got.get("evidence") == filing["evidence"]
         self.check("report_names_the_revision_that_was_read", same and unchanged)
         kept = (got.get("state"), got.get("version"), got.get("resolution_revision"))
         self.check("report_unchanged_by_the_refused_resolve", kept == ("taken", 2, ""))
         self.held.report_id = named["report_id"]
         self.held.handoff = {**named, "target": target}
         self.result["ids"].update(named)
-        self.entry().update(revision=read, handoff=self.held.handoff)
+        return named
+
+    async def report(self) -> None:
+        """A scripted person says the served definition is wrong, and the reporter files
+        that turn, unchanged, against the revision of the definition's source row it
+        reads, citing run 1 and its reflection. Sent a second time, the report is the
+        same one. The reviewer takes it, and its resolution is refused while the row
+        holds no newer revision. Only its reporter and an administrator read a report,
+        so the reviewer reads it and hands the curator the target it names and its id.
+
+        Around the turn the stage shows from Loom's own records that the reporter's
+        personal request stayed personal: neither namespace lists a report before the
+        turn and the team namespace lists the one report after it, the audit log holds
+        no memory write by the reporter in the team namespace but its reflection, and
+        the request's key is not found there. It prints the reported revision beside
+        the one run 1's receipt holds."""
+        before = await self.report_lists()
+        counted = {name: {"before": len(rows)} for name, rows in before.items()}
+        self.check("no_report_before_the_problem_turn", not (before["team"] or before["own"]))
+        row = await self.definition_until(REPORTER, self.held.first_sha256)
+        read = revision(row, self.team, DEFINITION_KEY, REPORTED_READ)
+        run_1 = self.result["runs"]["run_1"]["run_id"]
+        # `run_id` names the run that met the problem.
+        filing = {
+            "agent": "-",
+            "run_id": run_1,
+            "kind": "outdated",
+            "target_kind": "memory",
+            "target_key": DEFINITION_KEY,
+            "target_version": read["version"],
+            "target_sha256": read["sha256"],
+            "problem": self.fixture["curation.json"][PROBLEM_TURN],
+            "evidence": [f"run:{run_1}", f"reflection:{run_1}"],
+        }
+        self.held.filing = filing
+        named = await self.file(filing, read)
+        after = await self.report_lists()
+        for name, rows in after.items():
+            counted[name]["after"] = len(rows)
+        listed = [(found.get("report_id"), found.get("target_key")) for found in after["team"]]
+        one = listed == [(named["report_id"], DEFINITION_KEY)] and not after["own"]
+        self.check("one_report_after_the_problem_turn", one)
+        wrote = await self.reader_writes(run_1)
+        personal = {"reports": counted, "reader_writes_in_the_team_namespace": wrote}
+        personal["found_in_the_team_namespace"] = await self.personal_key_found()
+        personal["covers"] = PERSONAL_COVERS
+        served = await self.receipt(run_1)
+        self.entry().update(reported=read, served=served, handoff=self.held.handoff)
+        # A check that was not made is named: its absence from the checks is no pass.
+        unmade = ["reader_wrote_only_its_reflection_to_the_team"] if wrote == "not_read" else []
+        self.entry().update(personal_request=personal, not_made=unmade)
 
     # ---- stage 4: investigation --------------------------------------------------------
 

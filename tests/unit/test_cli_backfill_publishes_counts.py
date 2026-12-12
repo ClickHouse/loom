@@ -160,7 +160,6 @@ def declared(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     monkeypatch.setattr(code_backfill, "_record_manual_pass", nothing)
     monkeypatch.setattr(code_backfill, "_compact_after_bulk", nothing)
     monkeypatch.setattr(code_backfill, "connect_code_plane", declare)
-    monkeypatch.setattr("server.code.store.index.status._COUNTS_CACHE", {})
     return out
 
 

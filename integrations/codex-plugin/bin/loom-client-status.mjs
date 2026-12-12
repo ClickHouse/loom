@@ -42,6 +42,7 @@ import {
   useHooksServer,
 } from "../lib/plugin-options.mjs";
 import { pointersStatus } from "../lib/pointers-status.mjs";
+import { lastSyncOutcome, syncGapLine } from "../lib/instructions.mjs";
 import { lastLookup } from "../lib/repo-scope.mjs";
 import { serverVersionMessage } from "../lib/server-version.mjs";
 
@@ -96,6 +97,9 @@ export async function clientStatus({
   // A prompt-recall setting that names no mode (`unknownRecallValue`); "" for
   // one that does.
   unknownRecall = "",
+  // The checkout's last saved repository rules sync (`lastSyncOutcome`), where
+  // the memory plane runs; unset elsewhere.
+  instructionsSync,
   fetchImpl,
   now = Date.now(),
   tempDirectory = tmpdir(),
@@ -212,6 +216,8 @@ export async function clientStatus({
         "set the `prompt_recall` option or LOOM_PROMPT_RECALL to one of them",
     );
   }
+  const syncGap = syncGapLine(instructionsSync);
+  if (syncGap) add("repository rules", "WARN", syncGap);
   const required = ["server", "token", "auth", "namespace"];
   return {
     ok: required.every((name) => checks.some((check) => check.name === name && check.grade === "PASS")),
@@ -241,10 +247,11 @@ if (process.env.LOOM_HOOK_NO_MAIN !== "1") {
     const setting = setupPointers(process.env, installPointers());
     // The lookup the hooks cached, and the server their prompts are searched on.
     const asked = { serverUrl: hooksServerUrl() };
+    const scope = resolveScope(process.cwd());
     result = await clientStatus({
       serverUrl,
       token,
-      scope: resolveScope(process.cwd()),
+      scope,
       tokenKind: kind,
       mcpToken: envHidden ? helperToken(config.token) : undefined,
       configUrl: !fixed && (envHidden || kind === "config") && String(config.token || "").trim() ? config.url : "",
@@ -279,6 +286,10 @@ if (process.env.LOOM_HOOK_NO_MAIN !== "1") {
               LOOM_PROMPT_RECALL: process.env.LOOM_PROMPT_RECALL,
               CLAUDE_PLUGIN_OPTION_PROMPT_RECALL: process.env.CLAUDE_PLUGIN_OPTION_PROMPT_RECALL || installRecall(),
             }),
+      // The state file the SessionStart sync wrote: useHooksServer above made
+      // this process name the hooks' server, which keys it.
+      instructionsSync:
+        planeEnabled("memory", { LOOM_MODE: mode }) && scope.repo ? lastSyncOutcome(root, scope.repo.id) : undefined,
     });
   } catch (error) {
     if (!(error instanceof EndpointError)) throw error;

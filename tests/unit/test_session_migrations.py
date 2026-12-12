@@ -99,7 +99,7 @@ def test_the_views_the_backfill_and_the_rebuild_count_the_same_turns(corpus: str
         assert re.findall(r"lengtht >= (\d+)", sql) == [str(bm25.MIN_TERM_LEN)] * 2
 
 
-# ---------------------------------------------------------------- session erasure (201)
+# ---------------------------------------------------------------- session erasure (202)
 
 
 def test_the_session_erasure_gate_names_its_migration() -> None:

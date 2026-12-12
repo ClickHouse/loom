@@ -18,7 +18,7 @@ from typing import Any
 import pytest
 
 from server.memory.api.models_bulk import MemorySetFromMessagesInput, _Message
-from server.memory.app.ask.rendering import _recorded_date
+from server.memory.app.ask.rendering import _memory_line, _recorded_date
 from server.memory.app.extract import ExtractedFact
 from server.memory.app.extract.dates import apply_message_timestamps
 from server.memory.app.extract.handler import _message_dict
@@ -133,6 +133,33 @@ def test_recorded_date_keeps_a_turn_time_and_drops_midnight() -> None:
     assert _recorded_date(_M("2024-10-01T08:10:00")) == "2024-10-01 08:10"
     assert _recorded_date(_M("2024-10-01T00:00:00")) == "2024-10-01"
     assert _recorded_date(_M("2024-10-01")) == "2024-10-01"
+
+
+def test_a_past_time_hit_is_labelled_by_its_start_and_never_after_the_time_asked() -> None:
+    """A past-time read serves a hit at a time before its end, with the start it gave it
+    (`valid_from`). The label takes that start, and a hit that held from an unknown time
+    until its end is undated: its end and its write both fall after the time asked,
+    which the synthesis prompt tells the model to ignore. Fails when either hit is
+    labelled by its write."""
+    written = datetime(2026, 12, 12)
+    no_start = SimpleNamespace(
+        memory_key="user/job",
+        content_excerpt="User worked at Acme.",
+        valid_at=None,
+        valid_from=None,
+        valid_to=datetime(2026, 3, 1),
+        created_at=written,
+    )
+    assert _memory_line(no_start, nonce="n").startswith("[undated] [user/job]")
+    anchored = SimpleNamespace(
+        valid_at=None,
+        valid_from=datetime(2025, 1, 5),
+        valid_to=datetime(2026, 3, 1),
+        created_at=written,
+    )
+    assert _recorded_date(anchored) == "2025-01-05"
+    current = SimpleNamespace(valid_at=None, valid_from=None, valid_to=None, created_at=written)
+    assert _recorded_date(current) == "2026-12-12"
 
 
 def test_evidence_rows_observe_the_message_time(monkeypatch) -> None:

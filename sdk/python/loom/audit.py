@@ -27,6 +27,7 @@ class AuditClient:
         self,
         *,
         event_type: str | None = None,
+        actor: list[str] | None = None,
         since: datetime | None = None,
         limit: int = 50,
         cursor: str | None = None,
@@ -38,6 +39,9 @@ class AuditClient:
         }
         if event_type is not None:
             payload["event_type"] = event_type
+        if actor is not None:
+            # Exact actors, at most 20; pass them again with every cursor.
+            payload["actor"] = actor
         if since is not None:
             payload["since"] = since.isoformat()
         if cursor is not None:

@@ -380,13 +380,15 @@ class CuratorSetup(BaseModel):
 
     # `deployment_on`, `fleet_ready`, `mode` or `restricted_serve`, which a scheduled
     # pass needs; `provider`, `model_on`, `under_cap` or `guide`, which the model's
-    # opinions need as well; `gaps_on`, `capture_on` or `shared_documents`, without
-    # which a pass counts no repeated question as `draftable`; `under_draft_cap`,
+    # opinions need as well; `gaps_on` or `capture_on`, without which a pass counts no
+    # repeated question as `draftable`; `shared_documents`, without which it counts no
+    # question as `draftable`, a missing-knowledge report included; `under_draft_cap`,
     # without which a pass drafts no answer to one.
     code: str
     # What holds when it is met, the same words on every surface.
     title: str
-    # `pass`, `opinions` or `drafts`.
+    # `pass`, `opinions`, `drafts`, or `repeated_questions` for one that a draft from a
+    # repeated question needs and a draft from a missing-knowledge report does not.
     needed_for: str
     # Whether it holds now.
     met: bool
@@ -482,11 +484,17 @@ class CuratorDraft(BaseModel):
     # The server's hash of the draft's text, the one `learnings.list` serves: a
     # reviewer approves the text they read by echoing it as `approved_sha256`.
     content_sha256: str
-    # The question the draft answers; null when `question_state` is `expired`.
+    # The question the draft answers; null when `question_state` is `expired`, and
+    # for a draft that answers a report.
     question: str | None = None
     # `current` while `knowledge.gaps.list` shows the question; `expired` once it does
-    # not: the question left the namespace's gaps, or the gaps are not shown.
+    # not: the question left the namespace's gaps, or the gaps are not shown. Always
+    # `current` for a draft that answers a report.
     question_state: str
+    # The missing-knowledge report the draft answers, as `knowledge.reports.get` reads
+    # it; "" for a draft that answers a repeated question. The report's words are not
+    # served here.
+    report_id: str = ""
     # The address and the revision of the shared document the draft cites.
     source_uri: str = ""
     revision: int = 0
@@ -519,20 +527,24 @@ class CuratorDrafts(BaseModel):
 
 
 class CuratorQuestionCount(BaseModel):
-    """How many of the questions people keep asking a pass decided one way."""
+    """How many of its questions a pass decided one way: the questions people keep
+    asking, and the namespace's open missing-knowledge reports."""
 
     # `draftable` for a question a shared document could answer and the pass did not
-    # take up, else why not: `gaps_off` or `capture_off`, which hold for every question
-    # of the pass; `gap_ineligible`; `older_misses`, in a namespace with a mirrored
-    # source, for a question enough people asked but too few through a search that is
-    # counted there; `erasure`, `definition_draft_exists`, `already_drafted`,
-    # `drafted_other_wording`, `no_evidence` or `sensitive_passage`. For a question the
-    # pass took up to draft an
+    # take up, else why not: `gaps_off` or `capture_off`, which hold for every repeated
+    # question of the pass and for no report; `gap_ineligible`; `older_misses`, in a
+    # namespace with a mirrored source, for a question enough people asked but too few
+    # through a search that is counted there; `erasure`, `definition_draft_exists`,
+    # `already_drafted`, `drafted_other_wording`, `no_evidence`, `sensitive_passage`,
+    # or `sensitive_report` for a report whose text reads as sensitive. For a question
+    # the pass took up to draft an
     # answer to: `drafted`; `unchanged`, `answer_none`, `invalid_output`,
     # `sensitive_value`, `unquoted_link`, `quote_not_found`, `duplicate_of_fact`,
     # `blacklisted`, `key_holds_fact`, `pinned_conflict` or `write_refused`, which hold
     # until the passages change; `model_error`, `timeout`, `over_cap`, `time_bound`,
-    # `store_busy` or `draft_cap`, after which the next pass takes it up again.
+    # `store_busy` or `draft_cap`, after which the next pass takes it up again;
+    # `report_closed` for a report that was no longer open when its draft was to be
+    # stored.
     code: str
     # The code in words, the same on every surface.
     title: str

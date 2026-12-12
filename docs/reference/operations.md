@@ -625,7 +625,7 @@ Fields for every `memory` op: [operations/memory.md](operations/memory.md).
 | [`memory.record.query`](operations/memory.md#memoryrecordquery) | Typed records of one schema by field filters and predicates, as of a time. | viewer | read | yes |  |
 | [`memory.record.write`](operations/memory.md#memoryrecordwrite) | Write one typed record (schema name + fields, optional validity window); a newer record for the same key supersedes the old. | writer | write | yes | yes |
 | [`memory.redact`](operations/memory.md#memoryredact) | Scrub the value of a historical memory row, preserving its audit entry. | admin | idempotent | no | yes |
-| [`memory.reindex`](operations/memory.md#memoryreindex) | Re-embed a namespace's memories whose vectors were made by another embedding model (or all of them with `force`). | admin | idempotent | no | yes |
+| [`memory.reindex`](operations/memory.md#memoryreindex) | Re-embed a namespace's memories with no vector of the current embedding model (another model's, or a stub waiting or marked failed), or all of them with `force`, a page a call. | admin | idempotent | no | yes |
 | [`memory.reject`](operations/memory.md#memoryreject) | Mark a memory as explicitly rejected (extractor / user review decided the candidate fact is wrong), so it isn't re-extracted. | writer | idempotent | no | yes |
 | [`memory.related`](operations/memory.md#memoryrelated) | Find memories sharing entities with the source memory. | viewer | read | no |  |
 | [`memory.resolve_orphan_duplicates`](operations/memory.md#memoryresolve_orphan_duplicates) | Scan (org, namespace) for orphaned duplicate rows and re-activate them. | writer | idempotent | yes | yes |

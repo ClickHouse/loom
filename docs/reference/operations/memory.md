@@ -2108,7 +2108,7 @@ Scrub the value of a historical memory row, preserving its audit entry.
 
 ## `memory.reindex`
 
-Re-embed a namespace's memories whose vectors were made by another embedding model (or all of them with `force`).
+Re-embed a namespace's memories with no vector of the current embedding model (another model's, or a stub waiting or marked failed), or all of them with `force`, a page a call.
 
 `POST /v1/memory.reindex` · MCP `loom_memory_reindex` · role `admin` · idempotent · audited · not listed under the MCP `all` toolset
 
@@ -2118,11 +2118,14 @@ Re-embed a namespace's memories whose vectors were made by another embedding mod
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `limit` | `int` | `200` | Max rows per call (bounded to avoid spiking the embedder / holding CH locks). |
 | `force` | `bool` | `False` | Also re-embed rows already matching the current model (force a clean rebuild). |
+| `cursor` | `str \| None` | `None` | The previous call's next_cursor, to go on below the memories it read; omit to start at the newest memory. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `processed` | `int` | Rows re-embedded in this call; call again until it is below `limit`. |
-| `skipped_already_current` | `int` | Always 0: rows already on the current model are not read unless `force`. |
+| `processed` | `int` | Rows re-embedded in this call. |
+| `left_out` | `int` | Rows read but left as they were: their text is too long for the embedding model by Loom's count, or the provider refused it with a 400, 413 or 422. |
+| `next_cursor` | `str \| None` | Pass as cursor to go on; null once the namespace was read to its oldest memory. |
+| `skipped_already_current` | `int` | Always 0: rows with a vector of the current model are not read unless `force`. |
 | `target_model` | `str` | The embedding model the rows were re-embedded under (the current one). |
 | `target_dim` | `int` | The vector dimension of that model. |
 
@@ -2696,8 +2699,8 @@ Return memories about an entity (or matching a tag filter) in strict temporal or
 | `entity` | `str` | `''` | Only memories tagged with this entity, in any spelling a stored node can have for it (`repo` for `repos`); empty = no filter. |
 | `tags` | `list[str]` | *(computed)* | Only memories carrying at least one of these tags; empty = no filter. |
 | `memory_key_prefix` | `str` | `''` | Only memories whose key starts with this; empty = no filter. |
-| `since` | `datetime \| None` | `None` | Inclusive lower bound on the sort key; `None` = unbounded. |
-| `until` | `datetime \| None` | `None` | Inclusive upper bound on the sort key; `None` = unbounded. |
+| `since` | `datetime \| None` | `None` | Inclusive lower bound on each event's time (`valid_at`, else when it was written; an undated fact that ended before it was written, its `valid_to`); `None` = unbounded. |
+| `until` | `datetime \| None` | `None` | Inclusive upper bound on the same time; `None` = unbounded. |
 | `top_k` | `int` | `50` | At most this many events; `total_matching` counts them all. |
 | `order` | `Literal['desc', 'asc']` | `'desc'` | `desc` returns newest first, `asc` oldest first. |
 

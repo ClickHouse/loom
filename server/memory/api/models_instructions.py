@@ -24,6 +24,7 @@ from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, Field, StringConstraints, model_validator
 
+from server.memory.api.models_common import IdentityName
 from server.memory.domain.instruction_lines import parse_marker
 
 MARKER_PATTERN = r"^loom:[0-9a-f]{12}\.[0-9a-f]{8}$"
@@ -71,7 +72,7 @@ class InstructionsPlanInput(BaseModel):
     # Only count the rules a plan would add (scanned.addable), with no edit.
     count_only: bool = False
     # Identity-tuple convention; a token pinned to one user plans that user's memories.
-    user_id: str = "-"
+    user_id: IdentityName = "-"
 
 
 class InstructionLine(BaseModel):

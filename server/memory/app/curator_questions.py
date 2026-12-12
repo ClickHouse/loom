@@ -1,9 +1,11 @@
-"""The question walk of an `assist` pass: which of the questions people keep asking a
-shared document could answer.
+"""The question walk of an `assist` pass: which of the questions people keep asking,
+and of the namespace's open missing-knowledge reports, a shared document could answer.
 
-After the model step, the pass takes the most asked gaps of the namespace's latest gap
-build and decides each by code alone. The steps run in one order, and the first that
-ends a question gives it its code:
+After the model step, the pass takes up to `REPORT_QUESTIONS_A_PASS` open
+missing-knowledge reports, oldest filed first, then the most asked gaps of the
+namespace's latest gap build for the places left of `QUESTIONS_A_PASS`, and decides
+each by code alone. A gap's steps run in one order, and the first that ends a question
+gives it its code:
 
 1. the gap may still be drafted from, by the check `knowledge.gaps.draft` makes
    (`gap_drafts.eligibility`);
@@ -14,8 +16,15 @@ ends a question gives it its code:
    keeps a search from being recorded as a gap, and one that does not read as `high`.
 
 A question no step ended is `draftable`. With knowledge gaps off or a namespace that
-keeps no query text, no step runs and every question is counted under that reason. A
-prerequisite that cannot be read is not met.
+keeps no query text, no step runs for a gap and every gap is counted under that reason.
+A prerequisite that cannot be read is not met.
+
+A report is a question its writer filed on purpose, so neither of those two reasons
+stops it and no asker is counted. Its steps: the whole text must not read as `high`
+(`sensitive_report`, and nothing of it is sent anywhere); no drafted answer claims the
+report and no fact is stored under its draft key; then step 4, searched with the text
+cut to `REPORT_QUESTION_CHARS`. A report read that fails is noted and gives no report
+question: the pass keeps its gaps.
 
 In a namespace with an active mirrored source, step 1 counts a person only through a
 miss recorded under the rule that a search of a mirror records none
@@ -33,7 +42,7 @@ of the namespace's daily cost cap once, before its first question, and decides n
 while the calls are off or the share is spent.
 
 The pass row holds a count per code and, of each question, a keyed hash and its code:
-no question, no key and no passage (docs/architecture/curator.md).
+no question, no key, no report id and no passage (docs/architecture/curator.md).
 """
 
 from __future__ import annotations
@@ -43,12 +52,13 @@ import hmac
 import time
 from collections.abc import Awaitable
 from dataclasses import dataclass, field
+from datetime import UTC, date, datetime
 from typing import Any
 
 import server.memory.store as memory_repo
 from server.core.ch import set_query_tag
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
-from server.knowledge.app import gap_drafts, knowledge_search
+from server.knowledge.app import gap_drafts, knowledge_search, report_questions
 from server.knowledge.app.gap_drafts import BuiltGap
 from server.knowledge.domain.gaps import gap_id as gap_id_of
 from server.llm import customer
@@ -56,7 +66,7 @@ from server.memory.app import curator_gates as gates
 from server.memory.app import definition_drafts
 from server.memory.domain import curator as codes
 from server.memory.domain.definitions import CURATOR_DRAFT_KIND
-from server.memory.domain.sensitivity import without_high
+from server.memory.domain.sensitivity import reads_high, without_high
 from server.memory.store import curator as store
 from server.observability import cost_accumulator
 from server.settings import settings
@@ -68,20 +78,42 @@ from server.workers.cost_event import emit_worker_cost_event_for
 _DEFINITION_KIND = "knowledge_gap"
 
 
+@dataclass(frozen=True, slots=True)
+class Question:
+    """One question of a pass: a gap people keep asking, or an open missing-knowledge
+    report."""
+
+    # What the draft's candidate names as its source: the gap's id, or `report:` and
+    # the report's id (`codes.report_source`).
+    source_id: str
+    # What the search and the model are asked: the gap's head, or the report's text cut
+    # to `REPORT_QUESTION_CHARS`.
+    text: str
+    # The key a drafted answer is stored under.
+    key: str
+    # What the pass row holds of the question.
+    hash: str
+    # The report the question is; '' for a gap.
+    report_id: str = ""
+    # The gap the question is; None for a report.
+    gap: BuiltGap | None = None
+
+
 @dataclass(slots=True)
 class Walk:
     """What the walk of one pass decided, as the pass row stores it."""
 
-    # Each question as (the keyed hash the row holds of it, its code), most asked first.
+    # Each question as (the keyed hash the row holds of it, its code): the reports,
+    # oldest filed first, then the gaps, most asked first.
     decided: list[tuple[str, str]] = field(default_factory=list)
     # How a walk that did not reach its last question ended: `time_bound` or
     # `mode_changed`; '' for one that decided every question.
     ended: str = ""
     # When the gap build the questions come from was written, in epoch seconds.
     built_s: int = 0
-    # Each `draftable` question, most asked first, with the passages it was decided on:
-    # what the draft step works from. The row stores neither.
-    draftable: list[tuple[BuiltGap, list[Any]]] = field(default_factory=list)
+    # Each `draftable` question, in the order of `decided`, with the passages it was
+    # decided on: what the draft step works from. The row stores neither.
+    draftable: list[tuple[Question, list[Any]]] = field(default_factory=list)
     # By question hash, the keyed hash of the material the draft step decided the
     # question on (`curator_drafts.material_hash`).
     shown: dict[str, str] = field(default_factory=dict)
@@ -131,6 +163,34 @@ def question_hash(gap_id: str) -> str:
     return keyed(b"curator-question", gap_id)[:12]
 
 
+def report_draft_key(report_id: str) -> str:
+    """The report's draft key: 12 hex digits of a hash of its id, keyed under a label
+    no gap's key uses, so a report and a gap never share a key."""
+    return codes.REPORT_DRAFT_KEY_PREFIX + keyed(b"curator-report-draft-key", report_id)[:12]
+
+
+def report_question_hash(report_id: str) -> str:
+    """What a pass row holds of a report: 12 hex digits of a hash of its id, keyed under
+    a label of its own, so the row names neither the report nor its draft key."""
+    return keyed(b"curator-report-question", report_id)[:12]
+
+
+def of_gap(gap: BuiltGap) -> Question:
+    """The question a gap is."""
+    return Question(gap.gap_id, gap.head, draft_key(gap.gap_id), question_hash(gap.gap_id), gap=gap)
+
+
+def of_report(report: report_questions.ReportQuestion) -> Question:
+    """The question a report is: its text cut to `REPORT_QUESTION_CHARS`."""
+    return Question(
+        codes.report_source(report.report_id),
+        report.problem[: codes.REPORT_QUESTION_CHARS],
+        report_draft_key(report.report_id),
+        report_question_hash(report.report_id),
+        report_id=report.report_id,
+    )
+
+
 async def _holds(read: Awaitable[object]) -> bool:
     """Whether a prerequisite's read answers that it is met; one that raises is not."""
     try:
@@ -141,8 +201,8 @@ async def _holds(read: Awaitable[object]) -> bool:
 
 
 async def _stopped(org: str, namespace: str) -> str:
-    """The reason no question of the namespace is decided, the first that holds; ''
-    when the walk may decide them."""
+    """The reason no repeated question of the namespace is decided, the first that
+    holds; '' when the walk may decide them. A report is stopped by neither."""
     if not await _holds(gates.gaps_on(org, namespace)):
         return codes.QUESTION_GAPS_OFF
     if not await _holds(gates.capture_on(org, namespace)):
@@ -188,35 +248,42 @@ async def eligibility(
     return _ELIGIBILITY.get(code, codes.QUESTION_GAP_INELIGIBLE)
 
 
-async def _claimed(org: str, namespace: str, gap: BuiltGap) -> str:
-    """Steps 2 and 3: the code of the claim that keeps the question from a draft, ''
-    for none. A drafted answer claims its question in any status, since a decided
-    candidate is the record of the decision, and so does a fact under the draft key,
-    deleted or not: an accepted draft whose candidate was erased is not drafted again."""
-    if await definition_drafts.already_claimed(org, namespace, _DEFINITION_KIND, gap.gap_id):
-        return codes.QUESTION_DEFINITION_DRAFT_EXISTS
-    kind = CURATOR_DRAFT_KIND
-    if await definition_drafts.already_claimed(org, namespace, kind, gap.gap_id):
-        return codes.QUESTION_ALREADY_DRAFTED
+async def _drafted(org: str, namespace: str, source_id: str, key: str) -> bool:
+    """Whether a drafted answer claims the gap or the report `source_id` names, or a
+    fact is stored under its draft key. A drafted answer claims its question in any
+    status, since a decided candidate is the record of the decision, and so does a fact
+    under the draft key, deleted or not: an accepted draft whose candidate was erased is
+    not drafted again."""
+    if await definition_drafts.already_claimed(org, namespace, CURATOR_DRAFT_KIND, source_id):
+        return True
     # The identity a promotion writes the fact under (`curator_draft_review.fact`).
     stored = await memory_repo.get_by_key(
         memory_repo.Identity(org=org, namespace=namespace, agent=PASS_AGENT),
-        draft_key(gap.gap_id),
+        key,
         scope=WHOLE_NAMESPACE,
         fresh=True,
         strong=True,
         include_tombstoned=True,
     )
-    if stored is not None:
+    return stored is not None
+
+
+async def _claimed(org: str, namespace: str, gap: BuiltGap) -> str:
+    """Steps 2 and 3: the code of the claim that keeps the question from a draft, ''
+    for none: a definition draft of the gap, a drafted answer to it or a fact under its
+    draft key (`_drafted`), or a drafted answer to another wording of the gap."""
+    if await definition_drafts.already_claimed(org, namespace, _DEFINITION_KIND, gap.gap_id):
+        return codes.QUESTION_DEFINITION_DRAFT_EXISTS
+    if await _drafted(org, namespace, gap.gap_id, draft_key(gap.gap_id)):
         return codes.QUESTION_ALREADY_DRAFTED
     for sample in gap.samples:
         other = gap_id_of(org, namespace, sample)
-        if await definition_drafts.already_claimed(org, namespace, kind, other):
+        if await definition_drafts.already_claimed(org, namespace, CURATOR_DRAFT_KIND, other):
             return codes.QUESTION_DRAFTED_OTHER_WORDING
     return ""
 
 
-async def _evidence(org: str, namespace: str, gap: BuiltGap) -> tuple[str, list[Any]]:
+async def _evidence(org: str, namespace: str, text: str) -> tuple[str, list[Any]]:
     """Step 4: the code of a question the namespace's shared documents do not answer,
     or '' and the passages that answer it and do not read as `high`. The search is a
     call made for the org: its model-call switch applies to the embedding, and the
@@ -226,7 +293,7 @@ async def _evidence(org: str, namespace: str, gap: BuiltGap) -> tuple[str, list[
     try:
         with customer.for_org(org, namespace=namespace):
             passages = await knowledge_search.shared_passages(
-                org, namespace, gap.head, codes.PASSAGES_A_QUESTION
+                org, namespace, text, codes.PASSAGES_A_QUESTION
             )
     finally:
         emit_worker_cost_event_for(
@@ -245,44 +312,73 @@ async def _evidence(org: str, namespace: str, gap: BuiltGap) -> tuple[str, list[
 
 
 async def _question(
-    org: str, namespace: str, gap: BuiltGap, walked: Walk, shared: bool
+    org: str, namespace: str, question: Question, walked: Walk, shared: bool
 ) -> tuple[str, list[Any]]:
     """One question's code: that of the first step that ends it, else `draftable`
     with the passages that answer it. `shared` is whether the namespace holds a shared
-    document at all; without one no search is made."""
-    code = await eligibility(
-        org, namespace, gap, walked.built_s, marked_only=walked.marked_only
-    ) or await _claimed(org, namespace, gap)
+    document at all; without one no search is made. A report is claimed only by a
+    drafted answer to it or a fact under its key: no asker is counted for it."""
+    if question.gap is None:
+        code = (
+            codes.QUESTION_ALREADY_DRAFTED
+            if await _drafted(org, namespace, question.source_id, question.key)
+            else ""
+        )
+    else:
+        code = await eligibility(
+            org, namespace, question.gap, walked.built_s, marked_only=walked.marked_only
+        ) or await _claimed(org, namespace, question.gap)
     if code:
         return code, []
     if not shared:
         return codes.QUESTION_NO_EVIDENCE, []
-    code, passages = await _evidence(org, namespace, gap)
+    code, passages = await _evidence(org, namespace, question.text)
     return code or codes.QUESTION_DRAFTABLE, passages
 
 
-async def walk(org: str, namespace: str, began: float) -> Walk | None:
-    """The walk of the pass that began at `began` (monotonic): the namespace's most
-    asked gaps, each decided in turn. None when no question can be decided: the org's
-    model calls are off or the curator's share of the cap is spent, so none could be
-    searched for. A walk that reaches the pass's time bound, or finds the namespace's
-    mode no longer `assist`, keeps the questions it decided and says how it ended."""
+async def _reports(org: str, namespace: str, day: date) -> list[report_questions.ReportQuestion]:
+    """The pass's report questions; none when the read fails, so the pass keeps its
+    gaps."""
+    try:
+        return await report_questions.open_missing_questions(
+            org, namespace, day, codes.REPORT_QUESTIONS_A_PASS
+        )
+    except Exception as e:  # noqa: BLE001 — a failed report read must not lose the gap questions
+        pass_context.note_failure(e, "reports")
+        return []
+
+
+async def walk(org: str, namespace: str, began: float, day: date | None = None) -> Walk | None:
+    """The walk of the pass that began at `began` (monotonic): the namespace's open
+    missing-knowledge reports of `day`'s window, oldest filed first, then its most
+    asked gaps, each decided in turn. `day` is the UTC date of the call unless given.
+    None when no question can be decided: the org's model calls are off or the
+    curator's share of the cap is spent, so none could be searched for. A walk that
+    reaches the pass's time bound, or finds the namespace's mode no longer `assist`,
+    keeps the questions it decided and says how it ended."""
     set_query_tag(gates.OPERATION)
-    built_s, built = await gap_drafts.most_asked(org, namespace, codes.QUESTIONS_A_PASS)
+    reports = await _reports(org, namespace, day or datetime.now(UTC).date())
+    built_s, built = await gap_drafts.most_asked(
+        org, namespace, codes.QUESTIONS_A_PASS - len(reports)
+    )
     walked = Walk(built_s=built_s)
-    if not built:
-        return walked
-    stopped = await _stopped(org, namespace)
-    if stopped:
-        walked.decided = [(question_hash(gap.gap_id), stopped) for gap in built]
+    stopped = await _stopped(org, namespace) if built else ""
+    # A stopped gap is decided without a read, after the reports.
+    left = [(question_hash(gap.gap_id), stopped) for gap in built] if stopped else []
+    gaps = [] if stopped else built
+    if not reports and not gaps:
+        walked.decided = left
         return walked
     if not await _holds(gates.model_on(org, namespace)):
         return None
     if not await _holds(gates.under_cap(org, namespace)):
         return None
     shared = await _holds(gates.shared_documents(org, namespace))
-    walked.marked_only = await _mirrored(org, namespace)
-    for gap in built:
+    walked.marked_only = bool(gaps) and await _mirrored(org, namespace)
+    # Each report with whether its whole text reads as `high`, read before the cut.
+    todo = [(of_report(report), reads_high(report.problem)) for report in reports]
+    todo += [(of_gap(gap), False) for gap in gaps]
+    for question, sensitive in todo:
         pass_context.check_stop()
         if time.monotonic() - began >= codes.PASS_SECONDS:
             walked.ended = codes.OUTCOME_TIME_BOUND
@@ -290,8 +386,13 @@ async def walk(org: str, namespace: str, began: float) -> Walk | None:
         if await store.pass_mode(org, namespace) != codes.MODE_ASSIST:
             walked.ended = codes.OUTCOME_MODE_CHANGED
             break
-        code, passages = await _question(org, namespace, gap, walked, shared)
-        walked.decided.append((question_hash(gap.gap_id), code))
+        code, passages = (
+            (codes.QUESTION_SENSITIVE_REPORT, [])
+            if sensitive
+            else await _question(org, namespace, question, walked, shared)
+        )
+        walked.decided.append((question.hash, code))
         if code == codes.QUESTION_DRAFTABLE:
-            walked.draftable.append((gap, passages))
+            walked.draftable.append((question, passages))
+    walked.decided += left
     return walked

@@ -165,7 +165,7 @@ def _shell_words(argv: list[str]) -> str:
 
 
 # Claude Code expands `${VAR}` in an HTTP server's headers at launch, from its
-# own environment including ~/.claude/settings.json `env` (verified on 2.1.283),
+# own environment including its settings.json `env` (verified on 2.1.283),
 # which `_install_claude_code_capture` fills with LOOM_API_KEY. So the header it
 # stores names the variable and the token never rides `claude mcp add`'s argv
 # (visible in `ps`) or a printed command line.
@@ -210,11 +210,9 @@ def _plugin_mounts_the_server(force: bool) -> bool:
     Code already mounts the server from the plugin's `.mcp.json`; a
     user-scope entry on top lists every tool twice and its copy carries no
     code scope. Skip it (and say why) unless --force."""
-    from pathlib import Path
-
     from server.cli.doctor_client import claude_plugin_installed
 
-    if force or not claude_plugin_installed(Path.home()):
+    if force or not claude_plugin_installed(Path.home(), env=os.environ):
         return False
     print(
         "claude-code: the loom plugin is installed and mounts the server itself — not "
@@ -264,7 +262,7 @@ def _install_claude_code_mcp(
     print("    " + _json.dumps(block, indent=2).replace("\n", "\n    "))
     print(
         f"  Claude Code reads the token from ${_CLAUDE_CODE_TOKEN_ENV} at launch "
-        "(`loom install` writes it into ~/.claude/settings.json `env`)."
+        "(`loom install` writes it into the `env` of its settings.json)."
     )
     return ok
 
@@ -603,7 +601,7 @@ def _install_claude_code_capture(
     server_url: str, token: str, *, dry_run: bool, record_sessions: bool | None = None
 ) -> bool:
     """Configure the Claude Code capture *plugin* (conversation hooks) by
-    writing LOOM_BASE_URL + LOOM_API_KEY into ~/.claude/settings.json's `env`,
+    writing LOOM_BASE_URL + LOOM_API_KEY into Claude Code's settings.json `env`,
     which the plugin's hooks inherit. The MCP entry written above is the separate
     tools surface; this is what turns on background conversation capture. The
     plugin itself installs via `claude plugin install` (this CLI can't run it), so
@@ -618,9 +616,9 @@ def _install_claude_code_capture(
     the printed line is changed."""
     import json as _json
 
-    from server.cli.doctor_client import plugin_endpoint
+    from server.cli.doctor_client import claude_dir, plugin_endpoint
 
-    path = Path(os.path.expanduser("~/.claude/settings.json"))
+    path = claude_dir(Path(os.path.expanduser("~")), os.environ) / "settings.json"
     existing: dict[str, Any] = {}
     if path.exists():
         try:

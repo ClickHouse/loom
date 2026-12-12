@@ -87,6 +87,7 @@ async def list_page(
     scope_where: str,
     scope_params: dict[str, Any],
     event_type: str | None = None,
+    actors: list[str] | None = None,
     since: datetime | None = None,
     before: tuple[datetime, str, str | None] | None = None,
     write: tuple[datetime, str] | None = None,
@@ -95,7 +96,8 @@ async def list_page(
 ) -> list[AuditRow]:
     """One page of an org's events, newest first: at most `limit` rows
     inside the caller-visible `scope_where` (built by the handler's
-    visibility decision), strictly older than the keyset `before` =
+    visibility decision), whose actor is exactly one of `actors` when
+    given, strictly older than the keyset `before` =
     (ts, request_id, row_hash) of the previous page's last row. Two rows can share
     a millisecond and a request id (one write's several audit rows), so the per-row
     hash breaks the tie; a cursor without the hash (row_hash None) keysets on
@@ -107,6 +109,10 @@ async def list_page(
     if event_type is not None:
         where += " AND event_type = {et:String}"
         params["et"] = event_type
+    if actors is not None:
+        # ANDed with the scope: it narrows what the caller reads and widens nothing.
+        where += " AND actor IN {actors:Array(String)}"
+        params["actors"] = list(actors)
     if since is not None:
         # clickhouse-connect binds naive datetimes as client-local; pin UTC.
         where += " AND ts >= {since:DateTime64(3)}"

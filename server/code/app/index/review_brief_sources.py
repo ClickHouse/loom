@@ -5,12 +5,14 @@ brief states."""
 from __future__ import annotations
 
 import logging
+import math
 import re
 import time
 from collections.abc import Callable
 from typing import Any
 
 from server.code.app.index.review_brief import FAILED, NOT_BOUND, RESTRICTED, SERVED
+from server.core.ttl_cache import TtlCache
 from server.observability import degradations
 from server.settings import settings
 
@@ -24,8 +26,11 @@ LEDGER_ABSENT = "absent"
 # Candidates one first-parent grep may return: `--grep` matches the whole
 # message, so a merge whose BODY cites `(#N)` can precede the merge OF #N.
 _MIRROR_LOG_CANDIDATES = 8
-_MIRROR_CACHE_MAX = 4096
-_mirror_cache: dict[tuple[str, str, int], tuple[float, dict[str, Any] | None]] = {}
+# (mirror, branch, PR) -> (read at, the merge's facts or None): a hit forever, a miss for
+# `code_review_brief_mirror_miss_ttl_s` (live, so a reader checks a miss's age too).
+_mirror_cache: TtlCache[tuple[str, str, int], tuple[float, dict[str, Any] | None]] = TtlCache(
+    math.inf, name="code.mirror_pr_facts", maxsize=4096
+)
 _MERGE_SUBJECT_RE = re.compile(r"^Merge pull request #\d+ from \S+\s*$")
 
 
@@ -105,9 +110,8 @@ async def mirror_merge_facts(
             if pr_number_of(subject) == n:
                 facts = await _commit_facts(git_dir, sha, subject, body)
                 break
-    if len(_mirror_cache) >= _MIRROR_CACHE_MAX:
-        _mirror_cache.pop(next(iter(_mirror_cache)))
-    _mirror_cache[key] = (now(), facts)
+    miss_ttl = settings.code_review_brief_mirror_miss_ttl_s if facts is None else None
+    _mirror_cache.put(key, (now(), facts), ttl_s=miss_ttl)
     return facts
 
 

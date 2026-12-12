@@ -2,7 +2,8 @@
 in each namespace whose mode is not `off`, count what `curator.status` reports, store
 the namespace's finding counts and record the pass as one run ledger row; in `assist`
 mode, also ask a model whether each pending proposal fits the namespace's guide, decide
-which of the questions people keep asking a shared document could answer, and draft an
+which of the questions people keep asking, and of the namespace's open
+missing-knowledge reports, a shared document could answer, and draft an
 answer to those as candidates for an administrator's review; and at every tick, before
 its passes, serve the requests for a model's opinion on chosen proposals that wait in
 the ledger.
@@ -19,7 +20,7 @@ fact. It runs the namespace's usage report, integrity report and worklist and st
 the count of each rule, one row a namespace and UTC day, once every live replica has
 the migration that adds that table; it stores no finding. In `assist` mode its row
 also holds the model's answers (`curator_opinions`) and
-a count of the repeated questions by what was found of each (`curator_questions`,
+a count of the pass's questions by what was found of each (`curator_questions`,
 `curator_drafts`); in any other mode it calls no model. A tick does nothing until every
 live replica has the migration that adds the mode. It then takes the namespaces whose
 newest pass started

@@ -16,7 +16,8 @@ counts: "served on 5 of 7 days to 4 readers in 9 sessions"; it says the days alo
 the readers were not counted, and the pin line then says that facts read by many
 readers are not listed. For a namespace
 in `assist` mode it also prints what the model work of the
-newest pass did, how many of the questions people keep asking it drafted an answer to,
+newest pass did, how many of its questions (the questions people keep asking and the
+open missing-knowledge reports) it drafted an answer to,
 how many a shared document could answer and why not the others, in a namespace with a
 mirrored document source which searches count there and how many questions wait for
 searches recorded before that rule to expire, what the curator spent
@@ -27,7 +28,8 @@ the text or the guide changed since the model read them, and the key; one line f
 namespace's newest request for opinions, in any mode: its id, its state, how many of
 the proposals it names were answered and what its calls cost; and one line per
 drafted answer that waits for review: its key, whether
-its question is still kept and whether its quotes stand in the document it cites. The
+its question is still kept, or the id of the missing-knowledge report it answers, and
+whether its quotes stand in the document it cites. The
 last lines count the items under stewardship that wait, by state,
 and say which task inbox receives the weekly reminder, or that reminders are off or not
 posted, with the week and the status of the newest reminder. No fact's value, no
@@ -133,14 +135,15 @@ _MODE_DOC = """Set whether the curator's scheduled pass reads a namespace.
 
 `findings` lets the pass report what `loom curator status` reports; it calls no model.
 `assist` does the same, then asks a model whether each pending proposal fits the
-namespace's guide, and to draft an answer to a question people keep asking from a
-shared document that answers it. In this mode the curator sends content of this
-namespace to the deployment's model provider:
+namespace's guide, and to draft an answer to a question people keep asking, or to an
+open missing-knowledge report, from a shared document that answers it. In this mode
+the curator sends content of this namespace to the deployment's model provider:
 
   - the namespace's guide;
   - the text of each pending proposal of its shared scope that is not marked `high`,
     cut to 2,000 characters;
   - the questions people keep asking that no search answered;
+  - the text of open missing-knowledge reports, cut to 600 characters;
   - the passages of its shared documents that answer them.
 
 The model's answer is an opinion for the reviewer: it accepts and rejects nothing. An
@@ -472,6 +475,7 @@ _NEEDED_FOR = {
     "pass": "a pass",
     "opinions": "model opinions",
     "drafts": "a draftable question",
+    "repeated_questions": "a draft from a repeated question",
 }
 _CHANGED_BY = {
     "operator": "an operator",
@@ -697,9 +701,10 @@ def _request(section: Mapping[str, Any]) -> list[str]:
 
 def _drafts(section: Mapping[str, Any]) -> list[str]:
     """The drafted answers that wait for review, against the most that may: one line a
-    draft with its key, whether its question is still kept and the verdict of the quote
-    check, with the reason of one that is not `found`. A namespace with none prints no
-    line. The question and the passage are left to `--json`."""
+    draft with its key, whether its question is still kept, or the report it answers,
+    and the verdict of the quote check, with the reason of one that is not `found`. A
+    namespace with none prints no line. The question and the passage are left to
+    `--json`."""
     items = [i for i in section.get("items") or [] if isinstance(i, Mapping)]
     waiting = _count(section.get("open"))
     if not waiting and not items:
@@ -709,9 +714,13 @@ def _drafts(section: Mapping[str, Any]) -> list[str]:
         evidence = item.get("evidence")
         checked = evidence if isinstance(evidence, Mapping) else {}
         reason = f" ({_line(checked['reason'])})" if checked.get("reason") else ""
+        asked = (
+            f"report {_line(item['report_id'])}"
+            if item.get("report_id")
+            else f"question {_line(item.get('question_state') or 'unknown')}"
+        )
         out.append(
-            f"  {_line(item.get('memory_key'))}: question "
-            f"{_line(item.get('question_state') or 'unknown')}, evidence "
+            f"  {_line(item.get('memory_key'))}: {asked}, evidence "
             f"{_line(checked.get('verdict') or 'unchecked')}{reason}"
         )
     return out

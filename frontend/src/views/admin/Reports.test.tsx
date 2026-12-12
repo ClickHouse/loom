@@ -9,7 +9,12 @@ import { useStore } from "../../lib/state";
 import { axeViolations } from "../../test/axe";
 import { ReportsPanel } from "./Reports";
 
-vi.mock("../../api/reports", () => ({ listReports: vi.fn(), getReport: vi.fn(), submitReport: vi.fn() }));
+vi.mock("../../api/reports", () => ({
+  listReports: vi.fn(),
+  foldReports: vi.fn(),
+  getReport: vi.fn(),
+  submitReport: vi.fn(),
+}));
 vi.mock("../../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api")>()),
   listMine: vi.fn(async () => []),

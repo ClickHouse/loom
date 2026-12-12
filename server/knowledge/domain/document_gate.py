@@ -70,6 +70,25 @@ class HeldDocument:
         return out
 
 
+def held_record(entry: HeldDocument, *, revision: str) -> dict[str, Any]:
+    """What a source's sync state records of a text a required suite holds: the
+    upstream revision it was held at ('' where nothing reads one), the address and the
+    hash results are recorded under, the suite, its revision and what its results say.
+    One mapping for every kind of source: a source's status reads these keys
+    (`server.knowledge.domain.sources.sync_of`)."""
+    return {
+        "revision": revision,
+        "source_uri": entry.source_uri,
+        "content_sha256": entry.content_sha256,
+        "suite": entry.suite,
+        "suite_revision": entry.revision,
+        "state": entry.state,
+        "passed": entry.passed,
+        "failed": entry.failed,
+        "unavailable": entry.unavailable,
+    }
+
+
 @dataclass(frozen=True)
 class DocumentAdmission:
     """One read of the required suites for the texts a write would store in one

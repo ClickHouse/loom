@@ -233,6 +233,7 @@ from server.memory.store.sql import (
     read_your_writes_enabled,
 )
 from server.memory.store.sweeps import (
+    ReindexPosition,
     SliceOrphans,
     find_embedding_stubs,
     find_expired_candidates,
@@ -307,6 +308,7 @@ __all__ = [
     "find_memories_to_reindex",
     "find_memories_without_embedding_rows",
     "find_orphans_in_slice",
+    "ReindexPosition",
     "SliceOrphans",
     "find_orphan_duplicates",
     "find_related_by_entities",

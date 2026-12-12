@@ -192,7 +192,7 @@ export interface CallResult<T> {
   requestId: string;
   /** `X-Schema-Version`: the wire schema the server answered with. */
   schemaVersion: string;
-  /** The `app` duration in `Server-Timing`: the server's own measure of the handler, if sent. */
+  /** The `app` duration in `Server-Timing`: the server's own measure of the request, if sent. */
   serverTimingMs: number | undefined;
   /** The `X-RateLimit-*` reading on this response, if the endpoint sends one. */
   rateLimit: RateState | undefined;

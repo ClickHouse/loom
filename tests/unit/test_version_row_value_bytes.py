@@ -245,6 +245,20 @@ def test_hydrate_takes_the_raw_value_column_on_a_select_star_read() -> None:
     assert mr.build_memory_version_row(m, version=200)["value"] == stored
 
 
+def test_hydrate_gives_json_text_for_a_json_column_the_client_decoded() -> None:
+    """Fails when `_hydrate` takes `str()` of the cell: a statement that selects
+    `value_json` bare gets a dict, and a version row built from it would carry the
+    dict's text, which the JSON column cannot parse."""
+    stored, parsed = _CASES["object"]
+    decoded = {**parsed, "whole": 1.0, "inner": {"list": [1, {"on": True}]}}
+    m = mr._hydrate(_ch_row(value=stored, value_json=decoded))
+    assert json.loads(m.value_json) == decoded
+    assert json.loads(mr.build_memory_version_row(m, version=200)["value_json"]) == decoded
+    assert mr._hydrate(_ch_row(value=stored, value_json={})).value_json == "{}"
+    assert mr._hydrate(_ch_row(value=stored)).value_json == "{}"
+    assert mr._hydrate(_ch_row(value=stored, value_json=stored)).value_json == stored
+
+
 def test_hydrate_carries_no_text_for_a_preview_page() -> None:
     m = mr._hydrate(_ch_row(value='{"a": 1', value_truncated=1))
     assert m.value_text == "" and m.value_truncated is True

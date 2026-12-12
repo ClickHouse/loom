@@ -111,7 +111,7 @@ import { hasAutoResolved } from "../../api/audit";
 import { countSkillDrafts } from "../../api/skillDrafts";
 import { listStewardship } from "../../api/stewardship";
 import { listSchemaChecks } from "../../api/schemaChecks";
-import { getReport, listReports } from "../../api/reports";
+import { getReport, listReports, type ReportDetail } from "../../api/reports";
 import { curatorStatus, type CuratorDraft } from "../../api/curator";
 import { allowBoth, listDefinitionDisputes, listDefinitions } from "../../api/definitions";
 // Loaded here, so the tab's lazy import of its panel resolves from the module cache.
@@ -3399,6 +3399,8 @@ describe("ReviewQueue: a curator draft in Learnings", () => {
     cleanup();
     vi.mocked(curatorStatus).mockReset();
     vi.mocked(curatorStatus).mockResolvedValue({});
+    vi.mocked(getReport).mockReset();
+    vi.mocked(getReport).mockResolvedValue({ found: false });
   }, 20_000);
 
   // Fails when the draft is drawn as an ordinary candidate, when its key opens nothing,
@@ -3629,5 +3631,125 @@ describe("ReviewQueue: a curator draft in Learnings", () => {
     const alert = must(unchecked.closest<HTMLElement>('[role="status"]'), "the alert");
     expect(within(alert).queryByRole("heading")).toBeNull();
     expect(within(alert).getByText("Reason: too_large")).toBeInTheDocument();
+  }, 30_000);
+
+  // A draft that answers a missing-knowledge report: its candidate names the report, and the
+  // curator's entry for it holds no question.
+  const REPORT_ID = "rep-7c1d";
+  // A report's words with markup and a link in them: they are text, shown as written.
+  const PROBLEM = 'Nothing says how long a <b>refund</b> takes. See <a href="https://example.com">here</a>.';
+  const answering = () => entry({ source_resource_id: `report:${REPORT_ID}` });
+  const reportDraft = () => drafted({ question: null, question_state: "current", report_id: REPORT_ID });
+  const filed = (over: Partial<ReportDetail> = {}) => ({
+    found: true,
+    report: {
+      report_id: REPORT_ID,
+      version: 1,
+      kind: "missing" as const,
+      state: "taken" as const,
+      reporter: "human:rin",
+      created_at: "2026-09-18T08:00:00.000Z",
+      updated_at: "2026-09-18T09:00:00.000Z",
+      problem: PROBLEM,
+      ...over,
+    },
+  });
+
+  // Fails when a report's draft shows "The question is no longer kept", when the report's
+  // words are drawn as markup, when the report is read before the review opens or for
+  // another namespace, or when Accept is offered before the words are on screen.
+  it("shows the report a draft answers", async () => {
+    let answer: (value: Awaited<ReturnType<typeof getReport>>) => void = () => {};
+    vi.mocked(getReport).mockReset();
+    vi.mocked(getReport).mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    const { user, container } = await open(reportDraft(), answering());
+    const key = await opener();
+    expect(getReport).not.toHaveBeenCalled();
+    expect(screen.queryByText("The question is no longer kept")).toBeNull();
+
+    await user.click(key);
+    await waitFor(() => expect(getReport).toHaveBeenCalledTimes(1), WAIT);
+    expect(vi.mocked(getReport).mock.calls[0].slice(0, 2)).toEqual([{ org: ORG, namespace: "ns-a" }, REPORT_ID]);
+    // While the report is read its words are not on screen, so nothing is accepted.
+    const accept = await screen.findByRole("button", { name: "Accept" }, WAIT);
+    expect(accept).toHaveAttribute("aria-disabled", "true");
+    expect(accept).toHaveAccessibleDescription("The report this draft answers has not been read.");
+    await user.click(accept);
+    expect(reviewLearning).not.toHaveBeenCalled();
+
+    await act(async () => answer(filed()));
+    const words = await screen.findByText(PROBLEM, {}, WAIT);
+    expect(words.querySelector("b, a")).toBeNull();
+    expect(screen.queryByRole("link", { name: "here" })).toBeNull();
+    expect(screen.getByText("Answers a report")).toBeInTheDocument();
+    expect(screen.getByText("Reported by human:rin")).toBeInTheDocument();
+    expect(screen.getByText("Taken")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Open the report" })).toHaveAttribute(
+      "href",
+      expect.stringContaining(`tab=reports&report=${REPORT_ID}`),
+    );
+    expect(screen.queryByText("The question is no longer kept")).toBeNull();
+    expect(screen.queryByText("Question")).toBeNull();
+    expect(await axeViolations(container)).toEqual([]);
+    // With the words on screen Accept sends the hash the list served.
+    await waitFor(
+      () => expect(screen.getByRole("button", { name: "Accept" })).not.toHaveAttribute("aria-disabled"),
+      WAIT,
+    );
+    await user.click(screen.getByRole("button", { name: "Accept" }));
+    await waitFor(() => expect(reviewLearning).toHaveBeenCalledTimes(1), WAIT);
+    expect(vi.mocked(reviewLearning).mock.calls[0].slice(1)).toEqual(["candidate-1", "promote", "", SHA]);
+  }, 30_000);
+
+  // Fails when Accept is offered for a draft whose report the server no longer holds, when
+  // the review shows a question's words for it, or when Reject is taken away with it.
+  it("says the report is gone", async () => {
+    vi.mocked(getReport).mockReset();
+    vi.mocked(getReport).mockResolvedValue({ found: false });
+    const { user } = await open(reportDraft(), answering());
+    await user.click(await opener());
+    // The block says it in the report's place; Accept's reason says it again.
+    const block = must((await screen.findByText("Answers a report", {}, WAIT)).parentElement, "the report's block");
+    expect(await within(block).findByText("The report is gone", {}, WAIT)).toBeInTheDocument();
+    expect(screen.queryByText("The question is no longer kept")).toBeNull();
+    expect(screen.queryByRole("link", { name: "Open the report" })).toBeNull();
+    const accept = screen.getByRole("button", { name: "Accept" });
+    expect(accept).toHaveAttribute("aria-disabled", "true");
+    expect(accept).toHaveAccessibleDescription("The report is gone");
+    await user.click(accept);
+    expect(reviewLearning).not.toHaveBeenCalled();
+    // A rejection needs no report: with a reason it is sent.
+    await user.type(screen.getByLabelText("Reason for the decision"), "the report was withdrawn");
+    await user.click(screen.getByRole("button", { name: "Reject" }));
+    await waitFor(() => expect(reviewLearning).toHaveBeenCalledTimes(1), WAIT);
+    expect(vi.mocked(reviewLearning).mock.calls[0].slice(1, 3)).toEqual(["candidate-1", "reject"]);
+  }, 30_000);
+
+  // Fails when a failed read of the report offers Accept, shows no Retry, or when a Retry
+  // that answers does not show the report.
+  it("keeps Accept unavailable when the report could not be read", async () => {
+    vi.mocked(getReport).mockReset();
+    vi.mocked(getReport)
+      .mockRejectedValueOnce(new ApiError({ status: 503, message: "down" }))
+      .mockResolvedValue(filed());
+    const { user } = await open(reportDraft(), answering());
+    await user.click(await opener());
+    const retry = await screen.findByRole("button", { name: "Retry" }, WAIT);
+    expect(screen.getByText(/Couldn't load the report/)).toBeInTheDocument();
+    expect(screen.queryByText(PROBLEM)).toBeNull();
+    const accept = screen.getByRole("button", { name: "Accept" });
+    expect(accept).toHaveAttribute("aria-disabled", "true");
+    expect(accept).toHaveAccessibleDescription("The report this draft answers has not been read.");
+    await user.click(accept);
+    expect(reviewLearning).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Reject" })).toBeInTheDocument();
+
+    await user.click(retry);
+    expect(await screen.findByText(PROBLEM, {}, WAIT)).toBeInTheDocument();
+    expect(getReport).toHaveBeenCalledTimes(2);
+    await waitFor(
+      () => expect(screen.getByRole("button", { name: "Accept" })).not.toHaveAttribute("aria-disabled"),
+      WAIT,
+    );
   }, 30_000);
 });

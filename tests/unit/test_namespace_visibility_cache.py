@@ -153,7 +153,7 @@ async def test_orgs_do_not_share_entries(patch_ch) -> None:
 
 @pytest.mark.asyncio
 async def test_the_cache_stays_within_its_cap(patch_ch, monkeypatch) -> None:
-    monkeypatch.setattr(nv._cache, "maxsize", 3)
+    monkeypatch.setattr(nv._cache, "_maxsize", 3)
     patch_ch(_FakeCH([{"namespace": f"n{i}", "visibility": "public"} for i in range(6)]))
     await nv.visibility_map("org", ["n0", "n1"])
     await nv.visibility_map("org", ["n2", "n3", "n4"])
@@ -164,7 +164,7 @@ async def test_the_cache_stays_within_its_cap(patch_ch, monkeypatch) -> None:
 async def test_past_its_cap_a_recent_namespace_still_answers_from_memory(
     patch_ch, monkeypatch
 ) -> None:
-    monkeypatch.setattr(nv._cache, "maxsize", 2)
+    monkeypatch.setattr(nv._cache, "_maxsize", 2)
     ch = patch_ch(_FakeCH([{"namespace": f"n{i}", "visibility": "public"} for i in range(3)]))
     for ns in ("n0", "n1", "n0", "n2"):
         await nv.visibility_map("org", [ns])

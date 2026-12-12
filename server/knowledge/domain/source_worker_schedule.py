@@ -14,6 +14,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from server.core.datetimes import as_aware_utc
+from server.knowledge.domain import source_worker_held as holds
 from server.knowledge.domain.mcp_worker_source import copied_at
 from server.knowledge.domain.sources import CUT_RATE_LIMITED, CUT_READER_BOUND
 
@@ -321,7 +322,9 @@ def ended(
     now: datetime,
 ) -> dict[str, Any]:
     """The sync state a turn's last commit leaves, from the state `detail` it read; the
-    turn was claimed at `claimed_at` on row version `version`."""
+    turn was claimed at `claimed_at` on row version `version`. A full listing that
+    completes sweeps the record of the puts a required suite holds, and revoked access
+    clears it (`source_worker_held`)."""
     state = turn_state(detail)
     own = own_request(state, claimed_at)
     was_full = claimed_full(
@@ -365,6 +368,13 @@ def ended(
         # A full listing that has not completed leaves none recorded, so every later
         # turn is full until one completes.
         after["last_full_at"] = stamp if complete else ""
+        if complete:
+            # The listing named every document: a held put it did not repeat is of a
+            # document that left the source or whose text is the stored copy's again.
+            after = holds.swept(after)
+    if status == REVOKED:
+        # The source reads no document and every copy goes: nothing it listed is held.
+        after = holds.cleared(after)
     # A turn that ended answers the request it started with, unless its listing goes on:
     # after an error the back-off, or the person the status names, decides the next turn.
     if own and (complete or error):

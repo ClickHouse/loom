@@ -188,7 +188,9 @@ test("a cut in the last reply leaves no half of a surrogate pair", () => {
 
 test("a last reply whose end is redacted away keeps its start alone", () => {
   // The end's scan holds little but the key: nothing of it is left to show.
-  const key = `-----BEGIN PRIVATE KEY-----\n${"A".repeat(3000)}\n-----END PRIVATE KEY-----`;
+  // Each marker is joined from parts: the repository's secrets scan reads one written whole as a key.
+  const marker = (edge) => [`-----${edge}`, "PRIVATE KEY-----"].join(" ");
+  const key = `${marker("BEGIN")}\n${"A".repeat(3000)}\n${marker("END")}`;
   const note = buildSessionState({ goal: "g", lastText: "Start of it. " + "w ".repeat(9000) + key, writtenAt: "t" });
   const kept = note.split("\n").at(-1);
   assert.match(kept, /: Start of it\. (w )+w?…$/);

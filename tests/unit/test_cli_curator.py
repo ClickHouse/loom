@@ -1188,7 +1188,7 @@ def test_the_mode_help_names_questions_and_documents_among_what_assist_sends(
     """Fails when `loom curator mode --help` says less of what `assist` sends than the
     pass sends: an admin who sets the mode from the terminal would consent to the guide
     and the proposals alone. The field's description and the dashboard's control list
-    the same four items after the same sentence."""
+    the same five items after the same sentence."""
     from server.identity.api.models import NamespaceRegisterInput
     from server.memory.domain import curator as codes
 
@@ -1203,6 +1203,7 @@ def test_the_mode_help_names_questions_and_documents_among_what_assist_sends(
         "the text of each pending proposal of its shared scope that is not marked `high`, "
         "cut to 2,000 characters;",
         "the questions people keep asking that no search answered;",
+        "the text of open missing-knowledge reports, cut to 600 characters;",
         "the passages of its shared documents that answer them.",
     )
     places = [listed.index(item) for item in items]
@@ -1215,6 +1216,7 @@ def test_the_mode_help_names_questions_and_documents_among_what_assist_sends(
     ).read_text(encoding="utf-8")
     for sent in (
         "the questions people keep asking that no search answered",
+        "the text of open missing-knowledge reports, cut to 600 characters",
         "passages of its shared documents that answer them",
     ):
         assert sent in described and sent in control, sent
@@ -1269,6 +1271,56 @@ DRAFTED = {
     ],
     "unavailable": "",
 }
+
+
+def test_a_draft_line_names_its_report(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the line of a draft that answers a missing-knowledge report prints a
+    question state, which says nothing of a report, or leaves out the report's id, the
+    one handle a reviewer at a terminal has to read the report."""
+    answers = {
+        **DRAFTED["items"][0],
+        "memory_key": "curator/report/7c1d0a9e44b2",
+        "question": None,
+        "report_id": "rep-7c1d\n",
+    }
+    drafts = {**DRAFTED, "items": [answers, DRAFTED["items"][1]]}
+    _wired(monkeypatch, tmp_path, _Wire({"drafts": drafts}))
+    code, out, err = _status(capsys, "--org", "acme")
+    assert (code, err) == (0, "")
+    assert out.split("\n") == [
+        "drafts: 2 of 20 waiting for review",
+        # Every served string is printed through `_line`: a line break in the id is shown
+        # escaped.
+        "  curator/report/7c1d0a9e44b2: report rep-7c1d\\n, evidence found",
+        "  curator/gap/a81c\\n04e2f6b9: question expired, evidence unchecked (superseded)",
+        "",
+    ]
+
+
+def test_a_repeated_question_prerequisite_is_said_in_words(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the prerequisites that only a draft from a repeated question needs print
+    their `needed_for` code: a report's draft needs neither, and the line is what tells an
+    operator so."""
+    setup = [
+        {
+            "code": "gaps_on",
+            "title": "Title of gaps_on",
+            "needed_for": "repeated_questions",
+            "met": False,
+            "changed_by": "operator",
+        }
+    ]
+    _wired(monkeypatch, tmp_path, _Wire({**ANSWER, **ASSIST, "setup": setup}))
+    code, out, _ = _status(capsys)
+    assert code == 0
+    assert (
+        "not met: Title of gaps_on (needed for a draft from a repeated question; "
+        "an operator can change it)"
+    ) in out.splitlines()
 
 
 def test_a_draft_value_is_printed_only_as_json(

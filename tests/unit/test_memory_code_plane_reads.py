@@ -63,7 +63,7 @@ async def test_user_file_dirs_read_only_the_callers_namespaces(
         return ["ns1"]
 
     monkeypatch.setattr("server.auth.context.resolve_my_namespaces", _mine)
-    monkeypatch.setattr(handler, "_RECENT_DIR_CACHE", {})
+    handler._RECENT_DIR_CACHE.clear()
     with acting_as(principal("viewer", org="o", namespaces=("ns1",))):
         assert await handler._user_recent_dirs("o", "u") == ["a"]
     ((sql, params),) = ch.calls
@@ -83,7 +83,7 @@ def _recent_dirs_setup(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, _CH]:
         return ["ns1"]
 
     monkeypatch.setattr("server.auth.context.resolve_my_namespaces", _mine)
-    monkeypatch.setattr(handler, "_RECENT_DIR_CACHE", {})
+    handler._RECENT_DIR_CACHE.clear()
     return handler, ch
 
 

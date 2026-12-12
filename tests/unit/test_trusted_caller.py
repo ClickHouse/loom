@@ -711,7 +711,7 @@ def test_the_memo_drops_its_least_recent_entry_past_its_bound(
         reads.append(key)
         return False
 
-    monkeypatch.setattr(authz._ENDED, "maxsize", 2)
+    monkeypatch.setattr(authz._ENDED, "_maxsize", 2)
     for name in ("a", "b", "a", "c"):
         asyncio.run(authz._remembered(("bot", name), ended))
     assert reads == ["a", "b", "c"]  # the second check of a is a hit

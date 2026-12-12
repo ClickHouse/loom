@@ -448,12 +448,13 @@ async def test_a_tripped_breaker_of_the_drafting_worker_changes_nothing(
     world.define()
     source_id = world.sources["warehouse"]["source_id"]
     circuit = SourceCircuit(state="OPEN", consecutive_failures=9, opened_at=1e18)
-    monkeypatch.setitem(query_history_remote._BREAKERS, source_id, circuit)
+    query_history_remote._BREAKERS.put(source_id, circuit)
     assert not circuit.allow()
     out = await _run()
     assert out.result.outcome == "passed" and world.source.connections == 1
     assert (circuit.state, circuit.consecutive_failures) == ("OPEN", 9)
-    assert list(query_history_remote._BREAKERS) == [source_id]
+    assert len(query_history_remote._BREAKERS) == 1
+    assert query_history_remote._BREAKERS.get(source_id) is circuit
 
 
 async def test_no_driver_text_reaches_the_row_the_answer_or_the_log(

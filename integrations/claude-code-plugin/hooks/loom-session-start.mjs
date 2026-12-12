@@ -105,6 +105,7 @@ import { briefPrimerEnabled, primerLine } from "../lib/session-brief.mjs";
 import { startFlags } from "../lib/command-flags.mjs";
 import { startReport } from "../lib/test-report.mjs";
 import { readJsonFile, sweepStaleStateFiles, tmpStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
+import { syncFromDefaultBranch } from "../lib/instructions.mjs";
 
 /** Where another plane adds items to the "needs attention" section: each
  *  provider is `async ({ scope, token, serverUrl }) => AttentionItem[]`
@@ -190,6 +191,14 @@ async function main() {
   const endpoint = claudeEntryInUse() ? claudeEndpoint() : null;
   const memory = planeEnabled("memory");
   const code = planeEnabled("code");
+  // The Loom markers of the default branch, recorded before the pack asks, so
+  // the primer leaves out what the merged instruction file already says. Sent
+  // only when the branch moved since the last sync (lib/instructions.mjs);
+  // one that fails is retried at the next session.
+  const synced =
+    memory && scope.repo
+      ? syncFromDefaultBranch(scope, gitToplevel(checkoutDir(payload)), { token, serverUrl }).catch(() => null)
+      : null;
   // The model must not log turns itself: the Stop hook does when the owner's
   // Record conversations switch is on. The plugin's own entry says it only
   // where its toolset lists the tools that would: `all`, or a toolset the URL
@@ -212,7 +221,7 @@ async function main() {
     providedItems,
   ] = await Promise.all([
     health,
-    memory ? startPack(scope, payload, { tokenBudget, token, serverUrl }) : null,
+    memory ? startPack(scope, payload, { tokenBudget, token, serverUrl, synced }) : null,
     // Code-plane orientation for an indexed checkout (LOOM_CODE_MAP=false
     // drops it; the map's budget is additive to the primer's).
     code && envSwitch("LOOM_CODE_MAP", true)
@@ -308,6 +317,19 @@ function attentionFor(scope, serverUrl, { memory, healthBody, nsState, conflictT
   });
 }
 
+const SYNC_WAIT_MS = 1000;
+
+/** `promise` (which never rejects) settled, or `ms` passed, whichever is first. */
+function settledWithin(promise, ms) {
+  if (!promise) return null;
+  let timer;
+  const bound = new Promise((done) => {
+    timer = setTimeout(done, ms);
+    timer.unref?.();
+  });
+  return Promise.race([promise, bound]).finally(() => clearTimeout(timer));
+}
+
 /** The session-start pack. A new or cleared conversation in a checkout on
  *  another branch than the project's bookmark names is not that note's
  *  session: the pack is asked again without it, and the first answer stands
@@ -315,7 +337,9 @@ function attentionFor(scope, serverUrl, { memory, healthBody, nsState, conflictT
  *  prompt recall follows (`recallFollows`) the pack runs no search and lists
  *  the pinned and newest memories; a continued one keeps the search, since
  *  under `first` its recall may be spent. */
-async function startPack(scope, payload, { tokenBudget, token, serverUrl }) {
+async function startPack(scope, payload, { tokenBudget, token, serverUrl, synced }) {
+  // The sync waits at most SYNC_WAIT_MS: a slow one is retried next session.
+  await settledWithin(synced, SYNC_WAIT_MS);
   const recallAhead = opensConversation(payload) && recallFollows();
   const runId = sessionRunId(payload.session_id) || "";
   // The server leaves out what the checkout's instruction file already says.

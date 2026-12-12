@@ -131,9 +131,9 @@ KINDS: tuple[Kind, ...] = (
     Kind(
         kind=CURATOR_DRAFT_KIND,
         reason=(
-            "The curator drafted an answer to a repeated question from a shared document. "
-            "It is a candidate, not a fact, and no reader is served it until an admin "
-            "accepts or rejects it."
+            "The curator drafted an answer to a repeated question or to a missing-knowledge "
+            "report from a shared document. It is a candidate, not a fact, and no reader "
+            "is served it until an admin accepts or rejects it."
         ),
         settle_op="learnings.review",
         settle_role="admin",

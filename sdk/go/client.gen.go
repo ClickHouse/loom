@@ -1847,6 +1847,9 @@ type KnowledgeReportSearchHitServed = wire.KnowledgeReportSearchHitServed
 // KnowledgeReportSearchServed is a model used by Loom operations.
 type KnowledgeReportSearchServed = wire.KnowledgeReportSearchServed
 
+// KnowledgeReportTarget is a model used by Loom operations.
+type KnowledgeReportTarget = wire.KnowledgeReportTarget
+
 // KnowledgeReportsEvidenceInput is the request to knowledge.reports.evidence.
 type KnowledgeReportsEvidenceInput = wire.KnowledgeReportsEvidenceInput
 

@@ -1,6 +1,8 @@
 """The residue census runs whether or not the steps did, a
 failed saga names its step, the recovery worker's terminal row keeps both,
-and `loom.entity_vectors` joins the saga and the census. CH-free."""
+and `loom.entity_vectors` joins the saga and the census. CH-free, but for the count
+of a curator's draft whose report is gone, which runs the census's statement on
+clickhouse-local."""
 
 from __future__ import annotations
 
@@ -21,6 +23,9 @@ from server.erasure.store import mutations as erasure_mutations
 from server.erasure.store import steps_graph as graph_steps
 from server.erasure.store import steps_ledgers as ledger_steps
 from server.erasure.store import steps_memory as memory_steps
+from server.memory.domain import curator as curator_codes
+from server.memory.domain.definitions import CURATOR_DRAFT_KIND
+from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 
 pytestmark = pytest.mark.usefixtures("no_mirrors")
 
@@ -635,6 +640,51 @@ def test_entity_vectors_is_in_the_census_for_both_scopes() -> None:
         "loom.instance_transfers",
     }:
         assert t in erasure_census.census_tables("namespace"), t
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_the_census_counts_a_draft_of_an_erased_report(tmp_path) -> None:
+    """Fails when a draft stored by a pass that raced the erasure is not residue: the
+    census would pass with the answer to an erased report still in the review queue,
+    and no step would be reopened to remove it. A draft whose report is held, and a
+    decided one that already lost its text, are not counted."""
+
+    def draft(n: int, report_id: str, value: str = '"a drafted answer"') -> str:
+        return (
+            f"('o', 'ns', '00000000-0000-0000-0000-00000000000{n}', '{value}', "
+            f"'{CURATOR_DRAFT_KIND}', '{curator_codes.report_source(report_id)}', 'pending', 1)"
+        )
+
+    run(
+        [
+            ddl("learnings_queue"),
+            ddl("learnings_supporters"),
+            ddl("knowledge_reports"),
+            "INSERT INTO loom.learnings_queue (org, namespace, candidate_id, proposed_value, "
+            "source_kind, source_resource_id, status, version) VALUES "
+            + ", ".join([draft(1, "erased"), draft(2, "held"), draft(3, "erased-before", "")]),
+            "INSERT INTO loom.knowledge_reports (org, namespace, report_id, version, kind) "
+            "VALUES ('o', 'ns', 'held', 1, 'missing')",
+        ],
+        "SELECT 1",
+        path=tmp_path,
+    )
+
+    class _Local(_CH):
+        """The census's count of the review queue runs on the tables above; every
+        other table counts none."""
+
+        async def query_one(self, sql, params=None):
+            if "FROM loom.learnings_queue" not in sql:
+                return {"n": 0}
+            named = {k: v for k, v in (params or {}).items() if f"{{{k}:" in sql}
+            return run([], sql, named, path=tmp_path)[0]
+
+    residue = await erasure_census.table_residue(
+        "o", "user_id", "alice", ch=_Local(rows=[]), spellings=["alice"]
+    )
+    assert residue["loom.learnings_queue"] == 1
+    assert "learnings_queue.delete" in erasure_census.steps_to_reopen(residue, "user_id")
 
 
 def test_the_namespace_census_counts_a_code_answer_row_holding_only_its_question() -> None:

@@ -38,7 +38,7 @@ function fixture() {
     PATH: bin,
     LOOM_NODE_SYSTEM_DIRS: "",
     LOOM_CLAUDE_MANAGED_DIR: path.join(dir, "managed"),
-    LOOM_CLAUDE_MDM_FILE: path.join(dir, "mdm.plist"),
+    LOOM_CLAUDE_MDM_DIR: path.join(dir, "mdm"),
     TEST_BIN: bin,
     TMPDIR: dir,
   };
@@ -232,7 +232,7 @@ test("loom-status Node check applies the settings of the directory Claude Code s
     // The managed settings win over every file, and only an administrator
     // changes them.
     write(path.join(f.dir, "managed", "managed-settings.d"), "10-path.json", { PATH: "/nowhere" });
-    assert.match(at(sub), /Found only.*managed-settings\.d\/10-path\.json.*ask whoever manages this Mac/);
+    assert.match(at(sub), /Found only.*managed-settings\.d\/10-path\.json.*ask whoever sets them/);
     // A later drop-in wins; a hidden one is skipped.
     const dropIns = path.join(f.dir, "managed", "managed-settings.d");
     write(dropIns, "20-path.json", { PATH: f.bin });
@@ -241,21 +241,70 @@ test("loom-status Node check applies the settings of the directory Claude Code s
     fs.rmSync(path.join(dropIns, "20-path.json"));
     if (process.platform === "darwin") {
       // An MDM profile setting a key outranks the managed files.
-      const plist = path.join(f.dir, "mdm.plist");
+      fs.mkdirSync(path.join(f.dir, "mdm"));
+      const plist = path.join(f.dir, "mdm", "com.anthropic.claudecode.plist");
       fs.writeFileSync(plist, JSON.stringify({ env: { PATH: f.bin } }));
       spawnSync("/usr/bin/plutil", ["-convert", "xml1", plist]);
       assert.doesNotMatch(at(sub), /Found only/);
     }
     // A session started in the root directory is found there too. With the
-    // managed settings gone, the start directory decides: found, the root's
-    // missing settings leave the user's PATH; missed, the subdirectory's
-    // /nowhere applies.
+    // managed settings gone, the start directory decides: found, the root has
+    // no settings, so the PATH in the user's settings.json applies; missed,
+    // the subdirectory's /nowhere applies.
     fs.rmSync(path.join(f.dir, "managed"), { recursive: true, force: true });
-    fs.rmSync(path.join(f.dir, "mdm.plist"), { force: true });
+    fs.rmSync(path.join(f.dir, "mdm"), { recursive: true, force: true });
     fs.rmSync(path.join(f.dir, ".claude", "projects", slug), { recursive: true });
     fs.mkdirSync(path.join(f.dir, ".claude", "projects", "-"));
     fs.writeFileSync(path.join(f.dir, ".claude", "projects", "-", "s-1.jsonl"), "");
     assert.doesNotMatch(at(sub), /Found only/);
+    // Moved outside the start directory's tree: the directory the transcript
+    // records decides, here the project, whose settings.local.json PATH has Node.
+    fs.rmSync(path.join(f.dir, ".claude", "projects", "-"), { recursive: true });
+    const transcript = path.join(f.dir, ".claude", "projects", slug, "s-1.jsonl");
+    fs.mkdirSync(path.dirname(transcript));
+    fs.writeFileSync(transcript, "");
+    assert.match(at(elsewhere), /Found only/);
+    fs.writeFileSync(transcript, `${JSON.stringify({ type: "user", cwd: fs.realpathSync(project) })}\n`);
+    assert.doesNotMatch(at(elsewhere), /Found only/);
+    // The server-managed settings outrank every other file.
+    const remote = path.join(f.dir, ".claude", "remote-settings.json");
+    fs.writeFileSync(remote, JSON.stringify({ env: { PATH: "/nowhere" } }));
+    assert.match(at(project), /Found only.*remote-settings\.json.*ask whoever sets them/);
+    // The top admin source decides whether the others apply.
+    write(path.join(f.dir, "managed", "managed-settings.d"), "10-path.json", { PATH: "/nowhere" });
+    fs.writeFileSync(remote, JSON.stringify({ managedSourcesBehavior: "first-wins", env: { OTHER: "x" } }));
+    assert.doesNotMatch(at(project), /Found only/);
+    fs.writeFileSync(remote, JSON.stringify({ env: { OTHER: "x" } }));
+    assert.doesNotMatch(at(project), /Found only/); // without managedSourcesBehavior, first-wins
+    fs.writeFileSync(remote, JSON.stringify({ managedSourcesBehavior: "merge", env: { OTHER: "x" } }));
+    assert.match(at(project), /Found only.*managed-settings\.d\/10-path\.json/);
+    // Merged, a higher source wins per key.
+    fs.writeFileSync(remote, JSON.stringify({ managedSourcesBehavior: "merge", env: { PATH: f.bin } }));
+    assert.doesNotMatch(at(project), /Found only/);
+    fs.rmSync(remote);
+    fs.rmSync(path.join(f.dir, "managed"), { recursive: true });
+    if (process.platform === "darwin") {
+      // The user's configuration profile wins over the machine's.
+      const profile = (...dirs) => {
+        const file = path.join(f.dir, "mdm", ...dirs, "com.anthropic.claudecode.plist");
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        return file;
+      };
+      const plist = (file, env) => {
+        fs.writeFileSync(file, JSON.stringify({ env }));
+        spawnSync("/usr/bin/plutil", ["-convert", "xml1", file]);
+      };
+      plist(profile(), { PATH: "/nowhere" });
+      assert.match(at(project), /Found only/);
+      plist(profile(os.userInfo().username), { PATH: f.bin });
+      assert.doesNotMatch(at(project), /Found only/);
+      // A top source of control keys still decides: merged, the drop-in's PATH applies.
+      fs.writeFileSync(remote, JSON.stringify({ managedSourcesBehavior: "merge" }));
+      plist(profile(), { OTHER: "x" });
+      plist(profile(os.userInfo().username), { OTHER: "x" });
+      write(path.join(f.dir, "managed", "managed-settings.d"), "10-path.json", { PATH: "/nowhere" });
+      assert.match(at(project), /Found only.*managed-settings\.d\/10-path\.json/);
+    }
   } finally {
     fs.rmSync(f.dir, { recursive: true, force: true });
   }
@@ -364,6 +413,11 @@ test("loom-status Node check knows Claude Code by where it is installed", NEEDS_
     );
     settings(f.env.CLAUDE_CONFIG_DIR, { LOOM_NODE_SYSTEM_DIRS: "", PATH: f.bin });
     assert.doesNotMatch(f.runAt(custom, "--check").stdout, /Found only/);
+    // The server-managed settings are cached there too.
+    const remote = path.join(f.env.CLAUDE_CONFIG_DIR, "remote-settings.json");
+    fs.writeFileSync(remote, JSON.stringify({ env: { PATH: "/nowhere" } }));
+    assert.match(f.runAt(custom, "--check").stdout, /Found only.*remote-settings\.json/);
+    fs.rmSync(remote);
     // A Linux desktop session's PATH is not the bare system one: no warning.
     settings(f.env.CLAUDE_CONFIG_DIR, { LOOM_NODE_SYSTEM_DIRS: "" });
     f.put("uname", "echo Linux");

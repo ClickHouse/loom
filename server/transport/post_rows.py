@@ -82,13 +82,13 @@ async def post_handler_rows(
     plane default a code.* / tracker.* op was admitted under); the audit and
     budget rows name it. `response_body` and `replay_headers` are what a
     replay of this call's idempotency key answers with."""
-    from server.observability.budgets import effective_budget_ms
+    from server.observability.budgets import judged_budget_ms
     from server.transport._common import emit_budget_violation, emit_op_audit
 
     rows: list[tuple[str, Awaitable[Any]]] = []
     try:
-        # Per consumer, then per op, then the declaration.
-        budget = effective_budget_ms(op.name, op.budget_p99_ms)
+        # Per consumer, then per op, then the declaration, plus the gates' own waits.
+        budget = judged_budget_ms(op.name, op.budget_p99_ms)
     except Exception as e:  # noqa: BLE001 — the budget lookup never fails a call
         log.warning("%s budget lookup failed for %s (non-fatal): %s", transport, op.name, e)
         budget = None

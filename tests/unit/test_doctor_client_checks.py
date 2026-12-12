@@ -9,7 +9,9 @@ import base64
 import json
 import os
 import plistlib
+import pwd
 import re
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -41,7 +43,7 @@ def _outside_any_checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
     managed settings."""
     monkeypatch.chdir(tmp_path)
     monkeypatch.setitem(dc._CLAUDE_MANAGED_DIRS, sys.platform, tmp_path / "managed")
-    monkeypatch.setitem(dc._CLAUDE_MDM_FILES, sys.platform, tmp_path / "mdm.plist")
+    monkeypatch.setitem(dc._CLAUDE_MDM_DIRS, sys.platform, tmp_path / "mdm")
 
 
 def _args(**kw: Any) -> argparse.Namespace:
@@ -482,10 +484,15 @@ def test_the_project_settings_decide_whether_the_plugin_loads(tmp_path: Path) ->
     assert _grades(checks)["client:claude-code:plugin"] == "PASS"
 
 
-def test_the_start_dir_and_the_managed_settings_decide(tmp_path: Path) -> None:
+def test_the_start_dir_and_the_managed_settings_decide(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Claude Code applies the project settings of the directory it started
     in, wherever its Bash tool has moved since, and over every file its
-    managed settings: the MDM profile when it sets a key, else the files."""
+    managed settings: the highest admin source that sets a key (the
+    server-managed cache, the configuration profiles or HKLM, the managed
+    files), every one with `managedSourcesBehavior: "merge"`, and HKCU only
+    when none sets one."""
     home, project = tmp_path / "home", tmp_path / "ré😀po"
     record = home / ".claude" / "plugins" / "installed_plugins.json"
     record.parent.mkdir(parents=True)
@@ -520,8 +527,15 @@ def test_the_start_dir_and_the_managed_settings_decide(tmp_path: Path) -> None:
     # One `-` per UTF-16 unit: two for the emoji.
     slug = re.sub(r"[^A-Za-z0-9]", "-", str(tmp_path.resolve())) + "-r---po"
     (home / ".claude" / "projects" / slug).mkdir(parents=True)
-    (home / ".claude" / "projects" / slug / "s-1.jsonl").write_text("")
+    transcript = home / ".claude" / "projects" / slug / "s-1.jsonl"
+    transcript.write_text("")
     assert grade() == "WARN"  # the start directory's settings disable it
+    # Moved outside the start directory's tree: the transcript records it.
+    env["PWD"] = str(tmp_path / "elsewhere")
+    assert grade() == "PASS"  # the transcript records no directory yet
+    transcript.write_text(json.dumps({"type": "user", "cwd": str(project.resolve())}) + "\n")
+    assert grade() == "WARN"
+    env["PWD"] = str(project / "server")
     drop_ins = tmp_path / "managed" / "managed-settings.d"
     drop_ins.mkdir(parents=True)
     (drop_ins / "10-loom.json").write_text(json.dumps(on))
@@ -531,13 +545,97 @@ def test_the_start_dir_and_the_managed_settings_decide(tmp_path: Path) -> None:
     (drop_ins / "20-off.json").write_text(json.dumps(off))
     assert grade() == "WARN"  # a later drop-in wins
     (drop_ins / "20-off.json").unlink()
-    (tmp_path / "mdm.plist").write_text("<plist><dict><key>env</key></dict")
+    mdm = tmp_path / "mdm" / "com.anthropic.claudecode.plist"
+    mdm.parent.mkdir()
+    mdm.write_text("<plist><dict><key>env</key></dict")
     assert grade() == "PASS"  # a malformed profile is not a source
-    mdm = tmp_path / "mdm.plist"
     mdm.write_bytes(plistlib.dumps({"managedSourcesBehavior": "first-wins"}))
     assert grade() == "PASS"  # a profile with only control keys is not a source
     mdm.write_bytes(plistlib.dumps(off))
     assert grade() == "WARN"  # the profile outranks the files
+    user_mdm = (
+        tmp_path / "mdm" / pwd.getpwuid(os.getuid()).pw_name / "com.anthropic.claudecode.plist"
+    )
+    user_mdm.parent.mkdir()
+    user_mdm.write_bytes(plistlib.dumps(on))
+    assert grade() == "PASS"  # the user's profile wins over the machine's
+    remote = home / ".claude" / "remote-settings.json"
+    remote.write_text(json.dumps(off))
+    assert grade() == "WARN"  # the server-managed settings outrank the profiles
+    # The top source decides how admin sources combine.
+    user_mdm.unlink()
+    mdm.write_bytes(plistlib.dumps(on))
+    other = {"enabledPlugins": {"other@x": True}}
+    remote.write_text(json.dumps({**other, "managedSourcesBehavior": "first-wins"}))
+    assert grade() == "WARN"  # only the server-managed settings apply: the project's off
+    remote.write_text(json.dumps(other))
+    assert grade() == "WARN"  # without managedSourcesBehavior, first-wins
+    remote.write_text(json.dumps({**other, "managedSourcesBehavior": "merge"}))
+    assert grade() == "PASS"  # every admin source applies: the profile turns it on
+    remote.write_text(json.dumps({**off, "managedSourcesBehavior": "merge"}))
+    assert grade() == "WARN"  # merged, the server-managed off wins over the profile's on
+    remote.write_text(json.dumps({"managedSourcesBehavior": "merge"}))
+    mdm.write_bytes(plistlib.dumps(other))
+    assert grade() == "PASS"  # a top source of control keys still decides: the files' on
+    # Windows: HKLM ranks with the profiles; HKCU applies only alone.
+    remote.unlink()
+    mdm.unlink()
+    policies: dict[str, dict[str, Any]] = {"HKLM": off}
+    monkeypatch.setattr(
+        dc, "_windows_policy", lambda hive: (hive, policies[hive]) if hive in policies else None
+    )
+    assert grade() == "WARN"  # HKLM outranks the files
+    policies = {"HKCU": off}
+    assert grade() == "PASS"  # the managed files set a key, so HKCU does not apply
+    shutil.rmtree(tmp_path / "managed")
+    (project / ".claude" / "settings.json").write_text(json.dumps(on))
+    assert grade() == "WARN"  # no admin source sets a key: HKCU applies
+    (tmp_path / "managed").mkdir()
+    control_only = {"managedSourcesBehavior": "first-wins"}
+    (tmp_path / "managed" / "managed-settings.json").write_text(json.dumps(control_only))
+    assert grade() == "WARN"  # control keys are no policy: HKCU still applies
+
+
+def test_claude_config_dir_moves_the_settings_the_record_and_claude_json(tmp_path: Path) -> None:
+    """CLAUDE_CONFIG_DIR replaces ~/.claude for settings.json and the plugin
+    record, and holds .claude.json."""
+    home, config = tmp_path / "home", tmp_path / "config"
+    (home / ".claude").mkdir(parents=True)
+    (config / "plugins").mkdir(parents=True)
+    install = [{"scope": "user", "installPath": str(tmp_path / "p")}]
+    (config / "plugins" / "installed_plugins.json").write_text(
+        json.dumps({"version": 2, "plugins": {"clickhouse-loom@loom": install}})
+    )
+    get_json, post_json, _ = _http()
+    env = {"LOOM_BASE_URL": "https://loom.test", "LOOM_API_KEY": TOKEN, "PWD": str(tmp_path)}
+
+    def details() -> dict[str, str]:
+        checks = dc.client_checks(
+            _args(),
+            get_json=get_json,
+            post_json=post_json,
+            home=home,
+            env=env,
+            tmp=tmp_path,
+            now=NOW,
+        )
+        return {name: f"{grade} {line}" for name, grade, line in checks}
+
+    assert details()["client:claude-code:plugin"].startswith("WARN")  # ~/.claude has no record
+    env["CLAUDE_CONFIG_DIR"] = str(config)
+    assert details()["client:claude-code:plugin"].startswith("PASS")
+    (config / "settings.json").write_text(
+        json.dumps({"enabledPlugins": {"clickhouse-loom@loom": False}})
+    )
+    assert details()["client:claude-code:plugin"].startswith("WARN")
+    assert str(config / ".claude.json") in details()["client:claude-code:mcp"]
+    # The server-managed settings are cached there too.
+    (config / "settings.json").write_text("{}")
+    assert details()["client:claude-code:plugin"].startswith("PASS")
+    (config / "remote-settings.json").write_text(
+        json.dumps({"enabledPlugins": {"clickhouse-loom@loom": False}})
+    )
+    assert details()["client:claude-code:plugin"].startswith("WARN")
 
 
 @pytest.mark.parametrize(
@@ -550,9 +648,8 @@ def test_the_start_dir_and_the_managed_settings_decide(tmp_path: Path) -> None:
     ],
 )
 def test_a_start_dir_name_that_is_not_utf8_is_found(tmp_path: Path, name: bytes, tail: str) -> None:
-    """Claude Code reads a name that is not UTF-8 with one U+FFFD per stray
-    byte or cut-off sequence: one `-` for a cut-off sequence, one per stray
-    byte."""
+    """Claude Code reads a name that is not UTF-8 with one U+FFFD, so one `-`,
+    per stray byte or cut-off sequence."""
     home = tmp_path / "home"
     start = Path(os.fsdecode(os.fsencode(tmp_path.resolve()) + b"/" + name))
     folder = re.sub(r"[^A-Za-z0-9]", "-", str(tmp_path.resolve())) + tail

@@ -40,7 +40,7 @@ from server.memory.api.models_temporal import (
 )
 from server.memory.app.provenance import label_actor
 from server.memory.domain.lock import refuses_retirement
-from server.memory.store import categories
+from server.memory.store import ReindexPosition, categories
 from server.memory.store.lifecycle import reject_by_identity
 from server.memory.store.pg_memory import AdmissionContendedError
 from server.memory.store.rows import identity_key
@@ -320,9 +320,106 @@ async def _recheck_reindexed_heads(
         await memory_repo.retire_copies_under_unembedded_heads(out, ch=ch)
 
 
+# What the identity in a reindex cursor is sealed for.
+_REINDEX_POSITION = "memory.reindex position"
+
+
+def _reindex_cursor(p: ReindexPosition, scope: tuple[str, ...]) -> str:
+    """The bound cursor of a reindex position, its identity sealed: a cursor names no
+    key or user."""
+    from server.core.cursors import encode_bound_cursor
+    from server.core.secrets_at_rest import seal
+
+    at = datetime.fromtimestamp(p.at, UTC)
+    identity = json.dumps([p.agent, p.user, p.session, p.key])
+    return encode_bound_cursor(scope, at, seal(_REINDEX_POSITION, identity))
+
+
+def _reindex_position(cursor: str, scope: tuple[str, ...]) -> ReindexPosition:
+    """The position a reindex cursor names; one this op did not issue for the org and
+    namespace is the caller's error (422)."""
+    from server.core.cursors import decode_bound_cursor, not_issued
+    from server.core.secrets_at_rest import open_sealed
+
+    at, extra = decode_bound_cursor(cursor, scope)
+    try:
+        agent, user, session, key = (
+            str(v) for v in json.loads(open_sealed(_REINDEX_POSITION, extra) or "")
+        )
+    except (ValueError, TypeError):
+        raise not_issued() from None
+    return ReindexPosition(int(at.timestamp()), agent, user, session, key)
+
+
+def _refused_text(e: Exception) -> bool:
+    """An answer about one text: too long for the model by the embedder's own count, or a
+    provider 400, 413 or 422 that is not about the key. Anything else (a refused key, a 403,
+    a hold, an outage, a malformed answer, missing credentials) is every row's."""
+    from server.clients._http_errors import refused_key
+    from server.embedding._provider import EmbedderInputTooLarge
+
+    status = getattr(getattr(e, "response", None), "status_code", None)
+    return isinstance(e, EmbedderInputTooLarge) or (
+        status in (400, 413, 422) and not refused_key(e)
+    )
+
+
+async def _page_vectors(
+    embedder: Any, texts: list[tuple[str, str, str]]
+) -> list[tuple[list[float], list[float]] | None]:
+    """Each row's (vector, key-axis vector) of a reindex page, from its `_reindex_texts`.
+    A batch refused for one of its texts (`_refused_text`) is split in halves until each
+    refused text is alone, so k refused texts cost about 2k·log2(n) calls and only their
+    rows are left out (None), all of them if need be: a memory the embedding worker marked
+    failed may be refused again, and the walk goes on past it. Any other failure fails the
+    call, so the caller runs the same cursor again instead of walking past rows nothing
+    embedded."""
+    refused: list[Exception] = []
+    out = await _split_vectors(embedder, texts, refused, first=True)
+    if refused:
+        status = getattr(getattr(refused[0], "response", None), "status_code", None)
+        log.warning(
+            "memory.reindex: %d of %d texts refused (%s)",
+            len(refused),
+            len(texts),
+            status or type(refused[0]).__name__,
+        )
+    return out
+
+
+async def _split_vectors(
+    embedder: Any, texts: list[tuple[str, str, str]], refused: list[Exception], first: bool
+) -> list[tuple[list[float], list[float]] | None]:
+    """One batch of the value texts, then the key texts that exist (memory.set embeds
+    both), strictly paired back; halves of it when a text is refused."""
+    from server.embedding._provider import EmbedderInputTooLarge
+
+    keyed = [i for i, (_e, _t, key) in enumerate(texts) if key]
+    try:
+        vectors = await document_vectors(
+            embedder, [t for _e, t, _k in texts] + [texts[i][2] for i in keyed]
+        )
+    except Exception as e:  # only a refused text is split; anything else fails the call
+        if not _refused_text(e):
+            raise
+        if first and not isinstance(e, EmbedderInputTooLarge):
+            # A provider that refuses one word too refuses every request (an unknown model,
+            # a parameter it does not take): that fails the call instead of every row.
+            await document_vectors(embedder, ["probe"])
+        if len(texts) == 1:
+            refused.append(e)
+            return [None]
+        half = len(texts) // 2
+        return await _split_vectors(
+            embedder, texts[:half], refused, first=False
+        ) + await _split_vectors(embedder, texts[half:], refused, first=False)
+    key_vecs = {i: vectors[len(texts) + j] for j, i in enumerate(keyed)}
+    return [(vectors[i], key_vecs.get(i, [])) for i in range(len(texts))]
+
+
 async def handle_memory_reindex(input: MemoryReindexInput) -> MemoryReindexOutput:
-    """Re-embed a namespace's memories whose vectors were made by another embedding model (or all of
-    them with `force`)."""
+    """Re-embed a namespace's memories with no vector of the current embedding model (another
+    model's, or a stub waiting or marked failed), or all of them with `force`, a page a call."""
     import server.memory.store as memory_repo
     from server.core.ch import get_client
     from server.embedding import get_embedder
@@ -330,14 +427,19 @@ async def handle_memory_reindex(input: MemoryReindexInput) -> MemoryReindexOutpu
     embedder = get_embedder()
     ch = get_client()
     target_model = embedder.model_name
-    rows = await memory_repo.find_memories_to_reindex(
+    # A walk reads under one `force`: a cursor read back under the other would skip rows.
+    scope = ("memory.reindex", input.org, input.namespace, "force" if input.force else "fill")
+    rows, position = await memory_repo.find_memories_to_reindex(
         input.org,
         input.namespace,
         embedding_model=target_model,
         force=input.force,
         limit=input.limit,
+        after=_reindex_position(input.cursor, scope) if input.cursor else None,
         ch=ch,
     )
+    # By rows read, not admitted: a refused insert must not end or repeat the walk.
+    next_cursor = _reindex_cursor(position, scope) if position else None
 
     if not rows:
         return MemoryReindexOutput(
@@ -348,12 +450,9 @@ async def handle_memory_reindex(input: MemoryReindexInput) -> MemoryReindexOutpu
         )
 
     texts = [_reindex_texts(r) for r in rows]
-    # One batch: every value text, then the key texts that exist (memory.set
-    # embeds both), strictly paired back.
-    keyed = [i for i, (_e, _t, key) in enumerate(texts) if key]
-    batch = [t for _e, t, _k in texts] + [texts[i][2] for i in keyed]
-    vectors = await document_vectors(embedder, batch)
-    key_vecs: dict[int, list[float]] = {i: vectors[len(rows) + j] for j, i in enumerate(keyed)}
+    paired = await _page_vectors(embedder, texts)
+    embedded = [(r, t, v) for r, t, v in zip(rows, texts, paired, strict=True) if v is not None]
+    rows = [r for r, _t, _v in embedded]
 
     # The embedding row mirrors its memory row (status, validity, provenance,
     # facets): a row built from defaults would serve a superseded fact as
@@ -361,10 +460,9 @@ async def handle_memory_reindex(input: MemoryReindexInput) -> MemoryReindexOutpu
     # memory.set's, so a reindexed row sits where the same row written fresh
     # would; a key without axis text gets memory.set's zero vector at dim 0.
     embedding_rows = []
-    for i, r in enumerate(rows):
+    for r, (excerpt, _t, _k), (vec, key_vec) in embedded:
         from server.core.hashing import hash_text, served_row_value, sha256_value
 
-        key_vec = key_vecs.get(i, [])
         canonical_hash = sha256_value(served_row_value({"value": r["content_excerpt"]}))
         embedding_rows.append(
             memory_repo.build_embedding_row(
@@ -377,10 +475,10 @@ async def handle_memory_reindex(input: MemoryReindexInput) -> MemoryReindexOutpu
                 verified=int(
                     bool(r.get("verified")) and hash_text(r.get("content_sha256")) == canonical_hash
                 ),
-                content_excerpt=texts[i][0],
+                content_excerpt=excerpt,
                 embedding_model=target_model,
                 embedding_dim=embedder.dim,
-                embedding=vectors[i],
+                embedding=vec,
                 memory_key_embedding=list(key_vec) or [0.0] * embedder.dim,
                 memory_key_embedding_dim=embedder.dim if key_vec else 0,
                 embed_attempts=1,
@@ -393,6 +491,8 @@ async def handle_memory_reindex(input: MemoryReindexInput) -> MemoryReindexOutpu
 
     return MemoryReindexOutput(
         processed=len(admitted),
+        left_out=paired.count(None),
+        next_cursor=next_cursor,
         skipped_already_current=0,
         target_model=target_model,
         target_dim=embedder.dim,

@@ -30,6 +30,9 @@ import { DateTimeField } from "../../flows/TaskDialogFrame";
 export function RepairsPanel({ unavailable = null }: { unavailable?: string | null }) {
   const identity = useIdentity();
   const [busy, setBusy] = useState(false);
+  // Where the last re-embed run stopped, so the next one goes on below it, past any memory
+  // the provider refused. The panel is mounted per org and namespace (its key in Health).
+  const reembedFrom = useRef<string | null>(null);
   const [adapter, setAdapter] = useState("");
   const [asOf, setAsOf] = useState("");
   // What the last rollback preview said a required regression suite holds; null when none.
@@ -82,15 +85,20 @@ export function RepairsPanel({ unavailable = null }: { unavailable?: string | nu
   const reembed = () =>
     run(async () => {
       const ok = await confirmAction({
-        title: `Re-embed the memories in ${identity.namespace} made by another embedding model?`,
+        title: `Re-embed the memories in ${identity.namespace} with no vector of the current embedding model?`,
         message: `Up to ${REEMBED_LIMIT} memories a run.`,
         confirmLabel: "Re-embed",
       });
       if (!ok) return;
-      const r = await reembedMemories(identity);
-      if (r.processed === 0) return toast(`No memory here needs re-embedding with ${r.target_model}.`, "info");
-      const rest = r.processed === REEMBED_LIMIT ? "; run it again for the rest" : "";
-      toast(`Re-embedded ${r.processed} with ${r.target_model}${rest}`, "ok");
+      const from = reembedFrom.current ?? undefined;
+      reembedFrom.current = null; // a failed run, a refused cursor among them, starts over at the newest
+      const r = await reembedMemories(identity, from);
+      reembedFrom.current = r.next_cursor;
+      if (!r.processed && !r.left_out && !r.next_cursor)
+        return toast(`No memory here needs re-embedding with ${r.target_model}.`, "info");
+      const refused = r.left_out ? `; left out ${r.left_out} that ${r.target_model} does not take` : "";
+      const rest = r.next_cursor ? "; run it again for the rest" : "";
+      toast(`Re-embedded ${r.processed} with ${r.target_model}${refused}${rest}`, r.left_out ? "info" : "ok");
     });
 
   const expire = () =>
