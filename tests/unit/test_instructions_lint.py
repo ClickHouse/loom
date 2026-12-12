@@ -271,8 +271,17 @@ def test_drift_is_reported_per_file_with_its_message(tmp_path: Path) -> None:
         (
             {".loom/instructions.toml": 'clients = "copilot"\n'},
             ".loom/instructions.toml",
-            ".loom/instructions.toml: source is not a string or clients is not a list; fix "
-            "it, or name the clients again: loom instructions sync --client <clients> --apply",
+            ".loom/instructions.toml: clients is not a list of strings; fix it, or name the "
+            "clients again: loom instructions sync --client <clients> --apply",
+        ),
+        (
+            # The lint cannot read the clone's config, which is no file of the tree.
+            {".loom/instructions.toml": 'source = ".git/config"\nclients = ["copilot"]\n'},
+            ".loom/instructions.toml",
+            '.loom/instructions.toml: the source ".git/config" must be a file inside the '
+            'repository and outside .git, written with "/" and without "..", spaces, '
+            "parentheses or control characters; fix it, or name the clients again: loom "
+            "instructions sync --client <clients> --apply",
         ),
         (
             {"AGENTS.md": f"{CLEAN}\n\n{SETUP}\n\n{SETUP}\n"},
@@ -288,7 +297,7 @@ def test_drift_is_reported_per_file_with_its_message(tmp_path: Path) -> None:
             sync.FOREIGN_MDC,
         ),
     ],
-    ids=["config-does-not-parse", "source-refused", "foreign-cursor-file"],
+    ids=["config-does-not-parse", "source-in-git", "source-refused", "foreign-cursor-file"],
 )
 def test_a_file_the_command_refuses_is_drift_on_that_file(
     tmp_path: Path,
@@ -351,17 +360,44 @@ def test_a_copy_reports_its_references_when_the_run_does_not_lint_its_source(
     assert stale(files=[COPILOT]) == {COPILOT: ["src/Gone/away.cpp"]}
 
 
-def test_a_symbolic_link_is_no_file_to_the_copies(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("links", "files", "copy"),
+    [
+        # Claude Code reads the text of the file the link names, so it skips AGENTS.md.
+        ({".claude/CLAUDE.md": "../docs/team.md"}, {"docs/team.md": "# Team\n"}, True),
+        # The text of AGENTS.md: a CLAUDE.md that holds it needs no copy.
+        ({".claude/CLAUDE.md": "../AGENTS.md"}, {}, False),
+        ({".claude/CLAUDE.md": "../docs/gone.md"}, {}, False),
+        # A link that leaves the repository, a second link and a linked folder are not
+        # followed: what Claude Code reads there may be text.
+        ({".claude/CLAUDE.md": "../../outside.md"}, {}, True),
+        (
+            {".claude/CLAUDE.md": "../docs/link.md", "docs/link.md": "team.md"},
+            {"docs/team.md": "# Team\n"},
+            True,
+        ),
+        ({".claude": "config"}, {"config/CLAUDE.md": "# Team\n"}, True),
+    ],
+    ids=["team-rules", "agents-md", "dangling", "outside", "second-link", "linked-folder"],
+)
+def test_a_linked_claude_md_decides_as_the_command_reads_it(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    links: dict[str, str],
+    files: dict[str, str],
+    copy: bool,
 ) -> None:
-    # Claude Code reads AGENTS.md through the link; the command reads no link, so it
-    # finds no CLAUDE.md holding text and writes no copy.
-    (tmp_path / "w/.claude").mkdir(parents=True)
-    (tmp_path / "w/.claude/CLAUDE.md").symlink_to("../AGENTS.md")
+    work = tmp_path / "w"
+    for link, target in links.items():
+        (work / link).parent.mkdir(parents=True, exist_ok=True)
+        (work / link).symlink_to(target)
     config = 'clients = ["claude-code"]\n'
-    cfg = _repo(tmp_path, **{"AGENTS.md": f"{CLEAN}\n", ".loom/instructions.toml": config})
-    assert asyncio.run(lint_repo(cfg)).drift_count == 0
-    assert _lint_exit(monkeypatch, cfg, fail_on_stale=True) == 0
+    cfg = _repo(tmp_path, **{"AGENTS.md": f"{CLEAN}\n", ".loom/instructions.toml": config, **files})
+    missing = {"CLAUDE.md": [("missing", f"no generated block. {RUN}")]}
+    assert _drift(asyncio.run(lint_repo(cfg))) == (missing if copy else {})
+    assert _lint_exit(monkeypatch, cfg, fail_on_stale=True) == copy
+    assert cli.main(["instructions", "sync", "--check", "--root", str(work)]) == copy
 
 
 @pytest.mark.parametrize(

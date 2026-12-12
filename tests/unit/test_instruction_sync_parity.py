@@ -1,9 +1,9 @@
-"""`loom instructions sync` has three readers of one file format: the SDK's
+"""`loom instructions sync` has four readers of one file format: the SDK's
 `loom.instruction_sync`, which writes the copies, the server's twin, which the instructions
-lint reads them with, and the coding-agent plugins, whose setup puts its block above a
-generated one. These tests fail when the twin is not the SDK module's code byte for byte,
-when a pattern differs from the plugin's or the server's, or when a removal differs from
-the plugin's `withoutBlock`.
+lint reads them with, the coding-agent plugins, whose setup puts its block above a
+generated one, and `memory.instructions_plan`, which edits no line of one. These tests fail
+when the twin is not the SDK module's code byte for byte, when a pattern differs from the
+plugin's or the server's, or when a removal differs from the plugin's `withoutBlock`.
 """
 
 from __future__ import annotations
@@ -93,6 +93,15 @@ def test_lesson_marker_is_the_servers_marker() -> None:
     for other in ("<!-- loom:learned -->", "<!-- loom:3f2a9c1e7b4d -->", SETUP, HEADER):
         assert not sdk.LESSON_MARKER_RE.search(other)
         assert not instruction_lines.MARKER_RE.search(other)
+
+
+def test_the_plan_takes_the_generated_block_sync_writes() -> None:
+    block = sdk.block_text("AGENTS.md", "# Rules\n\n- Use 2 spaces.")
+    assert block.startswith(instruction_lines.SYNC_START)
+    assert instruction_lines.SYNC_START.startswith(sdk.SYNC_PREFIX)
+    assert instruction_lines.SYNC_END == sdk.SYNC_END
+    doc = instruction_lines.parse(f"# Mine\n\n{block}\n")
+    assert doc.generated == set(range(2, 2 + block.count("\n") + 1))
 
 
 def test_marker_families_never_match_each_other() -> None:

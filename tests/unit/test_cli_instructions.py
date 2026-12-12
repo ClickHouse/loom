@@ -211,18 +211,30 @@ def test_config_is_saved_on_apply_and_read_by_check(
     }
 
 
+@pytest.mark.parametrize(
+    ("saved", "source"),
+    [
+        ('clients = "copilot"\n', "AGENTS.md"),
+        # The source holds: naming the clients again, as the refusal says, keeps it.
+        ('source = "docs/rules.md"\nclients = ["copilot", "codex"]\n', "docs/rules.md"),
+        ('source = "../rules.md"\nclients = ["copilot"]\n', "AGENTS.md"),
+    ],
+    ids=["clients-not-a-list", "unknown-client", "source-outside"],
+)
 def test_a_saved_file_that_does_not_parse_is_written_again_when_the_clients_are_named(
-    repo: Path, capsys: pytest.CaptureFixture[str]
+    repo: Path, capsys: pytest.CaptureFixture[str], saved: str, source: str
 ) -> None:
-    config = _write(repo, ".loom/instructions.toml", 'clients = "copilot"\n')
+    config = _write(repo, ".loom/instructions.toml", saved)
+    _write(repo, "docs/rules.md", "# Other rules\n")
     assert _sync(capsys, "--apply")[0] == 2
     code, out, err = _sync(capsys, "--client", "copilot", "--apply")
     assert (code, err) == (0, "")
     assert out.splitlines()[-1] == (
-        ".loom/instructions.toml: saved (source AGENTS.md; clients copilot)"
+        f".loom/instructions.toml: saved (source {source}; clients copilot)"
     )
-    assert config.read_text().endswith('\nsource = "AGENTS.md"\nclients = ["copilot"]\n')
-    assert (repo / COPILOT).read_text() == f"{BLOCK}\n"
+    assert config.read_text().endswith(f'\nsource = "{source}"\nclients = ["copilot"]\n')
+    body = RULES if source == "AGENTS.md" else "# Other rules"
+    assert (repo / COPILOT).read_text() == f"{sync.block_text(source, body)}\n"
     assert _sync(capsys, "--check")[0] == 0
 
 
@@ -276,9 +288,7 @@ def test_instructions_is_an_sdk_command_the_server_cli_routes(
 ) -> None:
     assert "instructions" in cli.COMMANDS and "instructions" in SDK_COMMANDS
     assert server_cli.main(["instructions", "sync", "--check"]) == 0
-    assert capsys.readouterr().out == (
-        "nothing configured: .loom/instructions.toml names no client\n"
-    )
+    assert capsys.readouterr().out == "nothing configured: .loom/instructions.toml is missing\n"
 
 
 # --- W6.2: no double loading
@@ -303,6 +313,42 @@ def test_a_claude_md_that_imports_the_source_gets_no_block_and_the_reason(
         assert path.read_text() == text
         path.unlink()
     assert not (repo / "CLAUDE.md").exists()
+
+
+@pytest.mark.parametrize(
+    ("target", "copy"),
+    [
+        # Claude Code reads the linked file's text, so it does not read AGENTS.md.
+        ("../docs/team.md", True),
+        ("../AGENTS.md", False),  # the text of AGENTS.md: skipped as one that holds it
+        ("../../outside.md", True),  # outside the root: unread, so it may hold text
+        ("../docs/gone.md", False),  # no file: Claude Code reads AGENTS.md
+    ],
+    ids=["team-rules", "agents-md", "outside", "dangling"],
+)
+def test_a_linked_claude_md_decides_as_the_file_it_names(
+    repo: Path, capsys: pytest.CaptureFixture[str], target: str, copy: bool
+) -> None:
+    _write(repo, "docs/team.md", "# Team rules\n")
+    _write(repo.parent, "outside.md", "# Theirs\n")
+    (repo / ".claude").mkdir()
+    (repo / ".claude/CLAUDE.md").symlink_to(target)
+    code, out, _ = _sync(capsys, "--client", "claude-code", "--apply")
+    assert code == 0
+    assert (repo / "CLAUDE.md").exists() == copy
+    if copy:
+        assert (repo / "CLAUDE.md").read_text() == f"{BLOCK}\n"
+    else:
+        assert out.splitlines()[0].startswith("CLAUDE.md: skipped, ")
+    assert _sync(capsys, "--check")[0] == 0
+
+
+def test_a_claude_md_that_is_not_utf8_holds_text(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _write(repo, ".claude/CLAUDE.md", b"# Team \xff rules\n")
+    assert _sync(capsys, "--client", "claude-code", "--apply")[0] == 0
+    assert (repo / "CLAUDE.md").read_text() == f"{BLOCK}\n"
 
 
 def test_an_import_inside_a_fence_is_no_import(
@@ -662,15 +708,22 @@ def _linked_source(root: Path) -> None:
         (
             None,
             ["--source", "../AGENTS.md", "--client", "copilot"],
-            'the source "../AGENTS.md" must be a file inside the repository, written with "/" '
-            'and without "..", spaces, parentheses or control characters',
+            'the source "../AGENTS.md" must be a file inside the repository and outside .git, '
+            'written with "/" and without "..", spaces, parentheses or control characters',
+        ),
+        (
+            # The clone's config, which can hold credentials, is no file to copy.
+            lambda r: _write(r, ".git/config", "[core]\n"),
+            ["--source", ".git/config", "--client", "copilot"],
+            'the source ".git/config" must be a file inside the repository and outside .git, '
+            'written with "/" and without "..", spaces, parentheses or control characters',
         ),
         (
             # TOML holds no raw U+007F, so the saved file could not be read back.
             lambda r: _write(r, "a\x7f.md", "Rules.\n"),
             ["--source", "a\x7f.md", "--client", "copilot"],
-            'the source "a\x7f.md" must be a file inside the repository, written with "/" '
-            'and without "..", spaces, parentheses or control characters',
+            'the source "a\x7f.md" must be a file inside the repository and outside .git, '
+            'written with "/" and without "..", spaces, parentheses or control characters',
         ),
         (
             lambda r: (r / "AGENTS.md").unlink(),
@@ -686,8 +739,8 @@ def _linked_source(root: Path) -> None:
         (
             lambda r: _write(r, ".loom/instructions.toml", 'clients = "copilot"\n'),
             [],
-            ".loom/instructions.toml: source is not a string or clients is not a list; fix "
-            "it, or name the clients again: loom instructions sync --client <clients> --apply",
+            ".loom/instructions.toml: clients is not a list of strings; fix it, or name the "
+            "clients again: loom instructions sync --client <clients> --apply",
         ),
         (None, ["--check", "--client", "copilot"], "--check reads only; drop --apply"),
     ],
@@ -707,6 +760,7 @@ def _linked_source(root: Path) -> None:
         "foreign-mdc",
         "codex",
         "source-outside",
+        "source-in-git",
         "source-control-character",
         "source-missing",
         "nothing-configured",
@@ -800,8 +854,15 @@ def test_check_names_a_cursor_file_sync_did_not_write_as_apply_refuses_it(
 def test_check_without_config_passes_unless_a_block_is_orphaned(
     repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    nothing = (0, "nothing configured: .loom/instructions.toml names no client\n", "")
+    nothing = (0, "nothing configured: .loom/instructions.toml is missing\n", "")
     assert _sync(capsys, "--check") == nothing
+    config = _write(repo, ".loom/instructions.toml", "clients = []\n")
+    assert _sync(capsys, "--check") == (
+        0,
+        "nothing configured: .loom/instructions.toml names no client\n",
+        "",
+    )
+    config.unlink()
     # With no client the source is not rendered: the AGENTS.md Codex setup writes into a
     # repository without one holds only the setup block, which renders to nothing.
     _write(repo, "AGENTS.md", f"{SETUP}\n")

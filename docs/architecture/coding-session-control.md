@@ -28,9 +28,15 @@ that end a fence left open, so a copy's blank line before its end marker is not 
 
 **Command.** `sdk/python/loom/cli_instructions.py` reads every file before it writes one:
 the source, `.loom/instructions.toml` and each client's target, refused when it is a
-symbolic link, leaves the root, is not UTF-8 or is over 1 MiB. A file it only reads, such
-as `.gemini/settings.json` or the target of a client it does not write, is skipped when it
-cannot be read. A refusal of any file writes nothing. A write goes through a temporary
+symbolic link, leaves the root, is not UTF-8 or is over 1 MiB. The target of a client it
+does not write is skipped when it cannot be read. The files that decide a double load and
+are never written, `.claude/CLAUDE.md` and `.gemini/settings.json` (`DECIDING`), are read
+as their clients read them: through a symbolic link to a file inside the root
+(`link_target`), and with U+FFFD for a byte that is not UTF-8. One that cannot be read
+(a link that leaves the root, a second link, a linked folder, a file over 1 MiB) counts as
+holding text (`UNREAD`), so the copy is written: a copy too many repeats the rules, a copy
+too few loses them. A source in a `.git` folder is refused: a clone's config can hold
+credentials. A refusal of any file writes nothing. A write goes through a temporary
 file renamed over the target, with its mode kept, so a failure halfway leaves each file
 old or new. The temporary file has a random name and is created only where nothing is
 (`O_EXCL`), so a link committed under its name is refused, never followed.
@@ -40,26 +46,32 @@ old or new. The temporary file has a random name and is created only where nothi
 reads) and reports each copy's drift with the rules' server copy,
 `server/code/domain/index/instruction_sync.py`, which holds the SDK module's code byte for
 byte because the server does not import the SDK. A symbolic link in the tree
-(`gitrepo.ls_tree_modes`) is no file to it, as to the command, except where the command
-refuses it: the config, the source or a configured target that is a link or lies in a
-linked folder is drift `link` on that file, with the command's line (`link_refused`), and
-no other drift is reported. Where the config names no client it renders no source, so
-only an orphaned block drifts. A generated block in an instruction file that is no
-client's target is an orphan too, which the command does not look for; a file the lint
-reads only through `--glob` holds no copy. A file over `code_ingest_max_file_bytes` is
+(`gitrepo.ls_tree_modes`) is no file to it, as to the command: a file that decides a
+double load is read through a link whose blob names a regular file, and the command
+refuses a link where it reads a file whole. The config, the source or a configured target
+that is a link or lies in a linked folder is drift `link` on that file, with the
+command's line (`link_refused`), and no other drift is reported. Where the config names
+no client it renders no source, so only an orphaned block drifts. A generated block in an
+instruction file that is no client's target is an orphan too, which the command does not
+look for; a file the lint reads only through `--glob` holds no copy. A file over `code_ingest_max_file_bytes` is
 reported as not linted, with no drift. Before it extracts references it empties the lines
 of a generated block whose source the run lints (`blanked`), so a copy does not repeat the
 source's stale references.
 
-**One format, three readers.** The plugins' setup (`lib/agent-instructions.mjs`) puts its
+**One format, four readers.** The plugins' setup (`lib/agent-instructions.mjs`) puts its
 block above a generated block, so the copy stays below it: its `SYNC_LINE_RE` and
 `generatedAt` take a block exactly where `parse_sync` does, and the setup block and lesson
-marker patterns are the plugins' and the server's. `tests/unit/test_instruction_sync_parity.py`
-fails when the server copy, a shared pattern or a removal differs.
+marker patterns are the plugins' and the server's. `memory.instructions_plan`
+(`server/memory/domain/instruction_lines.py`) reads a generated block's lines as stated
+rules but edits none of them, and ends its learned section at the header, so a rule it
+adds goes above the copy. `tests/unit/test_instruction_sync_parity.py` fails when the
+server copy, a shared pattern, a removal or the plan's block markers differ.
 
 **Limits.** A copy holds the source's lesson lines, so one lesson marker can sit in two
 files of a commit; `memory.instructions_sync` records the marker at the first of those
-paths in path order (`server/memory/app/instructions.py::_apply_markers`). A `CLAUDE.md`
+paths in path order (`server/memory/app/instructions.py::_apply_markers`). A plan for the
+target that holds a copy lists a copied line whose memory changed with `applied` false:
+the change reaches the copy through the source's own plan and the next sync. A `CLAUDE.md`
 above the repository is not read, so every machine gets the same result. An edit of the
 source's prose that changes only whitespace leaves the copies current until an edit that
 changes a word.

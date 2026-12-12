@@ -176,10 +176,11 @@ loom instructions sync --apply                            # again, after the sou
 loom instructions sync --check                            # exit 1 when a copy drifted
 ```
 
-The source is `AGENTS.md`, or the repository file `--source` names. The copy leaves out
-Loom's setup block ([the instruction block](claude-code.md#the-instruction-block)) and
-keeps every other line, the [lesson lines Loom writes](../memory/repo-instructions.md#the-marker)
-included. Each target holds it as one block:
+The source is `AGENTS.md`, or the repository file `--source` names, outside `.git`. The
+copy leaves out Loom's setup block ([the instruction block](claude-code.md#the-instruction-block))
+and keeps every other line, the
+[lesson lines Loom writes](../memory/repo-instructions.md#the-marker) included. Each target
+holds it as one block:
 
 ```markdown
 <!-- loom-sync: generated from AGENTS.md (sha256:3f2a9c1e7b4d); edit AGENTS.md, then run loom instructions sync -->
@@ -222,6 +223,10 @@ A client that reads the source already gets no copy, and the run says why:
 - a `CLAUDE.md` where Claude Code reads `AGENTS.md` itself. A repository whose only
   instruction file Claude Code reads is `AGENTS.md` gets no `CLAUDE.md` copy: Claude Code
   would read the copy in place of `AGENTS.md`, without Loom's setup block.
+
+The command reads `.claude/CLAUDE.md` and `.gemini/settings.json` through a symbolic link
+to a file in the repository, as the clients do. One it cannot read, such as a link that
+leaves the repository, counts as holding text, so the copy is written.
 
 A block that one of these makes redundant later, such as a `CLAUDE.md` that gained the
 import, is reported, and `--apply` removes it; a file left with nothing else is deleted.

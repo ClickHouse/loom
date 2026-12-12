@@ -28,8 +28,14 @@ CLIENTS: Final[dict[str, str]] = {
     "cursor": ".cursor/rules/loom-sync.mdc",
     "gemini": "GEMINI.md",
 }
-# Every file `targets` reads: the targets, and the files that decide a double load.
-READ_PATHS: Final = (*CLIENTS.values(), ".claude/CLAUDE.md", ".gemini/settings.json")
+# The files that decide a double load and are no target: read through a link as the
+# clients read them, and never written.
+DECIDING: Final = (".claude/CLAUDE.md", ".gemini/settings.json")
+# Every file `targets` reads.
+READ_PATHS: Final = (*CLIENTS.values(), *DECIDING)
+# The text of a deciding file a run cannot read: text, so a copy is written
+# (`double_load`), since a client may read what the run cannot.
+UNREAD: Final = "\ufffd"
 CONFIG_PATH: Final = ".loom/instructions.toml"
 DEFAULT_SOURCE: Final = "AGENTS.md"
 MAX_BYTES: Final = 1 << 20  # not a setting: an instruction file that large is refused
@@ -82,6 +88,15 @@ FOREIGN_MDC: Final = "a file loom instructions sync did not write. Move it, or l
 
 class SyncRefused(ValueError):
     """The command writes nothing; `str(e)` is the line the person reads."""
+
+
+class ConfigRefused(SyncRefused):
+    """The saved file is refused. `source` is the source it names when that one holds, else
+    the default, so naming the clients again, as the line says, keeps it."""
+
+    def __init__(self, message: str, source: str) -> None:
+        super().__init__(message)
+        self.source = source
 
 
 @dataclass(frozen=True)
@@ -152,19 +167,21 @@ def digest(body: str) -> str:
 
 
 def config(source: str, clients: Iterable[str]) -> Config:
-    """The source and clients, checked: a path inside the repository that no header
-    misreads and the saved file holds, and known clients in `CLIENTS` order, none of
-    whose targets is the source."""
+    """The source and clients, checked: a path inside the repository and outside a `.git`
+    folder, whose config can hold credentials, that no header misreads and the saved file
+    holds, and known clients in `CLIENTS` order, none of whose targets is the source."""
     path = posixpath.normpath(source) if source else ""
     if (
         path in ("", ".")
         or source.startswith("/")
         or ".." in source.split("/")
+        # A case-insensitive file system reads `.GIT` as `.git`.
+        or ".git" in path.casefold().split("/")
         or _SOURCE_REFUSED.search(source)
     ):
         raise SyncRefused(
-            f'the source "{source}" must be a file inside the repository, written with "/" '
-            'and without "..", spaces, parentheses or control characters'
+            f'the source "{source}" must be a file inside the repository and outside .git, '
+            'written with "/" and without "..", spaces, parentheses or control characters'
         )
     names = set(clients)
     if unknown := sorted(names - CLIENTS.keys()):
@@ -179,18 +196,23 @@ def config(source: str, clients: Iterable[str]) -> Config:
 
 
 def parse_config(text: str) -> Config:
+    """The saved file, checked as `config` checks flags: the source before the clients, so
+    a refusal of the clients alone keeps the source (`ConfigRefused`)."""
+    source = DEFAULT_SOURCE
     try:
         data = tomllib.loads(text)
-        source, clients = data.get("source", DEFAULT_SOURCE), data.get("clients", [])
-        if not isinstance(source, str) or not isinstance(clients, list):
-            raise SyncRefused("source is not a string or clients is not a list")
-        if not all(isinstance(c, str) for c in clients):
-            raise SyncRefused("clients holds a value that is not a string")
+        named, clients = data.get("source", DEFAULT_SOURCE), data.get("clients", [])
+        if not isinstance(named, str):
+            raise SyncRefused("source is not a string")
+        source = config(named, ()).source
+        if not isinstance(clients, list) or not all(isinstance(c, str) for c in clients):
+            raise SyncRefused("clients is not a list of strings")
         return config(source, clients)
     except (tomllib.TOMLDecodeError, SyncRefused) as e:
-        raise SyncRefused(
+        raise ConfigRefused(
             f"{CONFIG_PATH}: {e}; fix it, or name the clients again: "
-            "loom instructions sync --client <clients> --apply"
+            "loom instructions sync --client <clients> --apply",
+            source,
         ) from None
 
 
@@ -212,6 +234,13 @@ def link_refused(path: str) -> str:
         f"{path} is a symbolic link or leaves the repository; loom instructions sync reads "
         "and writes regular files only"
     )
+
+
+def link_target(path: str, target: str) -> str | None:
+    """The repository path the symbolic link `path` names by `target`, None when that
+    leaves the repository."""
+    joined = posixpath.normpath(posixpath.join(posixpath.dirname(path), target))
+    return None if joined == ".." or joined.startswith(("/", "../")) else joined
 
 
 def without_span(text: str, start: int, end: int) -> str:
@@ -371,7 +400,8 @@ def _context_files(settings: str | None) -> list[object]:
 
 def double_load(client: str, files: Mapping[str, str], source: str, body: str) -> str:
     """Why `client` reads the source without a copy, "" when it needs one. `files` maps
-    the repository paths `READ_PATHS` names to their text; a missing file has no key."""
+    the repository paths `READ_PATHS` names to their text, `UNREAD` for a deciding file
+    the run cannot read; a missing file has no key."""
     own = _OWN_FILES.get(client, ())
     if client == "claude-code" and source in ("AGENTS.md", ".claude/AGENTS.md"):
         if not any(has_text(files[p]) for p in own if p in files):

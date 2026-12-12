@@ -36,6 +36,7 @@ import argparse
 import difflib
 import json
 import os
+import posixpath
 import secrets
 import sys
 from dataclasses import dataclass
@@ -143,11 +144,35 @@ def read_target(root: Path, rel: str) -> tuple[str | None, bool]:
 
 
 def _peek(root: Path, rel: str) -> tuple[str | None, bool]:
-    """`read_target` for a file this run reads only: one it cannot read is none."""
+    """`read_target` for the target of a client this run does not write: one it cannot read
+    holds no block."""
     try:
         return read_target(root, rel)
     except (sync.SyncRefused, OSError):
         return None, False
+
+
+def _deciding(root: Path, rel: str) -> str | None:
+    """The text of a file that decides a double load (`sync.DECIDING`), as the lint reads
+    it: through a link in its folder to a file inside the root, which a client follows,
+    and decoded with U+FFFD for a stray byte. `sync.UNREAD` when it cannot be read, None
+    for no file."""
+    try:
+        _path(root, posixpath.dirname(rel))  # a linked folder on the way is not followed
+        if (root / rel).is_symlink():
+            target = sync.link_target(rel, os.readlink(root / rel))
+            if target is None:
+                return sync.UNREAD
+            rel = target
+        with _path(root, rel).open("rb") as f:
+            data = f.read(sync.MAX_BYTES + 1)
+    except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
+        return None
+    except (sync.SyncRefused, OSError):
+        return sync.UNREAD
+    if len(data) > sync.MAX_BYTES:
+        return sync.UNREAD
+    return data.decode(errors="replace").removeprefix(sync.BOM)
 
 
 def write_atomic(path: Path, text: str, bom: bool) -> None:
@@ -206,10 +231,13 @@ def plan_files(
     root: Path, source: str, body: str | None, clients: tuple[str, ...]
 ) -> list[FilePlan]:
     """Every target's plan, read before anything is written. A configured target is read
-    whole or refused; any other file this run only reads is skipped when it cannot be."""
+    whole or refused, another target is skipped when it cannot be read, and a file that
+    decides a double load is read through a link (`_deciding`)."""
     mine = {sync.CLIENTS[c] for c in clients}
-    read = {rel: (read_target if rel in mine else _peek)(root, rel) for rel in sync.READ_PATHS}
+    paths = sync.CLIENTS.values()
+    read = {rel: (read_target if rel in mine else _peek)(root, rel) for rel in paths}
     files = {rel: text for rel, (text, _) in read.items() if text is not None}
+    files |= {rel: text for rel in sync.DECIDING if (text := _deciding(root, rel)) is not None}
     plans = (
         _plan(target, read[target.path][1], source, body, clients)
         for target in sync.targets(files, source, body, clients)
@@ -227,20 +255,21 @@ def run(args: argparse.Namespace) -> int:
 
 
 def _wanted(args: argparse.Namespace, root: Path) -> tuple[sync.Config, sync.Config | None]:
-    """(the source and clients of this run, the saved ones): flags over the saved file. A
-    saved file that does not parse is refused unless `--client` names the clients again,
-    as the refusal says: then `--apply` writes it anew."""
+    """(the source and clients of this run, the saved ones; None for no saved file): flags
+    over the saved file. A saved file that does not parse is refused unless `--client`
+    names the clients again, as the refusal says: then `--apply` writes it anew, with the
+    saved source when that one holds."""
     text, _ = read_target(root, sync.CONFIG_PATH)
     try:
         saved = sync.parse_config(text) if text is not None else None
-    except sync.SyncRefused:
+        source = saved.source if saved else sync.DEFAULT_SOURCE
+    except sync.ConfigRefused as e:
         if not args.client:
             raise
-        saved = None
+        saved, source = None, e.source
     named = [c.strip() for flag in args.client or () for c in flag.split(",") if c.strip()]
     wanted = sync.config(
-        args.source or (saved.source if saved else sync.DEFAULT_SOURCE),
-        named if args.client else (saved.clients if saved else ()),
+        args.source or source, named if args.client else (saved.clients if saved else ())
     )
     return wanted, saved
 
@@ -271,7 +300,7 @@ def _sync(args: argparse.Namespace) -> int:
     plans = plan_files(root, wanted.source, body, wanted.clients)
     digest = sync.digest(body) if body is not None else ""
     if mode == "check":
-        return _check(args, root, wanted, digest, plans)
+        return _check(args, root, wanted, saved, digest, plans)
     if refusal := next((p.refusal for p in plans if p.refusal), ""):
         raise sync.SyncRefused(refusal)
     save = wanted != saved
@@ -301,7 +330,12 @@ def _sync(args: argparse.Namespace) -> int:
 
 
 def _check(
-    args: argparse.Namespace, root: Path, wanted: sync.Config, digest: str, plans: list[FilePlan]
+    args: argparse.Namespace,
+    root: Path,
+    wanted: sync.Config,
+    saved: sync.Config | None,
+    digest: str,
+    plans: list[FilePlan],
 ) -> int:
     """Print each drifted copy and what to run: exit 1 when one drifted."""
     drifted = [p for p in plans if p.drift]
@@ -317,7 +351,9 @@ def _check(
             f"python -m {sync.COMMAND})."
         )
     elif not wanted.clients:
-        print(f"nothing configured: {sync.CONFIG_PATH} names no client")
+        # A saved file that does not parse is refused unless `--client` is given.
+        state = "names no client" if saved else "is missing"
+        print(f"nothing configured: {sync.CONFIG_PATH} {state}")
     else:
         print(f"instruction copies match {wanted.source} (sha256:{digest})")
     return 1 if drifted else 0

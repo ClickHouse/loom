@@ -107,7 +107,7 @@ def test_setup_and_fence_untouched() -> None:
 
 def test_unterminated_setup_blocks_to_end() -> None:
     doc = parse(f"# App\n<!-- loom:start\n- a <!-- {M1} -->\n")
-    assert (sorted(doc.blocked), doc.trailing_setup, file_markers(doc)) == ([1, 2], 1, [])
+    assert (sorted(doc.blocked), doc.trailing_block, file_markers(doc)) == ([1, 2], 1, [])
 
 
 def test_comment_block_blocked() -> None:
@@ -129,6 +129,34 @@ def test_comment_block_blocked() -> None:
     assert sorted(doc.blocked) == [1, 2, 3, 7, 8]
     assert file_markers(doc) == []
     assert [i for i, _ in rule_lines(doc)] == [5, 6]
+
+
+# A copy of AGENTS.md that `loom instructions sync` wrote, with AGENTS.md's own learned section.
+_COPY = (
+    "<!-- loom-sync: generated from AGENTS.md (sha256:0123456789ab); edit AGENTS.md, then run "
+    f"loom instructions sync -->\n\n# Rules\n\n{LEARNED}\n{HEADING}\n\n- copied <!-- {M2} -->\n\n"
+    "<!-- loom-sync: end -->\n"
+)
+
+
+def test_generated_block_is_read_and_ends_the_learned_section() -> None:
+    """The client reads a generated block, so its markers and rule lines count, but the
+    learned section ends at its header: a rule added there lands above it, never inside."""
+    doc = parse(f"# App\n\n{LEARNED}\n{HEADING}\n\n- a <!-- {M1} -->\n\n{_COPY}")
+    assert (doc.section, doc.generated, doc.blocked) == ((2, 7), set(range(7, 17)), set())
+    assert [i for i, _, _ in file_markers(doc)] == [5, 14]
+    assert [i for i, _ in rule_lines(doc)] == [5, 14]
+    new, edits = apply(doc, Edits(add=[_ADD]))
+    assert edits == [LineEdit("insert", 7, (_ADD,))]
+    assert new.endswith(f"- a <!-- {M1} -->\n{_ADD}\n\n{_COPY}")
+
+
+def test_section_before_trailing_generated_block() -> None:
+    """A learned section inside the copy is AGENTS.md's: a new one goes above the block."""
+    doc = parse(f"# App\n\n{_COPY}")
+    assert (doc.section, doc.trailing_block) == (None, 2)
+    new, _ = apply(doc, Edits(add=[_ADD]))
+    assert new == f"# App\n\n{LEARNED}\n{HEADING}\n\n{_ADD}\n\n{_COPY}"
 
 
 def test_learned_section_bounds() -> None:
