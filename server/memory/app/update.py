@@ -60,6 +60,7 @@ from server.memory.domain.embed_text import _build_embed_text, key_axis_text
 from server.memory.domain.excerpt import build_excerpt
 from server.memory.domain.grounding import CITED
 from server.memory.domain.memory_types import is_embedded
+from server.memory.domain.resolved_head import stale_hash_refusal
 from server.memory.domain.trust import attests, row_content_sha256
 from server.memory.store import key_write_lock, pg_memory
 from server.memory.store.inserts import insert_memory_versions
@@ -499,16 +500,7 @@ def check_update_precondition(input: Any, existing: MemoryRow) -> None:
         return
     current_sha = served_content_sha256(existing.value)
     if current_sha != input.if_match_sha256:
-        raise HTTPException(
-            status_code=409,
-            detail={
-                "code": "PRECONDITION_FAILED",
-                "message": (
-                    f"if_match_sha256 does not match current row (current_sha256={current_sha!r})"
-                ),
-                "current_sha256": current_sha,
-            },
-        )
+        raise stale_hash_refusal(existing, current_sha)
 
 
 def _revision_entities(

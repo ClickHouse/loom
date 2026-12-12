@@ -618,6 +618,20 @@ def test_hash_precondition_is_409_on_mismatch_and_passes_on_the_current_hash(
     assert out.redirected is True and len(h.set_inputs) == 1
 
 
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_a_stale_hash_over_a_high_source_is_refused_without_its_hash(
+    monkeypatch: pytest.MonkeyPatch, dry_run: bool
+) -> None:
+    # A refusal leaves no audit row: the hash of a `high` row comes from a read by key.
+    source = _source(sensitivity="high")
+    h = _Harness(monkeypatch, source=source)
+    e = _refusal(_inp(if_match_sha256="0" * 64, dry_run=dry_run))
+    assert e.status_code == 409 and e.detail["code"] == "PRECONDITION_FAILED"
+    assert e.detail["current_sha256"] == ""
+    assert served_content_sha256(source.value) not in e.detail["message"]
+    assert h.set_inputs == [] and h.delete_inputs == [] and h.ch.inserts == []
+
+
 def test_a_read_only_lock_refuses_the_move_and_a_no_delete_lock_permits_a_redirect(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
