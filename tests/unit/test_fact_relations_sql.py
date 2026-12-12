@@ -116,9 +116,12 @@ def test_a_relation_is_held_by_a_row_that_is_not_high() -> None:
     ) in sql
     assert RELATIONS.stating != PAIRS.stating == NOT_WITHDRAWN_SQL
     # The keys of the rows behind each relation: the holders now, every stating row.
+    # Each list is cut after its sort, so the ten kept are the same at every read.
     holds = "h.holds AND h.content_sha256 = l.content_sha256"
-    assert f"arraySort(groupUniqArrayIf(10)(l.memory_key, {holds})) AS held_keys" in sql
-    assert "arraySort(groupUniqArray(10)(l.memory_key)) AS stated_keys" in sql
+    held = f"arraySlice(arraySort(groupUniqArrayIf(l.memory_key, {holds})), 1, 10) AS held_keys"
+    assert held in sql
+    assert "arraySlice(arraySort(groupUniqArray(l.memory_key)), 1, 10) AS stated_keys" in sql
+    assert "groupUniqArray(10)" not in sql and "groupUniqArrayIf(10)" not in sql
 
 
 def test_a_past_time_read_counts_no_link_of_a_redacted_version() -> None:

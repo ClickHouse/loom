@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from server.memory.domain.entity_sentinels import public_entities
+from server.memory.domain.entity_sentinels import PARSE_FAILED_SENTINEL, public_entities
 from tests.integration._resources import unique_org
 from tests.integration.same_key._rows import _open_edge_pairs
 
@@ -429,6 +429,107 @@ async def test_an_empty_declaration_is_not_left_for_the_worker_to_tag(ch, org) -
         )
     )
     assert got.entities == []
+
+
+async def _mirror_entities(ch: Any, org: str) -> list[list[str]]:
+    """The entities of each live search document of the key."""
+    rows = await ch.query_all(
+        "SELECT entities FROM loom.memory_embeddings FINAL"
+        " WHERE org = {org:String} AND namespace = {ns:String} AND memory_key = {key:String}"
+        " AND tombstoned_at IS NULL SETTINGS select_sequential_consistency = 1",
+        params={"org": org, "ns": NS, "key": KEY},
+    )
+    return [list(r["entities"]) for r in rows]
+
+
+async def _unentitied(ch: Any, org: str) -> list[str]:
+    """The keys the `entity_extractor` worker's scan would read."""
+    from server.memory.store.entities import find_unentitied_keys
+
+    keys = await find_unentitied_keys(
+        batch_size=10, org_filter=org, ch=ch, exclude_orgs=frozenset()
+    )
+    return [k["memory_key"] for k in keys]
+
+
+async def test_a_set_of_the_same_value_keeps_the_heads_entities(ch, org) -> None:
+    """A set that repeats the value with no entities keeps the head's entities on both
+    tables, and the worker's key scan skips it; a set of new text leaves it to the
+    worker."""
+    memory_id = await _written(ch, org, "Alice moved to Berlin", [])
+    await _tagged(ch, org, memory_id, ["alice", "berlin"])
+    tagged = await _head(ch, org, memory_id)
+
+    await _written(ch, org, "Alice moved to Berlin", [], tags=["relocation"])
+
+    head = await _head(ch, org, memory_id)
+    assert head["sha"] == tagged["sha"] and head["version"] > tagged["version"]
+    assert head["entities"] == ["alice", "berlin"]
+    assert await _mirror_entities(ch, org) == [["alice", "berlin"]]
+    assert await _unentitied(ch, org) == []
+
+    # New text is the worker's to read.
+    await _written(ch, org, "Alice moved to Lisbon", [])
+
+    head = await _head(ch, org, memory_id)
+    assert head["sha"] != tagged["sha"] and head["entities"] == []
+    assert await _mirror_entities(ch, org) == [[]]
+    assert await _unentitied(ch, org) == [KEY]
+
+
+async def test_a_set_of_the_same_value_leaves_a_parse_failure_to_the_worker(ch, org) -> None:
+    """The mark is about the model's replies, not the text: the worker tries the row
+    again."""
+    memory_id = await _written(ch, org, "Alice moved to Berlin", [])
+    await _tagged(ch, org, memory_id, [PARSE_FAILED_SENTINEL])
+
+    await _written(ch, org, "Alice moved to Berlin", [], tags=["relocation"])
+
+    assert (await _head(ch, org, memory_id))["entities"] == []
+    assert await _unentitied(ch, org) == [KEY]
+
+
+async def test_a_high_set_of_a_high_rows_value_keeps_its_entities_and_pairs(ch, org) -> None:
+    """A 'high' set of a 'high' row's value that sends no entities keeps them, and the drop
+    it owes keeps their pair."""
+    text = "Orion ships with Vega"
+    memory_id = await _written(ch, org, text, ["Orion", "Vega"], sensitivity="high")
+    first = await _head(ch, org, memory_id)
+
+    await _written(ch, org, text, [], sensitivity="high", tags=["fleet"])
+
+    head = await _head(ch, org, memory_id)
+    assert head["sha"] == first["sha"] and head["version"] > first["version"]
+    assert head["entities"] == ["orion", "vega"]
+    assert await _links(ch, org, memory_id, head["sha"]) == _pairs("orion", "vega")
+    assert await _open_edge_pairs(ch, org) == _pairs("orion", "vega")
+
+
+async def test_a_set_that_makes_a_row_high_keeps_its_entities_and_drops_the_mined_pairs(
+    ch, org
+) -> None:
+    """As `memory.update` and the sensitivity sweep do: the row keeps the worker's tags,
+    and the drop it owes ends the pairs mined from its text and keeps the tags' pair."""
+    text = "Orion ships with Vega and Lyra"
+    memory_id = await _written(ch, org, text, [])
+    await _tagged(ch, org, memory_id, ["orion", "vega"])
+    first = await _head(ch, org, memory_id)
+    assert ("lyra", "orion") in await _links(ch, org, memory_id, first["sha"])
+
+    await _written(ch, org, text, [], sensitivity="high")
+
+    head = await _head(ch, org, memory_id)
+    assert head["sha"] == first["sha"] and head["entities"] == ["orion", "vega"]
+    assert await _links(ch, org, memory_id, head["sha"]) == _pairs("orion", "vega")
+    assert await _open_edge_pairs(ch, org) == _pairs("orion", "vega")
+
+
+async def test_a_set_of_the_same_value_keeps_the_entities_it_sends(ch, org) -> None:
+    memory_id = await _written(ch, org, "Orion ships with Vega", ["Orion", "Vega"])
+
+    await _written(ch, org, "Orion ships with Vega", ["Vega"])
+
+    assert (await _head(ch, org, memory_id))["entities"] == ["vega"]
 
 
 async def test_concurrent_revisions_leave_the_links_of_the_heads_entities(ch, org) -> None:
