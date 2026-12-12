@@ -5,7 +5,8 @@ path from the store, and a file deleted inside a round takes its rows with it. E
 file that can state a contract fact is key-diffed on ingest whatever the facet ride
 rule says, a round prefetches those files' rows only (none in an edges-only round),
 `--contract-facets` selects every file whose ingest states contract facts, and its
-orphan sweep retires the rows of paths the index no longer holds."""
+orphan sweep retires the rows of paths the index no longer holds, a failed read or
+batch counted as an error."""
 
 from __future__ import annotations
 
@@ -17,7 +18,7 @@ import pytest
 from server.code.app.index.ingest import tombstone_file
 from server.code.app.index.ingest_reconcile import _reconcile_facets
 from server.code.app.index.round_reads import RoundReads
-from server.code.domain.contracts import CONTRACT_FACET_KINDS, CONTRACT_LANGS, is_contract_path
+from server.code.domain.contracts import CONTRACT_FACET_KINDS, TS_LANGS, is_contract_path
 from server.code.domain.extract import lang_sql_dialect as ld
 from server.code.domain.extract.lang_sql_model import Facet
 
@@ -265,10 +266,10 @@ def test_other_files_are_not_contract_paths(path: str) -> None:
     assert not is_contract_path(path, detect_lang(path, b""))
 
 
-def test_the_contract_languages_hold_the_typescript_pair() -> None:
-    from server.code.app.index.ingest_parse import TS_LANGS
+def test_the_typescript_pair_is_the_one_ingest_parses() -> None:
+    from server.code.app.index import ingest_parse
 
-    assert TS_LANGS <= CONTRACT_LANGS
+    assert ingest_parse.TS_LANGS == TS_LANGS
 
 
 def test_chunks_and_facets_returns_the_contract_facts_apart(monkeypatch: Any) -> None:
@@ -439,6 +440,50 @@ async def test_the_orphan_sweep_retires_the_rows_of_paths_the_index_no_longer_ho
         "retired the contract facts of 250 files the index no longer holds"
         in capsys.readouterr().out
     )
+
+
+class _FailingBatch(_Orphans):
+    """The second batch's read fails."""
+
+    async def live_contracts_for_paths(
+        self, org: str, ns: str, paths: list[str]
+    ) -> dict[str, list[dict[str, Any]]]:
+        if len(self.batches) == 1:
+            self.batches.append(len(paths))
+            raise TimeoutError("read timed out")
+        return await super().live_contracts_for_paths(org, ns, paths)
+
+
+async def test_a_failed_orphan_batch_is_an_error_and_the_sweep_goes_on(capsys: Any) -> None:
+    from server.cli.code_backfill import _retire_orphan_contracts
+
+    store = _FailingBatch([f"src/gone{i:03}.ts" for i in range(250)])
+    counters = {"errors": 0}
+    await _retire_orphan_contracts(SimpleNamespace(repo=store, org="o", ns="n"), counters)
+
+    assert store.batches == [100, 100, 50]
+    rows = [r for t, batch in store.inserted if t == "code_contract_facets" for r in batch]
+    assert {r["path"] for r in rows} == set(store.orphans[:100] + store.orphans[200:])
+    assert counters == {"errors": 1, "contracts_retired": 150}
+    out = capsys.readouterr()
+    assert "! retire the contract facts of 100 paths from src/gone100.ts: TimeoutError" in out.err
+    assert "retired the contract facts of 150 files the index no longer holds" in out.out
+
+
+async def test_a_failed_orphan_read_is_an_error_and_retires_nothing(capsys: Any) -> None:
+    from server.cli.code_backfill import _retire_orphan_contracts
+
+    store = _Orphans(["src/gone.ts"])
+
+    async def fails(org: str, ns: str, grace_s: int) -> list[str]:
+        raise TimeoutError("read timed out")
+
+    store.orphan_contract_paths = fails  # type: ignore[method-assign]
+    counters = {"errors": 0}
+    await _retire_orphan_contracts(SimpleNamespace(repo=store, org="o", ns="n"), counters)
+
+    assert counters == {"errors": 1} and store.inserted == []
+    assert "! read the orphan contract paths: TimeoutError" in capsys.readouterr().err
 
 
 async def test_the_orphan_read_keeps_live_files_and_young_rows(monkeypatch: Any) -> None:

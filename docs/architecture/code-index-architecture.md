@@ -541,7 +541,8 @@ no live `code_files` row (`orphan_contract_paths`, one `GROUP BY path` statement
 are the rows of files that a build that does not maintain the table deleted or renamed
 ([rolling upgrades](rolling-upgrades.md), rule 214). The read skips a path whose newest
 row is younger than twice `code_ingest_max_pass_seconds`: the sweep holds no ingest
-lease, and a file being ingested writes its contract rows before its file row.
+lease, and a file being ingested writes its contract rows before its file row. A failed
+read or batch is counted in the run's `errors` and the index phase still closes.
 
 ### Embeddings and vector tables
 

@@ -1558,7 +1558,9 @@ then retires the contract facts of the files the index no longer holds, and prin
 many. Those are rows left at a path that no longer exists by a build that does not
 maintain the table, which deletes or renames a file without them. The step skips a path
 whose newest row is younger than twice `LOOM_CODE_INGEST_MAX_PASS_SECONDS`: a file the
-worker is ingesting meanwhile writes its contract facts before its file row. The run
+worker is ingesting meanwhile writes its contract facts before its file row. A read or
+write of this step that fails is printed on stderr and counted among the run's errors,
+and the run still records its pass; run it again to retire the rest. The run
 leaves the watermark and the cursor alone, and refuses `--paths-file`, `--limit` and
 `--languages` (exit 2). After a rollback, run it again once the newer build serves.
 

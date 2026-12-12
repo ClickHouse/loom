@@ -12,7 +12,8 @@
 
 The import scanners (`ts_import_bindings`, `py_import_bindings`, `go_import_bindings`)
 and `member_uses` are shared with `idl_keys.py` and `http_calls.py`, which read the same
-imports; `contract_facets.py` runs each scanner once per file.
+imports; `contract_facets.py` runs each scanner once per file and finds the text's
+newlines once for all of them.
 
 Pure: regexes over the text.
 """
@@ -29,7 +30,7 @@ from dataclasses import dataclass
 
 from server.code.domain.contracts import PKG_EXPORT, PKG_IMPORT
 from server.code.domain.extract.lang_sql_model import Facet
-from server.code.domain.extract.text_lines import line_at, newline_offsets
+from server.code.domain.extract.text_lines import line_at
 from server.code.domain.extract.ts_workspace import package_name_of
 
 _IMPORT_CONF = 0.9
@@ -96,8 +97,9 @@ _TS_IMPORT_RE = re.compile(
 )
 # `A`, `B as C`, `type D` in an import list; `A`, `B: C` in a destructured require
 _TS_NAMED_RE = re.compile(rf"(?:\btype\s+)?({_TS_ID})(?:\s*(?:\bas\b|:)\s*({_TS_ID}))?")
-# an unclosed block comment runs to the end, so each `/*` does not rescan the rest
-_TS_COMMENT_RE = re.compile(r"//[^\n]*|/\*.*?(?:\*/|\Z)", re.S)
+# TypeScript's and Go's comments; an unclosed block comment runs to the end, so each `/*`
+# does not rescan the rest
+_SLASH_COMMENT_RE = re.compile(r"//[^\n]*|/\*.*?(?:\*/|\Z)", re.S)
 
 _PY_FROM_RE = re.compile(
     r"^[^\S\n]*from[^\S\n]+([\w.]+)[^\S\n]+import[^\S\n]+(\([^()]*\)|[^\n#;]+)", re.M
@@ -106,7 +108,9 @@ _PY_IMPORT_RE = re.compile(r"^[^\S\n]*import[^\S\n]+([^\n#;]+)", re.M)
 _PY_NAME_RE = re.compile(r"([\w.*]+)(?:\s+as\s+(\w+))?")
 _PY_COMMENT_RE = re.compile(r"#[^\n]*")
 
-_GO_IMPORT_RE = re.compile(r'^import[^\S\n]*(?:\(([^)]*)\)|((?:[\w.]+[^\S\n]+)?"[^"\n]+"))', re.M)
+# An import block holds no parenthesis once its comments are blanked, so a block stops at
+# the next `(` and an unclosed `import (` on each line does not scan to the end each time
+_GO_IMPORT_RE = re.compile(r'^import[^\S\n]*(?:\(([^()]*)\)|((?:[\w.]+[^\S\n]+)?"[^"\n]+"))', re.M)
 _GO_SPEC_RE = re.compile(r'(?:(?<![\w.])([\w.]+)[^\S\n]+)?"([^"\n]+)"')
 _GO_MAJOR_RE = re.compile(r"^v\d+$")
 _NOT_GO_NAME_RE = re.compile(r"\W")
@@ -143,8 +147,7 @@ def _blank(rx: re.Pattern[str], body: str) -> str:
     return rx.sub(lambda m: " " * len(m.group()), body)
 
 
-def ts_import_bindings(text: str) -> list[TsImport]:
-    newlines = newline_offsets(text)
+def ts_import_bindings(text: str, newlines: list[int]) -> list[TsImport]:
     out: list[TsImport] = []
     for m in _TS_IMPORT_RE.finditer(text):
         body_group = next(
@@ -153,7 +156,7 @@ def ts_import_bindings(text: str) -> list[TsImport]:
         body, body_at = (m.group(body_group), m.start(body_group)) if body_group else ("", 0)
         named = tuple(
             (n.group(1), n.group(2) or n.group(1), line_at(newlines, body_at + n.start()))
-            for n in _TS_NAMED_RE.finditer(_blank(_TS_COMMENT_RE, body))
+            for n in _TS_NAMED_RE.finditer(_blank(_SLASH_COMMENT_RE, body))
         )
         out.append(
             TsImport(
@@ -169,8 +172,7 @@ def ts_import_bindings(text: str) -> list[TsImport]:
     return out
 
 
-def py_import_bindings(text: str) -> PyImports:
-    newlines = newline_offsets(text)
+def py_import_bindings(text: str, newlines: list[int]) -> PyImports:
     froms: list[tuple[str, str, str, int]] = []
     for m in _PY_FROM_RE.finditer(text):
         for n in _PY_NAME_RE.finditer(_blank(_PY_COMMENT_RE, m.group(2))):
@@ -201,12 +203,11 @@ def _go_assumed(segment: str) -> str:
     return _NOT_GO_NAME_RE.split(segment.removeprefix("go-"), maxsplit=1)[0]
 
 
-def go_import_bindings(text: str) -> list[tuple[str, str, int]]:
+def go_import_bindings(text: str, newlines: list[int]) -> list[tuple[str, str, int]]:
     """(import path, a name it is used by, line) of each Go import; a blank or dot
-    import is left out, since nothing names it."""
-    newlines = newline_offsets(text)
+    import, and a commented-out one, is left out, since nothing names it."""
     out: list[tuple[str, str, int]] = []
-    for m in _GO_IMPORT_RE.finditer(text):
+    for m in _GO_IMPORT_RE.finditer(_blank(_SLASH_COMMENT_RE, text)):
         group = 1 if m.group(1) is not None else 2
         for s in _GO_SPEC_RE.finditer(m.group(group)):
             path, line = s.group(2), line_at(newlines, m.start(group) + s.start())
@@ -236,10 +237,9 @@ def _row(name: str, line: int) -> Facet:
 
 
 def _first_uses(
-    text: str, packages: dict[str, str], *, exported_only: bool = False
+    text: str, newlines: list[int], packages: dict[str, str], *, exported_only: bool = False
 ) -> list[tuple[str, str, int]]:
     """(package, member, line) of each alias's first use of each member."""
-    newlines = newline_offsets(text)
     seen: set[tuple[str, str]] = set()
     out: list[tuple[str, str, int]] = []
     for m in member_uses(text, packages):
@@ -260,7 +260,7 @@ def npm_package(spec: str) -> str:
     return "" if package in NODE_BUILTINS else package
 
 
-def ts_imports(text: str, imports: list[TsImport]) -> list[Facet]:
+def ts_imports(text: str, newlines: list[int], imports: list[TsImport]) -> list[Facet]:
     out: list[Facet] = []
     namespaces: dict[str, str] = {}
     for imp in imports:
@@ -272,7 +272,7 @@ def ts_imports(text: str, imports: list[TsImport]) -> list[Facet]:
             out.append(_row(f"npm:{package}#default", imp.line))
         if imp.namespace:
             namespaces[imp.namespace] = package
-    out += [_row(f"npm:{p}#{m}", line) for p, m, line in _first_uses(text, namespaces)]
+    out += [_row(f"npm:{p}#{m}", line) for p, m, line in _first_uses(text, newlines, namespaces)]
     return out
 
 
@@ -286,7 +286,7 @@ def _py_package(module: str) -> bool:
     )
 
 
-def py_imports(text: str, imports: PyImports) -> list[Facet]:
+def py_imports(text: str, newlines: list[int], imports: PyImports) -> list[Facet]:
     out = [
         _row(f"pypi:{module}#{name}", line)
         for module, name, _local, line in imports.froms
@@ -297,15 +297,16 @@ def py_imports(text: str, imports: PyImports) -> list[Facet]:
         for module, local, _ in imports.modules
         if local != module and _py_package(module)
     }
-    out += [_row(f"pypi:{p}#{m}", line) for p, m, line in _first_uses(text, aliases)]
+    out += [_row(f"pypi:{p}#{m}", line) for p, m, line in _first_uses(text, newlines, aliases)]
     return out
 
 
-def go_imports(text: str, imports: list[tuple[str, str, int]]) -> list[Facet]:
+def go_imports(text: str, newlines: list[int], imports: list[tuple[str, str, int]]) -> list[Facet]:
     # the standard library's paths have no dot in their first segment
     aliases = {alias: path for path, alias, _ in imports if "." in path.split("/", 1)[0]}
     return [
-        _row(f"go:{p}#{m}", line) for p, m, line in _first_uses(text, aliases, exported_only=True)
+        _row(f"go:{p}#{m}", line)
+        for p, m, line in _first_uses(text, newlines, aliases, exported_only=True)
     ]
 
 

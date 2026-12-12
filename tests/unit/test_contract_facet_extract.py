@@ -114,6 +114,9 @@ def test_a_gql_operation_names_its_root_fields() -> None:
         ("idl_ref", "graphql:Query.orders", 3, 1.0),
         ("idl_ref", "graphql:Query.viewer", 4, 1.0),
     ]
+    # an inline fragment's fields are its parent's, whatever its directives
+    text = "const Q = gql`query { ... @include(if: $x) { orders } viewer { id } }`;\n"
+    assert _names("a.ts", text, "idl_ref") == ["graphql:Query.orders", "graphql:Query.viewer"]
 
 
 def test_typescript_imports_of_published_packages() -> None:
@@ -283,6 +286,27 @@ def test_an_unaliased_go_import_is_used_by_the_name_go_tooling_assumes() -> None
         "go:gopkg.in/yaml.v3#Unmarshal",
         "go:github.com/mattn/go-sqlite3#Version",
         "go:k8s.io/api/core/v1#Pod",
+    ]
+    # a module's major version is no generated package; an API version directory is one
+    dotted = "k8s.io.api.core.v1"
+    assert _names("db/db.go", text, "idl_ref") == [
+        *_proto("proto", dotted, "Pod", dotted, "api.core.v1", "core.v1"),
+        "proto:k8s.io/api/core/v1.Pod",
+    ]
+
+
+def test_comments_in_a_go_import_block_name_nothing() -> None:
+    text = (
+        "package db\n\nimport (\n"
+        '\t// "github.com/acme/old"\n'
+        '\t"github.com/lib/pq" // the driver (registers itself)\n'
+        '\t/* "github.com/acme/older" */\n'
+        '\t"github.com/acme/store"\n'
+        ")\n\nfunc f() {\n\told.Open()\n\tolder.Open()\n\tpq.Open()\n\tstore.Open()\n}\n"
+    )
+    assert _facts("db/db.go", text) == [
+        ("pkg_import", "go:github.com/lib/pq#Open", 13, 0.9),
+        ("pkg_import", "go:github.com/acme/store#Open", 14, 0.9),
     ]
 
 

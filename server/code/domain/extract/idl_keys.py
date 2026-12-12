@@ -43,7 +43,7 @@ from server.code.domain.contracts import IDL_DEF, IDL_REF, idl_names
 from server.code.domain.extract import lang_graphql, lang_proto
 from server.code.domain.extract.lang_sql_model import Facet
 from server.code.domain.extract.package_keys import PyImports, TsImport, member_uses
-from server.code.domain.extract.text_lines import line_at, newline_offsets
+from server.code.domain.extract.text_lines import line_at
 from server.code.domain.extract.treesitter import ParsedFile
 from server.code.domain.extract.ts_workspace import package_name_of
 
@@ -87,7 +87,9 @@ _GO_CLIENT_RE = re.compile(r"(?<![\w.])([\w.]+)\s*:?=\s*([A-Za-z_]\w*)\.New(\w+)
 _PB_ACCESSORS = frozenset({"FromString", "Name", "Value", "Values", "Keys", "Items"})
 _PB_NESTED_RE = re.compile(r"\.([A-Z][a-z]\w*)")
 _GO_IDL_SEGMENTS = frozenset({"gen", "genproto", "proto", "protos", "pb", "apis"})
-_GO_VERSION_RE = re.compile(r"^v\d+(?:alpha\d*|beta\d*)?$")
+# An API version directory (`v1`, `v2alpha1`); a bare `v2` and up is a module's major
+# version suffix, which any Go module at that version carries
+_GO_VERSION_RE = re.compile(r"^v(?:1|\d+(?:alpha|beta)\d*)$")
 # The protobuf and gRPC runtimes: their paths look generated and name no contract
 _GO_RUNTIMES = (
     "google.golang.org/protobuf/",
@@ -194,20 +196,34 @@ def _selection(
     toks: list[lang_graphql.Tok], i: int, root: str, first_line: int, out: list[Facet]
 ) -> int:
     """The root fields (depth 1, an alias read through) of the selection set at `i`; the
-    index past it."""
+    index past it. An inline fragment's braces are transparent: its fields are its
+    parent's."""
     depth = 0
+    counted: list[bool] = []  # per open brace: whether it is a field's selection set
+    inline = False  # an inline fragment opens the next brace
     while i < len(toks):
         t = toks[i].text
         if t == "(":
             i = _skip(toks, i, "(", ")")
             continue
-        if t in ("@", "..."):  # a directive's name; a spread's fragment, or `on Type`
-            i += 3 if t == "..." and i + 1 < len(toks) and toks[i + 1].text == "on" else 2
+        if t == "@":  # a directive's name
+            i += 2
+            continue
+        if t == "...":
+            after = toks[i + 1].text if i + 1 < len(toks) else ""
+            if after == "on":  # an inline fragment's `on Type`
+                inline, i = True, i + 3
+            elif after in ("@", "{"):  # an inline fragment without a type condition
+                inline, i = True, i + 1
+            else:  # a fragment spread's name
+                i += 2
             continue
         if t == "{":
-            depth += 1
+            counted.append(not inline)
+            depth += not inline
+            inline = False
         elif t == "}":
-            depth -= 1
+            depth -= counted.pop()
             if depth == 0:
                 return i + 1
         elif depth == 1 and _GQL_NAME_RE.fullmatch(t):
@@ -245,10 +261,9 @@ def graphql_ops(text: str, first_line: int = 1) -> list[Facet]:
     return out
 
 
-def graphql_literals(text: str) -> list[Facet]:
+def graphql_literals(text: str, newlines: list[int]) -> list[Facet]:
     """`graphql_ops` over each `gql` / `graphql` template literal and triple-quoted
     `gql(…)` string, its interpolations blanked."""
-    newlines = newline_offsets(text)
     out: list[Facet] = []
     pos = 0
     while m := _GQL_LITERAL_RE.search(text, pos):
@@ -266,8 +281,7 @@ def graphql_literals(text: str) -> list[Facet]:
 # ---------------------------------------------------------------------- references
 
 
-def grpc_paths(text: str) -> list[Facet]:
-    newlines = newline_offsets(text)
+def grpc_paths(text: str, newlines: list[int]) -> list[Facet]:
     out: list[Facet] = []
     for m in _GRPC_PATH_RE.finditer(text):
         tail = f"{m.group(2)}.{m.group(3)}"
@@ -358,8 +372,7 @@ def _upper(member: str, _end: int) -> str:
     return member if member[:1].isupper() else ""
 
 
-def ts_refs(text: str, imports: list[TsImport]) -> list[Facet]:
-    newlines = newline_offsets(text)
+def ts_refs(text: str, newlines: list[int], imports: list[TsImport]) -> list[Facet]:
     named: dict[str, tuple[_Origin, str, int]] = {}
     spaces: dict[str, tuple[_Origin, Callable[[str, int], str]]] = {}
     for imp in imports:
@@ -385,13 +398,11 @@ def ts_refs(text: str, imports: list[TsImport]) -> list[Facet]:
         *_named_refs(text, newlines, named),
         *_member_refs(text, newlines, spaces),
         *_member_refs(text, newlines, clients, calls=True),
-        *grpc_paths(text),
+        *grpc_paths(text, newlines),
     ]
 
 
-def py_refs(text: str, imports: PyImports) -> list[Facet]:
-    newlines = newline_offsets(text)
-
+def py_refs(text: str, newlines: list[int], imports: PyImports) -> list[Facet]:
     def nested(member: str, end: int) -> str:
         """`M.Outer.Inner` keys `Outer.Inner`; an accessor ends the chain."""
         if not member[:1].isupper():
@@ -446,11 +457,13 @@ def py_refs(text: str, imports: PyImports) -> list[Facet]:
         *_member_refs(text, newlines, messages),
         *_member_refs(text, newlines, {a: (o, stub) for a, o in stubs.items()}, calls=True),
         *_member_refs(text, newlines, clients, calls=True),
-        *grpc_paths(text),
+        *grpc_paths(text, newlines),
     ]
 
 
 def _go_generated(path: str) -> bool:
+    """Whether an import path names generated IDL code: a directory such as `gen` or
+    `pb`, a last segment ending in `pb`, or an API version directory."""
     if path.startswith(_GO_RUNTIMES):
         return False
     segments = path.split("/")
@@ -469,8 +482,7 @@ def _go_member(member: str, _end: int) -> str:
     return "" if _GO_SERVER_SIDE_RE.match(member) else _upper(member, _end)
 
 
-def go_refs(text: str, imports: list[tuple[str, str, int]]) -> list[Facet]:
-    newlines = newline_offsets(text)
+def go_refs(text: str, newlines: list[int], imports: list[tuple[str, str, int]]) -> list[Facet]:
     origins = {
         alias: _Origin("proto", tuple(path.split("/")), path)
         for path, alias, _ in imports
@@ -480,5 +492,5 @@ def go_refs(text: str, imports: list[tuple[str, str, int]]) -> list[Facet]:
     return [
         *_member_refs(text, newlines, {a: (o, _go_member) for a, o in origins.items()}),
         *_member_refs(text, newlines, clients, calls=True),
-        *grpc_paths(text),
+        *grpc_paths(text, newlines),
     ]

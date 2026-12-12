@@ -35,9 +35,11 @@ from server.code.domain.contracts import (
     MAX_IMPORTS_PER_FILE,
     MAX_NAME,
     PKG_IMPORT,
+    TS_LANGS,
 )
 from server.code.domain.extract import http_calls, idl_keys, package_keys
 from server.code.domain.extract.lang_sql_model import Facet
+from server.code.domain.extract.text_lines import newline_offsets
 from server.code.domain.extract.treesitter import ParsedFile
 
 MAX_SOURCE_BYTES = 512 * 1024  # not a setting: a larger file states no contract fact
@@ -54,7 +56,6 @@ _GENERATED = (
     "ttypes.py",
 )
 _VENDORED = frozenset({"node_modules", "vendor", "dist"})
-_TS_LANGS = frozenset({"typescript", "javascript"})
 
 
 def _skipped(path: str, size: int) -> bool:
@@ -68,28 +69,31 @@ def _skipped(path: str, size: int) -> bool:
 def _found(pf: ParsedFile, path: str, text: str) -> list[Facet]:
     if posixpath.basename(path) in MANIFESTS:
         return package_keys.manifest_export(path, text)
-    if pf.lang in _TS_LANGS:
-        ts = package_keys.ts_import_bindings(text)
+    if pf.lang in TS_LANGS:
+        newlines = newline_offsets(text)
+        ts = package_keys.ts_import_bindings(text, newlines)
         return [
-            *http_calls.ts_calls(text, ts),
-            *idl_keys.ts_refs(text, ts),
-            *idl_keys.graphql_literals(text),
-            *package_keys.ts_imports(text, ts),
+            *http_calls.ts_calls(text, newlines, ts),
+            *idl_keys.ts_refs(text, newlines, ts),
+            *idl_keys.graphql_literals(text, newlines),
+            *package_keys.ts_imports(text, newlines, ts),
         ]
     if pf.lang == "python":
-        py = package_keys.py_import_bindings(text)
+        newlines = newline_offsets(text)
+        py = package_keys.py_import_bindings(text, newlines)
         return [
-            *http_calls.py_calls(text),
-            *idl_keys.py_refs(text, py),
-            *idl_keys.graphql_literals(text),
-            *package_keys.py_imports(text, py),
+            *http_calls.py_calls(text, newlines),
+            *idl_keys.py_refs(text, newlines, py),
+            *idl_keys.graphql_literals(text, newlines),
+            *package_keys.py_imports(text, newlines, py),
         ]
     if pf.lang == "go":
-        go = package_keys.go_import_bindings(text)
+        newlines = newline_offsets(text)
+        go = package_keys.go_import_bindings(text, newlines)
         return [
-            *http_calls.go_calls(text),
-            *idl_keys.go_refs(text, go),
-            *package_keys.go_imports(text, go),
+            *http_calls.go_calls(text, newlines),
+            *idl_keys.go_refs(text, newlines, go),
+            *package_keys.go_imports(text, newlines, go),
         ]
     if pf.lang == "proto":
         return idl_keys.proto_defs(pf)

@@ -38,7 +38,7 @@ from collections.abc import Iterator
 from server.code.domain.contracts import HOLE, HTTP_CALL, METHODS, call_names
 from server.code.domain.extract.lang_sql_model import Facet
 from server.code.domain.extract.package_keys import TsImport
-from server.code.domain.extract.text_lines import line_at, newline_offsets
+from server.code.domain.extract.text_lines import line_at
 
 _MAX_ARGS = 1000  # not a setting: how far a call's arguments are read
 _HEURISTIC = 0.9  # a receiver that is a client only by its name and the file's imports
@@ -195,8 +195,7 @@ def _ts_receiver_factor(recv: str, verb: str, created: set[str], named: bool) ->
     return _HEURISTIC if named and recv in _TS_NAMED_CLIENTS else 0.0
 
 
-def ts_calls(text: str, imports: list[TsImport]) -> list[Facet]:
-    newlines = newline_offsets(text)
+def ts_calls(text: str, newlines: list[int], imports: list[TsImport]) -> list[Facet]:
     created = {m.group(1) for m in _TS_FACTORY_RE.finditer(text)}
     imported = {
         name
@@ -245,8 +244,7 @@ def _py_url(expr: str) -> str | None:
     return _joined([_py_operand(o) for o in _split(left, "+")[0]])
 
 
-def py_calls(text: str) -> list[Facet]:
-    newlines = newline_offsets(text)
+def py_calls(text: str, newlines: list[int]) -> list[Facet]:
     clients = {"requests", "httpx"}
     clients |= {m.group(1) or m.group(2) for m in _PY_SESSION_RE.finditer(text)}
     out: list[Facet] = []
@@ -267,8 +265,7 @@ def _go_url(expr: str) -> str | None:
     return _ts_url(expr)
 
 
-def go_calls(text: str) -> list[Facet]:
-    newlines = newline_offsets(text)
+def go_calls(text: str, newlines: list[int]) -> list[Facet]:
     out: list[Facet] = []
     for m, args, _inside in _calls(_GO_OPENER_RE, text):
         fn = m.group(1)

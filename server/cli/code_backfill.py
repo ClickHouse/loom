@@ -701,22 +701,37 @@ async def _retire_orphan_contracts(run: _Run, counters: dict[str, int]) -> None:
     `contracts_retired`. Those are the rows of files deleted or renamed while a build
     that did not retire them served, which the re-read of the tip cannot see. A path's
     rows younger than two ingest passes are kept (`orphan_contract_paths`): the sweep
-    holds no ingest lease, and a file being ingested writes them before its file row."""
+    holds no ingest lease, and a file being ingested writes them before its file row.
+    A failed read or write is named on stderr and counted in `errors`, and the run
+    still closes its index phase; the next run retires what is left."""
     from server.code.store.index import CodeRepo
     from server.settings import settings
 
     grace_s = 2 * int(settings.code_ingest_max_pass_seconds)
-    orphans = await run.repo.orphan_contract_paths(run.org, run.ns, grace_s)
+    try:
+        orphans = await run.repo.orphan_contract_paths(run.org, run.ns, grace_s)
+    except Exception as e:  # noqa: BLE001 — the index phase must still close
+        counters["errors"] += 1
+        print(f"  ! read the orphan contract paths: {type(e).__name__}: {e}", file=sys.stderr)
+        return
     retired = 0
     for start in range(0, len(orphans), 100):
-        live = await run.repo.live_contracts_for_paths(
-            run.org, run.ns, orphans[start : start + 100]
-        )
-        rows = [
-            CodeRepo.tombstone_of("code_contract_facets", r) for rs in live.values() for r in rs
-        ]
-        if rows:
-            await run.repo.insert_rows("code_contract_facets", rows)
+        batch = orphans[start : start + 100]
+        try:
+            live = await run.repo.live_contracts_for_paths(run.org, run.ns, batch)
+            rows = [
+                CodeRepo.tombstone_of("code_contract_facets", r) for rs in live.values() for r in rs
+            ]
+            if rows:
+                await run.repo.insert_rows("code_contract_facets", rows)
+        except Exception as e:  # noqa: BLE001 — the index phase must still close
+            counters["errors"] += 1
+            print(
+                f"  ! retire the contract facts of {len(batch)} paths from {batch[0]}: "
+                f"{type(e).__name__}: {e}",
+                file=sys.stderr,
+            )
+            continue
         retired += sum(1 for rs in live.values() if rs)
     counters["contracts_retired"] = retired
     print(f"retired the contract facts of {retired} files the index no longer holds")
