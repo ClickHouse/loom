@@ -131,16 +131,23 @@ counted it and a user erasure always finds the namespaces it must clear.
 The `knowledge_gaps` worker (`server/knowledge/workers/knowledge_gaps.py`) runs once a day
 for up to `knowledge_gaps_max_namespaces` namespaces with misses in the window or a live
 build that still holds a gap; a namespace left with neither gets one empty build and then
-drops out. It takes the namespaces never built first, the most asked of them first, then the
-ones whose latest finished build is oldest, so a namespace built today waits behind every
-one built before it and, when more than the cap qualify, each still gets a turn. A namespace
-that keeps its last build (over its cost cap, its consent unreadable, its build failed, or
-an erasure raced it) writes no new marker, so it takes a slot at the front again on the next
-pass. The namespaces of an org with model calls off come after every other org's: each with
-groups to embed keeps its last build, so it would take a front slot on every pass. Under the
-cap the pass still reaches them for the consent step and the empty builds, which call no
-model. A restart runs a pass at once only when no build is newer than
-`knowledge_gaps_interval_seconds`.
+drops out. A namespace qualifies when it has something to build: at least
+`knowledge_gaps_min_askers` distinct askers in the window, or a live build that holds a gap.
+The others can only build empty, so they take the slots the qualifying namespaces leave.
+Within each of the two, the pass takes the namespaces that never had a turn first, the most
+asked of them first, then the ones whose latest turn is oldest, so a namespace built today
+waits behind every one built before it and, when more than the cap qualify, each still gets
+a turn; the namespaces of an org with model calls off come after the other orgs', in the
+same order. A turn is a finished build or a model-call hold: when model calls are off for
+the org, or the inference gateway refuses the embed for the call's identity, the namespace
+keeps its last build and records a `held` row, which no reader serves. A namespace that
+keeps its last build for another reason (over its cost cap, its consent unreadable, its
+build failed, or an erasure raced it) writes no new marker, so it takes a slot at the front
+again on the next pass. An org with model calls off comes after the others because each of
+its namespaces with groups to embed keeps its last build, so until its first hold it would
+take a front slot. Under the cap the pass still reaches its namespaces for the consent step
+and the empty builds, which call no model. A restart runs a pass at once only when no build
+is newer than `knowledge_gaps_interval_seconds`.
 
 **Consent first.** It re-reads the namespace's capture level uncached
 (`capture_consent.level_uncached`). A level that cannot be read skips the namespace, with
@@ -175,6 +182,7 @@ its groups'. It writes the result as a new build in `loom.knowledge_gaps`:
 | `org`, `namespace`  | The namespace the misses were recorded under (no user: a gap is counts).    |
 | `build`, `built_at` | The pass that wrote it; a row with an empty `gap_id` is the build's marker. |
 | `gap_id`            | A hash of the org, the namespace and the gap's most asked query.            |
+| `gap_id` `held`     | A turn a model-call hold kept from building: no query, asker or count.      |
 | `head`, `samples`   | The most asked normalised query, and others merged into it.                 |
 | `askers`, `asks`    | How many distinct askers, and how many times.                               |
 | `last_at`           | The day it was last asked.                                                  |
@@ -185,19 +193,20 @@ expire after 7 days, and `knowledge.gaps.list` ignores a build whose marker is o
 old one is never served when passes stop. The interval (at most 3 days) and the pass
 deadline (at most 6 hours) are capped so that two of each, the wait a restart can add, fit
 in a build's life. That holds while one pass reaches every namespace that qualifies. When
-more qualify than `knowledge_gaps_max_namespaces`, a namespace is rebuilt once every
-ceil(qualifying / cap) passes, and each pass starts an interval after the last one ended, so
-its build is sure to outlive the wait while ceil(qualifying / cap) + 1 of each fit in 7
-days. At the defaults (a cap of 500, a daily interval and a one-hour deadline) that is 2,500
-qualifying namespaces, and at the 3-day interval no more than the cap. Past that count a
-build can expire before its next turn (a restart adds an interval), and once ceil(qualifying
-/ cap) intervals alone reach 7 days (past 3,000 at the defaults), every namespace lists no
-gaps for part of each round. The pass's outcome (on its `loom.worker_status` row and at `GET
-/v1/admin/workers.status`) counts in `waiting` the namespaces past the cap that it left for
-a later pass. A namespace whose build fails (past the ClickHouse client's and the embedder's
-own retries), or that a pass cut short never reached, keeps its last build until a later
-pass, which takes it before the namespaces built since, and its list is empty if that build
-expires first; the pass does not try it again, since a retry would embed every head again.
+more qualify than `knowledge_gaps_max_namespaces`, a qualifying namespace is rebuilt once
+every ceil(qualifying / cap) passes, and each pass starts an interval after the last one
+ended, so its build is sure to outlive the wait while ceil(qualifying / cap) + 1 of each fit
+in 7 days. At the defaults (a cap of 500, a daily interval and a one-hour deadline) that is
+2,500 qualifying namespaces, and at the 3-day interval no more than the cap. Past that count
+a build can expire before its next turn (a restart adds an interval), and once
+ceil(qualifying / cap) intervals alone reach 7 days (past 3,000 at the defaults), every
+namespace lists no gaps for part of each round. The pass's outcome (on its
+`loom.worker_status` row and at `GET /v1/admin/workers.status`) counts in `waiting` the
+qualifying namespaces past the cap that it left for a later pass. A namespace whose build
+fails (past the ClickHouse client's and the embedder's own retries), or that a pass cut
+short never reached, keeps its last build until a later pass, which takes it before the
+namespaces built since, and its list is empty if that build expires first; the pass does not
+try it again, since a retry would embed every head again.
 
 **The pass's erasure fence.** A pass whose read raced an erasure's delete could write
 erased rows back. After writing its gaps and before the marker, the worker reads the
@@ -209,7 +218,9 @@ fails, and its resume clears them; a user erasure's census does not count this t
 user's counts because a group holds at most `knowledge_gaps_max_askers_per_group` of its
 askers, so the pass cannot tell whether the erased user was among the rest. An admin who
 sees a namespace's gaps go when a user's erasure deletes its builds learns that the user
-asked there in the last 7 days; the threshold does not hide that.
+asked there in the last 7 days; the threshold does not hide that. A `held` row holds no
+query, asker or count, so it is written without the fence; a namespace erasure's census that
+counts it fails the same way, and its resume clears it.
 
 ## The list and the dashboard
 
