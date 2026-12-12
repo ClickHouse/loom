@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import dataclasses
+import json
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
@@ -24,6 +25,7 @@ from server.memory.app.entity_communities import (
     summarize_communities,
 )
 from server.workers import pass_context
+from tests.unit.supervisor_fake import Passes
 from tests.unit.test_entity_communities_walked import _fused_graph
 
 
@@ -119,12 +121,11 @@ async def test_worker_pass_writes_one_row_per_entity_and_truncates_oversized() -
     )
     assert res.namespaces == 2 and res.rows_written == 3 + 6
     assert res.truncated == {"o/huge": True}
-    table, rows = ch.inserted[0]
-    assert table == "loom.entity_communities"
-    assert {r["entity"] for r in rows} == {"a", "b", "c"}
+    assert {table for table, _rows in ch.inserted} == {"loom.entity_communities"}
+    written = {rows[0]["namespace"]: {r["entity"] for r in rows} for _table, rows in ch.inserted}
+    assert written["small"] == {"a", "b", "c"}
     # huge: six pairs read, the weakest (e5–e6) cut → entities e0..e5
-    _table, huge_rows = ch.inserted[1]
-    assert {r["entity"] for r in huge_rows} == {f"e{i}" for i in range(6)}
+    assert written["huge"] == {f"e{i}" for i in range(6)}
     assert res.per_namespace == {"o/small": 1, "o/huge": 1}
     # the edge scan is current-edges-only and weight-summed
     edge_sql = [q for q, _ in ch.queries if "sum(co_occur)" in q][0]
@@ -224,6 +225,71 @@ async def test_a_failing_namespace_does_not_skip_the_rest_of_the_pass(
     assert res.failed == ["o/a"]
     assert dataclasses.replace(res, failed=[]) == clean
     assert ctx.count == 1 and ctx.failures[0][:2] == ("o/a", "RuntimeError")
+
+
+class _CutCH(_FailingCH):
+    """Cancels the pass, as its deadline does, at the edge read of `cut_at`."""
+
+    def __init__(self, cut_at: str = "", fail_ns: str = "", **kw: Any) -> None:
+        super().__init__(fail_ns, "read", **kw)
+        self.cut_at = cut_at
+
+    async def query_all(self, sql, params=None):
+        if "sum(co_occur)" in sql and params["ns"] == self.cut_at:
+            raise asyncio.CancelledError
+        return await super().query_all(sql, params)
+
+    def written(self) -> list[str]:
+        return [rows[0]["namespace"] for _table, rows in self.inserted]
+
+
+async def _pass(passes: Passes, ch: _CutCH) -> None:
+    """One pass as the supervisor runs it; a cut pass still leaves its cursor."""
+    with contextlib.suppress(asyncio.CancelledError):
+        await passes.run(
+            lambda: run_entity_communities(EntityCommunitiesConfig(walked_days=0), ch=ch)
+        )
+
+
+_NAMES = ["a", "b", "c", "d", "e"]
+# The selection is not one sorted list: the walked namespaces follow the opt-ins.
+_SELECTED = [{"org": "o", "namespace": n} for n in ("c", "a", "e", "b", "d")]
+_EDGES = {n: [{"entity_a": f"{n}1", "entity_b": f"{n}2", "w": 1}] for n in _NAMES}
+
+
+@pytest.mark.asyncio
+async def test_a_pass_cut_at_its_deadline_resumes_where_it_stopped() -> None:
+    """A pass cut at its deadline must not start again from the first namespace, or the
+    namespaces late in the order never get communities. The next pass starts at the
+    namespace the cut pass was in and wraps at the end, so each is computed once a walk."""
+    passes = Passes("entity_communities")
+    first = _CutCH("c", namespaces=_SELECTED, edges=_EDGES)
+    await _pass(passes, first)
+    assert first.written() == ["a", "b"]
+    second = _CutCH(namespaces=_SELECTED, edges=_EDGES)
+    await _pass(passes, second)
+    assert second.written() == ["c", "d", "e", "a", "b"]
+    # A whole pass ends where it began, so the next one walks the same order.
+    third = _CutCH(namespaces=_SELECTED, edges=_EDGES)
+    await _pass(passes, third)
+    assert third.written() == second.written()
+
+
+@pytest.mark.asyncio
+async def test_the_cursor_passes_a_failed_namespace_and_survives_a_retired_one() -> None:
+    """A namespace whose read raises moves the cursor like a finished one, so it cannot
+    hold every later pass at its start. A cursor naming a namespace no longer selected
+    resumes at the next one in order, and one this build cannot read at the first."""
+    passes = Passes("entity_communities")
+    ch = _CutCH("c", fail_ns="b", namespaces=_SELECTED, edges=_EDGES)
+    await _pass(passes, ch)
+    assert ch.written() == ["a"] and json.loads(passes.cursor) == ["o", "b"]
+    ch = _CutCH(namespaces=_SELECTED, edges=_EDGES)
+    await _pass(Passes("entity_communities", cursor=json.dumps(["o", "bb"])), ch)
+    assert ch.written() == ["c", "d", "e", "a", "b"]
+    ch = _CutCH(namespaces=_SELECTED, edges=_EDGES)
+    await _pass(Passes("entity_communities", cursor="not a cursor"), ch)
+    assert ch.written() == _NAMES
 
 
 @pytest.mark.asyncio

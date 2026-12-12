@@ -18,6 +18,8 @@ diversifying graph expansion and naming a namespace's topics. A hierarchy
 from __future__ import annotations
 
 import asyncio
+import bisect
+import json
 import logging
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -315,11 +317,37 @@ def rows_for_namespace(
     return rows, comms
 
 
+def _cursor() -> tuple[str, str] | None:
+    """The last (org, namespace) the previous pass finished; None when it left none
+    or one this build cannot read."""
+    try:
+        cursor = json.loads(pass_context.resume_cursor() or "[]")
+    except ValueError:
+        return None
+    if not isinstance(cursor, list) or len(cursor) != 2:
+        return None
+    return str(cursor[0]), str(cursor[1])
+
+
+def _resume_order(
+    pairs: list[tuple[str, str]], after: tuple[str, str] | None
+) -> list[tuple[str, str]]:
+    """Sorted `pairs` from the first one past `after`, the ones before wrapped to the end.
+    A namespace no longer selected still places the start: the next one in order."""
+    if after is None:
+        return pairs
+    i = bisect.bisect_right(pairs, after)
+    return pairs[i:] + pairs[:i]
+
+
 async def run_entity_communities(
     cfg: EntityCommunitiesConfig | None = None, ch: _CHClient | None = None
 ) -> EntityCommunitiesResult:
     """One pass: for every selected namespace (opted-in + walked),
-    recompute from its strongest edges and write."""
+    recompute from its strongest edges and write. The namespaces come in
+    (org, namespace) order from the one after the last namespace the previous
+    pass finished, wrapping at the end, so a pass cut at its deadline does not
+    start again from the first."""
     cfg = cfg or EntityCommunitiesConfig()
     if ch is None:
         from server.core.ch import get_client
@@ -330,50 +358,65 @@ async def run_entity_communities(
     refused = await org_registry.work_refused()
     if refused is None:  # a shut cell gate: nothing may be taken
         return result
-    for org, ns in await _namespaces_with_edges(ch, cfg):
+    pairs = sorted(await _namespaces_with_edges(ch, cfg))
+    for org, ns in _resume_order(pairs, _cursor()):
         pass_context.check_stop()
-        if not org_registry.takes_work(org, refused):
-            continue  # its org is not active on this cell
-        key = f"{org}/{ns}"
-        try:
-            raw = await _edges(ch, org, ns, cfg)
-            if len(raw) > cfg.max_edges_per_namespace:
-                # Keep the strongest max_edges pairs (the read is
-                # weight-descending), as the Graph page does.
-                raw = raw[: cfg.max_edges_per_namespace]
-                result.truncated[key] = True
-                log.info(
-                    "entity_communities: %s/%s over %d pairs; strongest %d kept (min weight %s)",
-                    org,
-                    ns,
-                    cfg.max_edges_per_namespace,
-                    len(raw),
-                    raw[-1]["w"] if raw else None,
-                )
-            edges = [(str(r["entity_a"]), str(r["entity_b"]), float(r["w"] or 0)) for r in raw]
-            # Hub drop + propagation (escalated up to ~5 partitions) is seconds
-            # of CPU on a max_edges graph: run it in a thread so the loop keeps
-            # serving requests and other workers. Only this coroutine touches
-            # `result`, and it is suspended while the thread writes to it.
-            rows, comms = await asyncio.to_thread(_partition, org, ns, edges, cfg, result, now)
-            pass_context.check_stop()  # the thread ran on past a lost lease
-            if not rows:
-                continue
-            await ch.insert(TABLE, rows, settings={"async_insert": 0, "wait_for_async_insert": 1})
-        # PassStopped and a cancel are BaseExceptions: they still end the pass.
-        except Exception as e:  # one namespace's failure must not skip the rest
-            # The result names a namespace that raised only in `failed`.
-            for recorded in (result.truncated, result.hubs_dropped, result.hub_fraction_used):
-                recorded.pop(key, None)
-            result.giant[:] = [g for g in result.giant if g != key]
-            result.failed.append(key)
-            log.warning("entity_communities: %s/%s failed", org, ns, exc_info=True)
-            pass_context.note_failure(e, key)
-            continue
-        result.namespaces += 1
-        result.rows_written += len(rows)
-        result.per_namespace[key] = len(comms)
+        # Skip a namespace whose org is not active on this cell.
+        if org_registry.takes_work(org, refused):
+            await _compute_namespace(ch, org, ns, cfg, result, now)
+        # A namespace that failed moves the cursor too: it waits for the next walk.
+        pass_context.set_cursor(json.dumps([org, ns]))
     return result
+
+
+async def _compute_namespace(
+    ch: _CHClient,
+    org: str,
+    ns: str,
+    cfg: EntityCommunitiesConfig,
+    result: EntityCommunitiesResult,
+    now: datetime,
+) -> None:
+    """Read one namespace's edges, partition them and write its communities."""
+    key = f"{org}/{ns}"
+    try:
+        raw = await _edges(ch, org, ns, cfg)
+        if len(raw) > cfg.max_edges_per_namespace:
+            # Keep the strongest max_edges pairs (the read is
+            # weight-descending), as the Graph page does.
+            raw = raw[: cfg.max_edges_per_namespace]
+            result.truncated[key] = True
+            log.info(
+                "entity_communities: %s/%s over %d pairs; strongest %d kept (min weight %s)",
+                org,
+                ns,
+                cfg.max_edges_per_namespace,
+                len(raw),
+                raw[-1]["w"] if raw else None,
+            )
+        edges = [(str(r["entity_a"]), str(r["entity_b"]), float(r["w"] or 0)) for r in raw]
+        # Hub drop + propagation (escalated up to ~5 partitions) is seconds
+        # of CPU on a max_edges graph: run it in a thread so the loop keeps
+        # serving requests and other workers. Only this coroutine touches
+        # `result`, and it is suspended while the thread writes to it.
+        rows, comms = await asyncio.to_thread(_partition, org, ns, edges, cfg, result, now)
+        pass_context.check_stop()  # the thread ran on past a lost lease
+        if not rows:
+            return
+        await ch.insert(TABLE, rows, settings={"async_insert": 0, "wait_for_async_insert": 1})
+    # PassStopped and a cancel are BaseExceptions: they still end the pass.
+    except Exception as e:  # one namespace's failure must not skip the rest
+        # The result names a namespace that raised only in `failed`.
+        for recorded in (result.truncated, result.hubs_dropped, result.hub_fraction_used):
+            recorded.pop(key, None)
+        result.giant[:] = [g for g in result.giant if g != key]
+        result.failed.append(key)
+        log.warning("entity_communities: %s/%s failed", org, ns, exc_info=True)
+        pass_context.note_failure(e, key)
+        return
+    result.namespaces += 1
+    result.rows_written += len(rows)
+    result.per_namespace[key] = len(comms)
 
 
 def largest_share(comms: list[Community]) -> float:
