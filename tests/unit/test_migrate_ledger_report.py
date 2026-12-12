@@ -32,6 +32,8 @@ class _CH:
     def query(self, sql: str, *a, **k):
         if sql == LEDGER_ENGINE_SQL:
             return _Result([(self.engine,)])
+        if "system.databases" in sql:
+            return _Result([("loom", "Replicated"), ("loom_telemetry", "Atomic")])
         if "WHERE filename" in sql:  # the _record belt: not recorded yet
             return _Result([])
         if "_migrations" in sql:
@@ -182,6 +184,19 @@ def test_apply_reports_engine_conflict_even_without_pending_files(
     assert "LOOM_CH_REPLICATED_MERGETREE=False" in output.err
     assert "ReplicatedReplacingMergeTree" in output.err
     assert "no pending migrations" not in output.out
+    assert ch.commands == [] and ch.inserts == []
+
+
+def test_replicated_ledger_checks_telemetry_without_pending_files(monkeypatch, mig_dir, capsys):
+    from server.settings import settings
+
+    ch = _CH(
+        {f.name: _sha(f.read_text()) for f in _files(mig_dir)},
+        engine="ReplicatedReplacingMergeTree",
+    )
+    monkeypatch.setattr(settings, "ch_replicated_mergetree", None)
+    assert _main(monkeypatch, ch, mig_dir) == 1
+    assert "loom_telemetry to use ENGINE = Replicated" in capsys.readouterr().err
     assert ch.commands == [] and ch.inserts == []
 
 

@@ -379,6 +379,25 @@ def _refuse_moved_schema(ch: Client) -> None:
     )
 
 
+def require_replicated_databases(ch: Client) -> None:
+    """Check both databases before any migration can create local telemetry storage."""
+    names = [database_name(), telemetry_database()]
+    rows = ch.query(
+        "SELECT name, engine FROM system.databases WHERE name IN {names:Array(String)}",
+        parameters={"names": names},
+    ).result_rows
+    engines = {name: engine for name, engine in rows}
+    for name in names:
+        engine = engines.get(name)
+        if engine != "Replicated":
+            detail = f"found {engine}" if engine else "missing or not visible"
+            raise PreflightError(
+                f"Replicated MergeTree tables require {quote(name)} to use "
+                f"ENGINE = Replicated ({detail}). Create both databases on every "
+                "replica before running migrations."
+            )
+
+
 def _cannot_create(user: str) -> PreflightError:
     return PreflightError(
         f"{user!r} cannot see a database {quote(database_name())} and may not create it: "
@@ -418,7 +437,9 @@ def check(
     _refuse_ambiguous_names()
     if need == "server":
         _refuse_moved_schema(ch)
-    if not database:
+    if migrates and settings.ch_replicated_mergetree:
+        require_replicated_databases(ch)
+    elif not database:
         if not migrates:
             raise PreflightError(
                 f"{user!r} cannot see a database {quote(database_name())} "

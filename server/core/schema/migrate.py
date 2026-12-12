@@ -49,7 +49,13 @@ from server.core.ch_names import NamedClient
 from server.core.hashing import sha256_text as _checksum
 from server.core.leases import LOCK_TABLE
 from server.core.paths import MIGRATIONS_DIR
-from server.core.schema import block_columns, table_rebuild, vector_index_ddl, view_cutover
+from server.core.schema import (
+    block_columns,
+    preflight,
+    table_rebuild,
+    vector_index_ddl,
+    view_cutover,
+)
 from server.core.schema.journal import (
     baseline_map,
     classify_ledger,
@@ -917,6 +923,13 @@ def _apply_pending(
     return 0
 
 
+def _migration_uses_replicated_mergetree(ch: Client, configured: bool | None) -> bool:
+    replicated = ledger_uses_replicated_mergetree(ch, configured)
+    if replicated:
+        preflight.require_replicated_databases(ch)
+    return replicated
+
+
 def _apply_under_lease(ch: Client, files: list[Path], to_apply: list[Path]) -> int:
     """The non-dry apply path: take the lease, re-read the ledger under it —
     a sibling container may have applied the same files while this process
@@ -935,8 +948,8 @@ def _apply_under_lease(ch: Client, files: list[Path], to_apply: list[Path]) -> i
     try:
         # A sibling may have created the ledger while we waited for the lease.
         try:
-            replicated = ledger_uses_replicated_mergetree(ch, settings.ch_replicated_mergetree)
-        except ValueError as e:
+            replicated = _migration_uses_replicated_mergetree(ch, settings.ch_replicated_mergetree)
+        except (ValueError, preflight.PreflightError) as e:
             print(f"  ✗ {e}", file=sys.stderr)
             return 1
         applied = applied_migrations(ch)
@@ -981,8 +994,6 @@ def _apply_under_lease(ch: Client, files: list[Path], to_apply: list[Path]) -> i
 
 def _check_server(args: argparse.Namespace) -> None:
     """The preflight for what this run does; what a passing check still warns of goes to stderr."""
-    from server.core.schema import preflight
-
     need: preflight.Need = "read" if args.status or args.dry_run else "server"
     server = preflight.require_ready(need=need, journal=Path(args.migrations_dir))
     # A read-only run changes nothing the warnings are about.
@@ -1050,8 +1061,6 @@ def main(
         print("  ✗ no migration files found", file=sys.stderr)
         return 2
 
-    from server.core.schema import preflight
-
     try:
         if check_server:
             _check_server(args)
@@ -1093,8 +1102,8 @@ def main(
     if not to_apply:
         if not args.dry_run:
             try:
-                ledger_uses_replicated_mergetree(ch, settings.ch_replicated_mergetree)
-            except ValueError as e:
+                _migration_uses_replicated_mergetree(ch, settings.ch_replicated_mergetree)
+            except (ValueError, preflight.PreflightError) as e:
                 print(f"  ✗ {e}", file=sys.stderr)
                 return 1
         print(f"  ✓ no pending migrations ({len(applied)} already applied)")
