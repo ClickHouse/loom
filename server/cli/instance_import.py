@@ -531,6 +531,8 @@ async def _landing_problem(d: NsDecision, row: Any, now: datetime) -> str | None
     if d.action == "merge":
         if not _live(row, now):
             return None  # left out
+        # The entry holds the parsed value: a text no read parses is refused first.
+        snap.refuse_unreadable_value(row.value, memory_id=row.memory_id, memory_key=row.memory_key)
         _BulkSetEntry.model_validate(entry := _bulk_entry(row))
         # memory.bulk_set takes no expiry action. It gives the row the target's action
         # for the sensitivity level it grades the row at: a source action other than

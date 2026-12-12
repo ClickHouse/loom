@@ -746,6 +746,9 @@ def _nlp_available(ch: Client) -> bool:
 
 
 LEASE_MIGRATION = "000_migrations.sql"
+# The file the last `main` stopped on, empty when it stopped on none: the boot,
+# which sees only the exit code, names it in its refusal.
+FAILED_MIGRATION = ""
 
 
 def _lease_config() -> LeaseConfig:
@@ -833,6 +836,19 @@ def _run_file(
     mutations.finish()
 
 
+def _run_step(f: Path, step: Callable[[Path], None]) -> bool:
+    """Run `step` on `f`. False when it raised, after printing the file's failure and
+    keeping `f` as the file this run stopped on."""
+    global FAILED_MIGRATION
+    try:
+        step(f)
+    except Exception as e:  # noqa: BLE001 — report any migration failure and stop
+        FAILED_MIGRATION = f.name
+        print(f"  ✗ {f.name}: {type(e).__name__}: {e}", file=sys.stderr)
+        return False
+    return True
+
+
 def _apply_pending(
     ch: Client,
     to_apply: list[Path],
@@ -862,43 +878,47 @@ def _apply_pending(
         print(f"  · {layout}")
     if dims:
         print(f"  · aggregating tables are created with {DIMENSIONS_SETTING} = 1")
+
+    def record(f: Path) -> None:
+        _record(ch, f.name, _checksum(f.read_text()))
+
+    def apply(f: Path) -> None:
+        if precheck := PRECHECKS.get(_unnumbered(f.name)):
+            precheck(ch)
+        if dry:
+            _apply_file(
+                ch, f, dry=True, nlp_ok=nlp_ok, coded=coded, codec_dim=codec_dim, codec=codec
+            )
+            return
+        _run_file(
+            ch,
+            f,
+            nlp_ok=nlp_ok,
+            coded=coded,
+            sync=sync,
+            dims=dims,
+            codec_dim=codec_dim,
+            codec=codec,
+        )
+        record(f)
+        print(f"  ✓ {f.name}")
+
     for f in to_apply:
         if f.name in baselined:
             print(f"  ≡ {f.name}: baseline of a schema this database already has — recorded")
-            if not dry:
-                _record(ch, f.name, _checksum(f.read_text()))
+            if not dry and not _run_step(f, record):
+                return 1
             continue
         if f.name in renamed:
             print(f"  ≡ {f.name}: already ran under an older name (same SHA-256) — recorded")
-            if not dry:
-                _record(ch, f.name, _checksum(f.read_text()))
+            if not dry and not _run_step(f, record):
+                return 1
             continue
         if dry:
             print(f"  → {f.name}  sha256 {_checksum(f.read_text())[:12]}…  pending")
         else:
             print(f"  → {f.name}")
-        try:
-            if precheck := PRECHECKS.get(_unnumbered(f.name)):
-                precheck(ch)
-            if dry:
-                _apply_file(
-                    ch, f, dry=True, nlp_ok=nlp_ok, coded=coded, codec_dim=codec_dim, codec=codec
-                )
-            else:
-                _run_file(
-                    ch,
-                    f,
-                    nlp_ok=nlp_ok,
-                    coded=coded,
-                    sync=sync,
-                    dims=dims,
-                    codec_dim=codec_dim,
-                    codec=codec,
-                )
-                _record(ch, f.name, _checksum(f.read_text()))
-                print(f"  ✓ {f.name}")
-        except Exception as e:  # noqa: BLE001 — report any migration failure and stop
-            print(f"  ✗ {f.name}: {type(e).__name__}: {e}", file=sys.stderr)
+        if not _run_step(f, apply):
             return 1
         if lease is not None:
             lease.renew_if_due()
@@ -918,7 +938,8 @@ def _apply_under_lease(ch: Client, files: list[Path], to_apply: list[Path]) -> i
             # NOT EXISTS depends on nothing: run it first, unrecorded; it is
             # applied again in order below (a no-op) and recorded then.
             print(f"  · {f.name} is pending: creating the migrator's tables first")
-            _apply_file(ch, f, dry=False)
+            if not _run_step(f, functools.partial(_apply_file, ch, dry=False)):
+                return 1
     lease = _acquire_lease(ch)
     if lease.outcome == "timeout":
         print(
@@ -983,15 +1004,8 @@ def _unfenced(apply: Callable[[], int]) -> int:
     return apply()
 
 
-def main(
-    argv: list[str] | None = None,
-    *,
-    check_server: bool = True,
-    fence: Callable[[Callable[[], int]], int] = _unfenced,
-) -> int:
-    """The `loom migrate` command. `check_server=False` for the server's boot,
-    which ran the ClickHouse preflight before its first connect. `fence` runs the
-    apply of pending files (`loom migrate`'s provider fence; a boot fences before)."""
+def _parser() -> argparse.ArgumentParser:
+    """`loom migrate`'s flags."""
     p = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
@@ -1021,7 +1035,21 @@ def main(
         default=str(MIGRATIONS_DIR),
         help="Directory containing NNN_*.sql files (default: this checkout's journal)",
     )
-    args = p.parse_args(argv)
+    return p
+
+
+def main(
+    argv: list[str] | None = None,
+    *,
+    check_server: bool = True,
+    fence: Callable[[Callable[[], int]], int] = _unfenced,
+) -> int:
+    """The `loom migrate` command. `check_server=False` for the server's boot,
+    which ran the ClickHouse preflight before its first connect. `fence` runs the
+    apply of pending files (`loom migrate`'s provider fence; a boot fences before)."""
+    global FAILED_MIGRATION
+    FAILED_MIGRATION = ""
+    args = _parser().parse_args(argv)
 
     mig_dir = Path(args.migrations_dir)
     if not mig_dir.is_dir():

@@ -1273,6 +1273,7 @@ type CodeCoverageOutput struct {
 	Namespace            string                     `json:"namespace"`
 	AsOfCommit           *string                    `json:"as_of_commit,omitempty"`
 	Languages            []CodeLanguageCoverage     `json:"languages"`
+	TextLanguages        *[]CodeTextLanguage        `json:"text_languages,omitempty"`
 	Tiers                []CodeTierCoverage         `json:"tiers"`
 	Gaps                 Optional[CodeCoverageGaps] `json:"gaps,omitempty"`
 	PrHistoryFrom        *string                    `json:"pr_history_from,omitempty"`
@@ -1795,6 +1796,7 @@ type CodeIndexStatusOutput struct {
 // CodeLanguageCoverage is a model used by Loom operations.
 type CodeLanguageCoverage struct {
 	Lang                    string  `json:"lang"`
+	Tier                    *string `json:"tier,omitempty"`
 	Files                   *int64  `json:"files,omitempty"`
 	FilesErrored            *int64  `json:"files_errored,omitempty"`
 	FilesFirstAt            *string `json:"files_first_at,omitempty"`
@@ -2782,6 +2784,15 @@ type CodeTestsForOutput struct {
 	TokensReturned *int64                        `json:"tokens_returned,omitempty"`
 	TookMs         *int64                        `json:"took_ms,omitempty"`
 	TraceRunID     *string                       `json:"trace_run_id,omitempty"`
+}
+
+// CodeTextLanguage is a model used by Loom operations.
+type CodeTextLanguage struct {
+	Name       string   `json:"name"`
+	Extensions []string `json:"extensions"`
+	Files      *int64   `json:"files,omitempty"`
+	Tier       *string  `json:"tier,omitempty"`
+	NextStep   *string  `json:"next_step,omitempty"`
 }
 
 // CodeTierCoverage is a model used by Loom operations.
@@ -5208,6 +5219,19 @@ type EventCoverage struct {
 	Line    *string `json:"line,omitempty"`
 }
 
+// EventFlag is a model used by Loom operations.
+type EventFlag struct {
+	Ref         string  `json:"ref"`
+	Kind        string  `json:"kind"`
+	State       string  `json:"state"`
+	StateReason *string `json:"state_reason,omitempty"`
+	At          string  `json:"at"`
+	Title       *string `json:"title,omitempty"`
+	Cue         string  `json:"cue"`
+	Pr          *int64  `json:"pr,omitempty"`
+	Writer      *string `json:"writer,omitempty"`
+}
+
 // EventRef is a model used by Loom operations.
 type EventRef struct {
 	Ref         string           `json:"ref"`
@@ -5779,8 +5803,9 @@ type GrepDependency struct {
 
 // GuidanceFreshness is a model used by Loom operations.
 type GuidanceFreshness struct {
-	Source string `json:"source"`
-	Code   string `json:"code"`
+	Source string  `json:"source"`
+	Code   string  `json:"code"`
+	Event  *string `json:"event,omitempty"`
 }
 
 // GuidanceLifecycle is a model used by Loom operations.
@@ -9867,6 +9892,7 @@ type MemoryForFileHit struct {
 	CodeState        json.RawMessage       `json:"code_state,omitempty"`
 	UseGuidance      Optional[UseGuidance] `json:"use_guidance,omitempty"`
 	CodeMoved        *[]CodeLink           `json:"code_moved,omitempty"`
+	Event            Optional[EventFlag]   `json:"event,omitempty"`
 }
 
 // MemoryForFileInput is the request to memory.for_file.
@@ -11324,6 +11350,7 @@ type MemorySearchHit struct {
 	SourceClass        *string               `json:"source_class,omitempty"`
 	Verified           *bool                 `json:"verified,omitempty"`
 	UseGuidance        Optional[UseGuidance] `json:"use_guidance,omitempty"`
+	Event              Optional[EventFlag]   `json:"event,omitempty"`
 	Explanation        *string               `json:"explanation,omitempty"`
 	SessionID          *string               `json:"session_id,omitempty"`
 	Speaker            *string               `json:"speaker,omitempty"`
@@ -16179,6 +16206,7 @@ type StackEntry struct {
 	LastRecalledAt Optional[string]      `json:"last_recalled_at,omitempty"`
 	Actor          *string               `json:"actor,omitempty"`
 	Namespace      *string               `json:"namespace,omitempty"`
+	Event          Optional[EventFlag]   `json:"event,omitempty"`
 }
 
 // StewardshipAssignInput is the request to stewardship.assign.
