@@ -338,14 +338,14 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     )
     # Each process evaluates its own ClickHouse and migrations gates before its first probe.
     await _readiness.run_startup_gates()
-    # Before the inline workers start, so no pass's state is frozen with startup's.
-    boot.freeze_startup_heap()
+    boot.build_embedder()
     if lease.held:
         supervisor.start_all()
     else:
         logging.getLogger(__name__).info(
             "WorkerSupervisor: not started in pid %s — %s", os.getpid(), lease.reason
         )
+    boot.freeze_startup_heap()  # no await since start_all(): no worker has run yet
     lease_loop = boot.start_lease_loop(lease, supervisor, ch)
     if lease_loop is not None:
         track(lease_loop)

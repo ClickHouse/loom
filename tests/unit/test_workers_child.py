@@ -407,14 +407,13 @@ class _Sup:
         self.events.append("workers stopped")
 
 
-async def _serve_until_started(
+async def _start_and_stop_child(
     monkeypatch: pytest.MonkeyPatch,
     start_services: Callable[[object], Awaitable[list[asyncio.Task[None]]]],
     supervisor: _Sup,
 ) -> None:
-    """Run the child's `_serve` without stores, enrolment or signal handlers until its
-    workers start, then close its lease pipe as a parent that went would, and wait for it
-    to stop. The test patches the retirement and the drain."""
+    """Run the child's `_serve` without stores, enrolment or signal handlers, and close its
+    lease pipe once its workers start. The test patches the retirement and the drain."""
     from server import worker_main
     from server.core import ch as ch_mod
     from server.insights.app import provider_barrier
@@ -468,35 +467,43 @@ async def test_the_child_stops_its_loops_before_its_writes_drain(monkeypatch) ->
     monkeypatch.setattr(
         embedder_calibration, "stop_refresh_loop", lambda: events.append("calibration stopped")
     )
-    await _serve_until_started(monkeypatch, _start_services, _Sup(events))
+    await _start_and_stop_child(monkeypatch, _start_services, _Sup(events))
     assert events == ["calibration stopped", "service ended", "workers stopped", "drain"]
 
 
 @pytest.mark.asyncio
-async def test_the_child_freezes_its_heap_after_its_services_and_before_its_workers(
+async def test_the_child_freezes_its_heap_once_its_workers_are_built_and_before_they_run(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from server import worker_main
     from server.insights.app import provider_barrier
 
     # A full collection moves the interpreter's immortal objects to the permanent
-    # generation: the count a freeze adds to.
+    # generation: the count a freeze adds to. The freeze takes this process's whole heap,
+    # far above the bound.
     gc.collect()
-    baseline = gc.get_freeze_count()
-    cache: list[list[int]] = []
-    counts: list[int] = []
+    bound = gc.get_freeze_count() + 1000
+    counts: dict[str, int] = {}
+    passes: list[asyncio.Task[None]] = []
 
     async def _start_services(_ch: object) -> list[asyncio.Task[None]]:
-        cache.extend([i] for i in range(1000))
-        counts.append(gc.get_freeze_count())
+        counts["services started"] = gc.get_freeze_count()
         return []
+
+    async def _first_pass() -> None:
+        counts["first pass"] = gc.get_freeze_count()
+
+    def _build_workers() -> None:
+        counts["workers built"] = gc.get_freeze_count()
+        passes.append(asyncio.create_task(_first_pass()))
 
     monkeypatch.setattr(worker_main, "_drain", AsyncMock())
     monkeypatch.setattr(provider_barrier, "retire_process", AsyncMock())
-    supervisor = _Sup([], on_start=lambda: counts.append(gc.get_freeze_count()))
-    await _serve_until_started(monkeypatch, _start_services, supervisor)
-    assert counts[0] < baseline + len(cache)  # nothing froze before the services started
-    assert counts[1] >= baseline + len(cache)
+    await _start_and_stop_child(monkeypatch, _start_services, _Sup([], on_start=_build_workers))
+    await asyncio.gather(*passes)
+    assert counts["services started"] < bound
+    assert counts["workers built"] < bound
+    assert counts["first pass"] >= bound
 
 
 @pytest.fixture
