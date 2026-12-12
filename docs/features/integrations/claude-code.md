@@ -295,16 +295,17 @@ Install either this plugin or `loom-code-skill`, not both; the plugin already sh
 `loom-code` skill. Update with `claude plugin update clickhouse-loom@loom`: hooks ship with the
 plugin, not the server.
 
-| Option           | Default                                                                                                                          | Meaning                                                                                                                                                                                                                                                |
-| ---------------- | -------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `server_url`     | `$LOOM_BASE_URL/mcp?toolset=coding&schema_profile=plugin`, else `http://localhost:7777/mcp?toolset=coding&schema_profile=plugin` | Full MCP endpoint; include the proxy prefix and desired toolset. The default is used as written, so set `LOOM_BASE_URL` with no trailing slash                                                                                                         |
-| `token`          | empty                                                                                                                            | a writer JWT, stored as a sensitive value                                                                                                                                                                                                              |
-| `local_first`    | `false`                                                                                                                          | `true` stands the code shunt down (same as `LOOM_CODE_LOCAL_FIRST=on`)                                                                                                                                                                                 |
-| `prompt_pack`    | `auto`                                                                                                                           | `auto`, `on` or `off`: the code index's pointers for a prompt, at `auto` where this Loom holds the checkout's own repository (same as `LOOM_PROMPT_PACK`; [below](#what-a-prompt-gets))                                                                |
-| `prompt_recall`  | `first`                                                                                                                          | `first`, `on` or `off`: the memory recall for a prompt (same as `LOOM_PROMPT_RECALL`)                                                                                                                                                                  |
-| `prompt_context` | `true`                                                                                                                           | `false` stops everything the plugin adds to a prompt: code pointers, a bug report's test cost, command conventions and command cost lines and memory recall (same as `LOOM_PROMPT_CONTEXT=off`)                                                        |
-| `stop_test_gate` | `false`                                                                                                                          | `true` holds the end of a session that changed code and ran no test since, once (same as `LOOM_TEST_GATE=stop`; [the test gate](#the-test-gate))                                                                                                       |
-| `test_report`    | `true`                                                                                                                           | `false` stops the result-file option in `PYTEST_ADDOPTS`, the failure digest, the test cost note, command conventions, command cost and the timeout given to a whole run's shell call (as `LOOM_TEST_REPORT=off`; [the test report](#the-test-report)) |
+| Option            | Default                                                                                                                          | Meaning                                                                                                                                                                                                                                                                                        |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `server_url`      | `$LOOM_BASE_URL/mcp?toolset=coding&schema_profile=plugin`, else `http://localhost:7777/mcp?toolset=coding&schema_profile=plugin` | Full MCP endpoint; include the proxy prefix and desired toolset. The default is used as written, so set `LOOM_BASE_URL` with no trailing slash                                                                                                                                                 |
+| `token`           | empty                                                                                                                            | a writer JWT, stored as a sensitive value                                                                                                                                                                                                                                                      |
+| `local_first`     | `false`                                                                                                                          | `true` stands the code shunt down (same as `LOOM_CODE_LOCAL_FIRST=on`)                                                                                                                                                                                                                         |
+| `prompt_pack`     | `auto`                                                                                                                           | `auto`, `on` or `off`: the code index's pointers for a prompt, at `auto` where this Loom holds the checkout's own repository (same as `LOOM_PROMPT_PACK`; [below](#what-a-prompt-gets))                                                                                                        |
+| `prompt_recall`   | `first`                                                                                                                          | `first`, `on` or `off`: the memory recall for a prompt (same as `LOOM_PROMPT_RECALL`)                                                                                                                                                                                                          |
+| `prompt_context`  | `true`                                                                                                                           | `false` stops everything the plugin adds to a prompt: code pointers, a bug report's test cost, command conventions and command cost lines and memory recall (same as `LOOM_PROMPT_CONTEXT=off`)                                                                                                |
+| `stop_test_gate`  | `false`                                                                                                                          | `true` holds the end of a session that changed code and ran no test since, once (same as `LOOM_TEST_GATE=stop`; [the test gate](#the-test-gate))                                                                                                                                               |
+| `record_sessions` | `false`                                                                                                                          | `true` keeps full session transcripts in a namespace that is yours alone: the session start turns its recording on once, unless someone already set it (same as `LOOM_RECORD_SESSIONS=true`, which outranks the option; [needs attention at session start](#needs-attention-at-session-start)) |
+| `test_report`     | `true`                                                                                                                           | `false` stops the result-file option in `PYTEST_ADDOPTS`, the failure digest, the test cost note, command conventions, command cost and the timeout given to a whole run's shell call (as `LOOM_TEST_REPORT=off`; [the test report](#the-test-report))                                         |
 
 The endpoint query chooses the listing, for example `?toolset=coding+tracker`, and
 [mode](#modes). Without a recognized toolset the server chooses its configured default.
@@ -1255,16 +1256,36 @@ serves the other namespaces' section on top of it, loses only the section's size
 
 The notice is the first of these that is due:
 
+- **A shared namespace that records everyone.** Where `namespace.get` says recording is on
+  and the namespace is not yours, once on this machine and again after each new turn-on:
+  "Loom: _namespace_ now records everyone's coding sessions (prompts and text replies,
+  secrets removed), and its members can search them." Where recording was on before its
+  change time was stored, it reads "records" for "now records".
 - **A token that writes as itself.** A Standard dashboard token, or a token from
   `loom mint-token` without `--user-token`, in the namespace its creator owns finds only
   the sessions it wrote there while recording is off. Once on this machine you see:
   "Loom: this token writes as itself, so in _namespace_ it finds only the sessions it
   wrote. Create a "My coding agent" token (Settings → Tokens) and use it here to find all
-  of yours." A server whose `namespace.get` does not answer `own_with_personal_token`
-  never shows it.
+  of yours." With `record_sessions` on it ends "record_sessions needs it too.", and
+  turning that option on shows it once more. A server whose `namespace.get` does not
+  answer `own_with_personal_token` never shows it.
+- **`record_sessions` in a shared namespace.** Once: "Loom: record_sessions turns recording
+  on only in a namespace you own; _namespace_'s recording is set by its admin."
 - **Conflicted memory rows.** "Loom memory review needed: _n_ conflicted rows need
   attention. Review the namespace queue: _link_", at most once a day unless the count
   changes.
+
+A server that does not answer `own` shows none of the first three.
+
+**`record_sessions`.** With the option on (or `LOOM_RECORD_SESSIONS=true`, which
+`loom install --client claude-code --record-sessions` writes into `~/.claude/settings.json`),
+a session start in a namespace that is yours, whose recording switch nobody ever set
+(`namespace.get` answers `logging_never_set: true`), calls `conversation.set_logging` with
+`enabled: true` once. The server then holds a change time, so a turn-off on the
+dashboard or by the agent stands. A refusal or no answer changes nothing until the next
+session. With recording on in your own namespace, the primer tells the agent how to stop it
+when you ask: on its recording line, or on a line of its own where the toolset lists no
+conversation tool, as the default `coding` one does.
 
 Claude Code shows the notice above the session. Under Codex or a hand-wired client it is
 the section's first line, `Tell the user once: …`, for the agent to pass on. The once and
@@ -2757,8 +2778,8 @@ logging is on for the namespace. An old session that was never recorded is not
 searchable until you import it
 ([import chat history](../../guides/import-chat-history.md)).
 
-1. An admin turns logging on with `conversation.set_logging` (`enabled` true) or the
-   **Record conversations** switch. `conversation.threads` then lists the session.
+1. An admin, or you in a namespace that is yours alone, turns logging on with
+   `conversation.set_logging` (`enabled` true) or the **Record conversations** switch. `conversation.threads` then lists the session.
    While the switch is off, `conversation.append` answers `stored: false` and
    `reason` `logging_disabled`.
 2. Ask the agent what an earlier session decided. It calls `loom_search`. The

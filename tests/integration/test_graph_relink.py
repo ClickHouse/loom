@@ -884,9 +884,13 @@ async def test_a_link_written_again_without_a_key_is_keyed_by_the_next_sweep(ch,
     first = await _pass(inserts, org)
     assert (first.keyed, first.left, inserts.rows) == (0, 0, {})  # nothing to key, no write
     for table in _LINK_TABLES:
+        # Each table then stores the keyed copy and, in a newer part, one with no key.
+        # Nothing is asserted about the older copy: both tables replace by insertion
+        # order and have no partition key, so a merge may drop it before the pass
+        # starts. The pass reads each link's newest copy and answers the same either
+        # way. With both copies stored the case holds the defect named above; once
+        # they are merged it holds what the case before this one does.
         await _written_without_a_key(ch, org, table)
-        copies = await _link_keys(ch, org, table, merged=False)
-        assert any(copy[2:] == ("bot", USER, "s1", row["memory_key"]) for copy in copies)
 
     second = await _pass(inserts, org)
 

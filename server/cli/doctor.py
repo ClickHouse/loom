@@ -511,12 +511,14 @@ def _doctor_reader_probe(settings: Any) -> tuple[str, str]:
 def _doctor_tier_failures() -> tuple[Any, ...] | None:
     """The failing code-index tiers as `/v1/health` reports them, read once from
     ClickHouse; None when they cannot be read (ClickHouse down or slow past 5 s, or the
-    registry unread): the doctor then says nothing of them."""
+    registry unread): the doctor then says nothing of them. The same read fills the
+    out-of-date coverage gaps (`event_coverage_gaps.gaps`)."""
     import asyncio
 
     from server.code.app.index import repo_registry, tier_health
     from server.core import settings_overrides
     from server.core.ch import get_client
+    from server.memory.app import event_coverage_gaps
     from server.settings import settings
 
     if not settings.code_intel_enabled or not settings.ch_host:
@@ -530,6 +532,7 @@ def _doctor_tier_failures() -> tuple[Any, ...] | None:
                 return None  # which entries are configured is unknown: say nothing
             await settings_overrides.refresh()  # the thresholds `/v1/health` grades with
             await tier_health.refresh_failing()
+            await event_coverage_gaps.refresh()
             return tier_health.problem_rows()
         finally:
             first = sys.exception()
@@ -579,14 +582,16 @@ def _read_code_registry() -> None:
 
 def _doctor_problems() -> list[Any]:
     """The shared problem list as the doctor sees it: settings, and the failing
-    code-index tiers read once from ClickHouse — no probed dim, breaker, lease or
-    ledger before boot. When that read runs (code intelligence on, ClickHouse and the
+    code-index tiers and out-of-date coverage gaps read once from ClickHouse, with
+    their repositories and forge hosts named — no probed dim, breaker, lease or ledger
+    before boot. When that read runs (code intelligence on, ClickHouse and the
     registry read) it first adopts the deployment's runtime setting overrides, so every
     problem is graded as the server grades it; otherwise the environment's values.
     Empty when settings do not load (the `settings_load` check already says so)."""
     try:
         from server.code.app.index.sandbox import job_owed, layout_refusal, sandbox_available
         from server.code.domain.index.repos import known_repo_count
+        from server.memory.app import event_coverage_gaps
         from server.observability.problems import HealthState, Problem, collect_problems
         from server.settings import settings
 
@@ -605,6 +610,8 @@ def _doctor_problems() -> list[Any]:
                 ch_reader_error=detail if status == "failing" else "",
                 code_tier_failures=tiers,
                 code_tier_names="all",  # the host's own view, with the deployment's credentials
+                out_of_date_gaps=event_coverage_gaps.gaps(),
+                out_of_date_names=True,  # only the operator runs the doctor
             ),
         )
         if status == "not_probed" and detail:

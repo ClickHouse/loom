@@ -686,7 +686,7 @@ describe("the files a required suite holds", () => {
     expect(copied).toHaveBeenLastCalledWith(SHA_A);
     expect(section).not.toHaveTextContent("more");
     expect(section).toHaveTextContent(
-      "An administrator of the namespace records passing results for a hash with knowledge.suites.submit_results; the next sync writes the file.",
+      "An administrator of the namespace records passing results for a hash from a runner, under the document's address; the next sync writes the file.",
     );
     expect(await axeViolations(baseElement)).toEqual([]);
   });

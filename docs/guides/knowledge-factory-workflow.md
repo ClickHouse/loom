@@ -21,9 +21,9 @@ The run does not exercise the following, and its result lists each under `covera
 - the MCP transport, which `run --transport mcp` exercises with the stage `mcp_run`
   ([Over MCP](#over-mcp))
 - the seven extensions the [Coverage](#coverage) table names, none of which gates;
-  `run --stage stewardship` exercises the extension `stewardship`,
-  `run --stage skill` the extension `skills` and `run --stage required-suite` the
-  extension `required_suite`
+  `run --stage use-guidance` exercises the extension `use_guidance`,
+  `run --stage stewardship` the extension `stewardship`, `run --stage skill` the
+  extension `skills` and `run --stage required-suite` the extension `required_suite`
 - a namespace that requires independent review, which `run --stage review-policy`
   exercises with the criterion `review_policy`
 - a report from two collections, which `run --case two-source` exercises with the
@@ -80,8 +80,8 @@ A case can take flags of its own, which `run --help` lists under it:
 it is a usage error.
 
 `run --stage NAME` adds an opt-in stage of the case after its own stages and may be
-repeated; `run --help` lists them under each case. The default case has `stewardship`,
-`skill`, `required-suite` and `review-policy`.
+repeated; `run --help` lists them under each case. The default case has
+`use-guidance`, `stewardship`, `skill`, `required-suite` and `review-policy`.
 [Opt-in stages](knowledge-factory-cases.md#opt-in-stages) gives their order and what
 each does.
 
@@ -139,6 +139,7 @@ Three things to know before running:
 | `run_2`          | reporter, reviewer | A new client, session and run on week 2's numbers: the first search result is the governed definition, the report passes, and `run.reliance` lists the copy the correction's promotion wrote                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `evidence`       | reporter           | `run.get` for both runs, the reflection, `memory.provenance`, which names the source document's address, the resolved report (`knowledge.reports.get`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `mcp_run`        | reporter, reviewer | Only with `--transport mcp`: the fresh run repeated in one MCP session, `run.reliance` for it, the first report filed again, and the reviewer's `knowledge.reports.list` ([Over MCP](#over-mcp))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `use-guidance`   | all three          | Only with `--stage use-guidance`: the curator's `memory.set` of a note, its `memory.verify` and the reviewer's, each with the hash of the row its sender read with `memory.get`, the reporter's `memory.search` and `search.query` of the note before and after each review, and both searches of the question, whose hits each carry use guidance ([Use guidance](knowledge-factory-cases.md#use-guidance))                                                                                                                                                                                                                                                                                                                                         |
 | `stewardship`    | all three          | Only with `--stage stewardship`: the curator's refused `stewardship.assign`, the reviewer's own, `stewardship.list`, a confirmed `stewardship.review` with the hash of the text read, `stewardship.get`, and the reporter's `memory.search` and `memory.get` of the definition ([Stewardship](knowledge-factory-cases.md#stewardship))                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `skill`          | all three          | Only with `--stage skill`: the curator's `skill.save` of a draft, its refused `skill.decide`, the reviewer's publish by the hash of the draft it read, the reporter's `context.pack`, a run that fetches the skill with a labelled `skill.get` and its `run.reliance`, the same for a second revision, and `skill.usage` ([Skill](knowledge-factory-cases.md#skill))                                                                                                                                                                                                                                                                                                                                                                                 |
 | `required-suite` | all three          | Only with `--stage required-suite`: the reviewer's `knowledge.suites.publish` of a required suite, the curator's `memory.set` of a proposal and of a second text over it, the reviewer's `memory.proposals`, `knowledge.suites.results` and `knowledge.suites.submit_results`, its four `memory.proposal_decide`, of which the last is admitted, and the reporter's `memory.get` and `memory.search` of the accepted note ([Required suite](knowledge-factory-cases.md#required-suite))                                                                                                                                                                                                                                                              |
@@ -494,15 +495,15 @@ means that it holds no count, not zero
 | `required_suite`                                                                                     | `--stage required-suite` | does not gate                                                                                                                                                         |
 | `two_source_report`, `audience`                                                                      | `--case two-source`      | does not gate                                                                                                                                                         |
 | `disputes`                                                                                           | `--case dispute`         | does not gate                                                                                                                                                         |
-| `use_guidance`                                                                                       | nothing yet              | `use_guidance_stage`: a stage that reads the [use guidance](../features/memory/history-and-provenance.md#using-retrieved-guidance) of served items; does not gate     |
+| `use_guidance`                                                                                       | `--stage use-guidance`   | does not gate                                                                                                                                                         |
 
 An entry reads exercised in a run that ran its checks. In any other run its `needs`
 names the flag that runs it, such as `--case correction` in a run of another case and
-`--transport mcp`, `--stage stewardship`, `--stage skill`, `--stage required-suite` or
-`--stage review-policy` in a default run without it, or the word for what is not built,
-the first word of the table's `Needs` cell. The example does not register a database
-source, so `source_schema_check` names one. Only the entries of the case `correction`
-gate `qualified`.
+`--transport mcp`, `--stage use-guidance`, `--stage stewardship`, `--stage skill`,
+`--stage required-suite` or `--stage review-policy` in a default run without it, or the
+word for what is not built, the first word of the table's `Needs` cell. The example
+does not register a database source, so `source_schema_check` names one. Only the
+entries of the case `correction` gate `qualified`.
 
 `curation_pass` is the investigation as a recorded correction, and
 `interrupted_pass_retry` the open of the same inputs by a new client after the
@@ -537,6 +538,12 @@ and is admitted once the exact text has a passing result. The opt-in stage
 write of a new shared row is stored as a proposal, its write over the published
 definition is refused, and a person's write is stored as before. The opt-in stage
 [`review-policy`](knowledge-factory-cases.md#review-policy) runs it.
+
+`use_guidance` is the
+[use guidance](../features/memory/history-and-provenance.md#using-retrieved-guidance)
+on what a search serves: every hit of the reader's two searches carries a step with its
+reasons, and a note reads as a lead until a person has reviewed it. The opt-in stage
+[`use-guidance`](knowledge-factory-cases.md#use-guidance) runs it.
 
 `disputes` is a name that two definitions hold with different texts
 ([definitions that differ](../concepts/identities-and-namespaces.md#definitions-that-differ)):

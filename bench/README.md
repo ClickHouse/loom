@@ -419,6 +419,15 @@ Latency, throughput and storage at scale.
   in its own process; `scale_drain.py`). Free with the fake providers; point it only
   at a private ClickHouse and Postgres
   ([results](../docs/benchmarks/results.md#memory-at-scale)).
+- **`web_cpu_per_op.py`** — the release check of the web tier's CPU: starts this
+  checkout's web tier at one process and times each call's main-thread CPU for
+  `memory.get`, `memory.set` of a new key and of a revision, and `memory.search`, one
+  call at a time, then sends a mix at 1, 2 and 4 processes and reads their CPU a
+  request. Exits 1 when a p99 passes its budget (search 50 ms, get 12 ms, a set 60 ms)
+  or capacity, processes over CPU a request, grows with the processes at a CPU exponent
+  under 0.95; a wait that uses no CPU, such as one on a lock the processes share, is not
+  judged. Free with the fake providers; it leaves its rows, so point it at stores of your
+  own ([running](../docs/benchmarks/running.md#web-cpu-a-call)).
 - **`documents_scale.py`** — documents at scale: loads a synthetic document corpus
   straight into ClickHouse (`loom.chunks`, `loom.documents`,
   `loom.chunk_supersessions`) in one of two sizes, merges it, then sends each

@@ -4,9 +4,46 @@ from __future__ import annotations
 
 import time
 
+from server.auth.authz import row_reach, scope_refusal
+from server.auth.context import current_auth
+from server.auth.fail_closed import note_answered_unverified
 from server.auth.grant_claims import account_change
+from server.auth.own_namespace import caller_owns, creator_owns
 from server.core.datetimes import naive_utc_now_seconds
 from server.identity.store import namespaces as namespaces_repo
+from server.operations.base import Role
+
+# The refusal for a token whose maker owns the namespace but which is not that person, such
+# as a Standard dashboard token in its maker's own namespace.
+TOKEN_IS_NOT_YOU = (
+    'this token is not you; recording in your own namespace needs a "My coding agent" token'
+)
+
+
+async def check_may_set_logging(org: str, namespace: str) -> None:
+    """Refuse `conversation.set_logging` unless the caller is an admin of the namespace or it
+    is the caller's own (`caller_owns`). Its op admits any writer, so this is the check that
+    keeps a shared namespace's switch with its admins. A soft-deleted or unregistered
+    namespace is nobody's own."""
+    admin = await row_reach(org, namespace, Role.ADMIN)
+    if admin:
+        return
+    row = await namespaces_repo.fetch_row(org, namespace) or {}
+    owner = str(row.get("owner_email") or "") if row.get("active") else ""
+    auth = current_auth()
+    if await caller_owns(org, namespace, owner, auth):
+        return
+    if admin is None:  # the admin check could not be read: the refusal is the server's
+        note_answered_unverified()
+    if await creator_owns(org, namespace, owner, auth):
+        raise await scope_refusal(TOKEN_IS_NOT_YOU, Role.ADMIN, org, namespace)
+    raise await scope_refusal(
+        f"only an admin of {namespace} can turn its recording on or off; "
+        "in your own namespace you can",
+        Role.ADMIN,
+        org,
+        namespace,
+    )
 
 
 async def set_conversation_logging(org: str, namespace: str, enabled: bool) -> int:

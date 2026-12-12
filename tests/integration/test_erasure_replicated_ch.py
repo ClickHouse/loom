@@ -36,9 +36,11 @@ _TABLES = (
     "entity_edges",
     "entity_triple_rows",
     "entity_edge_rows",
+    "entity_type_rows",
     "entity_communities",
     "documents",
     "memory_code_links",
+    "memory_event_refs",
     "memory_versions",
     "memory_refusals",
     "erasure_requests",
@@ -159,7 +161,7 @@ def _seed(raw: Any, db: str, org: str) -> None:
         f"INSERT INTO {db}.entity_communities (org, namespace, entity, community_id, label)"
         f" VALUES ('{org}', '{NS}', 'oslo', 1, 'oslo')"
     )
-    # the user's own history of k1 and a row link of the user's
+    # the user's own history of k1, and a row link and an entity type of the user's
     raw.command(
         f"INSERT INTO {db}.memory_versions (org, namespace, agent, user_id, session_id,"
         f" memory_key, version) VALUES ('{org}', '{NS}', {ident}, 'k1', 1)"
@@ -167,6 +169,10 @@ def _seed(raw: Any, db: str, org: str) -> None:
     raw.command(
         f"INSERT INTO {db}.entity_triple_rows (org, namespace, memory_id, user_id, subject,"
         f" relation, object) VALUES ('{org}', '{NS}', generateUUIDv4(), 'u1', 'u', 'r', 'o')"
+    )
+    raw.command(
+        f"INSERT INTO {db}.entity_type_rows (org, namespace, entity, entity_type, memory_id,"
+        f" user_id) VALUES ('{org}', '{NS}', 'oslo', 'city', generateUUIDv4(), 'u1')"
     )
     # a summary of the user's k1 under '-', its history, a chunk and a row link
     tags = "['consolidated', 'src:k1']"
@@ -217,9 +223,9 @@ async def test_the_user_steps_and_a_clear_mutate_replicated_tables(
     # the user's chunk and the summary's
     assert await steps_memory.tombstone_memory_chunks_by_user(org, USER, ch=ch) == 2
     assert await steps_graph.tombstone_source_links_by_user(org, USER, ch=ch) == 2
-    # the triple, the edge and the community, then the user's and the summary's row links
-    # and two key links
-    assert await steps_graph.delete_graph_links_by_user(org, USER, ch=ch) == 7
+    # the triple, the edge and the community, then the user's and the summary's row links,
+    # the user's entity type and two key links
+    assert await steps_graph.delete_graph_links_by_user(org, USER, ch=ch) == 8
     # the summary's shared copy and its search row, then the user's and the summary's
     # history
     assert await steps_memory.tombstone_shared_embeddings_by_user(org, USER, ch=ch) == 1
@@ -230,15 +236,20 @@ async def test_the_user_steps_and_a_clear_mutate_replicated_tables(
     counts = await bulk_tombstone_scope(org=org, namespace=NS, user_id=USER, ch=ch)
     assert counts == {"loom.memory": 1, "loom.memory_embeddings": 1, "locked_skipped": 1}
 
+    deleted = (
+        "entity_triples",
+        "entity_edges",
+        "entity_communities",
+        "entity_type_rows",
+        "memory_versions",
+    )
     left = {
         table: raw.query(
             f"SELECT count() FROM {db}.{table} WHERE org = %(o)s", {"o": org}
         ).result_rows[0][0]
-        for table in ("entity_triples", "entity_edges", "entity_communities", "memory_versions")
+        for table in deleted
     }
-    assert left == dict.fromkeys(
-        ("entity_triples", "entity_edges", "entity_communities", "memory_versions"), 0
-    )
+    assert left == dict.fromkeys(deleted, 0)
     for table in ("memory_chunks", "shared"):
         kept = raw.query(
             f"SELECT count() FROM {db}.{table} FINAL WHERE org = %(o)s AND tombstoned_at IS NULL",
@@ -263,7 +274,7 @@ async def test_the_consolidated_step_binds_its_pairs_on_replicated_tables(
 ) -> None:
     """The step binds the user's (namespace, tag) pairs and the summaries' (namespace, id),
     so replicated tables take its mutations; a summary another namespace built from a key
-    of the same name keeps its rows and its code link."""
+    of the same name keeps its rows, its code link and its event ref."""
     from server.erasure.store import steps_graph
 
     org = unique_org("erasure-repl")
@@ -290,7 +301,12 @@ async def test_the_consolidated_step_binds_its_pairs_on_replicated_tables(
             f" namespace, memory_id, memory_key, state) VALUES ('{org}', 'code', 'p', 'q',"
             f" '{ns}', '{mid}', 'profile', 'fresh')"
         )
-    assert await steps_graph.tombstone_consolidated_dependents_by_user(org, USER, ch=ch) == 3
+        raw.command(
+            f"INSERT INTO {db}.memory_event_refs (org, namespace, memory_id, code_namespace,"
+            f" ref, memory_key) VALUES ('{org}', '{ns}', '{mid}', 'code', '12', 'profile')"
+        )
+    # the summary's search row, its memory row, its code link and its event ref
+    assert await steps_graph.tombstone_consolidated_dependents_by_user(org, USER, ch=ch) == 4
     live = {
         table: raw.query(
             f"SELECT namespace FROM {db}.{table} FINAL WHERE org = %(o)s"
@@ -300,10 +316,11 @@ async def test_the_consolidated_step_binds_its_pairs_on_replicated_tables(
         for table in ("memory", "memory_embeddings")
     }
     assert live == {"memory": [("elsewhere",)], "memory_embeddings": [("elsewhere",)]}
-    links = raw.query(
-        f"SELECT namespace FROM {db}.memory_code_links WHERE org = %(o)s", {"o": org}
-    ).result_rows
-    assert links == [("elsewhere",)]
+    for table in ("memory_code_links", "memory_event_refs"):
+        kept = raw.query(
+            f"SELECT namespace FROM {db}.{table} WHERE org = %(o)s", {"o": org}
+        ).result_rows
+        assert kept == [("elsewhere",)], table
 
 
 async def test_a_user_with_chunks_and_no_memory_keys_binds_an_empty_slice(

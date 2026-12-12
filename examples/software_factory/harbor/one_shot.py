@@ -188,6 +188,72 @@ def preserve_ledger(output):
         capture_or_report(frozen, entry["order"])
 
 
+def corrections_spending(meter, output):
+    """The corrections study's spend: metered Loom traffic and the solver receipts in
+    its attempts journal (it writes no live-attempts.json)."""
+    from .corrections import ATTEMPT_ENDS, JOURNAL, Journal
+
+    rows = [
+        r for r in Journal(output / "corrections" / JOURNAL).rows() if r["state"] in ATTEMPT_ENDS
+    ]
+    known = [
+        r["generation_cost_usd"] for r in rows if type(r.get("generation_cost_usd")) in (int, float)
+    ]
+    gateway = meter.summary()
+    return {
+        "metered_setup_and_loom": gateway,
+        "native_solver": {
+            "observed_attempts": len(rows),
+            "known_cost_attempts": len(known),
+            "observed_known_cost_usd": sum(known),
+        },
+        "total_provider_cost_usd": gateway["spent_usd"] + sum(known)
+        if gateway["complete"] and len(known) == len(rows)
+        else None,
+    }
+
+
+def run_corrections(args, launch, output, source, phases, staged, meter, runtime):
+    """The corrections study after the shared setup: its own tasks, qualification and
+    the series. A stop raises CorrectionsStopped; `execute`'s `finally` keeps what ran."""
+    from . import corrections
+
+    meter.set_phase("corrections")
+    prepared = phases.run(
+        "corrections-harbor",
+        lambda: protocol_receipt(
+            corrections.prepare(
+                checked_protocol_path(staged),
+                output / "corrections",
+                launch=launch,
+                source_root=source,
+                controller_for=lambda protocol: corrections.Controller(runtime, protocol["org"]),
+                build_owned_image=runtime.build_image,
+            )
+        ),
+    )
+    protocol_path = checked_protocol_path(prepared)
+    controller = corrections.Controller(runtime, read(protocol_path)["org"])
+    phases.run(
+        "qualify",
+        lambda: protocol_receipt(asyncio.run(corrections.qualify(protocol_path, meter=meter))),
+    )
+    summary = phases.run(
+        "series",
+        lambda: asyncio.run(corrections.run(protocol_path, meter=meter, controller=controller)),
+    )
+    result = {
+        "owner": args.owner,
+        "profile": args.eval,
+        "study": "corrections",
+        "protocol": str(protocol_path),
+        "kept_repeats": summary["kept_repeats"],
+        "next_repeat": summary["next_repeat"],
+    }
+    write(output / "evaluation.json", result)
+    return result
+
+
 def execute(args):
     from . import study
 
@@ -213,6 +279,12 @@ def execute(args):
     if launch["evaluation"] != args.eval:
         raise PermissionError("Repository evaluation differs from the launch record")
     profile = profile_for(source, args.eval)
+    study_name = launch.get("study", "primary")
+    if study_name == "corrections":
+        from . import corrections
+
+        # Refuse a profile without conventions before anything is provisioned.
+        corrections.require_conventions(source, args.eval, "prepare")
     proxy = os.environ.get("HTTPS_PROXY")
     if proxy:
         docker_config = Path.home() / ".docker/config.json"
@@ -271,6 +343,7 @@ def execute(args):
                 "token": gateway_token,
                 "controller_container": controller,
             },
+            study=study_name,
         )
         core_python = os.environ["FACTORY_LOOM_PYTHON"]
         meter.set_phase("native-setup")
@@ -353,6 +426,8 @@ def execute(args):
                 )
             ),
         )
+        if study_name == "corrections":
+            return run_corrections(args, launch, output, source, phases, staged, meter, runtime)
         for kind in ("base", "reference", "live"):
             meter.set_phase(kind)
             protocol_path = checked_protocol_path(staged)
@@ -379,8 +454,12 @@ def execute(args):
     finally:
         try:
             try:
-                preserve_ledger(output)
-                write(output / "spending-summary.json", spending_summary(meter, output))
+                if study_name == "corrections":
+                    corrections.preserve(output, meter)
+                    write(output / "spending-summary.json", corrections_spending(meter, output))
+                else:
+                    preserve_ledger(output)
+                    write(output / "spending-summary.json", spending_summary(meter, output))
             finally:
                 if runtime is not None:
                     write(output / "cleanup-receipt.json", runtime.cleanup())
@@ -406,8 +485,13 @@ def main():
         raise KeyboardInterrupt
 
     signal.signal(signal.SIGTERM, interrupted)
+    from .corrections import CorrectionsStopped
+
     try:
         print(json.dumps(execute(args), indent=2))
+    except CorrectionsStopped as error:
+        print(json.dumps({"state": "stopped", "reason": error.reason}), file=sys.stderr)
+        raise SystemExit(3) from None
     except (Exception, KeyboardInterrupt) as error:  # noqa: BLE001 — cleanup runs before exposing only the error type
         print(json.dumps({"state": "stopped", "error_type": type(error).__name__}), file=sys.stderr)
         raise SystemExit(1) from None

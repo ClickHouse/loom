@@ -302,7 +302,7 @@ EXTENSIONS = {
     "required_suite": "--stage required-suite",
     "audience": "--case two-source",
     "disputes": "--case dispute",
-    "use_guidance": "use_guidance_stage",
+    "use_guidance": "--stage use-guidance",
 }
 
 

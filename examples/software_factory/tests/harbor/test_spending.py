@@ -243,8 +243,30 @@ class SpendingContracts(unittest.TestCase):
                 }
             },
         )
-        self.assertTrue(self.journal.blocked)
-        self.assertEqual(self.journal.rows[-1]["event"], "unknown")
+        # An error status carries no usage: settled at $0, and the gateway stays open.
+        self.assertFalse(self.journal.blocked)
+        self.assertEqual(self.journal.rows[-1]["event"], "failed")
+        self.assertEqual(self.journal.rows[-1]["request_id"], "provider-failure")
+
+    def test_upstream_error_status_settles_unbilled(self):
+        gateway = self.gateway(lambda _: httpx.Response(529, json={"error": "overloaded"}))
+        with self.assertRaises(httpx.HTTPStatusError):
+            gateway.forward(self.payload, self.headers)
+        self.assertFalse(self.journal.blocked)
+        self.assertFalse(self.journal.pending)
+        summary = self.journal.summary()
+        self.assertEqual((summary["failed_requests"], summary["spent_usd"]), (1, 0.0))
+
+    def test_failed_receipt_survives_restart(self):
+        gateway = self.gateway(lambda _: httpx.Response(529, json={"error": "overloaded"}))
+        with self.assertRaises(httpx.HTTPStatusError):
+            gateway.forward(self.payload, self.headers)
+        self.journal.close()
+        restored = Spending(self.path, dollars="1", model="claude-haiku-5-5")
+        self.assertFalse(restored.blocked)
+        self.assertFalse(restored.pending)
+        self.assertEqual(restored.summary()["failed_requests"], 1)
+        restored.close()
 
     def test_concurrent_requests_cannot_reserve_more_than_the_allowance(self):
         self.journal.reserve({**self.payload, "max_tokens": 128000}, role="solver")
@@ -453,7 +475,7 @@ class SpendingContracts(unittest.TestCase):
         self.assertEqual(seen, [])
         self.assertFalse(any(row["event"] == "reserved" for row in self.journal.rows))
 
-    def test_http_provider_error_never_exposes_private_payload_and_blocks_retry(self):
+    def test_http_provider_error_never_exposes_private_payload_and_settles_unbilled(self):
         seen = []
 
         def provider(request):
@@ -469,8 +491,9 @@ class SpendingContracts(unittest.TestCase):
             self.assertEqual(response.status_code, 503)
             self.assertNotIn("UPSTREAM_SECRET", response.text)
             self.assertNotIn("Fix the issue", response.text)
-        self.assertEqual(len(seen), 1)
-        self.assertTrue(self.journal.pending)
+        self.assertEqual(len(seen), 2)
+        self.assertFalse(self.journal.pending)
+        self.assertNotIn("UPSTREAM_SECRET", self.path.read_text())
 
     def test_secret_echo_in_attribution_or_success_response_is_refused(self):
         gateway = self.gateway(

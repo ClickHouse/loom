@@ -184,6 +184,26 @@ def test_single_valued_gate_matches_stored_lemma_forms() -> None:
     assert not is_single_valued_relation("mentions")
 
 
+def test_a_fact_closes_no_value_stored_under_another_spelling_of_its_subject() -> None:
+    """A spelling a lookup also tries is no proof of one entity: "Tomas" closes no value
+    of "toma" (another person, or a row a build without the noun lexicon wrote)."""
+    from datetime import datetime
+
+    from server.memory.domain.graph_quality import triple_interval_repairs
+
+    stored = {"relation": "live_in", "object": "porto", "valid_from": datetime(2020, 1, 1)}
+    moved = {
+        "new_relation": "live_in",
+        "new_object": "lisbon",
+        "new_valid_at": datetime(2024, 1, 1),
+        "declared": {"live_in": "one"},
+    }
+    other = [{**stored, "subject": "toma", "valid_to": None}]
+    same = [{**stored, "subject": "tomas", "valid_to": None}]
+    assert triple_interval_repairs(existing=other, new_subject="Tomas", **moved) == []
+    assert len(triple_interval_repairs(existing=same, new_subject="Tomas", **moved)) == 1
+
+
 def test_interval_repair_fires_for_stored_lemma_relation() -> None:
     """triple_interval_repairs receives triples exactly as stored (lemma
     forms) — it must produce a closure for them."""

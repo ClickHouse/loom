@@ -280,13 +280,15 @@ def _init_memory_instruments(meter: Any) -> None:
         unit="1",
     )
 
-    # A walk or a path tests live support for the pairs a parent can keep; a parent
-    # whose strongest pairs lost their rows makes the read test every pair instead.
+    # A walk, a path, a list of relations and a read of neighbours test live support for
+    # the facts the read can keep; where the strongest of them lost their rows the read
+    # is made again over more candidates.
     _graph_support_rereads = meter.create_counter(
         name="loom.memory.graph.support_rereads",
         description=(
-            "Hops of facts.traverse and frontiers of facts.path read a second time "
-            "with every pair tested for a live row, by operation"
+            "Hops of facts.traverse, frontiers of facts.path, pages of facts.list and "
+            "neighbour reads of facts.related read a second time under the support test, "
+            "by operation"
         ),
         unit="1",
     )
@@ -971,8 +973,9 @@ def record_attribute_tagged(*, attribute: str) -> None:
 
 @public_only
 def record_graph_support_reread(*, op: str) -> None:
-    """Count one hop or path frontier of `op` read a second time with every pair tested
-    for a live row (`server.memory.app.facts._supported_rows`)."""
+    """Count one hop of `facts.traverse`, frontier of `facts.path`, page of `facts.list`
+    or neighbour read of `facts.related` (`op`) read a second time under the support
+    test (`server.memory.app.facts._supported_rows`)."""
     if _graph_support_rereads is None:
         return
     try:

@@ -495,10 +495,16 @@ def _handed_to(r: httpx.Response) -> str:
 def _failed(r: httpx.Response, doing: str) -> LoomError:
     """The typed SDK error for a refused sign-in request: a caller catches
     LoomError, never an httpx one."""
-    error = _oauth_error(r) or f"HTTP {r.status_code}"
+    code = _oauth_error(r)
+    error = code or f"HTTP {r.status_code}"
+    if why := _oauth_description(r):
+        error += f" ({why})"
     if r.status_code == 429 or r.status_code >= 500:
         return _busy(f"{doing}: {error}; retry", r.status_code)
-    if r.status_code in (401, 403) or error == "invalid_grant":
+    if r.status_code == 403 and code == "access_denied":
+        # Refused while it lasts, such as a suspended org: signing in again is refused too.
+        return AuthInvalid(f"{doing}: {error}")
+    if r.status_code in (401, 403) or code == "invalid_grant":
         return AuthInvalid(f"{doing}: {error}; run `loom login` again")
     return LoomError(f"{doing}: {error}")
 
@@ -724,7 +730,10 @@ def _poll(
             interval += 5  # RFC 8628 §3.5
             continue
         if error == "access_denied":
-            raise AuthInvalid("the sign-in was denied")
+            why = _oauth_description(r)
+            raise AuthInvalid(
+                f"the sign-in was refused: {why}" if why else "the sign-in was denied"
+            )
         if error == "expired_token":
             break
         raise _failed(r, "sign-in failed")

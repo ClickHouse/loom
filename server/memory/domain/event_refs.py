@@ -34,9 +34,10 @@ CUE_CLASSES = frozenset(
 # #12 alone.
 NEAR_CUES = frozenset({"waiting", "blocked", "until"})
 # Refs kept of one memory, as a memory keeps at most 32 code links.
+# not a setting: reads limit their rows by it, so lowering it can hide stored refs
 MAX_REFS = 32
 # The characters of a memory's text read for refs: bounds the work on a huge value.
-_MAX_CHARS = 20_000
+_MAX_CHARS = 20_000  # not a setting: part of the extraction, so a change raises CUE_VERSION
 
 EventKind = Literal["pr", "issue", "branch"]
 EventState = Literal["merged", "closed"]

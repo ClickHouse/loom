@@ -92,6 +92,26 @@ async def test_object_real_alias_uses_exact_in_list() -> None:
 
 
 @pytest.mark.asyncio
+async def test_object_own_spelling_joins_the_substring_match() -> None:
+    """Another spelling of the object term is no alias: "acme repos" still matches."""
+    sql, params = await _agg_where(object_like="repos", object_canonical_expanded=["repos", "repo"])
+    assert (
+        "(positionCaseInsensitive(object, {obj:String}) > 0"
+        " OR object IN {objects_expanded:Array(String)})"
+    ) in sql
+    assert params["obj"] == "repos"
+    assert params["objects_expanded"] == ["repos", "repo"]
+
+
+@pytest.mark.asyncio
+async def test_subject_reads_every_spelling_the_namespace_holds() -> None:
+    """A fact stored with subject "repo" counts for "repos", beside one stored "repos"."""
+    sql, params = await _agg_where(subject="repos", subject_canonical_expanded=["repos", "repo"])
+    assert "subject IN {subjects_expanded:Array(String)}" in sql
+    assert params["subjects_expanded"] == ["repos", "repo"]
+
+
+@pytest.mark.asyncio
 async def test_subject_scalar_fallback_canonicalized() -> None:
     sql, params = await _agg_where(subject="user")
     assert "subject = {subject:String}" in sql

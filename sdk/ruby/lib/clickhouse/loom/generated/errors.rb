@@ -785,7 +785,7 @@ module ClickHouse
       CODE = "ORG_SIGNUP_NEEDS_QUOTA"
     end
 
-    # `ORG_SUSPENDED`: HTTP 403. 403 — the org a call acts in is not active in this cell's org registry: suspended, or in a state this build does not know (docs/architecture/cells.md, "The org registry").
+    # `ORG_SUSPENDED`: HTTP 403. 403 — the org a call acts in is not active in this cell's org registry, or with no router in the deployment's own org directory: suspended, or in a state this build does not know…
     class OrgSuspended < Error
       CODE = "ORG_SUSPENDED"
     end

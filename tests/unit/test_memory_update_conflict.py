@@ -191,7 +191,8 @@ async def test_clear_verdict_writes_an_active_version_and_resets_the_old_mark(wi
     assert rows[0]["status"] == "active" and rows[0]["conflict_with"] == []
     assert calls.embedding_rows[0]["status"] == "active"
     assert not calls.marked and not calls.refined
-    # Same-key supersession ran with the value-carrying one-row batch.
+    # Same-key supersession ran with the value-carrying one-row batch, which carries what
+    # the revision's stage is read from.
     assert calls.superseded == [
         [
             {
@@ -199,6 +200,10 @@ async def test_clear_verdict_writes_an_active_version_and_resets_the_old_mark(wi
                 "memory_key": "deploy_day",
                 "value": '"Deploys happen on Thursday"',
                 "user_id": "-",
+                "memory_type": "semantic",
+                "tags": [],
+                "pinned": False,
+                "verification": "",
             }
         ]
     ]
@@ -230,6 +235,57 @@ async def test_conflict_verdict_flags_both_sides_after_the_write(wired) -> None:
     assert calls.marked == [
         {"org": "test", "new_memory_id": _ID_A, "peer_ids": [_ID_P], "namespace": "personal"}
     ]
+
+
+_IDEA_TAGS = ["source:claude-code", "source_role:assistant"]
+
+
+@pytest.mark.asyncio
+async def test_an_undecided_revision_disputes_nothing(wired, monkeypatch) -> None:
+    """A revision whose tags read undecided lands active and clear: no peer is flagged
+    and its vector owes the conflict resolver no judgement."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "memory_conflict_resolver_enabled", True)
+    ch, calls = wired(
+        ConflictResult(verdict="conflict", peers=[_peer()], review=True),
+        row=_row(memory_type="preference"),
+    )
+    out = await update_mod.handle_memory_update(_input(tags=_IDEA_TAGS))
+    assert out.updated and (out.conflict_verdict, out.conflict_peers) == ("clear", 0)
+    ((_, rows),) = ch.inserts
+    assert (rows[0]["status"], rows[0]["conflict_with"]) == ("active", [])
+    assert not calls.marked
+    assert calls.embedding_rows[0].get("conflict_checked_at") is None
+
+
+@pytest.mark.asyncio
+async def test_a_verified_idea_revised_in_its_tags_alone_still_disputes(wired, monkeypatch) -> None:
+    """A person's attestation of the text the revision keeps still decides the row: its
+    conflict stands, the peer is flagged and the resolver owes the pair a judgement."""
+    from server.memory.store.conflict_resolver import OWED_MARK
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "memory_conflict_resolver_enabled", True)
+    sha = update_mod._content_sha256("Deploys happen on Tuesday")
+    verified = _row(
+        memory_type="preference",
+        status="active",
+        conflict_with=[],
+        tags=_IDEA_TAGS,
+        content_sha256=sha,
+        verified_by="human:alice",
+        verified_sha256=sha,
+    )
+    ch, calls = wired(
+        ConflictResult(verdict="conflict", peers=[_peer()], review=True), row=verified
+    )
+    out = await update_mod.handle_memory_update(_input(value=None, tags=[*_IDEA_TAGS, "ci"]))
+    assert out.updated and (out.conflict_verdict, out.conflict_peers) == ("conflict", 1)
+    assert [m["peer_ids"] for m in calls.marked] == [[_ID_P]]
+    assert calls.embedding_rows[0]["conflict_checked_at"] == OWED_MARK
+    # Same-key supersession reads the same stage.
+    assert calls.superseded[0][0]["verification"] == "human"
 
 
 @pytest.mark.asyncio

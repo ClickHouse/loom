@@ -8366,10 +8366,15 @@ def test_a_narrowed_token_is_served_no_source_ref_outside_its_scope(
 
     def every_source_exists() -> bool:
         whole = listed(writer)
-        return all(whole[key]["state"] == "readable" for key in traces if key != "from_nothing")
+        # Every proposal is listed first, the one of no source too: the listing reads
+        # ClickHouse, which under the Postgres authority holds a new key's row once it
+        # is published, after the write answered.
+        return sorted(whole) == sorted(traces) and all(
+            whole[key]["state"] == "readable" for key in traces if key != "from_nothing"
+        )
 
     # The whole namespace reads each of them: every source but the last does exist.
-    wait_until(every_source_exists, description="the four sources stored")
+    wait_until(every_source_exists, description="the five proposals listed, four sources stored")
     own = listed(narrowed)
     assert sorted(own) == sorted(traces)
     for key, source in own.items():
@@ -9041,6 +9046,125 @@ def test_a_route_the_review_rule_refuses_tells_another_tenants_service_account_n
             assert there == _answer(op, absent), op
     kept = _post(control_plane_url, owner, "namespace.guide_get", {"org": org, "namespace": ns_v})
     assert kept.status_code == 200 and kept.json()["revision"] == 0, kept.text
+
+
+_SQL_ACCESS = "insights.sql_access"
+_NO_SQL_USERS = pytest.mark.lite_differs(
+    "SQL access runs as separate ClickHouse users, which chDB does not have"
+)
+
+
+@contextlib.contextmanager
+def _sql_user(org: str, *namespaces: str) -> typing.Iterator[str]:
+    """A SQL user `loom sql-access` granted the runs view on `namespaces` of `org`,
+    revoked and dropped when the block ends. Its name is a nonce."""
+    import asyncio
+
+    from server.cli.sql_access import _login_check
+    from server.core.ch import get_client
+    from server.insights.app import sql_access
+    from server.insights.domain.sql_surface import Scope
+
+    user = f"it_sqlleak_{uuid.uuid4().hex[:10]}"
+
+    async def change(grant: bool) -> None:
+        ch = get_client()
+        await ch.connect()
+        try:
+            if grant:
+                scope = Scope(org, namespaces)
+                await sql_access.grant(
+                    user, scope, login_check=_login_check, views=("runs",), ch=ch
+                )
+            else:
+                await sql_access.revoke(user, ch=ch)
+        finally:
+            await ch.disconnect()
+
+    try:
+        asyncio.run(change(True))
+        yield user
+    finally:
+        asyncio.run(change(False))
+
+
+def _sql_users(r: httpx.Response) -> list[str | None]:
+    """The users listed for a grant these cases make. A grant of the whole deployment
+    is left out: a test beside these holds one for a moment, and it covers every namespace."""
+    assert r.status_code == 200, r.text[:300]
+    return [g["user"] for g in r.json()["grants"] if g["scope"] != "deployment"]
+
+
+@_NO_SQL_USERS
+def test_sql_access_reads_nothing_for_another_organisation(
+    control_plane_url, mint_test_token
+) -> None:
+    """Fails when a token of another organisation is told anything of a namespace's SQL
+    grants, or when a namespace of the same name in that organisation lists them."""
+    org, other_org = unique_org("leak-sql"), unique_org("leak-sql-other")
+    ns = f"home-{uuid.uuid4().hex[:6]}"
+    at = {"org": org, "namespace": ns}
+    owner = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="alice")
+    stranger = mint_test_token(org=other_org, namespaces=["*"], roles=["admin"], subject="mal")
+    with _sql_user(org, ns) as user:
+        # Positive control: the namespace's administrator reads the grant.
+        assert _sql_users(_post(control_plane_url, owner, _SQL_ACCESS, at)) == [user]
+        crossed = _post(control_plane_url, stranger, _SQL_ACCESS, at)
+        assert crossed.status_code == 403, crossed.text[:300]
+        assert user not in crossed.text and "runs" not in crossed.text
+        theirs = _post(
+            control_plane_url, stranger, _SQL_ACCESS, {"org": other_org, "namespace": ns}
+        )
+        assert user not in _sql_users(theirs) and user not in theirs.text
+
+
+@_NO_SQL_USERS
+def test_sql_access_names_no_user_to_a_member_who_is_not_an_administrator(
+    control_plane_url, mint_test_token
+) -> None:
+    """Fails when a viewer or a writer of the namespace is told a SQL user's name, or
+    when a caller with no role on it is told more than for a namespace that does not
+    exist."""
+    org = unique_org("leak-sql-name")
+    ns = f"home-{uuid.uuid4().hex[:6]}"
+    at = {"org": org, "namespace": ns}
+    owner = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="alice")
+    with _sql_user(org, ns) as user:
+        assert _sql_users(_post(control_plane_url, owner, _SQL_ACCESS, at)) == [user]
+        for role in ("viewer", "writer"):
+            member = mint_test_token(org=org, namespaces=[ns], roles=[role], subject="carol")
+            read = _post(control_plane_url, member, _SQL_ACCESS, at)
+            assert user not in read.text, role
+            # The grant is there, with what it reads and no name.
+            assert None in _sql_users(read), role
+            assert ["runs"] in [g["views"] for g in read.json()["grants"]], role
+        outsider = mint_test_token(org=org, namespaces=[f"{ns}-b"], roles=["admin"], subject="bob")
+        refused = _post(control_plane_url, outsider, _SQL_ACCESS, at)
+        absent = _post(
+            control_plane_url, outsider, _SQL_ACCESS, {"org": org, "namespace": f"{ns}-none"}
+        )
+        assert refused.status_code == absent.status_code == 403, refused.text[:300]
+        assert refused.json()["detail"]["code"] == absent.json()["detail"]["code"]
+        assert user not in refused.text and "runs" not in refused.text
+
+
+@_NO_SQL_USERS
+def test_sql_access_never_lists_a_users_other_namespaces(
+    control_plane_url, mint_test_token
+) -> None:
+    """A SQL user granted two namespaces. Fails when the answer for one carries the
+    other's name anywhere, to its administrator or to a member."""
+    org = unique_org("leak-sql-other-ns")
+    ns_a, ns_b = (f"{name}-{uuid.uuid4().hex[:8]}" for name in ("first", "second"))
+    with _sql_user(org, ns_a, ns_b) as user:
+        for asked, other in ((ns_a, ns_b), (ns_b, ns_a)):
+            at = {"org": org, "namespace": asked}
+            for role in ("admin", "viewer"):
+                token = mint_test_token(org=org, namespaces=[asked], roles=[role], subject="al")
+                read = _post(control_plane_url, token, _SQL_ACCESS, at)
+                # Positive control: the grant is listed, by name to the administrator.
+                assert (user if role == "admin" else None) in _sql_users(read), (asked, role)
+                assert other not in read.text, (asked, role)
 
 
 def test_an_admin_minted_token_reads_none_of_the_admins_sessions(control_plane_url: str) -> None:

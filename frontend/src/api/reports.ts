@@ -135,6 +135,47 @@ export async function getReport(
   return post("/v1/knowledge.reports.get", { org: id.org, namespace: id.namespace, report_id: reportId }, opts.signal);
 }
 
+/** The search a new report with no target names, within what the server takes: the id of
+ *  the search's response, its verdict and the memories it served. It holds no query. */
+export interface NewReportSearch {
+  request_id: string;
+  op: "memory.search";
+  abstain_code?: string;
+  term_leg?: string;
+  retrieval_risk?: string;
+  degraded: string[];
+  hits: { kind: "memory"; key: string; version?: string }[];
+}
+
+/** What a report of missing knowledge says of a `memory.search` answer and the
+ *  `X-Request-Id` of its response: the verdict, up to 8 degraded notes and up to 20 of the
+ *  memories served, each at the version the search read. */
+export function searchReference(
+  requestId: string,
+  answer: {
+    results: { memory_key: string; version_text?: string }[];
+    abstain_code?: string;
+    term_leg?: string;
+    retrieval_risk?: string;
+    degraded?: string[];
+  },
+): NewReportSearch {
+  return {
+    request_id: requestId,
+    op: "memory.search",
+    ...(answer.abstain_code ? { abstain_code: answer.abstain_code } : {}),
+    ...(answer.term_leg ? { term_leg: answer.term_leg } : {}),
+    ...(answer.retrieval_risk ? { retrieval_risk: answer.retrieval_risk } : {}),
+    degraded: (answer.degraded ?? []).slice(0, 8).map((note) => note.slice(0, 200)),
+    hits: answer.results.slice(0, 20).map((hit) => ({
+      kind: "memory",
+      key: hit.memory_key,
+      // The decimal text the search served: a number would round it.
+      ...(hit.version_text ? { version: hit.version_text } : {}),
+    })),
+  };
+}
+
 /** What a filed report says. A memory's `target_version` is the decimal text an op served,
  *  which a number would round. */
 export interface NewReport {
@@ -151,6 +192,8 @@ export interface NewReport {
   suggested_correction?: string;
   /** The run that hit the problem. */
   run_id?: string;
+  /** For a report with no target: the search that found nothing usable. */
+  search?: NewReportSearch;
 }
 
 /** POST /v1/knowledge.reports.submit (writer): file a report. A target that holds another

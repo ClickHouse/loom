@@ -278,6 +278,11 @@ def test_payment_and_identity_numbers_are_labelled_on_write(
         "verified_by": "",
         "verified_at": None,
         "verification": "none",
+        # the row has no speaker tag and is neither a coding capture nor a decision, so
+        # it is not undecided and names no tags to keep
+        "said_by": "",
+        "stage": "",
+        "kept_tags": [],
         "lock_mode": "",
         "lock_reason": "",
         "lock_until": None,

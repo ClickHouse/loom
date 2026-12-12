@@ -53,12 +53,14 @@ _NOT_ON_A_PLAIN_READ = {
     *PAST_TIME_ITEM_FIELDS,
 }
 # What an entry of a list with no time field never carries: the item fields and the
-# provenance of the version a list at another time serves.
+# provenance of the version a list at another time serves; `instruction_refs` while the
+# memory has none.
 _NOT_ON_TODAYS_LIST = {
     "canonical_key",
     "actor",
     "source_class",
     "valid_to",
+    "instruction_refs",
     *PAST_TIME_ITEM_FIELDS,
 }
 

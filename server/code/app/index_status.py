@@ -34,6 +34,7 @@ from server.code.api.models_status import (
 from server.code.app.common import require_code_intel, resolve_code_identity
 from server.code.app.index.ingest_stats import shown_index_error
 from server.code.app.spans import set_code_span_attributes
+from server.code.domain.event_coverage import coverage_cause, coverage_for
 from server.code.domain.index import repo_documents
 from server.code.domain.index.compiler_tiers import state_value
 from server.code.domain.index.state import IndexState, shown_detail
@@ -744,6 +745,10 @@ async def handle_code_index_status(input: CodeIndexStatusInput) -> CodeIndexStat
     st.unit_risk_rows, st.unit_risk_at = await unit_risk_summary_cached(
         org, ns, published=state.get("unit_risk_summary")
     )
+    if entry is not None:
+        # per call, from the settings now and this call's head: the status is cached
+        has_head = bool(state_value(state, "git_head") or st.git_head)
+        st.event_coverage = coverage_for(entry, coverage_cause(entry, has_head=has_head))
     st.build_commit = settings.build_commit
     cat = code_op_catalogue()
     st.ops, st.request_fields = cat.ops, cat.request_fields

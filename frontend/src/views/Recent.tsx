@@ -52,6 +52,7 @@ import { roleOnNamespace, useNamespaceRoleRead } from "../lib/namespaceRole";
 import { type GatedNamespaceOp, callReason, codeMember, needsLine } from "../lib/callReason";
 import { canCall } from "../lib/canCall";
 import { parseSearchQuery, type SearchQuery, namesWriter, rowIdOf, toggleQueryToken } from "../lib/memoriesSearch";
+import { inFile } from "../lib/instructionRefs";
 import { narrowedToken } from "./assistant/tokenScope";
 import { oneOf } from "../lib/oneOf";
 import { isPublicationPending } from "../lib/errors";
@@ -83,18 +84,27 @@ const ApplyReview = lazy(() => import("../flows/ApplyReview").then((m) => ({ def
 // DOM, same scroll, same find-in-page once it settles.
 const FIRST_SCREEN_CARDS = 12; // A screen shows eight or nine
 
-/** What the Status select shows. Pinned and Conflicted are server filters; Verified reads
- *  the newest 1,000 and keeps the matching rows. "Verified by another person" is the
- *  search's filter: the list is read as Live, and the rows shown are a search's hits. */
-type Status = "live" | "pinned" | "conflicted" | "verified" | "reviewed" | "deleted";
+/** What the Status select shows. Pinned, Conflicted and the two instruction-file statuses
+ *  are server filters; Verified reads the newest 1,000 and keeps the matching rows.
+ *  "Verified by another person" is the search's filter: the list is read as Live, and the
+ *  rows shown are a search's hits. */
+type Status = "live" | "pinned" | "conflicted" | "verified" | "reviewed" | "in_file" | "declined_in_review" | "deleted";
 const STATUSES: ReadonlyArray<{ value: Status; label: string }> = [
   { value: "live", label: "Live" },
   { value: "pinned", label: "Pinned" },
   { value: "conflicted", label: "Conflicted" },
   { value: "verified", label: "Verified" },
   { value: "reviewed", label: "Verified by another person" },
+  { value: "in_file", label: "In an instruction file" },
+  { value: "declined_in_review", label: "Declined in review" },
   { value: "deleted", label: "Recently deleted" },
 ];
+/** How the note on a list cut short names a status's rows, where its label does not read
+ *  as an adjective ("the pinned memories"). */
+const STATUS_ROWS: Partial<Record<Status, string>> = {
+  in_file: "memories in an instruction file",
+  declined_in_review: "memories declined in review",
+};
 const EVERY_AGENT = "*";
 /** Why a search's passage hit (`chunk:` key) opens no drawer: it is a piece of a conversation,
  *  with no writer and no revision, so the drawer has no row to read or act on. */
@@ -409,6 +419,7 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
     searching,
     ranking,
     reviewFilter,
+    markerMissing,
     retry: retrySearch,
   } = useMemorySearch(identity, rawQuery, searchFilter, entries, memoriesVersion, reviewedOnly);
   // The filter runs on a search: with none typed the choice shows no row.
@@ -463,6 +474,10 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
     // conflicted.
     else if (status === "conflicted") all = all.filter((e) => e.status === "conflicted");
     else if (status === "verified") all = all.filter((e) => e.verification === "human" || e.verification === "process");
+    // Kept here too, by each row's refs: a server a release behind lists every row.
+    else if (status === "in_file") all = all.filter((e) => (e.instruction_refs ?? []).some(inFile));
+    else if (status === "declined_in_review")
+      all = all.filter((e) => (e.instruction_refs ?? []).some((ref) => ref.state === "declined"));
     // The agent chip and the `agent:` / `tag:` query syntax. What was typed keeps its case,
     // so a typed tag or agent and the rows' compare lowercased (humans and agents both
     // write tags).
@@ -946,7 +961,11 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
             value={query}
             onChange={(value) => setQuery(value)}
             // A phone's field holds the short form only.
-            placeholder={phone ? "Search, or tag:work" : "Search memories by keyword, tag:work, or agent:name"}
+            placeholder={
+              phone
+                ? "Search, or tag:work"
+                : "Search memories by keyword, tag:work, agent:name, or a rule's loom: marker"
+            }
             aria-label="Search memories"
           />
         </ListToolbarSearch>
@@ -1156,10 +1175,20 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
             }}
           />
         )}
+      {/* A pasted marker that no memory here carries: it may be another namespace's. */}
+      {entries !== null && !failed && !emptyNamespace && markerMissing && !searching && (
+        <ListState
+          kind="empty"
+          icon="search"
+          title={`No memory in ${identity.namespace} carries this marker.`}
+          description="It may be in another namespace you can read; switch namespace and paste the marker again."
+        />
+      )}
       {entries !== null &&
         !failed &&
         !emptyNamespace &&
         !reviewedOnly &&
+        !markerMissing &&
         flatList.length === 0 &&
         !searching &&
         !ranking &&
@@ -1192,7 +1221,7 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
         <p className="mb-3 text-xs text-text-muted">
           {listFilter.tags.length > 0 || listFilter.agent || statusServed
             ? "Showing the newest matches. Add a tag or a search word to narrow them."
-            : `Showing the ${filterNames.toLowerCase()} memories among the newest ones read.`}
+            : `Showing the ${STATUS_ROWS[status] ?? `${filterNames.toLowerCase()} memories`} among the newest ones read.`}
         </p>
       )}
       {/* Where a page change takes the reader: a heading a screen reader announces. */}

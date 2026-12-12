@@ -195,6 +195,16 @@ export function promptRecallMode(env = process.env) {
   return ON_WORDS.has(v) ? "on" : "off";
 }
 
+/** Whether the person asked for full session transcripts (`record_sessions`):
+ *  LOOM_RECORD_SESSIONS, which `loom install --record-sessions` writes into
+ *  Claude Code's settings, else the plugin option, else `record_sessions` in
+ *  ~/.loom/config.json (Codex has no plugin options); off when none is set.
+ *  It turns recording on once, in an own namespace nobody set it in. */
+export function recordSessions(env = process.env, config = loomConfig()) {
+  const fromFile = config.record_sessions === true;
+  return envSwitch("LOOM_RECORD_SESSIONS", envSwitch("CLAUDE_PLUGIN_OPTION_RECORD_SESSIONS", fromFile, env), env);
+}
+
 /** A recall setting that names no mode, "" when it names one or nothing is
  *  set. `prompt_recall` is free text at install: such a value turns the recall
  *  off, and the status check prints it, so only its first characters: text

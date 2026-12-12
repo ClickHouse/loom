@@ -13,6 +13,7 @@ import {
   recordingFromAppends,
   recordingFromNamespace,
   recordingPrimerLine,
+  recordingStopLine,
   writeRecording,
 } from "../lib/recording.mjs";
 
@@ -60,7 +61,7 @@ test("the cache is per server + org + namespace and expires", () => {
 test("the namespace state from namespace.get, and its cache only when it holds the ownership", () => {
   assert.deepEqual(
     namespaceStateFrom({ found: true, conversation_logging_enabled: true, own: true, own_with_personal_token: false }),
-    { on: true, own: true, ownKnown: true, ownWithPersonalToken: false },
+    { on: true, own: true, ownKnown: true, ownWithPersonalToken: false, setAt: 0, neverSet: false },
   );
   assert.equal(namespaceStateFrom({ found: false }), null);
   assert.equal(namespaceStateFrom(null), null);
@@ -73,6 +74,8 @@ test("the namespace state from namespace.get, and its cache only when it holds t
     own: false,
     ownKnown: true,
     ownWithPersonalToken: true,
+    setAt: 0,
+    neverSet: false,
   });
   // The boolean reader is unchanged for the conversation hook.
   assert.equal(readRecording("https://a", "acme", "ns1", { now: now + 1000, tmp: dir }), false);
@@ -100,6 +103,16 @@ test("the primer states the switch instead of claiming automatic logging", () =>
       recordingPrimerLine(on, "n"),
       /Do NOT call loom_conversation_create \/ loom_conversation_append yourself/,
     );
+  }
+});
+
+test("the stop line is only for an own namespace that records", () => {
+  assert.equal(
+    recordingStopLine({ on: true, own: true }, "mine"),
+    '# Loom: recording is on for mine. If the user asks to stop, call loom_op {"op": "conversation.set_logging", "arguments": {"enabled": false}}.',
+  );
+  for (const state of [{ on: false, own: true }, { on: null, own: true }, { on: true, own: false }, null]) {
+    assert.equal(recordingStopLine(state, "mine"), "", JSON.stringify(state));
   }
 });
 

@@ -400,12 +400,18 @@ def test_update_by_id_supersession_under_a_namespace_wide_token_reads_the_existi
     from server.memory.app.update import _revision_supersession
 
     existing = SimpleNamespace(
-        memory_id="m-bob", memory_key="seat", namespace="n", agent="a", user_id="bob"
+        memory_id="m-bob",
+        memory_key="seat",
+        namespace="n",
+        agent="a",
+        user_id="bob",
+        memory_type="semantic",
+        pinned=False,
     )
     ch = _SqlCH()
     _run_as(
         _namespace_wide(),
-        lambda: _revision_supersession("o", existing, "aisle", ch, "newest_wins", []),
+        lambda: _revision_supersession("o", existing, "aisle", [], ch, "newest_wins", []),
     )
     assert _scoped_to(ch, "bob")
 

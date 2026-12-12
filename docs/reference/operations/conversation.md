@@ -307,7 +307,7 @@ Hybrid search over only the messages one user saved with conversation.save_messa
 
 Toggle whether this namespace records conversation transcripts.
 
-`POST /v1/conversation.set_logging` · MCP `loom_conversation_set_logging` · role `admin` · idempotent · audited · not listed under the MCP `all` toolset
+`POST /v1/conversation.set_logging` · MCP `loom_conversation_set_logging` · role `writer` · idempotent · audited · not listed under the MCP `all` toolset
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |

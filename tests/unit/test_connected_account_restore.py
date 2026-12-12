@@ -187,7 +187,9 @@ async def test_reconcile_ends_connected_owners_before_any_publication(monkeypatc
             published.append(True)
 
         _unrelated_restore_participants(monkeypatch, before_publish)
-        result = await cli_restore.reconcile(restored, datetime.now(UTC), apply=True, ch=state)
+        result = await cli_restore.reconcile(
+            restored, datetime.now(UTC), apply=True, ch=state, steps=[]
+        )
         assert result == 0
         assert not state.rows and not state.source_history
         assert state.retirement_rows

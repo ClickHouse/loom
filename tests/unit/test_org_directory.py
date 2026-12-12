@@ -6,11 +6,10 @@ Postgres in tests/integration/test_org_directory_pg.py."""
 
 from __future__ import annotations
 
-import inspect
 import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from typing import Any, get_args
+from typing import Any
 
 import httpx
 import pytest
@@ -29,12 +28,12 @@ from server.core.errors import (
     ValidationError,
 )
 from server.identity.api import ops_org
-from server.identity.api.models_org import OrgCreateInput, OrgUpdateInput
+from server.identity.api.models_org import OrgCreateInput
 from server.identity.app import orgs as handlers
 from server.identity.store import org_replica
 from server.identity.workers import org_backfill, org_directory_sync
 from server.operations.base import Role
-from server.router import directory, orgs
+from server.router import directory
 from server.settings import settings
 from server.workers.registry import _WORKERS
 from tests.unit.principals import acting_as, principal
@@ -114,16 +113,6 @@ def test_the_org_ops_are_a_platform_admins_and_name_their_target() -> None:
         assert "org" not in op.input_model.model_fields
     assert not declared["org.create"].replays  # the directory's request hash replays it
     assert "name" in OrgCreateInput.model_fields
-
-
-def test_no_writer_of_this_build_takes_a_state() -> None:
-    """The release before this one has no gate, so nothing here writes a state but active
-    (docs/architecture/rolling-upgrades.md, rule 3)."""
-    assert get_args(directory.OrgState) == ("active",)
-    assert "state" not in OrgUpdateInput.model_fields
-    for writer in (orgs.create, orgs.update, orgs.carry, orgs.backfill, directory.register_orgs):
-        assert "state" not in inspect.signature(writer).parameters
-    assert "state" not in orgs.CARRIED
 
 
 def test_the_workers_are_registry_rows() -> None:

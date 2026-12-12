@@ -279,6 +279,23 @@ export interface MemoryListEntry {
   recorded_at?: string | null;
   since?: string | null;
   withheld?: string | null;
+  /** The repositories whose instruction files carry this memory, or whose review declined
+   *  its line; absent when there is none and from a server a release behind. */
+  instruction_refs?: InstructionRef[];
+}
+
+/** One repository's instruction-file state of a memory: `present` while a line on its
+ *  default branch carries the memory, `kept` when a reviewer kept a line Loom proposed to
+ *  remove, `declined` when a review refused it. `current`: the line holds the memory's
+ *  current wording. `rewrite_declined`: a review refused the rewrite to that wording. */
+export interface InstructionRef {
+  repo: string;
+  repo_name?: string;
+  path?: string;
+  commit?: string;
+  state: "present" | "kept" | "declined";
+  current: boolean;
+  rewrite_declined?: boolean;
 }
 
 /** human | process: attested and unchanged since. stale: attested, then
@@ -586,15 +603,18 @@ async function readJson<T>(r: Response): Promise<T> {
 
 /** POST an op's JSON body and parse the answer. `idempotencyKey` goes as the
  *  `Idempotency-Key` header: a call sent again with the same key and body answers what the
- *  first one did, so a retry after a lost answer writes nothing twice. */
+ *  first one did, so a retry after a lost answer writes nothing twice. `onRequestId` hears
+ *  the answer's `X-Request-Id`, "" without the header: a report of a search names it. */
 export async function post<T>(
   path: string,
   body: unknown,
   signal?: AbortSignal,
-  opts: { idempotencyKey?: string } = {},
+  opts: { idempotencyKey?: string; onRequestId?: (id: string) => void } = {},
 ): Promise<T> {
   const headers = opts.idempotencyKey ? { "Idempotency-Key": opts.idempotencyKey } : undefined;
-  return readJson(await request("POST", path, body, signal, headers));
+  const r = await request("POST", path, body, signal, headers);
+  opts.onRequestId?.(r.headers.get("X-Request-Id") ?? "");
+  return readJson(r);
 }
 
 /** POST JSON and answer the ok Response unread, for a body that streams (the assistant's
@@ -708,6 +728,9 @@ export interface MemoryDetail {
   resolved_from?: string;
   /** The code the memory is linked to; `symbol` is "" for a file link. */
   code?: CodeLink[];
+  /** The repositories whose instruction files carry this memory, or whose review declined
+   *  its line; absent when there is none. */
+  instruction_refs?: InstructionRef[];
   /** Only on a read with `known_as_of` or `as_of`: what the key answers at that time
    *  (`value`, `no_recorded_assertion`, `not_retained`, `withdrawn`, `ended`, `redacted`,
    *  `pending`), the served version's times, and what the answer covers. An answer to

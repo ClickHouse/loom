@@ -4267,7 +4267,9 @@ CREATE TABLE IF NOT EXISTS loom.org_directory
     `claimed_at` Nullable(DateTime64(3)),
     `created_at` DateTime64(3),
     `updated_at` DateTime64(3),
-    `version` UInt64
+    `version` UInt64,
+    `state` LowCardinality(String) DEFAULT 'active',
+    `suspended_at` Nullable(DateTime64(3))
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY org

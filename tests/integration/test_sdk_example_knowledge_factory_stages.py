@@ -1,6 +1,7 @@
 """`knowledge_factory.py run --stage NAME` against a live server, one case per opt-in
 stage of the default loop: the stage's entry and checks, the default stages beside it,
 and the cleanup; then, for the stewardship stage, two reviews of the item sent at once,
+for the use-guidance stage, thirty readers that search while its note is reviewed twice,
 for the skill stage, ten runs that fetch the published skill at once, and for the
 required-suite stage, ten acceptances sent at once before any result exists and a
 passing and a failed result for one text submitted at once. The review-policy stage runs
@@ -44,6 +45,20 @@ BUSY_S = 60.0
 FETCHING_RUNS = 10
 # The acceptances of one pending text sent at once while it has no results.
 ACCEPTANCES = 10
+# The module of the stage that reads use guidance, and the readers that send its two
+# reads in a loop while the two reviews of its note land.
+USE_GUIDANCE = "knowledge_factory_stage_use_guidance.py"
+READERS = 30
+# The seconds between two readings of one reader. The readers start spread over one
+# pause, so the reads keep coming while a review lands, and thirty readers stay inside
+# the 17 searches a second a namespace's bucket refills.
+READER_PAUSE_S = 4.0
+# The readings a reader begins after the person's review was answered, of which one
+# must serve the note as a row to follow, and the readers that make such a reading at
+# once: the server reads a hit's review under a short budget, which thirty searches at
+# once can spend, and a hit then reads `validate_lead` for another reason.
+READINGS_AFTER_THE_REVIEW = 5
+READERS_AT_ONCE_AFTER_THE_REVIEW = 3
 # An accepted note of the suite stage's namespace under a key no suite covers: a search
 # that returns it shows that the search reads the namespace.
 SENTINEL_KEY = "note/report-layout"
@@ -185,6 +200,123 @@ async def test_two_reviews_sent_at_once_leave_one_live_review(reviewed: Setup) -
     # The reviews changed no text: the row holds the hash that was reviewed.
     after = await reviewed.call("reporter", "memory.get", agent="-", memory_key=DEFINITION)
     assert after["content_sha256"] == sha256
+
+
+async def test_guidance_is_the_same_under_thirty_readers_at_once(
+    example: ModuleType, control_plane_url: str, results: Path
+) -> None:
+    guided = load_example(USE_GUIDANCE)
+    setup = Setup(control_plane_url, results / "readers-at-once.json")
+    about = {"owner_email": example.OWNER, "kind": "memory", "tags": [], "description": ""}
+    await setup.call("reviewer", "namespace.register", **about)
+    note = json.loads((example.FIXTURE / guided.NOTE).read_text())
+    key, sentence = note["memory_key"], note["value"]["note"]
+    wrote = await setup.call(
+        "curator", "memory.set", memory_key=key, value=note["value"], if_match_sha256="absent"
+    )
+    assert wrote["status"] == "active", wrote
+    row = {"agent": "kf-curator", "memory_key": key}
+    # Set when the person's review is sent, and when its answer returned.
+    sent, answered = asyncio.Event(), asyncio.Event()
+    # The readings each reader finished, which a review waits on.
+    finished = [0] * READERS
+    progress = asyncio.Condition()
+    turns = asyncio.Semaphore(READERS_AT_ONCE_AFTER_THE_REVIEW)
+
+    async def reading() -> dict[str, dict[str, Any]]:
+        """One pair of reads by the reader for the note's sentence: the guidance each
+        read served on the note, empty for a read that did not return it. A read the
+        server answers 503 with a wait is sent again after that wait, as a client does."""
+        asked = {guided.SEARCH: example.SEARCH, guided.QUERY: guided.ACROSS}
+        served = {}
+        deadline = time.monotonic() + BUSY_S
+        for op, fields in asked.items():
+            while True:
+                got = await past_rate_limit(
+                    lambda op=op, fields=fields: setup.send(
+                        "reporter", op, query=sentence, **fields
+                    )
+                )
+                detail = (got.json().get("detail") or {}) if got.status_code == 503 else {}
+                if "retry_after_s" not in detail or time.monotonic() >= deadline:
+                    break
+                await asyncio.sleep(float(detail["retry_after_s"]))
+            assert got.status_code == 200, f"{op}: {got.status_code} {got.text}"
+            found = got.json() if op == guided.SEARCH else got.json()["memory"]
+            served[op] = guided.guidance_of(found["results"], key)
+        return served
+
+    def followable(served: dict[str, dict[str, Any]]) -> bool:
+        """Whether both reads serve the note as a row to follow, for a person's review."""
+        return all(
+            (held.get("next_step"), held.get("review")) == (guided.FOLLOW, "human")
+            and "human_review_current" in held.get("reasons", [])
+            for held in served.values()
+        )
+
+    async def reader(number: int) -> tuple[list[Any], dict[str, Any]]:
+        """Reads in a loop until a reading begun after the person's review was answered
+        serves the note as a row to follow, or the readings after that answer are
+        spent. Returns each reading that served `follow_if_applicable` and was answered
+        before the person's review was sent, and the last reading."""
+        early: list[Any] = []
+        after = 0
+        await asyncio.sleep(number * READER_PAUSE_S / READERS)
+        while True:
+            began_after = answered.is_set()
+            if began_after:
+                async with turns:
+                    served = await reading()
+            else:
+                served = await reading()
+            steps = [held.get("next_step") for held in served.values()]
+            if not sent.is_set() and guided.FOLLOW in steps:
+                early.append(served)
+            async with progress:
+                finished[number] += 1
+                progress.notify_all()
+            after += int(began_after)
+            if (began_after and followable(served)) or after == READINGS_AFTER_THE_REVIEW:
+                return early, served
+            await asyncio.sleep(READER_PAUSE_S)
+
+    async def every_reader_read(times: int) -> None:
+        """Until every reader finished `times` more readings than it has now. The second
+        of two began after this wait did."""
+        wanted = [count + times for count in finished]
+        async with progress:
+            await progress.wait_for(
+                lambda: all(have >= want for have, want in zip(finished, wanted, strict=True))
+            )
+
+    async def review(who: str, kind: str) -> None:
+        """One review of the note by `who`, of the hash its own read served."""
+        read = await setup.call(who, "memory.get", **row)
+        if kind == "human":
+            sent.set()
+        got = await setup.call(who, "memory.verify", **row, if_match_sha256=read["content_sha256"])
+        assert (got["found"], got["changed"], got["verification"]) == (True, True, kind), got
+        assert got["content_sha256"] == wrote["content_sha256"]
+
+    async def reviews() -> None:
+        """The two reviews, each while the readers read: the service account's once
+        every reader read the unreviewed note, and the person's once every reader made
+        a whole reading after the service account's review was answered."""
+        await every_reader_read(1)
+        await review("curator", "process")
+        await every_reader_read(2)
+        await review("reviewer", "human")
+        answered.set()
+
+    *readers, _ = await asyncio.gather(*(reader(number) for number in range(READERS)), reviews())
+    # No reader was served the note as a row to follow before the person's review was
+    # sent: neither with no review nor with the service account's.
+    assert [early for early, _ in readers if early] == []
+    # Every reader is served it as one within its readings after that review's answer.
+    assert [served for _, served in readers if not followable(served)] == []
+    # The reviews changed no text.
+    after = await setup.call("reporter", "memory.get", **row)
+    assert (after["content_sha256"], after["verification"]) == (wrote["content_sha256"], "human")
 
 
 @pytest_asyncio.fixture(scope="module")

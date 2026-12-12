@@ -255,6 +255,35 @@ async def refs_for_memories(
     return out
 
 
+# memory.list's `instruction_state` filter: the ids of the namespace's memories whose newest
+# ref in some repository is in one of `ref_states`. `argMax`, not `FINAL`, and the state is
+# tested after the merge (`HAVING`), so an older row never stands in for a newer one. A
+# `declined` row with no hash is an undone decline and never matches; a watermark row's
+# `synced` state is never asked for. The list, its counts and the score order read it as a
+# subquery (`reads.memory_id_where`), so the set stays in ClickHouse however large it is: a
+# bound id list stops fitting one form field at about 3,000 ids (`server/core/ch_params.py`).
+REF_STATE_IDS_SQL = """
+SELECT memory_id
+FROM loom.memory_instruction_refs
+WHERE org = {org:String} AND namespace = {ns:String}
+GROUP BY repo_id, memory_id
+HAVING toString(argMax(state, version)) IN {ref_states:Array(String)}
+   AND (argMax(state, version) != 'declined' OR argMax(content_sha8, version) != '')
+"""
+
+
+async def any_memory_in_state(
+    org: str, namespace: str, ref_states: Sequence[str], *, ch: _CHClient | None = None
+) -> bool:
+    """Whether some memory of the namespace has its newest ref in one of `ref_states`
+    (`REF_STATE_IDS_SQL`), so a list that would match none reads nothing in loom.memory."""
+    rows = await (ch or _default_client()).query_all(
+        f"{REF_STATE_IDS_SQL}LIMIT 1",
+        {"org": org, "ns": namespace, "ref_states": list(ref_states)},
+    )
+    return bool(rows)
+
+
 async def org_has_refs(org: str, *, ch: _CHClient | None = None) -> bool:
     """Whether the org holds any ref: an org that never synced reads no ref anywhere."""
     rows = await (ch or _default_client()).query_all(

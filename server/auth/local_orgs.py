@@ -2,8 +2,9 @@
 authority (`org_admins.local`; docs/architecture/cells.md, "With no router"). It holds what
 the router's directory holds for a cell, in ClickHouse's `loom.org_directory`, and answers
 its rows as the router does, with no cell: the orgs org.create or a verified sign-up made,
-each with its owner claim. Nothing here gates a request: an org with no row serves as the
-claim its tokens carry, as before.
+each with its owner claim and its state. An org with no row serves as the claim its tokens
+carry, as before; one a platform admin suspended is refused by every process's gate and
+worker pass (`org_registry.gates_locally`).
 
 A platform admin's org.create of an org already in use (it holds a tenant row, or the
 configuration names it) registers it, so the org gets an owner claim; a sign-up refuses such
@@ -19,10 +20,11 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from server.auth.directory import directory
-from server.core import cell, leases, org_admins, org_names
+from server.core import cell, instances, leases, org_admins, org_names, org_registry
 from server.core.ch import get_client, sequential_reads
 from server.core.datetimes import as_aware_utc
 from server.core.errors import (
+    BackendUnavailableError,
     NotFoundError,
     OrgExistsError,
     OverloadedError,
@@ -34,6 +36,10 @@ from server.observability import audit
 from server.settings import settings
 
 TABLE = "loom.org_directory"
+# The ClickHouse migration that adds the state: a build before it neither refuses a
+# suspended org nor keeps the state when it rewrites a row. Tied to the file by
+# tests/unit/test_org_suspension.py.
+STATE_MIGRATION = 197
 _LIST_MAX = 500  # not a setting: rows per org.list page, as the router's
 
 # Every column: each write inserts the whole row (`_write`).
@@ -49,12 +55,15 @@ COLUMNS = (
     "created_at",
     "updated_at",
     "version",
+    "state",
+    "suspended_at",
 )
 _SELECTED = ", ".join(COLUMNS)
 _ROW = f"SELECT {_SELECTED} FROM {TABLE} FINAL WHERE org = {{org:String}}"
 _LIST = (
     f"SELECT {_SELECTED} FROM {TABLE} FINAL WHERE org > {{after:String}} "
     "AND ({origin:String} = '' OR origin = {origin:String}) "
+    "AND ({state:String} = '' OR state = {state:String}) "
     "AND ({unclaimed:UInt8} = 0 OR (origin IN ('admin', 'self_service') "
     "AND claimed_at IS NULL AND owner_claim_expires_at < {before:DateTime64(3)})) "
     "ORDER BY org LIMIT {limit:UInt32}"
@@ -62,7 +71,9 @@ _LIST = (
 
 
 def _now() -> datetime:
-    return datetime.now(UTC).replace(tzinfo=None)
+    # To the millisecond the table stores, so a write answers the times a read will.
+    now = datetime.now(UTC).replace(tzinfo=None)
+    return now.replace(microsecond=now.microsecond // 1000 * 1000)
 
 
 def _iso(value: Any) -> str | None:
@@ -75,7 +86,7 @@ def answer(row: dict[str, Any]) -> dict[str, Any]:
     column with no value, and no cell."""
     return {
         "org": row["org"],
-        "state": "active",
+        "state": row["state"],
         "display_name": row["display_name"],
         "legacy_name": False,
         "origin": row["origin"],
@@ -86,6 +97,7 @@ def answer(row: dict[str, Any]) -> dict[str, Any]:
         "updated_at": _iso(row["updated_at"]),
         "owner_claim_expires_at": _iso(row["owner_claim_expires_at"]),
         "claimed_at": _iso(row["claimed_at"]),
+        "suspended_at": _iso(row["suspended_at"]),
         "request_hash": row["request_hash"] or None,
         "owner_claim_sha256": row["owner_claim_sha256"] or None,
     }
@@ -193,6 +205,8 @@ async def create(
             "created_at": now,
             "updated_at": now,
             "version": 1,
+            "state": "active",
+            "suspended_at": None,
         }
         return await _write(new, actor, "create", origin=origin)
 
@@ -204,11 +218,22 @@ async def update(
     *,
     display_name: str | None = None,
     claim: tuple[bytes, int, int] | None = None,
+    state: org_names.OrgState | None = None,
 ) -> dict[str, Any]:
     """Change org `name`'s row if it is at `version` (else 409 `PRECONDITION_FAILED`): its
-    display name, or with `claim` (hash, claim version, lifetime in seconds) a reissued
-    owner claim at the next claim version, which leaves the org unclaimed. The row at the
-    next version."""
+    display name, with `claim` (hash, claim version, lifetime in seconds) a reissued owner
+    claim at the next claim version, which leaves the org unclaimed, or with `state` a
+    suspension or a reactivation, which sets or clears `suspended_at` (a repeated
+    suspension keeps the first time). A suspension waits (503) while a live replica runs
+    a build before STATE_MIGRATION, which would serve the org. The row at the next
+    version."""
+    if state == "suspended" and not instances.every_live_replica_at(STATE_MIGRATION):
+        raise BackendUnavailableError(
+            "a live replica runs a build that does not refuse a suspended org: suspend the "
+            "org once the rollout ends",
+            operation="org_directory",
+            retry_after_s=30,
+        )
     async with _changing(name) as row:
         if row is None:
             raise NotFoundError(f"the org directory has no org {name!r}")
@@ -233,7 +258,14 @@ async def update(
             new["owner_claim_expires_at"] = now + timedelta(seconds=ttl_s)
             new["owner_claim_version"] = claim_version
             new["claimed_at"] = None
-        return await _write(new, actor, "update", version=version + 1, reissued=claim is not None)
+        detail: dict[str, Any] = {"version": version + 1, "reissued": claim is not None}
+        if state is None:
+            return await _write(new, actor, "update", **detail)
+        new["state"] = state
+        new["suspended_at"] = (row["suspended_at"] or now) if state == "suspended" else None
+        written = await _write(new, actor, "update", **detail, state=state)
+        org_registry.note_local_change()
+        return written
 
 
 async def claimed(name: str, claim_version: int, claim_hash: bytes) -> dict[str, Any]:
@@ -273,12 +305,13 @@ async def list_rows(
     unclaimed_before: datetime | None = None,
 ) -> list[dict[str, Any]]:
     """Rows after org `after`, in name order, matching every filter given. Every row here
-    is active and on no cell."""
-    if state not in (None, "active") or on_cell not in (None, ""):
+    is on no cell."""
+    if on_cell not in (None, ""):
         return []
     params = {
         "after": after,
         "origin": origin or "",
+        "state": state or "",
         "unclaimed": int(unclaimed_before is not None),
         "before": (unclaimed_before or datetime.now(UTC)).astimezone(UTC).replace(tzinfo=None),
         "limit": min(limit, _LIST_MAX),

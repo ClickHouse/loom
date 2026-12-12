@@ -258,6 +258,12 @@ CASES: dict[str, Case] = {
         STAGES,
         opt_in=(
             (
+                "use-guidance",
+                "check the use guidance on what a search serves, and show a person's review"
+                " changing a note's step",
+                "knowledge_factory_stage_use_guidance.py",
+            ),
+            (
                 "stewardship",
                 "assign a steward to the corrected definition and record a dated review"
                 " of its text",
@@ -336,8 +342,8 @@ def _entry(kind: str, by: str = "", gates: bool = True, needs: str = "") -> dict
 # opens again, so `curation_pass` and `interrupted_pass_retry` are the loop's. The loop
 # edits the source document before an accept and accepts the applied plan a second
 # time, so `stale_source_refusal` and `duplicate_publication_guard` are too. `mcp_path`,
-# `review_policy`, `skills`, `stewardship` and `required_suite` each name a flag of the
-# default loop that is no case's.
+# `review_policy`, `skills`, `stewardship`, `required_suite` and `use_guidance` each name
+# a flag of the default loop that is no case's.
 COVERAGE: dict[str, dict[str, Any]] = {
     "run_1": _entry("stage", LOOP),
     "report": _entry("stage", LOOP),
@@ -363,7 +369,7 @@ COVERAGE: dict[str, dict[str, Any]] = {
     "required_suite": _entry("extension", "--stage required-suite", gates=False),
     "audience": _entry("extension", TWO_SOURCE, gates=False),
     "disputes": _entry("extension", DISPUTE, gates=False),
-    "use_guidance": _entry("extension", gates=False, needs="use_guidance_stage"),
+    "use_guidance": _entry("extension", "--stage use-guidance", gates=False),
 }
 
 

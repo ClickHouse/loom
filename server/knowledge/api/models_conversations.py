@@ -192,7 +192,8 @@ class ConversationUnsaveMessageOutput(BaseModel):
 
 class ConversationSetLoggingInput(BaseModel):
     """Toggle whether this namespace records conversation transcripts. When
-    disabled, conversation.append accepts calls but stores nothing."""
+    disabled, conversation.append accepts calls but stores nothing. An admin of the
+    namespace may set it, and so may a writer in a namespace that is their own."""
 
     org: str
     namespace: str

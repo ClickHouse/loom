@@ -537,10 +537,11 @@ class RepoQuotaError(LoomServerError):
 
 
 class OrgSuspendedError(LoomServerError):
-    """403 — the org a call acts in is not active in this cell's org registry: suspended,
-    or in a state this build does not know (docs/architecture/cells.md, "The org
-    registry"). The call wrote nothing; a platform admin can make the org active again.
-    Worker passes leave the org's queued work in place until it is active again."""
+    """403 — the org a call acts in is not active in this cell's org registry, or with no
+    router in the deployment's own org directory: suspended, or in a state this build does
+    not know (docs/architecture/cells.md, "Suspending an org"). The call wrote nothing; a
+    platform admin can make the org active again with org.update. Worker passes leave the
+    org's queued work in place until it is active again."""
 
     code = "ORG_SUSPENDED"
     status_code = 403
@@ -860,6 +861,10 @@ class BackendUnavailableError(LoomServerError):
     version its locate had just named for a key, because the key was written again and
     that version merged away, or the fetch's replica trails the locate's: resend the
     call.
+    With no router, every call in an org answers it while this process has not read the
+    deployment's org directory within `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS`, and
+    org.update answers it, with a 30 s wait, for a suspension while a live replica runs a
+    build that would still serve the org: resend once the rollout ends.
 
     The proof is not read when it runs past its deadline, or when the store is too busy
     to run one of its statements: every pooled connection in use, or ClickHouse short of

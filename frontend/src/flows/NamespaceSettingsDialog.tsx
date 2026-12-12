@@ -30,6 +30,7 @@ import { NamespaceCuratorControl } from "./NamespaceCuratorControl";
 import { NamespaceExtractionRules } from "./NamespaceExtractionRules";
 import { NamespacePolicyControls, type PolicyControlsHandle, type ReviewPolicy } from "./NamespacePolicyControls";
 import { NamespaceVectorSearchControl } from "./NamespaceVectorSearchControl";
+import { SqlAccessLine } from "./SqlAccessLine";
 
 // What a turn-on of the review rule is told while a rollout is under way.
 const ROLLOUT_UNFINISHED = "Not every replica enforces the policy yet. Try again when the rollout is done.";
@@ -518,6 +519,9 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
                 <NamespaceVectorSearchControl key={`${key}:${open}`} org={org} namespace={namespace} />
               </>
             )}
+
+            {/* Read-only, for every kind of namespace: who reads it through the SQL views. */}
+            <SqlAccessLine key={`${key}:${open}`} org={org} namespace={namespace} />
 
             <div className="mt-2 border-t border-border pt-4">
               <div className="mb-2 text-xs font-medium text-danger">Danger zone</div>

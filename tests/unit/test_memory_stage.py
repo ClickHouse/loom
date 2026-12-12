@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from server.memory.domain import memory_stage
+from server.memory.domain.conflicts import ConflictPeer, ConflictResult
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 
 H, H2 = "a" * 64, "b" * 64
@@ -127,6 +128,38 @@ def test_row_stage_reads_verification() -> None:
     served = {"memory_type": "preference", "tags": ASSISTANT, "pinned": False}
     assert memory_stage.row_stage(served | {"verification": "human"}) == "decided"
     assert memory_stage.row_stage(served | {"verification": "stale"}) == "undecided"
+
+
+PEER = ConflictPeer(memory_id="p1", memory_key="k1", similarity=0.9, pinned=False, canonical="x")
+
+
+@pytest.mark.parametrize("verdict", ["conflict", "refines"])
+def test_undisputed_clears_the_dispute_of_an_undecided_row(verdict: str) -> None:
+    result = ConflictResult(verdict=verdict, peers=[PEER], refined_peers=[PEER], review=True)
+    out = memory_stage.undisputed(result, "preference", ASSISTANT)
+    assert (out.verdict, out.peers, out.refined_peers, out.review) == ("clear", [], [], False)
+    proposed = memory_stage.undisputed(result, "decision", [CODING, "decision:proposed"])
+    assert (proposed.verdict, proposed.review) == ("clear", False)
+
+
+def test_undisputed_takes_back_the_judgement_a_clear_owes() -> None:
+    result = ConflictResult(verdict="clear", peers=[], review=True)
+    out = memory_stage.undisputed(result, "preference", ASSISTANT)
+    assert (out.verdict, out.review) == ("clear", False)
+
+
+@pytest.mark.parametrize("verdict", ["merge", "duplicate", "rejected", "clear"])
+def test_undisputed_leaves_merge_duplicate_rejected_and_clear(verdict: str) -> None:
+    result = ConflictResult(verdict=verdict, peers=[PEER])
+    assert memory_stage.undisputed(result, "preference", ASSISTANT) is result
+
+
+def test_undisputed_leaves_a_decided_or_pinned_row() -> None:
+    result = ConflictResult(verdict="conflict", peers=[PEER], review=True)
+    assert memory_stage.undisputed(result, "preference", [CODING, "source_role:user"]) is result
+    assert memory_stage.undisputed(result, "preference", ASSISTANT, pinned=True) is result
+    assert memory_stage.undisputed(result, "semantic", []) is result
+    assert memory_stage.undisputed(None, "preference", ASSISTANT) is None
 
 
 def test_said_by_of() -> None:

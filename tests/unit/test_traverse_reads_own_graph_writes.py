@@ -198,10 +198,10 @@ async def test_inside_the_window_a_path_reads_sequentially_over_pairs_and_typed(
     monkeypatch.setattr(settings, "ch_read_your_writes", True)
     sequential: list[bool] = []
 
-    async def search(inp: FactsPathInput, a: str, b: str) -> FactsPathOutput:
+    async def search(inp: FactsPathInput, a: list[str], b: list[str]) -> FactsPathOutput:
         sequential.append(ch_mod.sequential_reads_active())
         return FactsPathOutput(
-            entity_a=a, entity_b=b, found=False, path=[], edges=[], hops=0, truncated=False
+            entity_a=a[0], entity_b=b[0], found=False, path=[], edges=[], hops=0, truncated=False
         )
 
     monkeypatch.setattr(facts_handler, "_path_search", search)

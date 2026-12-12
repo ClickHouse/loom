@@ -11,6 +11,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+MEMORY_LOOP = "--memory-loop"
+EXTRACTION_QUEUE = "--extraction-queue"
+
 
 def memory_diagnostics():
     return {
@@ -24,27 +27,40 @@ def external(request):
     operation = request["operation"]
     body = request.get("body", {})
     if operation == "start_memory_worker":
+        extraction_queue = body.get("extraction_queue") is True
+        command = [
+            "/opt/venv/bin/python",
+            "-m",
+            "examples.software_factory.harbor.native_setup",
+            MEMORY_LOOP,
+        ]
+        if extraction_queue:
+            command.append(EXTRACTION_QUEUE)
         log = open("/app/var/factory-memory-links.log", "ab", buffering=0)
         child = subprocess.Popen(
-            [
-                "/opt/venv/bin/python",
-                "-m",
-                "examples.software_factory.harbor.native_setup",
-                "--memory-loop",
-            ],
+            command,
             stdin=subprocess.DEVNULL,
             stdout=log,
             stderr=subprocess.STDOUT,
             start_new_session=True,
         )
         log.close()
-        return {
+        receipt = {
             "pid": child.pid,
             "module": "server.memory.workers.code_links",
             "function": "run_pass",
             "interval": "product-default",
             "container_owned": True,
         }
+        if extraction_queue:
+            from server.settings import settings
+
+            receipt["extraction_queue"] = {
+                "module": "server.memory.workers.extraction_queue",
+                "function": "run_pass",
+                "interval_s": settings.extraction_queue_interval_seconds,
+            }
+        return receipt
     if operation in {"mint", "mint_setup"}:
         command = [
             "/opt/venv/bin/loom",
@@ -209,25 +225,60 @@ async def execute(request):
         await client.disconnect()
 
 
-async def memory_loop():
-    from server.core.ch import get_client, set_query_tag
-    from server.memory.workers.code_links import run_pass
-    from server.settings import settings
+async def memory_loop(*, extraction_queue: bool = False):
+    """The runtime's one background loop, since its server runs no workers: the
+    code-link pass and, for the corrections study, the extraction queue that replays
+    the plugin's deferred session memory. The event emitter starts first, because a
+    replay bills itself through it and an emitter that never started writes nothing."""
+    from server.core.ch import get_client
+    from server.observability import get_emitter
 
     client = get_client()
     await client.connect()
+    emitter = get_emitter()
+    await emitter.start()
     try:
-        while True:
-            set_query_tag("bench.factory.native_memory_loop")
-            await run_pass()
-            await asyncio.sleep(settings.memory_code_links_interval_seconds)
+        # A task group: when one loop fails, the other stops before the client goes.
+        async with asyncio.TaskGroup() as group:
+            group.create_task(_code_links_loop())
+            if extraction_queue:
+                group.create_task(_extraction_queue_loop())
     finally:
+        await emitter.stop()
         await client.disconnect()
 
 
+async def _code_links_loop():
+    from server.core.ch import set_query_tag
+    from server.memory.workers.code_links import run_pass
+    from server.settings import settings
+
+    while True:
+        set_query_tag("bench.factory.native_memory_loop")
+        await run_pass()
+        await asyncio.sleep(settings.memory_code_links_interval_seconds)
+
+
+async def _extraction_queue_loop():
+    from server.core.ch import set_query_tag
+    from server.memory.workers.extraction_queue import run_pass
+    from server.settings import settings
+
+    while True:
+        set_query_tag("bench.factory.native_extraction_queue")
+        try:
+            await run_pass()
+        except Exception as error:  # noqa: BLE001 — one failed pass must not stop the queue for the rest of the study
+            print(json.dumps({"extraction_queue_pass": type(error).__name__}), flush=True)
+        await asyncio.sleep(settings.extraction_queue_interval_seconds)
+
+
 def main():
-    if sys.argv[1:] == ["--memory-loop"]:
-        asyncio.run(memory_loop())
+    if sys.argv[1:2] == [MEMORY_LOOP]:
+        options = sys.argv[2:]
+        if options not in ([], [EXTRACTION_QUEUE]):
+            raise SystemExit(f"usage: native_setup {MEMORY_LOOP} [{EXTRACTION_QUEUE}]")
+        asyncio.run(memory_loop(extraction_queue=options == [EXTRACTION_QUEUE]))
         return
     request = json.load(sys.stdin)
     # Native CLI progress is captured separately; stdout remains one JSON receipt.

@@ -28,6 +28,7 @@ from collections.abc import Callable, Sequence
 from typing import Any
 
 from server.core.errors import LoomServerError
+from server.memory.domain import memory_stage
 from server.memory.store import embeddings, pg_memory
 from server.memory.store.rows import IdentityKey, KeyInNamespace, identity_key, key_in_namespace
 from server.settings import settings
@@ -380,7 +381,8 @@ def _unit(m: Any) -> Any:
 
 
 def _peer_row(r: dict[str, Any], dist: float) -> dict[str, Any]:
-    """A committed row in the shape `check_on_commit` reads its peers in."""
+    """A committed row in the shape `check_on_commit` reads its peers in, its stage
+    read from the row as the peer statement computes it."""
     return {
         "memory_id": str(r["memory_id"]),
         "memory_key": r["memory_key"],
@@ -391,5 +393,6 @@ def _peer_row(r: dict[str, Any], dist: float) -> dict[str, Any]:
         "session_id": r["session_id"],
         "run_id": r.get("run_id") or "-",
         "valid_at": r.get("valid_at"),
+        "undecided": memory_stage.row_stage(r) == "undecided",
         "dist": dist,
     }

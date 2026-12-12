@@ -373,3 +373,32 @@ async def heal_divergent_entities(*, limit: int = 200, ch: _CHClient | None = No
     acknowledged = await insert_embedding_rows(copies, ch=ch)
     await retire_copies_under_unembedded_heads(acknowledged, ch=ch)
     return len(acknowledged)
+
+
+async def held_entity_spellings(
+    ch: _CHClient, *, org: str, namespaces: Sequence[str], spellings: Sequence[str]
+) -> set[str]:
+    """Which of `spellings` a searchable row of the namespaces names in `entities`.
+
+    Reads every version, not only the latest: a spelling only a replaced version holds
+    joins the entity filter and matches no row, which costs a share of the entity boost
+    and never a result, and the read stays on the `entities` skip index without a merge."""
+    if not spellings:
+        return set()
+    rows = await ch.query_all(
+        """
+        SELECT DISTINCT arrayJoin(arrayIntersect(entities, {spellings:Array(String)})) AS entity
+        FROM loom.memory_embeddings
+        WHERE org = {org:String}
+          AND namespace IN {namespaces:Array(String)}
+          AND hasAny(entities, {spellings:Array(String)})
+        LIMIT {n:UInt32}
+        """,
+        params={
+            "org": org,
+            "namespaces": sorted(set(namespaces)),
+            "spellings": list(spellings),
+            "n": len(spellings),
+        },
+    )
+    return {str(r["entity"]) for r in rows}

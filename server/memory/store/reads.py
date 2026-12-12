@@ -29,6 +29,7 @@ from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
 from server.memory.domain.temporal_sql import served_status_sql, served_statuses
 from server.memory.domain.transcript_rows import TRANSCRIPT_ROW_SQL
 from server.memory.store import pg_memory
+from server.memory.store.instructions import REF_STATE_IDS_SQL
 from server.memory.store.relocate import fetch_located
 from server.memory.store.rows import (
     LIVE_HEADS_IDS_MAX,
@@ -1467,6 +1468,25 @@ CONTAINS_PREDICATE = (
 )
 
 
+def memory_id_where(
+    where: list[str],
+    params: dict[str, Any],
+    *,
+    ref_states: Sequence[str] | None = None,
+    id_prefix: str = "",
+) -> None:
+    """memory.list's id filters: only memories whose newest instruction-file ref is in one of
+    `ref_states` (None = no such filter), read in ClickHouse (`REF_STATE_IDS_SQL`, which takes
+    the statement's `org` and `ns`), and only ids whose text starts with `id_prefix` ('' = no
+    filter)."""
+    if ref_states is not None:
+        where.append(f"memory_id IN ({REF_STATE_IDS_SQL})")
+        params["ref_states"] = list(ref_states)
+    if id_prefix:
+        where.append("startsWith(toString(memory_id), {id_prefix:String})")
+        params["id_prefix"] = id_prefix
+
+
 def _identity_where(identity: Identity, where: list[str], params: dict[str, Any]) -> None:
     """The identity axes `list_by_namespace` and `count_by_namespace` share: `*` on an axis
     drops it from WHERE."""
@@ -1530,6 +1550,8 @@ async def list_by_namespace(
     source_trace: str | None = None,
     tag_filter: TagFilter | None = None,
     contains: str | None = None,
+    ref_states: Sequence[str] | None = None,
+    id_prefix: str = "",
     order_by: str = "created_at_desc",
     limit: int = 200,
     offset: int = 0,
@@ -1558,6 +1580,7 @@ async def list_by_namespace(
       - contains:    case-insensitive substring of the value or the key — the
                      keyword filter a browse page's search box applies; a
                      'high' row matches by its key only
+      - ref_states, id_prefix: memory.list's id filters (`memory_id_where`)
       - include_lapsed: False leaves out a row past its `expires_at` or its
                      `valid_to`, and the shell an `anonymize` expiry left, none of
                      which search serves
@@ -1624,6 +1647,7 @@ async def list_by_namespace(
         tag_filter=tag_filter,
         contains=contains,
     )
+    memory_id_where(where, params, ref_states=ref_states, id_prefix=id_prefix)
     if exclude_transcripts:
         where.append("NOT " + TRANSCRIPT_ROW_SQL)
     if exclude_memory_types:
@@ -1842,6 +1866,8 @@ async def count_by_namespace(
     source_trace: str | None = None,
     tag_filter: TagFilter | None = None,
     contains: str | None = None,
+    ref_states: Sequence[str] | None = None,
+    id_prefix: str = "",
     include_tombstoned: bool = False,
     created_since: datetime | None = None,
     ch: _CHClient | None = None,
@@ -1886,6 +1912,7 @@ async def count_by_namespace(
         tag_filter=tag_filter,
         contains=contains,
     )
+    memory_id_where(where, params, ref_states=ref_states, id_prefix=id_prefix)
     if created_since is not None:
         where.append("created_at >= {since:DateTime}")
         params["since"] = created_since

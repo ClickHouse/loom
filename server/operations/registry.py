@@ -31,6 +31,7 @@ from server.insights.api import ops_audit as audit
 from server.insights.api import ops_cost as cost
 from server.insights.api import ops_mentor as mentor
 from server.insights.api import ops_ops as ops
+from server.insights.api import ops_sql_access as sql_access
 from server.insights.api import ops_ui as ui
 from server.knowledge.api import ops_citations as knowledge_citations
 from server.knowledge.api import ops_connections as connections
@@ -108,6 +109,7 @@ _OPERATION_MODULES = (
     erasure,
     cost,
     analysis,
+    sql_access,
     assistant,
     decision,
     demonstrate,

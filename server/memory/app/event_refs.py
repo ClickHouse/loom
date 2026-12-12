@@ -35,12 +35,13 @@ from server.memory.store import code_links as link_store
 from server.memory.store import event_refs as store
 from server.settings import settings
 
-# Not settings: the event backfill's pages a pass, and the seconds they may take.
+# The event backfill's pages a pass, each of LOOM_MEMORY_CODE_LINKS_BATCH rows.
 _BACKFILL_PAGES = 10
+# not a setting: the pages and the batch set the pace; this cuts a slow pass short
 _BACKFILL_S = 10.0
-# Not a setting: how long after the backfill finishes the one queue catch-up starts, and
-# how far past that finish it reads (a rollout of up to an hour).
-_CATCH_UP_AFTER_S = 3600
+# How long after the backfill finishes the one queue catch-up starts, and how far past
+# that finish it reads.
+_CATCH_UP_AFTER_S = 3600  # not a setting: the table's rolling-upgrade rule states the hour
 _QUERY_TAG = "worker.memory_code_links.event_refs"
 
 

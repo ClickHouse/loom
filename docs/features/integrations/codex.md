@@ -100,15 +100,22 @@ header helper ("returned a reserved header") also needs
 `loom install --client codex --server-url https://loom.example.com --token <JWT>` writes
 such an override with `bearer_token_env_var` and `?toolset=coding`, and writes `url` and
 `token` to `~/.loom/config.json` for the hooks ([mcp-clients.md](mcp-clients.md#codex-without-the-plugin)).
+On a terminal it also asks "Keep full session transcripts? [y/N]" and writes the answer as
+`record_sessions`, unless the file already holds one, which a later run keeps without
+asking; `--record-sessions` or `--no-record-sessions` answers it in a script, and with
+neither and no terminal nothing is written, so it stays off. With `record_sessions`
+on, the hooks turn recording on once in a namespace that is yours alone
+([`record_sessions`](claude-code.md#needs-attention-at-session-start)); `LOOM_RECORD_SESSIONS`
+outranks the file.
 
 ### Where things live
 
-| What        | Where                                                                                                                    |
-| ----------- | ------------------------------------------------------------------------------------------------------------------------ |
-| MCP entry   | the plugin's `.mcp.json`; a `[mcp_servers.loom]` in `~/.codex/config.toml` overrides it whole                            |
-| Bearer      | `LOOM_API_KEY` → `~/.loom/config.json` `token` → `~/.loom/token`                                                         |
-| Hook config | `~/.loom/config.json` `{url, token, namespace?, org?}`; `LOOM_BASE_URL` overrides; with no `url`, `plugin-defaults.json` |
-| Plugin      | `~/.codex/plugins/cache/loom/loom/<version>/`                                                                            |
+| What        | Where                                                                                                                                      |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| MCP entry   | the plugin's `.mcp.json`; a `[mcp_servers.loom]` in `~/.codex/config.toml` overrides it whole                                              |
+| Bearer      | `LOOM_API_KEY` → `~/.loom/config.json` `token` → `~/.loom/token`                                                                           |
+| Hook config | `~/.loom/config.json` `{url, token, namespace?, org?, record_sessions?}`; `LOOM_BASE_URL` overrides; with no `url`, `plugin-defaults.json` |
+| Plugin      | `~/.codex/plugins/cache/loom/loom/<version>/`                                                                                              |
 
 ## What differs from Claude Code
 

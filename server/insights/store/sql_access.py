@@ -1,5 +1,6 @@
-"""Every ClickHouse statement of `loom sql-access`: the scope rows in
-`loom.sql_access` and the SQL users of the surface (server.insights.domain.sql_surface)."""
+"""Every ClickHouse statement of `loom sql-access` and of `insights.sql_access`:
+the scope rows in `loom.sql_access` and the SQL users of the surface
+(server.insights.domain.sql_surface)."""
 
 from __future__ import annotations
 
@@ -42,6 +43,28 @@ async def grants(*, ch: _CHClient | None = None) -> list[dict[str, Any]]:
     return await ch.query_all(
         "SELECT user_name, org, namespace, updated_at FROM loom.sql_access FINAL "
         "WHERE granted ORDER BY user_name, org, namespace"
+    )
+
+
+async def covering(
+    org: str, namespace: str, *, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """The SQL users a granted scope row lets read `namespace` of `org`, by
+    name, each once: `scope` is the widest of its covering rows (the row names
+    the namespace, every namespace of the org, or the whole deployment) and
+    `at` when that row was written. A row whose org is `*` covers it whatever
+    namespace the row names, as the views admit it. One user more than an
+    answer lists, so the caller can say the list stops. No other namespace of
+    a user is read."""
+    ch = ch or _default_client()
+    return await ch.query_all(
+        "SELECT user_name, multiIf(max(org = '*'), 'deployment', "
+        "max(namespace = '*'), 'organization', 'namespace') AS scope, "
+        "argMax(updated_at, (org = '*', namespace = '*')) AS at "
+        "FROM loom.sql_access FINAL "
+        "WHERE granted AND (org = '*' OR (org = {org:String} AND namespace IN ({ns:String}, '*'))) "
+        "GROUP BY user_name ORDER BY user_name LIMIT {n:UInt32}",
+        params={"org": org, "ns": namespace, "n": surface.LISTED_USERS + 1},
     )
 
 

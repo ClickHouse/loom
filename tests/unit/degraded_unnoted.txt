@@ -353,6 +353,7 @@ server/memory/app/embedder_calibration.py::refresh_shared::1                    
 server/memory/app/entity_communities.py::run_entity_communities::1                     logged_only_nonanswer
 server/memory/app/entity_resolution.py::resolve_entities_for_write::1                  write
 server/memory/app/entity_resolution.py::resolve_entities_for_write::2                  write
+server/memory/app/event_coverage_gaps.py::refresh::1                                   logged_only_nonanswer  # the registry refresh timer's coverage-gap snapshot keeps its last reading
 server/memory/app/expiry.py::_after_expiry::1                                          write
 server/memory/app/expiry.py::_record_mirror_failures::1                                write
 server/memory/app/expiry.py::emit_sweep_event::1                                       telemetry

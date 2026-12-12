@@ -325,7 +325,10 @@ async def test_reconcile_invalidates_every_historical_crawl_approval_before_publ
         published.append(True)
 
     _participants(monkeypatch, before_publish)
-    assert await cli_restore.reconcile("clickhouse", datetime.now(UTC), apply=True, ch=world) == 0
+    assert (
+        await cli_restore.reconcile("clickhouse", datetime.now(UTC), apply=True, ch=world, steps=[])
+        == 0
+    )
     assert published == [True, True]
     assert world.sources[3] == shared
     # The restore's own retirement rows hold no key, selection or registrant; the
@@ -343,7 +346,10 @@ async def test_ignored_history_invalidation_cannot_report_restored_publication_s
     world.ignore_mutation = True
     published = []
     _participants(monkeypatch, lambda: published.append(True))
-    assert await cli_restore.reconcile("clickhouse", datetime.now(UTC), apply=True, ch=world) == 1
+    assert (
+        await cli_restore.reconcile("clickhouse", datetime.now(UTC), apply=True, ch=world, steps=[])
+        == 1
+    )
     assert world.executed and world.retirements and not published
     assert any(r["approval_enc"] for r in world._crawl_rows("org"))
 

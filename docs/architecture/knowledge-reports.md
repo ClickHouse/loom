@@ -147,6 +147,15 @@ A hit sent twice under one kind and key is stored once, and the stored form, com
 JSON, is at most 16 KB (`check_search` and `search_text` in
 `server/knowledge/domain/reports.py`).
 
+A caller reads the request id where its transport shows it: the `X-Request-Id` header
+of an HTTP answer, the response object of an SDK, or `loom call --show-request-id`. An
+MCP client reads no header, so the MCP result of a `loom_search` that found nothing
+usable carries the id of its call, as the last line of its text (`Request id: <id>`)
+and as the key `request_id`. One function decides which results those are
+(`found_nothing_usable` in `server/transport/mcp_outcome.py`; the rule is on
+[MCP clients](../features/integrations/mcp-clients.md#a-search-that-found-nothing-usable)),
+and a result with a usable memory or knowledge hit carries neither.
+
 The reference is stored once, with the first filing. A repeat of the report returns it
 as it stands with the search it was filed with, whatever the repeat sends, and an update
 or added evidence carries the search to the next version unchanged. No op adds a search
@@ -654,9 +663,10 @@ reference, and the reporter cannot add evidence to it there (rule 145).
 
 ## Dashboard
 
-The dashboard files a report from two controls: **Report a problem…**, on a memory, a
+The dashboard files a report from three controls: **Report a problem…**, on a memory, a
 document passage, a row of a run's read list and a definition on the Review queue's
-Definitions tab, and a correction request in the stewardship review dialog.
+Definitions tab; **Report missing knowledge…**, under a search on the Recall page; and a
+correction request in the stewardship review dialog.
 
 **Report a problem…** opens one dialog wherever it is pressed. It takes the kind
 (`incorrect` or `outdated`), what is wrong and, optionally, what the item should say, and
@@ -699,6 +709,17 @@ and files nothing: the dialog does not read the item again to send a newer revis
 the revision on screen cannot be sent again. Any other refusal is one alert under the
 form, which keeps what was typed. A server that does not serve the op answers 404 with no
 error code, and the dialog then says that reports are not available on the deployment.
+
+**Report missing knowledge…** is offered under a Recall search whose ranked answer
+abstained, or that found no row by meaning or by words. It opens the same dialog with no
+item: the dialog asks what is missing, reads nothing and sends one
+`knowledge.reports.submit` with `kind` `missing`, no target, and [`search`](#the-search-a-report-names)
+built from that answer: the `X-Request-Id` of the search's response, `op` `memory.search`,
+the answer's `abstain_code`, `term_leg`, `retrieval_risk` and up to 8 `degraded` entries,
+and up to 20 of the memories the answer served, each with the `version_text` the search
+read. The query is in no field. The report is filed in the namespace the search read. No
+entry is offered for a search at another time, for a ranked search that failed, or for an
+answer whose response carried no request id.
 
 A correction request in the [stewardship](stewardship.md#reviewing) review dialog
 submits an `incorrect` report in

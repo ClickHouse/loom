@@ -59,10 +59,12 @@ async def _get(
     recording: bool = False,
     set_at: int = 0,
     ever_set: bool | Exception = False,
+    active: bool = True,
 ) -> tuple[Any, list[str]]:
     row = _row("standard") | {
         "namespace": NS,
         "owner_email": ANA,
+        "active": active,
         "conversation_logging_enabled": recording,
         "conversation_logging_set_at": set_at,
     }
@@ -115,6 +117,16 @@ async def test_a_stored_change_time_reads_no_audit(monkeypatch: pytest.MonkeyPat
 async def test_audit_unreadable_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
     out, audits = await _get(monkeypatch, auth=_ana(), ever_set=RuntimeError("down"))
     assert out.own is True and out.logging_never_set is False
+
+
+@pytest.mark.asyncio
+async def test_soft_deleted_namespace_is_nobodys_own(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`conversation.set_logging` refuses a writer in a soft-deleted namespace, so the get
+    answers it as not own and never as "never set", which would have the plugin ask at
+    every session start."""
+    out, audits = await _get(monkeypatch, auth=_ana(), active=False)
+    assert (out.own, out.logging_never_set, out.own_with_personal_token) == (False, False, False)
+    assert audits == []
 
 
 @pytest.mark.asyncio
