@@ -160,6 +160,8 @@ def test_a_user_with_two_covering_rows_is_listed_once_with_the_widest_scope() ->
         row("ops", ORG, "*", 1, 1),
         row("ops", "*", "*", 1, 3),
         row("one", ORG, NS, 1, 4),
+        # The views admit a row whose org is `*` whatever namespace it names.
+        row("stray", "*", "bob-home", 1, 5),
         # A revoked row covers nothing, whatever it named.
         row("gone", ORG, NS, 1, 1),
         row("gone", ORG, NS, 0, 2),
@@ -174,6 +176,7 @@ def test_a_user_with_two_covering_rows_is_listed_once_with_the_widest_scope() ->
         ("lead", "organization", "2026-01-02 00:00:02.000"),
         ("one", "namespace", "2026-01-02 00:00:04.000"),
         ("ops", "deployment", "2026-01-02 00:00:03.000"),
+        ("stray", "deployment", "2026-01-02 00:00:05.000"),
     ]
 
 

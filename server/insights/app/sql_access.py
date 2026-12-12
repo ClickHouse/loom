@@ -12,6 +12,10 @@ goes. A step that fails leaves fewer views or a narrower scope than the command
 named, never a view or a namespace it did not name. Two grants of one user at
 once are the exception: each writes the scope rows from the scope it read, so
 both sets of namespaces can stay granted until the next grant.
+
+`insights.sql_access` is the read beside the command: the SQL users whose
+granted scope rows cover one namespace, with the views each holds and the
+user's name only for a caller who administers the namespace.
 """
 
 from __future__ import annotations
