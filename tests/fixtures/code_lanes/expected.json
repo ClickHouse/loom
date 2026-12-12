@@ -3,6 +3,14 @@
   "cmake/CMakeLists.txt | includes | file": 2,
   "cmake/lib/CMakeLists.txt | uses_type | target": 1,
   "cmake/tests/CMakeLists.txt | uses_type | target": 1,
+  "csharp/ledger/Api/InvoicesController.cs | calls | class": 1,
+  "csharp/ledger/Api/InvoicesController.cs | calls | function": 5,
+  "csharp/ledger/Billing/Entity.cs | calls | function": 1,
+  "csharp/ledger/Billing/Invoice.cs | calls | function": 8,
+  "csharp/ledger/Billing/Invoice.cs | inherits | class": 1,
+  "csharp/ledger/Billing/Invoice.cs | inherits | interface": 1,
+  "csharp/ledger/Program.cs | calls | class": 1,
+  "csharp/ledger/Program.cs | calls | function": 2,
   "fbs/log.fbs | includes | file": 1,
   "fbs/log.fbs | uses_type | enum": 1,
   "fbs/log.fbs | uses_type | struct": 5,
@@ -214,6 +222,53 @@
    "lang": "cmake",
    "symbols": {
     "target": 1
+   }
+  },
+  "csharp/ledger/Api/InvoicesController.cs": {
+   "facets": {},
+   "includes": [],
+   "lang": "csharp",
+   "symbols": {
+    "class": 1,
+    "function": 5,
+    "interface": 1
+   }
+  },
+  "csharp/ledger/Billing/Entity.cs": {
+   "facets": {},
+   "includes": [],
+   "lang": "csharp",
+   "symbols": {
+    "class": 1,
+    "function": 3
+   }
+  },
+  "csharp/ledger/Billing/IAuditable.cs": {
+   "facets": {},
+   "includes": [],
+   "lang": "csharp",
+   "symbols": {
+    "function": 1,
+    "interface": 1
+   }
+  },
+  "csharp/ledger/Billing/Invoice.cs": {
+   "facets": {},
+   "includes": [],
+   "lang": "csharp",
+   "symbols": {
+    "class": 2,
+    "enum": 1,
+    "function": 11,
+    "struct": 1
+   }
+  },
+  "csharp/ledger/Program.cs": {
+   "facets": {},
+   "includes": [],
+   "lang": "csharp",
+   "symbols": {
+    "function": 2
    }
   },
   "fbs/header.fbs": {

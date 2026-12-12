@@ -1,0 +1,107 @@
+"""The walk the grammar lanes outside the stamp share (`lane_tree.LaneWalk`), read through
+the C# lane: iterative over any depth, into ERROR nodes, with file-scoped `::` names, the
+comment run above a declaration as its doc, and a bare word that names a local as no site."""
+
+from __future__ import annotations
+
+import pytest
+
+pytest.importorskip("tree_sitter_c_sharp")
+
+from server.code.domain.extract.lane_tree import MAX_DOC, MAX_SIGNATURE, squash
+from server.code.domain.extract.lang_csharp import parse_csharp, reference_sites
+
+
+def test_walk_is_iterative_on_deep_nesting() -> None:
+    depth = 5000
+    body = "{" * depth + "Deep();" + "}" * depth
+    src = f"class A\n{{\n    void M()\n    {body}\n    void After() {{ }}\n}}\n".encode()
+    pf = parse_csharp("src/A.cs", src)
+    assert [s.qualified_name for s in pf.symbols] == ["src.A::A", "src.A::A::M", "src.A::A::After"]
+    assert [(name, pf.symbols[owner].name) for _l, name, _k, owner in reference_sites(pf)] == [
+        ("Deep", "M")
+    ]
+
+
+def test_error_nodes_are_descended() -> None:
+    # the broken member leaves the class an ERROR node: its members are still read
+    src = b"class A {\n  void Broken( { x.\n  void After() { Go(); }\n}\nclass B { void Fine() { } }\n"
+    pf = parse_csharp("src/A.cs", src)
+    root = pf.tree.root_node
+    assert root.has_error and any(c.type == "ERROR" for c in root.named_children)
+    names = {s.name for s in pf.symbols}
+    assert {"Broken", "After", "B", "Fine"} <= names
+    assert "Go" in {name for _l, name, _k, _o in reference_sites(pf)}
+
+
+def test_doc_above_reads_the_contiguous_comment_run() -> None:
+    src = b"""// a file comment
+
+/// <summary>
+/// The first run.
+/// </summary>
+class A
+{
+    int x; // a trailing comment is not the next member's doc
+    void M() { }
+
+    // apart
+
+    void N() { }
+    /* a block */
+    // and a line
+    void O() { }
+}
+"""
+    docs = {s.name: s.doc_comment for s in parse_csharp("src/A.cs", src).symbols}
+    assert docs == {
+        "A": "/// <summary>\n/// The first run.\n/// </summary>",
+        "M": "",
+        "N": "",  # a blank line breaks the run
+        "O": "/* a block */\n// and a line",
+    }
+    long = b"".join(b"/// line %d of a long comment\n" % i for i in range(200))
+    (sym,) = parse_csharp("src/B.cs", long + b"class B { }\n").symbols
+    assert len(sym.doc_comment) == MAX_DOC and sym.doc_comment.startswith("/// line 0 ")
+
+
+def test_declare_builds_file_scoped_double_colon_names() -> None:
+    src = b"namespace Acme.Billing;\nclass Ledger { class Entry { void Post() { } } }\n"
+    pf = parse_csharp("src/Billing/Ledger.cs", src)
+    assert [(s.qualified_name, s.start_line, s.end_line) for s in pf.symbols] == [
+        ("src.Billing.Ledger::Ledger", 2, 2),
+        ("src.Billing.Ledger::Ledger::Entry", 2, 2),
+        ("src.Billing.Ledger::Ledger::Entry::Post", 2, 2),
+    ]
+    # the same namespace and class in another file is another symbol
+    other = parse_csharp("src/Billing/Ledger.Partial.cs", src).symbols[0]
+    assert other.qualified_name == "src.Billing.Ledger.Partial::Ledger"
+    assert other.id != pf.symbols[0].id
+    params = ", ".join(f"int p{i}" for i in range(100))
+    (_, method) = parse_csharp(
+        "src/C.cs", f"class C {{ void M({params}) {{ }} }}\n".encode()
+    ).symbols
+    assert method.signature == squash(f"({params})")[:MAX_SIGNATURE]
+
+
+def test_bare_site_named_after_a_parameter_or_local_is_dropped() -> None:
+    src = b"""class Pipeline
+{
+    Func<int> field = () => Step();
+    void Step() { }
+    void Run(Action step, Func<int> make)
+    {
+        var next = make;
+        step();
+        next();
+        foreach (var each in Hooks()) each();
+        Step();
+        void Inner() { next(); }
+    }
+}
+var local = 1;
+local();
+"""
+    sites = [(name, kind) for _l, name, kind, _o in reference_sites(parse_csharp("src/P.cs", src))]
+    # a field is a member, not a local; a local function starts its own set of locals
+    assert sites == [("Step", "bare"), ("Hooks", "bare"), ("Step", "bare"), ("next", "bare")]
