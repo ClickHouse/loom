@@ -143,6 +143,19 @@ def actor(who: dict[str, Any]) -> str:
     return ("process:" if who["sa"] else "human:") + str(who["sub"])
 
 
+# What a scripted server can get wrong of a namespace's review policy: the policy
+# admitted from a writer, a stored policy that holds no write, one that lets a write over
+# a fact land, one that holds a person's write, a set that drops the stored tags, and a
+# held write whose answer names no `review_required`.
+WRITER_SETS_POLICY = "a writer sets the review policy"
+POLICY_HOLDS_NOTHING = "the review policy holds nothing"
+WRITE_OVER_FACT_LANDS = "a write over a fact lands under the review policy"
+POLICY_HOLDS_A_PERSON = "the review policy holds a person's write"
+POLICY_SET_DROPS_TAGS = "a set of the review policy drops the tags"
+HELD_WRITE_SAYS_NOTHING = "a held write names no review_required"
+# The advisory line of a write the review policy stored as a proposal.
+REVIEW_REQUIRED = "review_required: the write is stored as a proposal"
+
 MCP_PATH = "/mcp"
 # The integers a client that holds numbers as doubles reads whole.
 JS_SAFE = 2**53 - 1
@@ -467,13 +480,22 @@ class ScriptedLoom:
         return bool(namespace in state["namespaces"] or state["grants"].get(namespace) or named)
 
     def on_namespace_register(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
-        namespace = body["namespace"]
-        if self.in_use(namespace) and self.role(who, namespace) < RANK["admin"]:
+        """A registration replaces the stored tags and keeps the stored review policy
+        unless it names one."""
+        namespace, wrong = body["namespace"], self.wrong
+        admitted = WRITER_SETS_POLICY in wrong and "review_policy" in body
+        below = self.role(who, namespace) < RANK["admin"]
+        if self.in_use(namespace) and below and not admitted:
             return 403, refusal("AUTH_INSUFFICIENT")
+        held = self.state["namespaces"].get(namespace) or {}
+        policy = body.get("review_policy")
         kept = {name: body[name] for name in ("tags", "kind", "owner_email", "description")}
+        if policy is not None and POLICY_SET_DROPS_TAGS in wrong:
+            kept["tags"] = []
+        kept["review_policy"] = held.get("review_policy", "off") if policy is None else policy
         self.state["namespaces"][namespace] = kept
         self.state["grants"].setdefault(namespace, {})[who["sub"]] = "admin"
-        return 200, {"namespace": namespace}
+        return 200, {"namespace": namespace, "review_policy": kept["review_policy"]}
 
     # ---- memory ----------------------------------------------------------------------
 
@@ -511,13 +533,36 @@ class ScriptedLoom:
         named = "0" * 64 if what + " names another hash" in self.wrong else held
         return 409, refusal("PRECONDITION_FAILED", current_sha256=named)
 
+    def under_review(self, who: Any, body: Any) -> bool:
+        """Whether the namespace's review policy decides what a write stores: a write
+        without `proposed` by a service account to the rows the whole namespace is
+        served, those of no user and no session, under a stored `independent`."""
+        stored = self.state["namespaces"].get(body["namespace"]) or {}
+        on = stored.get("review_policy") == "independent" and POLICY_HOLDS_NOTHING not in self.wrong
+        covered = who["sa"] or POLICY_HOLDS_A_PERSON in self.wrong
+        shared = (body.get("user_id") or "-", body.get("session_id") or "-") == ("-", "-")
+        return on and covered and shared and not body.get("proposed")
+
+    def holds_fact(self, body: Any) -> bool:
+        """Whether the key holds an accepted fact under any identity of the namespace."""
+        rows = self.state["rows"].items()
+        held = [row for key, row in rows if key.startswith(body["namespace"] + "|")]
+        return any((r["memory_key"], r["status"]) == (body["memory_key"], "active") for r in held)
+
     def on_memory_set(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
         current, match = self.row(body), body.get("if_match_sha256")
         held = current["content_sha256"] if current else "absent"
         refused = self.stale("stale write", held if current else "") if match else None
         if refused and match != held:
             return refused
-        proposed = body.get("proposed") and "proposals are active" not in self.wrong
+        # Under the review policy a covered write over a key that holds a fact is
+        # refused, after the precondition, and any other is stored as a proposal.
+        review = self.under_review(who, body)
+        if review and self.holds_fact(body):
+            if WRITE_OVER_FACT_LANDS not in self.wrong:
+                return 409, refusal("KEY_HOLDS_FACT")
+            review = False
+        proposed = (body.get("proposed") or review) and "proposals are active" not in self.wrong
         row = self.write(
             who,
             body,
@@ -527,7 +572,10 @@ class ScriptedLoom:
             source_resource_id=body.get("source_resource_id") or "",
             sensitivity=body.get("sensitivity") or "",
         )
-        return 200, {name: row[name] for name in ("memory_key", "content_sha256", "status")}
+        wrote = {name: row[name] for name in ("memory_key", "content_sha256", "status")}
+        if review and proposed and HELD_WRITE_SAYS_NOTHING not in self.wrong:
+            wrote["advisories"] = [REVIEW_REQUIRED]
+        return 200, wrote
 
     def receipt(self, call: Any, row: dict[str, Any]) -> None:
         """Keep the revision of the stored row a read labelled with a run served. A

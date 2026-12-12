@@ -5742,8 +5742,9 @@ settings:
   # ratelimit_subject_fraction: 1.0
 
   # Share rate buckets across one server's web workers via a memory-mapped file, so a
-  # keep-alive client pinned to one worker sees the full cap. auto = when web_workers >
-  # 1; on = always; off = per-process buckets divided by replicas × workers. [restart]
+  # keep-alive client pinned to one worker sees the full rate. auto = when web_workers >
+  # 1; on = always; off = per-process buckets whose rate is divided by replicas ×
+  # workers. [restart]
   # ratelimit_shared: "auto"
 
   # Bucket file; "" = one per server in the runtime dir (server/core/runtime_files.py).
@@ -5815,10 +5816,11 @@ settings:
   # call. [restart]
   # reads_llm_free: false
 
-  # The rate limiter divides every cap by the deployment's replica count so the
-  # replicas' sum matches the target (approximate, not cluster-strict). The count is the
-  # hosts with a live serving loom.instances row; this is its floor, and the count while
-  # those rows cannot be read. [restart]
+  # The rate limiter divides every bucket's rate by the deployment's replica count so
+  # the replicas' sum matches the target (approximate, not cluster-strict); each replica
+  # keeps the whole capacity, except skill.delete's, which is divided too. The count is
+  # the hosts with a live serving loom.instances row; this is its floor, and the count
+  # while those rows cannot be read. [restart]
   # replica_count: 1
 
   # False for a process no load balancer routes to (a workers-only container): its

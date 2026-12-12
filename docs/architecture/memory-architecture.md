@@ -1473,21 +1473,21 @@ term plus a tag boost can exceed the gap between a good and a mediocre match.
 
 ## Background passes
 
-| Worker                    | Reads                                                        | Writes                                                                                         | LLM |
-| ------------------------- | ------------------------------------------------------------ | ---------------------------------------------------------------------------------------------- | --- |
-| `embedding_worker`        | Stubs and memories without an embedding row                  | Embedding rows at stub version + 1                                                             | No  |
-| `usage_fold`              | `memory_usage_totals`, `memory_exposures`, `memory_versions` | `memory_reinforcement`, and under the Postgres authority `memory_usage_counters`               | No  |
-| `entity_extractor`        | Memories with empty `entities`                               | Entities on `memory` and `memory_embeddings`; missed graph rows                                | Yes |
-| `projection_repair`       | `memory_projection_failures`                                 | The failed chunk, evidence and graph projections, triple follow-up and expiry mirror left over | No  |
-| `orphan_vector_reconcile` | Live embedding rows whose memory is tombstoned or gone       | Tombstones on `memory_embeddings` and `entity_vectors` (no mutation)                           | No  |
-| `memory_expiry_sweep`     | Rows past `expires_at`                                       | The `on_expire` action, and a projection failure for a search mirror that failed               | No  |
-| `sensitivity_sweep`       | Recent rows from paths that skip detection                   | A labelled version; `high` rows' embedding rows tombstoned                                     | No  |
-| `profile_consolidation`\* | A user's preference and decision memories (namespace opt-in) | One non-searchable `profile` section, loaded by `profile.render` / `context.pack`              | Yes |
-| `structured_profile`      | Users' facts in namespaces with a profile schema             | A new version of each user's `structured_profile` row, held to the schema                      | Yes |
-| `reflection_distill`\*    | Recent sessions without an outcome                           | Outcome labels, then `reflection` memories hidden from unfiltered recall                       | Yes |
-| `entity_communities`\*    | The co-occurrence graph                                      | `entity_communities`                                                                           | No  |
-| `recalibration`           | The embedder's score distribution                            | Calibration thresholds                                                                         | No  |
-| `memory_code_links`       | Memory writes, each repository's links and its indexed head  | `memory_code_links` rows; a revised version of a memory whose text names renamed code          | Yes |
+| Worker                    | Reads                                                        | Writes                                                                                                        | LLM |
+| ------------------------- | ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------- | --- |
+| `embedding_worker`        | Stubs and memories without an embedding row                  | Embedding rows at stub version + 1                                                                            | No  |
+| `usage_fold`              | `memory_usage_totals`, `memory_exposures`, `memory_versions` | `memory_reinforcement`, and under the Postgres authority `memory_usage_counters`                              | No  |
+| `entity_extractor`        | Memories with empty `entities`                               | Entities on `memory` and `memory_embeddings`; missed graph rows                                               | Yes |
+| `projection_repair`       | `memory_projection_failures`                                 | The failed chunk, evidence and graph projections, triple follow-up and expiry mirror left over                | No  |
+| `orphan_vector_reconcile` | Live embedding rows whose memory is tombstoned or gone       | Tombstones on `memory_embeddings` and `entity_vectors` (no mutation)                                          | No  |
+| `memory_expiry_sweep`     | Rows past `expires_at`                                       | The `on_expire` action, and a projection failure for a search mirror that failed                              | No  |
+| `sensitivity_sweep`       | Recent rows from paths that skip detection                   | A labelled version; `high` rows' embedding rows tombstoned                                                    | No  |
+| `profile_consolidation`\* | A user's preference and decision memories (namespace opt-in) | One non-searchable `profile` section, loaded by `profile.render` / `context.pack`                             | Yes |
+| `structured_profile`      | Users' facts in namespaces with a profile schema             | A new version of each user's `structured_profile` row, held to the schema                                     | Yes |
+| `reflection_distill`\*    | Recent sessions without an outcome                           | Outcome labels, then `reflection` memories hidden from unfiltered recall                                      | Yes |
+| `entity_communities`\*    | The co-occurrence graph                                      | `entity_communities`                                                                                          | No  |
+| `recalibration`           | The embedder's score distribution                            | Calibration thresholds                                                                                        | No  |
+| `memory_code_links`       | Memory writes, each repository's links and its indexed head  | `memory_code_links` and `memory_event_refs` rows; a revised version of a memory whose text names renamed code | Yes |
 
 \* Off by default (`LOOM_PROFILE_CONSOLIDATION_ENABLED`,
 `LOOM_REFLECTION_DISTILL_ENABLED`, `LOOM_ENTITY_COMMUNITIES_ENABLED`).
@@ -1644,6 +1644,65 @@ left due for the revised claim. Under the Postgres authority a revision whose
 publication is pending is linked all the same. The policy step drops the links of a due
 memory that were made from another text than the head ClickHouse holds, and leaves those
 made from the head the authority holds until ClickHouse holds it.
+
+### Memories made stale by an event
+
+A memory such as "auth refactor in progress, waiting on PR #4127" stops being true when
+that PR merges, and nothing writes the memory then. The `memory_code_links` worker keeps
+the PRs and issues each memory's text names in `loom.memory_event_refs`, one row per
+(memory, code namespace, ref), and a read joins the cued refs to the PR-history mirror
+(`loom.code_gh_items`, `loom.code_pr_history`) when it serves them. No read serves the
+refs.
+
+The refs leg (`server/memory/app/event_refs.py`) runs on every memory `link_memories`
+hands the linker, so it rides the link queue and its backfill. For each head it reads the
+text (`extract` in `server/memory/domain/event_refs.py`): `#4127`, `PR 4127`, `issue#12`,
+and a full PR or issue URL. A ref is cued when the wording around it says the item was
+open when the text was written ("waiting on", "until ... lands", "blocked by", "in
+progress", "draft", "not merged"); "waiting", "blocked" and "until" count only within six
+words of the number with no clause break between, and a ref cited as done ("fixed in #12",
+"#12 was merged", a URL the same way) is not cued. Refs are stored in the repository the
+memory is linked in, or the one a URL names when the org indexes it; a memory of a
+repository not indexed here keeps its plain numbers under its `repo:` tag, which never
+mark and only tell coverage that its memories name a PR or issue. Each row carries the
+memory's identity and key, the cue class, the cue rules' version (`CUE_VERSION`), the hash
+of the inputs the links carry (`memory_inputs`), and `written_at`: when the text was first
+written, from the old refs of the same inputs, else the earliest `loom.memory_versions`
+row with the text's hash, else the head's `updated_at`, a later time that can only miss a
+mark. Refs that are what the text names now, made from the same inputs under the same
+rules, are left alone, so a pin, a usage write or a change between served statuses costs
+no write; the registry is no input, so a URL's repository the org indexed since gets its
+ref the next time the leg reads the memory. A memory that is deleted, not served, a raw
+tool observation, a procedure (`memory_type` `procedural`, a how-to its runs revise) or of
+no repository any more loses its refs: the queue hands the leg every memory that holds
+refs, as it hands the linker every memory that holds links. Refs a newer build wrote under
+higher cue rules are left alone.
+
+The event backfill (cursor `event_backfill`) reads every memory that may name code once
+per `CUE_VERSION`, ten pages a pass, and an hour after it finishes reads the queue once
+more from just before it started to an hour past its end, for the writes an older build's
+passes consumed while both served (rolling-upgrades rule 208). The ref sweep (cursor
+`event_sweep`) pages through the table as the link sweep pages through the links,
+dropping the refs of memories that are gone and the tombstones older than seven days.
+
+No item state is stored. A read asks the mirror for each cued ref's item and marks the
+memory (`marks`) when the ref is cued with a class the build knows, of a repository
+indexed here, made from the memory's current inputs; the item merged or closed (not as a
+duplicate) after `written_at`, and was opened before it; the head is served; and no
+attestation of the current text is dated at or after the event. The mirror is the one
+place an item's state lives, so a ref stored before its item is mirrored needs no retry,
+a reopen unmarks at the next read, and a memory is never written by the mark: a person
+keeps it with `memory.verify` or rewrites it.
+
+Alternatives not taken: a column on `loom.memory` would put a derived value in every
+version of the row and in its history; rows in `loom.memory_code_links` would mix a
+memory's refs with its definitions, whose recheck, states and erasure differ; a follower
+over the mirror that writes each item's state onto memories would store what the mirror
+already holds and go stale with it; webhooks reach only repositories that send them; and
+an LLM judge of each memory costs a call per memory and decides nothing a merge time does
+not. The table is derived: erasure deletes it by user and namespace scope
+(`code_links.delete`), with the summaries of a user's memories (`consolidated.tombstone`),
+and the census counts it.
 
 A worker leg that catches its own failure calls `pass_context.note_failure`, so the
 supervisor counts it. A worker that declares `owned_tables` runs its first pass at boot

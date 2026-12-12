@@ -52,7 +52,7 @@ from server.erasure.store.scope_reads import (
 )
 from server.knowledge.domain.ingest_states import OPEN_STATES
 from server.knowledge.domain.owed_originals import NEEDS_ORIGINAL, OPEN_JOB, OWED_SHAS
-from server.memory.domain.code_link_keys import IDENTITY, LINK_KEY
+from server.memory.domain.code_link_keys import IDENTITY, LINK_KEY, REF_KEY
 from server.settings import settings
 
 
@@ -818,10 +818,11 @@ async def delete_memory_versions_by_user(
     return total
 
 
-# A memory's links to code and to instruction files, and the queue of memory writes the
-# link worker reads.
+# A memory's links to code, the PRs and issues it names, its refs from instruction files,
+# and the queue of memory writes the link worker reads.
 _CODE_LINK_TABLES = (
     "loom.memory_code_links",
+    "loom.memory_event_refs",
     "loom.memory_code_link_queue",
     "loom.memory_instruction_refs",
 )
@@ -829,14 +830,17 @@ _CODE_LINK_TABLES = (
 
 _CURSORS = "loom.code_index_state"
 _LINK_CURSOR_NS = "memory_code_links"  # the link worker's cursors (`code_link_pass.Cursor`)
-_LINK_CURSOR_KEYS = ("queue", "backfill", "sweep")
+_LINK_CURSOR_KEYS = ("queue", "backfill", "sweep", "event_backfill", "event_sweep")
 _SEEN_PREFIX = "seen/"  # one checkpoint per repository, its name the org and namespace
 _NO_MEMORY = "00000000-0000-0000-0000-000000000000"
 # A queue position is (queued_at, version, *IDENTITY); backfill's `after` is an IDENTITY,
-# sweep's and each `seen/<org>/<namespace>` checkpoint's a link key.
+# sweep's and each `seen/<org>/<namespace>` checkpoint's a link key. event_backfill holds
+# an IDENTITY (`after`) and a queue position (`catch_up`); event_sweep's `after` is a ref
+# key.
 _QUEUED = 2
 _ORG, _NS, _UID = (IDENTITY.index(c) for c in ("org", "namespace", "user_id"))
 _LINK_ORG, _LINK_NS = (LINK_KEY.index(c) for c in ("org", "namespace"))
+_REF_ORG, _REF_NS = (REF_KEY.index(c) for c in ("org", "namespace"))
 
 
 def _scrubbed(key: str, value: str, org: str, namespaces: set[str], user_id: str) -> str | None:
@@ -851,19 +855,42 @@ def _scrubbed(key: str, value: str, org: str, namespaces: set[str], user_id: str
         )
 
     if key == "queue" and isinstance(data, list) and data and names(data[_QUEUED:]):
-        return json.dumps([*data[:_QUEUED], *[""] * len(IDENTITY)])
+        return json.dumps(_position_scrubbed(data))
+    if key == "event_backfill" and isinstance(data, dict):
+        # before the test for `after` below: its catch-up runs once the scan is done and
+        # `after` is gone
+        scrubbed = dict(data)
+        if (after := data.get("after")) and names(after):
+            scrubbed["after"] = _identity_scrubbed(after)
+        if (catch_up := data.get("catch_up")) and names(catch_up[_QUEUED:]):
+            scrubbed["catch_up"] = _position_scrubbed(catch_up)
+        return json.dumps(scrubbed) if scrubbed != data else None
     if not isinstance(data, dict) or not (after := data.get("after")):
         return None
     if key == "backfill" and names(after):
-        kept = [
-            v if c in ("org", "namespace") else "" for c, v in zip(IDENTITY, after, strict=True)
-        ]
-        return json.dumps({**data, "after": kept})
+        return json.dumps({**data, "after": _identity_scrubbed(after)})
     is_link_key = key == "sweep" or key.startswith(_SEEN_PREFIX)
     if is_link_key and after[_LINK_ORG] == org and (after[_LINK_NS] in namespaces or user_id):
         kept = [_NO_MEMORY if c == "memory_id" else v for c, v in zip(LINK_KEY, after, strict=True)]
         return json.dumps({**data, "after": kept})
+    if (
+        key == "event_sweep"
+        and after[_REF_ORG] == org
+        and (after[_REF_NS] in namespaces or user_id)
+    ):
+        kept = [_NO_MEMORY if c == "memory_id" else v for c, v in zip(REF_KEY, after, strict=True)]
+        return json.dumps({**data, "after": kept})
     return None
+
+
+def _position_scrubbed(position: Sequence[Any]) -> list[Any]:
+    """A queue position with its identity blanked: its time and version are kept."""
+    return [*position[:_QUEUED], *[""] * len(IDENTITY)]
+
+
+def _identity_scrubbed(identity: Sequence[str]) -> list[str]:
+    """An identity with only its org and namespace kept."""
+    return [v if c in ("org", "namespace") else "" for c, v in zip(IDENTITY, identity, strict=True)]
 
 
 async def _scrub_link_cursors(
@@ -916,8 +943,8 @@ async def delete_code_links_by_namespace(
     *,
     ch: _CHClient | None = None,
 ) -> int:
-    """Hard-delete a namespace's memory-to-code links, instruction-file refs and queued
-    writes: they carry the memories' keys."""
+    """Hard-delete a namespace's memory-to-code links, PR and issue refs, instruction-file
+    refs and queued writes: they carry the memories' keys."""
     n = 0
     for table in _CODE_LINK_TABLES:
         n += await count_then_mutate(
@@ -940,8 +967,8 @@ async def delete_code_links_by_user(
     *,
     ch: _CHClient | None = None,
 ) -> int:
-    """Hard-delete a user's memory-to-code links, instruction-file refs and queued writes
-    across namespaces."""
+    """Hard-delete a user's memory-to-code links, PR and issue refs, instruction-file refs
+    and queued writes across namespaces."""
     n = 0
     for table in _CODE_LINK_TABLES:
         n += await count_then_mutate(
