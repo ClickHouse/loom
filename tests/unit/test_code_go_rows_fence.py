@@ -12,11 +12,13 @@ from datetime import datetime
 from typing import Any
 
 import pytest
+from clickhouse_connect.driver.exceptions import DatabaseError, OperationalError
 
 from server.code.store.index import CodeRepo
 from server.code.store.index import base as store_base
 from server.code.store.index.rows import build_row
 from server.core import rmt_carry
+from server.core.errors import BackendTimeoutError, BackendUnavailableError
 
 BUILT, NOW = datetime(2026, 12, 1, 11, 0, 0), datetime(2026, 12, 1, 12, 0, 0)
 
@@ -127,9 +129,108 @@ async def test_a_failed_insert_leaves_the_fence_uncertain_only_while_its_send_ma
         raise TimeoutError("insert failed")
 
     ch.insert = failing  # type: ignore[method-assign]
-    with pytest.raises(TimeoutError):
+    with pytest.raises(store_base.GoRowsHeld):
         await CodeRepo(ch).insert_rows("code_files", [_row("a/x.go")])  # type: ignore[arg-type]
     assert ch.uncertain is uncertain
+
+
+_DEADLINE = BackendUnavailableError(
+    "the fenced write exceeded its deadline; retry shortly",
+    operation="leased_write",
+    outcome_unknown=True,
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error", "held"),
+    [
+        (_DEADLINE, True),
+        (TimeoutError(), True),
+        (BackendTimeoutError("write deadline", statement_class="write", timeout_s=60), True),
+        (OperationalError("Network Error: peer closed"), True),
+        (DatabaseError("Code: 252. DB::Exception: Too many parts (300)."), True),
+        (DatabaseError("Code: 53. DB::Exception: Type mismatch in column created_at."), False),
+    ],
+    ids=["fence-deadline", "timeout", "statement-deadline", "network", "merge-backlog", "refused"],
+)
+async def test_an_admitted_go_row_insert_that_a_later_one_may_land_is_held(
+    ch: _CH, error: Exception, held: bool
+) -> None:
+    """The round that sent it does not land, and its caller keeps its cursor; ClickHouse
+    refusing the rows is the rows' error, which a retry would meet again."""
+
+    async def failing(table: str, rows: list[dict[str, Any]], **kw: Any) -> None:
+        raise error
+
+    ch.insert = failing  # type: ignore[method-assign]
+    with pytest.raises(store_base.GoRowsHeld if held else type(error)) as raised:
+        await CodeRepo(ch).insert_rows("code_files", [_row("a/x.go")])  # type: ignore[arg-type]
+    assert (raised.value is error) is not held
+    if held:
+        assert "o/n" in str(raised.value) and raised.value.__cause__ is error
+
+
+@pytest.mark.asyncio
+async def test_a_bootstrap_slice_whose_go_row_insert_fails_in_its_fence_keeps_its_cursor(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The file's own read flushes its Go row, and the insert fails at the fence's
+    deadline: the file's handler takes the hold, so the slice is indexed again on the next
+    pass instead of moving its cursor past the dropped row."""
+    from types import SimpleNamespace
+
+    from server.code.app.index import bootstrap as bs
+    from server.settings import settings
+
+    async def past_deadline(table: str, rows: list[dict[str, Any]], **kw: Any) -> None:
+        raise _DEADLINE
+
+    class _Repo(CodeRepo):
+        def __init__(self) -> None:
+            super().__init__(ch)  # type: ignore[arg-type]
+            self.state: dict[str, str] = {}
+
+        async def get_state(self, org: str, ns: str, key: str) -> str:
+            return ""
+
+        async def set_state(self, org: str, ns: str, key: str, value: str, **k: Any) -> None:
+            self.state[key] = value
+
+        async def live_path_set(self, org: str, ns: str) -> set[str]:
+            return set()
+
+    async def ingest(reads: Any, org: str, ns: str, *, path: str, **kw: Any) -> None:
+        await reads.insert_rows("code_files", [_row(path, ns=ns)])
+        await reads.live_path_set(org, ns)  # a namespace-wide read writes the round first
+
+    async def tree(*a: Any, **k: Any) -> list[str]:
+        return ["a/x.go", "b/y.go"]
+
+    async def show(*a: Any, **k: Any) -> bytes:
+        return b"package a\n"
+
+    async def no_denylist(*a: Any, **k: Any) -> None:
+        return None
+
+    ch.insert = past_deadline  # type: ignore[method-assign]
+    monkeypatch.setattr("server.code.app.index.gitrepo.ls_tree", tree)
+    monkeypatch.setattr("server.code.app.index.gitrepo.show_file", show)
+    monkeypatch.setattr("server.code.app.index.denylist.load_denylist", no_denylist)
+    monkeypatch.setattr("server.code.app.index.ingest_headers.headers_first", lambda p: p)
+    monkeypatch.setattr("server.code.app.index.ingest.ingest_file", ingest)
+    monkeypatch.setattr(
+        "server.embedding.embedder.get_embedder", lambda: SimpleNamespace(model_name="m")
+    )
+    monkeypatch.setattr(bs, "bootstrap_embedder", lambda: object())
+    monkeypatch.setattr(settings, "code_ingest_round_files", 0)
+    cfg = SimpleNamespace(
+        org="o", namespace="n", git_dir="/g", path_prefixes=[], label="r", embed_reuse_from=""
+    )
+    repo = _Repo()
+    with pytest.raises(store_base.GoRowsHeld):
+        await bs.index_slice(cfg, repo, "sha", max_files=1)
+    assert bs.CURSOR_KEY not in repo.state
 
 
 def test_the_fence_is_a_lease_writes_fence_per_namespace(monkeypatch: pytest.MonkeyPatch) -> None:

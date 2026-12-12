@@ -5,7 +5,6 @@ tombstone / move mirrors of a live row.
 
 from __future__ import annotations
 
-import contextlib
 import math
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
@@ -21,9 +20,14 @@ from server.code.store.index.rows import (
     _mirror_row,
 )
 from server.core.ch import own_write_reads
+from server.core.ch_errors import (
+    is_connection_failure,
+    is_passing_state,
+    is_transient_network_error,
+)
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now as _now
-from server.core.errors import BackendUnavailableError, caller_text
+from server.core.errors import BackendTimeoutError, BackendUnavailableError, caller_text
 from server.core.repo_base import _CHClient, _default_client
 from server.core.versions import next_version
 
@@ -38,8 +42,9 @@ class GoRowsHeld(BackendUnavailableError):
     """A Go file row's insert could not take its namespace's Go-rows fence: an insert the
     server did not answer left it to expire (`lease_writes: fences left to expire` in the
     log), a Go upload's batch held it past `GO_ROWS_FENCE_WAIT_S`, or the lease store did
-    not answer, as a Go batch then waits too. The fast tier holds the entry for the pass,
-    with no failure, as it does for a held model call."""
+    not answer, as a Go batch then waits too; or the insert, admitted, failed as a later
+    one may not (`_passes`). The fast tier holds the entry for the pass, with no failure,
+    as it does for a held model call."""
 
 
 def go_rows_fence(
@@ -58,6 +63,18 @@ def go_rows_fence(
 def _is_live_go(row: dict[str, Any]) -> bool:
     """A live Go file's row; a tombstone never reads current, so it needs no fence."""
     return row.get("tombstoned_at") is None and owns_path("go", str(row.get("path") or ""))
+
+
+def _passes(error: Exception) -> bool:
+    """An insert failure the same insert may not meet later: a deadline (the fence's own,
+    `BackendUnavailableError`, or the statement's), no answer from ClickHouse, or a server
+    state that clears by itself."""
+    return (
+        isinstance(error, TimeoutError | BackendTimeoutError)
+        or is_connection_failure(error)
+        or is_passing_state(error)
+        or is_transient_network_error(error)
+    )
 
 
 class CodeRepoBase:
@@ -111,26 +128,32 @@ class CodeRepoBase:
         watermark while the hosts' clocks agree within a second, however long ago the fast
         tier built it. An insert the server has not answered (`claim_writes`: cut off, or
         cancelled) leaves the fence to expire, after the time it could still land; one the
-        server answered, or that never left, releases it."""
+        server answered, or that never left, releases it. An admitted insert that fails as
+        a later one may not (`_passes`: the fence's deadline, no answer, a server state that
+        clears) is held as well, so the round that sent it does not land and a bootstrap
+        slice keeps its cursor; ClickHouse refusing the rows raises as it is."""
         from server.core import rmt_carry
         from server.core.lease_writes import FenceUnavailableError
         from server.core.leases import LeaseUnavailable
 
-        go = {(str(r["org"]), str(r["namespace"])) for r in rows if _is_live_go(r)}
-        async with contextlib.AsyncExitStack() as stack:
-            try:
-                uncertain = await stack.enter_async_context(go_rows_fence(sorted(go), ch=self._ch))
-            except (FenceUnavailableError, LeaseUnavailable) as e:
-                names = ", ".join(f"{org}/{ns}" for org, ns in sorted(go))
-                raise GoRowsHeld(f"the Go-rows fence of {names} is held: {caller_text(e)}") from e
-            now = _now()
-            rows = [{**r, "created_at": now} if _is_live_go(r) else r for r in rows]
-            # no deadline of its own: the fence bounds the send
-            with rmt_carry.claim_writes(math.inf) as unanswered:
-                try:
-                    await self._ch.insert("loom.code_files", rows)
-                finally:
-                    uncertain(bool(unanswered))
+        go = sorted({(str(r["org"]), str(r["namespace"])) for r in rows if _is_live_go(r)})
+        names = ", ".join(f"{org}/{ns}" for org, ns in go)
+        try:
+            async with go_rows_fence(go, ch=self._ch) as uncertain:
+                now = _now()
+                rows = [{**r, "created_at": now} if _is_live_go(r) else r for r in rows]
+                # no deadline of its own: the fence bounds the send
+                with rmt_carry.claim_writes(math.inf) as unanswered:
+                    try:
+                        await self._ch.insert("loom.code_files", rows)
+                    finally:
+                        uncertain(bool(unanswered))
+        except (FenceUnavailableError, LeaseUnavailable) as e:
+            raise GoRowsHeld(f"the Go-rows fence of {names} is held: {caller_text(e)}") from e
+        except Exception as e:
+            if not _passes(e):
+                raise
+            raise GoRowsHeld(f"the Go-row insert of {names} failed: {caller_text(e)}") from e
 
     async def get_state(self, org: str, ns: str, key: str) -> str:
         return await self.get_state_or_none(org, ns, key) or ""
