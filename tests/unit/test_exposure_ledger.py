@@ -15,6 +15,7 @@ from typing import Any
 from server.auth.jwt import AuthInfo, mint_token, verify_token
 from server.memory.app import after_write
 from server.memory.app import exposure_ledger as led
+from server.memory.store import exposure_ledger as store
 from tests.unit.clock_fake import ManualClock, idle_time
 from tests.unit.schema_ddl import column_names, ddl
 
@@ -150,7 +151,7 @@ def test_the_reads_of_half_a_second_share_one_exposure_insert(monkeypatch):
     with asyncio.Runner() as runner, idle_time(runner.get_loop(), ManualClock()):
         runner.run(reads())
     [(table, rows, sent)] = ch.sent
-    assert table == led.TABLE
+    assert table == store.TABLE
     assert [row["returned_keys"] for row in rows] == [[f"k{n}"] for n in range(10)]
     assert (sent["async_insert"], sent["wait_for_async_insert"]) == (1, 1)
 
@@ -163,13 +164,13 @@ def test_receipts_and_exposure_rows_share_one_sender(monkeypatch):
     from server.settings import settings
 
     sent: list[tuple[str, int]] = []
-    out = 0
+    out = peak = 0
 
     class _OneAtATime:
         async def insert(self, table: str, rows: list[dict[str, Any]], **_kw: Any) -> None:
-            nonlocal out
+            nonlocal out, peak
             out += 1
-            assert out == 1, "two inserts out at once"
+            peak = max(peak, out)
             await asyncio.sleep(0.01)
             sent.append((table, len(rows)))
             out -= 1
@@ -192,6 +193,7 @@ def test_receipts_and_exposure_rows_share_one_sender(monkeypatch):
 
     with asyncio.Runner() as runner, idle_time(runner.get_loop(), ManualClock()):
         runner.run(reads())
+    assert peak == 1, "two inserts out at once"
     assert sorted(sent) == [("loom.memory_exposures", 3), ("loom.read_receipts", 3)]
 
 
@@ -248,7 +250,7 @@ async def test_summarize_returns_the_rows_and_the_live_row_count(monkeypatch):
 
 
 def test_schema_has_the_ledger_the_writer_fills():
-    ledger = ddl(led.TABLE.removeprefix("loom."))
+    ledger = ddl(store.TABLE.removeprefix("loom."))
     breadth = ddl(led.BREADTH_TABLE.removeprefix("loom."))
     refresh = ddl("memory_exposure_breadth_hourly_refresh")
     row = led.build_row(operation="memory.search", org="o", namespace="n", keys=["k"])

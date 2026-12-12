@@ -15,7 +15,6 @@ table and kind, with its total since the process started.
 from __future__ import annotations
 
 import asyncio
-import dataclasses
 import logging
 import time
 from collections.abc import Awaitable, Callable
@@ -44,20 +43,17 @@ _tables: list[Table] = []
 _sender: asyncio.Task[Any] | None = None
 
 
-@dataclasses.dataclass(eq=False)
 class Table:
     """A table whose rows the sender batches, sent with `insert`, and what the process
-    lost of them since it started. Every table made is one the sender sends."""
+    lost of them since it started. `register` makes one the sender sends."""
 
-    name: str
-    insert: Insert
-    queued: list[dict[str, Any]] = dataclasses.field(default_factory=list)
-    dropped: int = 0  # rows, past the queue bound
-    failed: int = 0  # inserts
-    logged_at: dict[str, float] = dataclasses.field(default_factory=dict)
-
-    def __post_init__(self) -> None:
-        _tables.append(self)
+    def __init__(self, name: str, insert: Insert) -> None:
+        self.name = name
+        self.insert = insert
+        self.queued: list[dict[str, Any]] = []
+        self.dropped = 0  # rows, past the queue bound
+        self.failed = 0  # inserts
+        self.logged_at: dict[str, float] = {}  # when each kind of loss was last logged
 
     def enqueue(self, rows: list[dict[str, Any]]) -> None:
         """Queue `rows` for the sender, starting it when it is not running. Never waits.
@@ -83,7 +79,9 @@ class Table:
             _sender = after_write.schedule(_send_queued(), name=SEND_QUERY_TAG, detached=True)
 
     def log_due(self, kind: str) -> bool:
-        """Whether a loss of `kind` is logged now: at most one line a minute for each."""
+        """Whether a loss of `kind` is logged now: at most one line a minute for each
+        kind. A caller that loses rows before they reach the table logs through it too,
+        under a kind of its own."""
         now = time.monotonic()
         if now - self.logged_at.get(kind, float("-inf")) < _LOG_EVERY_S:
             return False
@@ -108,6 +106,13 @@ class Table:
                     len(rows),
                     e,
                 )
+
+
+def register(name: str, insert: Insert) -> Table:
+    """The table `name`, whose queued rows the sender sends with `insert` from now on."""
+    table = Table(name, insert)
+    _tables.append(table)
+    return table
 
 
 async def _send_queued() -> None:

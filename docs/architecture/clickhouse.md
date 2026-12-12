@@ -222,11 +222,11 @@ in one insert, so no read waits for its row or holds a connection for it. A row 
 half a second after its answer, later when the process stalls or the store is slow, so
 nothing orders it before an erasure the caller asks for next: a row that lands between the
 erasure's delete and its residue census fails the erasure, which completes when run again,
-and one that lands after the census stays until the next erasure of its scope or the
-table's TTL. The hourly roll-up `memory.exposure_summary` reads takes rows ten seconds
-behind its clock, so a row that lands within ten seconds of its read reaches it. A read
-that a `breadth_within` rule counts writes its row before its answer instead (the policy
-witness above).
+and one that lands after the census stays until the next erasure of its scope or the table's
+TTL. The hourly roll-up that `memory.exposure_summary` reads
+(`memory_exposure_breadth_hourly_refresh`) takes only rows at least ten seconds old, so a
+row that lands within ten seconds of its read reaches it. A read that a `breadth_within`
+rule counts writes its row before its answer instead (the policy witness above).
 
 ClickHouse keys the async buffer by table, statement shape, settings and user, so one
 flush can hold rows from several orgs, and one row that fails (a vector of the wrong

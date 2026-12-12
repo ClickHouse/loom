@@ -68,6 +68,7 @@ async def test_the_read_batch_sender_is_an_after_write_task_the_shutdown_drain_l
     monkeypatch,
 ) -> None:
     from server.memory.app import exposure_ledger, read_batch
+    from server.memory.store import exposure_ledger as exposure_store
     from server.settings import settings
 
     inserted: list[str] = []
@@ -85,7 +86,7 @@ async def test_the_read_batch_sender_is_an_after_write_task_the_shutdown_drain_l
     )
     assert row is not None and after_write.pending() == 1
     assert await after_write.drain(timeout_s=2.0) == 1
-    assert inserted == [exposure_ledger.TABLE]
+    assert inserted == [exposure_store.TABLE]
 
 
 @pytest.mark.asyncio

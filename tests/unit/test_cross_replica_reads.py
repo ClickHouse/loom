@@ -178,6 +178,7 @@ def test_an_exposure_a_breadth_rule_counts_is_written_before_the_answer(
     is decided with it. A read no rule counts joins the batch."""
     from server.identity.app import history_policy
     from server.memory.app import exposure_ledger
+    from server.memory.store import exposure_ledger as exposure_store
 
     ch, _ = witness
     breadth = R.parse_rule(
@@ -211,7 +212,7 @@ def test_an_exposure_a_breadth_rule_counts_is_written_before_the_answer(
 
     assert asyncio.run(run()) == ["memory.list"]
     ((table, rows, sent),) = ch.inserts
-    assert table == exposure_ledger.TABLE and rows[0]["operation"] == "memory.get"
+    assert table == exposure_store.TABLE and rows[0]["operation"] == "memory.get"
     assert "ts" not in rows[0] and sent == async_insert_settings()
 
 

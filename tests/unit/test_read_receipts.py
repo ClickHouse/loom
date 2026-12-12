@@ -859,7 +859,7 @@ def test_a_closed_replica_gate_is_counted_and_logged_at_most_once_a_minute(
     when the gate is found closed a minute later, however long ago the process first
     logged it."""
     clock = ManualClock(t=1000.0)
-    monkeypatch.setattr(rr.time, "monotonic", clock.monotonic)
+    monkeypatch.setattr(read_batch.time, "monotonic", clock.monotonic)
     live: list[dict[str, Any]] = []
     monkeypatch.setattr(instances, "live_rows", lambda: live)
     not_written = "read receipts not written"
@@ -1201,7 +1201,7 @@ def test_each_kind_of_loss_is_logged_at_most_once_a_minute_with_its_total(
     process lost before it, and a long one does not fill the log. Each line carries the
     total since the process started, so two lines subtract to the loss between them."""
     clock = ManualClock(t=1000.0)
-    monkeypatch.setattr(rr.time, "monotonic", clock.monotonic)
+    monkeypatch.setattr(read_batch.time, "monotonic", clock.monotonic)
 
     async def _down(_rows: list[dict[str, Any]], **_kw: Any) -> None:
         raise RuntimeError("store down")
@@ -1248,7 +1248,7 @@ def test_a_minute_of_lost_receipts_is_one_line_with_a_count(
     logged at most once a minute for every handler together, with the total since the
     process started and the handler of the answer the line is written for."""
     clock = ManualClock(t=1000.0)
-    monkeypatch.setattr(rr.time, "monotonic", clock.monotonic)
+    monkeypatch.setattr(read_batch.time, "monotonic", clock.monotonic)
 
     def broken(_input: Any, _out: Any) -> list[Item]:
         raise RuntimeError("boom")
@@ -1289,7 +1289,7 @@ def test_receipt_inserts_failing_for_a_minute_log_once_and_serve_every_read(
     and one line of the log: each read answers, each failed insert is counted, and the
     next line waits out the minute."""
     clock = ManualClock(t=1000.0)
-    monkeypatch.setattr(rr.time, "monotonic", clock.monotonic)
+    monkeypatch.setattr(read_batch.time, "monotonic", clock.monotonic)
 
     async def _down(_rows: list[dict[str, Any]], **_kw: Any) -> None:
         raise RuntimeError("store down")

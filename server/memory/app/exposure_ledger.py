@@ -21,23 +21,17 @@ from __future__ import annotations
 import hashlib
 from typing import Any
 
-from server.core.ch_writes import async_insert_settings, encodable_row
+from server.core.ch_writes import encodable_row
 from server.core.datetimes import naive_utc_now
 from server.memory.app import read_batch
+from server.memory.store import exposure_ledger as store
 
-TABLE = "loom.memory_exposures"
 BREADTH_TABLE = "loom.memory_exposure_breadth_hourly"
 
 _SENTINEL = "-"
 
-
-async def _insert(rows: list[dict[str, Any]]) -> None:
-    from server.core.ch import get_client
-
-    await get_client().insert(TABLE, rows, settings=async_insert_settings(background=True))
-
-
-EXPOSURES = read_batch.Table(TABLE, _insert)
+# The table's rows in the process's read batch, which counts and logs those it loses.
+EXPOSURES = read_batch.register(store.TABLE, store.insert)
 
 
 def query_digest(text: str | None) -> str:
@@ -117,7 +111,7 @@ def record_exposure(
     below_floor: int = 0,
 ) -> dict[str, Any] | None:
     """Append one row for a read that returned `keys`. Returns the row it
-    queued (or None when the ledger is off or nothing was returned) so a
+    built (or None when the ledger is off or nothing was returned) so a
     caller can assert on it without a database."""
     if not enabled() or not keys:
         return None

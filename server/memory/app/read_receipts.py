@@ -29,7 +29,6 @@ from __future__ import annotations
 import dataclasses
 import functools
 import logging
-import time
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from contextvars import ContextVar
 from typing import Any, Protocol
@@ -65,16 +64,12 @@ log = logging.getLogger(__name__)
 _notes: ContextVar[Notes | None] = ContextVar("loom_read_receipt_notes", default=None)
 
 # The table's rows in the process's read batch, which counts and logs those it loses.
-RECEIPTS = read_batch.Table(store.TABLE, store.insert)
+RECEIPTS = read_batch.register(store.TABLE, store.insert)
 # What the process did not record since it started, before the rows reached the batch.
 # Only its log lines report these, so each line carries its total and two lines subtract
-# to the loss between them.
+# to the loss between them. Each kind is logged at most once a minute, through the table.
 _unrecorded = 0  # answers, while the replica gate was closed
 _raised = 0  # answers, whose rows could not be built or queued
-# Each kind of loss (closed gate, an answer whose rows raised) is logged at most this
-# often, so an incident shows whenever it starts and a long one does not fill the log.
-_LOG_EVERY_S = 60.0  # not a setting: how often a log line repeats, not what is recorded
-_logged_at: dict[str, float] = {}
 
 # What an answer's items are, from the op's input and output.
 ItemsOf = Callable[[Any, Any], Iterable[Item]]
@@ -236,7 +231,7 @@ def _replicas_can_erase() -> bool:
     if instances.every_live_replica_at(store.MIGRATION):
         return True
     _unrecorded += 1
-    if not _log_due("gate"):
+    if not RECEIPTS.log_due("gate"):
         return False
     if instances.live_rows():
         log.warning(
@@ -254,15 +249,6 @@ def _replicas_can_erase() -> bool:
             _unrecorded,
         )
     return False
-
-
-def _log_due(kind: str) -> bool:
-    """Whether a loss of `kind` is logged now: at most one line a minute for each kind."""
-    now = time.monotonic()
-    if now - _logged_at.get(kind, float("-inf")) < _LOG_EVERY_S:
-        return False
-    _logged_at[kind] = now
-    return True
 
 
 def _record(name: str, input: Any, out: Any, items_of: ItemsOf | None, notes: Notes) -> None:
@@ -283,7 +269,7 @@ def _record(name: str, input: Any, out: Any, items_of: ItemsOf | None, notes: No
     except Exception as e:  # noqa: BLE001 — a receipt must not fail the read
         _raised += 1
         # Every handler shares the minute: an incident is one line, not one for each op.
-        if _log_due("record"):
+        if RECEIPTS.log_due("record"):
             log.warning(
                 "read receipts of %s not recorded (non-fatal; answers lost this way "
                 "since the process started: %d): %s",
@@ -306,9 +292,8 @@ def as_of_ns(out: Any) -> int:
 
 
 def _reset_for_tests() -> None:
-    """Forget the counters and when each kind of loss was logged (test seam)."""
+    """Forget the counters (test seam); `read_batch` forgets when each loss was logged."""
     global _unrecorded, _raised
-    _logged_at.clear()
     _unrecorded, _raised = 0, 0
 
 
