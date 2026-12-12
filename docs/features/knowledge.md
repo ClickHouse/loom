@@ -992,6 +992,18 @@ answers `stored`, `unchanged`, `too_large` (a text over 4,000,000 bytes), `over_
 or `over_budget`, and 409 `SOURCE_ADDRESS_TAKEN` when a document the source does not
 own is at the document's address.
 
+A `put` of new text under an address a
+[required regression suite](regression-suites.md#a-document) covers answers 409
+`CHECKS_REQUIRED` and stores nothing. The worker counts the document `failed` and goes
+on, and `knowledge.source.list` and `inspect` list it in `sync.checks_held`, with the
+copy's address, the suite and the `content_sha256` to record results for, and count it
+in `sync.checks_held_total`, as for [a source Loom syncs](#syncing-a-source). The entry
+shows what the suite said at the document's last held upload. An administrator of the
+namespace records passing results for the hash, and the next listing that names the
+document stores it and removes it from the list: the source's next full listing, or at
+once after `knowledge.source.sync_now` with `full: true`. A document that leaves the
+source leaves the list when the next full listing completes.
+
 A commit's `observations` report documents the host no longer serves: `gone`, `denied`
 or `absent`. Loom retires those copies before it records the commit, and the answer's
 `retired` counts them. `absent` is accepted only from a full turn whose listing
@@ -3984,6 +3996,13 @@ missing knowledge, is resolved by naming the memory or document that now holds i
 server stores the revision it read there. A reporter lists the reports they
 filed with the same `knowledge.reports.list`, which serves anyone below admin their own
 reports alone, and adds evidence to their own report with `knowledge.reports.evidence`.
+
+`knowledge.reports.list` with `group_by: ["target"]` answers the revisions the reports
+are about in place of the reports: one row for each revision of a memory row or a
+document copy, with how many reports, distinct reporters and distinct runs name it and
+when it was last reported, the one reported last first. The filters of the list apply,
+and `target_version` beside `target_key` keeps the reports about one revision
+([reading reports](../architecture/knowledge-reports.md#reading-reports)).
 
 A report with no target can also name the search that found nothing usable, in `search`:
 the `X-Request-Id` of the search's response, its op, the verdict the answer carried

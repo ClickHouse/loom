@@ -1683,6 +1683,8 @@ jobs:
           tests/integration/test_past_time_scenarios.py
           tests/integration/test_past_time_questions.py
           tests/integration/test_past_time_faults.py::test_a_delivery_that_has_not_cleared_refuses_the_read
+          tests/integration/test_graph_single_valued_settle.py::test_a_delete_under_postgres_is_settled_by_the_process_that_publishes_it
+          tests/integration/test_graph_single_valued_settle.py::test_a_row_that_holds_again_under_postgres_is_settled_once_it_is_published
       # Also after a failure: the part's seconds per test file. The shard-weights job
       # merges the Postgres 18 parts'.
       - name: Upload this part's test times
