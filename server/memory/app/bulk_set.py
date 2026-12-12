@@ -88,7 +88,7 @@ from server.memory.app.set_commit import set_next, set_peers
 from server.memory.app.set_entities import declared_entities
 from server.memory.app.triple_projections import reconcile_row_facts, write_derived_facts
 from server.memory.app.write_fence import lift_above_deletes, lift_after_insert
-from server.memory.domain import review_policy, standing
+from server.memory.domain import memory_stage, review_policy, standing
 from server.memory.domain.conflicts import (
     APPEND_ONLY_POLICY,
     ConflictResult,
@@ -508,13 +508,30 @@ def _apply_verdicts(
     return plan
 
 
+def _version_of(row: Mapping[str, Any]) -> tuple[str, int]:
+    """A batch row's (key, version): what ties a vector row to its memory row, since a
+    batch's rows share one writer identity."""
+    return str(row.get("memory_key") or ""), int(row.get("version") or 0)
+
+
+def _decided_vectors(state: _BulkWriteState) -> list[dict[str, Any]]:
+    """The batch's vector rows whose memory row does not read undecided. A vector row
+    holds neither the pin nor the attestation the stage is read from, so its memory row
+    decides."""
+    undecided = {
+        _version_of(r) for r in state.memory_rows if memory_stage.row_stage(r) == "undecided"
+    }
+    return [r for r in state.embedding_rows if _version_of(r) not in undecided]
+
+
 async def _bulk_mark_same_key(ch: Any, input: MemoryBulkSetInput, state: _BulkWriteState) -> None:
     """Phase 8b: with the conflict resolver on, a row is owed a judgement when an
     earlier row of the batch of its type sits at the resolver floor (the verdicts
     never compare siblings), or when another session of the same subject holds its
     key live (outside `newest_wins`, which retires the older row itself after the
-    insert; `keys_held_elsewhere`). Not under `append_only`, and never for a definition,
-    whose key is its identity. Fail-open."""
+    insert; `keys_held_elsewhere`). Not under `append_only`, never for a definition,
+    whose key is its identity, and never for or against an undecided row, which
+    disputes nothing and is no rule to contradict. Fail-open."""
     from server.memory.app.key_supersession import keys_held_elsewhere
     from server.memory.domain.conflict_resolution import later_close_siblings
     from server.memory.store.conflict_resolver import OWED_MARK
@@ -522,11 +539,12 @@ async def _bulk_mark_same_key(ch: Any, input: MemoryBulkSetInput, state: _BulkWr
 
     if not settings.memory_conflict_resolver_enabled or not state.embedding_rows:
         return
+    # The same dicts as `state.embedding_rows`, so a mark lands on the row inserted.
+    rows = _decided_vectors(state)
     try:
         policy = await _batch_policy(ch, input, state)
         if policy == "append_only":
             return
-        rows = state.embedding_rows
         for i in later_close_siblings(
             [list(r.get("embedding") or []) for r in rows],
             [str(r.get("memory_type") or "") for r in rows],
@@ -536,14 +554,18 @@ async def _bulk_mark_same_key(ch: Any, input: MemoryBulkSetInput, state: _BulkWr
         if policy == "newest_wins":
             return
         # A definition's key is its identity: another session's row of it is not judged.
-        judged = [r for r in state.memory_rows if not is_definition(r)]
+        judged = [
+            r
+            for r in state.memory_rows
+            if not is_definition(r) and memory_stage.row_stage(r) != "undecided"
+        ]
         held = await keys_held_elsewhere(
             org=input.org, namespace=input.namespace, memory_rows=judged, ch=ch
         )
     except Exception as e:  # noqa: BLE001 — the rows land unmarked; the write stands
         log.warning("bulk_set: same-key mark skipped (non-fatal): %s", e)
         return
-    for row in state.embedding_rows:
+    for row in rows:
         if not is_definition(row) and str(row.get("memory_key") or "") in held:
             row["conflict_checked_at"] = OWED_MARK
 
@@ -578,7 +600,10 @@ async def _bulk_intra_batch_pairs(
                         [str(r.get("value") or "") for r in rows],
                         [str(r.get("memory_type") or "") for r in rows],
                     )
-                    if id(rows[i]) in kept and id(rows[j]) in kept
+                    if id(rows[i]) in kept
+                    and id(rows[j]) in kept
+                    # An undecided row disputes nothing: it retires no sibling.
+                    and memory_stage.row_stage(rows[j]) != "undecided"
                 ]
                 # An earlier row whose standing is above the later one's is not retired:
                 # the pair goes to review once the rows are in.
@@ -947,15 +972,10 @@ async def _bulk_post_insert_links(
 
     # Value-update supersession (memory.app.value_updates). Runs after the
     # insert so the new row's id exists for the cross-link; fail-open; off by
-    # default. Only rows this batch actually wrote (memory_rows) and left live are checked:
-    # a row that landed superseded must not retire anything behind itself.
+    # default.
     _n_value_links = 0
     _value_links: list[Any] = []
-    _live_rows = [
-        r
-        for r in kept_versions(state.memory_rows).values()
-        if str(r.get("status") or "") != "superseded"
-    ]
+    _live_rows = _value_update_rows(state.memory_rows)
     if _live_rows and value_updates_enabled(input.detect_updates):
         try:
             from server.memory.app.value_updates import link_value_updates
@@ -979,6 +999,17 @@ async def _bulk_post_insert_links(
             log.warning("bulk_set: value-update linking failed (non-fatal): %s", e)
     last_value_updates_linked.set(_n_value_links)
     return _value_links
+
+
+def _value_update_rows(memory_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The rows value-update linking may retire older neighbours behind: only those this
+    batch actually wrote and left live (a row that landed superseded must not retire
+    anything behind itself), and not an undecided one, which disputes nothing."""
+    return [
+        r
+        for r in kept_versions(memory_rows).values()
+        if str(r.get("status") or "") != "superseded" and memory_stage.row_stage(r) != "undecided"
+    ]
 
 
 async def _record_intra_batch_retirements(

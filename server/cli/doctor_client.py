@@ -955,10 +955,11 @@ _CLAUDE_CONTROL_KEYS = {"managedSourcesBehavior", "wslInheritsWindowsSettings"}
 
 def _claude_project_folder(path: Path) -> str:
     """The folder Claude Code keeps a session's transcript in for `path`. Its
-    JavaScript reads the path as UTF-8 with one U+FFFD per invalid run, then
-    writes `-` for each UTF-16 unit other than a letter or digit."""
+    JavaScript reads the path as UTF-8 with one U+FFFD per stray byte or
+    cut-off sequence, as `decode("utf-8", "replace")` does, then writes `-` for
+    each UTF-16 unit other than a letter or digit."""
     name = os.fsencode(path).decode("utf-8", "replace")
-    return re.sub(r"[^A-Za-z0-9]", lambda m: "-" * (1 + (ord(m[0]) > 0xFFFF)), name)
+    return re.sub(r"[^A-Za-z0-9]", lambda m: "--" if ord(m[0]) > 0xFFFF else "-", name)
 
 
 def _claude_start_dir(home: Path, env: dict[str, str]) -> Path:

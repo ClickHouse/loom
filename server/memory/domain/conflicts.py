@@ -33,6 +33,9 @@ class ConflictPeer:
     # retires the peer only if this is not later than the new row's own valid_at —
     # arrival order is the clock only when the calendar cannot tell.
     valid_at: datetime | None = None
+    # The peer reads undecided (`memory_stage`): an idea nobody decided is no rule to
+    # contradict, so a write's verdict and its resolver mark leave it out.
+    undecided: bool = False
 
 
 @dataclass(frozen=True)
