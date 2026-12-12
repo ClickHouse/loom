@@ -876,24 +876,34 @@ def _scope_dir(paths: set[str]) -> str:
     return "/".join(shared)
 
 
+# Past this many paths a lookup is scoped to the directory they share instead of naming each
+# one, which keeps the command line short however large a manifest is.
+TREE_PATHSPEC_MAX = 256
+
+
 async def tree_blobs_at(
     git_dir: str, rev: str, paths: Sequence[str], *, timeout_s: float | None = None
 ) -> dict[str, str]:
-    """Path -> blob id at `rev` for exactly `paths`: one `git ls-tree -r -z` scoped to the
-    directory they share, so a comparison of a handful of paths reads a subtree and not the
-    repository's tree, and the records of paths not asked about are dropped as they are
-    read, so what is held is one entry per path asked. A rev the mirror does not hold is a
-    GitError, never an empty map. A path the rev does not hold is absent."""
+    """Path -> blob id at `rev` for exactly `paths`, in one `git ls-tree -z` bounded by
+    `timeout_s`. Up to `TREE_PATHSPEC_MAX` paths are named as literal pathspecs, so git reads
+    those entries and nothing else, a file at the repository root included. More are listed
+    with `-r` scoped to the directory they share, and the records of paths not asked about are
+    dropped as they are read, so what is held is one entry per path asked. A rev the mirror
+    does not hold is a GitError, never an empty map. A path the rev does not hold is absent."""
     if not _is_rev(rev):
         raise GitError(f"not a revision: {rev[:12]!r}")
     wanted = {p for p in paths if p}
     if not wanted:
         return {}
-    scope = _scope_dir(wanted)
-    listing = ["ls-tree", "-r", "-z", "--end-of-options", _rev(rev)]
-    if scope:
-        # `:(literal)` so a directory named with a glob character is that directory
-        listing += ["--", f":(literal){scope}"]
+    if len(wanted) <= TREE_PATHSPEC_MAX:
+        listing = ["ls-tree", "-z", "--end-of-options", _rev(rev), "--"]
+        # `:(literal)` so a name with a glob character is that file
+        listing += [f":(literal){p}" for p in sorted(wanted)]
+    else:
+        scope = _scope_dir(wanted)
+        listing = ["ls-tree", "-r", "-z", "--end-of-options", _rev(rev)]
+        if scope:
+            listing += ["--", f":(literal){scope}"]
     out = await _git(git_dir, *listing, timeout_s=timeout_s)
     blobs: dict[str, str] = {}
     for record in nul_fields(out):
@@ -901,7 +911,7 @@ async def tree_blobs_at(
         if path not in wanted:
             continue
         fields = meta.split()
-        if len(fields) == 3:
+        if len(fields) == 3 and fields[1] != "tree":
             blobs[path] = fields[2]
     return blobs
 

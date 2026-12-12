@@ -1745,6 +1745,47 @@ def test_the_head_blobs_are_read_for_exactly_the_paths_asked(tmp_path) -> None:
         asyncio.run(gitrepo.tree_blobs_at(str(work / ".git"), "e" * 40, asked))
 
 
+def test_a_root_file_lookup_lists_only_the_path_asked(monkeypatch) -> None:
+    """A lookup of a file at the repository root is one `ls-tree` limited to that path, under
+    the caller's deadline: it does not list the tree and filter the output."""
+    import asyncio
+
+    from server.code.app.index import gitrepo
+
+    calls: list[tuple[tuple[str, ...], float | None]] = []
+
+    async def spy(git_dir: str, *args: str, timeout_s: float | None = None) -> str:
+        calls.append((args, timeout_s))
+        return f"100644 blob {'a' * 40}\tREADME.md\0"
+
+    monkeypatch.setattr(gitrepo, "_git", spy)
+    blobs = asyncio.run(gitrepo.tree_blobs_at("/x", "b" * 40, ["README.md"], timeout_s=7.0))
+    assert blobs == {"README.md": "a" * 40}
+    [(args, timeout_s)] = calls
+    assert "-r" not in args and timeout_s == 7.0
+    assert args[-2:] == ("--", ":(literal)README.md")
+
+
+def test_a_lookup_of_many_paths_is_scoped_to_their_directory(monkeypatch) -> None:
+    """Past the count a command line carries as pathspecs, the listing is the recursive one
+    scoped to the directory the paths share, as before."""
+    import asyncio
+
+    from server.code.app.index import gitrepo
+
+    calls: list[tuple[str, ...]] = []
+
+    async def spy(git_dir: str, *args: str, timeout_s: float | None = None) -> str:
+        calls.append(args)
+        return ""
+
+    monkeypatch.setattr(gitrepo, "_git", spy)
+    asked = [f"d/f{i}.py" for i in range(gitrepo.TREE_PATHSPEC_MAX + 1)]
+    assert asyncio.run(gitrepo.tree_blobs_at("/x", "b" * 40, asked)) == {}
+    [args] = calls
+    assert "-r" in args and args[-2:] == ("--", ":(literal)d")
+
+
 def test_a_listing_is_scoped_to_the_directory_the_paths_share() -> None:
     """`_scope_dir` narrows to the narrowest directory holding every path asked about, cut
     back to a whole name so a partial one never excludes a path, and the root when nothing
