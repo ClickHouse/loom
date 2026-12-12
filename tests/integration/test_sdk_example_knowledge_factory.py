@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+import secrets
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -20,8 +21,8 @@ import pytest
 import pytest_asyncio
 
 from server.auth.jwt import mint_token
-from tests.integration._eventually import eventually
-from tests.integration._resources import unique_org
+from tests.integration._eventually import eventually, overrides_adopted
+from tests.integration._resources import memory_rows, past_rate_limit, unique_org
 from tests.integration._spawn import loom_server
 from tests.knowledge_factory_example import comparable, load_example
 
@@ -111,7 +112,9 @@ class Setup:
             return await client.post(f"/v1/{op}", json={**identity, **body})
 
     async def call(self, who: str, op: str, /, **body: Any) -> dict[str, Any]:
-        got = await self.send(who, op, **body)
+        """`send`, for a call that must succeed. A run may have spent the namespace's
+        burst just before it, so a call a rate limit refuses waits and is sent again."""
+        got = await past_rate_limit(lambda: self.send(who, op, **body))
         assert got.status_code == 200, f"{op} as {who}: {got.status_code} {got.text}"
         return dict(got.json())
 
@@ -920,3 +923,68 @@ async def test_cleanup_reads_an_erasure_whose_answer_was_lost_from_the_ledger(
     receipt = {"namespace": OWN, "erasure_id": erased["erasure_id"]}
     status = await partial.call("reporter", "erasure.status", **receipt)
     assert (status["found"], status["scope_value"]) == (True, OWN)
+
+
+# ---- a call the rate limiter refused ------------------------------------------------------
+
+
+async def test_a_write_a_rate_limit_refused_stores_nothing_and_is_stored_once_when_sent_again(
+    example: ModuleType, control_plane_url: str, ch_client: Any
+) -> None:
+    """A namespace's limit admits one write and refills one every ten seconds. Another
+    client's write takes it, so the write of a client with the example's options is
+    answered 429 before its handler runs, and that client sends it again after the
+    wait the refusal names. The first row is then as it was and the second holds one
+    version, and the ledger holds the second write's refusals and one success under
+    one request id. A limiter that refused after the handler ran would leave a second
+    version, and a client that reported the refusal would leave no second row."""
+    org, namespace = unique_org("kf"), f"kf-paced-{secrets.token_hex(4)}"
+    key = token(org, SUBJECTS["curator"], [namespace], "writer")
+    operator = token("*", "kf-operator", ["*"], "platform_admin")
+    limit = {"namespace": namespace, "op_class": "memory"}
+    identity = {"org": org, "namespace": namespace, "agent": "kf-curator"}
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=120) as other:
+
+        async def limited(**to: Any) -> httpx.Response:
+            headers = {"Authorization": f"Bearer {operator}"}
+            return await other.post(
+                "/v1/admin/ratelimit.set", json={**limit, **to}, headers=headers
+            )
+
+        set_to = await limited(capacity=1, rate=0.1)
+        assert set_to.status_code == 200, set_to.text
+        await overrides_adopted()
+        agent = example.Agent(
+            *identity.values(), base_url=control_plane_url, api_key=key, **example.OPTIONS
+        )
+        try:
+            one = {**identity, "memory_key": "note/one", "value": "one"}
+            bearer = {"Authorization": f"Bearer {key}"}
+            spent = await other.post("/v1/memory.set", json=one, headers=bearer)
+            assert spent.status_code == 200, spent.text
+            before = memory_rows(ch_client, org)
+            two = await agent.call_with_meta("memory.set", memory_key="note/two", value="two")
+            history = await agent.call_with_meta("memory.history", memory_key="note/two")
+        finally:
+            await agent.close()
+            await limited(clear=True)
+    # The first write landed, and the second was refused at least once.
+    assert len(before) == 1 and two.attempts > 1
+    after = memory_rows(ch_client, org)
+    assert [row for row in after if row[4] == "note/one"] == before
+    assert [row[4] for row in after] == ["note/one", "note/two"]
+    assert len(history.data["rows"]) == 1
+
+    async def ledgered() -> list[tuple[bool, str]]:
+        rows = ch_client.query(
+            "SELECT success, error_code FROM loom.agent_events"
+            " WHERE org = {org:String} AND request_id = {request_id:String}"
+            " ORDER BY success, error_code",
+            parameters={"org": org, "request_id": two.request_id},
+        ).result_rows
+        found = [(bool(success), str(code)) for success, code in rows]
+        return found if (True, "") in found else []
+
+    rows = await eventually(ledgered, description="the second write's ledger rows")
+    refusals = [row for row in rows if row == (False, "RATE_LIMITED")]
+    assert refusals and rows == [*refusals, (True, "")]

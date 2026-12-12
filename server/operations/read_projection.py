@@ -5,9 +5,9 @@ whitelist of output field names. The handler resolves it against the output
 model once (an unknown name is a 422, never a silent drop), stores the set
 on the response model's private `_projection`, and the model's wrap
 serializer keeps only those keys plus the ones every reader relies on
-(`found` / `unchanged`, and `resolved_from` when set, on a get row; `memory_key` and
-`sensitivity` on a list entry). Unset, `_projection` is None and the payload is
-byte-identical to what every existing client sees.
+(`found` / `unchanged`, and `resolved_from` when set, on a get row; `memory_key`,
+`sensitivity`, `said_by` and `stage` on a list entry). Unset, `_projection` is None and the
+payload is byte-identical to what every existing client sees.
 """
 
 from __future__ import annotations
@@ -26,9 +26,10 @@ GET_ALWAYS: frozenset[str] = frozenset({"found", "unchanged", "resolved_from"})
 # what says how to read it: the verdict, the coverage, `withheld` (why a `value` answer
 # has no text) and `since` (`deleted` on a served text whose key was deleted after it).
 GET_AT_ALWAYS: frozenset[str] = GET_ALWAYS | {"verdict", "coverage", "withheld", "since"}
-# `sensitivity` comes with every list entry rather than by name: a reader that asked for it
-# by name would get a 422 from a replica still on a build without the field.
-LIST_ENTRY_ALWAYS: frozenset[str] = frozenset({"memory_key", "sensitivity"})
+# `sensitivity`, `said_by` and `stage` come with every list entry rather than by name: a
+# reader that asked for one by name would get a 422 from a replica still on a build without
+# the field. `said_by` and `stage` come together, so MCP's `lean` drops both on a decided row.
+LIST_ENTRY_ALWAYS: frozenset[str] = frozenset({"memory_key", "sensitivity", "said_by", "stage"})
 
 
 def resolve(
