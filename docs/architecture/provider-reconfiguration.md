@@ -395,6 +395,17 @@ generated project's containers and volumes.
 Unit tests exercise this orchestration with mocked storage effects, not a complete
 Docker provider-change flow.
 
+`scripts/gates/docker_census_drill.py` covers a killed or replaced container:
+a paused container's participants, their heartbeats expired, still
+refuse `loom participant retire` from the host; after `docker kill` and a forced
+recreation the same command retires them, each row keeps its certificate with the
+census beside it in `exit_evidence`, and a provider change then completes. The
+retirement runs as root in the host's PID namespace without AppArmor, which on a CI
+runner could read the job's credentials, so CI's census-drill job
+(`scripts/gates/docker_census_drill_vm.sh`) runs it in a disposable KVM guest that
+receives only the committed tree and the built image on a read-only disk. The
+script refuses to run without `LOOM_CENSUS_DRILL_GUEST=1`.
+
 The coordinator advances queued jobs through snapshot, rebuild, verification,
 publication, cleanup and activation. Failed jobs remain closed until an explicit
 retry, which resumes their durable cursor, or a discard. Dashboard progress exposes phase, table

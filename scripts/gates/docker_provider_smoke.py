@@ -84,90 +84,6 @@ def data_check(compose: list[str], *args: str) -> list[dict] | None:
     return None
 
 
-# `loom participant retire` run as root in the host's initial PID namespace: the
-# census of every host process proves a removed container's run exited
-# (docs/architecture/provider-reconfiguration.md, where a stopped participant can be
-# retired). Docker's default AppArmor profile denies reading the namespace links of
-# processes outside it.
-RETIRE_FROM_HOST = (
-    "--pid=host",
-    "--user",
-    "0",
-    "--cap-add",
-    "SYS_PTRACE",
-    "--security-opt",
-    "apparmor=unconfined",
-    "--entrypoint",
-    "loom",
-    "loom",
-    "participant",
-    "retire",
-    "--participant",
-)
-
-
-def outside(compose: list[str], *args: str) -> list[dict]:
-    """A data check from a one-off container of the image: `loom` may be paused or gone."""
-    source = (ROOT / "scripts/gates/docker_provider_data.py").read_text()
-    result = subprocess.run(
-        [*compose, "run", "--rm", "--no-deps", "-T", "--entrypoint", "python", "loom", "-", *args],
-        input=source,
-        text=True,
-        check=True,
-        capture_output=True,
-        timeout=120,
-    )
-    lines = result.stdout.strip().splitlines()
-    return json.loads(lines[-1]) if lines else []
-
-
-def retire_from_host(compose: list[str], participant: str) -> tuple[int, str]:
-    result = subprocess.run(
-        [*compose, "run", "--rm", "--no-deps", "-T", *RETIRE_FROM_HOST, participant],
-        capture_output=True,
-        text=True,
-        timeout=120,
-        check=False,
-    )
-    print(result.stdout + result.stderr, end="")
-    return result.returncode, result.stderr
-
-
-def recover_replaced_container(compose: list[str]) -> None:
-    """Issue #2007: `docker kill` and a forced recreation leave the old container's
-    participants unretired. A paused run with expired heartbeats still refuses; once
-    the run is gone, the host's census retires them and a reconfiguration completes."""
-    found = subprocess.run(
-        [*compose, "ps", "-q", "--no-trunc", "loom"], capture_output=True, text=True, check=True
-    )
-    (container,) = found.stdout.split()
-    captured = outside(compose, "orphans", container)
-    assert captured, "The running container has no participant"
-    run(*compose, "pause", "loom")
-    try:
-        deadline = time.monotonic() + 180
-        while not all(row["expired"] for row in captured):
-            assert time.monotonic() < deadline, f"Heartbeats did not expire: {captured}"
-            time.sleep(5)
-            captured = outside(compose, "orphans", container)
-        for row in captured:
-            code, refusal = retire_from_host(compose, row["participant_id"])
-            assert code == 1 and "no verifiable exact physical-death proof" in refusal, (
-                "A paused container's run must block its retirement"
-            )
-    finally:
-        run(*compose, "unpause", "loom")
-    run(*compose, "kill", "loom")
-    run(*compose, "up", "-d", "--force-recreate", "--wait", "--wait-timeout", "180", "loom")
-    left = outside(compose, "orphans", container)
-    assert {row["participant_id"] for row in left} >= {row["participant_id"] for row in captured}
-    for row in left:
-        assert retire_from_host(compose, row["participant_id"])[0] == 0, (
-            "The host's census must retire a killed and replaced container's participant"
-        )
-    outside(compose, "census-retired", json.dumps([row["participant_id"] for row in left]))
-
-
 def dashboard_action(base: str, action: str, *args: str) -> dict:
     script = ROOT / "frontend/scripts/docker-provider-ui.mjs"
     result = subprocess.run(
@@ -295,10 +211,6 @@ def smoke_providers(base: str, compose: list[str]) -> None:
     assert status["source"] == "dashboard" and status["embedding_model"] == "docker-smoke-16"
     wait_admission(base)
     data_check(compose, "docker-smoke-16", "16")
-    # A killed and replaced container's participants are retired from the host; the
-    # environment reset below is the provider reconfiguration that would wait on them.
-    recover_replaced_container(compose)
-    wait_admission(base)
     reset = dashboard_action(base, "reset")
     assert reset["state"] == "queued", reset
     try:
@@ -317,6 +229,5 @@ def smoke_providers(base: str, compose: list[str]) -> None:
     data_check(compose, environment["embedding_model"], str(environment["embedding_dimensions"]))
     print(
         "PASS provider Docker flow: configuration, key rotation, failed rebuild, "
-        "retry, two-worker coordination, crash/recreate persistence, killed-container "
-        "retirement from the host, environment reset"
+        "retry, two-worker coordination, crash/recreate persistence, environment reset"
     )

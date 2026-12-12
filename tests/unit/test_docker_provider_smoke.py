@@ -212,7 +212,6 @@ def test_crash_keeps_the_supervisor_and_verifies_retirement_before_reset(monkeyp
     monkeypatch.setattr(smoke, "wait_admission", lambda *_: None)
     monkeypatch.setattr(smoke, "control", lambda *_: None)
     monkeypatch.setattr(smoke, "run", lambda *args: events.append(tuple(args)))
-    monkeypatch.setattr(smoke, "recover_replaced_container", lambda _: events.append("recover"))
     smoke.smoke_providers("http://fixture", compose)
     assert not any(isinstance(event, tuple) and "SIGKILL" in event for event in events)
     assert events.index("retry") < events.index("crash-worker") < events.index("workers")
@@ -223,67 +222,6 @@ def test_crash_keeps_the_supervisor_and_verifies_retirement_before_reset(monkeyp
     ]
     assert len(recreate) == 2
     assert events.index("workers") < recreate[-1] < events.index("retired") < events.index("reset")
-    assert events.index("retired") < events.index("recover") < events.index("reset")
-
-
-@pytest.mark.parametrize("paused_refusal", [True, False])
-def test_a_killed_container_is_retired_from_the_host_only_once_its_run_is_gone(
-    monkeypatch, paused_refusal
-):
-    from types import SimpleNamespace
-
-    compose = ["docker", "compose"]
-    container = "a" * 64
-    events: list[object] = []
-    reads = iter(
-        [
-            [{"participant_id": "w1", "expired": False}],
-            [{"participant_id": "w1", "expired": True}],
-            [{"participant_id": "w1", "expired": True}, {"participant_id": "w2", "expired": True}],
-            [],
-        ]
-    )
-
-    def outside(_compose, *args):
-        events.append(args[0])
-        if args[0] == "orphans":
-            assert args[1] == container
-        return next(reads)
-
-    def subprocess_run(argv, **_kwargs):
-        if "ps" in argv:
-            return SimpleNamespace(stdout=container + "\n")
-        assert tuple(argv[-len(smoke.RETIRE_FROM_HOST) - 1 : -1]) == smoke.RETIRE_FROM_HOST
-        paused = ("pause", "loom") in events and ("unpause", "loom") not in events
-        events.append(("retire", argv[-1], "paused" if paused else "gone"))
-        if paused:
-            refusal = "no verifiable exact physical-death proof" if paused_refusal else "boom"
-            return SimpleNamespace(returncode=1, stdout="", stderr=refusal)
-        return SimpleNamespace(returncode=0, stdout="", stderr="")
-
-    monkeypatch.setattr(smoke, "outside", outside)
-    monkeypatch.setattr(smoke.subprocess, "run", subprocess_run)
-    monkeypatch.setattr(smoke.time, "sleep", lambda _s: None)
-    monkeypatch.setattr(smoke, "run", lambda *args: events.append(tuple(args[len(compose) :])))
-    if not paused_refusal:
-        with pytest.raises(AssertionError, match="paused container"):
-            smoke.recover_replaced_container(compose)
-        assert events[-1] == ("unpause", "loom")
-        return
-    smoke.recover_replaced_container(compose)
-    assert events == [
-        "orphans",
-        ("pause", "loom"),
-        "orphans",
-        ("retire", "w1", "paused"),
-        ("unpause", "loom"),
-        ("kill", "loom"),
-        ("up", "-d", "--force-recreate", "--wait", "--wait-timeout", "180", "loom"),
-        "orphans",
-        ("retire", "w1", "gone"),
-        ("retire", "w2", "gone"),
-        "census-retired",
-    ]
 
 
 def _process_fixture(monkeypatch):
