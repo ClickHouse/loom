@@ -478,10 +478,16 @@ sequenceDiagram
    - before the namespace generation is taken, which every commit to the namespace
      queues on: a row of a memory erased since its read answers 404
      ([erasure](#erasure)), then a verdict that links one sends the write back to its
-     check, then an unfinished erasure that may reach the namespace answers 503, then a
-     value a forget or an erasure refused answers 422 `forgotten`. An erasure's Postgres
-     step and a forget take the refusal locks exclusively before they write what these
-     reads see, so those locks order the reads and no generation lock is needed;
+     check. The refused-value check reads here too and its answer is held
+     (`pg_memory._held_refusal`): 503 for an unfinished erasure that may reach the
+     namespace, else 422 `forgotten` for a value a forget or an erasure refused. A
+     commit that holds an answer takes no generation and checks no gap: it locks its
+     heads, is admitted over them (below) and is then told the held answer, before the
+     head recheck, so a write the review rule forbids answers the rule's 403 whether or
+     not its value is refused, as `checked_write` orders the two under the ClickHouse
+     authority. An erasure's Postgres step and a forget take the refusal locks
+     exclusively before they write what these reads see, so those locks order the reads
+     and no generation lock is needed;
    - the namespace generation is advanced by the number of rows, which locks it; when
      it had moved past the captured one, the rows committed in the gap are read in
      this transaction and the admission's gap check runs on them
@@ -508,12 +514,12 @@ sequenceDiagram
      which an older build relies on during a rolling upgrade ([rolling-upgrade rule
      151](rolling-upgrades.md#the-rules)). A key with no head has no row to lock, and its
      writers are ordered by the namespace's generation row lock taken above;
-   - the rows are admitted over the locked heads (`admission.admit`): the
-     pending-content permit, then the namespace's review rule read before the
-     transaction, which refuses new shared content from a writer who is not a person
-     with 403 `AUTH_INSUFFICIENT`, then the required suite's answer read before the
-     transaction, which refuses new served content under a covered key with 409
-     `CHECKS_REQUIRED` and nothing committed;
+   - before that recheck, the rows are admitted over the locked heads
+     (`admission.admit`): the pending-content permit, then the namespace's review rule
+     read before the transaction, which refuses new shared content from a writer who is
+     not a person with 403 `AUTH_INSUFFICIENT`, then the required suite's answer read
+     before the transaction, which refuses new served content under a covered key with
+     409 `CHECKS_REQUIRED` and nothing committed;
    - the heads are upserted, the revisions and their deliveries inserted, and the
      idempotency key, if any, marked `committed` with the revisions, under its lease
      token.
@@ -1735,6 +1741,23 @@ the memory sections' own wait finds first is named `projection: …`. A listed r
 kept only while `get_many_by_uris` serves it at the version ClickHouse listed, live; a
 document rewritten or deleted in Postgres since leaves the listing, counted in
 `skipped` (`listed.heads: …`).
+
+The removal of an assigned source and its sync turn ask which of the source's copies
+have a newest commit that still waits on its publication (`pg_documents.owed_heads`,
+`owed_heads_at`; [removing an assigned source](document-sources.md#removing-an-assigned-source)).
+The statement's shape, not the planner's statistics, fixes the order of that read and
+keeps it off the owed queue's index: a head is looked up only after its delivery, at the
+delivery's address, and `settled` is tested after the delivery is read, so the index
+that holds every tenant's owed deliveries cannot serve the scan. The planner still
+chooses among the indexes that lead with the organization: with statistics taken while
+both tables were empty, a head lookup can read the organization's heads. The read of the
+heads at given addresses (`pg_documents.heads`, behind `get_one` and
+`get_many_by_uris`) and the removal of a head that owes nothing (`drop_unbacked`) keep
+`settled` off their delivery scan the same way: each reads it from the deliveries it
+finds by the head's key. `heads` looks each address up on its own, so the length of the
+list is no part of what the planner prices: read in one scan, a list longer than the
+average organization's count of heads costs less through the index by user, which reads
+every head of the caller's organization.
 
 An erasure's `pg_knowledge.delete` step, after `pg_memory.delete`, runs on a connection
 of its own in one transaction:

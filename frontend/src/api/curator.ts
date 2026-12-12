@@ -101,6 +101,17 @@ export interface CuratorLastPass {
   model?: string;
   llm_calls?: number;
   spend_usd?: number;
+  /** How many repeated questions the pass gave each code; absent from an earlier build. */
+  questions?: CuratorQuestionCount[];
+}
+
+/** How many of the questions people keep asking a pass decided one way. `older_misses`
+ *  counts those that wait, in a namespace with a mirrored source, for searches recorded
+ *  before the mirror rule to expire. */
+export interface CuratorQuestionCount {
+  code: string;
+  title: string;
+  count: number;
 }
 
 /** One thing the curator needs before it runs in the namespace. `title` is the server's
@@ -269,6 +280,11 @@ export interface CuratorStatus {
   last_pass?: CuratorLastPass | null;
   /** What the curator needs, each with whether it is met. */
   setup?: CuratorSetup[];
+  /** Whether the namespace has an active mirrored document source; absent from an earlier
+   *  build. */
+  mirrored_source?: boolean;
+  /** The server's words for which searches count in such a namespace, else "". */
+  mirrored_source_note?: string;
   proposals?: CuratorProposals | null;
   flagged?: CuratorFlagged | null;
   stale?: CuratorFindings | null;
