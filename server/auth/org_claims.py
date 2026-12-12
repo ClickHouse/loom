@@ -88,6 +88,10 @@ class OrgDirectory(Protocol):
 
     async def claimed(self, name: str, claim_version: int, claim_hash: bytes) -> dict[str, Any]: ...
 
+    async def delete(
+        self, name: str, actor: str, *, grace_s: int, immediate: bool, reason: str
+    ) -> dict[str, Any]: ...
+
     async def list_rows(
         self,
         after: str,
@@ -161,6 +165,18 @@ class _Router:
             "owner_claim_sha256": claim_hash.hex(),
         }
         return await ask_directory(name, "org claim", "POST", "/claimed", json=body)
+
+    async def delete(
+        self, name: str, actor: str, *, grace_s: int, immediate: bool, reason: str
+    ) -> dict[str, Any]:
+        body = {
+            "name": name,
+            "actor": actor,
+            "grace_s": grace_s,
+            "immediate": immediate,
+            "reason": reason,
+        }
+        return await ask_directory(name, "org delete", "POST", "/delete", json=body)
 
     async def list_rows(
         self,

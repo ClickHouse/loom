@@ -4226,6 +4226,25 @@ full stop covers it.
      `tests/unit/test_code_status_ops.py` checks the recompute, and the mixed-version gate
      does not check this rule.
 
+216. **An org is deleted** (router migration 009, ClickHouse migration 203 and Postgres
+     migration 032): `org.delete` takes an org to `deleting`, and the `org_delete` worker
+     to `deleted`. On a cell this is rule 3: the build before this one refuses every org
+     state but `active` in its gate and its workers' check, and drops a `deleted` row from
+     its map, which a required registry refuses. A router replica of the build before it
+     has no delete route, which the first cell answers as 503, and the worker posts its
+     close again at the next pass. With no router, the build before this one has no
+     worker and does not keep `deleting_at` or `deleted_at` when it rewrites the org's
+     `loom.org_directory` row, so `org.delete` answers 503 while a live replica runs a
+     build before migration 203 (`instances.every_live_replica_at`). After a rollback
+     below this build a deleting org stays refused and its deletion waits; its rows are
+     erased once this build runs again. The build before this one lets `org.update` make a
+     deleting org active again, so this build's worker erases only an org still deleting
+     or deleted: it cancels the deletion of one that is not, with a log line, and starts a
+     new one, stop wait included, if the org is deleted again. An org made active that way
+     comes back without what its deletion already erased.
+     `tests/unit/test_org_deletion.py` checks the wait and the cancel, and the
+     mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

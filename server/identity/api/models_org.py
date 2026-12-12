@@ -14,8 +14,9 @@ _NAME = "The org's name."
 class Org(BaseModel):
     name: str = Field(description=_NAME)
     state: str = Field(
-        description="`active` or `suspended`: a suspended org, or one in a state a later "
-        "build writes, refuses every call and worker pass (403 `ORG_SUSPENDED`)."
+        description="`active`, `suspended`, `deleting` or `deleted`: every state but "
+        "`active`, and one a later build writes, refuses every call and worker pass "
+        "(403 `ORG_SUSPENDED`)."
     )
     display_name: str = Field(description="The name shown for the org.")
     legacy_name: bool = Field(
@@ -43,6 +44,15 @@ class Org(BaseModel):
     suspended_at: str | None = Field(
         default=None,
         description="When the org was suspended (ISO 8601); null while it is active.",
+    )
+    deleting_at: str | None = Field(
+        default=None,
+        description="When org.delete started the org's deletion (ISO 8601); null before.",
+    )
+    deleted_at: str | None = Field(
+        default=None,
+        description="When nothing of the org was left and it became `deleted` (ISO 8601); "
+        "null before.",
     )
 
 
@@ -103,6 +113,20 @@ class OrgUpdateInput(BaseModel):
         description="A subject an owner claim made org admin: revoked, and its tokens that "
         "carry org_admin in this org and were issued before now end, so it signs in again "
         "as a writer. Empty removes none.",
+    )
+
+
+class OrgDeleteInput(BaseModel):
+    name: str = Field(min_length=1, max_length=2048, description=_NAME)
+    immediate: bool = Field(
+        default=False,
+        description="Delete now, before the grace after the suspension "
+        "(`LOOM_ORG_DELETE_GRACE_DAYS`, 30 days by default) ends; needs a `reason`.",
+    )
+    reason: str = Field(
+        default="",
+        max_length=500,
+        description="Why the org is deleted, kept in the audit rows; needed with `immediate`.",
     )
 
 

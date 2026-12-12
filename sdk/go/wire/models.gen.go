@@ -13335,6 +13335,8 @@ type Org struct {
 	OwnerClaimExpiresAt *string          `json:"owner_claim_expires_at"`
 	ClaimedAt           *string          `json:"claimed_at"`
 	SuspendedAt         Optional[string] `json:"suspended_at,omitempty"`
+	DeletingAt          Optional[string] `json:"deleting_at,omitempty"`
+	DeletedAt           Optional[string] `json:"deleted_at,omitempty"`
 }
 
 // OrgClaimed is a model used by Loom operations.
@@ -13356,6 +13358,8 @@ type OrgClaimed struct {
 	OwnerClaimExpiresAt *string            `json:"owner_claim_expires_at"`
 	ClaimedAt           *string            `json:"claimed_at"`
 	SuspendedAt         Optional[string]   `json:"suspended_at,omitempty"`
+	DeletingAt          Optional[string]   `json:"deleting_at,omitempty"`
+	DeletedAt           Optional[string]   `json:"deleted_at,omitempty"`
 	OwnerClaim          string             `json:"owner_claim"`
 	ClaimURL            string             `json:"claim_url"`
 }
@@ -13368,6 +13372,16 @@ type OrgCreateInput struct {
 
 // OrgCreateOutput is the response from org.create.
 type OrgCreateOutput = OrgClaimed
+
+// OrgDeleteInput is the request to org.delete.
+type OrgDeleteInput struct {
+	Name      string  `json:"name"`
+	Immediate *bool   `json:"immediate,omitempty"`
+	Reason    *string `json:"reason,omitempty"`
+}
+
+// OrgDeleteOutput is the response from org.delete.
+type OrgDeleteOutput = OrgHTTPResponse
 
 // OrgGetInput is the request to org.get.
 type OrgGetInput struct {
@@ -13396,6 +13410,8 @@ type OrgHTTPResponse struct {
 	OwnerClaimExpiresAt *string            `json:"owner_claim_expires_at"`
 	ClaimedAt           *string            `json:"claimed_at"`
 	SuspendedAt         Optional[string]   `json:"suspended_at,omitempty"`
+	DeletingAt          Optional[string]   `json:"deleting_at,omitempty"`
+	DeletedAt           Optional[string]   `json:"deleted_at,omitempty"`
 }
 
 // OrgListInput is the request to org.list.

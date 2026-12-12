@@ -6,8 +6,9 @@ which may be out of reach: an answer that is not exactly the expected one is `pe
 never `deleted`.
 
 An erasure asks before it deletes its account rows, which are the only record of where
-a token is: `revoke_for_owner` and `revoke_for_namespaces` delete each row once its
-worker has confirmed and raise a retryable error while one is unconfirmed."""
+a token is: `revoke_for_owner`, `revoke_for_namespaces` and an org's deletion's
+`revoke_for_org` delete each row once its worker has confirmed and raise a retryable
+error while one is unconfirmed."""
 
 from __future__ import annotations
 
@@ -110,12 +111,16 @@ class Revoked:
 _WINDOW_MARGIN_S = 1.0
 
 
-class CleanupProgressed(OverloadedError):
+class CleanupIncomplete(OverloadedError):
+    """An account is left unconfirmed: the caller runs the cleanup again."""
+
+
+class CleanupProgressed(CleanupIncomplete):
     """A bounded pass deleted rows and left more: the next pass continues."""
 
 
-def _incomplete(*, progressed: bool = False) -> OverloadedError:
-    kind = CleanupProgressed if progressed else OverloadedError
+def _incomplete(*, progressed: bool = False) -> CleanupIncomplete:
+    kind = CleanupProgressed if progressed else CleanupIncomplete
     return kind("worker-credential cleanup is incomplete; retry", retry_after_s=1)
 
 
@@ -195,12 +200,28 @@ async def revoke_for_owner(org: str, subject: str, *, before: int | None, until:
     return await _revoke_pages(org, page, before=before, until=until - margin)
 
 
+# How long the namespace step asks the workers, and the least an org's deletion asks them
+# about one org.
+REVOKE_WAIT_S = 30.0  # not a setting: well inside a request and a worker pass
+
+
 async def revoke_for_namespaces(org: str, namespaces: Sequence[str], *, wait_s: float) -> int:
     """Revoke at their workers, then delete, every account of the named collections,
     asking for at most `wait_s` seconds."""
 
     async def page(after: UUID | None) -> list[tuple[AccountKey, int]]:
         return await enrollment.accounts_in(org, namespaces, after=after)
+
+    until = asyncio.get_running_loop().time() + wait_s
+    return await _revoke_pages(org, page, before=None, until=until)
+
+
+async def revoke_for_org(org: str, *, wait_s: float) -> int:
+    """Revoke at their workers, then delete, every account of the org, asking for at most
+    `wait_s` seconds: an org's deletion."""
+
+    async def page(after: UUID | None) -> list[tuple[AccountKey, int]]:
+        return await enrollment.accounts_of_org(org, after=after)
 
     until = asyncio.get_running_loop().time() + wait_s
     return await _revoke_pages(org, page, before=None, until=until)

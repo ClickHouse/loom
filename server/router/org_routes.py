@@ -1,12 +1,13 @@
 """The org directory's routes (`server/router/orgs.py`), each for the named cell's own
 credential:
 
-- `POST /cells/v1/cells/<cell>/orgs/create`, `.../orgs/update`, `GET .../orgs/get?name=`
-  and `GET .../orgs?after=&limit=&state=&cell=&origin=`: the platform's org
-  administration, for the first cell only, but for a get of an org placed on the calling
-  cell;
+- `POST /cells/v1/cells/<cell>/orgs/create`, `.../orgs/update`, `.../orgs/delete`,
+  `GET .../orgs/get?name=` and `GET .../orgs?after=&limit=&state=&cell=&origin=`: the
+  platform's org administration, for the first cell only, but for a get of an org placed
+  on the calling cell;
 - `GET .../orgs/changes?after=`: the feed of the calling cell's own orgs;
 - `POST .../orgs/claimed`: a cell spends the owner claim of an org placed on it;
+- `POST .../orgs/deleted`: a cell posts that it erased an org placed on it;
 - `POST .../orgs/backfill`, `.../orgs/reconciled` and `.../orgs/carry`: a cell registers
   the orgs placed on it with no row, records that it read its feed to the end, and posts
   back a row a directory restore rewound.
@@ -48,8 +49,15 @@ _BAD_CLAIM = "an owner claim is a SHA-256 in hex and a lifetime in seconds"
 _STATES = get_args(org_names.OrgState)
 
 
-def _refused(status: int, reason: str, *, code: str = "", retry_after_s: int = 0) -> JSONResponse:
-    body = {"error": reason, **({"code": code} if code else {})}
+def _refused(
+    status: int,
+    reason: str,
+    *,
+    code: str = "",
+    retry_after_s: int = 0,
+    extra: dict[str, Any] | None = None,
+) -> JSONResponse:
+    body = {"error": reason, **({"code": code} if code else {}), **(extra or {})}
     headers = {"Retry-After": str(retry_after_s)} if retry_after_s else None
     return JSONResponse(body, status_code=status, headers=headers)
 
@@ -111,7 +119,9 @@ class OrgRoutes:
         except orgs.OrgRefused as e:
             if e.status == 401:
                 self._router.forget_credentials()
-            return _refused(e.status, e.reason, code=e.code, retry_after_s=e.retry_after_s)
+            return _refused(
+                e.status, e.reason, code=e.code, retry_after_s=e.retry_after_s, extra=e.extra
+            )
         except directory.DirectoryUnavailable as e:
             return _refused(503, e.reason, code="BACKEND_UNAVAILABLE")
         return JSONResponse(result)
@@ -237,6 +247,44 @@ class OrgRoutes:
 
         return await self._call(request, work)
 
+    async def delete(self, request: Request) -> JSONResponse:
+        body = await self._body(request)
+        keys = {"name", "actor", "grace_s", "immediate", "reason"}
+        if body is None or set(body) != keys:
+            return _refused(400, f"a delete names {', '.join(sorted(keys))}")
+        name = cell_state.named_org(body["name"])
+        actor = _text(body, "actor", _ACTOR_MAX)
+        reason = _text(body, "reason", _ACTOR_MAX)
+        grace_s, immediate = body["grace_s"], body["immediate"]
+        if name is None or actor is None or reason is None:
+            return _refused(400, "a delete's name, actor and reason are text")
+        if type(grace_s) is not int or grace_s < 0 or type(immediate) is not bool:
+            return _refused(400, "a delete's grace_s is a whole number and immediate a boolean")
+        if immediate and not reason.strip():
+            return _refused(400, "an immediate delete states its reason", code="VALIDATION_FAILED")
+
+        async def work(cell: str, presented: str) -> Any:
+            return await orgs.delete(
+                cell,
+                presented,
+                name=name,
+                actor=actor,
+                grace_s=grace_s,
+                immediate=immediate,
+                reason=reason,
+            )
+
+        return await self._call(request, work)
+
+    async def deleted(self, request: Request) -> JSONResponse:
+        body = await self._body(request)
+        name = cell_state.named_org(body.get("org")) if body and set(body) == {"org"} else None
+        if name is None:
+            return _refused(400, "a deleted post names its org")
+        return await self._call(
+            request, lambda cell, presented: orgs.deleted(cell, presented, name)
+        )
+
     async def get(self, request: Request) -> JSONResponse:
         name = cell_state.named_org(request.query_params.get("name"))
         if name is None:
@@ -311,7 +359,7 @@ def _carried(body: dict[str, Any] | None) -> dict[str, Any] | None:
     keys = {"org", "version", *orgs.CARRIED}
     if body is None or set(body) - {"state"} not in (keys, keys - set(orgs.CLAIM)):
         return None
-    if "state" in body and body["state"] not in _STATES:
+    if "state" in body and body["state"] not in (*_STATES, *org_names.RETIRED):
         return None
     org, version = cell_state.named_org(body["org"]), body["version"]
     if org is None or type(version) is not int or version < 1:

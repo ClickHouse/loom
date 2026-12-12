@@ -589,12 +589,15 @@ def test_only_the_stamp_module_writes_the_table() -> None:
         for text in _strings(path):
             if "namespace_write_stamps" in text:
                 assert not _WRITES.search(text), path
-    erasure = [
+    erasure = sorted(
         p
         for p in (ROOT / "server/erasure").rglob("*.py")
         if "namespace_write_stamps" in p.read_text()
-    ]
-    assert erasure == [ROOT / "server/erasure/store/steps_pg.py"]
+    )
+    # An erasure keeps the stamps (steps_pg); only an org's deletion deletes the org's
+    # (org_scope), and the org never writes again.
+    store = ROOT / "server/erasure/store"
+    assert erasure == [store / "org_scope.py", store / "steps_pg.py"]
     from server.erasure.store import steps_pg
 
     assert "loom.namespace_write_stamps" in steps_pg.PG_NO_MEMORY_CONTENT

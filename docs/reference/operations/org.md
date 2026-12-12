@@ -22,7 +22,7 @@ Create an active org with a one-time owner claim, under a router on the open cel
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `name` | `str` | The org's name. |
-| `state` | `str` | `active` or `suspended`: a suspended org, or one in a state a later build writes, refuses every call and worker pass (403 `ORG_SUSPENDED`). |
+| `state` | `str` | `active`, `suspended`, `deleting` or `deleted`: every state but `active`, and one a later build writes, refuses every call and worker pass (403 `ORG_SUSPENDED`). |
 | `display_name` | `str` | The name shown for the org. |
 | `legacy_name` | `bool` | A name from before the name rule, or a reserved one: it serves, and gets no org host. |
 | `origin` | `str` | What made the row: `admin` (org.create), `self_service` (a verified sign-up), `backfill` (an org that existed before the directory) or `config` (an org the cell's configuration names). |
@@ -34,8 +34,40 @@ Create an active org with a one-time owner claim, under a router on the open cel
 | `owner_claim_expires_at` | `str \| None` | When the unredeemed owner claim expires (ISO 8601); null when none is live. |
 | `claimed_at` | `str \| None` | When the last owner claim was redeemed (ISO 8601); null while unclaimed. |
 | `suspended_at` | `str \| None` | When the org was suspended (ISO 8601); null while it is active. |
+| `deleting_at` | `str \| None` | When org.delete started the org's deletion (ISO 8601); null before. |
+| `deleted_at` | `str \| None` | When nothing of the org was left and it became `deleted` (ISO 8601); null before. |
 | `owner_claim` | `str` | The one-time owner claim its owner posts at `claim_url` to become org admin. |
 | `claim_url` | `str` | Where the owner posts the claim. |
+
+## `org.delete`
+
+Start the deletion of a suspended org: it moves to `deleting`, and the org_delete job of its cell (with no router, of the deployment) erases its rows and moves it to `deleted`…
+
+`POST /v1/org.delete` · MCP `loom_org_delete` · role `platform_admin` · idempotent · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `name` | `str` | required | The org's name. |
+| `immediate` | `bool` | `False` | Delete now, before the grace after the suspension (`LOOM_ORG_DELETE_GRACE_DAYS`, 30 days by default) ends; needs a `reason`. |
+| `reason` | `str` | `''` | Why the org is deleted, kept in the audit rows; needed with `immediate`. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `name` | `str` | The org's name. |
+| `state` | `str` | `active`, `suspended`, `deleting` or `deleted`: every state but `active`, and one a later build writes, refuses every call and worker pass (403 `ORG_SUSPENDED`). |
+| `display_name` | `str` | The name shown for the org. |
+| `legacy_name` | `bool` | A name from before the name rule, or a reserved one: it serves, and gets no org host. |
+| `origin` | `str` | What made the row: `admin` (org.create), `self_service` (a verified sign-up), `backfill` (an org that existed before the directory) or `config` (an org the cell's configuration names). |
+| `cell` | `str` | The cell the org is placed on; empty with no router. |
+| `version` | `int` | The row's version, which org.update names. |
+| `created_at` | `str` | When the row was written (ISO 8601). |
+| `updated_at` | `str` | When the row last changed (ISO 8601). |
+| `owner_claim_version` | `int` | How many owner claims were issued for the org; 0 for none. |
+| `owner_claim_expires_at` | `str \| None` | When the unredeemed owner claim expires (ISO 8601); null when none is live. |
+| `claimed_at` | `str \| None` | When the last owner claim was redeemed (ISO 8601); null while unclaimed. |
+| `suspended_at` | `str \| None` | When the org was suspended (ISO 8601); null while it is active. |
+| `deleting_at` | `str \| None` | When org.delete started the org's deletion (ISO 8601); null before. |
+| `deleted_at` | `str \| None` | When nothing of the org was left and it became `deleted` (ISO 8601); null before. |
 
 ## `org.get`
 
@@ -48,7 +80,7 @@ Create an active org with a one-time owner claim, under a router on the open cel
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `name` | `str` | The org's name. |
-| `state` | `str` | `active` or `suspended`: a suspended org, or one in a state a later build writes, refuses every call and worker pass (403 `ORG_SUSPENDED`). |
+| `state` | `str` | `active`, `suspended`, `deleting` or `deleted`: every state but `active`, and one a later build writes, refuses every call and worker pass (403 `ORG_SUSPENDED`). |
 | `display_name` | `str` | The name shown for the org. |
 | `legacy_name` | `bool` | A name from before the name rule, or a reserved one: it serves, and gets no org host. |
 | `origin` | `str` | What made the row: `admin` (org.create), `self_service` (a verified sign-up), `backfill` (an org that existed before the directory) or `config` (an org the cell's configuration names). |
@@ -60,6 +92,8 @@ Create an active org with a one-time owner claim, under a router on the open cel
 | `owner_claim_expires_at` | `str \| None` | When the unredeemed owner claim expires (ISO 8601); null when none is live. |
 | `claimed_at` | `str \| None` | When the last owner claim was redeemed (ISO 8601); null while unclaimed. |
 | `suspended_at` | `str \| None` | When the org was suspended (ISO 8601); null while it is active. |
+| `deleting_at` | `str \| None` | When org.delete started the org's deletion (ISO 8601); null before. |
+| `deleted_at` | `str \| None` | When nothing of the org was left and it became `deleted` (ISO 8601); null before. |
 
 ## `org.list`
 
@@ -177,7 +211,7 @@ At its version: rename an org's display name, reissue its owner claim, revoke an
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `name` | `str` | The org's name. |
-| `state` | `str` | `active` or `suspended`: a suspended org, or one in a state a later build writes, refuses every call and worker pass (403 `ORG_SUSPENDED`). |
+| `state` | `str` | `active`, `suspended`, `deleting` or `deleted`: every state but `active`, and one a later build writes, refuses every call and worker pass (403 `ORG_SUSPENDED`). |
 | `display_name` | `str` | The name shown for the org. |
 | `legacy_name` | `bool` | A name from before the name rule, or a reserved one: it serves, and gets no org host. |
 | `origin` | `str` | What made the row: `admin` (org.create), `self_service` (a verified sign-up), `backfill` (an org that existed before the directory) or `config` (an org the cell's configuration names). |
@@ -189,6 +223,8 @@ At its version: rename an org's display name, reissue its owner claim, revoke an
 | `owner_claim_expires_at` | `str \| None` | When the unredeemed owner claim expires (ISO 8601); null when none is live. |
 | `claimed_at` | `str \| None` | When the last owner claim was redeemed (ISO 8601); null while unclaimed. |
 | `suspended_at` | `str \| None` | When the org was suspended (ISO 8601); null while it is active. |
+| `deleting_at` | `str \| None` | When org.delete started the org's deletion (ISO 8601); null before. |
+| `deleted_at` | `str \| None` | When nothing of the org was left and it became `deleted` (ISO 8601); null before. |
 | `owner_claim` | `str` | The one-time owner claim its owner posts at `claim_url` to become org admin. |
 | `claim_url` | `str` | Where the owner posts the claim. |
 

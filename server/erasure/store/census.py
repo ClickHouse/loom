@@ -905,7 +905,13 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.org_retention": "an org's default retention in days, and who set it; no memory.",
     "loom.org_directory": (
         "with no router, each org's row: display name, origin, version, state, when it was "
-        "suspended, and its owner claim's hash and times; no memory, no subject or email."
+        "suspended, moved to deleting and deleted, and its owner claim's hash and times; no "
+        "memory, no subject or email. A deleted org's row is kept, so its name stays retired."
+    ),
+    "loom.org_deletions": (
+        "with no router, the org_delete job's record of each org it erases: its step, its "
+        "place in each step, the time its stop wait started and the org's final usage sums; "
+        "no memory content, kept after the org is deleted."
     ),
     "loom.org_usage": (
         "with no router under the ClickHouse authority, each org's counts of live memories "

@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 230 tables + 6 views + 23 materialized views.
+-- Counts: 231 tables + 6 views + 23 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (230)
+-- Tables (231)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -4257,6 +4257,24 @@ ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, subject)
 SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
 
+-- loom.org_deletions
+CREATE TABLE IF NOT EXISTS loom.org_deletions
+(
+    `org` String,
+    `stop_from` DateTime64(3),
+    `d_s` Float64,
+    `step` LowCardinality(String),
+    `cursor` String,
+    `quiet_at` Nullable(DateTime64(3)),
+    `rounds` UInt8,
+    `final_sums` String,
+    `completed_at` Nullable(DateTime64(3)),
+    `version` UInt64
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY org
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
+
 -- loom.org_directory
 CREATE TABLE IF NOT EXISTS loom.org_directory
 (
@@ -4272,7 +4290,9 @@ CREATE TABLE IF NOT EXISTS loom.org_directory
     `updated_at` DateTime64(3),
     `version` UInt64,
     `state` LowCardinality(String) DEFAULT 'active',
-    `suspended_at` Nullable(DateTime64(3))
+    `suspended_at` Nullable(DateTime64(3)),
+    `deleting_at` Nullable(DateTime64(3)),
+    `deleted_at` Nullable(DateTime64(3))
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY org

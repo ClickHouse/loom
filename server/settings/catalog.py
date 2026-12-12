@@ -2367,6 +2367,16 @@ class ErasureSettings(BaseModel):
     # backup's age plus the longest an erasure runs (at most 89, as ClickHouse's ledger reads).
     erasure_ledger_days: Annotated[int, LIVE] = Field(default=89, ge=1, le=89)
 
+    # ---- org deletion ----
+    # Days after an org's suspension before org.delete may delete it; `immediate` with a
+    # reason deletes it sooner. 0 = no grace.
+    org_delete_grace_days: Annotated[int, LIVE] = Field(default=30, ge=0)
+    # Seconds between passes of the org_delete job, which erases the rows of orgs being
+    # deleted; at least 600.
+    org_delete_interval_seconds: int = Field(default=3600, ge=600)
+    # Rows one Postgres transaction of the org_delete job deletes, 100 to 10,000.
+    org_delete_batch_rows: Annotated[int, LIVE] = Field(default=10000, ge=100, le=10000)
+
     # ---- external erasure backends ----
     # The database ClickStack's OTel tables (HyperDX's) live in, on the same ClickHouse
     # service: where `otel_exporter = "ch"` writes spans, logs and metrics, and where
@@ -7648,9 +7658,10 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "ops.projection_failures.list": 300,
     "ops.projection_failures.resolve": 500,
     "ops.projection_failures.retry": 3000,
-    # One router call: a create or an update is one directory transaction under the name
-    # lock, a get or a list one read.
+    # One router call: a create, an update or a delete is one directory transaction under
+    # the name lock, a get or a list one read.
     "org.create": 300,
+    "org.delete": 300,
     "org.get": 100,
     "org.list": 200,
     "org.update": 300,

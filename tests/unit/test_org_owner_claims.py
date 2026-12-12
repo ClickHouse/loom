@@ -1717,6 +1717,8 @@ async def test_with_no_router_under_clickhouse_the_org_ops_and_claims_stay_local
                 "version": 1,
                 "state": "active",
                 "suspended_at": None,
+                "deleting_at": None,
+                "deleted_at": None,
             }
         )
         return rows[name]

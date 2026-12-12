@@ -326,6 +326,18 @@ async def _reconcile(
             state = await _run_entry(restore_reconcile.replay_redaction(entry, store))
             print(f"  redaction {entry['memory_id']} v{entry['version']}: {state}")
             failed += state == "failed"
+    from server.settings import settings
+
+    if store == "clickhouse" and settings.cell:
+        from server.erasure.store import org_deletions
+
+        # A deleted org's rows the restore brought back: its deletion runs its ClickHouse
+        # delete again at the next org_delete pass.
+        with _timed(steps, "org_deletions") as step:
+            reopened = await org_deletions.reopen_completed_since(point)
+            step.rows = len(reopened)
+            for org in reopened:
+                print(f"  org deletion reopened: {org}")
     if failed:
         print(
             f"loom reconcile: {failed} erasure(s) or redaction(s) did not complete; run again",

@@ -523,6 +523,8 @@ completes.
 | A single-node ClickHouse OSS server's disk                 | from a backup                      | no replication and no point-in-time recovery: the node is durable only to its own disk                                                                                                             |
 | Code index tables                                          | rebuildable                        | `loom code backfill` re-derives them from the git mirror ([code index operations](./code-index-operations.md#first-index))                                                                         |
 | Rows removed by an opt-in retention TTL                    | no                                 | TTL deletes are final; only a backup taken before them                                                                                                                                             |
+| An org `org.delete` deleted, on a cell                     | no                                 | the router keeps its name retired, and `loom reconcile` erases again the rows a restore brought back ([cells](../architecture/cells.md#restoring-a-cell))                                          |
+| An org `org.delete` deleted, with no router                | from a backup                      | a restore from before the deletion rewinds the org's directory row with its rows; delete it again                                                                                                  |
 
 On a single self-managed OSS node, schedule `BACKUP DATABASE` (or `clickhouse-backup`)
 to storage off the host. ClickHouse Cloud replicates and backs up the service itself, so

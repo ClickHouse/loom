@@ -1,10 +1,11 @@
 """Check which erasure removes the source worker's Postgres rows (approvals, accounts,
 enrollment challenges and reader links): a namespace erasure every row of the namespace,
-an owner's deletion the owner's rows in every namespace, and a user erasure none, since
-the rows name a sign-in subject and never an end user.
+an owner's deletion the owner's rows in every namespace, an org's deletion every row of
+the org, and a user erasure none, since the rows name a sign-in subject and never an end
+user.
 
-An account row names a token in its worker's secret mount. Both erasures ask the worker
-to delete it before they delete the row, and fail, to run again, while a worker has not
+An account row names a token in its worker's secret mount. Each of these erasures asks
+the worker to delete it before it deletes the row, and runs again while a worker has not
 confirmed. The worker is scripted at the channel's transport; where the records matter
 its revoke route is the companion's own, over a scripted mount."""
 
@@ -763,6 +764,44 @@ async def test_the_step_is_a_no_op_under_the_clickhouse_authority(
 
 
 @pytest.mark.asyncio
+async def test_an_orgs_deletion_deletes_each_token_before_its_batches(fleet: _Fleet) -> None:
+    """The org_delete job's Postgres step: each account of the org is asked about and a
+    confirmed one's row goes at once; while one is unconfirmed the org keeps its step and
+    no batch runs. An account no worker can be asked about goes with its batch."""
+    from server.core import pg
+    from server.erasure.app import org_delete
+    from server.erasure.store import org_deletions, org_scope
+
+    team = await fleet.seed("team", ("alice", "bob"))
+    await fleet.seed("elsewhere", ("carol",))
+    unreached = await _seed(fleet.org, "team", ("dave",), worker_id=uuid4())
+    fleet.worker.silent = {team["bob"]}
+    record = await org_deletions.start(fleet.org, 0.0)
+    record.step = org_deletions.PG_BATCHES
+
+    async def run_pass() -> None:
+        await org_delete._pg_batches(org_delete._Pass([record], 60, await org_deletions.clock()))
+
+    try:
+        await run_pass()  # it deleted two rows: no round
+        assert (record.step, record.rounds, record.cursor) == ("pg", 0, None)
+        assert await fleet.accounts() == {team["bob"], unreached["dave"]}
+        assert fleet.tokens() == {team["bob"]}
+        readers = await org_scope.pg_counts(fleet.org)
+        assert readers["pg:loom.mcp_worker_source_readers"] == 4
+        await run_pass()  # it deleted none: a round
+        assert (record.step, record.rounds) == ("pg", 1)
+        assert await fleet.accounts() == {team["bob"], unreached["dave"]}
+        fleet.worker.silent = set()
+        await run_pass()
+        assert (record.step, record.rounds) == ("erase", 1)
+        assert await fleet.accounts() == set() and fleet.tokens() == set()
+        assert await org_scope.pg_counts(fleet.org) == {}
+    finally:
+        await pg.execute("DELETE FROM loom.org_deletions WHERE org = $1", fleet.org)
+
+
+@pytest.mark.asyncio
 async def test_a_namespace_of_two_thousand_accounts_completes_over_retries(
     fleet: _Fleet, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -789,7 +828,7 @@ async def test_a_namespace_of_two_thousand_accounts_completes_over_retries(
     left = {str(row["connection_id"]) for row in rows}
     worker.stored = {connection: {} for connection in left}
     worker.service_seconds = 0.001
-    monkeypatch.setattr(saga_steps, "_WORKER_REVOKE_WAIT_S", 0.5)
+    monkeypatch.setattr(saga_steps, "REVOKE_WAIT_S", 0.5)
     confirmed: set[str] = set()
     seen = runs = 0
     done = False
