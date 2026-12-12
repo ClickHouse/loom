@@ -17,6 +17,7 @@ from server.memory.domain.event_refs import (
     EventFlag,
     Found,
     ItemState,
+    branch_state,
     closed_after_write,
     extract,
     item_state,
@@ -99,6 +100,31 @@ URLS = [
         [Found("12", "", ""), Found("12", "draft", "https://github.com/acme/gears")],
     ),
 ]
+# (text, the (ref, cue) pairs extract finds in it): the branches a text names
+BRANCHES = [
+    ("Auth work in progress on branch feat/x, no PR yet.", [("feat/x", "in_progress")]),
+    ("The `fix/login-race` branch is a draft.", [("fix/login-race", "draft")]),
+    ("Waiting on feat/auth-tokens to land.", [("feat/auth-tokens", "waiting")]),
+    ("Blocked on branch 'spike_parser'.", [("spike_parser", "blocked")]),
+    ("WIP on origin/feat-z.", [("feat-z", "in_progress")]),  # the remote is dropped
+    ("Waiting on #12 and branch feat/y.", [("12", "waiting"), ("feat/y", "waiting")]),
+    ("See branch feat/x for the old reader.", [("feat/x", "")]),
+    ("Branch: feat/x, in progress.", [("feat/x", "in_progress")]),
+    ("Work in progress on the feat/x branch.", [("feat/x", "in_progress")]),
+    # a path, a file, a plain word, a date, the trunk and a release line name no branch
+    ("Blocked on server/auth/ for now.", []),
+    ("WIP on server/auth/tokens.py.", []),
+    ("Work in progress on the reader.", []),
+    ("Merged on 2026-12-09, follow-up pending.", []),
+    ("Rebased on origin/main, WIP.", []),
+    ("Draft on release/26.3 and branch release-1.0.", []),
+    ("Waiting on -n to pass.", []),
+    # "on" or a trailing "branch" with a name of no `/` is prose: "read-only", "user_id"
+    ("TODO: add an index on user_id.", []),
+    ("Runs on read-only replicas until #12 lands.", [("12", "until")]),
+    ("Builds on x86_64 only.", []),
+    ("Keep the long-lived branch as it is, WIP.", []),
+]
 # (text, its ref's cue): each class near its number, then far from it
 NEAR_AND_FAR = [
     ("Waiting on #12.", "waiting"),
@@ -125,6 +151,17 @@ def _pairs(found: list[Found]) -> list[tuple[str, str]]:
 @pytest.mark.parametrize(("text", "want"), POSITIVES + NEGATIVES)
 def test_extraction_fixture(text: str, want: list[tuple[str, str]]) -> None:
     assert _pairs(extract(text)) == want
+
+
+@pytest.mark.parametrize(("text", "want"), BRANCHES)
+def test_branch_forms(text: str, want: list[tuple[str, str]]) -> None:
+    assert _pairs(extract(text)) == want
+
+
+def test_a_branch_name_is_never_a_number() -> None:
+    """A branch ref and a number ref share the ref column: a kept name always holds a
+    letter and a separator, so it never reads as digits."""
+    assert all(not f.ref.isdigit() for f in extract("Draft on fix/12 and branch 12_b."))
 
 
 @pytest.mark.parametrize(("text", "want"), URLS)
@@ -240,6 +277,21 @@ def test_item_state_truth_table(rows: list[dict[str, Any]], want: ItemState) -> 
     assert item_state(rows) == want
 
 
+@pytest.mark.parametrize(
+    ("row", "want"),
+    [
+        (None, ItemState.UNKNOWN),
+        ({"pr": 7, "last_merged_at": DAY2}, ItemState("branch", "merged", "", None, DAY2, "", 7)),
+        (  # naive mirror times are UTC
+            {"pr": 7, "last_merged_at": DAY2.replace(tzinfo=None)},
+            ItemState("branch", "merged", "", None, DAY2, "", 7),
+        ),
+    ],
+)
+def test_branch_state(row: dict[str, Any] | None, want: ItemState) -> None:
+    assert branch_state(row) == want
+
+
 # --- the mark --------------------------------------------------------------------------
 
 WRITTEN = T0 + timedelta(days=1)
@@ -332,6 +384,13 @@ def test_dropped_class_never_marks() -> None:
 
 def test_text_written_after_event_is_not_marked() -> None:
     assert not marks(_ref(written_at=DAY3), MERGED, _head(), "inputs-1")
+
+
+def test_a_branch_merged_after_the_write_marks() -> None:
+    """A branch has no opening time: its PR merging after the text was written marks."""
+    merged = branch_state({"pr": 7, "last_merged_at": DAY2})
+    assert marks(_ref(ref="feat/x"), merged, _head(), "inputs-1")
+    assert not marks(_ref(ref="feat/x", written_at=DAY3), merged, _head(), "inputs-1")
 
 
 # --- what a read serves ----------------------------------------------------------------

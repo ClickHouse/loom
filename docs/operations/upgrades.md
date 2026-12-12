@@ -1249,7 +1249,10 @@ row: a key, a prefix or a case it removes from a required suite shows only in th
 counts of its `knowledge.suites.publish` row. A namespace erasure the previous build
 runs once session word search exists leaves the namespace's rows of
 `loom.session_term_freq`, hashed terms and counts; run the erasure again once the
-newer build serves (rule 212). Before rolling back to a build without session erasure, let
+newer build serves (rule 212). The previous build leaves the contract facts of the
+files it re-indexes, deletes or renames as they were; run
+`loom code backfill --contract-facets` per namespace once the newer build serves
+(rule 214). Before rolling back to a build without session erasure, let
 every session erasure finish: the previous build reads an unfinished one as an erasure of
 every namespace, so the org's memory intake waits, and its conflict resolution and
 projection repair pause, until its recovery worker abandons the saga. Run

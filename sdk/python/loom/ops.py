@@ -18626,6 +18626,7 @@ class EventRef(TypedDict, total=False):
     at: NotRequired[Optional[str]]
     cue: NotRequired[str]
     marks: NotRequired[bool]
+    pr: NotRequired[int]
 
 
 class InstructionRef(TypedDict, total=False):
@@ -21436,6 +21437,7 @@ class MemoryProposal(TypedDict, total=False):
     graded_set_aside: NotRequired[int]
     used_count: NotRequired[int]
     harm_count: NotRequired[int]
+    seen_count: NotRequired[int]
     ready: NotRequired[Literal["", "accept", "reject"]]
     conflict_with: NotRequired[list[str]]
     advice: NotRequired[Literal["", "accept", "reject"]]
@@ -22474,6 +22476,7 @@ class MemorySetFromMessagesInput(TypedDict, total=False):
     extraction_instructions: NotRequired[str]
     coverage_sweep: NotRequired[Optional[bool]]
     agent_learnings: NotRequired[Optional[bool]]
+    proposed: NotRequired[bool]
     pipeline_steps: NotRequired[list[dict[str, Any]]]
     valid_at: NotRequired[Optional[str]]
     defer: NotRequired[bool]
@@ -22516,6 +22519,7 @@ class MemorySetFromMessagesBody(TypedDict, total=False):
     extraction_instructions: NotRequired[str]
     coverage_sweep: NotRequired[Optional[bool]]
     agent_learnings: NotRequired[Optional[bool]]
+    proposed: NotRequired[bool]
     pipeline_steps: NotRequired[list[dict[str, Any]]]
     valid_at: NotRequired[Optional[str]]
     defer: NotRequired[bool]
@@ -26419,6 +26423,7 @@ class SearchQueryInput(TypedDict, total=False):
     namespace: Required[str]
     agent: NotRequired[str]
     query: Required[str]
+    phrase: NotRequired[Optional[str]]
     top_k: NotRequired[int]
     tags: NotRequired[list[str]]
     kinds_first: NotRequired[list[str]]
@@ -26442,6 +26447,7 @@ class SearchQueryBody(TypedDict, total=False):
     namespace: NotRequired[str]
     agent: NotRequired[str]
     query: Required[str]
+    phrase: NotRequired[Optional[str]]
     top_k: NotRequired[int]
     tags: NotRequired[list[str]]
     kinds_first: NotRequired[list[str]]

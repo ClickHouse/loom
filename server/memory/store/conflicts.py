@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any
 
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_and, scope_where
+from server.memory.domain.capture_review import CAPTURE_SQL
 from server.memory.domain.delete_marks import carried_trace
 from server.memory.store.rows import CAPTURE_ORIGIN_SQL
 
@@ -143,18 +144,24 @@ async def count_review(
     namespace: str,
     *,
     scope: ReadFilters,
+    visible_to: str | None = None,
     ch: _CHClient | None = None,
 ) -> tuple[int, int]:
     """The Review queue badge's numbers, live conflicted rows and pending proposals in
     the namespace, from one read under FINAL like the listings so a resolved pair or a
     decided proposal is not counted from a stale version — but without the value column,
-    which reads 33 MB per tick on a namespace of large values."""
+    which reads 33 MB per tick on a namespace of large values. `visible_to` leaves out
+    the captures another actor wrote, as `proposals._pending` does; None counts them."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "ns": namespace}
+    proposed = "status = 'proposed'"
+    if visible_to is not None:
+        proposed += f" AND (NOT {CAPTURE_SQL} OR actor = {{viewer:String}})"
+        params["viewer"] = visible_to
     rows = await ch.query_all(
         f"""
         SELECT countIf(status = 'conflicted') AS conflicted,
-               countIf(status = 'proposed') AS proposed
+               countIf({proposed}) AS proposed
         FROM loom.memory FINAL
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
           AND status IN ('conflicted', 'proposed')

@@ -217,7 +217,9 @@ as does a fact that only inherited a listing and cannot adopt.
 The decision is written as a new fact instead when the row was deleted, decided, pinned,
 attested or locked since the verifier read it, when the namespace's
 [review rule](./writing.md#the-review-rule) covers the capture's writer (or the rule
-cannot be read), and when the revision is refused or fails before its version is in. The
+cannot be read), when the capture is
+[held for its writer's review](#held-for-the-writers-review), and when the revision is
+refused or fails before its version is in. The
 revision is refused as a pipeline's is ([conflicts](conflicts-and-refusal.md)): next to
 another memory that would make it a duplicate, a merge, a refinement or a conflict, or
 with a pinned contradiction. Beside a peer that only the conflict resolver would judge, it
@@ -930,6 +932,40 @@ namespace-wide scope by a writer who is not a person finishes and serves nothing
 - **A typed record** (`record_schema`) is outside the rule: its memory row is stored as
   a proposal or skipped as above, and the record is written whenever the row is.
 
+### Held for the writer's review
+
+A session capture sent with `proposed` (it needs a `session_id`) waits for its writer's
+review in a namespace that is the caller's own
+([own](../../architecture/security.md#session-reach)): every fact it extracts is stored
+as a proposal, listed in `proposed[]`, and served by no read until its writer keeps it
+with `memory.proposal_decide`. Whether the namespace is the caller's own is read for the
+calling token when the request arrives, also for a deferred one, whose replay writes what
+was settled then. Elsewhere `proposed` is named in `ignored_args` and the facts are served
+as before.
+
+- **A fact over a key that holds an accepted fact** is not written and is listed in
+  `refused[]` with the verdict `review_required`, as under the review rule.
+- **A decision on a stored undecided memory** adopts nothing: it is written as a waiting
+  fact, so the stored memory is not revised before its writer keeps the decision.
+- **A text its writer dropped in review before** is not proposed again: it is listed in
+  `refused[]` with the verdict `rejected_before`, and `loom.memory_drops` counts it under
+  the stage `capture_review`. The newest row of the text decides: one reopened or kept
+  since is proposed again. When that history cannot be read the text is proposed again,
+  and the answer's degradations name `rejected_before_unchecked`.
+- **The same text again**, from a later session of the same identity, is folded into the
+  waiting row, as an exact repeat of a live row is. Nothing is written, so the row keeps
+  its `updated_at`, and the listing's `seen_count` grows by one.
+- **Raw turns.** The verbatim chunks of the session are written and searchable as usual,
+  but name no waiting memory as their parent, so a chunk hit never brings a waiting key
+  into an answer. Evidence links attach to a waiting fact as to any written one.
+- **Reads that ask for proposals** (`include_proposed` on `memory.search` and
+  `memory.list`) serve waiting session memories, as they serve every proposal. The
+  plugins, the session primer, `context.pack` and `loom_search` never ask.
+- **The listing.** `memory.proposals` with `mine` lists the session memories waiting for
+  the caller's review, and in a namespace that is not the caller's own a session memory is
+  listed and counted for its own writer only
+  ([proposals](./writing.md#proposals)).
+
 ## Operator extraction policy
 
 An org admin can say once what extraction never stores, for the whole org or for one
@@ -1155,36 +1191,40 @@ Field lists: [operations reference](../../reference/operations.md#memory),
 
 ### Request fields
 
-| Field                          | Effect                                                                                                                                      |
-| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `messages`                     | 1–400 turns: `role`, `content`, optional `timestamp` (anchors facts to the turn) and `name` (speaker).                                      |
-| `last_messages`                | Up to 20 earlier turns, shown for context and not re-extracted.                                                                             |
-| `observation_date`             | `YYYY-MM-DD` anchor for relative dates. Unset: `LOOM_MEMORY_EXTRACT_OBSERVATION_DATE_DEFAULT` (`request_time`, today UTC).                  |
-| `extra_tags`                   | Added to every extracted fact. `source:<client>` marks a coding capture.                                                                    |
-| `extraction_instructions`      | A prompt suffix (up to 4,096 characters). The [operator's policy](#operator-extraction-policy) outranks it.                                 |
-| `record_schema` + `memory_key` | Extract one typed record ([typed records](./writing.md#typed-records)). Never deferred by the allowlist.                                    |
-| `valid_at`                     | Fallback validity time for facts the extractor did not anchor; not taken by a fact that ended on or before it.                              |
-| `defer`                        | `true` queues instead of extracting inline; `false` extracts inline even for an agent on `LOOM_EXTRACTION_DEFER_AGENTS`.                    |
-| `agent_learnings`              | `false` stops filing the assistant's rules for this call ([above](#rules-the-assistant-states-about-itself)); only the setting turns it on. |
+| Field                          | Effect                                                                                                                                                                 |
+| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `messages`                     | 1–400 turns: `role`, `content`, optional `timestamp` (anchors facts to the turn) and `name` (speaker).                                                                 |
+| `last_messages`                | Up to 20 earlier turns, shown for context and not re-extracted.                                                                                                        |
+| `observation_date`             | `YYYY-MM-DD` anchor for relative dates. Unset: `LOOM_MEMORY_EXTRACT_OBSERVATION_DATE_DEFAULT` (`request_time`, today UTC).                                             |
+| `extra_tags`                   | Added to every extracted fact. `source:<client>` marks a coding capture.                                                                                               |
+| `extraction_instructions`      | A prompt suffix (up to 4,096 characters). The [operator's policy](#operator-extraction-policy) outranks it.                                                            |
+| `record_schema` + `memory_key` | Extract one typed record ([typed records](./writing.md#typed-records)). Never deferred by the allowlist.                                                               |
+| `valid_at`                     | Fallback validity time for facts the extractor did not anchor; not taken by a fact that ended on or before it.                                                         |
+| `defer`                        | `true` queues instead of extracting inline; `false` extracts inline even for an agent on `LOOM_EXTRACTION_DEFER_AGENTS`.                                               |
+| `agent_learnings`              | `false` stops filing the assistant's rules for this call ([above](#rules-the-assistant-states-about-itself)); only the setting turns it on.                            |
+| `proposed`                     | With a `session_id`: every fact waits for its writer's review, in a namespace that is the caller's own ([held for the writer's review](#held-for-the-writers-review)). |
 
 ### Response fields
 
 - `written[]`: key, version, `conflict_verdict`, `peers`.
 - `proposed[]`: the keys among `written[]` stored as a proposal
-  ([under the review rule](#under-the-review-rule)).
+  ([under the review rule](#under-the-review-rule),
+  [held for the writer's review](#held-for-the-writers-review)).
 - `refused[]`: the facts not written, each with its `memory_key` and `verdict`:
   `blacklisted`, `blacklist_unchecked`, `pinned`, `locked`, `rejected`, `forgotten` for
   a value that is, or contains, one its writer deleted
-  ([refusal](./conflicts-and-refusal.md#refusal-the-blacklist)), or `review_required`
-  for a key that holds an accepted fact ([under the review rule](#under-the-review-rule)).
+  ([refusal](./conflicts-and-refusal.md#refusal-the-blacklist)), `review_required`
+  for a key that holds an accepted fact ([under the review rule](#under-the-review-rule)),
+  or `rejected_before` for a text its writer dropped in review before
+  ([held for the writer's review](#held-for-the-writers-review)).
 - `tokens_in`, `tokens_out`, `cached_tokens_in`: cost attribution.
 - `segments`, `segmenter` (`whole` or `size`).
 - `forgotten`, `forgotten_keys`, `evidence_ids`.
 - `learning_candidates`: rules that wrote a new candidate or this session's support of one.
 - `adopted`: stored undecided memories this capture's user turns decided, each revised
   into a new version ([adoption](#a-users-decision-adopts-a-stored-idea)).
-- `ignored_args`: request fields not applied: unknown keys, and `agent_learnings=true`
-  while the setting is off.
+- `ignored_args`: request fields not applied: unknown keys, `agent_learnings=true`
+  while the setting is off, and `proposed` in a namespace that is not the caller's own.
 - `stage_ms`: wall time per stage (`step.<step_id>`, `bulk.<phase>`).
 - `observation_date_source`: `caller`, `request_time` or empty.
 - `stubbed_fields`: typed-record fields written as null after validation retries.
