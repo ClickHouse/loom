@@ -14,13 +14,14 @@
 
 Marks must be registered (`strict_markers`). An unknown mark fails collection.
 
-| Marker        | Meaning                                                           | Where it runs                |
-| ------------- | ----------------------------------------------------------------- | ---------------------------- |
-| none          | ordinary test of its directory's layer                            | the directory's job          |
-| `slow`        | takes more than a few seconds                                     | `integration`                |
-| `destructive` | stops merges, or drops or rewrites shared objects                 | a disposable ClickHouse only |
-| `provider`    | calls a real LLM or embedding provider                            | skips without its key        |
-| `recovery`    | kills, restarts or resumes a worker, saga or migration mid-flight | `integration`                |
+| Marker              | Meaning                                                               | Where it runs                                                              |
+| ------------------- | --------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| none                | ordinary test of its directory's layer                                | the directory's job                                                        |
+| `slow`              | takes more than a few seconds                                         | `integration`                                                              |
+| `destructive`       | stops merges, or drops or rewrites shared objects                     | a disposable ClickHouse only                                               |
+| `provider`          | calls a real LLM or embedding provider                                | skips without its key                                                      |
+| `recovery`          | kills, restarts or resumes a worker, saga or migration mid-flight     | `integration`                                                              |
+| `oldest_clickhouse` | an integration file whose behaviour depends on the ClickHouse release | `integration`, and `integration-oldest` on the oldest release Loom runs on |
 
 `pytest.mark.flaky` (rerunfailures) hides a flake instead of fixing it. The inventory lists every use as a smell.
 

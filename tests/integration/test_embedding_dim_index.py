@@ -24,10 +24,13 @@ import pytest
 
 from server.core.paths import MIGRATIONS_DIR
 
-pytestmark = pytest.mark.skipif(
-    not os.environ.get("LOOM_CH_HOST"),
-    reason="LOOM_CH_HOST not set — integration tests require a live CH",
-)
+pytestmark = [
+    pytest.mark.oldest_clickhouse,
+    pytest.mark.skipif(
+        not os.environ.get("LOOM_CH_HOST"),
+        reason="LOOM_CH_HOST not set — integration tests require a live CH",
+    ),
+]
 
 ROOT = Path(__file__).resolve().parents[2]
 FILE = "173_memory_embeddings_dim_index.sql"

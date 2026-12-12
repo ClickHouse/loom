@@ -29,6 +29,8 @@ from tests.unit.schema_ddl import view_select  # noqa: E402
 from tests.unit.test_chunk_two_stage import _stage2_row  # noqa: E402
 from tests.unit.test_memory_search_service import StubCH, _q  # noqa: E402
 
+pytestmark = pytest.mark.oldest_clickhouse
+
 
 def _cands_one_trip(*rows: tuple[str, int, float]) -> list[dict[str, Any]]:
     return [
