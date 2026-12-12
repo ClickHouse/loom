@@ -2389,9 +2389,10 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
   change that starts in the first column, so a change inside a method is
   named by its class and a change to module-level code below a function by
   that function; a file left dirty before the session that the session wrote
-  again names the definitions of both changes. A server that makes no model
-  call for a session capture (`LOOM_MEMORY_EXTRACT_SESSION_CAPTURES=false`)
-  states the fix record from them; a file with none (an untracked file, a
+  again names the definitions of both changes. A server whose extractor leaves
+  no fix record for the session, or that makes no model call for a session
+  capture (`LOOM_MEMORY_EXTRACT_SESSION_CAPTURES=false`), states the fix
+  record from them; a file with none (an untracked file, a
   language whose definitions git or that pattern does not name) is listed
   without. That is at most five git calls of at most a second each, made by
   the hook before it hands the request to the flusher. The
