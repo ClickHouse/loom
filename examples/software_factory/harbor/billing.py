@@ -185,6 +185,12 @@ def audit_provider_costs(protocol, entries, *, ledger_loader=None):
                     for row in rows
                 ):
                     raise ValueError("Native ledger scope differs")
+                # Every batch the capture barrier saw done bills one queue row; fewer
+                # rows understate the extraction, so the proof stays unknown.
+                if "session_ids" in binding and sum(map(extraction_row, rows)) < (
+                    result.get("captured_batches") or 0
+                ):
+                    raise ExtractionRowsMissing("extraction_rows_missing")
                 operations = [
                     row
                     for row in rows

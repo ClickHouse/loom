@@ -106,8 +106,9 @@ corrected on an earlier task of the series, and what Loom put in front of the ag
   its tasks, in one org per launch. Every attempt of a series uses one token subject,
   minted just before the attempt, so a later task can read the evidence turns an
   earlier one wrote while recording is off. An attempt is billed by its subject inside
-  its time window plus the extraction queue's rows for its session ids (those carry no
-  subject), read right after the attempt and before the runtime is removed. Loom arms
+  its time window, which ends when its trial returns so the harness's own reads stay
+  out, plus the extraction queue's rows for its session ids (those carry no subject),
+  read right after the attempt and before the runtime is removed. Loom arms
   get no code scope: a token names one org, and each task's code index lives in its
   own.
 - **Runtime.** The server keeps `background_workers` off; its memory loop also runs the

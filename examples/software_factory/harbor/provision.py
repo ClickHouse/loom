@@ -345,6 +345,33 @@ class Provisioner:
         )
         return event
 
+    def runtime_settings(self, alias):
+        """The runtime server's settings.json: auth on, real providers, local embeddings
+        and the gateway's headers; the corrections study also pins every model role."""
+        return {
+            "version": 1,
+            "settings": {
+                "background_workers": "off",
+                "auth_required": True,
+                "require_real_providers": True,
+                "llm_provider": "anthropic",
+                "embedding_model": "local:bge-small",
+                "embedding_provider": "local",
+                "ch_host": self.prefix + "-ch",
+                "ch_port": 8123,
+                "ch_database": "loom",
+                "storage_authority": "clickhouse",
+                "memory_code_links_settle_seconds": 10,
+                "inference_customer_header": "X-Factory-Org",
+                "inference_gateway_hosts": alias,
+                "inference_feature_header": "X-Factory-Feature",
+                "inference_identity_headers_json": json.dumps(
+                    {"X-Factory-Namespace": "{namespace}"}
+                ),
+                **(pinned_roles(native_model(self.source_root)) if self.corrections else {}),
+            },
+        }
+
     def _mint(self, org, roles, name, *, subject=None):
         """A token with exactly `roles`, saved as private/<name>.token. Its subject is
         sa:<name> unless one is given: a series' attempts share theirs."""
@@ -568,30 +595,7 @@ class Provisioner:
             "CLICKHOUSE_PASSWORD": ch_secret,
             "CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT": "1",
         }
-        settings = {
-            "version": 1,
-            "settings": {
-                "background_workers": "off",
-                "auth_required": True,
-                "require_real_providers": True,
-                "llm_provider": "anthropic",
-                "embedding_model": "local:bge-small",
-                "embedding_provider": "local",
-                "ch_host": self.prefix + "-ch",
-                "ch_port": 8123,
-                "ch_database": "loom",
-                "storage_authority": "clickhouse",
-                "memory_code_links_settle_seconds": 10,
-                "inference_customer_header": "X-Factory-Org",
-                "inference_gateway_hosts": alias,
-                "inference_feature_header": "X-Factory-Feature",
-                "inference_identity_headers_json": json.dumps(
-                    {"X-Factory-Namespace": "{namespace}"}
-                ),
-                **(pinned_roles(native_model(self.source_root)) if self.corrections else {}),
-            },
-        }
-        save(self.output / "runtime-config/settings.json", settings)
+        save(self.output / "runtime-config/settings.json", self.runtime_settings(alias))
         (self.output / "runtime-config/repos.env").write_text("")
         server_env = {
             "LOOM_CH_USER": "loom",
@@ -715,7 +719,6 @@ class Provisioner:
             "model_id": model["llm_model"],
             "source": "product-default",
         }
-
         self.runtime["embedding"] = {
             key: model[key]
             for key in ("provider", "embedding_model", "dimension", "source", "revision", "files")

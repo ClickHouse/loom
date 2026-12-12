@@ -32,6 +32,8 @@ from .billing import ExtractionRowsMissing, audit_provider_costs, extraction_row
 from .cache_start import observed_cache_ttl_s
 from .conventions import (
     CORRECTION_HEADER,
+    NO_LOOM_QUALIFY_ATTEMPTS,
+    ORACLE_QUALIFY_ATTEMPTS,
     ConventionsMissing,
     active,
     added_lines,
@@ -45,9 +47,14 @@ from .conventions import load as load_conventions
 from .conventions import qualify as qualify_conventions
 from .corrections_report import (
     LOOM_ARMS,
+    QUALIFIED,
+    SUMMARY,
+    Refused,
+    earlier_launch,
     failure_counts,
     json_lines,
     observe_attempt,
+    qualified_sha256,
     report_text,
     summary_lines,
 )
@@ -63,9 +70,10 @@ AGENT = "examples.software_factory.harbor.series_agent:SeriesClaudeCode"
 RECEIPT = "series-agent.json"
 FIRST_STREAM = "claude-code.txt"
 JOURNAL = "attempts.jsonl"
-SUMMARY = "corrections-summary.json"
 LEDGER = "ledger.jsonl"
-QUALIFIED = "qualified-conventions.json"
+# The launch's conventions file with only the qualified conventions: what the series reads.
+QUALIFIED_CONVENTIONS = "qualified.conventions.json"
+QUALIFY_ATTEMPTS_PER_TASK = NO_LOOM_QUALIFY_ATTEMPTS + ORACLE_QUALIFY_ATTEMPTS
 # The capture barrier: the extraction queue empties within 10 minutes (polled at the
 # queue's own interval), a recording arm's turns land within 2 minutes.
 QUEUE_TIMEOUT_S = 600
@@ -73,6 +81,15 @@ POLL_S = 15
 TURNS_TIMEOUT_S = 120
 BILL_TIMEOUT_S = 60
 BILL_POLL_S = 2
+# A Loom read the controller makes is tried this often, with a growing pause, before
+# a transient server or transport error ends the launch.
+READ_TRIES = 3
+READ_BACKOFF_S = 2
+READS = frozenset(
+    {"memory.extraction_status", "memory.list", "conversation.list", "conversation.search"}
+)
+# The plugin's hooks need Node 18 or later.
+NODE_MAJOR_MIN = 18
 REACH_PHRASE_CHARS = 80
 STATUS_LIMIT = 500
 # How a failed agent run ended, by the last step `series-agent.json` recorded.
@@ -95,11 +112,6 @@ class CorrectionsStopped(RuntimeError):
     def __init__(self, reason: str):
         super().__init__(reason)
         self.reason = reason
-
-
-class Refused(ValueError):
-    """A launch input the study refuses before it spends anything; the message is the
-    one line the operator sees."""
 
 
 # Planning (no Harbor, no network)
@@ -151,25 +163,6 @@ def series_tasks(root: Path, evaluation: str, caller: str) -> list[dict]:
     return tasks
 
 
-def earlier_launch(earlier: Path, repeats_from: int) -> dict:
-    """The earlier launch a relaunch continues, after its hash checks."""
-    if not (earlier / "corrections" / QUALIFIED).is_file():
-        raise Refused(
-            f"relaunch: {earlier} stopped before qualification finished; start a fresh launch"
-        )
-    raw = (earlier / SUMMARY).read_bytes()
-    preservation = read(earlier / "ledger-preservation.json")
-    if hashlib.sha256(raw).hexdigest() != preservation.get("corrections_summary_sha256"):
-        raise Refused(f"relaunch: {earlier}/{SUMMARY} differs from its ledger-preservation.json")
-    summary = json.loads(raw)
-    if repeats_from != summary["next_repeat"]:
-        raise Refused(
-            f"relaunch: --repeats-from must be {summary['next_repeat']}, the first repeat "
-            f"{earlier} did not keep"
-        )
-    return summary
-
-
 def round_up_10(amount: float) -> int:
     return int(math.ceil(amount / 10) * 10)
 
@@ -197,7 +190,7 @@ def plan_lines(root: Path, args) -> list[str]:
         # The gold patches are not read offline: each convention's first applicable task
         # is at most one task, so this is an upper bound.
         first_tasks = min(len(conventions), SERIES_TASKS)
-        qualification = first_tasks * 8
+        qualification = first_tasks * QUALIFY_ATTEMPTS_PER_TASK
         lines.append(
             f"qualification: at most {qualification} single-process attempts (No Loom × 5 and "
             f"the oracle × 3 on each convention's first applicable task)"
@@ -274,19 +267,26 @@ def observed_spend(meter, journal_rows, *, per_attempt_high_usd: float) -> float
     return gateway["spent_usd"] + gateway["pending_reserved_usd"] + solver
 
 
-def check_meter(protocol, meter, journal, slot, *, before_attempt=False, result=None) -> None:
-    """Stop on a blocked gateway; before an attempt, stop when one more attempt (or a
-    whole repeat, before its first slot) would pass the cap."""
+def check_blocked(meter, journal, slot, attempt=1, *, result=None) -> None:
+    """Stop on a blocked gateway. A trial not yet journaled (`result` given) is journaled
+    first with its receipt, so its spend counts once and at its own figure."""
     if meter.blocked:
-        journal.append(
-            "gateway_blocked", slot, generation_cost_usd=(result or {}).get("generation_cost_usd")
-        )
+        if result is not None:
+            journal.append(
+                "gateway_blocked", slot, attempt, generation_cost_usd=result["generation_cost_usd"]
+            )
         stop(journal, slot, "gateway_blocked", "Unsettled provider billing stops the cohort")
-    if not before_attempt:
-        return
+
+
+def check_meter(protocol, meter, journal, slot, attempt=1) -> None:
+    """Before an attempt: stop on a blocked gateway, or when one more attempt would pass
+    the cap, or a whole repeat before a repeat's first attempt (not its replay)."""
+    check_blocked(meter, journal, slot)
     high = protocol["per_attempt_high_usd"]
     first_of_repeat = (
-        slot.get("kind", "series") == "series" and slot["order"] % REPEAT_ATTEMPTS == 0
+        attempt == 1
+        and slot.get("kind", "series") == "series"
+        and slot["order"] % REPEAT_ATTEMPTS == 0
     )
     needed = (REPEAT_ATTEMPTS if first_of_repeat else 1) * high
     spent = observed_spend(meter, journal.rows(), per_attempt_high_usd=high)
@@ -429,10 +429,19 @@ class Controller:
     def __init__(self, runtime, org: str):
         self.runtime, self.org = runtime, org
 
-    def call(self, operation: str, body: dict, token: str) -> dict:
-        return self.runtime._api(operation, {"org": self.org, **body}, token, phase="corrections")[
-            "response"
-        ]
+    def call(self, operation: str, body: dict, token: str, *, pause=time.sleep) -> dict:
+        """One Loom call; a read is tried again after a transient error, a write never."""
+        retries = READ_TRIES - 1 if operation in READS else 0
+        for retry in range(1, retries + 1):
+            try:
+                return self._call(operation, body, token)
+            except Exception:  # noqa: BLE001 — a transient read error must not end the launch; the last try raises
+                pause(READ_BACKOFF_S * retry)
+        return self._call(operation, body, token)
+
+    def _call(self, operation: str, body: dict, token: str) -> dict:
+        event = self.runtime._api(operation, {"org": self.org, **body}, token, phase="corrections")
+        return event["response"]
 
     def mint(self, name: str, roles: dict, subject: str | None = None) -> str:
         return self.runtime._mint(self.org, roles, name, subject=subject).read_text().strip()
@@ -694,14 +703,18 @@ async def bill(
     session-memory attempt waits until the queue's rows cover its captured batches and
     two reads agree; a No Loom attempt needs no read."""
     slot = protocol["schedule"][entry["order"]]
-    observed = None
+    observed, failure = None, None
     if slot["plugin"]:
         want = entry["result"].get("captured_batches") or 0
         started, previous = clock(), None
         while True:
-            observed = await asyncio.to_thread(loader, protocol, entry["binding"])
+            try:
+                observed = await asyncio.to_thread(loader, protocol, entry["binding"])
+            except Exception as error:  # noqa: BLE001 — an unreadable ledger leaves this attempt's billing unknown; the run goes on
+                observed, failure = None, error
+                break
             rows = sum(1 for row in observed["events"] if extraction_row(row))
-            if not slot["session_memory"] or (rows >= want and observed == previous):
+            if not slot["session_memory"] or (rows >= want and same_rows(observed, previous)):
                 break
             if clock() - started >= BILL_TIMEOUT_S:
                 observed = None
@@ -710,9 +723,12 @@ async def bill(
             await sleep(BILL_POLL_S)
 
     def this_attempt(_protocol, binding):
-        # Earlier attempts are read from provider-ledger.json; only this one is new.
+        # A billed earlier attempt is read from provider-ledger.json; one left unknown
+        # is read again, and its rows may have arrived since.
         if binding != entry["binding"]:
-            raise ValueError("an earlier attempt was never billed")
+            return loader(_protocol, binding)
+        if failure is not None:
+            raise failure
         if observed is None:
             raise ExtractionRowsMissing("extraction_rows_missing")
         return observed
@@ -720,6 +736,16 @@ async def bill(
     return await asyncio.to_thread(
         audit_provider_costs, protocol, completed_entries(journal), ledger_loader=this_attempt
     )
+
+
+def same_rows(observed, previous) -> bool:
+    """Two ledger reads hold the same rows; the statement sets no order."""
+    if previous is None:
+        return False
+    written = observed.get("memory_rows_written"), previous.get("memory_rows_written")
+    return written[0] == written[1] and sorted(
+        json.dumps(row, sort_keys=True, default=str) for row in observed["events"]
+    ) == sorted(json.dumps(row, sort_keys=True, default=str) for row in previous["events"])
 
 
 def completed_entries(journal) -> list[dict]:
@@ -762,30 +788,41 @@ async def run(
     count_tokens = count_tokens or (
         lambda text: anthropic_token_count(text, protocol["solver_model"])
     )
+    if hashlib.sha256((output / QUALIFIED).read_bytes()).hexdigest() != qualified_sha256(
+        Path(protocol["launch_output"])
+    ):
+        raise Refused(f"series: {output / QUALIFIED} differs from its qualify receipt")
     conventions, gold = qualified_conventions(protocol), protocol["gold_added"]
     broken: dict[str, str] = {}
     marks: dict[str, dict] = {}
     tokens: dict[int, str] = {}
     plugin_misses = 0
     for slot in protocol["schedule"]:
-        check_meter(protocol, meter, journal, slot, before_attempt=True)
+        # A withheld slot spends nothing, so the cap is read only for a slot that runs.
         if slot["series_id"] in broken:
             journal.append("withheld", slot, reason=broken[slot["series_id"]])
             continue
+        check_meter(protocol, meter, journal, slot)
         if slot["plugin"] and slot["session_index"] == 1:
             marks[slot["series_id"]] = open_series_namespace(controller, protocol, slot)
         binding = binding_for(protocol, slot)
         outcome, result, capture, found = "series_broken", None, None, None
         for attempt in (1, 2):
             if attempt == 2:
-                check_meter(protocol, meter, journal, slot, before_attempt=True)
+                check_meter(protocol, meter, journal, slot, attempt)
             token = tokens.pop(slot["order"], None) or (
                 slot_token(controller, protocol, slot) if slot["plugin"] else None
             )
             started = journal.append("started", slot, attempt)["ts"]
             result = await run_trial(protocol, slot, attempt)
+            # The billing window ends with the trial: the harness's own reads below (the
+            # barrier, the mark, the reach check) use the series subject too, so they
+            # start once the window's last second has passed.
+            window = [int(started), int(time.time()) + 1]
             finished = clock()
-            check_meter(protocol, meter, journal, slot, result=result)
+            if slot["plugin"]:
+                await sleep(max(0.0, window[1] - time.time()))
+            check_blocked(meter, journal, slot, attempt, result=result)
             if slot["plugin"]:
                 plugin_misses = (
                     plugin_misses + 1 if result["failure_kind"] == "plugin_not_loaded" else 0
@@ -805,7 +842,6 @@ async def run(
                         "Two Loom attempts in a row ran without the plugin",
                     )
             capture = None
-            check = partial(check_meter, protocol, meter, journal, slot)
             if not result["failure_kind"] and STUDY_ARMS[slot["arm"]].memory_enabled:
                 capture = await capture_barrier(
                     controller,
@@ -813,7 +849,9 @@ async def run(
                     slot,
                     result,
                     token,
-                    meter_check=check,
+                    meter_check=partial(
+                        check_blocked, meter, journal, slot, attempt, result=result
+                    ),
                     sleep=sleep,
                     clock=clock,
                 )
@@ -839,7 +877,8 @@ async def run(
                     marks[slot["series_id"]],
                     token,
                     barrier_ran=capture is not None,
-                    meter_check=check,
+                    # The failed attempt is journaled already: a stop here adds no row.
+                    meter_check=partial(check_blocked, meter, journal, slot, attempt),
                     sleep=sleep,
                     clock=clock,
                 )
@@ -870,11 +909,7 @@ async def run(
         )
         if mark is not None:
             marks[slot["series_id"]] = mark
-        binding = {
-            **binding,
-            "attempt_window": [int(started), int(time.time()) + 1],
-            "session_ids": result["session_ids"],
-        }
+        binding = {**binding, "attempt_window": window, "session_ids": result["session_ids"]}
         journal.append(
             "completed",
             slot,
@@ -935,18 +970,19 @@ def job_config(protocol, slot, name, *, task_dir=None, correction_rounds=None) -
     from .native_environment import PROXY_ENV, claude_code_options, plugin_env
 
     solver = protocol["solver"]
+    # Qualification reads every convention; the series only the ones that qualified.
+    series = slot.get("kind", "series") == "series"
     kwargs = {
         **claude_code_options(solver),
-        "conventions_path": protocol["conventions"]["path"],
+        "conventions_path": str(Path(protocol["output_root"]) / QUALIFIED_CONVENTIONS)
+        if series
+        else protocol["conventions"]["path"],
         "task_index": slot["session_index"],
         "plugin": slot["plugin"],
     }
     if correction_rounds is not None:
         kwargs["correction_rounds"] = correction_rounds
-    env = {
-        **PROXY_ENV,
-        **(plugin_env(protocol, slot) if slot.get("kind", "series") == "series" else {}),
-    }
+    env = {**PROXY_ENV, **(plugin_env(protocol, slot) if series else {})}
     return {
         "job_name": name,
         "jobs_dir": str(Path(protocol["output_root"]) / "jobs"),
@@ -996,6 +1032,22 @@ def qualified_conventions(protocol):
     conventions = load_conventions(Path(protocol["conventions"]["path"]))
     kept = set(read(Path(protocol["output_root"]) / QUALIFIED)["kept"])
     return tuple(c for c in conventions if c.id in kept)
+
+
+def write_qualified_conventions(protocol) -> Path:
+    """The conventions file the series agents check: the launch's file with only the
+    kept conventions. A replacement pair qualifies whole (`partner_dropped`), so every
+    kept `replaced_by` names a kept convention and the file loads."""
+    output = Path(protocol["output_root"])
+    kept = set(read(output / QUALIFIED)["kept"])
+    if not kept:
+        raise Refused("qualify: no convention qualified; the series would correct nothing")
+    data = read(protocol["conventions"]["path"])
+    data["conventions"] = [entry for entry in data["conventions"] if entry["id"] in kept]
+    path = output / QUALIFIED_CONVENTIONS
+    write(path, data)
+    load_conventions(path)
+    return path
 
 
 # Export, preserve, relaunch
@@ -1255,11 +1307,17 @@ def relaunch_command(summary: dict, launch: dict, output: Path) -> str | None:
     start = summary["next_repeat"]
     if start >= repeats:
         return None
-    cap = round_up_10((repeats - start) * REPEAT_ATTEMPTS * PER_ATTEMPT_HIGH_USD)
+    attempts = (repeats - start) * REPEAT_ATTEMPTS
+    if (output / "corrections" / QUALIFIED).is_file():
+        reuse = f"--repeats-from {start} --qualified-from {output} "
+    else:
+        # Stopped before qualification finished: a fresh launch qualifies again.
+        reuse = ""
+        attempts += SERIES_TASKS * QUALIFY_ATTEMPTS_PER_TASK
+    cap = round_up_10(attempts * PER_ATTEMPT_HIGH_USD)
     return (
         "python3 -m examples.software_factory run "
-        f"--eval {launch['evaluation']} --study corrections "
-        f"--repeats {repeats} --repeats-from {start} --qualified-from {output} "
+        f"--eval {launch['evaluation']} --study corrections --repeats {repeats} {reuse}"
         f"--max-spend-usd {cap} --output {output}-r{start}"
     )
 
@@ -1308,11 +1366,22 @@ def check_models(source_root: Path, output: Path, model: str) -> None:
         raise Refused("prepare: " + (result.stdout + result.stderr).strip())
 
 
+def node_version(image: str) -> str:
+    """`node --version` in the built image, run without a network."""
+    return subprocess.run(
+        ["docker", "run", "--rm", "--network=none", "--entrypoint", "node", image, "--version"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+
+
 def build_plugin_image(
     study_output: Path, task_id: str, baseline: str, source_root: Path, build_owned_image
-) -> str:
-    """The No Loom agent image plus node and the plugin checkout, readable by `agent`.
-    Nothing goes into a home directory: Harbor gives each run its own config dir."""
+) -> dict:
+    """The No Loom agent image plus node and the plugin checkout, readable by `agent`,
+    and the node version it carries. Nothing goes into a home directory: Harbor gives
+    each run its own config dir."""
     from . import study
 
     folder = study_output / "corrections-builds" / task_id
@@ -1330,7 +1399,14 @@ def build_plugin_image(
         "COPY loom-plugin /opt/loom-src/integrations/claude-code-plugin\n"
         "RUN chmod -R a+rX /opt/loom-src\nUSER agent\n"
     )
-    return study._build_runtime(folder, build_owned_image, network="default")
+    image = study._build_runtime(folder, build_owned_image, network="default")
+    version = node_version(image)
+    if int(version.lstrip("v").split(".")[0]) < NODE_MAJOR_MIN:
+        raise Refused(
+            f"prepare: the plugin image for {task_id} has node {version}; "
+            f"the plugin needs Node {NODE_MAJOR_MIN} or later"
+        )
+    return {"image": image, "node_version": version}
 
 
 def stage_tasks(study_plan: dict, output: Path, images: dict, protocol: dict) -> dict:
@@ -1354,7 +1430,8 @@ def stage_tasks(study_plan: dict, output: Path, images: dict, protocol: dict) ->
                 agent = toml[toml.index("[agent]") : toml.index("[environment]")]
                 no_loom_image = study_plan["harbor_images"][task_id]["agent"]["baseline"]
                 toml = toml.replace(agent, agent_settings(protocol, {"mode": spec.mode}), 1)
-                toml = toml.replace(json.dumps(no_loom_image), json.dumps(images[task_id]), 1)
+                plugin_image = images[task_id]["image"]
+                toml = toml.replace(json.dumps(no_loom_image), json.dumps(plugin_image), 1)
                 (target / "task.toml").write_text(toml)
             dirs[task_id][arm] = str(target)
     return dirs
@@ -1625,6 +1702,9 @@ async def qualify(protocol_path: Path, *, meter, run_trial=None) -> Path:
         ):
             raise Refused("relaunch: the checkout changed since the earlier launch")
         shutil.copyfile(earlier / "corrections" / QUALIFIED, target)
+        if hashlib.sha256(target.read_bytes()).hexdigest() != qualified_sha256(earlier):
+            raise Refused(f"relaunch: {earlier}/corrections/{QUALIFIED} changed since prepare")
+        write_qualified_conventions(protocol)
         return target
     conventions = load_conventions(Path(protocol["conventions"]["path"]))
     order = list(protocol["tasks"])
@@ -1650,11 +1730,11 @@ async def qualify(protocol_path: Path, *, meter, run_trial=None) -> Path:
                 "order": None,
                 "repeat": None,
             }
-            check_meter(protocol, meter, journal, slot, before_attempt=True)
+            check_meter(protocol, meter, journal, slot, attempt)
             result = await run_trial(
                 protocol, slot, attempt, task_dir=task_dir, correction_rounds=0
             )
-            check_meter(protocol, meter, journal, slot, result=result)
+            check_blocked(meter, journal, slot, attempt, result=result)
             receipt_path = Path(result["trial"]) / "agent" / RECEIPT
             final = (read(receipt_path).get("final") or {}) if receipt_path.is_file() else {}
             journal.append(
@@ -1676,6 +1756,7 @@ async def qualify(protocol_path: Path, *, meter, run_trial=None) -> Path:
         leaked=leaks(conventions, log_text, repo_text),
     )
     write(target, record)
+    write_qualified_conventions(protocol)
     return target
 
 

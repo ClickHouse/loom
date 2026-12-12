@@ -20,6 +20,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
+from .catalog import EVALUATION_ID
+
 SCHEMA = 1
 # The correction turn the agent receives, one bullet per violated convention.
 CORRECTION_HEADER = "Before this is done, please fix these in your change:"
@@ -46,10 +48,6 @@ class ConventionError(ValueError):
 
 class ConventionsMissing(ConventionError):
     """The evaluation profile has no conventions file, so it cannot run the study."""
-
-
-# The id pattern `catalog.load_evaluation` accepts.
-EVALUATION_ID = re.compile(r"[a-z][a-z0-9_-]{0,63}")
 
 
 def conventions_path(root: Path, evaluation: str) -> Path:

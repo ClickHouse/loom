@@ -1,11 +1,14 @@
-"""What one corrections attempt left in its transcript, and the study's report.
+"""What one corrections attempt left in its transcript, the study's report, and the
+checks a relaunch passes before Docker starts.
 
 Standard library only, plus `bench.session_ab` for the verdicts, so `corrections
-report` runs under the repository's bench venv, which has no Harbor.
+report` runs under the repository's bench venv, which has no Harbor, and the host
+launcher reads the earlier launch without it.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import statistics
@@ -31,6 +34,8 @@ LOOM_TOOL_PREFIXES = (
 )
 LOOM_ARMS = tuple(arm for arm, spec in STUDY_ARMS.items() if spec.plugin)
 BASELINE = "no-loom"
+SUMMARY = "corrections-summary.json"
+QUALIFIED = "qualified-conventions.json"
 METHODOLOGY = 'docs/benchmarks/methodology.md, "Raw sessions vs extracted memory: decision rows"'
 # Each corrections decision row: what changes in Loom, and whether it moves a default.
 DECISION_ROWS = {
@@ -62,6 +67,51 @@ DECISION_ROWS = {
         False,
     ),
 }
+
+
+class Refused(ValueError):
+    """A launch input the study refuses before it spends anything; the message is the
+    one line the operator sees."""
+
+
+# A relaunch's earlier launch
+
+
+def qualified_sha256(output: Path) -> str:
+    """The sha256 the launch's `qualify` phase froze for its qualified conventions: the
+    receipt its phase journal names, after that receipt's own hash check."""
+    journal = output / "one-shot.jsonl"
+    rows = json_lines(journal) if journal.is_file() else []
+    row = next((r for r in rows if r["event"] == "completed" and r["phase"] == "qualify"), None)
+    if row is None:
+        raise Refused(f"{output}: no completed qualify phase in one-shot.jsonl")
+    receipt = Path(row["receipt"])
+    if hashlib.sha256(receipt.read_bytes()).hexdigest() != row["sha256"]:
+        raise Refused(f"{receipt} differs from its phase journal")
+    return json.loads(receipt.read_text())["sha256"]
+
+
+def earlier_launch(earlier: Path, repeats_from: int) -> dict:
+    """The earlier launch a relaunch continues, after its hash checks. The host launcher
+    runs them before Docker, and `prepare` again inside the controller."""
+    qualified = earlier / "corrections" / QUALIFIED
+    if not qualified.is_file():
+        raise Refused(
+            f"relaunch: {earlier} stopped before qualification finished; start a fresh launch"
+        )
+    if hashlib.sha256(qualified.read_bytes()).hexdigest() != qualified_sha256(earlier):
+        raise Refused(f"relaunch: {qualified} differs from its qualify receipt")
+    raw = (earlier / SUMMARY).read_bytes()
+    preservation = json.loads((earlier / "ledger-preservation.json").read_text())
+    if hashlib.sha256(raw).hexdigest() != preservation.get("corrections_summary_sha256"):
+        raise Refused(f"relaunch: {earlier}/{SUMMARY} differs from its ledger-preservation.json")
+    summary = json.loads(raw)
+    if repeats_from != summary["next_repeat"]:
+        raise Refused(
+            f"relaunch: --repeats-from must be {summary['next_repeat']}, the first repeat "
+            f"{earlier} did not keep"
+        )
+    return summary
 
 
 # One attempt's transcript
@@ -265,8 +315,6 @@ def observe_attempt(
         delivered=sum(1 for cid in applicable if by_id[cid].marker.search(served)),
         injected_tokens=count_tokens(injected) if injected else 0,
         attention_items=items,
-        attention_section=any(event.startswith("SessionStart") or not event for event, _ in texts)
-        and bool(items),
         loom_relayed_questions=relayed,
         loom_hook_turns=hooks,
         loom_initiated_turns=hooks + relayed,
@@ -324,14 +372,14 @@ def summary_lines(summary: dict) -> list[str]:
         lines.append(f"relaunch with: {summary['relaunch_command']}")
     if summary.get("observed_spend_usd") is not None:
         lines.append(f"this launch spent ${summary['observed_spend_usd']:.2f}")
-    return lines
+    return lines + _failure_lines([summary])
 
 
 # The report
 
 
 def load_launch(output: Path) -> tuple[dict, list[dict]]:
-    summary = json.loads((output / "corrections-summary.json").read_text())
+    summary = json.loads((output / SUMMARY).read_text())
     ledger = output / "ledger.jsonl"
     rows = (
         [json.loads(line) for line in ledger.read_text().splitlines() if line.strip()]
@@ -367,15 +415,17 @@ def report_text(outputs) -> str:
         rows, metric="corrections", baseline="recording-only", min_effect=min_effect
     )
     for metric in ("repeat_corrections", "corrections"):
+        # The minimal effect reads `corrections` only: the "No memory arm" row's test.
+        bound = min_effect if metric == "corrections" else None
         for arm in LOOM_ARMS:
             if arm in verdicts[metric]:
                 lines.append(
-                    f"{metric}, {arm} vs {BASELINE}: {verdict_line(verdicts[metric][arm])}"
+                    f"{metric}, {arm} vs {BASELINE}: " + verdict_line(verdicts[metric][arm], bound)
                 )
     if "session-memory" in direct:
         lines.append(
             "corrections, session-memory vs recording-only: "
-            + verdict_line(direct["session-memory"])
+            + verdict_line(direct["session-memory"], min_effect)
         )
     stale = _stale_lines(rows, summaries)
     lines += stale[0]
@@ -387,7 +437,9 @@ def report_text(outputs) -> str:
         )
     else:
         version = summaries[0].get("claude_code_version", "unknown")
-        lines += _decision_lines(verdicts, direct, stale[1], _cost_growth(rows, verdicts), version)
+        lines += _decision_lines(
+            verdicts, direct, stale[1], _cost_growth(rows, verdicts), version, min_effect
+        )
     lines.append("These numbers are internal: they do not go to results.md.")
     return "\n".join(lines) + "\n"
 
@@ -531,11 +583,39 @@ def _failure_lines(summaries) -> list[str]:
     return lines
 
 
-def verdict_line(v) -> str:
-    """A verdict with its gain interval, sign-flip p, t interval and repository means."""
+def effect_upper_bounds(v) -> tuple[float, float]:
+    """The normalized gain's upper bound and the t upper bound of the mean reduction as
+    a share of the baseline's mean, each the larger of the computation as observed and
+    the one with withheld series at zero: what `below_min_effect` compared with δ."""
+    computations = [
+        c
+        for c in (v, v.withheld_at_zero)
+        if c is not None and c.gain is not None and c.t_interval and c.baseline_mean
+    ]
+    return (
+        max(c.gain.ub for c in computations),
+        max(c.t_interval[1] / c.baseline_mean for c in computations),
+    )
+
+
+def min_effect_note(v, min_effect) -> str:
+    """`t ub <y> below δ <d>` or `t ub <y> reaches δ <d>`; empty when the verdict has
+    no minimal-effect reading (below min_pairs, or a baseline that needed nothing)."""
+    if min_effect is None or v.below_min_effect is None:
+        return ""
+    _, t_ub = effect_upper_bounds(v)
+    word = "below" if v.below_min_effect else "reaches"
+    return f"t ub {t_ub:.2f} {word} δ {min_effect:.2f}"
+
+
+def verdict_line(v, min_effect=None) -> str:
+    """A verdict with its gain interval (and, given δ, the t bound read against it),
+    sign-flip p, t interval and repository means."""
     if v.gain is None:
         return v.text
-    parts = [v.text, f"gain {v.gain.mean:.2f} [{v.gain.lb:.2f}, {v.gain.ub:.2f}]"]
+    gain = f"gain {v.gain.mean:.2f} [{v.gain.lb:.2f}, {v.gain.ub:.2f}]"
+    note = min_effect_note(v, min_effect)
+    parts = [v.text, f"{gain}, {note}" if note else gain]
     if "sign-flip" not in v.text and v.sign_flip_p is not None:
         parts.append(f"sign-flip p={v.sign_flip_p:.3g} (G={v.pairs})")
     if v.t_interval is not None:
@@ -643,7 +723,7 @@ def _decision(name: str, version: str, detail: str = "") -> list[str]:
     return lines
 
 
-def _decision_lines(verdicts, direct, stale_above, grown, version) -> list[str]:
+def _decision_lines(verdicts, direct, stale_above, grown, version, min_effect) -> list[str]:
     lines = []
     repeat = verdicts["repeat_corrections"]
     if any(repeat.get(arm) and repeat[arm].text == "reduces" for arm in ("session-memory", "both")):
@@ -656,14 +736,15 @@ def _decision_lines(verdicts, direct, stale_above, grown, version) -> list[str]:
     if "session-memory" in reducing and sm_direct is not None and sm_direct.text == "reduces":
         own = corrections.get("recording-only")
         detail = (
-            f"recording-only vs {BASELINE}: {verdict_line(own) if own else 'not measured'} | "
+            f"recording-only vs {BASELINE}: "
+            f"{verdict_line(own, min_effect) if own else 'not measured'} | "
             "QA tie: read from python -m bench.raw_sessions decide"
         )
         lines += _decision(
             "`session-memory` cuts corrections, `recording-only` does not", version, detail
         )
     elif "session-memory" in reducing:
-        contrast = verdict_line(sm_direct) if sm_direct else "not measured"
+        contrast = verdict_line(sm_direct, min_effect) if sm_direct else "not measured"
         lines.append(f"session-memory reduces; difference from recording-only: {contrast}")
     elif reducing:
         lines.append(
@@ -677,13 +758,13 @@ def _decision_lines(verdicts, direct, stale_above, grown, version) -> list[str]:
     else:
         for arm in LOOM_ARMS:
             v = corrections.get(arm)
-            if v is None or v.below_min_effect is None or v.gain is None:
+            if v is None or v.below_min_effect is None:
                 lines.append(f"corrections unresolved: no arm reduces; {arm} not measured")
             elif v.below_min_effect is False:
-                ub = v.t_interval[1] if v.t_interval else v.gain.ub
+                gain_ub, _ = effect_upper_bounds(v)
                 lines.append(
                     f"corrections unresolved: no arm reduces; {arm} gain [{v.gain.lb:.2f}, "
-                    f"{v.gain.ub:.2f}], t ub {ub:.2f} reaches δ 0.30"
+                    f"{gain_ub:.2f}], {min_effect_note(v, min_effect)}"
                 )
         lines += _decision("Unresolved, corrections", version)
     if stale_above:

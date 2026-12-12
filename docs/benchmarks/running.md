@@ -862,14 +862,16 @@ The committed runs are in [results](./results.md#source-worker-copies).
 The study spends real provider money and runs for days, so each paid stage needs the
 owner's yes; its numbers are internal and never go to [results](./results.md). The host
 needs Docker and the Harbor launcher's setup
-([example](../../examples/software_factory/README.md)). Only the flask profile has a
-conventions file (`examples/software_factory/evals/flask/conventions.json`), and the
-corrections decision rows need two repositories. Until a second profile exists the
-study is descriptive: it informs no default, and `corrections report` prints `single
-repository: descriptive only; a second repository profile is needed before any decision
-row` in place of the decision rows. Another `--eval` is refused before Docker with
-`launch: evals/<eval>/conventions.json not found; the corrections study needs a profile
-with conventions (flask has one)`.
+([example](../../examples/software_factory/README.md)). The study needs a profile with a
+conventions file. The flask profile gets
+`examples/software_factory/evals/flask/conventions.json` with its eight-task change;
+until then `corrections plan` and the launch refuse flask like any profile without one,
+before Docker, with `launch: evals/<eval>/conventions.json not found; the corrections
+study needs a profile with conventions (flask has one)`. The corrections decision rows
+need two repositories. Until a second profile exists the study is descriptive: it
+informs no default, and `corrections report` prints `single repository: descriptive
+only; a second repository profile is needed before any decision row` in place of the
+decision rows.
 
 1. Print the pilot's attempts and spend:
 

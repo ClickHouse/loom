@@ -205,9 +205,11 @@ PYTHONPATH=$PWD .venv/bin/python -m examples.software_factory.harbor.corrections
   replay would read its own earlier work.
 - **Stops.** A corrections launch never resumes (`launch.py resume` prints its relaunch
   lines and exits 2). A stop (`gateway_blocked`, `spend_cap`, `reach`,
-  `plugin_not_loaded`, a crash or Ctrl-C) keeps whole finished repeats only, prints
-  `stopped: <reason>; kept repeats <a>–<b>, next repeat <n>` and the full relaunch
-  command, and the controller exits 3.
+  `plugin_not_loaded`) keeps whole finished repeats only, prints
+  `stopped: <reason>; kept repeats <a>–<b>, next repeat <n>`, the full relaunch command
+  and the failure rate per arm, and the controller exits 3. A crash or Ctrl-C exports
+  the same way and the controller exits 1. A launch that stopped before qualification
+  finished prints a fresh launch command.
 - **Report.** `corrections plan` and `corrections report` run under the repository's
   bench venv, without Harbor. With one repository the report is descriptive only: a
   `single repository` line replaces the decision rows. The numbers are internal and do

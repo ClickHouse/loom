@@ -19,11 +19,11 @@ from dataclasses import asdict
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
-from .arms import PRIMARY
+from .arms import PRIMARY, SERIES_REPEATS
 from .build_recipe import PYTHON_IMAGE, native_recipe
 from .catalog import load_evaluation
 from .conventions import ConventionsMissing, conventions_path
-from .corrections_report import summary_lines
+from .corrections_report import Refused, earlier_launch, summary_lines
 from .host_tunnel import HostTunnel
 from .native_environment import MCP_SCHEMA_PROFILES, claude_code_options
 from .project_guidance import guidance
@@ -416,13 +416,13 @@ def container_args(record, action, name):
             raise LaunchError("Worktree Git metadata has no containing object store")
         if not common.is_relative_to(Path(root)):
             paths.append(str(common))
+    if record.get("qualified_from"):
+        # A relaunch reads the earlier launch's qualified conventions and summary.
+        paths.append(record["qualified_from"])
     for path in paths:
         if "," in path:
             raise LaunchError("Docker bind paths must not contain commas")
         args.extend(["--mount", f"type=bind,src={path},dst={path},readonly"])
-    if record.get("qualified_from"):
-        # A relaunch reads the earlier launch's qualified conventions and summary.
-        paths.append(record["qualified_from"])
     if "," in output:
         raise LaunchError("Docker bind paths must not contain commas")
     args.extend(
@@ -569,10 +569,20 @@ def execute(
 ):
     if amount is not None:
         raise LaunchError("Native coding evaluations run without a spending cap")
+    if study != "corrections" and any(
+        (corrections or {}).get(key, default) != default
+        for key, default in CORRECTIONS_DEFAULTS.items()
+    ):
+        raise LaunchError(
+            "--max-spend-usd, --repeats, --repeats-from and --qualified-from apply to "
+            "--study corrections"
+        )
+    docker = docker or Docker()
     if study == "corrections" and action == "run":
         conventions_path(Path(root), evaluation)
-        corrections = corrections_options(corrections or {}, pilot_task, docker)
-    docker = docker or Docker()
+        corrections = corrections_options(
+            corrections or {}, pilot_task, docker, disable_prompt_caching
+        )
     requested = Path(output).absolute()
     if requested.is_symlink():
         raise LaunchError("Output must not be a symlink")
@@ -772,22 +782,37 @@ def _execute(
     return result
 
 
-def corrections_options(options, pilot_task, docker):
-    """The corrections study's launch values, refused before Docker when unusable."""
+# The corrections study's launch values when no flag names them.
+CORRECTIONS_DEFAULTS = {
+    "max_spend_usd": None,
+    "repeats": SERIES_REPEATS,
+    "repeats_from": 0,
+    "qualified_from": None,
+}
+
+
+def corrections_options(options, pilot_task, docker, disable_prompt_caching=False):
+    """The corrections study's launch values, refused before Docker when unusable. A
+    relaunch's earlier output passes the same checks `prepare` repeats."""
     if pilot_task is not None:
         raise LaunchError("The corrections study runs its own pilot with --repeats 1")
-    if isinstance(docker, Docker) and os.environ.get(MANIFEST_ENV):
+    if disable_prompt_caching or (isinstance(docker, Docker) and os.environ.get(MANIFEST_ENV)):
         raise LaunchError("The corrections study isolates the prompt cache by expiry waits")
     if options.get("max_spend_usd") is None:
         raise LaunchError("The corrections study needs --max-spend-usd")
-    repeats, repeats_from = options.get("repeats", 5), options.get("repeats_from", 0)
+    repeats = options.get("repeats", SERIES_REPEATS)
+    repeats_from = options.get("repeats_from", 0)
     earlier = options.get("qualified_from")
     if not 0 <= repeats_from < repeats:
         raise LaunchError("--repeats-from must be below --repeats")
-    if bool(earlier) != (repeats_from > 0):
-        raise LaunchError("A relaunch names both --repeats-from and --qualified-from")
+    if repeats_from > 0 and not earlier:
+        raise LaunchError("A relaunch from a later repeat names --qualified-from")
     if earlier:
         earlier = str(Path(earlier).resolve(strict=True))
+        try:
+            earlier_launch(Path(earlier), repeats_from)
+        except Refused as error:
+            raise LaunchError(str(error)) from None
     return {
         "max_spend_usd": options["max_spend_usd"],
         "repeats": repeats,
@@ -815,7 +840,9 @@ def main(argv=None):
             child.add_argument(
                 "--max-spend-usd", type=budget, help="Corrections: stop between attempts"
             )
-            child.add_argument("--repeats", type=int, default=5, help="Corrections: repeats to run")
+            child.add_argument(
+                "--repeats", type=int, default=SERIES_REPEATS, help="Corrections: repeats to run"
+            )
             child.add_argument("--repeats-from", type=int, default=0, help="Corrections relaunch")
             child.add_argument("--qualified-from", help="Corrections relaunch: the earlier output")
             run = child
@@ -875,10 +902,7 @@ def main(argv=None):
             disable_prompt_caching=getattr(args, "disable_prompt_caching", False),
             study=getattr(args, "study", "primary"),
             corrections={
-                "max_spend_usd": getattr(args, "max_spend_usd", None),
-                "repeats": getattr(args, "repeats", 5),
-                "repeats_from": getattr(args, "repeats_from", 0),
-                "qualified_from": getattr(args, "qualified_from", None),
+                key: getattr(args, key, default) for key, default in CORRECTIONS_DEFAULTS.items()
             },
         )
     except ConventionsMissing as error:

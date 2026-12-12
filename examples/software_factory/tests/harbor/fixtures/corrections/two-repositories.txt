@@ -51,10 +51,10 @@ failures: Loom arms pooled 240 attempts, 1 failed (resume 1) = 0.4% → about 3%
 repeat_corrections, session-memory vs no-loom: reduces | gain 0.80 [0.68, 0.90] | sign-flip p=0.000977 (G=10) | t [5.1, 9.7] | flask 9.4, second 5.4
 repeat_corrections, recording-only vs no-loom: unresolved: gain lb -0.13 ≤ 0 | gain 0.14 [-0.13, 0.37] | sign-flip p=0.199 (G=10) | t [-1.5, 4.1] | flask 2.8, second -0.2
 repeat_corrections, both vs no-loom: reduces | gain 0.79 [0.72, 0.86] | sign-flip p=0.000977 (G=10) | t [5.6, 9.0] | flask 8.4, second 6.2
-corrections, session-memory vs no-loom: reduces | gain 0.50 [0.37, 0.61] | sign-flip p=0.000977 (G=10) | t [3.2, 6.8] | flask 6.2, second 3.8
-corrections, recording-only vs no-loom: unresolved: gain lb -0.13 ≤ 0 | gain 0.07 [-0.13, 0.23] | sign-flip p=0.271 (G=10) | t [-1.5, 2.9] | flask 1.4, second 0.0
-corrections, both vs no-loom: reduces | gain 0.51 [0.42, 0.60] | sign-flip p=0.000977 (G=10) | t [3.8, 6.6] | flask 6.0, second 4.4
-corrections, session-memory vs recording-only: reduces | gain 0.46 [0.36, 0.55] | sign-flip p=0.000977 (G=10) | t [2.7, 5.9] | flask 4.8, second 3.8
+corrections, session-memory vs no-loom: reduces | gain 0.50 [0.37, 0.61], t ub 0.67 reaches δ 0.30 | sign-flip p=0.000977 (G=10) | t [3.2, 6.8] | flask 6.2, second 3.8
+corrections, recording-only vs no-loom: unresolved: gain lb -0.13 ≤ 0 | gain 0.07 [-0.13, 0.23], t ub 0.29 below δ 0.30 | sign-flip p=0.271 (G=10) | t [-1.5, 2.9] | flask 1.4, second 0.0
+corrections, both vs no-loom: reduces | gain 0.51 [0.42, 0.60], t ub 0.65 reaches δ 0.30 | sign-flip p=0.000977 (G=10) | t [3.8, 6.6] | flask 6.0, second 4.4
+corrections, session-memory vs recording-only: reduces | gain 0.46 [0.36, 0.55], t ub 0.63 reaches δ 0.30 | sign-flip p=0.000977 (G=10) | t [2.7, 5.9] | flask 4.8, second 3.8
 stale-rule: session-memory 4 vs no-loom 6 over 10 tasks (sign-flip p=0.94) → stale-rule corrections at the No Loom floor
 stale-rule: recording-only 5 vs no-loom 6 over 10 tasks (sign-flip p=0.81) → stale-rule corrections at the No Loom floor
 stale-rule: both 7 vs no-loom 6 over 10 tasks (sign-flip p=0.5) → stale-rule corrections above the No Loom floor
@@ -63,7 +63,7 @@ decision row: Memory cuts repeat corrections (docs/benchmarks/methodology.md, "R
   what changes: Corrections become the headline coding metric beside cost and time, and the capture defaults that won stay.
   surface measured: Claude Code 2.1.326; Codex not measured
 decision row: `session-memory` cuts corrections, `recording-only` does not (docs/benchmarks/methodology.md, "Raw sessions vs extracted memory: decision rows")
-  recording-only vs no-loom: unresolved: gain lb -0.13 ≤ 0 | gain 0.07 [-0.13, 0.23] | sign-flip p=0.271 (G=10) | t [-1.5, 2.9] | flask 1.4, second 0.0 | QA tie: read from python -m bench.raw_sessions decide
+  recording-only vs no-loom: unresolved: gain lb -0.13 ≤ 0 | gain 0.07 [-0.13, 0.23], t ub 0.29 below δ 0.30 | sign-flip p=0.271 (G=10) | t [-1.5, 2.9] | flask 1.4, second 0.0 | QA tie: read from python -m bench.raw_sessions decide
   what changes: Extraction earns its cost by serving rules proactively, and plugin extraction narrows to standing rules and decisions.
   surface measured: Claude Code 2.1.326; Codex not measured
 decision row: Stale-rule corrections > 0 (docs/benchmarks/methodology.md, "Raw sessions vs extracted memory: decision rows")
