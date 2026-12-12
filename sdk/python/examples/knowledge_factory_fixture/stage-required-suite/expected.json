@@ -1,8 +1,6 @@
 {
   "result": {
-    "stages_selected": [
-      "required-suite"
-    ],
+    "stages_selected": ["required-suite"],
     "stages": [
       {
         "stage": "required-suite",
