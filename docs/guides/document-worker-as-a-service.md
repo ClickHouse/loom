@@ -138,14 +138,32 @@ accounts, each with its own assignments. A subject is offered 2,000 sources at m
   An upload with more than 32 tags, a tag over 64 characters or a tag that starts with
   `source:`, `source-id:` or `source-kind:` is refused: the document is counted
   `failed`, and the turn goes on.
-- A document on the source's exclusion list is not stored. The worker needs no change
-  and no restart: it still reads the document when a listing names it, Loom answers the
-  upload `unchanged` and writes nothing, and the turn counts it `unchanged` and goes on.
+- A new revision of a document whose title, text and tags did not change costs one
+  fetch and one document row. Loom embeds nothing, writes no chunk and retires no
+  version: the copy takes the upload's revision and link, keeps the date its text last
+  changed, and the turn counts the document `unchanged`. An edit to spacing, line
+  breaks or compatibility characters alone is a change of text: the copy is stored
+  again whole, with the text as the source has it. The next turn finds the revision on
+  the copy and does not fetch the document. A deploy that changes every revision of a
+  site and no text therefore costs one row a page.
+- A document on the source's exclusion list is not stored and costs no fetch. Each
+  claimed turn names the listed documents, and the worker drops them from the listing:
+  one is not read, not uploaded, in none of the turn's counts and takes none of
+  `documents_per_turn`. The worker keeps no list, so a change holds from the source's
+  next turn with no restart. A worker that does not read the claim's list still reads
+  the document when a listing names it: Loom answers the upload `unchanged` and writes
+  nothing, and the turn counts it `unchanged` and goes on.
   `loom knowledge source exclude` puts a document on the list and takes it off
   ([excluding a document of a source](../features/knowledge.md#excluding-a-document-of-a-source)).
+- A full turn whose listing no longer names more than a tenth of the source's copies
+  (`LOOM_KNOWLEDGE_SOURCE_ABSENT_SHARE_MAX`) retires none of them: Loom answers the
+  commit with the number it held, and the worker reports no further absent document in
+  that turn. The turn still ends `ok`, and its uploads go on
+  ([a held retirement](#a-held-retirement)).
 - Upgrade Loom before the worker. A Loom one release behind the worker ignores an
   upload's `tags`, so a copy written through it carries its source's three tags alone
-  until the document's next revision is uploaded.
+  until the document's next revision is uploaded. It also holds no retirement: a turn
+  through it retires every copy the listing no longer names.
 - `SIGTERM` stops the process. A request to Loom in flight is awaited to its answer and
   none is sent after it; a wait a rate limit asked for ends at once. A turn that is
   reading its upstream goes on until its next request to Loom, within the turn's lease,
@@ -195,6 +213,43 @@ token Loom does not accept, such as one that expired, `UNAVAILABLE` when Loom ca
 reached or the token file cannot be read, and `UNREADABLE` for an answer that is not
 Loom's, such as a proxy's error page. Any other code is the error code Loom answered
 the claim with.
+
+### A held retirement
+
+A listing that comes back short, as after a filter changed at the upstream or the
+account lost a section, would retire every copy it no longer names. Loom holds that
+retirement when it is more than a tenth of a source of 20 copies or more: the source
+stays `ok`, every copy is still served, and its `sync` shows the count.
+
+```bash
+loom knowledge source list --namespace team-docs
+```
+
+```text
+HELD handbook: 500 of 1000 documents are no longer listed and were not retired. Check the source, then accept the loss: loom knowledge source sync-now --namespace team-docs --name handbook --accept-absent
+```
+
+The line is printed on standard error, beside the JSON answer, whose entry carries
+`sync.absent_held` (500), `sync.copies` (1000) and `sync.last_full_at`, when the last
+full listing completed.
+
+1. Check the upstream: the profile's filter, the credential's reach, the section the
+   documents were in. When the listing recovers, the next full turn clears the count
+   and nothing is retired. A count that clears after a listing that took more than one
+   turn says nothing yet: read it again after the next full turn.
+2. When the documents did leave the source, accept the loss as the subject that assigned
+   the source, or as a platform admin:
+
+   ```bash
+   loom knowledge source sync-now --namespace team-docs --name handbook --accept-absent
+   ```
+
+   The worker's next turn is full and retires every copy its listing no longer names.
+   The acceptance holds for that one turn.
+
+`LOOM_KNOWLEDGE_SOURCE_ABSENT_SHARE_MAX` sets the share for the deployment, between 0
+and 1; at 1 no retirement is held
+([configuration](../reference/configuration.md)).
 
 ## A public documentation site from its sitemap
 

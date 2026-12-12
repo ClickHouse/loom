@@ -1014,12 +1014,14 @@ async def _pack_decisions_from_hits(
     keys = [str(h.memory_key) for h in decision_hits]
     records: dict[str, dict[str, Any]] = {}
     # The records are read by key alone, across users: a bounded read keeps the hit's excerpt.
-    narrowed = request_scope().narrowed
+    # So does a `reviewed_only` pack: a record read by key may be another writer's row, or
+    # may have changed after the review, and the hit's text is what the review covers.
+    by_key = not request_scope().narrowed and not input.reviewed_only
     try:
         from server.core.ch import get_client
         from server.memory.app.decision import _decision_records
 
-        if not narrowed:
+        if by_key:
             records = await _decision_records(get_client(), input.org, input.namespace, keys)
     except Exception as e:  # noqa: BLE001 — the excerpt is the fallback
         degradations.partial("context.pack", "decision_records_unread", e)
@@ -1204,8 +1206,10 @@ async def _pack_memories(st: _PackState) -> None:
     if not input.query:
         # Zero-query startup pack: opinionated pins+recency recall so a
         # session bootstrap gets useful memories without a paid search.
-        # Other modes stay query-driven (no query → no memories section).
-        if input.mode == "startup":
+        # Other modes stay query-driven (no query → no memories section). The recall is
+        # a listing, which no review check filters: a `reviewed_only` pack leaves the
+        # section out and names it (`_name_left_out`).
+        if input.mode == "startup" and not input.reviewed_only:
             await _pack_startup_recall(st)
         return
     from server.memory.app.search import handle_memory_search
@@ -1242,8 +1246,10 @@ async def _pack_memories(st: _PackState) -> None:
             if input.mode == "startup"
             else "balanced"
         ),
-        include_top_n_unmatched=20 if input.include_chunks else 0,
+        # The review check serves no chunk, so a `reviewed_only` pack asks for none.
+        include_top_n_unmatched=20 if input.include_chunks and not input.reviewed_only else 0,
         include_tags=True,
+        reviewed_only=input.reviewed_only,
         # Unset, the search follows the deployment's default scope.
         namespace_scope="taken_up" if others else None,
     )
@@ -1643,12 +1649,13 @@ async def _sections_by(
         await asyncio.gather(*tasks.values(), return_exceptions=True)
 
 
-async def _gather_sections(
-    st: _PackState, request: SearchRequest | None, plan: ReadPlan, until: float | None = None
-) -> tuple[CheckedStack | None, CheckedPassages | None]:
+def _section_work(
+    st: _PackState, request: SearchRequest | None, plan: ReadPlan
+) -> dict[str, Awaitable[Any]]:
+    """The producer of every section but `decisions` and `taken_up_memories`, which the
+    memories section writes from its hits."""
     input = st.input
-    # Every section but `decisions`, which the memories section writes from its hits.
-    work: dict[str, Awaitable[Any]] = {
+    return {
         "skills": _pack_skills(st),
         "other_namespaces": _pack_other_namespaces(st),
         "working_memory": _pack_working_memory(st),
@@ -1663,6 +1670,65 @@ async def _gather_sections(
         "conversations": _pack_conversations(st),
         "runs": _pack_runs(st),
     }
+
+
+# The sections a `reviewed_only` pack never serves: listings and other planes, which hold
+# no review by another person and are cut before a filter could run.
+_NEVER_REVIEWED: tuple[str, ...] = (
+    "skills",
+    "other_namespaces",
+    "working_memory",
+    "profile",
+    "namespace_health",
+    "namespace_guide",
+    "mentor",
+    "memory_stack",
+    "procedures",
+    "knowledge",
+    "conversations",
+    "runs",
+)
+# The request flag a section is served under, for the sections that have one.
+_ASKED_BY_FLAG = {
+    "knowledge": "include_knowledge",
+    "conversations": "include_conversations",
+    "runs": "include_runs",
+}
+_LEFT_OUT = {"skipped": "reviewed_only"}
+
+
+def _name_left_out(st: _PackState) -> None:
+    """Name, in `section_meta`, each section a `reviewed_only` pack leaves out that the
+    request asked for: one of `_NEVER_REVIEWED` the request wants (and whose flag is
+    set, for the three served under one), and `memories` for a pack with no query, whose
+    startup recall is a listing. A named section has no body and no block."""
+    input = st.input
+    for name in _NEVER_REVIEWED:
+        flag = _ASKED_BY_FLAG.get(name)
+        if st.wanted(name) and (flag is None or getattr(input, flag)):
+            st.section_meta[name] = dict(_LEFT_OUT)
+    if st.wanted("memories") and not input.query:
+        st.section_meta["memories"] = dict(_LEFT_OUT)
+
+
+def _left_out_line(section_meta: dict[str, dict[str, Any]]) -> str:
+    """The last line of a `reviewed_only` pack's text: the sections left out, in the
+    order of `section_meta` (block order). "" when none is."""
+    names = [name for name, meta in section_meta.items() if meta.get("skipped") == "reviewed_only"]
+    return f"Left out (reviewed_only): {', '.join(names)}" if names else ""
+
+
+async def _gather_sections(
+    st: _PackState, request: SearchRequest | None, plan: ReadPlan, until: float | None = None
+) -> tuple[CheckedStack | None, CheckedPassages | None]:
+    input = st.input
+    if input.reviewed_only:
+        # The memory search alone runs: its check filters the rows before the cut, and
+        # the `decisions` and `taken_up_memories` sections are written from its hits. No
+        # producer of another section is started (`_name_left_out`).
+        work: dict[str, Awaitable[Any]] = {"memories": _pack_memories(st)}
+    else:
+        work = _section_work(st, request, plan)
     sections: dict[str, Awaitable[Any]] = {
         name: _optional_section(name, task) for name, task in work.items()
     }
@@ -1679,8 +1745,8 @@ async def _gather_sections(
     # Read by name: a section added to `work` moves no other section's answer.
     results = dict(zip(sections, answers, strict=True))
     return (
-        cast("CheckedStack | None", results["memory_stack"]),
-        cast("CheckedPassages | None", results["knowledge"]),
+        cast("CheckedStack | None", results.get("memory_stack")),
+        cast("CheckedPassages | None", results.get("knowledge")),
     )
 
 
@@ -1787,7 +1853,11 @@ def _render_checked_pack(
     for name, chars in added.items():
         section_meta[name]["added_chars"] = chars
     char_budget = int(input.token_budget) * 4 + sum(added.values())
-    present, rendered_parts, rendered, was_truncated = _render_pack(ordered, char_budget)
+    # The line that names the sections left out is reserved inside the budget before the
+    # sections are fitted, so the cut never falls in it.
+    left_out = _left_out_line(section_meta)
+    reserved = len(left_out) + 2 if left_out else 0
+    present, rendered_parts, rendered, was_truncated = _render_pack(ordered, char_budget - reserved)
     truncated = st.truncated or was_truncated
     stable_sections, prefix_len, stable_hash = _stable_prefix(
         input, present, rendered_parts, rendered
@@ -1796,10 +1866,12 @@ def _render_checked_pack(
     shown = [name for name, _ in present]
     # Per section, the item lines whose guidance the pack lists.
     guided = served_item_counts(rendered, shown, require_citation=True)
+    # The line is the whole text when no section has any.
+    text = "\n\n".join(part for part in (rendered, left_out) if part)
     out = ContextPackOutput(
         procedure_keys=list(dict.fromkeys(st.shown_procedures)),
         procedure_keys_withheld=list(dict.fromkeys(st.withheld_procedures)),
-        rendered=rendered,
+        rendered=text,
         sections=sections,
         blocks=blocks,
         use_guidance=[
@@ -1813,8 +1885,8 @@ def _render_checked_pack(
         truncated=truncated,
         token_budget=input.token_budget,
         mode=input.mode,
-        tokens_estimate=_tokens_estimate(rendered),
-        fill_ratio=round(home_tokens(rendered, present, added) / input.token_budget, 3)
+        tokens_estimate=_tokens_estimate(text),
+        fill_ratio=round(home_tokens(text, present, added) / input.token_budget, 3)
         if input.token_budget
         else 0.0,
         stable_sections=stable_sections,
@@ -1961,7 +2033,11 @@ async def run_checked_pack(input: ContextPackInput) -> CheckedPack:
     st = _PackState(input, dict(_DEFAULT_SECTION_TOKENS[input.mode]), sections_until=until)
     request = None
     scopes: set[str] = set()
-    if input.include_knowledge and st.wanted("knowledge") and input.query:
+    if input.reviewed_only:
+        # No knowledge scope is resolved and no source access prepared: the sections that
+        # read documents are left out.
+        _name_left_out(st)
+    elif input.include_knowledge and st.wanted("knowledge") and input.query:
         try:
             request = await knowledge_search.resolve_search(
                 KnowledgeSearchInput(
@@ -1977,7 +2053,7 @@ async def run_checked_pack(input: ContextPackInput) -> CheckedPack:
         except Exception as err:  # noqa: BLE001 — scope failure omits only the optional direct knowledge section
             degradations.partial("context.pack", "knowledge_scope_dropped", err)
             log.warning("context.pack: knowledge scope unavailable")
-    if input.include_knowledge and st.wanted("memory_stack"):
+    if input.include_knowledge and st.wanted("memory_stack") and not input.reviewed_only:
         scopes.add(input.namespace)
     plan = (
         await source_access.prepare(input.org, sorted(scopes))

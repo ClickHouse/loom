@@ -2096,9 +2096,85 @@ about twice that (294,913 and 2,275,589). `memory.search` reads 41 to 45 MB a ca
 of it from the search documents (`loom.memory_embeddings`), which are as many in both
 fixtures.
 
+**Pairs read under the support rule.** An unlabeled `facts.traverse` and a `facts.path`
+over pairs keep a pair only while a live row names it
+([entity graph](../features/entity-graph.md)). Each hop and each path frontier reads the
+links of the pairs it reached, by pair, and the rows those links name from
+`loom.memory`, by their sort key, each once in the statement. The table and the
+paragraphs under it are of a run in which the test found those rows through the pairs'
+key links and the stored versions of their key names, in five reads, twice with `as_of`,
+with one read of the namespace's retention window; the test in two reads is not measured
+here. The table holds the two small fixtures, after the relink worker's first sweep has
+gone past them, against a server built without the rule beside the server under test on
+the same ClickHouse. Each read was sent 50 times to one server and then 50 times to the
+other: three such turns for the three reads over pairs, whose medians are shown, and one
+turn for the reads the rule leaves alone.
+
+| Read                                  | Fixture           | `read_rows` without the rule | `read_rows` | `read_bytes` | p50 without the rule |      p50 | p50 ratio | p95 without the rule |       p95 | p95 ratio | Bar    |
+| ------------------------------------- | ----------------- | ---------------------------: | ----------: | -----------: | -------------------: | -------: | --------: | -------------------: | --------: | --------: | ------ |
+| `facts.list`                          | `hub-small`       |                      119,202 |     119,273 |    2,993,105 |             123.6 ms | 143.7 ms |      1.16 |             145.5 ms |  281.5 ms |      1.93 | over   |
+| `facts.list`                          | `relations-small` |                    1,086,279 |   1,108,358 |   24,116,306 |             758.7 ms | 770.9 ms |      1.02 |            1395.4 ms | 1485.4 ms |      1.06 | inside |
+| `facts.list by subject`               | `hub-small`       |                        8,192 |       8,192 |      123,372 |              41.8 ms |  30.9 ms |      0.74 |             165.6 ms |   66.0 ms |      0.40 | inside |
+| `facts.list by subject`               | `relations-small` |                        8,356 |       8,356 |      132,227 |              51.0 ms |  48.0 ms |      0.94 |             107.0 ms |  324.8 ms |      3.04 | over   |
+| `facts.related`                       | `hub-small`       |                      122,880 |     122,880 |    1,159,686 |              59.1 ms |  49.7 ms |      0.84 |             133.3 ms |   80.2 ms |      0.60 | inside |
+| `facts.related`                       | `relations-small` |                    1,111,860 |   1,111,860 |    3,001,032 |             111.2 ms |  89.1 ms |      0.80 |             252.3 ms |  230.5 ms |      0.91 | inside |
+| `facts.traverse from the hub`         | `hub-small`       |                      292,545 |     372,450 |    6,879,534 |             218.0 ms | 567.8 ms |      2.60 |             332.0 ms |  734.5 ms |      2.21 | over   |
+| `facts.traverse from the hub`         | `relations-small` |                      302,325 |     367,071 |    6,444,682 |             357.9 ms | 745.6 ms |      2.08 |            1006.6 ms | 1228.0 ms |      1.22 | over   |
+| `facts.traverse`                      | `hub-small`       |                      285,537 |     340,846 |    4,743,219 |             215.6 ms | 446.7 ms |      2.07 |             385.6 ms |  628.2 ms |      1.63 | over   |
+| `facts.traverse`                      | `relations-small` |                      307,013 |     364,765 |    4,940,487 |             255.8 ms | 552.2 ms |      2.16 |             479.8 ms | 1388.6 ms |      2.89 | over   |
+| `facts.traverse labeled from the hub` | `hub-small`       |                      303,105 |     303,105 |    4,364,903 |             305.3 ms | 276.0 ms |      0.90 |             581.5 ms |  711.8 ms |      1.22 | inside |
+| `facts.traverse labeled from the hub` | `relations-small` |                    2,166,549 |   2,166,549 |   11,763,380 |             899.7 ms | 862.9 ms |      0.96 |            2192.1 ms | 2008.8 ms |      0.92 | inside |
+| `facts.traverse labeled`              | `hub-small`       |                      294,913 |     294,913 |    4,013,507 |             268.1 ms | 291.8 ms |      1.09 |             382.1 ms |  575.8 ms |      1.51 | over   |
+| `facts.traverse labeled`              | `relations-small` |                    2,274,234 |   2,274,234 |   11,662,553 |             751.8 ms | 751.3 ms |      1.00 |            1441.4 ms | 1645.5 ms |      1.14 | inside |
+| `facts.path`                          | `hub-small`       |                      236,385 |     291,300 |    5,864,680 |             168.7 ms | 367.6 ms |      2.18 |             353.3 ms |  538.0 ms |      1.52 | over   |
+| `facts.path`                          | `relations-small` |                      259,777 |     315,983 |    6,260,600 |             210.2 ms | 438.4 ms |      2.09 |             711.0 ms | 1066.4 ms |      1.50 | over   |
+| `memory.search in graph mode`         | `hub-small`       |                      240,605 |     240,602 |   38,896,113 |             536.5 ms | 622.3 ms |      1.16 |             779.5 ms |  945.2 ms |      1.21 | inside |
+| `memory.search in graph mode`         | `relations-small` |                      252,495 |     252,495 |   41,157,149 |             991.7 ms | 862.4 ms |      0.87 |            1550.4 ms | 1780.4 ms |      1.15 | inside |
+
+The three reads over pairs are over the bar on p50 on both fixtures: between 2.07 and
+2.60 times on the medians and past 1.25 in each of their three turns. A walk is over it
+on p95 on both fixtures, and a walk from the hub and `facts.path` on `hub-small`. A call
+takes 199 to 388 ms longer than without the rule, which is 157 to 298 ms past the bar.
+
+A walk reads 55,309 rows a call more than without the rule on `hub-small` and 57,752 on
+`relations-small`, a path 54,915 and 56,206, and a walk from the hub, whose first hop
+reaches 10,000 pairs, 79,905 and 64,746. Most of them are the index granules of the two
+link tables, 8,192 rows each, which a read cannot read less of, and in that run the
+links were read twice, for the pairs and for their users, and the row read visited every
+identity of the links' users under the pairs' key names, across agents and sessions,
+with each stored version. The row read of the test in two reads takes only the keys the
+links name; tests hold it level as a key name gains holders and sessions
+(`test_a_walk_reads_no_more_memory_rows_as_a_key_name_gains_holders`,
+`test_a_walk_reads_no_more_memory_rows_as_a_key_name_gains_sessions`).
+
+The time is the reads, not their rows. In that run the test added five keyed reads to a
+statement that reads one table without it: the links for the pairs and for their users,
+the key links, the identities and the rows. The reads the rule leaves alone send the
+statements they sent without the rule, and moved between 0.74 and 1.16 times on p50 in
+their one turn, with three of their rows past the bar on p95, so a p95 ratio from one
+turn is not a finding. The large fixtures were not run, so the rows rule of the bar is
+not applied here; two more tests hold the link read and the row read level as a
+namespace grows under other pairs and other key names
+(`test_a_walk_from_a_hub_reads_no_more_link_rows_as_the_namespace_grows`,
+`test_a_walk_reads_no_more_memory_rows_as_the_namespace_grows`).
+
 Reproduce, on a ClickHouse started for the run, with a server from source with background
-workers off and the fake providers. The fixtures are registered as bench namespaces: a
-server that runs the `namespace_gc` worker erases one left without a write for
+workers off and the fake providers. The support-rule table needs a sweep of the
+`graph_relink` worker that keys links to have gone past the fixtures: until then the rule
+is not applied, and a server with background workers off never runs the worker. After
+`--build`, start the server under test with `LOOM_BACKGROUND_WORKERS=on` (the worker has
+no switch of its own) until the last number of the worker's cursor is 1 or more, then
+start it with workers off again. The cursor is the newest the worker left in
+`loom.worker_status`, a JSON list whose last number counts the sweeps it has finished
+since sweeps key links:
+
+```sql
+SELECT argMax(resume_cursor, version) FROM loom.worker_status
+WHERE worker = 'graph_relink' AND resume_cursor != ''
+```
+
+The fixtures are registered as bench namespaces: a server that runs the `namespace_gc`
+worker erases one left without a write for
 `LOOM_NAMESPACE_GC_IDLE_HOURS` (24 by default), and it is then built again. `--build` refuses a
 ClickHouse that holds another organization's memory; the large fixtures take `--fixture
 hub-large --fixture relations-large`, and a run adds its fixtures to the file `--out`
@@ -2110,7 +2186,7 @@ B="env PYTHONPATH=$PWD .venv/bin/python -m bench.graph_read_cost --base-url http
 $B --build --fixture hub-small --fixture relations-small
 # with the server on main
 $B --run --fixture hub-small --fixture relations-small --out bench/out/graph_read_cost_main.json
-# with the server on the change
+# with the server on the change, after a graph_relink sweep that keys links has gone past both fixtures
 $B --run --fixture hub-small --fixture relations-small --out bench/out/graph_read_cost.json \
     --baseline bench/out/graph_read_cost_main.json
 $B --erase
@@ -2650,6 +2726,17 @@ version under `version`, the machine under `hardware`. `..._chat.json` holds eve
 ```bash
 # offline arms
 PYTHONPATH=$PWD .venv/bin/python bench/local_relation_extraction.py --arms writer,rules
+# the 60-note sample the loom-extract file was scored against (its Loom arm below reads it too)
+mkdir -p bench/out
+python3 - > bench/out/sample60.jsonl <<'SAMPLE'
+import collections, json
+seen = collections.Counter()
+for line in open("bench/fixtures/service_notes.jsonl"):
+    category = json.loads(line)["id"].rsplit("-", 1)[0]
+    seen[category] += 1
+    if seen[category] <= 10:
+        print(line, end="")
+SAMPLE
 # a run file's scores, or a retirement file's verdicts, again from the raw output it stores:
 # no model, no server; --out writes the result
 PYTHONPATH=$PWD .venv/bin/python bench/local_relation_extraction.py \
@@ -2672,16 +2759,6 @@ PYTHONPATH=$PWD .venv/bin/python bench/local_relation_extraction.py --arms chat 
 # (--keep-namespaces keeps them)
 PYTHONPATH=$PWD .venv/bin/python bench/local_relation_extraction.py --arms loom-stated \
     --span-model fastino/gliner2-large-v1 --threshold 0.6 --loom-url http://localhost:7777
-mkdir -p bench/out
-python3 - > bench/out/sample60.jsonl <<'SAMPLE'
-import collections, json
-seen = collections.Counter()
-for line in open("bench/fixtures/service_notes.jsonl"):
-    category = json.loads(line)["id"].rsplit("-", 1)[0]
-    seen[category] += 1
-    if seen[category] <= 10:
-        print(line, end="")
-SAMPLE
 PYTHONPATH=$PWD .venv/bin/python bench/local_relation_extraction.py --arms loom-extract \
     --dataset bench/out/sample60.jsonl --loom-url http://localhost:7777
 # retirement check, against a server on the fake LLM provider. A note's last step erases its

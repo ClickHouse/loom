@@ -10,7 +10,7 @@ from __future__ import annotations
 from typing import Any
 
 from server.core.repo_base import _CHClient, _default_client
-from server.knowledge.domain.reports import OPEN_STATES
+from server.knowledge.domain.reports import FINAL_STATES, OPEN_STATES
 
 TABLE = "loom.knowledge_reports"
 
@@ -256,5 +256,49 @@ async def open_on_targets(
         " at_agent, at_user, at_session, newest"
         " LIMIT {n:UInt32}" + _SEQUENTIAL,
         params={"org": org, "ns": namespace, "states": list(OPEN_STATES), "n": int(limit)},
+    )
+    return [dict(r) for r in rows]
+
+
+async def open_on_memory_claims(
+    org: str,
+    namespace: str,
+    claims: list[tuple[str, str]],
+    *,
+    reporter: str | None,
+    per_claim: int,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """Up to `per_claim` of the reports that are not closed on each of `claims`, a
+    namespace-wide memory row's `(memory_key, content_sha256)`: by key, newest change
+    first, each with its id, kind, state and reporter and no one's words. A report on
+    another identity's row of the key, or on another text of it, is on another target
+    and takes no place among them. With `reporter`, only that person's. No claim, no
+    statement. The caller opens `own_write_reads` to read a report it just filed."""
+    if not claims:
+        return []
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "claims": claims,
+        "closed": sorted(FINAL_STATES),
+        "each": int(per_claim),
+        "total": int(per_claim) * len(claims),
+    }
+    mine = ""
+    if reporter is not None:
+        mine = " AND reporter = {reporter:String}"
+        params["reporter"] = reporter
+    rows = await (ch or _default_client()).query_all(
+        "SELECT report_id, kind, state, target_key, target_sha256, reporter, updated_at"
+        f" FROM {TABLE} FINAL"
+        " WHERE org = {org:String} AND namespace = {ns:String} AND target_kind = 'memory'"
+        " AND agent = '-' AND user_id = '-' AND session_id = '-'"
+        " AND (target_key, target_sha256) IN {claims:Array(Tuple(String, String))}"
+        " AND state NOT IN {closed:Array(String)}"
+        + mine
+        + " ORDER BY target_key, updated_at DESC, report_id"
+        " LIMIT {each:UInt32} BY target_key LIMIT {total:UInt32}",
+        params=params,
     )
     return [dict(r) for r in rows]

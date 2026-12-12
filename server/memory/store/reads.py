@@ -29,6 +29,7 @@ from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
 from server.memory.domain.temporal_sql import served_status_sql, served_statuses
 from server.memory.domain.transcript_rows import TRANSCRIPT_ROW_SQL
 from server.memory.store import pg_memory
+from server.memory.store.relocate import fetch_located
 from server.memory.store.rows import (
     LIVE_HEADS_IDS_MAX,
     Identity,
@@ -851,24 +852,39 @@ async def key_holds_established_fact(
 ) -> bool:
     """Whether any identity of the namespace holds `memory_key`
     as a live, accepted fact (active, conflicted or duplicate) — the guard a
-    proposal write takes. Read with sequential consistency: it gates a write; under
-    Postgres, from the authority's heads."""
+    proposal write takes (`keys_holding_facts`)."""
+    return bool(await keys_holding_facts(org, namespace, [memory_key], ch=ch))
+
+
+async def keys_holding_facts(
+    org: str, namespace: str, keys: Sequence[str], *, ch: _CHClient | None = None
+) -> set[str]:
+    """The keys of `keys` that any identity of the namespace holds as a live, accepted
+    fact (active, conflicted or duplicate). Read with sequential consistency: it gates a
+    write; under Postgres, from the authority's heads. No key issues no statement."""
+    wanted = sorted(set(keys))
+    if not wanted:
+        return set()
     if pg.enabled():
-        heads = await pg_memory.live_key_heads(org, namespace, [memory_key], scope=WHOLE_NAMESPACE)
-        return any(h.get("status") in ("active", "conflicted", "duplicate") for h in heads)
-    ch = ch or _default_client()
-    row = await ch.query_one(
+        heads = await pg_memory.live_key_heads(org, namespace, wanted, scope=WHOLE_NAMESPACE)
+        return {
+            str(h["memory_key"])
+            for h in heads
+            if h.get("status") in ("active", "conflicted", "duplicate")
+        }
+    rows = await (ch or _default_client()).query_all(
         f"""
-        SELECT count() AS n
+        SELECT DISTINCT memory_key
         FROM loom.memory FINAL
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
-          AND memory_key = {{key:String}} AND tombstoned_at IS NULL
+          AND memory_key IN {{keys:Array(String)}} AND tombstoned_at IS NULL
           AND status IN ('active', 'conflicted', 'duplicate')
+        LIMIT {{n:UInt32}}
         {_SEQUENTIAL if read_your_writes_enabled() else ""}
         """,
-        params={"org": org, "ns": namespace, "key": memory_key},
+        params={"org": org, "ns": namespace, "keys": wanted, "n": len(wanted)},
     )
-    return int((row or {}).get("n") or 0) > 0
+    return {str(r["memory_key"]) for r in rows}
 
 
 async def rows_at_keys(
@@ -1075,6 +1091,10 @@ async def get_many_by_keys(
     rows out of the locate, so under an open axis the newest other row of
     the key answers instead. `max_value_chars` bounds the aggregate stored body
     length before hydration; exceeding it raises TimeoutError for optional reads.
+
+    A key written again while the read runs is returned at the version the read last
+    located (`fetch_located`), and a deleted one is left out; a key written again
+    before every fetch raises BackendUnavailableError.
     """
     if not memory_keys:
         return []
@@ -1162,10 +1182,9 @@ async def get_many_by_keys(
     """
     # `strong`: the heads feed a write, so locate them with
     # sequential consistency first, as `_point_lookup` does for one key.
-    if strong and read_your_writes_enabled():
-        rows = await ch.query_all(f"{body}\n            {_SEQUENTIAL}", params=params)
-    else:
-        rows = await ch.query_all(body, params=params)
+    sequential_sql = f"{body}\n            {_SEQUENTIAL}"
+    locate_sql = sequential_sql if strong and read_your_writes_enabled() else body
+    rows = await ch.query_all(locate_sql, params=params)
     # A bulk read that follows bulk writes (the OKF exporter, set_from_messages
     # → bulk_get) can miss SOME keys on a lagging replica. Same rule as
     # _point_lookup: when fewer distinct keys came back than were asked for,
@@ -1173,7 +1192,7 @@ async def get_many_by_keys(
     # cost that one extra read; correctness of the ones it did wins.
     wanted = {k for k in memory_keys if k}
     if len({r["memory_key"] for r in rows}) < len(wanted) and read_your_writes_enabled():
-        again = await ch.query_all(f"{body}\n            {_SEQUENTIAL}", params=params)
+        again = await ch.query_all(sequential_sql, params=params)
         # A consistent read can only add rows; never let it shrink the answer.
         if len(again) >= len(rows):
             rows = again
@@ -1184,16 +1203,23 @@ async def get_many_by_keys(
     # the builder carries forward), never bulk_get's subset: a missing column
     # is zeroed or refused. Same pairs, no FINAL.
     fetch_sql = _BULK_FETCH_WHOLE_SQL + f"\n        {_SEQUENTIAL}" if strong else _BULK_FETCH_SQL
-    fetched = await ch.query_all(
-        fetch_sql,
-        params={
-            "org": identity.org,
-            "ns": identity.namespace,
-            "pairs": [(str(r["memory_id"]), int(r["version"])) for r in rows],
-        },
-    )
-    order = {(str(r["memory_id"]), int(r["version"])): i for i, r in enumerate(rows)}
-    fetched.sort(key=lambda r: order.get((str(r["memory_id"]), int(r["version"])), len(order)))
+
+    async def fetch(heads: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        pairs = [(str(r["memory_id"]), int(r["version"])) for r in heads]
+        return await ch.query_all(
+            fetch_sql, params={"org": identity.org, "ns": identity.namespace, "pairs": pairs}
+        )
+
+    async def relocate(keys: list[str]) -> list[dict[str, Any]]:
+        # The locate itself, for the keys the fetch left out, sequentially consistent as
+        # for any miss of this read: a replica that trails names no head for a live key.
+        sql = sequential_sql if read_your_writes_enabled() else body
+        return await ch.query_all(sql, params=params | {"keys": keys})
+
+    # A key written again between the two statements is fetched at its newer head.
+    fetched = await fetch_located(rows, fetch=fetch, relocate=relocate)
+    order = {r["memory_key"]: i for i, r in enumerate(rows)}
+    fetched.sort(key=lambda r: order.get(r["memory_key"], len(order)))
     return _hydrate_bulk(fetched, max_value_chars)
 
 

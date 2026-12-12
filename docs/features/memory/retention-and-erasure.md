@@ -327,6 +327,12 @@ and the `memory.import` audit rows that list them. For an imported item the link
 `import:` and a digest of its text, which confirms a guessed text; a `namespace` erasure
 removes the links.
 
+A regression suite's result set about a document carries no user either, so a `user_id`
+erasure leaves it, and so does deleting the document. The set holds the document's
+address and the unkeyed SHA-256 of one revision's title and text, and no title or text;
+a `namespace` erasure removes it
+([regression suites](../../architecture/regression-suites.md#erasure)).
+
 A `user_id` erasure removes the verbatim chunks stamped with the user, and the chunks
 stamped with no user (`-`) under one of the user's `(namespace, key)` pairs, whoever's
 memory they belong to: a `-` chunk can hold the user's text, and the write path retires
@@ -770,6 +776,36 @@ A new table that can hold memory content needs a saga step and a census entry (o
 `STEP_ONLY_TABLES` with its reason; a unit test fails otherwise. The saga is
 `server/erasure/app/saga.py` (`run_saga`), the backends `server/erasure/app/backends.py`,
 the worker `server/erasure/workers/recovery.py`.
+
+## Prune what is never read
+
+`memory.health` (viewer) reports how many live rows nobody has read. A row is
+`silent` when it has no recall credit and no served read in the last
+`silent_after_days` (default 30, from 1 to 3650). `silent_share` is `silent` divided
+by `live`. `silent_older` counts the silent rows older than that window.
+`recalled_ever` and `used_ever` are separate: a reported use does not clear `silent`.
+`top_recalled` lists up to `top_k` keys (default 10) with the most recall credit. It
+does not list the silent keys.
+
+A namespace whose rows had never been recalled or served answered `live` 9,
+`recalled_ever` 0, `used_ever` 0, `silent` 9, `silent_older` 0, `silent_share` 1.0
+and `top_recalled` `[]`.
+
+Name the candidates with `memory.list`. Each entry has `recall_count`. A row at 0
+has no recall credit. A served read that did not grant recall credit is not on that
+field; the health count is the one that includes it. Which reads count is in
+[cost and usage](../observability/cost-and-usage.md).
+
+Remove a row with `memory.delete`. To keep the text but lower its rank after a
+deadline, set `ttl_seconds` and `on_expire` `demote` on `memory.set`, or change only
+the expiry with `memory.touch`. The sweep and the three endings are in
+[writer-set expiry](#writer-set-expiry). A fact that should leave search on a date,
+while a key read still returns it, uses `valid_to`. See
+[short-lived facts](./writing.md#short-lived-facts).
+
+`memory.outcome` (`outcome` `used`, `positive` or `negative`) and `run.complete`
+`memories_used` record that a run relied on a row. That updates `used_ever` once the
+totals catch up. It does not take the row out of `silent`.
 
 ## Limits
 

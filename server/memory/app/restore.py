@@ -22,7 +22,7 @@ from server.memory.api.models_crud import (
     MemoryRestoreInput,
     MemoryRestoreOutput,
 )
-from server.memory.app import blacklist_guard, webhooks
+from server.memory.app import blacklist_guard, graph_write_marks, webhooks
 from server.memory.app.provenance import writer_actor
 from server.memory.domain.excerpt import build_excerpt
 from server.memory.domain.temporal_sql import SERVED_STATUSES
@@ -123,6 +123,7 @@ async def _insert_restore(
             policy=policy,
             on_commit=on_commit,
         )
+        graph_write_marks.note_rows([row])  # the row holds its pairs again
     except ChecksRequiredError as e:
         # The key holds no live row to read the hash of a `high` row from: its history
         # serves the version this restore brings back.

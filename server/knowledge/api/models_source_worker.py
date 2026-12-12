@@ -10,6 +10,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from server.knowledge.domain.assigned_source import MAX_ITEM_ID_BYTES
+from server.knowledge.domain.source_exclusions import MAX_ENTRIES
 from server.knowledge.domain.source_worker_observations import (
     MAX_PAYLOAD_CHARS,
     MAX_TAG_CHARS,
@@ -84,6 +85,9 @@ class KnowledgeSourceWorkerTurn(BaseModel):
     checkpoint: str = ""
     # Documents the source may still keep.
     remaining_documents: int = 0
+    # The host's ids of the documents on the source's exclusion list, as this claim
+    # read it: the turn skips them, and an upload of one stores nothing.
+    excluded: list[str] = Field(default_factory=list, max_length=MAX_ENTRIES)
 
 
 class KnowledgeSourceWorkerAttention(BaseModel):
@@ -132,6 +136,13 @@ class KnowledgeSourceWorkerCounts(BaseModel):
         description="Documents not imported: the model gateway refused the embedding call "
         "for the namespace's identity.",
     )
+    absent: int = Field(
+        default=0,
+        ge=0,
+        description="Copies the turn's complete listing no longer names, all of them: the "
+        "total its `absent` observations add up to over the turn's commits; 0 until the "
+        "listing completed.",
+    )
 
 
 class KnowledgeSourceWorkerObservation(BaseModel):
@@ -161,8 +172,13 @@ class KnowledgeSourceWorkerCommitInput(BaseModel):
     documents the upstream no longer serves: the source's copy of each is retired before
     the checkpoint is stored. An `absent` one is accepted only in a `full` turn of a
     `listed` source, with `listing: complete`, no `error` and `counts.listed` above 0;
-    anywhere else the whole commit is refused. `error: access_revoked` retires every
-    copy of the source."""
+    anywhere else the whole commit is refused. When the turn's absent total
+    (`counts.absent`, or the `absent` observations sent so far when that is larger) is
+    over the deployment's `LOOM_KNOWLEDGE_SOURCE_ABSENT_SHARE_MAX` of a source of 20
+    copies or more, the commit's `absent` observations retire nothing, the commit is
+    recorded and the answer's `absent_held` is that total, until
+    `knowledge.source.sync_now` with `accept_absent` accepts the loss for one turn.
+    `error: access_revoked` retires every copy of the source."""
 
     model_config = _PRIVATE
 
@@ -210,6 +226,10 @@ class KnowledgeSourceWorkerCommitOutput(BaseModel):
     # Copies this commit retired: the accepted observations the source held a copy of,
     # and with `access_revoked` the copies retired before the answer.
     retired: int = 0
+    # The turn's absent total while its `absent` observations are held, over the share
+    # of the source's copies one turn may retire: none of them was retired, and the
+    # turn sends no further one. 0 when none is held.
+    absent_held: int = 0
 
 
 class KnowledgeSourceWorkerStoredInput(BaseModel):
@@ -268,10 +288,13 @@ class KnowledgeSourceWorkerPutInput(BaseModel):
     `document_id`, an imported document every reader of the namespace can search. The
     claim must be current: 409 CLAIM_LOST otherwise, and for any caller but the source's
     worker subject. `status` says what happened: `stored`; `unchanged` (the stored copy
-    is searchable and has this revision and text); `too_large` (the text is over
-    4,000,000 bytes); `over_cap` (a new document, and the source is at its
-    `max_documents`); `over_budget` (the model gateway refused the embedding call for
-    the namespace's identity). Only `stored` writes. 409 SOURCE_ADDRESS_TAKEN when a
+    is searchable and has this title and text: at this revision, compared with spacing,
+    line breaks and compatibility characters folded, nothing is written; at another one,
+    compared character for character and with the same tags, its document row alone,
+    naming this revision); `too_large` (the text is over 4,000,000 bytes); `over_cap` (a
+    new document, and the source is at its `max_documents`); `over_budget` (the model
+    gateway refused the embedding call for the namespace's identity). Only `stored`
+    embeds the text and writes chunks. 409 SOURCE_ADDRESS_TAKEN when a
     document another writer made is at the copy's address. The copy carries the three
     tags that mark it as its source's (`source-kind:design_doc`, `source:<name>`,
     `source-id:<id>`) and after them the upload's `tags`."""

@@ -41,6 +41,7 @@ from server.memory.api.models_crud import (
     MemoryGetOutput,
     MemorySetInput,
 )
+from server.memory.domain import review_policy
 from server.memory.domain.procedure_graph import (
     GraphValidationError,
     ProcedureGraph,
@@ -531,7 +532,9 @@ async def _dry_run(correction: Mapping[str, Any], item: Mapping[str, Any], row: 
         else item_write(correction, item, row, dry_run=True)
     )
     try:
-        out = await handle_memory_set(write)
+        # Judged as the write of the person who will accept the plan, whoever submits it.
+        with review_policy.judging():
+            out = await handle_memory_set(write)
     except LoomServerError as e:
         e.extra["item"] = name
         raise

@@ -42,7 +42,7 @@ from server.identity.app.reviewers import NotAReviewer, Reviewer, reviewer_subje
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scope_and
 from server.knowledge.app import suite_checks
 from server.knowledge.domain import citation_pointer
-from server.memory.app import webhooks
+from server.memory.app import graph_write_marks, webhooks
 from server.memory.domain import proposal_triage as triage
 from server.memory.domain.proposal_policy import ProposalPolicy, parse_policy
 from server.memory.domain.trust import hash_is_set, row_content_hash
@@ -386,6 +386,8 @@ async def _write_unrefused(
             return
         with reviewed_changes(heads, rows) if decision == "accept" else nullcontext():
             await memory_repo.insert_versions_over_heads(rows, heads, ch=ch, exact=True)
+        if decision == "accept":
+            graph_write_marks.note_rows(rows)  # an accepted row holds its pairs
 
     try:
         await insert(to_write, decided)

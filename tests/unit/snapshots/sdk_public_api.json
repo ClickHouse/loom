@@ -1184,6 +1184,10 @@
               "body",
               "options"
             ],
+            "source_worker_capabilities": [
+              "body",
+              "options"
+            ],
             "source_worker_claim": [
               "body",
               "options"
@@ -2690,6 +2694,7 @@
           "only_sections",
           "include_decisions",
           "namespace_scope",
+          "reviewed_only",
           "user_id",
           "session_id",
           "run_id",

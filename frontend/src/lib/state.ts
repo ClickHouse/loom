@@ -238,15 +238,25 @@ export interface NavOptions {
   arriveFocus?: string;
 }
 
+/** The two times of a read of the past (`PastTimeControl`). The address a page boots on
+ *  keeps them, so a reload and a copied link show the same read; a navigation to another
+ *  page starts on today. */
+const PAST_TIME_KEYS: readonly string[] = ["known_as_of", "as_of"];
+
 /** The URL for `v`: the page's namespace, then with `query` exactly those keys, else only
- *  the current query keys `v` owns. */
-export function navigationHref(v: View, query?: Record<string, string>, namespace?: string): string {
+ *  the current query keys `v` owns and those in `also`. */
+export function navigationHref(
+  v: View,
+  query?: Record<string, string>,
+  namespace?: string,
+  also: readonly string[] = [],
+): string {
   const want = viewHref(v);
   if (typeof window === "undefined") return want;
   const kept = new URLSearchParams(query);
   if (!query) {
     const current = new URLSearchParams(window.location.search);
-    for (const key of VIEW_QUERY_KEYS[v] ?? []) {
+    for (const key of [...(VIEW_QUERY_KEYS[v] ?? []), ...also]) {
       const value = current.get(key);
       if (value != null) kept.set(key, value);
     }
@@ -260,7 +270,7 @@ export function navigationHref(v: View, query?: Record<string, string>, namespac
  *  focus, the open memory) so Back can restore it; skipped for a no-op. */
 function pushView(v: View, opts: NavOptions = {}, remember = true): void {
   if (typeof window === "undefined") return;
-  const want = navigationHref(v, opts.query, opts.namespace);
+  const want = navigationHref(v, opts.query, opts.namespace, remember ? [] : PAST_TIME_KEYS);
   if (window.location.pathname + window.location.search === want) return;
   // Boot (`remember` off) only rewrites the address it arrived at, and the entry keeps
   // its state.

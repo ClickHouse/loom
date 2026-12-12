@@ -6,11 +6,16 @@ The engine is the only caller of a reader and of the Loom client. It sends one o
 time, holds one document in memory, writes no file, keeps no sync state between turns
 and logs no claim, title or text. The server's state row is the truth: a turn that
 stops anywhere is resumed by the next claim from the last committed checkpoint.
+
+A claim names the documents on the source's exclusion list. The turn drops them from
+each page of the listing before anything else, so one costs no fetch and no upload and
+is in no count and no observation. The list is that claim's: the next turn reads its own.
 """
 
 from __future__ import annotations
 
 import base64
+import dataclasses
 import gzip
 import hashlib
 import json
@@ -42,7 +47,18 @@ _TITLE_CHARS, _LINK_CHARS, _MODIFIED_CHARS = 4096, 2048, 40
 # How often a line about a claim that got no turn is logged again.
 _CLAIM_LOG_EVERY_S = 86_400
 
-_COUNTS = ("listed", "uploaded", "unchanged", "too_large", "failed", "over_cap", "over_budget")
+_COUNTS = (
+    "listed",
+    "uploaded",
+    "unchanged",
+    "too_large",
+    "failed",
+    "over_cap",
+    "over_budget",
+    # The copies a full listing that completed no longer names, all of them: the server
+    # measures that total against the share of a source one turn may retire.
+    "absent",
+)
 # What a put may answer besides `stored`; each is a count of the same name.
 _PUT_COUNTED = frozenset({"unchanged", "too_large", "over_cap", "over_budget"})
 # A reader's codes that concern one document: it is counted and the turn goes on.
@@ -216,6 +232,11 @@ class _Turn:
         self._full: bool = _read(source, "full", bool)
         # The cursor the server holds: the claim's, then that of each commit that landed.
         self._checkpoint: str = _read(source, "checkpoint", str)
+        # The upstream ids on the source's exclusion list. A server that names none
+        # excludes nothing here: its answer to an upload is what keeps a document out.
+        self._excluded = frozenset(
+            one for one in _read(source, "excluded", list) if isinstance(one, str)
+        )
         self._deadline = now() + _read(claimed, "turn_ends_in_s", int) - COMMIT_RESERVE_S
         self._seq = 0
         self._counts = dict.fromkeys(_COUNTS, 0)
@@ -224,6 +245,9 @@ class _Turn:
         # After the first `over_cap` no new address is sent; after the first
         # `over_budget`, no put.
         self._at_cap = self._over_budget = False
+        # Whether the server holds the turn's `absent` observations: it retires none of
+        # them, so no further one is sent.
+        self._absent_held = False
         # Every copy the source holds, once the turn has read them all.
         self._whole: dict[str, _Copy] | None = None
 
@@ -306,6 +330,8 @@ class _Turn:
         retired = answer.get("retired")
         if type(retired) is int:
             self._retired += retired
+        held = answer.get("absent_held")
+        self._absent_held = self._absent_held or (type(held) is int and held > 0)
 
     async def _page(self, observations: list[tuple[str, str]], checkpoint: str) -> None:
         """Commit `observations`, OBSERVATIONS_PER_COMMIT a commit, and `checkpoint` with
@@ -351,6 +377,17 @@ class _Turn:
             self._whole = copies
         return copies
 
+    def _kept(self, page: Page) -> Page:
+        """`page` without the documents on the source's exclusion list, listed or
+        reported removed."""
+        if not self._excluded:
+            return page
+        return dataclasses.replace(
+            page,
+            items=[item for item in page.items if item.id not in self._excluded],
+            gone=[gone for gone in page.gone if gone not in self._excluded],
+        )
+
     async def _held(self, page: Page) -> dict[str, _Copy]:
         """The source's copies of the documents `page` names, by document id. An id
         the ops refuse has no copy and is not asked for."""
@@ -377,7 +414,8 @@ class _Turn:
             self._checkpoint or None, full=self._full, deadline=self._deadline
         )
         try:
-            async for page in pages:
+            async for listed in pages:
+                page = self._kept(listed)
                 self._counts["listed"] += len(page.items)
                 complete, more = page.complete, page.more
                 stored = await self._held(page)
@@ -413,8 +451,19 @@ class _Turn:
                 copies = await self._stored()
             except _Spent:
                 return "partial"
-            absent = [(held, "absent") for held in sorted(copies) if held not in seen]
+            # An excluded document was dropped from the listing, so the listing is no
+            # evidence about it.
+            absent = [
+                (held, "absent")
+                for held in sorted(copies)
+                if held not in seen and held not in self._excluded
+            ]
+            # Declared on every commit from here on, the last one included: one commit
+            # carries OBSERVATIONS_PER_COMMIT at most and cannot show the turn's size.
+            self._counts["absent"] = len(absent)
             for start in range(0, len(absent), OBSERVATIONS_PER_COMMIT):
+                if self._absent_held:
+                    break  # the server retires none of them until a person accepts
                 if self._now() >= self._deadline:
                     return "partial"
                 await self._commit(
