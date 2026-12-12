@@ -86,8 +86,8 @@ async def test_the_revoked_access_stage_passes_against_a_live_server(
     over = json.loads((example.FIXTURE / OVERLAYS[CASE][f"--stage {STAGE}"]).read_text())
     assert comparable(result, CASE) == overlaid(base, over[RESULTS[transport]])
     entry = result["stages"][-1]
-    # The MCP half was made only in the run over MCP, in three sessions of its own, and
-    # the two transports word the refusal differently.
+    # The MCP half was made only in the run over MCP, and the two transports word the
+    # refusal differently.
     assert result["coverage"]["revoked_access"]["transports"] == ["http", *(["mcp"] * over_mcp)]
     assert ("mcp" in entry) is over_mcp and entry["not_made"] == []
     if over_mcp:

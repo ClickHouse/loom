@@ -360,6 +360,20 @@ async def test_each_mcp_run_opens_its_own_session(
     assert {post["session"] for post in server.posts} == set(sessions)
 
 
+async def test_reach_holds_no_call_of_the_curators_session(
+    kf: ModuleType, server: TwoSourceLoom, tmp_path: Path
+) -> None:
+    # The curator's `run.begin` over MCP is the fourth of the stage, and the only call
+    # of that op over MCP the connection does not route.
+    server.script[(REVOKED, BEGIN, 4)] = not_routed()
+    code, result = await run_stage(kf, tmp_path / "result.json", *OVER_MCP)
+    assert code == 4
+    assert stage(result, REVOKED)["detail"].startswith("run.begin over MCP as curator: ")
+    # `reach` reads the op as the reporter's call ended.
+    began = next(found for found in result["reach"]["mcp"]["operations"] if found["op"] == BEGIN)
+    assert began == {"op": BEGIN, "tool": "loom_op", "answered": True}
+
+
 async def test_a_control_passage_not_served_over_mcp_lists_the_mcp_checks_as_not_made(
     kf: ModuleType, server: TwoSourceLoom, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -465,6 +479,15 @@ def mcp_faults() -> list[tuple[str, tuple[str, str, int], Fault, set[str]]]:
             "the other reader's read of the revoked collection ends with another code",
             (REVOKED, GET, 9),
             lambda loom: tool_refusal("NAMESPACE_NOT_FOUND"),
+            {"mcp_reader_answer_equals_the_never_granted_readers"},
+        ),
+        (
+            # The status and the code equal the reader's: the sentence alone differs.
+            "the other reader's read of the revoked collection ends with another sentence",
+            (REVOKED, GET, 9),
+            lambda loom: tool_refusal(
+                "NAMESPACE_NOT_ACCESSIBLE", error="the collection is archived"
+            ),
             {"mcp_reader_answer_equals_the_never_granted_readers"},
         ),
         (

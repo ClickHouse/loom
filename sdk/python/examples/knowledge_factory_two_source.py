@@ -80,8 +80,8 @@ REVOKED, COVERAGE = "revoked-access", "revoked_access"
 # The two readers of the stage, each with the name its run is recorded under. Over MCP
 # the name ends in `_mcp`.
 READERS = ((READER, "revoked_reader"), (NEVER, "revoked_never_granted"))
-# The transports the stage's checks are made on. A check over MCP is named as the one
-# over HTTP, after `mcp_`.
+# The transports the stage's checks are made on. A check of a reply over MCP is named as
+# the one over HTTP, after `mcp_`.
 HTTP, MCP = "http", "mcp"
 # What a reply after the revoke is checked for, as the checks are named over HTTP.
 JUDGED = (
