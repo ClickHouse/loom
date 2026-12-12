@@ -2144,6 +2144,15 @@ The copy of a triple or pair link the relink worker writes with its row's key ca
 same `user_id`: one that lands after the erasure's delete is counted by the residue
 census, which runs the step again.
 
+The `chunk_terms.erase` step follows `chunks.supersede` in both sagas, in purge mode and
+outside it. It deletes the scope's postings from `loom.chunk_terms`, the words of each
+chunk's text and their counts: those of the named namespaces, or, for a user, those of
+the chunks whose chunk row carries the user's `user_id`, in every namespace of the org.
+It reads the chunk rows and no row of `loom.chunks`, so it finds a user's postings after
+a purge deleted the chunks, and it deletes term rows before chunk rows, so a step that
+stopped part way finds the rest on its next run
+([postings](clickhouse.md#postings)).
+
 The `chunk_vectors.drop` step follows `chunks.supersede` in both sagas. It removes the
 scope's rows of the index table `loom.chunk_vectors` by dropping partitions: those of
 the named namespaces, or, for a user, those of every namespace that holds a row of the
