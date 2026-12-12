@@ -2767,6 +2767,114 @@ PYTHONPATH=$PWD .venv/bin/python bench/local_relation_extraction.py --check-reti
     --loom-url http://localhost:7777 --out bench/results/local_relation_extraction_retire.json
 ```
 
+#### Typed entities on `claude-sonnet-5-5`
+
+`--typed` runs the typed corpus, `bench/fixtures/service_notes_typed.jsonl`: the 240
+notes, every other one ending with a clause that names a region, a ticket, a date or a
+version (labelled untyped), and 80 cue-free notes whose entity name carries no word-level
+cue to its type. Each arm writes every note through `memory.set_from_messages` to a
+namespace of its own and reads the entities back with `memory.list`, their types with
+`facts.related`. Loom typed and its A/A partner, Loom typed A/A, write to namespaces that
+accept the four entity types and the declared relation verbs; Loom extract writes to
+namespaces with no ontology. Extraction by `claude-sonnet-5-5`
+(`LOOM_LLM_PROVIDER=anthropic`), fake embedder, 3 repeats of the 320 notes. No run skipped
+a note or answered a type read without types, and every repeat of Loom typed typed 82% of
+its entities, with a system prompt a median 348 tokens longer.
+
+| Measure (320 notes, repeats pooled) | Loom extract | Loom typed | Loom typed A/A | Suffix rule |
+| ----------------------------------- | -----------: | ---------: | -------------: | ----------: |
+| Cue-free typed F1                   |        0.000 |      0.894 |          0.909 |       0.087 |
+| Cued typed F1                       |        0.000 |      0.965 |          0.969 |       0.997 |
+| All-entity typed F1                 |        0.000 |      0.958 |          0.962 |       0.892 |
+| Null precision                      |        1.000 |      1.000 |          1.000 |       0.122 |
+| Span precision                      |        0.974 |      0.976 |          0.978 |             |
+| Span recall                         |        0.991 |      0.995 |          0.997 |             |
+| Edge precision                      |        1.000 |      1.000 |          1.000 |             |
+| Edge recall                         |        0.997 |      0.997 |          0.997 |             |
+| Declared-verb relation precision    |        1.000 |      1.000 |          1.000 |             |
+| Declared-verb relation recall       |        0.839 |      0.970 |          0.964 |             |
+| Prompt tokens per memory            |       13,102 |     13,197 |         13,201 |             |
+| Completion tokens per memory        |        149.5 |      174.3 |          176.3 |             |
+
+Null precision is the share of the names the labels leave untyped that are served no
+type. The suffix rule is the no-model baseline, applied to the entities Loom typed read
+back: an identifier is of no type, then a datastore suffix, a name ending in `team`, two
+capitalised words a person, else a service. It types the cued names better than the model
+(0.997 against 0.965) and the cue-free names hardly at all, and it gives a type to most of
+the names the labels leave untyped.
+
+The decision rule judges each clause on the paired, clustered bootstrap, by its lower
+bound:
+
+| Clause                                                   |   Mean | Lower bound | Bar         |
+| -------------------------------------------------------- | -----: | ----------: | ----------- |
+| (a) cue-free typed F1                                    |  0.894 |       0.827 | floor 0.6   |
+| (a) cue-free typed F1 minus the suffix rule              |  0.807 |       0.678 | above 0     |
+| (b) all-entity typed F1                                  |  0.958 |       0.927 | floor 0.85  |
+| (c) null precision                                       |  1.000 |       1.000 | floor 0.9   |
+| (d) span F1 minus Loom extract                           | +0.003 |      -0.002 | above -0.02 |
+| (d) edge F1 minus Loom extract                           |  0.000 |       0.000 | above -0.02 |
+| Declared-verb relation F1 minus Loom extract (no clause) | +0.072 |      +0.043 |             |
+
+Every clause passes, so typing entities ships. (d)'s margin is the larger of 0.02 and the
+A/A band (0.0055 for span F1, 0 for edge F1). The verbs a namespace accepts are offered with
+its types, and the relation gain comes from them: Loom typed states 97% of the declared
+relations under a declared verb, Loom extract 84%, at the same precision. The run cost
+0.7% more prompt tokens and 17% more completion tokens per memory than Loom extract.
+
+**Drafts.** `--typed --check-drafts --repeats 5` writes the 320 notes with Loom extract into
+one namespace, read once after the last note, calls `namespace.tune` on it 5 times, accepts
+the first call's drafted types and verbs through `namespace.register_ontology`, and writes
+the notes again into a second namespace. Every call used the model and drafted the same 10
+verbs, `own_by` and `depend_on` among them. Every call recovered service, datastore and
+team, and calls 2 and 4 person as well. Four of the five also drafted a type the labels do
+not have, `region` or `cloud_region`. The p95 latency of a call was 21.9 s.
+
+The first call's drafts, service, datastore, team and region, were accepted:
+
+| Measure (one namespace)       | First: no ontology | Second: drafts accepted |
+| ----------------------------- | -----------------: | ----------------------: |
+| All-entity typed precision    |                    |                   1.000 |
+| All-entity typed recall       |                    |                   0.785 |
+| Cue-free typed F1             |                    |                   0.750 |
+| Null precision                |              1.000 |                   0.625 |
+| Span precision                |              0.889 |                   0.891 |
+| Span recall                   |              0.862 |                   0.877 |
+| Edge recall                   |              0.545 |                   0.584 |
+| Declared-verb relation recall |              0.427 |                   0.516 |
+
+Each measure counts distinct names over the whole namespace, so a name is scored once
+however many notes state it. Every type served is the label's. The 12 persons get none,
+as the namespace accepts no `person`, and 2 teams are not read back, which accounts for
+the recall. Six of the 16 untyped names took `region`. Five are regions, three named by
+the clauses and two by notes that say where a service is deployed, untyped in the labels
+because the corpus declares no region type; the sixth is `staging`, an environment those
+notes name too. Edge and relation precision are 1.000 in both namespaces. Edge and relation
+recall are low in both: the namespace with no ontology scores 0.545 and 0.427 on the same
+layout, so the gap to the per-note namespaces of the decision run comes from the shared
+namespace, not from the accepted drafts.
+
+Artifacts: `bench/results/local_relation_extraction_typed.json` (the decision run, every
+note's entities, types and triples per arm and repeat) and
+`bench/results/local_relation_extraction_drafts.json` (every tune call's drafts and both
+namespaces' entities and triples). `--rescore` reproduces both from the output they store.
+
+```bash
+# against a server started with LOOM_LLM_PROVIDER=anthropic LOOM_LLM_MODEL=claude-sonnet-5-5;
+# the token is read from LOOM_API_KEY and needs to register namespaces and their ontology
+PYTHONPATH=$PWD .venv/bin/python bench/local_relation_extraction.py --typed \
+    --arms loom-extract,loom-typed,loom-typed-aa --repeats 3 --loom-url http://localhost:7777 \
+    --out bench/results/local_relation_extraction_typed.json
+PYTHONPATH=$PWD .venv/bin/python bench/local_relation_extraction.py --typed --check-drafts \
+    --repeats 5 --loom-url http://localhost:7777 \
+    --out bench/results/local_relation_extraction_drafts.json
+# scores and verdicts again from the stored output: no model, no server
+PYTHONPATH=$PWD .venv/bin/python bench/local_relation_extraction.py \
+    --rescore bench/results/local_relation_extraction_typed.json
+PYTHONPATH=$PWD .venv/bin/python bench/local_relation_extraction.py \
+    --rescore bench/results/local_relation_extraction_drafts.json
+```
+
 ### Stale recall of code-linked notes
 
 The exposure tier of stale-recall-bench writes notes that were taken at older revisions of
