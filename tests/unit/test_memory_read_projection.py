@@ -43,7 +43,15 @@ def test_new_input_fields_default_off() -> None:
     assert ask.tags == [] and ask.tags_soft is False and ask.tag_boost is None
 
 
-_NOT_ON_A_PLAIN_READ = {"canonical_key", "resolved_from", "coverage", *PAST_TIME_ITEM_FIELDS}
+# `instruction_refs` is left out while the memory has none: an org that never synced an
+# instruction file pays no tokens for it.
+_NOT_ON_A_PLAIN_READ = {
+    "canonical_key",
+    "resolved_from",
+    "coverage",
+    "instruction_refs",
+    *PAST_TIME_ITEM_FIELDS,
+}
 # What an entry of a list with no time field never carries: the item fields and the
 # provenance of the version a list at another time serves.
 _NOT_ON_TODAYS_LIST = {
@@ -303,6 +311,32 @@ async def test_memory_get_reads_links_only_when_its_fields_show_code(monkeypatch
             MemoryGetInput(org="o", namespace="n", agent="a", memory_key="k", fields=fields)
         )
     assert len(read) == 2
+
+
+@pytest.mark.asyncio
+async def test_memory_get_reads_instruction_refs_only_when_its_fields_show_them(
+    monkeypatch,
+) -> None:
+    from server.memory import store as memory_repo
+    from server.memory.app import handlers as H
+    from server.memory.app import instructions
+
+    read: list[str] = []
+
+    async def get_by_key(identity, key, **kw):
+        return _row(key)
+
+    async def refs_of(org, namespace, memory_id, sha, *, op):
+        read.append(op)
+        return []
+
+    monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
+    monkeypatch.setattr(instructions, "instruction_refs_of", refs_of)
+    for fields in (["value"], [], ["value", "instruction_refs"]):
+        await H.handle_memory_get(
+            MemoryGetInput(org="o", namespace="n", agent="a", memory_key="k", fields=fields)
+        )
+    assert read == ["memory.get", "memory.get"]
 
 
 @pytest.mark.asyncio

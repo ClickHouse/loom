@@ -1329,38 +1329,39 @@ def test_publishing_what_get_served_writes_nothing_with_a_document_selection(
     assert len(stored.rows) == 2
 
 
-def test_required_with_documents_is_refused(
+def test_removing_an_address_from_a_required_suite_changes_the_requirement(
     stored: _Suites, requirement_rows: list[dict[str, Any]]
 ) -> None:
-    """Fails when a revision is stored that requires a suite with a document selection,
-    whether the suite is new or turns the requirement on over a selection in force."""
-    with pytest.raises(ValidationError, match="a required suite cannot select documents"):
-        _publish(0, addresses=(POLICY,), required=True)
-    assert stored.rows == [] and requirement_rows == []
-    _publish(0, address_prefixes=(PAGES,))
-    for sent in ({}, {"address_prefixes": (PAGES,)}, {"addresses": (POLICY,)}):
-        with pytest.raises(ValidationError, match="turn the requirement off or remove"):
-            _publish(1, required=True, **sent)
-    assert len(stored.rows) == 1 and requirement_rows == []
-    # with the selection removed in the same publish the requirement is taken
-    out = _publish(1, required=True, address_prefixes=())
+    """Fails when a required suite with a document selection is refused, or when a
+    publish that takes an address or an address prefix out of a required suite writes
+    no requirement record: new text under it would pass with no trace of who let it."""
+    out = _publish(0, addresses=(POLICY, RUNBOOK), address_prefixes=(PAGES,), required=True)
     assert (out.written, out.required) == (True, True)
+    [row] = stored.rows
+    assert (row["required"], row["source_uris"]) == (1, [POLICY, RUNBOOK])
+    [on] = requirement_rows
+    assert (on["required_before"], on["required"]) == (False, True)
+    assert (on["addresses_removed"], on["address_prefixes_removed"]) == ([], [])
 
-
-def test_a_required_suite_that_gains_a_document_selection_is_refused(
-    stored: _Suites, requirement_rows: list[dict[str, Any]]
-) -> None:
-    """Fails when a required suite takes an address while its publish omits `required`,
-    which keeps the requirement."""
-    assert _publish(0, required=True).required is True
-    for sent in ({"addresses": (POLICY,)}, {"address_prefixes": (PAGES,)}):
-        with pytest.raises(ValidationError, match="a required suite cannot select documents"):
-            _publish(1, **sent)
-    assert len(stored.rows) == 1
-    # an empty stated selection is none, and turning the requirement off takes one
-    assert _publish(1, [_case(), _case("no-legal-advice", "decline")], addresses=()).written
-    out = _publish(2, required=False, addresses=(POLICY,))
-    assert (out.written, out.required) == (True, False)
+    # A publish that keeps the selection, stated or not, records nothing.
+    both = ("billing/refunds", "billing/tax")
+    assert _publish(1, keys=both).written
+    assert len(requirement_rows) == 1
+    # An address leaves, then the prefix: one record each, naming what left.
+    assert _publish(2, keys=both, addresses=(POLICY,)).written
+    assert _publish(3, keys=both, addresses=(POLICY,), address_prefixes=()).written
+    assert [
+        (r["revision"], r["addresses_removed"], r["address_prefixes_removed"])
+        for r in requirement_rows[1:]
+    ] == [(3, [RUNBOOK], []), (4, [], [PAGES])]
+    assert all(
+        r["required"] and (r["keys_removed"], r["cases_removed"]) == ([], 0)
+        for r in requirement_rows[1:]
+    )
+    # A suite that is not required loses an address with no record.
+    assert _publish(4, keys=both, required=False).written
+    assert _publish(5, keys=both, addresses=()).written
+    assert len(requirement_rows) == 4
 
 
 @pytest.mark.parametrize("fleet", ["unread", "empty", "one below"])

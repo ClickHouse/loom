@@ -35,6 +35,7 @@ from server.memory.api.models_common import (
     version_number,
     without_past_time_fields,
 )
+from server.memory.api.models_instructions import InstructionRef
 from server.memory.domain import memory_stage
 from server.memory.domain.code_change import CodeState
 from server.memory.domain.delete_marks import caller_trace
@@ -153,6 +154,9 @@ class MemoryGetOutput(ProjectedRow, PastTimeItem):
         # `resolved_from` only on an answer given by another row.
         if self.resolved_from is None:
             data.pop("resolved_from", None)
+        # An org that never synced an instruction file pays no tokens for the field.
+        if not self.instruction_refs:
+            data.pop("instruction_refs", None)
         # The verdict and its item fields only on an answer for another time; the
         # coverage on the answer itself, not on an entry of a bulk read.
         if self.verdict is None:
@@ -244,6 +248,10 @@ class MemoryGetOutput(ProjectedRow, PastTimeItem):
     # `moved`, `changed`, `unresolved` or `missing`), the `revise` policy's suggestion, and
     # the path and symbol it was written against when the code has since moved.
     code: list[CodeLink] = Field(default_factory=list)
+    # The repositories whose instruction files carry this memory, or whose review declined
+    # or kept its line: each ref's repository, file, commit, state and whether it is at the
+    # memory's current version. Left out when there is none.
+    instruction_refs: list[InstructionRef] = Field(default_factory=list)
     # For a `status='superseded'` row, the memory_id of the row
     # that replaced it ('' otherwise) — the bundle turns it into a
     # `supersedes` edge on the newer row.
@@ -1136,6 +1144,8 @@ class MemoryGetByIdOutput(PastTimeItem):
         data: dict[str, Any] = handler(self)
         if self.verdict is None:
             without_past_time_fields(data, "coverage", "status")
+        if not self.instruction_refs:
+            data.pop("instruction_refs", None)
         return data
 
     # False when no live row carries this id in the org, the caller cannot read its
@@ -1203,6 +1213,9 @@ class MemoryGetByIdOutput(PastTimeItem):
     on_expire: str = ""
     # Why the expiry was set, as the writer gave it; '' when none.
     expire_reason: str = ""
+    # The repositories whose instruction files carry this memory, or whose review declined
+    # or kept its line, as on memory.get. Left out when there is none.
+    instruction_refs: list[InstructionRef] = Field(default_factory=list)
 
 
 class MemoryUpdateByIdInput(BaseModel):
