@@ -178,7 +178,7 @@ class CallResult:
     """One successful call with the response metadata the server sends:
     `request_id` finds the call in the server's ledger,
     `schema_version` is the wire schema it answered with, `server_timing_ms`
-    its own measure of the handler, `rate_limit` the `X-RateLimit-*` reading
+    its own measure of the request, `rate_limit` the `X-RateLimit-*` reading
     on this response (None when the endpoint sends none)."""
 
     data: dict[str, Any]
@@ -1100,7 +1100,7 @@ def _op_is_idempotent(op_path: str) -> bool:
 
 def app_duration_ms(server_timing: str | None) -> float | None:
     """The `dur` of the `app` metric in a `Server-Timing` header (the
-    server's own measure of the handler), or None when absent."""
+    server's own measure of the request), or None when absent."""
     for metric in (server_timing or "").split(","):
         name, *params = (p.strip() for p in metric.split(";"))
         if name != "app":

@@ -967,6 +967,7 @@ def _shipped_row(
         )
     return {
         "item": item,
+        "question": item,
         "arm": "shipped",
         "qtype": "single-session-assistant",
         "trace": trace,
@@ -1025,7 +1026,9 @@ def test_shipped_proof_line_names_channels() -> None:
     rows += [_shipped_row(f"h{i}", hook=True) for i in range(3)]
     rows += [_shipped_row("n0")]
     items = [{"item": r["item"]} for r in rows]
-    plan = {"arms": {"shipped": None}, "items": [r["item"] for r in rows], "aa_items": []}
+    ids = [r["item"] for r in rows]
+    questions = {i: [i] for i in ids}
+    plan = {"arms": {"shipped": None}, "items": ids, "aa_items": [], "questions": questions}
     proof = raw_sessions.proofs(rows, items, plan)["shipped"]
     channels = "hook block 3/10, loom_search refs 6/10, loom_op conversation.* 0/10, none 1/10"
     assert proof["used"] == f"turn reached 9/10 ({channels})"
@@ -1145,8 +1148,11 @@ def _call(op: str, **kw: Any) -> dict[str, Any]:
 
 
 def _proofs(rows: list[dict[str, Any]], arms: tuple[str, ...]) -> dict[str, Any]:
+    """A LongMemEval plan: each question is its own item."""
+    rows = [{"question": r["item"], **r} for r in rows]
     items = sorted({r["item"] for r in rows})
     plan = {"arms": dict.fromkeys(arms), "items": items, "aa_items": []}
+    plan["questions"] = {i: [i] for i in items}
     return raw_sessions.proofs(rows, [{"item": i} for i in items], plan)
 
 
@@ -1287,8 +1293,9 @@ def _plan_for(
     return {
         "arms": dict.fromkeys(arms),
         "items": items,
+        "questions": {i: [i] for i in items},
         "aa_items": aa or [],
-        "gate": {"margin_pp": -3.0, "repeats": 1},
+        "gate": {"kind": "majority", "margin_pp": -3.0, "repeats": 1, "few_clusters": 0},
         "latency_tail_items": items[-1:],
         "expectations": {},
         "model": MODEL,
@@ -1904,7 +1911,7 @@ def _golden_record(stage: str) -> dict[str, Any]:
             "stage": stage,
             "arms": dict.fromkeys(arms),
             "items": [f"q{i}" for i in range(n)],
-            "gate": {"repeats": 3, "margin_pp": -3.0},
+            "gate": {"kind": "majority", "repeats": 3, "margin_pp": -3.0},
             "model": MODEL,
             "org": "dev",
             "full_context": not pilot,

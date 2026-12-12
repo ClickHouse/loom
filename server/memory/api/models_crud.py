@@ -1390,8 +1390,8 @@ class MemoryAmendInput(BaseModel):
     `valid_to`. The current text is kept and stays the newest version, so a read with no
     time field answers as before. A read about a date inside the period answers `value`
     from the record time of this call onward; a read as recorded before it answers what
-    was held then. When the period ends after the current text's stated start, that
-    start moves to the end of the period.
+    was held then. When the period ends after the current text's start, or the current
+    text has no known start, that start moves to the end of the period.
 
     The key is resolved as memory.update resolves it. The call writes nothing memory.set
     would refuse for the caller and the key (another member's row, a locked key, a
