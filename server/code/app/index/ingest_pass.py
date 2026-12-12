@@ -621,6 +621,10 @@ async def _retire_refused(
                     repo, cfg, head, owed, result=result, stop_after=stop_after
                 )
                 owed = {}
+                if budget is not None and budget.exhausted():
+                    await keep(after)
+                    result.cut(f"{cfg.namespace}:retire@scan", cfg=cfg)
+                    return
             page = await repo.live_paths_page(cfg.org, cfg.namespace, after, size)
             refused = [str(p) for p in page if not in_scope(str(p))]
             for start in range(0, len(refused), size):

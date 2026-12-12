@@ -145,3 +145,31 @@ def test_a_position_past_every_path_wraps_and_breaks_nothing() -> None:
     result = _pass(repo, pages=5)
     assert repo.pages == ["src/zzz.py"] and repo.state[w._RETIRE_SCAN_KEY] == ""
     assert not result.partial
+
+
+def test_a_dependents_read_that_spends_the_budget_opens_no_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.app.index import dependents
+
+    spent = {"now": False}
+
+    class _Flag:
+        stop_after = 1e12
+
+        def exhausted(self) -> bool:
+            return spent["now"]
+
+    async def owed_record(repo: Any, org: str, ns: str) -> dict[str, Any]:
+        return {"src/f01.py": []}
+
+    async def resolve(*a: Any, **k: Any) -> None:
+        spent["now"] = True  # the persisted record's step consumed what was left
+
+    monkeypatch.setattr(dependents, "read_owed", owed_record)
+    monkeypatch.setattr(reconcile, "resolve_owed_dependents", resolve)
+    repo = _Repo(_live(8), {w._RETIRE_SCAN_KEY: "src/f02.py"})
+    result = ingest_budget.CodeIngestResult()
+    asyncio.run(w._retire_refused(repo, _cfg(), "h", result, budget=_Flag()))
+    assert repo.pages == [] and repo.state[w._RETIRE_SCAN_KEY] == "src/f02.py"
+    assert result.partial and not result.errors
