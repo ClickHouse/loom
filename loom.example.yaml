@@ -2872,6 +2872,11 @@ settings:
   # loom.learnings_supporters. [live]
   # memory_extract_agent_learnings: false
 
+  # Whether `memory.set_from_messages` takes a declared `source_class` downgrade, which
+  # the local session import sends. Turn on once no replica or worker runs a build
+  # without it. [live]
+  # memory_extract_declared_source_class: false
+
   # Whether a model reads a coding plugin's session capture (a `source:` tag). false:
   # such a capture makes no model call, so no model extracts a fact from its turns (the
   # lowest cost). [live]

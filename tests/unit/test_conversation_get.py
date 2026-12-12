@@ -13,6 +13,21 @@ from datetime import datetime
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def _no_retention(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.knowledge.app import conversations as h
+    from server.knowledge.store import conversations as conversation_repo
+
+    async def days(org: str, namespace: str) -> int:
+        return 0
+
+    async def none_deleted(*_a: object, **_kw: object) -> list[str]:
+        return []
+
+    monkeypatch.setattr(h, "_conversation_retention_days", days)
+    monkeypatch.setattr(conversation_repo, "deleted_msg_ids", none_deleted)
+
+
 def _thread(
     *,
     thread_id: str = "t-1",
@@ -729,3 +744,109 @@ async def test_threads_passes_its_offset_to_the_store(
     await handle_conversation_threads(ConversationThreadsInput(org="o", namespace="ns"))
     await handle_conversation_threads(ConversationThreadsInput(org="o", namespace="ns", offset=50))
     assert seen == [0, 50]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stored", [True, False], ids=["thread", "no-thread"])
+async def test_get_reports_the_retention_cutoff_import_refuses_before(
+    monkeypatch: pytest.MonkeyPatch, stored: bool
+) -> None:
+    """An importer reads the cutoff before it writes, also for a thread not stored yet."""
+    from server.knowledge.api.models_conversations import ConversationGetInput
+    from server.knowledge.app import conversations as h
+    from server.knowledge.store import conversations as conversation_repo
+
+    async def days(org: str, namespace: str) -> int:
+        assert (org, namespace) == ("clickhouse", "finance")
+        return 30
+
+    async def fetch_thread(*_a: object, **_kw: object) -> dict | None:
+        return _thread() if stored else None
+
+    async def count_thread_msgs(*_a: object, **_kw: object) -> int:
+        return 0
+
+    monkeypatch.setattr(h, "_conversation_retention_days", days)
+    monkeypatch.setattr(h, "naive_utc_now", lambda: datetime(2026, 6, 30, 12, 0, 0))
+    monkeypatch.setattr(conversation_repo, "fetch_thread", fetch_thread)
+    monkeypatch.setattr(conversation_repo, "count_thread_msgs", count_thread_msgs)
+
+    out = await h.handle_conversation_get(
+        ConversationGetInput(org="clickhouse", namespace="finance", agent="*", thread_id="t-1")
+    )
+    assert out.found is stored
+    assert out.retention_cutoff == datetime(2026, 5, 31, 12, 0, 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stored", [True, False], ids=["thread", "no-thread"])
+@pytest.mark.parametrize("setting", [True, False], ids=["on", "off"])
+async def test_get_reports_whether_extraction_keeps_the_imported_class(
+    monkeypatch: pytest.MonkeyPatch, stored: bool, setting: bool
+) -> None:
+    from server.knowledge.api.models_conversations import ConversationGetInput
+    from server.knowledge.app import conversations as h
+    from server.knowledge.store import conversations as conversation_repo
+    from server.settings import settings
+
+    async def fetch_thread(*_a: object, **_kw: object) -> dict | None:
+        return _thread() if stored else None
+
+    async def count_thread_msgs(*_a: object, **_kw: object) -> int:
+        return 0
+
+    monkeypatch.setattr(settings, "memory_extract_declared_source_class", setting)
+    monkeypatch.setattr(conversation_repo, "fetch_thread", fetch_thread)
+    monkeypatch.setattr(conversation_repo, "count_thread_msgs", count_thread_msgs)
+
+    out = await h.handle_conversation_get(
+        ConversationGetInput(org="clickhouse", namespace="finance", agent="*", thread_id="t-1")
+    )
+    assert out.imported_extraction is setting
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("agent", "ids", "read"),
+    [("ingest-cli", ["a-1", "a-2"], True), ("*", ["a-1", "a-2"], False), ("ingest-cli", [], False)],
+    ids=["own-turns", "every-agent", "no-ids"],
+)
+async def test_get_reports_which_of_the_asked_turns_were_deleted(
+    monkeypatch: pytest.MonkeyPatch, agent: str, ids: list[str], read: bool
+) -> None:
+    """An importer asks about its turn ids and reads which were deleted, also once no
+    turn is left."""
+    from server.knowledge.api.models_conversations import ConversationGetInput
+    from server.knowledge.app import conversations as h
+    from server.knowledge.store import conversations as conversation_repo
+
+    calls: list[tuple[str, str, str, str, list[str]]] = []
+
+    async def deleted_msg_ids(
+        org: str, ns: str, agent: str, thread_id: str, msg_ids: list[str]
+    ) -> list[str]:
+        calls.append((org, ns, agent, thread_id, list(msg_ids)))
+        return ["a-1"]
+
+    async def fetch_thread(*_a: object, **_kw: object) -> dict | None:
+        return None
+
+    async def count_thread_msgs(*_a: object, **_kw: object) -> int:
+        return 0
+
+    monkeypatch.setattr(conversation_repo, "deleted_msg_ids", deleted_msg_ids)
+    monkeypatch.setattr(conversation_repo, "fetch_thread", fetch_thread)
+    monkeypatch.setattr(conversation_repo, "count_thread_msgs", count_thread_msgs)
+
+    out = await h.handle_conversation_get(
+        ConversationGetInput(
+            org="clickhouse",
+            namespace="finance",
+            agent=agent,
+            thread_id="t-1",
+            msg_ids=ids,
+        )
+    )
+    assert out.found is False
+    assert out.deleted_msg_ids == (["a-1"] if read else [])
+    assert calls == ([("clickhouse", "finance", "ingest-cli", "t-1", ids)] if read else [])

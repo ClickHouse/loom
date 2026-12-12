@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -43,16 +43,6 @@ class SessionInfo:
     first_ts: str
     last_ts: str
     turns: list[SessionTurn]
-
-
-@dataclass(frozen=True)
-class ProjectSummary:
-    project: str
-    sources: tuple[str, ...]
-    session_count: int
-    earliest_date: str
-    latest_date: str
-    total_bytes: int
 
 
 def _extract_claude_text(content: Any) -> str:
@@ -139,7 +129,7 @@ def _read_jsonl_records(path: Path) -> list[dict[str, Any]]:
     return records
 
 
-def _active_claude_branch(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def active_claude_branch(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Follow parentUuid from the most recent message or leafUuid marker."""
     by_uuid: dict[str, dict[str, Any]] = {}
     tip = ""
@@ -191,7 +181,7 @@ def parse_claude_jsonl(path: Path) -> SessionInfo | None:
         if not project and isinstance(rec.get("cwd"), str):
             project = rec["cwd"].strip()
 
-    for rec in _active_claude_branch(records):
+    for rec in active_claude_branch(records):
         ts = str(rec.get("timestamp") or "").strip()
 
         if rec.get("isSidechain") or rec.get("isMeta") or rec.get("isCompactSummary"):
@@ -293,76 +283,6 @@ def parse_jsonl_session(path: Path) -> SessionInfo | None:
     return parse_claude_jsonl(path) or parse_codex_jsonl(path)
 
 
-def _accumulate_project(grouped: dict[str, dict[str, Any]], sess: SessionInfo) -> None:
-    acc = grouped.setdefault(
-        sess.project,
-        {"sources": set(), "count": 0, "earliest": "", "latest": "", "bytes": 0},
-    )
-    acc["sources"].add(sess.source)
-    acc["count"] += 1
-    acc["bytes"] += sess.size_bytes
-    for ts in (sess.first_ts, sess.last_ts):
-        dt = _try_parse_iso_ts(ts)
-        if dt is not None:
-            day = dt.date().isoformat()
-        elif len(ts) >= 10:
-            day = ts[:10]
-        else:
-            continue
-        if not acc["earliest"] or day < acc["earliest"]:
-            acc["earliest"] = day
-        if not acc["latest"] or day > acc["latest"]:
-            acc["latest"] = day
-
-
-def discover_sessions(
-    claude_dir: Path | None = None, codex_dir: Path | None = None
-) -> list[ProjectSummary]:
-    """Scan local Claude Code and Codex directories and group sessions by project."""
-    c_dir = claude_dir if claude_dir is not None else Path.home() / ".claude" / "projects"
-    x_dir = codex_dir if codex_dir is not None else Path.home() / ".codex" / "sessions"
-
-    grouped: dict[str, dict[str, Any]] = {}
-    if c_dir.is_dir():
-        for path in sorted(c_dir.glob("*/*.jsonl")):
-            try:
-                parsed = parse_claude_jsonl(path)
-            except OSError:
-                continue
-            if parsed is not None:
-                _accumulate_project(grouped, parsed)
-
-    if x_dir.is_dir():
-        for path in sorted(x_dir.rglob("*.jsonl")):
-            try:
-                parsed = parse_codex_jsonl(path)
-            except OSError:
-                continue
-            if parsed is not None:
-                _accumulate_project(grouped, parsed)
-
-    summaries = [
-        ProjectSummary(
-            project=project,
-            sources=tuple(sorted(acc["sources"])),
-            session_count=acc["count"],
-            earliest_date=acc["earliest"] or "unknown",
-            latest_date=acc["latest"] or "unknown",
-            total_bytes=acc["bytes"],
-        )
-        for project, acc in grouped.items()
-    ]
-    summaries.sort(
-        key=lambda s: (
-            "" if s.latest_date == "unknown" else s.latest_date,
-            s.session_count,
-            s.project,
-        ),
-        reverse=True,
-    )
-    return summaries
-
-
 def format_bytes(num_bytes: int) -> str:
     """Format a byte count concisely for CLI output."""
     if num_bytes < 1024:
@@ -370,73 +290,3 @@ def format_bytes(num_bytes: int) -> str:
     if num_bytes < 1024 * 1024:
         return f"{num_bytes / 1024:.1f} KiB"
     return f"{num_bytes / (1024 * 1024):.1f} MiB"
-
-
-def _session_sort_key(sess: SessionInfo) -> datetime:
-    return _parse_ts(sess.last_ts or sess.first_ts, sess.path)
-
-
-def find_project_sessions(
-    project_filters: list[str],
-    *,
-    claude_dir: Path | None = None,
-    codex_dir: Path | None = None,
-) -> list[SessionInfo]:
-    """Return sessions matching any project name or path, newest first."""
-    c_dir = claude_dir if claude_dir is not None else Path.home() / ".claude" / "projects"
-    x_dir = codex_dir if codex_dir is not None else Path.home() / ".codex" / "sessions"
-    wanted = {p.strip() for p in project_filters if p.strip()}
-    if not wanted:
-        return []
-
-    matches: list[SessionInfo] = []
-    candidates: list[tuple[Path, Any]] = []
-    if c_dir.is_dir():
-        candidates.extend((p, parse_claude_jsonl) for p in sorted(c_dir.glob("*/*.jsonl")))
-    if x_dir.is_dir():
-        candidates.extend((p, parse_codex_jsonl) for p in sorted(x_dir.rglob("*.jsonl")))
-
-    for path, parser in candidates:
-        try:
-            sess = parser(path)
-        except OSError:
-            continue
-        if sess is None:
-            continue
-        if sess.project in wanted or Path(sess.project).name in wanted:
-            matches.append(sess)
-
-    matches.sort(key=_session_sort_key, reverse=True)
-    return matches
-
-
-def _parse_ts(raw: str, fallback_path: Path) -> datetime:
-    dt = _try_parse_iso_ts(raw)
-    if dt is not None:
-        return dt
-    try:
-        return datetime.fromtimestamp(fallback_path.stat().st_mtime, tz=UTC)
-    except OSError:
-        return datetime.now(UTC)
-
-
-def filter_by_retention(
-    sessions: list[SessionInfo],
-    retention_days: int,
-    *,
-    now: datetime | None = None,
-) -> tuple[list[SessionInfo], int]:
-    """Drop sessions whose last timestamp is older than ``retention_days``."""
-    if retention_days <= 0:
-        return list(sessions), 0
-    ref = now or datetime.now(UTC)
-    cutoff = ref - timedelta(days=retention_days)
-    kept: list[SessionInfo] = []
-    skipped = 0
-    for sess in sessions:
-        ts = _parse_ts(sess.last_ts or sess.first_ts, sess.path)
-        if ts < cutoff:
-            skipped += 1
-        else:
-            kept.append(sess)
-    return kept, skipped

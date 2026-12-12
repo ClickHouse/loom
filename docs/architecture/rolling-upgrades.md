@@ -2026,6 +2026,19 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/unit/test_knowledge_search_filters.py` and
      `tests/unit/test_knowledge_list_filters.py` check N's side; the mixed-version gate
      does not check this rule.
+115. **An extraction's declared class** (`source_class` on `memory.set_from_messages`,
+     `memory_extract_declared_source_class`; no migration): N writes every fact the
+     request extracts with the declared downgrade, and its queued payload carries the
+     field. N-1 does not know it: a request it serves, and a payload its worker replays,
+     write the facts `extracted`, ahead of the trust a backfilled transcript gets. So N
+     refuses the field with a 422 while the setting is off, and `conversation.get`
+     reports the setting as `imported_extraction`, which the local session import reads
+     before it writes anything; N-1 reports nothing, which the import reads as off. Turn
+     the setting on once no N-1 replica or worker runs, and off before a rollback; a
+     payload queued while it was on still replays under N with its class. A rollback
+     with such payloads queued lets an N-1 worker write them `extracted`.
+     `tests/unit/test_observation_provenance.py` and `tests/unit/test_cli_local_sessions.py`
+     check N's side; the mixed-version gate does not check this rule.
 
 115. **A memory stored without its vector through N-1** (no migration): N's
      `memory.copy_to`, `memory.cross_promote` and `namespace.restore` queue an

@@ -10800,6 +10800,7 @@ class ConversationGetInput(TypedDict, total=False):
     limit: NotRequired[int]
     offset: NotRequired[int]
     order: NotRequired[Literal["asc", "desc"]]
+    msg_ids: NotRequired[list[str]]
 
 
 class ConversationGetBody(TypedDict, total=False):
@@ -10813,11 +10814,15 @@ class ConversationGetBody(TypedDict, total=False):
     limit: NotRequired[int]
     offset: NotRequired[int]
     order: NotRequired[Literal["asc", "desc"]]
+    msg_ids: NotRequired[list[str]]
 
 
 class ConversationGetOutput(TypedDict, total=False):
     found: Required[bool]
     thread_id: Required[str]
+    retention_cutoff: NotRequired[Optional[str]]
+    imported_extraction: NotRequired[bool]
+    deleted_msg_ids: NotRequired[list[str]]
     title: NotRequired[str]
     metadata: NotRequired[dict[str, Any]]
     run_id: NotRequired[str]
@@ -21934,6 +21939,7 @@ class MemorySetFromMessagesInput(TypedDict, total=False):
     run_id: NotRequired[str]
     messages: Required[list["Message"]]
     extra_tags: NotRequired[list[str]]
+    source_class: NotRequired[Optional[Literal["derived", "external", "imported"]]]
     session_values: NotRequired[list[str]]
     changed_files: NotRequired[Optional[list["ChangedFile"]]]
     max_tokens: NotRequired[int]
@@ -21976,6 +21982,7 @@ class MemorySetFromMessagesBody(TypedDict, total=False):
     run_id: NotRequired[str]
     messages: Required[list["Message"]]
     extra_tags: NotRequired[list[str]]
+    source_class: NotRequired[Optional[Literal["derived", "external", "imported"]]]
     session_values: NotRequired[list[str]]
     changed_files: NotRequired[Optional[list["ChangedFile"]]]
     max_tokens: NotRequired[int]

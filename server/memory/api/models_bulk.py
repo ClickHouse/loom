@@ -26,6 +26,7 @@ from server.memory.api.models_crud import MemoryGetOutput
 from server.memory.domain.delete_marks import caller_trace
 from server.memory.domain.fix_record import MAX_NAMES, NAME_CHARS
 from server.memory.domain.grounding import CITED
+from server.memory.domain.provenance import DeclaredSourceClass
 from server.memory.domain.sensitivity import Sensitivity
 from server.operations.base import MCP_HIDDEN
 
@@ -203,6 +204,10 @@ class MemorySetFromMessagesInput(_Identity):
     messages: list[_Message] = Field(..., min_length=1, max_length=400)
     # Applied to every extracted fact, merged with the LLM-extracted tags.
     extra_tags: list[str] = Field(default_factory=list)
+    # A downgrade every extracted fact carries in place of `extracted`: `imported`
+    # for a transcript backfilled from before the agent recorded it. A caller may
+    # only declare one of the downgrades.
+    source_class: DeclaredSourceClass | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
     # The text the session's own Loom tool calls carried —
     # the values they wrote, the queries they asked, the results they got
     # (the plugin reads them from the transcript at SessionEnd). A fact that

@@ -69,24 +69,22 @@ $ loom ingest-transcript --file export.zip --namespace local --title Cache
 sessions it prints `No Claude Code or Codex sessions found.` When it finds some, each
 line is the project path, the client, the session count, the date span and the size.
 `--project` matches that path or its last path component, and it can be repeated.
-`--newest N` keeps the N newest matches. `--retention-days N` keeps sessions whose last
-turn is within N days, and it requires `--project`; `0` uses the namespace retention
-setting, or no limit when that setting is unset. The tighter of the two windows wins
-when both are set.
+`--newest N` keeps the N newest matches. The command names the matched projects and
+asks before it sends anything; `--yes` skips the question.
 
-`--project` checks the logging switch before it writes. With logging off it prints
-`recording is disabled for namespace local; skipping import` and exits 0. With logging
-on, the thread id is the session id from the file, not a path hash. The turn
-metadata records `source_class` `imported` and the client name. A second run
-adds no turns:
+The thread id is the session id from the file. Every turn goes through
+`conversation.import`, redacted on this machine and whole, with its own timestamp and
+`source_class` `imported`. A Claude Code session is read along its active branch, so
+the turns of an edited or rewound fork stay out. Conversation retention applies as it
+does to a zip import: the server refuses a turn older than the cutoff. The turns are
+also queued for extraction, in windows of up to 200 turns, and the facts are stored as
+`imported`. A second run writes and queues nothing:
 
 ```console
-$ loom ingest-transcript --project my-app --namespace local
-importing 1 session(s) into local (0 past retention)
-✓ imported 1 session(s) (2 new turns) into local
-$ loom ingest-transcript --project my-app --namespace local
-importing 1 session(s) into local (0 past retention)
-✓ imported 0 session(s) (0 new turns) into local
+$ loom ingest-transcript --project my-app --namespace local --yes
+✓ ingested 2 turns from 1 session(s) on local (1 scanned, 0 turns skipped, 0 already captured by another agent, 1 queued for extraction)
+$ loom ingest-transcript --project my-app --namespace local --yes
+✓ ingested 0 turns from 0 session(s) on local (1 scanned, 0 turns skipped, 0 already captured by another agent, 0 queued for extraction)
 ```
 
 `--thread-id` cannot be combined with `--project`. `--file` and `--project` cannot be
@@ -143,10 +141,9 @@ Ranking and the excerpt length are in
 
 - **Logging off stores nothing.** A zip import stops and prints
   `recording is disabled on <namespace>; stopped after 0 turn(s)`. A `--project` import
-  prints `recording is disabled for namespace <namespace>; skipping import`. Both exit 0.
-  A single file does not check `stored`. With logging off it still prints
-  `✓ ingested N turns`, and `conversation.threads` stays empty. Turn logging on and run
-  the same command again: the turns were never stored, so the second run writes them.
+  and a single file print the same line. All exit 0, and `conversation.threads` stays
+  empty. Turn logging on and run the same command again: the turns were never stored, so
+  the second run writes them.
 - **A zip turn is redacted and cut on the client** before the request. The client
   redacts private keys, tokens, secret assignments, and the caller's own token, then
   cuts the text to
@@ -161,8 +158,8 @@ Ranking and the excerpt length are in
   is 0, and a namespace `retention_days` of 0 inherits it. When either is positive, a
   turn whose timestamp is older than that many days is not stored. A zip import uses
   `conversation.import`, which answers `stored: false`, `reason: "deleted"`, and counts
-  that turn in its skipped number. A `--project` import drops those sessions first and
-  prints how many were past retention.
+  that turn in its skipped number. A `--project` import counts it the same way and
+  does not extract it.
 - **A repeated import skips turns it already stored.** It does not refresh a turn whose
   text you edited in the file. Delete the thread first
   ([`conversation.delete`](../reference/operations/conversation.md#conversationdelete),

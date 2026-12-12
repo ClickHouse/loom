@@ -20652,6 +20652,12 @@ pub struct ConversationEntry {
 pub struct ConversationGetOutput {
     pub found: bool,
     pub thread_id: String,
+    #[serde(default = "default_conversation_get_output_retention_cutoff")]
+    pub retention_cutoff: Option<String>,
+    #[serde(default = "default_conversation_get_output_imported_extraction")]
+    pub imported_extraction: bool,
+    #[serde(default = "default_conversation_get_output_deleted_msg_ids")]
+    pub deleted_msg_ids: Vec<String>,
     #[serde(default = "default_conversation_get_output_title")]
     pub title: String,
     #[serde(default = "default_conversation_get_output_metadata")]
@@ -20729,6 +20735,12 @@ pub struct ConversationGetInput {
         deserialize_with = "present_value"
     )]
     pub order: Option<ConversationGetInputOrder>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub msg_ids: Option<Vec<String>>,
 }
 impl ConversationGetInput {
     pub fn new(thread_id: impl Into<String>) -> Self {
@@ -20741,6 +20753,7 @@ impl ConversationGetInput {
             limit: None,
             offset: None,
             order: None,
+            msg_ids: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -20769,6 +20782,10 @@ impl ConversationGetInput {
     }
     pub fn order(mut self, order: ConversationGetInputOrder) -> Self {
         self.order = Some(order);
+        self
+    }
+    pub fn msg_ids(mut self, msg_ids: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.msg_ids = Some(msg_ids.into_iter().map(Into::into).collect());
         self
     }
     pub async fn send(
@@ -55521,6 +55538,17 @@ impl Message {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemorySetFromMessagesInputSourceClass {
+    #[serde(rename = "derived")]
+    Derived,
+    #[serde(rename = "external")]
+    External,
+    #[serde(rename = "imported")]
+    Imported,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ChangedFile {
@@ -55614,6 +55642,12 @@ pub struct MemorySetFromMessagesInput {
         deserialize_with = "present_value"
     )]
     pub extra_tags: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub source_class: Option<Option<MemorySetFromMessagesInputSourceClass>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -55724,6 +55758,7 @@ impl MemorySetFromMessagesInput {
             run_id: None,
             messages,
             extra_tags: None,
+            source_class: None,
             session_values: None,
             changed_files: None,
             max_tokens: None,
@@ -55768,6 +55803,14 @@ impl MemorySetFromMessagesInput {
     }
     pub fn extra_tags(mut self, extra_tags: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.extra_tags = Some(extra_tags.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn source_class(mut self, source_class: MemorySetFromMessagesInputSourceClass) -> Self {
+        self.source_class = Some(Some(source_class));
+        self
+    }
+    pub fn source_class_null(mut self) -> Self {
+        self.source_class = Some(None);
         self
     }
     pub fn session_values(
@@ -81717,6 +81760,15 @@ fn default_conversation_compact_output_tokens_out() -> Integer {
 }
 fn default_conversation_compact_output_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_conversation_get_output_retention_cutoff() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_conversation_get_output_imported_extraction() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_conversation_get_output_deleted_msg_ids() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_conversation_get_output_title() -> String {
     serde_json::from_str("\"\"").expect("schema default")

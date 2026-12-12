@@ -2719,6 +2719,7 @@ export interface ConversationGetInput {
   limit?: number;
   offset?: number;
   order?: "asc" | "desc";
+  msg_ids?: string[];
 }
 
 export interface ConversationEntry {
@@ -2737,6 +2738,9 @@ export interface ConversationEntry {
 export interface ConversationGetOutput {
   found: boolean;
   thread_id: string;
+  retention_cutoff?: string | null;
+  imported_extraction?: boolean;
+  deleted_msg_ids?: string[];
   title?: string;
   metadata?: Record<string, unknown>;
   run_id?: string;
@@ -10694,6 +10698,7 @@ export interface MemorySetFromMessagesInput {
   run_id?: string;
   messages: Message[];
   extra_tags?: string[];
+  source_class?: "derived" | "external" | "imported" | null;
   session_values?: string[];
   changed_files?: ChangedFile[] | null;
   max_tokens?: number;

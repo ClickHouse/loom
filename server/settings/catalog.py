@@ -2408,6 +2408,9 @@ class ExtractionSettings(BaseModel):
     # Whether extraction files an assistant's rules about itself as learnings to review; a request
     # can only turn it off. Turn on once every replica's build erases loom.learnings_supporters.
     memory_extract_agent_learnings: Annotated[bool, LIVE] = False
+    # Whether `memory.set_from_messages` takes a declared `source_class` downgrade, which the
+    # local session import sends. Turn on once no replica or worker runs a build without it.
+    memory_extract_declared_source_class: Annotated[bool, LIVE] = False
     # Whether a model reads a coding plugin's session capture (a `source:` tag). false: such a
     # capture makes no model call, so no model extracts a fact from its turns (the lowest cost).
     memory_extract_session_captures: Annotated[bool, LIVE] = True

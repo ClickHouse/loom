@@ -1097,7 +1097,9 @@ The server stamps two columns on every write and never takes them from the body:
 | `external`     | Declared by the writer as outside content: a tool result, a page, a document. |
 
 A request may only declare a downgrade (`derived`, `external` or `imported`); anything
-else is a 422. Text an agent copies from its environment is what an attacker controls,
+else is a 422. `memory.set_from_messages` takes one for every fact it extracts: a
+transcript backfilled from before the agent recorded it declares `imported`, refused
+while `LOOM_MEMORY_EXTRACT_DECLARED_SOURCE_CLASS` is off. Text an agent copies from its environment is what an attacker controls,
 so `memory.ask` keeps unattested `external` rows out of its synthesis
 (`LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL`, default on), and
 `LOOM_MEMORY_SEARCH_TRUST_WEIGHT` can lift asserted and attested rows in ranking.

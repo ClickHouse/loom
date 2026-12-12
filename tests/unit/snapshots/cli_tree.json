@@ -22490,7 +22490,7 @@
         "discover",
         "project",
         "newest",
-        "retention_days",
+        "yes",
         "list",
         "title",
         "since",
@@ -22569,13 +22569,13 @@
        ],
        "dest": "namespace",
        "action": "_StoreAction",
-       "default": null,
+       "default": "",
        "const": null,
        "choices": null,
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "Namespace to ingest the thread into (required unless --discover).",
+       "help": "Namespace to ingest the thread into (required unless --discover or --dry-run).",
        "metavar": null
       },
       {
@@ -22635,7 +22635,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "List local Claude Code and Codex sessions by project without writing anything.",
+       "help": "List local Claude Code and Codex sessions by project (count, date range, size) and exit without writing.",
        "metavar": null
       },
       {
@@ -22650,7 +22650,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "Project name or path from --discover to batch-import (repeatable).",
+       "help": "Import the local Claude Code / Codex sessions of this project: its folder name, or its full path as --discover prints it (repeatable). Sessions another agent already logged, and files written in the last few minutes, are skipped.",
        "metavar": null
       },
       {
@@ -22663,24 +22663,24 @@
        "const": null,
        "choices": null,
        "nargs": null,
-       "type": "server.cli.shell:_newest_arg",
+       "type": "builtins:int",
        "required": false,
-       "help": "Import at most the N newest sessions per run (0 = all).",
+       "help": "For local session imports: import at most the N newest matching sessions.",
        "metavar": null
       },
       {
        "option_strings": [
-        "--retention-days"
+        "--yes"
        ],
-       "dest": "retention_days",
-       "action": "_StoreAction",
-       "default": null,
-       "const": null,
+       "dest": "yes",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
        "choices": null,
-       "nargs": null,
-       "type": "server.cli.shell:_retention_days_arg",
+       "nargs": 0,
+       "type": null,
        "required": false,
-       "help": "Skip sessions older than N days (0 = use namespace setting or no limit).",
+       "help": "Skip the interactive confirmation prompt for local session imports.",
        "metavar": null
       },
       {
@@ -23929,7 +23929,7 @@
     },
     {
      "dest": "ingest-transcript",
-     "help": "Ingest a chat-history file (markdown / JSON into one thread, or Claude / ChatGPT account export .zip archives into per-conversation threads). Generic ingest for tools without an MCP integration (Aider, Continue.dev, JetBrains AI, anything else): export the chat → run this command → the thread shows in the dashboard's Conversations.",
+     "help": "Ingest a chat-history file (markdown / JSON into one thread, or Claude / ChatGPT account export .zip archives into per-conversation threads), or this machine's Claude Code and Codex sessions (--discover, --project). Generic ingest for tools without an MCP integration (Aider, Continue.dev, JetBrains AI, anything else): export the chat → run this command → the thread shows in the dashboard's Conversations.",
      "metavar": "ingest-transcript"
     },
     {

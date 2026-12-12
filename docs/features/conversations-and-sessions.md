@@ -261,6 +261,45 @@ Code and Codex already wrote. Logging has to be on or the turns are not stored. 
 steps, the re-run that skips stored turns, and the 30-day thread list are in
 [import chat history](../guides/import-chat-history.md).
 
+The same command backfills the Claude Code and Codex sessions on this machine.
+`loom ingest-transcript --discover` lists the projects under `~/.claude/projects` and
+`~/.codex/sessions` with their session counts, dates and sizes, and writes nothing; it
+needs no token. It reads only the head and tail of each file and skips symlinks, as the
+import does. `--project <folder name or full path>` (repeatable, `--newest N` for the
+latest N) imports that project's sessions through `conversation.import`, redacted on
+this machine, each turn whole with its own timestamp and `source_class` `imported`. A
+Claude Code session is read along its active branch, so the turns of an edited or
+rewound fork stay out. The command names the matched projects and asks before sending
+(`--yes` skips the question).
+
+- The import writes and queues nothing, and exits 4, until `conversation.get` reports
+  `imported_extraction`: the server keeps the `imported` class an extraction request
+  declares only while `LOOM_MEMORY_EXTRACT_DECLARED_SOURCE_CLASS` is on, which an
+  operator turns on once every replica runs a build that has it.
+- Turns another agent already stored, by the ids the plugins log a transcript's turns
+  under, are not written again. A session another agent logged under ids no local turn
+  has (the plugin's event-fed path) is left to that agent.
+- A file written in the last five minutes is skipped as a session that may still run.
+- The turns are handed to `memory.set_from_messages(defer=true)` in windows the size
+  the plugins send (up to 200 turns and 120,000 characters of the redacted text); the
+  facts are stored `imported` and carry `import:local-session` and
+  `project:<folder name>` tags. Turns past the retention cutoff `conversation.get`
+  reports (and within an hour of it), and turns another agent's extraction batch of
+  the session sent (the newest `message_count` turns before the batch was queued; the
+  plugin queues one even while recording is off; the queue keeps 30 days), are not
+  sent, nor is a turn the server refused to store, such as a deleted one. A window with no turn this import may write is left out whole.
+- Once a window is queued, the newest of its turns no agent stored yet is written
+  carrying the window's end in its metadata, and a rerun resumes after the newest
+  mark: a window whose queueing failed is queued again, a finished session queues
+  nothing, and turns a session gained after its import are queued in new windows. A
+  window of at most half a window's size left with too little to extract joins the next
+  window; the closing window, and
+  a closing prompt with no reply yet, are not written, so a later run stores and
+  extracts them with the turns that follow.
+- Each session goes into its own thread, the id the plugins log it under, so
+  `--thread-id` is refused with `--project`. `--agent` must name one agent, not `-` or
+  `*`: the import reads its own turns and the ones other agents stored apart.
+
 The plugins also hand the session's turns to `memory.set_from_messages(defer=true)` in
 windows of up to 200: before a compaction, at a Stop once 40 turns follow the last window
 or once two do and it is 30 minutes old, and at the session's end. Facts are extracted

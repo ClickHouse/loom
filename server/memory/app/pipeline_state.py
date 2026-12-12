@@ -36,6 +36,8 @@ class WorkflowState:
     operator_policy: str = ""
     max_tokens: int = 4096
     extra_tags: list[str] = field(default_factory=list)
+    # The class every extracted fact declares in place of `extracted` (a downgrade).
+    source_class: str | None = None
     # Per-call fallback for bi-temporal `valid_at`. Applied to every
     # emitted fact that the extractor didn't anchor itself. None =
     # leave the row's valid_at NULL.

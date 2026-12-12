@@ -1334,7 +1334,7 @@ def test_normalize_turn_timestamps_floors_at_1900_and_zip_bounds(
         msg_id="m1",
         ts=datetime(1900, 1, 1, 0, 0, 0, tzinfo=UTC),
     )
-    norm = _exports._normalize_turn_timestamps([t0, t1], conv_ts=None)
+    norm = _exports.normalize_turn_timestamps([t0, t1], conv_ts=None)
     assert norm[0].ts == datetime(1900, 1, 1, 0, 0, 0, tzinfo=UTC)
     assert norm[1].ts == datetime(1900, 1, 1, 0, 0, 0, 1000, tzinfo=UTC)
 

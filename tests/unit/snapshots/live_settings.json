@@ -266,6 +266,7 @@
  "memory_extract_coverage_sweep_max_sentences",
  "memory_extract_coverage_sweep_max_turns",
  "memory_extract_coverage_sweep_min_chars",
+ "memory_extract_declared_source_class",
  "memory_extract_existing_short_limit",
  "memory_extract_observation_date_default",
  "memory_extract_session_captures",

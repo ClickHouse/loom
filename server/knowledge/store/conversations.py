@@ -1210,6 +1210,39 @@ async def count_thread_msgs(
     return int(row["n"]) if row else 0
 
 
+async def deleted_msg_ids(
+    org: str,
+    namespace: str,
+    agent: str,
+    thread_id: str,
+    msg_ids: Collection[str],
+    *,
+    ch: _CHClient | None = None,
+) -> list[str]:
+    """Which of `msg_ids` are `agent`'s turns in one thread that were deleted
+    (tombstoned): `conversation.import` refuses them as `deleted`."""
+    ch = ch or _default_client()
+    rows = await ch.query_all(
+        """
+        SELECT msg_id FROM loom.conversations
+        WHERE org = {org:String} AND namespace = {ns:String}
+          AND agent = {agent:String} AND thread_id = {tid:String}
+          AND msg_id IN {ids:Array(String)}
+          AND tombstoned_at IS NOT NULL
+        GROUP BY msg_id
+        ORDER BY msg_id
+        """,
+        params={
+            "org": org,
+            "ns": namespace,
+            "agent": agent,
+            "tid": thread_id,
+            "ids": list(msg_ids),
+        },
+    )
+    return [str(r["msg_id"]) for r in rows]
+
+
 async def recent_threads(
     org: str,
     namespace: str,

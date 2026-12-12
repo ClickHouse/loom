@@ -3616,34 +3616,38 @@ type ConversationEntry struct {
 
 // ConversationGetInput is the request to conversation.get.
 type ConversationGetInput struct {
-	Org             string  `json:"org"`
-	Namespace       string  `json:"namespace"`
-	Agent           string  `json:"agent"`
-	ThreadID        string  `json:"thread_id"`
-	IncludeMessages *bool   `json:"include_messages,omitempty"`
-	Limit           *int64  `json:"limit,omitempty"`
-	Offset          *int64  `json:"offset,omitempty"`
-	Order           *string `json:"order,omitempty"`
+	Org             string    `json:"org"`
+	Namespace       string    `json:"namespace"`
+	Agent           string    `json:"agent"`
+	ThreadID        string    `json:"thread_id"`
+	IncludeMessages *bool     `json:"include_messages,omitempty"`
+	Limit           *int64    `json:"limit,omitempty"`
+	Offset          *int64    `json:"offset,omitempty"`
+	Order           *string   `json:"order,omitempty"`
+	MsgIds          *[]string `json:"msg_ids,omitempty"`
 }
 
 // ConversationGetOutput is the response from conversation.get.
 type ConversationGetOutput struct {
-	IgnoredArgs *[]string                   `json:"ignored_args,omitempty"`
-	DidYouMean  *map[string]string          `json:"did_you_mean,omitempty"`
-	Mirrored    *bool                       `json:"mirrored,omitempty"`
-	Degraded    *[]string                   `json:"degraded,omitempty"`
-	Found       bool                        `json:"found"`
-	ThreadID    string                      `json:"thread_id"`
-	Title       *string                     `json:"title,omitempty"`
-	Metadata    *map[string]json.RawMessage `json:"metadata,omitempty"`
-	RunID       *string                     `json:"run_id,omitempty"`
-	UserID      *string                     `json:"user_id,omitempty"`
-	Agent       *string                     `json:"agent,omitempty"`
-	CreatedAt   Optional[string]            `json:"created_at,omitempty"`
-	UpdatedAt   Optional[string]            `json:"updated_at,omitempty"`
-	MsgCount    *int64                      `json:"msg_count,omitempty"`
-	Messages    *[]ConversationEntry        `json:"messages,omitempty"`
-	NextCursor  Optional[string]            `json:"next_cursor,omitempty"`
+	IgnoredArgs        *[]string                   `json:"ignored_args,omitempty"`
+	DidYouMean         *map[string]string          `json:"did_you_mean,omitempty"`
+	Mirrored           *bool                       `json:"mirrored,omitempty"`
+	Degraded           *[]string                   `json:"degraded,omitempty"`
+	Found              bool                        `json:"found"`
+	ThreadID           string                      `json:"thread_id"`
+	RetentionCutoff    Optional[string]            `json:"retention_cutoff,omitempty"`
+	ImportedExtraction *bool                       `json:"imported_extraction,omitempty"`
+	DeletedMsgIds      *[]string                   `json:"deleted_msg_ids,omitempty"`
+	Title              *string                     `json:"title,omitempty"`
+	Metadata           *map[string]json.RawMessage `json:"metadata,omitempty"`
+	RunID              *string                     `json:"run_id,omitempty"`
+	UserID             *string                     `json:"user_id,omitempty"`
+	Agent              *string                     `json:"agent,omitempty"`
+	CreatedAt          Optional[string]            `json:"created_at,omitempty"`
+	UpdatedAt          Optional[string]            `json:"updated_at,omitempty"`
+	MsgCount           *int64                      `json:"msg_count,omitempty"`
+	Messages           *[]ConversationEntry        `json:"messages,omitempty"`
+	NextCursor         Optional[string]            `json:"next_cursor,omitempty"`
 }
 
 // ConversationHit is a model used by Loom operations.
@@ -11250,6 +11254,7 @@ type MemorySetFromMessagesInput struct {
 	RunID                  *string                              `json:"run_id,omitempty"`
 	Messages               []Message                            `json:"messages"`
 	ExtraTags              *[]string                            `json:"extra_tags,omitempty"`
+	SourceClass            Optional[string]                     `json:"source_class,omitempty"`
 	SessionValues          *[]string                            `json:"session_values,omitempty"`
 	ChangedFiles           Optional[[]ChangedFile]              `json:"changed_files,omitempty"`
 	MaxTokens              *int64                               `json:"max_tokens,omitempty"`

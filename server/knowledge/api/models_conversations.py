@@ -295,6 +295,10 @@ class ConversationGetInput(BaseModel):
     # newest N turns, newest first — one call for "the last N turns" instead
     # of fetching the whole thread and slicing client-side.
     order: Literal["asc", "desc"] = "asc"
+    # With one `agent` (not "*" or "-"): which of these ids were deleted comes back as
+    # `deleted_msg_ids`, however many turns the thread holds. Up to 1000 ids; none
+    # asks nothing.
+    msg_ids: list[str] = Field(default_factory=list, max_length=1000)
 
 
 class ConversationGetOutput(BaseModel):
@@ -302,6 +306,16 @@ class ConversationGetOutput(BaseModel):
     found: bool
     # Echo of the input `thread_id`.
     thread_id: str
+    # Turns older than this (UTC) are past the namespace's conversation retention:
+    # `conversation.import` refuses them and the TTL deletes them. None when no
+    # retention applies.
+    retention_cutoff: datetime | None = None
+    # Whether `memory.set_from_messages` keeps a declared `source_class` downgrade (the
+    # `memory_extract_declared_source_class` setting); an import extracts only when true.
+    imported_extraction: bool = False
+    # With one `agent`: the `msg_ids` of that agent's turns in the thread that were
+    # deleted; `conversation.import` refuses them. Empty otherwise.
+    deleted_msg_ids: list[str] = Field(default_factory=list)
     # Title from `conversation.create` or `update`; empty when none was set.
     title: str = ""
     # Thread metadata JSON; `{}` when none was set, apart from the titler's

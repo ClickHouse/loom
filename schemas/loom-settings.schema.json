@@ -5226,6 +5226,11 @@
           "type": "integer",
           "description": "Shortest turn, in characters, the coverage sweep reads; shorter \"thanks!\"-sized turns are skipped."
         },
+        "memory_extract_declared_source_class": {
+          "default": false,
+          "type": "boolean",
+          "description": "Whether `memory.set_from_messages` takes a declared `source_class` downgrade, which the local session import sends. Turn on once no replica or worker runs a build without it."
+        },
         "memory_extract_existing_short_limit": {
           "default": 8,
           "type": "integer",
