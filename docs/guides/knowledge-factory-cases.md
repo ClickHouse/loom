@@ -233,7 +233,9 @@ last read ended. A `grants.revoke` that gets no usable answer is not sent again:
 stage reads the reporter's `collection.list` and goes on when it shows every
 collection of the run but that one. A list that lacks another collection of the run
 is of a process that does not hold the caller's grants yet, and ends no wait of the
-stage.
+stage. When a reader's list in step 4 or 5 does not show every collection but the
+revoked one within the wait, the stage fails with `not_visible_in_time` and that
+reader sends no search.
 
 The stage checks that:
 

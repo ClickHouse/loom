@@ -803,17 +803,19 @@ async def reply_after(
     a new client: the labelled search of the audience collections its own list shows
     once it shows every collection of the run but the revoked one, the report as the
     run's final response, and then two calls that name the revoked collection: a
-    search with it in `namespaces` and a read of its document."""
+    search with it in `namespaces` and a read of its document. The stage fails when
+    the wait ends without such a list, before a search is sent from another one."""
     sources = held(run)
     session = f"kf-{run.run_id}-two-source-{name.replace('_', '-')}"
     run_id = await begin(run, question, f"{name}_", session, role)
     run.result["runs"][name] = {"run_id": run_id}
     namespace, uri = address(source)
-    listed = await run.shown(lambda: run.collection_list(role), all_but_one(run, source))
+    listed, _, seen = await run.until(lambda: run.collection_list(role), all_but_one(run, source))
+    if not seen:
+        detail = f"not_visible_in_time: the collections as the {role} lists them after the revoke"
+        raise run.Stop("failed", detail)
     names = [sources[found]["namespace"] for found in question["audience"]]
     names = [found for found in names if found in listed]
-    if not names:
-        raise run.Stop("failed", f"collection.list as {role}: no collection of the audience")
     hits = await search(run, question, names, run_id, role)
     parts = cite(question, hits, sources)
     report = json.dumps(report_of(question, parts, sources))

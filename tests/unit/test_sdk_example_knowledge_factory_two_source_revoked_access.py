@@ -1047,11 +1047,19 @@ async def test_the_stage_passes_when_the_first_read_after_each_write_lags(
     assert len(staged(server, REVOKE)) == 1
 
 
-def without_the_grants_of_setup(loom: TwoSourceLoom, subject: str) -> None:
-    """The next `collection.list` of `subject` reaches a process that does not hold the
-    grants of `setup` yet: it shows no collection of the run, the revoked one included."""
+def without_the_grants_of_setup(loom: TwoSourceLoom, subject: str, reads: int = 1) -> None:
+    """The next `reads` lists of `subject` reach a process that does not hold the grants
+    of `setup` yet: each shows no collection of the run, the revoked one included."""
     creators = {name: {REVIEWER: "admin"} for name in loom.state["collections"]}
-    loom.lagging[(subject, LIST)] = [{**loom.state, "grants": creators}, 1]
+    loom.lagging[(subject, LIST)] = [{**loom.state, "grants": creators}, reads]
+
+
+def without_the_revoke(loom: TwoSourceLoom, subject: str, reads: int = 1) -> None:
+    """The next `reads` lists of `subject` reach a process that has not read the revoke:
+    each still shows the revoked collection."""
+    revoked = col(loom, PROCEDURES)
+    held = {**loom.state["grants"], revoked: {**loom.state["grants"][revoked], subject: "viewer"}}
+    loom.lagging[(subject, LIST)] = [{**loom.state, "grants": held}, reads]
 
 
 # Each reader's lists in a stage without a lag: the reader's before its reply, and the
@@ -1085,6 +1093,42 @@ async def test_a_reply_waits_for_a_list_that_shows_what_its_reader_still_reads(
         (REPORTER, first),
         (CURATOR, first),
     ]
+
+
+# A list that shows something else to the end of the wait: the reader it is scripted for,
+# by the number of its run, and what the list shows.
+SPENT = {
+    "the reader still lists the revoked collection": (1, without_the_revoke),
+    "the reader lists no collection": (1, without_the_grants_of_setup),
+    "the curator lists no collection": (2, without_the_grants_of_setup),
+}
+
+
+@pytest.mark.parametrize("how", sorted(SPENT))
+async def test_a_reply_whose_list_wait_is_spent_fails_the_stage_before_its_search(
+    kf: ModuleType, server: TwoSourceLoom, tmp_path: Path, how: str
+) -> None:
+    path = tmp_path / "result.json"
+    number, lagging = SPENT[how]
+    subject, role = ((REPORTER, "reporter"), (CURATOR, "curator"))[number - 1]
+    server.script[(REVOKED, BEGIN, number)] = lambda loom: lagging(
+        loom, subject, kf.VISIBILITY_READS
+    )
+    code, result = await run_stage(kf, path)
+    entry = stage(result, REVOKED)
+    assert (code, entry["status"]) == (1, "failed")
+    assert entry["detail"] == (
+        f"not_visible_in_time: the collections as the {role} lists them after the revoke"
+    )
+    # The list was read to the end of the wait, beside the curator's at the start of
+    # the stage, and that reader sent no search: none names the revoked collection
+    # under a run.
+    lists = [call for call in staged(server, LIST) if call["subject"] == subject]
+    assert len(lists) == kf.VISIBILITY_READS + number - 1
+    assert not [call for call in staged(server, SEARCH) if call["subject"] == subject]
+    assert not [call for call in staged(server, COMPLETE) if call["subject"] == subject]
+    assert not failed(result) and "http" not in entry
+    assert await clean(kf, server, path) == 0 and not server.state["collections"]
 
 
 async def test_a_list_that_lags_does_not_settle_a_revoke_that_got_no_usable_answer(
