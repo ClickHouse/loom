@@ -1521,6 +1521,7 @@ jobs:
           tests/integration/test_memory_expiry.py
           tests/integration/test_memory_promote.py
           tests/integration/test_memory_search.py
+          tests/integration/test_query_vector_once.py
           tests/integration/test_served_status_fixture.py
           tests/integration/test_memory_apply.py
           tests/integration/test_corrections_apply.py::test_accept_under_the_postgres_authority_publishes_once
