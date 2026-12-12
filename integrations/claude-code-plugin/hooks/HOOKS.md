@@ -2349,7 +2349,8 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
   output ended in a test runner's or checker's summary line, passed or
   failed, the command cut at 220 characters and the summary at 160, with
   `(files were edited after it)` when an edit tool call of the main thread
-  follows it in the part of the transcript the hook reads) and the last
+  follows it; the run and the edits are read from the transcript's last MiB
+  alone, which reaches the session's end unbroken) and the last
   assistant text (500 characters: the whole text, or its start and its
   end), written only when it changed (always at PreCompact). A note over
   3,000 characters sheds tree lines, then file names, and keeps the check
@@ -2374,8 +2375,10 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
   is written; a session left on an interrupted turn and closed later is
   past it. So a session whose
   last turn finished writes nothing at SessionEnd, whatever has changed
-  since its Stop, and closing or resuming an older session, finished or
-  not, leaves a newer session's note in place; so does a client whose
+  since its Stop, and closing or resuming an older session long after its
+  last row leaves a newer session's note in place. A session closed inside
+  a turn within those 15 minutes writes the project's note, whichever
+  session wrote it last. Nothing is written for a client whose
   transcript is missing or in another shape, which is why the Codex wiring
   does not start the script at SessionEnd. The
   primer after a compaction or a resume loads it first, and so does a new

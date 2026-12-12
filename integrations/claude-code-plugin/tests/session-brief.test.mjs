@@ -299,6 +299,9 @@ test("the last check is the session's last recognised run, passed or failed", ()
   // A run that could not start its tests, or ran none, is the last check too.
   const broken = runs(["pytest -q", "5 passed in 1.20s\n"], ["pytest -q", "E   ImportError\n1 error in 0.52s\n", true]);
   assert.equal(lastCheck(broken), "pytest -q — 1 error in 0.52s");
+  // pytest prints warnings before errors: a summary that opens with them is a run too.
+  const warned = runs(["pytest a.py", "5 passed in 1.20s\n"], ["pytest b.py", "1 warning, 1 error in 0.52s\n", true]);
+  assert.equal(lastCheck(warned), "pytest b.py — 1 warning, 1 error in 0.52s");
   for (const summary of [
     "no tests ran in 0.01s",
     "3 deselected in 0.10s",

@@ -81,9 +81,11 @@ async function main() {
     scheduleExit(0);
     return;
   }
+  // The transcript's last MiB: it reaches the session's end unbroken.
+  const tail = transcript ? parseLines(readTail(transcript)) : [];
   // Asked before the scope and git: a session that did not end inside a turn
-  // just now costs a read of the transcript's tail and nothing else.
-  if (event === "SessionEnd" && !(transcript && endedInsideTurn(parseLines(readTail(transcript))))) {
+  // just now costs that read and nothing else.
+  if (event === "SessionEnd" && !endedInsideTurn(tail)) {
     scheduleExit(0);
     return;
   }
@@ -100,9 +102,9 @@ async function main() {
     goal: firstUserPrompt(objs) || firstUser(journal),
     files: editedFiles(objs),
     git: gitStatus(cwd),
-    // From the tail alone: it reaches the session's end unbroken, where a run
-    // in the head of a long transcript has the unread middle after it.
-    check: lastCheck(transcript ? parseLines(readTail(transcript)) : []),
+    // From the tail alone: a run in the head of a long transcript has the
+    // unread middle after it.
+    check: lastCheck(tail),
     lastText,
     cwd,
     reason: event,

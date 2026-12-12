@@ -99,7 +99,7 @@ export const OPEN_TURN_WINDOW_MS = 15 * 60 * 1000;
  *  a turn just before `now`: the last prompt, tool result or reply row of
  *  the main thread is not a finished reply, and its `timestamp` is within
  *  OPEN_TURN_WINDOW_MS (a row with none that parses is not). The client
- *  writes one assistant row a content block, each with its message's
+ *  writes one assistant row per content block, each with its message's
  *  `stop_reason`. A reply is finished when its message stopped with
  *  `end_turn`, whatever the row holds, or when the row has text and no tool
  *  call and the message did not stop for one. Open, then: a tool call, the
