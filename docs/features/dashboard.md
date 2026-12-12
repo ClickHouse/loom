@@ -2194,6 +2194,14 @@ check compares words; whether they support the answer is the reviewer's call. Th
 review can be done
 [without the dashboard](../guides/without-the-dashboard.md#what-a-namespace-needs-from-a-person).
 
+While the report a draft answers is open or taken, the review shows the tick **Resolve
+the report with this fact**, on at first. With it on, **Accept** writes the fact and then
+resolves the report with it, and says "The draft is accepted and the report is
+resolved." When the resolve does not go through, the draft stays accepted and a notice
+at the top of the tab says why the report is still open, with **Open the report** and
+**Try again**, which reads the report again first
+([the review in the dashboard](../architecture/curator.md#the-review-in-the-dashboard)).
+
 The **Curator** tab (`?tab=curator`) shows a namespace admin the
 [curator's report](../architecture/curator.md#the-dashboard-tab), one card per section:
 **Proposals** (how many wait, how long the oldest has waited, how many were filed and

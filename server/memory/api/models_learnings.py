@@ -49,7 +49,8 @@ class _LearningEntry(BaseModel):
     # cites, the keys to `recheck`, the `run_id` of the pass that drafted it and the
     # draft it is a `redraft_of`. Never a quote or a passage.
     evidence: dict[str, Any] | None = None
-    # The agent an `assistant_turn` candidate is a rule for; '' for other producers.
+    # The agent an `assistant_turn` candidate is a rule for, and the agent the fact of an
+    # accepted `curator_draft` is stored under; '' for other producers.
     agent: str = ""
     status: LearningStatus
     proposed_at: datetime
@@ -105,6 +106,16 @@ class LearningsReviewOutput(BaseModel):
     knowledge_source_uri: str = ""
     # When this call ran (UTC), also on a repeat that changed nothing.
     decided_at: datetime
+    report_id: str = Field(
+        default="",
+        description=(
+            "For an accepted `curator_draft` whose source is a problem report: the "
+            "report's id. Resolve the report with `knowledge.reports.update`, `action` "
+            "`resolve`, `resolution_kind` `memory`, `resolution_key` the draft's "
+            "`memory_key` and `resolution_agent` the draft's `agent`. Empty for every "
+            "other candidate and for a rejection."
+        ),
+    )
 
 
 # Per-namespace pending/promoted/rejected counts + approve-ratio for the

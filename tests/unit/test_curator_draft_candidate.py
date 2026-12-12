@@ -422,6 +422,73 @@ async def test_a_promotion_interrupted_after_the_write_completes_on_retry(
         assert [w.if_match_sha256 for w in review["writes"]] == ["absent"]
 
 
+REPORT = "7c1d9a40-0000-4000-8000-00000000002a"
+
+
+def answering(**over: Any) -> dict[str, Any]:
+    """A draft that answers the missing-knowledge report `REPORT`: its candidate names the
+    report as its source."""
+    return draft(source_resource_id=f"report:{REPORT}", **over)
+
+
+async def test_an_accepted_report_draft_answers_its_report_id(review: dict[str, Any]) -> None:
+    """Fails when the id is missing on the first acceptance, on a repeat of a row already
+    `promoted`, or on a retry that finds the fact written; fails when a gap's draft or a
+    rejected draft answers one."""
+    review["candidate"] = answering()
+    first = await decide(ALICE, approved_sha256=SHA)
+    assert (first.new_status, first.report_id) == ("promoted", REPORT)
+    assert len(review["writes"]) == 1 and len(review["decisions"]) == 1
+    # The row reads `promoted` now: the repeat writes nothing and names the report again.
+    again = await decide(ALICE, approved_sha256=SHA)
+    assert (again.new_status, again.report_id) == ("promoted", REPORT)
+    assert len(review["writes"]) == 1 and len(review["decisions"]) == 1
+
+    # A review that stopped after the fact's write: the retry finds it and writes the row.
+    review.update(
+        candidate=answering(),
+        head=SimpleNamespace(source_trace=f"curator:{CID}", value=VALUE),
+        writes=[],
+        decisions=[],
+    )
+    retried = await decide(ALICE, approved_sha256=SHA)
+    assert (retried.new_status, retried.report_id) == ("promoted", REPORT)
+    assert not review["writes"] and len(review["decisions"]) == 1
+
+    # A rejection resolves nothing, on its first answer and on its repeat.
+    review.update(candidate=answering(), head=None, writes=[], decisions=[])
+    for _ in range(2):
+        rejected = await decide(ALICE, "reject", reason="The page is out of date.")
+        assert (rejected.new_status, rejected.report_id) == ("rejected", "")
+
+    # A draft that answers a repeated question names no report.
+    review.update(candidate=draft(), head=None, writes=[], decisions=[])
+    for _ in range(2):
+        gap = await decide(ALICE, approved_sha256=SHA)
+        assert (gap.new_status, gap.report_id) == ("promoted", "")
+
+    # Another producer's candidate whose source id reads like a report's names none.
+    other = answering(source_kind="conversation_seeder")
+    assert curator_draft_review.report_of(other) == ""
+    assert curator_draft_review.report_of(answering()) == REPORT
+
+
+async def test_the_review_reads_no_report(
+    review: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The report is gone. Fails when the review reads `loom.knowledge_reports`, or
+    answers no id: the id is the one the draft stores."""
+    review["candidate"] = answering()
+    # Every statement the review sends past its seams fails here: no report is held, and
+    # none is asked for.
+    ch = RecordingCH().install(monkeypatch)
+    out = await decide(ALICE, approved_sha256=SHA)
+    assert (out.new_status, out.report_id) == ("promoted", REPORT)
+    again = await decide(ALICE, approved_sha256=SHA)
+    assert again.report_id == REPORT
+    assert ch.calls == []
+
+
 def _refused(status: int, code: str) -> HTTPException:
     return HTTPException(status_code=status, detail={"code": code})
 

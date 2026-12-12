@@ -40637,6 +40637,8 @@ pub struct LearningsReviewOutput {
     #[serde(default = "default_learnings_review_output_knowledge_source_uri")]
     pub knowledge_source_uri: String,
     pub decided_at: String,
+    #[serde(default = "default_learnings_review_output_report_id")]
+    pub report_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -86252,6 +86254,9 @@ fn default_learnings_review_output_promoted_to_knowledge() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
 fn default_learnings_review_output_knowledge_source_uri() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_learnings_review_output_report_id() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_aggregate_row_group() -> std::collections::HashMap<String, String> {

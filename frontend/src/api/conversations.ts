@@ -182,7 +182,8 @@ export interface LearningEntry {
   // What the candidate rests on, by its producer; for a `curator_draft` that answers a
   // missing-knowledge report, `report:` and the report's id.
   source_resource_id?: string;
-  // The agent an `assistant_turn` rule is for; "" otherwise.
+  // The agent an `assistant_turn` rule is for, and the agent the fact of an accepted
+  // `curator_draft` is stored under; "" otherwise.
   agent?: string;
   // `curator_draft` rows: the server's hash of `proposed_value`, echoed as `approvedSha256`
   // to accept the draft; "" otherwise.
@@ -224,6 +225,9 @@ export async function reviewLearning(
   new_status: LearningStatus;
   promoted_to_shared: boolean;
   decided_at: string;
+  /** For an accepted curator draft that answers a problem report: the report's id. A server
+   *  one release behind sends none. */
+  report_id?: string;
 }> {
   return post("/v1/learnings.review", {
     org: id.org,

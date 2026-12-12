@@ -41,7 +41,14 @@ import {
 } from "../../api";
 import { curatorStatus, type CuratorDraft } from "../../api/curator";
 import { CuratorPanel } from "./Curator";
-import { CuratorDraftPanel, DRAFT_NEEDS_PERSON, DRAFT_NOT_READ } from "./CuratorDraftReview";
+import {
+  ACCEPTED_AND_RESOLVED,
+  CuratorDraftPanel,
+  DRAFT_NEEDS_PERSON,
+  DRAFT_NOT_READ,
+  useFactResolves,
+  type FactResolve,
+} from "./CuratorDraftReview";
 import { DuplicatesPanel } from "./Duplicates";
 import { ProposalsPanel } from "./Proposals";
 import { STEWARDSHIP_ITEM_KEYS, setViewParam, urlParam, useIdentity, useStore } from "../../lib/state";
@@ -1546,6 +1553,9 @@ function LearningsPanel({
   const isPerson =
     whoami?.authenticated === false ? isSingleUser() : !!whoami?.subject && whoami.is_service_account === false;
   const personReason = isPerson ? null : DRAFT_NEEDS_PERSON;
+  // The resolve an acceptance sends for the report its draft answers, and the notices of
+  // the reports one did not close.
+  const resolves = useFactResolves(identity.org, identity.namespace);
   // A reload after a decision keeps the list on screen, marked busy; another namespace or
   // status is another list, so it starts from the skeleton.
   const [refreshing, setRefreshing] = useState(false);
@@ -1616,22 +1626,29 @@ function LearningsPanel({
     if (closing && drafts.get(r.candidate_id)?.content_sha256 !== r.content_sha256) setReload((n) => n + 1);
   };
 
-  const decide = async (id: string, decision: "promote" | "reject", approvedSha256?: string) => {
+  // `resolve`: the report an accepted draft answers, resolved with the fact in a second
+  // call once the review is written. The report is the one the reviewed draft names, so an
+  // answer of the review that names none still resolves it.
+  const decide = async (id: string, decision: "promote" | "reject", approvedSha256?: string, resolve?: FactResolve) => {
     if (reviewReason) return;
     try {
       const scope = { org: identity.org, namespace: identity.namespace };
       // The hash goes only with a draft's acceptance: it names the text the reviewer read.
       if (approvedSha256) await reviewLearning(scope, id, decision, reason[id] || "", approvedSha256);
       else await reviewLearning(scope, id, decision, reason[id] || "");
-      toast(decision === "promote" ? "Promoted" : "Rejected", "ok");
-      setReload((n) => n + 1);
     } catch (e) {
       toastError("Failed", e);
+      return;
     }
+    // The acceptance stands whatever the resolve answers: a resolve that fails is a notice.
+    if (!resolve) toast(decision === "promote" ? "Promoted" : "Rejected", "ok");
+    else if (await resolves.send(resolve)) toast(ACCEPTED_AND_RESOLVED, "ok");
+    setReload((n) => n + 1);
   };
 
   return (
     <div>
+      {resolves.notices}
       <ListToolbar
         label="Learning status"
         search={false}
@@ -1682,8 +1699,13 @@ function LearningsPanel({
                   onReason={(value) => setReason((m) => ({ ...m, [r.candidate_id]: value }))}
                   reviewReason={reviewReason}
                   personReason={personReason}
-                  onDecide={(decision) =>
-                    void decide(r.candidate_id, decision, decision === "promote" ? r.content_sha256 : undefined)
+                  onDecide={(decision, report) =>
+                    decide(
+                      r.candidate_id,
+                      decision,
+                      decision === "promote" ? r.content_sha256 : undefined,
+                      report && { ...report, key: r.memory_key, agent: r.agent ?? "" },
+                    )
                   }
                 />
               );
