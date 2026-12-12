@@ -7326,7 +7326,10 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # commit that reports revoked access is the shape `revoked`.
     "knowledge.source.worker.commit": 1000,
     # The turn's proof (three reads), the address read, a count for a new address, then
-    # one upsert: an embedding call for the document's chunks and two inserts.
+    # one upsert: an embedding call for the document's chunks and two inserts. A put
+    # that changes the source's record of held puts adds up to 1 s once for the
+    # namespace's lease, the turn's proof again (two reads), one read of the state and
+    # one insert; a put a required suite holds embeds and stores nothing.
     "knowledge.source.worker.put": 3000,
     # The turn's proof, then two reads of one page of the source's key range, 500 rows
     # at most: the page's addresses, and the copies with the chunks of that page.

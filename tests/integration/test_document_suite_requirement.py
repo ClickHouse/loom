@@ -46,12 +46,15 @@ from server.knowledge.app.extractors import available_formats
 from server.knowledge.app.source_sync import run_sync
 from server.knowledge.store import ingestions
 from server.settings import settings
-from tests.integration._resources import unique_org
+from tests.integration._resources import past_rate_limit_sync, unique_org
 from tests.integration._sources import CONFIG as SOURCE_CONFIG
 from tests.integration._sources import seed_source
+from tests.integration.test_source_worker_turn_ch import DIGEST as WORKER_DIGEST
 from tests.integration.test_source_worker_turn_ch import HOME as WORKER_HOME
-from tests.integration.test_source_worker_turn_ch import _assigned, _claimed, _upload
+from tests.integration.test_source_worker_turn_ch import HOST as WORKER_HOST
+from tests.integration.test_source_worker_turn_ch import WORKER, _assigned, _claimed, _upload
 from tests.integration.test_source_worker_turn_ch import _post as _post_as
+from tests.integration.test_source_worker_turn_ch import _shown as _worker_sync
 
 NS = "handbook"
 ELSEWHERE = "drafts"  # a namespace with no suite
@@ -460,19 +463,7 @@ def test_a_worker_put_a_suite_holds_answers_the_refusal_and_stores_nothing(
     at = {"org": org, "namespace": WORKER_HOME}
     turn = _claimed(control_plane_url, worker, org)
     copies = f"source-doc:{turn['source']['source_id']}:"
-    suite = {
-        **at,
-        "suite": SUITE,
-        "expected_revision": 0,
-        "memory_keys": [],
-        "memory_key_prefixes": [],
-        "source_uris": [],
-        "source_uri_prefixes": [copies],
-        "cases": CASES,
-        "required": True,
-    }
-    published = _post_as(control_plane_url, runner, "knowledge.suites.publish", suite)
-    assert published.status_code == 200 and published.json()["written"] is True, published.text
+    _require_over(control_plane_url, runner, org, [copies])
 
     text = f"# {TITLE}\n\n{TEXT}"
     put = {**at, "name": "notes", "claim": turn["claim"], **_upload("page-1", text)}
@@ -493,8 +484,38 @@ def test_a_worker_put_a_suite_holds_answers_the_refusal_and_stores_nothing(
     ]
     assert _stored(ch_client, org) == {"documents": 0, "chunks": 0, "document_blobs": 0}
 
+    _record_passing(control_plane_url, runner, org, uri, sha)
+    again = _post_as(control_plane_url, worker, "knowledge.source.worker.put", put)
+    assert again.status_code == 200, again.text[:400]
+    assert (again.json()["status"], again.json()["source_uri"]) == ("stored", uri)
+    got = _post_as(control_plane_url, runner, "knowledge.get", {**at, "source_uri": uri})
+    assert got.status_code == 200 and got.json()["content_sha256"] == sha, got.text[:400]
+
+
+def _require_over(base: str, runner: str, org: str, prefixes: list[str]) -> None:
+    """Publish the required suite of the worker's namespace over the addresses that
+    start with `prefixes`."""
+    suite = {
+        "org": org,
+        "namespace": WORKER_HOME,
+        "suite": SUITE,
+        "expected_revision": 0,
+        "memory_keys": [],
+        "memory_key_prefixes": [],
+        "source_uris": [],
+        "source_uri_prefixes": prefixes,
+        "cases": CASES,
+        "required": True,
+    }
+    published = _post_as(base, runner, "knowledge.suites.publish", suite)
+    assert published.status_code == 200 and published.json()["written"] is True, published.text
+
+
+def _record_passing(base: str, runner: str, org: str, uri: str, sha: str) -> None:
+    """The scripted runner: every case passes for the text `sha` of the copy at `uri`."""
     results = {
-        **at,
+        "org": org,
+        "namespace": WORKER_HOME,
         "suite": SUITE,
         "revision": 1,
         "source_uri": uri,
@@ -502,13 +523,220 @@ def test_a_worker_put_a_suite_holds_answers_the_refusal_and_stores_nothing(
         "outcomes": [{"case_id": c["case_id"], "candidate": "pass"} for c in CASES],
         "config": CONFIG,
     }
-    recorded = _post_as(control_plane_url, runner, "knowledge.suites.submit_results", results)
+    recorded = _post_as(base, runner, "knowledge.suites.submit_results", results)
     assert recorded.status_code == 200, recorded.text[:400]
+
+
+def _copy_uri(source_id: str, document_id: str) -> str:
+    return f"source-doc:{source_id}:{hashlib.sha256(document_id.encode()).hexdigest()}"
+
+
+def _commit_turn(
+    base: str, worker: str, at: dict[str, Any], claim: str, seq: int, **more: Any
+) -> httpx.Response:
+    """A commit of the turn `claim`, past the namespace's rate limit and past a sources
+    lease another write of the namespace holds."""
+    body = {**at, "claim": claim, "seq": seq, **more}
+    for _ in range(5):
+        r = past_rate_limit_sync(
+            lambda: _post_as(base, worker, "knowledge.source.worker.commit", body)
+        )
+        if r.status_code != 503 or r.json()["detail"].get("code") != "OVERLOADED":
+            break
+        time.sleep(float(r.json()["detail"].get("retry_after_s") or 1))
+    assert r.status_code == 200 and r.json()["status"] == "ok", r.text[:400]
+    return r
+
+
+def test_an_assigned_sources_status_lists_the_put_a_suite_holds(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """A worker's upload a required suite holds is listed on the source's status. Fails
+    when a viewer's `knowledge.source.list` does not show the copy's address, the suite
+    and the hash results are recorded under after the refusal, or still lists the
+    document once the same put was stored."""
+    org, worker = _assigned(
+        control_plane_url, mint_test_token, ch_client, worker_source_org, "document-checks-listed"
+    )
+    runner = mint_test_token(org=org, namespaces=[WORKER_HOME], roles=["admin"], subject="runner")
+    viewer = mint_test_token(org=org, namespaces=[WORKER_HOME], roles=["viewer"], subject="vera")
+    at = {"org": org, "namespace": WORKER_HOME, "name": "notes"}
+    turn = _claimed(control_plane_url, worker, org)
+    source_id = turn["source"]["source_id"]
+    _require_over(control_plane_url, runner, org, [f"source-doc:{source_id}:"])
+    before = _worker_sync(control_plane_url, viewer, org)
+    assert (before["checks_held"], before["checks_held_total"]) == ([], 0)
+
+    text = f"# {TITLE}\n\n{TEXT}"
+    put = {**at, "claim": turn["claim"], **_upload("page-1", text)}
+    uri, sha = _copy_uri(source_id, "page-1"), _sha(put["title"], text)
+    _held(_post_as(control_plane_url, worker, "knowledge.source.worker.put", put), uri)
+    held = {
+        "source_uri": uri,
+        "suite": SUITE,
+        "revision": 1,
+        "state": "missing",
+        "passed": 0,
+        "failed": 0,
+        "unavailable": 0,
+        "content_sha256": sha,
+    }
+    listed = _worker_sync(control_plane_url, viewer, org)
+    assert (listed["checks_held"], listed["checks_held_total"]) == ([held], 1)
+    inspected = _post_as(control_plane_url, viewer, "knowledge.source.inspect", at)
+    assert inspected.status_code == 200, inspected.text[:400]
+    assert inspected.json()["sync"]["checks_held"] == [held]
+    # The record names the address and the hash, never the document's id, title or text.
+    state = _source_state(ch_client, org, "notes")
+    assert list(state["checks_held"]) == [uri.rsplit(":", 1)[1]]
+    stored = json.dumps(state)
+    assert all(secret not in stored for secret in ("page-1", put["title"], TEXT))
+
+    _record_passing(control_plane_url, runner, org, uri, sha)
     again = _post_as(control_plane_url, worker, "knowledge.source.worker.put", put)
-    assert again.status_code == 200, again.text[:400]
-    assert (again.json()["status"], again.json()["source_uri"]) == ("stored", uri)
-    got = _post_as(control_plane_url, runner, "knowledge.get", {**at, "source_uri": uri})
-    assert got.status_code == 200 and got.json()["content_sha256"] == sha, got.text[:400]
+    assert again.status_code == 200 and again.json()["status"] == "stored", again.text[:400]
+    after = _worker_sync(control_plane_url, viewer, org)
+    assert (after["checks_held"], after["checks_held_total"]) == ([], 0)
+    assert "checks_held" not in _source_state(ch_client, org, "notes")
+
+
+def _source_state(ch_client: Any, org: str, name: str) -> dict[str, Any]:
+    """The stored sync detail of the worker namespace's source `name`."""
+    rows = ch_client.query(
+        "SELECT detail FROM loom.code_index_state FINAL WHERE org = {org:String} "
+        "AND namespace = {ns:String} AND state_key = {key:String}",
+        parameters={"org": org, "ns": WORKER_HOME, "key": f"knowledge_source:{name}"},
+    ).result_rows
+    detail: dict[str, Any] = json.loads(rows[0][0]) if rows else {}
+    return detail
+
+
+def test_a_document_that_leaves_the_listing_leaves_the_record(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """A held document the source holds no copy of, which the upstream then drops. Fails
+    when no entry is recorded for it, when the full listing whose put held it drops it,
+    or when the next full listing that completes without a put of it keeps it."""
+    org, worker = _assigned(
+        control_plane_url, mint_test_token, ch_client, worker_source_org, "document-checks-left"
+    )
+    runner = mint_test_token(org=org, namespaces=[WORKER_HOME], roles=["admin"], subject="runner")
+    writer = mint_test_token(org=org, namespaces=[WORKER_HOME], roles=["writer"], subject="wes")
+    viewer = mint_test_token(org=org, namespaces=[WORKER_HOME], roles=["viewer"], subject="vera")
+    at = {"org": org, "namespace": WORKER_HOME, "name": "notes"}
+    turn = _claimed(control_plane_url, worker, org)
+    assert turn["source"]["full"] is True
+    source_id = turn["source"]["source_id"]
+    _require_over(control_plane_url, runner, org, [f"source-doc:{source_id}:"])
+    put = {**at, "claim": turn["claim"], **_upload("page-1", f"# {TITLE}\n\n{TEXT}")}
+    uri = _copy_uri(source_id, "page-1")
+    _held(_post_as(control_plane_url, worker, "knowledge.source.worker.put", put), uri)
+    done = {"done": True, "listing": "complete", "counts": {"listed": 1, "failed": 1}}
+    _commit_turn(control_plane_url, worker, at, turn["claim"], 1, **done)
+    # The listing that held the document keeps its entry.
+    kept = _worker_sync(control_plane_url, viewer, org)
+    assert [e["source_uri"] for e in kept["checks_held"]] == [uri]
+    assert kept["checks_held_total"] == 1 and kept["last_full_at"]
+
+    asked = _post_as(control_plane_url, writer, "knowledge.source.sync_now", {**at, "full": True})
+    assert asked.status_code == 200, asked.text[:400]
+    second = _claimed(control_plane_url, worker, org)
+    assert second["source"]["full"] is True
+    # The upstream no longer lists the document: the turn sends no put for it.
+    _commit_turn(control_plane_url, worker, at, second["claim"], 1, done=True, listing="complete")
+    after = _worker_sync(control_plane_url, viewer, org)
+    assert (after["checks_held"], after["checks_held_total"]) == ([], 0)
+    assert not {"checks_held", "checks_held_over"} & _source_state(ch_client, org, "notes").keys()
+
+
+# The held puts each source sends at once, and how many a commit follows. Two sources
+# send 24 calls together: inside the burst of 40 the namespace's bucket for a worker's
+# writes holds, so the calls overlap instead of waiting on the limiter.
+STRESS_PUTS, STRESS_BATCH = 10, 5
+
+
+@pytest.mark.slow
+def test_held_puts_and_commits_of_two_sources_lose_no_checkpoint(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Two assigned sources of one namespace send held puts and commits at once: every
+    record write and every commit takes the namespace's one sources lease. Fails when a
+    put is answered anything but the suite's refusal, when a record write overwrites a
+    commit's checkpoint or `turn_seq`, or when the same puts sent again one at a time
+    leave an entry out."""
+    org, worker = _assigned(
+        control_plane_url, mint_test_token, ch_client, worker_source_org, "document-checks-two"
+    )
+    host = mint_test_token(org=org, namespaces=[WORKER_HOME], roles=["admin"], subject=WORKER_HOST)
+    second = {
+        "org": org,
+        "namespace": WORKER_HOME,
+        "name": "wiki",
+        "worker_subject": WORKER,
+        "reader": "pages",
+        "ref": "wiki-1",
+        "generation": 1,
+        "profile_digest": WORKER_DIGEST,
+        "selection": "selected",
+        "items": [{"id": "page-1"}],
+    }
+    made = _post_as(control_plane_url, host, "knowledge.source.worker_assign", second)
+    assert made.status_code == 200, made.text[:300]
+    runner = mint_test_token(org=org, namespaces=[WORKER_HOME], roles=["admin"], subject="runner")
+    turns = [_claimed(control_plane_url, worker, org) for _ in range(2)]
+    assert sorted(turn["source"]["name"] for turn in turns) == ["notes", "wiki"]
+    _require_over(
+        control_plane_url, runner, org, [f"source-doc:{t['source']['source_id']}:" for t in turns]
+    )
+
+    def put(turn: dict[str, Any], n: int) -> httpx.Response:
+        name = turn["source"]["name"]
+        body = {
+            "org": org,
+            "namespace": WORKER_HOME,
+            "name": name,
+            "claim": turn["claim"],
+            **_upload(f"page-{n}", f"# Page {n} of {name}\n\n{TEXT}"),
+        }
+        return past_rate_limit_sync(
+            lambda: _post_as(control_plane_url, worker, "knowledge.source.worker.put", body)
+        )
+
+    def commit(turn: dict[str, Any], seq: int) -> httpx.Response:
+        at = {"org": org, "namespace": WORKER_HOME, "name": turn["source"]["name"]}
+        return _commit_turn(
+            control_plane_url, worker, at, turn["claim"], seq, checkpoint=f"cursor-{seq}"
+        )
+
+    def listing(turn: dict[str, Any]) -> list[int]:
+        """The source's puts in batches, each batch sent at once with its commit."""
+        answers: list[int] = []
+        with ThreadPoolExecutor(max_workers=STRESS_BATCH + 1) as lane:
+            for seq, first in enumerate(range(0, STRESS_PUTS, STRESS_BATCH), start=1):
+                puts = [lane.submit(put, turn, n) for n in range(first, first + STRESS_BATCH)]
+                committed = lane.submit(commit, turn, seq)
+                answers += [sent.result().status_code for sent in puts]
+                committed.result()
+        return answers
+
+    with ThreadPoolExecutor(max_workers=2) as both:
+        for answers in both.map(listing, turns):
+            assert answers == [409] * STRESS_PUTS, answers
+    last = STRESS_PUTS // STRESS_BATCH
+    for turn in turns:
+        state = _source_state(ch_client, org, turn["source"]["name"])
+        assert (state["checkpoint"], state["turn_seq"]) == (f"cursor-{last}", last), state
+    # A record the busy lease kept out is written by the next put of its document.
+    for turn in turns:
+        for n in range(STRESS_PUTS):
+            assert put(turn, n).status_code == 409
+        state = _source_state(ch_client, org, turn["source"]["name"])
+        addresses = {
+            _copy_uri(turn["source"]["source_id"], f"page-{n}") for n in range(STRESS_PUTS)
+        }
+        assert {entry["source_uri"] for entry in state["checks_held"].values()} == addresses
+        assert (state["checkpoint"], state["turn_seq"]) == (f"cursor-{last}", last), state
+    assert _stored(ch_client, org) == {"documents": 0, "chunks": 0, "document_blobs": 0}
 
 
 # ---------------------------------------------------------------- in this process

@@ -3935,9 +3935,18 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      requires a suite over a source's documents. A sync turn of N-1 carries the
      `checks_held` record of a source's sync state forward without reading it, and
      writes a held file unchecked when its listing names it; N's next full listing
-     finds that file stored at its revision and drops its record. After a rollback N-1
-     writes covered documents unchecked and the stored requirement applies again once
-     N serves. `tests/unit/test_document_suite_gate.py` checks N's side, and the
+     finds that file stored at its revision and drops its record. A build that does
+     not record an assigned source's held puts answers the same 409, records nothing,
+     carries `checks_held` with its `listed` marks, `checks_held_over` and
+     `checks_held_over_pending` through its commits and state updates, neither sweeps
+     nor clears them when it closes a turn, and serves an assigned source's two fields
+     empty: during a rollout the list can differ by replica, miss a put that build
+     refused and keep an entry a turn it closed should have dropped, and the first
+     full listing completed after the rollout sets it right. After a rollback to that
+     build the record stays stored and unserved, and the worker needs no upgrade for
+     it. After a rollback N-1 writes covered documents unchecked and the stored
+     requirement applies again once N serves.
+     `tests/unit/test_document_suite_gate.py` checks N's side, and the
      mixed-version gate does not check this rule
      ([regression suites](regression-suites.md#rolling-upgrades)).
 

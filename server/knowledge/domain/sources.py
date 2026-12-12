@@ -873,12 +873,23 @@ def sync_of(detail: str) -> dict[str, Any]:
     of_last_turn = isinstance(cut_at, str) and cut_at == state.get("last_synced_at")
     if not of_last_turn or shown.get("cut_reason") not in CUT_REASONS:
         shown.pop("cut_reason", None)
-    records, total = checks_held_in(state)
-    if total:
-        records.sort(key=lambda r: str(r.get("source_uri") or ""))
-        shown["checks_held"] = [_held_entry(r) for r in records[:CHECKS_HELD_SHOWN]]
-        shown["checks_held_total"] = total
+    shown.update(checks_held_shown(state))
     return shown
+
+
+def checks_held_shown(state: dict[str, Any]) -> dict[str, Any]:
+    """`checks_held` and `checks_held_total` as a source's status serves them, from its
+    sync state: the first CHECKS_HELD_SHOWN recorded entries by address, each in the
+    fields of the refusal's entry, and how many the source holds. {} when it holds
+    none."""
+    records, total = checks_held_in(state)
+    if not total:
+        return {}
+    records.sort(key=lambda r: str(r.get("source_uri") or ""))
+    return {
+        "checks_held": [_held_entry(r) for r in records[:CHECKS_HELD_SHOWN]],
+        "checks_held_total": total,
+    }
 
 
 def checks_held_in(state: dict[str, Any]) -> tuple[list[dict[str, Any]], int]:
