@@ -18,6 +18,7 @@ _PLUGIN_SKILLS = (
     "loom-memory",
     "loom-mentor",
     "loom-optimize",
+    "loom-promote",
     "loom-session",
     "loom-setup",
 )
