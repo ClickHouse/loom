@@ -468,6 +468,8 @@ def _row(status: str = "active", duplicate_of: str = "") -> SimpleNamespace:
     now = datetime(2026, 9, 12, tzinfo=UTC)
     return SimpleNamespace(
         memory_id="11111111-1111-1111-1111-111111111111",
+        org="o",
+        namespace="n",
         memory_key="k",
         value={"t": 1},
         memory_type="semantic",
@@ -514,6 +516,7 @@ def _row(status: str = "active", duplicate_of: str = "") -> SimpleNamespace:
 @pytest.fixture
 def get_env(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     from server.memory import store as memory_repo
+    from server.memory.app import instruction_hide
 
     e = SimpleNamespace(row=_row(), canon={}, canon_calls=0)
 
@@ -542,8 +545,12 @@ def get_env(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     async def no_usage(rows: list[Any], **kw: Any) -> list[Any]:
         return rows
 
+    async def no_instruction_refs(org: str) -> bool:
+        return False
+
     monkeypatch.setattr(memory_repo, "canonical_rows_by_ids", canonical_rows_by_ids)
     monkeypatch.setattr(memory_repo, "overlay_usage_totals_many", no_usage)
+    monkeypatch.setattr(instruction_hide, "org_has_refs_cached", no_instruction_refs)
     monkeypatch.setattr("server.memory.app.query._record_read_exposure", lambda *a, **k: None)
     return e
 
