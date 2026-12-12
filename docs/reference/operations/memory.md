@@ -2123,7 +2123,7 @@ Re-embed a namespace's memories with no vector of the current embedding model (a
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `processed` | `int` | Rows re-embedded in this call. |
-| `left_out` | `int` | Rows read but left as they were: their text is too long for the embedding model by Loom's count, or the provider refused it with a 400, 413 or 422. |
+| `left_out` | `int` | Rows read but left as they were: the embedding model does not take their text (too long by Loom's count, or refused by the provider with a 400, 403, 413 or 422). |
 | `next_cursor` | `str \| None` | Pass as cursor to go on; null once the namespace was read to its oldest memory. |
 | `skipped_already_current` | `int` | Always 0: rows with a vector of the current model are not read unless `force`. |
 | `target_model` | `str` | The embedding model the rows were re-embedded under (the current one). |

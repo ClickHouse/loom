@@ -368,7 +368,9 @@ async def find_memories_to_reindex(
     model is part of the embeddings sort key, so an old-model row coexists with the new
     one), or only a stub, waiting or marked failed. The rows memory.set never embeds
     are never returned: a 'high'-sensitivity row stays out of every search leg by having
-    no embedding row, and episodic/profile rows are unsearchable."""
+    no embedding row, and episodic/profile rows are unsearchable. One statement reads the
+    page whole: under `ORDER BY ... LIMIT` ClickHouse reads `m.value` only for the rows the
+    limit keeps (lazy materialization, on by default for limits up to 10,000), `FINAL` too."""
     ch = ch or _default_client()
     missing_only = (
         ""
