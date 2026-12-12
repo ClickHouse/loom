@@ -21,6 +21,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import TestCase, mock
 
+from examples.software_factory.factory.model import digest
 from examples.software_factory.harbor import corrections, launch
 from examples.software_factory.harbor import corrections_report as report
 from examples.software_factory.harbor.arms import STUDY_ARMS, validate_series_schedule
@@ -102,6 +103,49 @@ def write_profile(root: Path, evaluation="demo", tasks=TASKS, conventions=True):
             json.dumps({"schema": 1, "repository": evaluation, "conventions": [LOG_1]})
         )
     return folder
+
+
+def plan_args(evaluation, *, repeats=1, max_spend_usd="600", dataset=None):
+    """The values `corrections plan` reads from its command line."""
+    return SimpleNamespace(
+        eval=evaluation,
+        repeats=repeats,
+        repeats_from=0,
+        qualified_from=None,
+        max_spend_usd=max_spend_usd,
+        dataset=dataset,
+    )
+
+
+def write_dataset_profile(root: Path, *, raise_on):
+    """A profile with the ERR-1→ERR-2 pair (switch at task 5), a dataset file its lock
+    pins, and the records whose reference patches add a `raise` line on `raise_on`."""
+    folder = write_profile(root, conventions=False)
+    (folder / "conventions.json").write_text(
+        json.dumps({"schema": 1, "repository": "demo", "conventions": [ERR_1, ERR_2]})
+    )
+    rows = [
+        {
+            "instance_id": task_id,
+            "patch": new_file_diff(
+                "src/flask/x.py", ['raise ValueError("bad name")' if i in raise_on else "pass"]
+            ),
+        }
+        for i, task_id in enumerate(TASKS, start=1)
+    ]
+    dataset = root / "tasks.parquet"
+    dataset.write_bytes(b"pinned dataset")
+    lock = json.loads((folder / "suite.lock.json").read_text())
+    lock["dataset"] = {
+        "repository": "org/set",
+        "revision": "rev",
+        "file": "data.parquet",
+        "sha256": sha(dataset),
+    }
+    for pin, row in zip(lock["tasks"], rows, strict=True):
+        pin["record_sha256"] = digest(row)
+    (folder / "suite.lock.json").write_text(json.dumps(lock))
+    return dataset, rows
 
 
 def write_launch(folder: Path, repository: str, by_arm: dict) -> Path:
@@ -467,16 +511,64 @@ class Plan(TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             write_profile(root)
-            args = SimpleNamespace(
-                eval="demo", repeats=5, repeats_from=0, qualified_from=None, max_spend_usd="600"
-            )
+            args = plan_args("demo", repeats=5, max_spend_usd="600")
             lines = corrections.plan_lines(root, args)
             self.assertIn("160 series attempts", lines[0])
-            self.assertIn("series $576.00, qualification $28.80", lines[2])
+            self.assertEqual(lines[1], "replacement pairs: 0")
+            self.assertIn("series $576.00, qualification $28.80", lines[3])
             self.assertTrue(lines[-1].startswith("planning figures"))
             args.max_spend_usd = "100"
             lines = corrections.plan_lines(root, args)
         self.assertIn("the launch would stop before its first series attempt", lines[-1])
+
+    def test_corrections_plan_reads_first_applicable_tasks_from_the_dataset(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            dataset, rows = write_dataset_profile(root, raise_on=(1, 5, 7))
+            args = plan_args("demo", dataset=str(dataset))
+            with mock.patch.object(corrections, "dataset_rows", return_value=rows):
+                lines = corrections.plan_lines(root, args)
+        self.assertEqual(
+            lines[1:5],
+            [
+                "replacement pairs: 1 (ERR-1→ERR-2)",
+                "  ERR-1 (tasks 1–4): applicable on 1; first applicable task 1",
+                "  ERR-2 (tasks 5–8, replaces ERR-1): applicable on 5, 7; first applicable task 5",
+                "qualification: 16 single-process attempts (No Loom × 5 and the oracle × 3 "
+                "on tasks 1, 5)",
+            ],
+        )
+
+    def test_corrections_plan_refuses_a_dataset_it_cannot_trust_or_use(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            dataset, rows = write_dataset_profile(root, raise_on=(1, 5, 7))
+            args = plan_args("demo", dataset=str(dataset))
+            other = root / "other.parquet"
+            other.write_bytes(b"another dataset")
+            with self.assertRaises(corrections.Refused) as caught:
+                corrections.plan_lines(root, plan_args("demo", dataset=str(other)))
+            self.assertEqual(
+                str(caught.exception),
+                f"corrections plan: {other} is not the dataset evals/demo pins "
+                "(https://huggingface.co/datasets/org/set/resolve/rev/data.parquet)",
+            )
+            changed = [dict(rows[0], patch=""), *rows[1:]]
+            with mock.patch.object(corrections, "dataset_rows", return_value=changed):
+                with self.assertRaises(corrections.Refused) as caught:
+                    corrections.plan_lines(root, args)
+            self.assertEqual(
+                str(caught.exception),
+                f"corrections plan: the record of {TASKS[0]} differs from the suite lock",
+            )
+            dataset, rows = write_dataset_profile(root / "untestable", raise_on=(1, 5))
+            with mock.patch.object(corrections, "dataset_rows", return_value=rows):
+                with self.assertRaises(ValueError) as caught:
+                    corrections.plan_lines(root / "untestable", plan_args("demo", dataset=dataset))
+        self.assertEqual(
+            str(caught.exception),
+            "pair ERR-1→ERR-2: 1 applicable task(s) at or after the switch, 2 needed",
+        )
 
     def test_prepare_refuses_eval_without_conventions(self):
         line = (
@@ -551,16 +643,9 @@ class Plan(TestCase):
         result = subprocess.run(
             [sys.executable, "-c", script], cwd=ROOT, capture_output=True, text=True, check=False
         )
-        # Flask gets its conventions file with its eight-task profile; until then the
-        # plan refuses it with the one line, and nothing imported Harbor on the way.
-        self.assertEqual(
-            (result.returncode, result.stderr.strip()),
-            (
-                2,
-                "corrections plan: evals/flask/conventions.json not found; the corrections "
-                "study needs a profile with conventions (flask has one)",
-            ),
-        )
+        # Nothing imported Harbor on the way to the flask plan.
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertIn("replacement pairs: 2 (ERR-1→ERR-2, VER-1→VER-2)", result.stdout)
 
 
 class Bindings(TestCase):
@@ -1860,10 +1945,22 @@ class Qualification(TestCase):
             (folder / "agent" / corrections.RECEIPT).write_text(json.dumps(receipt))
             return {"trial": str(folder), "failure_kind": None, "generation_cost_usd": 0.5}
 
-        target = asyncio.run(corrections.qualify(study.path, meter=study.meter, run_trial=trial))
+        stdout = io.StringIO()
+        with redirect_stdout(stdout):
+            target = asyncio.run(
+                corrections.qualify(study.path, meter=study.meter, run_trial=trial)
+            )
         self.assertEqual(
             [(name, rounds) for name, _, rounds in seen],
             [("no-loom", 0)] * 5 + [("oracle", 0)] * 3,
+        )
+        self.assertEqual(
+            stdout.getvalue().splitlines(),
+            [
+                "qualification: dropped DBG-1 (default_behaviour)",
+                "replacement pairs qualified: 0",
+                'stale-rule corrections will read "not measured"',
+            ],
         )
         oracle = (study.output / "tasks" / TASKS[0] / "oracle" / "instruction.md").read_text()
         self.assertIn("Follow these project conventions:\n- " + LOG_1["text"], oracle)
@@ -1875,6 +1972,20 @@ class Qualification(TestCase):
         self.assertEqual([c["id"] for c in series["conventions"]], ["LOG-1"])
         rows = [r for r in study.journal() if r["kind"] == "qualification"]
         self.assertEqual([r["state"] for r in rows], ["completed"] * 8)
+
+    def test_qualification_lines_name_the_surviving_pairs(self):
+        record = {
+            "dropped": {"VER-1": "oracle_unexercised", "VER-2": "partner_dropped"},
+            "replacement_pairs_qualified": [["ERR-1", "ERR-2"]],
+        }
+        self.assertEqual(
+            corrections.qualification_lines(record),
+            [
+                "qualification: dropped VER-1 (oracle_unexercised)",
+                "qualification: dropped VER-2 (partner_dropped)",
+                "replacement pairs qualified: 1 (ERR-1→ERR-2)",
+            ],
+        )
 
     def test_series_reads_only_qualified_conventions(self):
         # DBG-1 was dropped: the series agents' file leaves it out, so its violation

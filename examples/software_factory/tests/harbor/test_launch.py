@@ -170,10 +170,11 @@ class PublicLauncher(unittest.TestCase):
             check=True,
         )
         plan = json.loads(result.stdout)
-        self.assertEqual(plan["total_attempts"], 45)
+        # Eight tasks, five arms, three repeats; one blind judgment per task and repeat.
+        self.assertEqual(plan["total_attempts"], 120)
         self.assertEqual(plan["evaluation"]["id"], "flask")
-        self.assertEqual(plan["primary_attempts"], 45)
-        self.assertEqual(plan["blind_judges"]["requests"], 9)
+        self.assertEqual(plan["primary_attempts"], 120)
+        self.assertEqual(plan["blind_judges"]["requests"], 24)
         self.assertTrue(plan["blind_judges"]["fixed_only"])
         self.assertEqual(plan["blind_judges"]["model"], plan["model"])
         self.assertEqual(plan["model"], "claude-opus-5-5")
@@ -194,8 +195,9 @@ class PublicLauncher(unittest.TestCase):
             (30, 14, 16),
         )
         self.assertEqual(plan["memory"]["cases_without_history"], 0)
-        self.assertEqual(plan["memory"]["memory_namespaces"], 18)
-        self.assertEqual(plan["memory"]["memory_disabled_primary_attempts"], 27)
+        # Two memory arms and three arms without memory, each 8 tasks × 3 repeats.
+        self.assertEqual(plan["memory"]["memory_namespaces"], 48)
+        self.assertEqual(plan["memory"]["memory_disabled_primary_attempts"], 72)
         self.assertFalse(plan["memory"]["equal_plain_notes_all_arms"])
         self.assertEqual(plan["embedding"]["revision"], "aa8f8b060edb00e03bfdd08813a2949946c8ba55")
         self.assertEqual(len(plan["embedding"]["files"]), 5)
