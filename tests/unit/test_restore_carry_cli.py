@@ -1328,3 +1328,24 @@ def test_a_tombstone_that_fails_is_not_remembered(
     path = _record(tmp_path, _delete(AFTER, "k1", 10), _delete(AFTER, "k1", 20))
     assert _run(path, apply=True, ch=copy.ch) == 1
     assert capsys.readouterr().out.count(": failed: RuntimeError") == 2
+
+
+@pytest.mark.parametrize(
+    ("org", "namespace", "scope", "audited"),
+    [("*", "*", "global", ("-", "-")), ("o", "*", "org", ("o", "-"))],
+)
+def test_a_wider_pattern_is_added_with_its_stored_scope_and_audited_where_it_reaches(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    org: str,
+    namespace: str,
+    scope: str,
+    audited: tuple[str, str],
+) -> None:
+    copy = _Copy(monkeypatch, _copy())
+    entry = _pattern(AFTER) | {"org": org, "namespace": namespace, "scope": scope}
+    assert _run(_record(tmp_path, entry), apply=True, ch=copy.ch) == 0
+    ((_, added), _author) = copy.issued
+    assert (added.org, added.namespace, added.scope) == (org, namespace, scope)
+    ((op, audit),) = copy.audits
+    assert op == "blacklist.add" and (audit["org"], audit["namespace"]) == audited

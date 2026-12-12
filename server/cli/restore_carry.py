@@ -371,12 +371,11 @@ def _head_keeps(sha: str, head_sha: str, head_served: str) -> dict[str, Any]:
 async def _unhashed(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]:
     """The tombstones `_UNHASHED` reads whose value a point refusal of its scope holds, a
     page at a time, each page's refusals read in one call once the page is read."""
-    from server.core.hashing import served_row_value, sha256_value
     from server.memory.store.refusals import held_refusals
     from server.memory.store.sql import SERVED_VALUE
 
     def key(r: dict[str, Any]) -> tuple[str, ...]:
-        digest = sha256_value(served_row_value({"value": r.pop("served")}))
+        digest = _value_sha(r.pop("served"))
         return ("identity", str(r["namespace"]), str(r["user_id"]), "value", "0", digest)
 
     sql = _UNHASHED.format(served=SERVED_VALUE)
@@ -827,18 +826,17 @@ def _identity_key(e: dict[str, Any]) -> tuple[str, str, str, str, str, str]:
 
 
 async def _heads(run: _Apply, entries: list[dict[str, Any]]) -> list[Any]:
-    """The copy's heads of the batch's keys, tombstoned ones included, with each entry's
-    key."""
+    """The copy's head of each entry's key, tombstoned ones included, or None."""
     import server.memory.store as memory_repo
 
     keys = [_identity_key(e) for e in entries]
     heads = await memory_repo.memory_rows_by_identity_keys(
         keys, ch=run.ch, sequential=True, include_tombstoned=True
     )
-    return [(heads, k) for k in keys]
+    return [heads.get(k) for k in keys]
 
 
-async def _memory_delete(run: _Apply, e: dict[str, Any], held: Any) -> str:
+async def _memory_delete(run: _Apply, e: dict[str, Any], head: Any) -> str:
     """The copy's head of the key tombstoned, when it is older than the delete. The
     refusal step writes the refusal the delete recorded. A lock the copy holds is passed
     over: the delete was admitted once the lock was lifted, which the restore lost."""
@@ -847,8 +845,7 @@ async def _memory_delete(run: _Apply, e: dict[str, Any], held: Any) -> str:
     from server.memory.domain import lock
     from server.memory.domain.expire_reasons import SWEEP_REASON_PREFIX
 
-    heads, key = held
-    head = heads.get(key)
+    key = _identity_key(e)
     who = {c: str(e[c]) for c in _IDENTITY}
     if head is None:
         return "skipped: the copy does not hold the key"
@@ -1026,7 +1023,10 @@ async def _blacklist(run: _Apply, e: dict[str, Any], held: Any) -> str:
     # The author the row records: the CLI's actor would outrank the body's.
     with pipeline_actor(str(e["created_by"])):
         await blacklist.add(input_obj, str(e["pattern_id"]))
-    await _audit("blacklist.add", str(e["org"]), str(e["namespace"]), input_obj)
+    # Under the scope the pattern reaches, as a cell administrator's global add is: a
+    # global pattern is stored under org `*`, an org pattern under namespace `*`.
+    org, namespace = ("-" if str(e[c]) == "*" else str(e[c]) for c in ("org", "namespace"))
+    await _audit("blacklist.add", org, namespace, input_obj)
     return ISSUED
 
 
