@@ -56,7 +56,6 @@ def forget_headers() -> None:
     """Forget every header text this process read, for a process whose headers another
     one wrote (a `loom code backfill --workers` process moving to its next pass)."""
     _header_cache.clear()
-    _sibling_includes.clear()
 
 
 def include_candidates(from_path: str, include: str) -> list[str]:
@@ -187,6 +186,9 @@ async def header_context(
     present = await repo.live_paths_present(org, ns, siblings)
     queue: list[str] = [p for p in siblings if p in present]
     sibling_set = set(queue)
+    # each sibling header's own `#include` list: the field types of `Foo.h`'s class are in
+    # the headers `Foo.h` includes
+    sibling_includes: dict[str, tuple[str, ...]] = {}
     includes_done = False
     hd = HeaderDecls()
     read = 0
@@ -203,7 +205,7 @@ async def header_context(
             # live there; the source's own includes name what its bodies use
             more: list[str] = []
             for hp in sorted(sibling_set):
-                more.extend(_sibling_includes.get((org, ns, hp), ()))
+                more.extend(sibling_includes.get(hp, ()))
             more.extend(pf.includes)
             for hp in await _present_includes(repo, org, ns, path, more):
                 if hp not in hd.paths and hp not in sibling_set:
@@ -221,7 +223,7 @@ async def header_context(
             _header_cache.put((org, ns, hp), None)  # read as not indexed, not parsed again
             continue
         if hp in sibling_set:
-            _sibling_includes.put((org, ns, hp), tuple(_INCLUDE_RE.findall(text)))
+            sibling_includes[hp] = tuple(_INCLUDE_RE.findall(text))
         if not _needs_header(pf, hd):
             break
     stats.header_paths = tuple(hd.paths)
@@ -239,10 +241,3 @@ def _add_header(hd: HeaderDecls, path: str, text: str) -> tuple[float, bool]:
     except ParseTimeout:
         return settings.code_parse_timeout_s, True
     return 2 * (time.thread_time() - start), False
-
-
-# the sibling header's own `#include` list, kept beside its text: the field
-# types of `Foo.h`'s class are in the headers `Foo.h` includes
-_sibling_includes: TtlCache[tuple[str, str, str], tuple[str, ...]] = TtlCache(
-    math.inf, name="code.sibling_includes", maxsize=4096
-)

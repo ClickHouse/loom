@@ -146,7 +146,6 @@ def test_an_empty_workspace_registry_is_not_cached() -> None:
 
     repo = _Repo()
     present = {"pnpm-workspace.yaml", "packages/cli/package.json"}
-    ingest_resolve._LIVE_PATHS_CACHE.put(("o", "w"), (float("inf"), present))
     ingest_resolve._WORKSPACE_CACHE.pop(("o", "w"))
     assert asyncio.run(ingest_resolve._workspace_registry(repo, "o", "w", present)) == {}  # type: ignore[arg-type]
     repo.texts.update(
@@ -159,7 +158,6 @@ def test_an_empty_workspace_registry_is_not_cached() -> None:
     assert asyncio.run(ingest_resolve._workspace_registry(repo, "o", "w", present)) == {
         "cli": "packages/cli"
     }  # type: ignore[arg-type]
-    ingest_resolve._LIVE_PATHS_CACHE.pop(("o", "w"), None)
     ingest_resolve._WORKSPACE_CACHE.pop(("o", "w"))
 
 

@@ -4,7 +4,6 @@ namespaces neither grows without bound nor reads every live key again at once.""
 
 from __future__ import annotations
 
-import time
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict
 from types import SimpleNamespace
@@ -14,6 +13,7 @@ import pytest
 
 from server.auth import grant_claims
 from server.code.app.index import ingest_resolve
+from server.core import ttl_cache
 from server.core.ttl_cache import TtlCache
 from server.memory.app import embedder_calibration, proposals, recall_credit
 from server.memory.app.retrieval import key_axis, summaries
@@ -22,6 +22,7 @@ from server.tracker.app import dupcheck, dupcheck_fit
 from server.tracker.app import registry as tracker_registry
 from server.tracker.store.source import qa_intel
 from tests.unit.claims_fake import MemoryClaims
+from tests.unit.code_fixtures import repo_config
 
 
 class _CH:
@@ -105,7 +106,7 @@ def _ask_as(monkeypatch: pytest.MonkeyPatch, subject: str) -> None:
     monkeypatch.setattr("server.auth.context.current_caller", lambda: (subject, "o"))
 
 
-def test_recent_answers_are_found_in_their_own_scope_and_bounded_in_all(
+def test_recent_answers_are_kept_per_scope_and_the_cap_counts_scopes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     draft = "has over JSON dynamic subcolumns got slower"
@@ -114,33 +115,113 @@ def test_recent_answers_are_found_in_their_own_scope_and_bounded_in_all(
     _ask_as(monkeypatch, "bob")
     dupcheck.remember_answer("o", "code-a", draft, "bob's answer")
     assert dupcheck.recent_answer("o", "code-a", draft, "") == "bob's answer"
-    for n in range(dupcheck._RECENT_MAX + 10):  # one scope's answers past the bound
+    for n in range(dupcheck._RECENT_MAX + 10):  # one scope's answers past its own bound
         dupcheck.remember_answer("o", "code-a", f"draft{n} about slow merges", n)
-    assert dupcheck._RECENT.weight == dupcheck._RECENT_MAX
-    _ask_as(monkeypatch, "alice")
-    assert dupcheck.recent_answer("o", "code-a", draft, "") is None  # the least recent scope
-    _ask_as(monkeypatch, "bob")
-    assert dupcheck.recent_answer("o", "code-a", "draft265 about slow merges", "") == 265
-    assert dupcheck.recent_answer("o", "code-a", "draft0 about slow merges", "") is None
+    assert dupcheck.recent_answer("o", "code-a", "draft25 about slow merges", "") == 25
+    assert dupcheck.recent_answer("o", "code-a", "draft10 about slow merges", "") == 10
+    assert dupcheck.recent_answer("o", "code-a", "draft9 about slow merges", "") is None
     assert dupcheck.recent_answer("o", "code-a", draft, "") is None  # the scope's oldest
+    _ask_as(monkeypatch, "alice")
+    assert dupcheck.recent_answer("o", "code-a", draft, "") == "alice's answer"
+    monkeypatch.setattr(dupcheck._RECENT, "_maxsize", 2)
+    _ask_as(monkeypatch, "carol")
+    dupcheck.remember_answer("o", "code-a", draft, "carol's answer")
+    assert dupcheck.recent_answer("o", "code-a", draft, "") == "carol's answer"
+    _ask_as(monkeypatch, "alice")
+    assert dupcheck.recent_answer("o", "code-a", draft, "") == "alice's answer"
+    _ask_as(monkeypatch, "bob")  # the least recently read scope
+    assert dupcheck.recent_answer("o", "code-a", "draft25 about slow merges", "") is None
 
 
-async def test_live_path_sets_are_bounded_by_the_paths_they_hold(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_namespaces_ingested_side_by_side_keep_their_live_path_sets() -> None:
+    """Two passes at once in one process, over repositories of 250,000 and 200,000 paths:
+    each set is read once, and neither pass drops the other's."""
     reads: list[str] = []
+    sizes = {"a": 250_000, "b": 200_000}
 
     class _Repo:
         async def live_path_set(self, org: str, ns: str) -> set[str]:
             reads.append(ns)
-            return {f"{ns}/{i}.py" for i in range(4)}
+            return {f"{ns}/{i}.py" for i in range(sizes[ns])}
 
-    monkeypatch.setattr(ingest_resolve._LIVE_PATHS_CACHE, "maxweight", 10)
-    for ns in ("a", "b", "a", "c"):  # the file joins its set: a set's weight is what it read
+    for ns in ("a", "b", "a", "b"):
         await ingest_resolve._live_paths(_Repo(), "o", ns, SimpleNamespace(path=f"{ns}/new.py"))  # type: ignore[arg-type]
-    assert reads == ["a", "b", "c"]
-    assert ("o", "b") not in ingest_resolve._LIVE_PATHS_CACHE
-    assert ingest_resolve._LIVE_PATHS_CACHE.weight == 8
+    assert reads == ["a", "b"]
+
+
+async def test_a_reader_handed_the_live_set_needs_no_cache_entry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The Python layout and the workspace registry come from the set their caller holds,
+    so a set the cache has dropped costs a read again, never the file's roots or members."""
+    texts = {
+        "lib/setup.py": "from setuptools import setup\nsetup(name='lib')\n",
+        "pnpm-workspace.yaml": "packages:\n  - packages/*\n",
+        "packages/cli/package.json": '{"name": "cli"}',
+    }
+
+    async def text(_repo: Any, _org: str, _ns: str, path: str) -> str:
+        return texts.get(path, "")
+
+    monkeypatch.setattr(ingest_resolve, "_package_json_text", text)
+    live = {*texts, "lib/pkg/mod.py"}
+    assert ("o", "a") not in ingest_resolve._LIVE_PATHS_CACHE
+    layout = await ingest_resolve._py_layout(None, "o", "a", live)  # type: ignore[arg-type]
+    assert "lib" in layout.roots_for("lib/pkg/mod.py")
+    registry = await ingest_resolve._workspace_registry(None, "o", "a", live)  # type: ignore[arg-type]
+    assert registry == {"cli": "packages/cli"}
+    assert await ingest_resolve._workspace_registry(None, "o", "b", None) == {}  # type: ignore[arg-type]
+
+
+async def test_a_listing_of_more_repositories_than_the_status_cache_holds_computes_each_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Past the status cache's cap a listing computes each status once, not once for the
+    warm-up and again for its row."""
+    from server.code.api.models_repos import CodeReposInput
+    from server.code.api.models_status import CodeIndexStatusOutput
+    from server.code.app import index_status
+    from server.code.app import repos as listing
+    from server.code.app.index import repo_registry
+    from server.code.domain.index import repos
+    from server.code.store import index as code_store
+
+    entries = [repo_config(namespace=f"code-{i}", repo=f"acme/r{i}") for i in range(6)]
+    keys = {(c.org, c.namespace): "open" for c in entries}
+    computed: list[str] = []
+
+    async def status(cfg: Any) -> CodeIndexStatusOutput:
+        computed.append(cfg.namespace)
+        return CodeIndexStatusOutput(
+            org=cfg.org, namespace=cfg.namespace, repo=cfg.repo, branch=cfg.git_branch
+        )
+
+    async def nothing(*_a: Any, **_k: Any) -> Any:
+        return {}
+
+    async def readable(*_a: Any) -> bool:
+        return True
+
+    async def directory(_auth: Any) -> Any:
+        return listing._DirectoryState(keys, dict.fromkeys(keys, "code"), {}, {}, set())
+
+    async def unbound() -> Any:
+        return lambda _org, _ns: []
+
+    monkeypatch.setattr(repos, "configured_repos", lambda: entries)
+    monkeypatch.setattr(repo_registry, "refresh_db_repos", nothing)
+    monkeypatch.setattr(code_store.CodeRepo, "all_state_many", nothing)
+    monkeypatch.setattr(listing, "_repo_directory_state", directory)
+    monkeypatch.setattr(listing, "_listing_gate", readable)
+    monkeypatch.setattr(listing, "_bound_trackers", unbound)
+    monkeypatch.setattr(index_status, "_repo_status", status)
+    monkeypatch.setattr(index_status, "_publish_status_snapshot", nothing)
+    monkeypatch.setattr(index_status._status_cache, "_maxsize", 4)
+    for _ in range(2):
+        computed.clear()
+        rows = await listing._code_repo_rows(CodeReposInput(org="o"), None)
+        assert [r.namespace for r in rows] == [c.namespace for c in entries]
+        assert sorted(computed) == sorted(c.namespace for c in entries)
 
 
 async def test_the_ledger_reads_a_key_share_long_past_its_ttl(
@@ -157,7 +238,7 @@ async def test_the_ledger_reads_a_key_share_long_past_its_ttl(
         memory_search_key_axis_auto_reuse_share=0.08,
         memory_search_key_axis_auto_ttl_seconds=600,
     )
-    monkeypatch.setattr(time, "monotonic", lambda: clock["t"])
+    monkeypatch.setattr(ttl_cache, "time", SimpleNamespace(monotonic=lambda: clock["t"]))
     assert await key_axis.key_axis_auto("o", "ns", ch=_Share(), settings_obj=s) is True
     clock["t"] += 86_400
     assert key_axis.key_axis_auto_cached("o", "ns", s) == (True, 0.5)
@@ -181,7 +262,8 @@ async def test_a_found_calibration_and_a_miss_keep_their_own_ttls(
 
     monkeypatch.setattr("server.core.ch.get_client", lambda: _Rows())
     monkeypatch.setattr(embedder_calibration, "_served_model", lambda: "m")
-    monkeypatch.setattr(time, "monotonic", lambda: clock["t"])
+    for module in (ttl_cache, embedder_calibration):
+        monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: clock["t"]))
     monkeypatch.setattr(settings, "memory_calibration_namespace_ttl_s", 600.0)
     monkeypatch.setattr(settings, "memory_calibration_namespace_miss_ttl_s", 60.0)
 

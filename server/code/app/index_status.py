@@ -59,7 +59,9 @@ logger = logging.getLogger(__name__)
 # (org, namespace) serves every caller for `code_status_ttl_s`, and a cold listing computes
 # the misses concurrently under a small semaphore instead of in series. The entry keeps the
 # notes of the reads its status fell back on, and each answer it serves names them again.
-# A stale answer is served while it refreshes, so an entry has no expiry.
+# A stale answer is served while it refreshes, so an entry has no expiry. The cap bounds
+# memory, since a whole status is up to about 235 KiB: a listing of more entries than it
+# holds reads each status once, from the cache, a published row or a computation.
 _status_cache: TtlCache[tuple[str, str], tuple[float, CodeIndexStatusOutput, list[str]]] = TtlCache(
     math.inf, name="code.repo_status", maxsize=4096
 )

@@ -117,7 +117,6 @@ CACHE_NAMES = frozenset(
         "code.repo_groups",
         "code.repo_status",
         "code.route_sites",
-        "code.sibling_includes",
         "code.symbol_stage",
         "code.symbol_stats",
         "code.table_counts",
@@ -243,18 +242,13 @@ def warn_unknown_names() -> None:
 
 
 class _Entry[V]:
-    __slots__ = ("expires", "fresh_s", "used_at", "value", "weight")
+    __slots__ = ("expires", "fresh_s", "used_at", "value")
 
-    def __init__(
-        self, expires: float, fresh_s: float, used_at: float, value: V, weight: int
-    ) -> None:
+    def __init__(self, expires: float, fresh_s: float, used_at: float, value: V) -> None:
         self.expires = expires
         self.fresh_s = fresh_s
         self.used_at = used_at
         self.value = value
-        # `weigh(value)` at the put: a value that grows later (a set the caller adds to)
-        # leaves the total as it was
-        self.weight = weight
 
 
 class TtlCache[K, V]:
@@ -288,7 +282,8 @@ class TtlCache[K, V]:
 
     def _drop(self, key: K) -> _Entry[V]:
         entry = self._items.pop(key)
-        self.weight -= entry.weight
+        if self._weigh is not None:
+            self.weight -= self._weigh(entry.value)
         return entry
 
     @property
@@ -344,9 +339,9 @@ class TtlCache[K, V]:
             fresh = life if math.isfinite(life) else RECENT_USE_S
         if key in self._items:
             self._drop(key)
-        weight = self._weigh(value) if self._weigh is not None else 0
-        self._items[key] = _Entry(now + life, fresh, now, value, weight)
-        self.weight += weight
+        self._items[key] = _Entry(now + life, fresh, now, value)
+        if self._weigh is not None:
+            self.weight += self._weigh(value)
         while self._items and next(iter(self._items.values())).expires <= now:
             self._drop(next(iter(self._items)))
         cap = self.maxsize

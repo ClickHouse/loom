@@ -2366,6 +2366,29 @@ def test_records_hint_states_the_prefix_share_and_skips_aggregate_when_used(
     assert hint is not None and "memory.aggregate counts them" in hint.text
 
 
+def test_an_expired_profile_starts_its_warm_up_again(monkeypatch) -> None:
+    """An expired profile is not cached: the agent's next call starts its read."""
+    clock = [1000.0]
+    monkeypatch.setattr(ttl_cache, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    read: list[str] = []
+
+    async def profile(org: str, namespace: str, agent: str, **_: Any) -> None:
+        read.append(agent)
+
+    monkeypatch.setattr(m, "mentor_profile", profile)
+    m._cache_put(("o", "ns", "a"), 3600, _fake_profile())
+
+    async def call() -> None:
+        _call("memory.get", {"memory_key": "k"}, {"found": False})
+        await asyncio.gather(*m._inflight.values())
+
+    asyncio.run(call())
+    assert read == []
+    clock[0] += 3601
+    asyncio.run(call())
+    assert read == ["a"]
+
+
 def test_the_least_recently_read_profile_leaves_with_its_shown_codes(monkeypatch) -> None:
     """Past the cap the least recently read profile is dropped, and its shown codes go
     with it: the agent's next profile starts a fresh set."""

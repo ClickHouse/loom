@@ -267,15 +267,12 @@ async def _links_and_releases(
 # nothing. Per process (a uvicorn worker), each live `tracker_dupcheck_recent_ttl_s`. An
 # answer spans every tracker record its caller could read and links fixes in one code
 # namespace, so it is served back only to the same principal asking about the same code
-# namespace: the key is that scope, and the value its answers as (answered at, the draft's
-# words, the answer), oldest first. At most _RECENT_MAX answers are kept in all.
-_RECENT_MAX = 256
-_RECENT: TtlCache[str, tuple[tuple[float, frozenset[str], Any], ...]] = TtlCache(
-    lambda: settings.tracker_dupcheck_recent_ttl_s,
-    name="tracker.dupcheck_recent",
-    maxsize=256,
-    weigh=len,
-    maxweight=_RECENT_MAX,
+# namespace: the key is that scope (org, principal, code namespace), and the value its
+# newest _RECENT_MAX answers as (answered at, the draft's words, the answer), oldest first.
+# The cap counts scopes, so one busy scope never drops another's answers.
+_RECENT_MAX = 16
+_RECENT: TtlCache[tuple[str, str, str], tuple[tuple[float, frozenset[str], Any], ...]] = TtlCache(
+    lambda: settings.tracker_dupcheck_recent_ttl_s, name="tracker.dupcheck_recent", maxsize=256
 )
 _RECENT_JACCARD = 0.7
 
@@ -286,10 +283,10 @@ def _words(text: str) -> frozenset[str]:
     return frozenset(w for w in _re.findall(r"[a-z0-9_]{3,}", text.lower()))
 
 
-def _recent_scope(org: str, code_ns: str) -> str:
+def _recent_scope(org: str, code_ns: str) -> tuple[str, str, str]:
     from server.auth.context import current_caller
 
-    return f"{org}|{current_caller()[0]}|{code_ns}|"
+    return org, current_caller()[0], code_ns
 
 
 def remember_answer(org: str, code_ns: str, text: str, out: Any) -> None:

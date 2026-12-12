@@ -152,7 +152,6 @@ def test_an_empty_manifest_is_read_once_and_the_python_layout_kept(tmp_path, mon
     built = []
     real = pl.layout_from_texts
     monkeypatch.setattr(pl, "layout_from_texts", lambda *a: built.append(1) or real(*a))
-    ingest_resolve._LIVE_PATHS_CACHE.put(("o", "n"), (0.0, set()))
     ingest_resolve._PY_LAYOUT_CACHE.clear()
     present = {"setup.cfg", "pyproject.toml", "a.py"}
     with ingest_resolve.git_text_source(git_dir, sha):
@@ -193,16 +192,12 @@ def test_a_registry_empty_for_an_oversize_root_manifest_is_cached(tmp_path) -> N
     big = b'{"workspaces": ["packages"], "pad": "' + b"x" * PACKAGE_JSON_MAX_BYTES + b'"}'
     git_dir, sha = _mirror(tmp_path, {"package.json": big})
     present = {"package.json", "packages/package.json"}
-    ingest_resolve._LIVE_PATHS_CACHE.put(("o", "n"), (0.0, present))
-    try:
-        with ingest_resolve.git_text_source(git_dir, sha):
-            got = asyncio.run(ingest_resolve._workspace_registry(_Repo(), "o", "n", present))  # type: ignore[arg-type]
-            assert (
-                got == {}
-                and ingest_resolve._WORKSPACE_CACHE.get(ingest_resolve._source_key("o", "n")) == {}
-            )
-    finally:
-        ingest_resolve._LIVE_PATHS_CACHE.pop(("o", "n"), None)
+    with ingest_resolve.git_text_source(git_dir, sha):
+        got = asyncio.run(ingest_resolve._workspace_registry(_Repo(), "o", "n", present))  # type: ignore[arg-type]
+        assert (
+            got == {}
+            and ingest_resolve._WORKSPACE_CACHE.get(ingest_resolve._source_key("o", "n")) == {}
+        )
 
 
 def test_the_manifest_cache_is_bounded_by_the_characters_it_holds() -> None:
