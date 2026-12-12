@@ -47,6 +47,16 @@
   "js/constructs/src/cjs.js | calls | function": 1,
   "js/constructs/src/iife.js | calls | function": 1,
   "js/synthetic/lib/reply.js | calls | function": 3,
+  "kotlin/inventory/src/main/kotlin/Report.kt | calls | function": 2,
+  "kotlin/inventory/src/main/kotlin/Report.kt | includes | file": 2,
+  "kotlin/inventory/src/main/kotlin/com/acme/inventory/Warehouse.kt | calls | function": 6,
+  "kotlin/inventory/src/main/kotlin/com/acme/inventory/Warehouse.kt | includes | file": 2,
+  "kotlin/inventory/src/main/kotlin/com/acme/inventory/Warehouse.kt | inherits | interface": 1,
+  "kotlin/inventory/src/main/kotlin/com/acme/inventory/model/Item.kt | calls | class": 3,
+  "kotlin/inventory/src/main/kotlin/com/acme/inventory/model/Item.kt | inherits | class": 3,
+  "kotlin/inventory/src/test/kotlin/com/acme/inventory/WarehouseTest.kt | calls | class": 4,
+  "kotlin/inventory/src/test/kotlin/com/acme/inventory/WarehouseTest.kt | calls | function": 3,
+  "kotlin/inventory/src/test/kotlin/com/acme/inventory/WarehouseTest.kt | inherits | interface": 1,
   "lua/game/lib/vec.lua | calls | function": 1,
   "lua/game/scenes/menu.lua | calls | function": 4,
   "lua/game/scenes/menu.lua | includes | file": 1,
@@ -632,6 +642,65 @@
    "specifiers": [],
    "symbols": {
     "const": 1,
+    "function": 4
+   }
+  },
+  "kotlin/inventory/build.gradle.kts": {
+   "facets": {},
+   "includes": [],
+   "lang": "kotlin",
+   "symbols": {}
+  },
+  "kotlin/inventory/src/main/java/com/acme/inventory/legacy/LegacyLedger.java": {
+   "facets": {},
+   "includes": [],
+   "lang": "java",
+   "symbols": {
+    "class": 1,
+    "function": 2
+   }
+  },
+  "kotlin/inventory/src/main/kotlin/Report.kt": {
+   "facets": {},
+   "includes": [
+    "kotlin/inventory/src/main/kotlin/com/acme/inventory/Warehouse.kt",
+    "kotlin/inventory/src/main/kotlin/com/acme/inventory/model/Item.kt"
+   ],
+   "lang": "kotlin",
+   "symbols": {
+    "function": 1
+   }
+  },
+  "kotlin/inventory/src/main/kotlin/com/acme/inventory/Warehouse.kt": {
+   "facets": {},
+   "includes": [
+    "kotlin/inventory/src/main/java/com/acme/inventory/legacy/LegacyLedger.java",
+    "kotlin/inventory/src/main/kotlin/com/acme/inventory/model/Item.kt"
+   ],
+   "lang": "kotlin",
+   "symbols": {
+    "class": 1,
+    "function": 5,
+    "interface": 1
+   }
+  },
+  "kotlin/inventory/src/main/kotlin/com/acme/inventory/model/Item.kt": {
+   "facets": {},
+   "includes": [],
+   "lang": "kotlin",
+   "symbols": {
+    "class": 6,
+    "function": 8,
+    "interface": 1,
+    "type": 1
+   }
+  },
+  "kotlin/inventory/src/test/kotlin/com/acme/inventory/WarehouseTest.kt": {
+   "facets": {},
+   "includes": [],
+   "lang": "kotlin",
+   "symbols": {
+    "class": 2,
     "function": 4
    }
   },

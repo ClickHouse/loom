@@ -104,6 +104,11 @@ NON_EXTRACTOR_MODULES: dict[str, str] = {
         "stamp like lang_ruby.py; rows arrive by `loom code backfill --languages csharp "
         "--embed`"
     ),
+    "lang_kotlin.py": (
+        "Kotlin types, functions, call sites, supertypes and import candidates — a lane "
+        "module outside the stamp like lang_ruby.py; rows arrive by `loom code backfill "
+        "--languages kotlin --embed`"
+    ),
     "lane_tree.py": (
         "the iterative walk the grammar lanes outside the stamp share (lang_csharp.py): "
         "declarations and reference sites; its rows arrive with its lanes' backfills"

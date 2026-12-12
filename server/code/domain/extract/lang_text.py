@@ -26,8 +26,6 @@ TEXT_MAX_BYTES = 512 * 1024
 # has it in `LANE_EXTENSIONS`, so `code.coverage` names its old text rows and
 # `loom code backfill --languages` re-reads them.
 TEXT_SOURCE_LANGUAGES: dict[str, str] = {
-    ".kt": "Kotlin",
-    ".kts": "Kotlin",
     ".php": "PHP",
     ".swift": "Swift",
     ".scala": "Scala",

@@ -80,6 +80,7 @@ _LANG_WORKFLOWS: tuple[str, ...] = (
     "hosts",
     "java",
     "js",
+    "kotlin",
     "lua",
     "md",
     "prisma",
