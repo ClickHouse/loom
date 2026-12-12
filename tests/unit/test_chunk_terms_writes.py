@@ -57,8 +57,8 @@ def _sources() -> dict[str, str]:
 
 async def test_every_insert_into_loom_chunks_sends_the_view_deduplication_setting() -> None:
     """Fails when a statement that inserts into loom.chunks does not pin the view
-    setting: on a profile where it is 0 a retried insert is dropped on loom.chunks before
-    the view, so a chunk whose first attempt failed in the view never gets its postings.
+    setting: on a profile where it is 0 the postings table deduplicates no retry, so each
+    retry of an insert stores the chunk's postings again.
     Also fails on an insert site this test does not know: a new one is added here with
     its settings."""
     sites = {
@@ -267,9 +267,9 @@ async def test_a_user_s_postings_are_erased_page_by_page_in_every_namespace(
     assert await residue() == 3
     with purge_scope(True):
         assert await residue() == 3
-    assert await steps_memory.erase_chunk_terms_by_user("o", "alice", ch=ch) == 3  # type: ignore[arg-type]
+    assert await steps_memory.delete_chunk_terms_by_user("o", "alice", ch=ch) == 3  # type: ignore[arg-type]
     assert await _postings(ch) == kept
-    assert await steps_memory.erase_chunk_terms_by_user("o", "alice", ch=ch) == 0  # type: ignore[arg-type]
+    assert await steps_memory.delete_chunk_terms_by_user("o", "alice", ch=ch) == 0  # type: ignore[arg-type]
     assert await residue() == 0
 
 
@@ -295,7 +295,7 @@ async def test_a_namespace_s_postings_are_erased_and_no_other_s(
     assert await residue() == 2  # the chunk rows
     with purge_scope(True):
         assert await residue() == 6  # every row
-    step = steps_memory.erase_chunk_terms_by_namespace
+    step = steps_memory.delete_chunk_terms_by_namespace
     assert await step("o", ["n", "second"], ch=ch) == 6  # type: ignore[arg-type]
     assert await _postings(ch) == {
         ("kept", "d3", 7, ""),

@@ -658,7 +658,7 @@ USER_STEPS: tuple[UserStep, ...] = (
     ("chunks.supersede", memory_steps.supersede_chunks_by_user),
     # The postings of the user's chunks, found by their chunk rows and not through
     # loom.chunks, whose rows a purge has deleted by now.
-    ("chunk_terms.erase", memory_steps.erase_chunk_terms_by_user),
+    ("chunk_terms.erase", memory_steps.delete_chunk_terms_by_user),
     # The index table's partitions of every namespace that holds a row of the user,
     # after the chunks they are copies of.
     ("chunk_vectors.drop", _step_drop_chunk_vectors_by_user),
@@ -735,7 +735,7 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     # deletes the original blob bytes and tombstones the whole-document rows.
     ("chunks.supersede", memory_steps.supersede_chunks_by_namespace),
     # The postings of the namespace's chunks: the words of the text the step above hid.
-    ("chunk_terms.erase", memory_steps.erase_chunk_terms_by_namespace),
+    ("chunk_terms.erase", memory_steps.delete_chunk_terms_by_namespace),
     ("chunk_vectors.drop", _step_drop_chunk_vectors_by_ns),
     ("memory_vectors.drop", _step_drop_memory_vectors_by_ns),
     ("documents.tombstone", _step_tombstone_documents_by_ns),

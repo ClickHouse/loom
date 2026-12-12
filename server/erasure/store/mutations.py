@@ -307,7 +307,7 @@ LIGHTWEIGHT_PURGE_TABLES: frozenset[str] = frozenset(
         "loom.code_answers",
         "loom.entity_vectors",
         "loom.chunks",
-        "loom.chunk_terms",  # one row a term of a chunk: the widest table of the plane
+        "loom.chunk_terms",  # narrow but the plane's largest: one row a term of a chunk
         "loom.code_chunks",
         "loom.code_summaries",
         "loom.session_summaries",

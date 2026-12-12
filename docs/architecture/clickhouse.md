@@ -1826,10 +1826,11 @@ instance transfer's stored bundle and older versions.
   ([a search through the index](#a-search-through-the-index)).
 
 - **Postings** (`chunk_terms`) are removed by lightweight deletes, term rows before
-  chunk rows. `chunks.delete_versions`, which removes the chunks of a refused write and
-  of a move's copy that did not land, deletes the versions' postings after their chunk
-  rows, by `(org, namespace, version_id)` with `lightweight_deletes_sync = 0`: the
-  request does not wait for the mutation (`server/knowledge/store/chunk_terms.py`). The
+  chunk rows. `chunks.delete_versions`, which removes a write's own chunks when an
+  erasure removed their document meanwhile, and a move's copy that did not land, deletes
+  the versions' postings after their chunk rows, by `(org, namespace, version_id)` with
+  `lightweight_deletes_sync = 0`: the request does not wait for the mutation
+  (`server/knowledge/store/chunk_terms.py`). The
   `chunk_terms.erase` step of an erasure follows `chunks.supersede`, in purge mode and
   outside it (`server/erasure/store/steps_memory.py`). For a namespace it deletes by
   `(org, namespace)`. For a user it reads the user's chunk rows, a page of at most 10,000

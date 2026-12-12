@@ -320,8 +320,8 @@ async def test_a_namespace_erasure_leaves_no_posting(ch: CHClient, purge: bool) 
     scope = ["first", "second"]
     with purge_scope(purge):
         before = await census.table_residue(org, "namespace", scope, ch=ch)
-    # The chunk rows outside a purge, every row inside one: four words and a chunk row
-    # a chunk... the title's word, two words of the text and the chunk row.
+    # The chunk rows outside a purge, every row inside one. A chunk stores four rows: the
+    # title's word, the two words of its text and the chunk row.
     assert before["loom.chunk_terms"] == (16 if purge else 4)
 
     assert await _erase(NAMESPACE_STEPS, org, scope, purge) == 16

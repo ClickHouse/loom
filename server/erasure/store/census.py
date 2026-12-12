@@ -95,8 +95,9 @@ class Substrate:
     ns_step: str
     user_step: str | None
     # False for a plain MergeTree that carries a live predicate: FINAL is
-    # illegal there (loom.conversations). Tables whose live predicate is "1"
-    # never read FINAL whatever this says.
+    # illegal there (loom.conversations). False too for a ReplacingMergeTree
+    # no later version of whose rows hides one (loom.chunk_terms). Tables
+    # whose live predicate is "1" never read FINAL whatever this says.
     final: bool = True
     # The namespace-scope predicate for a table the plain `namespace` column does not
     # scope alone: "1" counts org-wide (no namespace column), ANSWER_NS_EQ a code answer
@@ -574,8 +575,11 @@ _CENSUS: tuple[Substrate, ...] = (
     ),
     # The postings of loom.chunks: the words of each chunk's text and, on its chunk row,
     # its address and writer. The count is of chunk rows, which a delete removes last, so
-    # one left reopens the step; a user's are those that carry their `user_id`.
-    Substrate("loom.chunk_terms", CHUNK_ROWS, UID, "chunk_terms.erase", "chunk_terms.erase"),
+    # one left reopens the step; a user's are those that carry their `user_id`. No FINAL:
+    # no later version hides a posting.
+    Substrate(
+        "loom.chunk_terms", CHUNK_ROWS, UID, "chunk_terms.erase", "chunk_terms.erase", final=False
+    ),
     Substrate(
         "loom.documents",
         "(superseded_at IS NULL OR (blob_path != '' AND blob_erased_at IS NULL))",

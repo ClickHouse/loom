@@ -539,7 +539,7 @@ async def supersede_chunks_by_user(
     )
 
 
-async def erase_chunk_terms_by_namespace(
+async def delete_chunk_terms_by_namespace(
     org: str,
     namespace: str | Sequence[str],
     *,
@@ -575,7 +575,7 @@ _CHUNKS_IN = "(version_id, chunk_idx) IN {pairs:Array(Tuple(UInt64, UInt32))}"
 _CHUNK_TERMS_PAGE = 10_000  # not a setting: bounds one read and one statement
 
 
-async def erase_chunk_terms_by_user(
+async def delete_chunk_terms_by_user(
     org: str,
     user_id: str,
     *,

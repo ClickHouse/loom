@@ -44,6 +44,10 @@ _ROWS = rows_by_substring(
         "count()": [{"n": 1}],
         # A user-scope step's scope reads find one row each, so its bound mutation renders.
         " AS keys": [{"keys": ["k"]}],
+        # One chunk row of the user, so the postings step's deletes by chunk render.
+        "SELECT namespace, version_id, chunk_idx FROM loom.chunk_terms": [
+            {"namespace": "n", "version_id": 1, "chunk_idx": 0}
+        ],
         "SELECT DISTINCT namespace, memory_key FROM (": [{"namespace": "n", "memory_key": "k"}],
         # graph keys and document uris are read as hashes of their key columns
         ") AS h FROM ": [{"h": 1}],
