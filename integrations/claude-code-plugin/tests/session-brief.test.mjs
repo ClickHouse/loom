@@ -296,6 +296,22 @@ test("the last check is the session's last recognised run, passed or failed", ()
   const slow = runs(["pytest -q", "..\n===== 2 passed in 62.27s (0:01:02) =====\n"]);
   assert.equal(lastCheck(slow), "pytest -q — 2 passed in 62.27s (0:01:02)");
   assert.equal(transcriptEvents(slow).at(-1).text, "verification: pytest -q — 2 passed in 62.27s (0:01:02)");
+  // A run that could not start its tests, or ran none, is the last check too.
+  const broken = runs(["pytest -q", "5 passed in 1.20s\n"], ["pytest -q", "E   ImportError\n1 error in 0.52s\n", true]);
+  assert.equal(lastCheck(broken), "pytest -q — 1 error in 0.52s");
+  for (const summary of [
+    "no tests ran in 0.01s",
+    "3 deselected in 0.10s",
+    "1 xfailed, 1 xpassed in 0.20s",
+    "2 errors in 1.10s",
+  ]) {
+    assert.equal(
+      lastCheck(runs(["pytest -q", "5 passed in 1.20s\n"], ["pytest -k x", `${summary}\n`])),
+      `pytest -k x — ${summary}`,
+    );
+  }
+  // Only a line that is a summary from its first word to its last.
+  assert.equal(lastCheck(runs(["make", "the build hit 1 error in 0.52s of work\nno tests ran here\n"])), "");
   // A result older than the last edit does not describe the tree any more.
   const stale = runs(["pytest -q", "2 passed in 0.19s\n"], "src/calc.py");
   assert.equal(lastCheck(stale), "pytest -q — 2 passed in 0.19s (files were edited after it)");

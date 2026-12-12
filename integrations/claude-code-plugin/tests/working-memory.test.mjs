@@ -7,6 +7,7 @@ import {
   blockKeyFor,
   buildSessionState,
   editedFiles,
+  endsInOpenTurn,
   firstUserPrompt,
   parseGitStatus,
   setBody,
@@ -165,6 +166,118 @@ test("buildSessionState keeps the start and the end of a long last reply", () =>
   const huge = "Start of it. " + "x ".repeat(20000) + "End of it.";
   assert.match(reply(huge), /^Start of it\. .* … .*End of it\.$/);
   assert.ok(reply(huge).length <= 500);
+  // Two ends that read alike are still two ends of a longer text.
+  assert.match(reply("x".repeat(20000)), /^x+ … x+$/);
+  // A text is whole by what is left of it on one line, not by its length as written.
+  const padded = ("word" + " ".repeat(20)).repeat(80);
+  assert.equal(reply(padded), Array(80).fill("word").join(" "));
+});
+
+test("a cut in the last reply leaves no half of a surrogate pair", () => {
+  const label = "last reply (the previous turn's words, not a fact): ";
+  const reply = (text) =>
+    buildSessionState({ goal: "g", lastText: text, writtenAt: "t" }).split("\n").at(-1).slice(label.length);
+  const lone = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+  // The pair sits across the start's cut (248 chars), then across the end's.
+  const atHead = reply("a".repeat(247) + "😀" + "b".repeat(600));
+  const atTail = reply("a".repeat(400) + "😀" + "b".repeat(247));
+  for (const kept of [atHead, atTail]) assert.doesNotMatch(kept, lone, kept);
+  assert.match(atHead, /^a{247} … b{248}$/);
+  assert.match(atTail, /^a{248} … b{247}$/);
+});
+
+test("a last reply whose end is redacted away keeps its start alone", () => {
+  // The end's scan holds little but the key: nothing of it is left to show.
+  const key = `-----BEGIN PRIVATE KEY-----\n${"A".repeat(3000)}\n-----END PRIVATE KEY-----`;
+  const note = buildSessionState({ goal: "g", lastText: "Start of it. " + "w ".repeat(9000) + key, writtenAt: "t" });
+  const kept = note.split("\n").at(-1);
+  assert.match(kept, /: Start of it\. (w )+w?…$/);
+  assert.ok(!kept.includes(" … ") && !kept.includes("AAAA"), kept);
+  assert.ok(kept.length <= 552, String(kept.length));
+});
+
+test("a note over its limit sheds tree lines and file names, never the check or the reply's end", () => {
+  const long = (i) => `src/${"deep/".repeat(45)}module_${i}.py`;
+  const check = `pytest ${"tests/integration/test_feature.py ".repeat(6)}— 1 failed, 9 passed in 61.02s (0:01:01)`;
+  const reply = "Fixed the first nine. " + "detail ".repeat(200) + "Not done: test_feature_ten still fails.";
+  const body = buildSessionState({
+    goal: "x".repeat(400),
+    files: Array.from({ length: 14 }, (_, i) => `/repo/${long(i)}`),
+    git: { branch: "fix/feature", changed: Array.from({ length: 12 }, (_, i) => ` M ${long(i)}`) },
+    check,
+    lastText: reply,
+    cwd: "/repo",
+    writtenAt: "t",
+  });
+  assert.ok(body.length <= BLOCK_CHAR_LIMIT, String(body.length));
+  const lines = body.split("\n");
+  assert.equal(lines.at(-2), `last check: ${check}`);
+  assert.match(lines.at(-1), /Not done: test_feature_ten still fails\.$/);
+  // What was shed is counted: every tree line here, and most of the names.
+  assert.ok(lines.includes("branch: fix/feature — 12 uncommitted changes"));
+  assert.ok(lines.includes("  … 12 more"), body);
+  assert.match(body, /\nedited this session: (src\/[^,]+, )*… \d+ more\n/);
+  // A note within the limit lists as before.
+  const small = buildSessionState({
+    goal: "g",
+    files: Array.from({ length: 14 }, (_, i) => `/repo/f${i}.py`),
+    git: { branch: "main", changed: Array.from({ length: 12 }, (_, i) => ` M f${i}.py`) },
+    cwd: "/repo",
+    writtenAt: "t",
+  });
+  assert.ok(small.includes("\n   M f9.py\n  … 2 more\n"), small);
+  assert.match(small, /\nedited this session: f0\.py, .*f11\.py, … 2 more$/);
+});
+
+test("endsInOpenTurn reads the last prompt, tool result or reply row of the main thread", () => {
+  const prompt = { type: "user", message: { role: "user", content: "fix the parser" } };
+  const row = (blocks, stop) => ({
+    type: "assistant",
+    message: { role: "assistant", content: blocks, stop_reason: stop },
+  });
+  const call = row([{ type: "tool_use", id: "t1", name: "Bash", input: { command: "pytest" } }], "tool_use");
+  const output = { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t1", content: "ok" }] } };
+  const reply = row([{ type: "text", text: "Fixed." }], "end_turn");
+  // What the client writes around a turn: none of it is a prompt or a reply.
+  const after = [
+    { type: "system", subtype: "stop_hook_summary" },
+    { type: "last-prompt" },
+    { type: "api-request-blob", message: { content: [{ type: "tool_result", tool_use_id: "t9", content: "" }] } },
+    { type: "cost-state" },
+  ];
+  const finished = [prompt, call, output, reply];
+  assert.equal(endsInOpenTurn([...finished, ...after]), false, "a reply the model ended");
+  assert.equal(
+    endsInOpenTurn([prompt, { type: "assistant", message: { content: "Fixed." } }]),
+    false,
+    "a reply as text",
+  );
+  assert.equal(endsInOpenTurn([prompt, row([{ type: "text", text: "Fixed." }])]), false, "no stop reason recorded");
+  // A turn limit and a signal both leave a tool result last; a kill may leave less.
+  assert.equal(endsInOpenTurn([prompt, call, output, ...after]), true, "a tool result with no reply");
+  assert.equal(endsInOpenTurn([prompt, call, ...after]), true, "a call with no result");
+  assert.equal(endsInOpenTurn([prompt, ...after]), true, "a prompt with no reply");
+  assert.equal(endsInOpenTurn([...finished, { type: "user", message: { content: "and the lexer" } }]), true);
+  assert.equal(
+    endsInOpenTurn([prompt, row([{ type: "text", text: "Reading it." }], "tool_use")]),
+    true,
+    "words before a call",
+  );
+  assert.equal(endsInOpenTurn([prompt, row([{ type: "thinking", thinking: "…" }], "end_turn")]), true, "no text yet");
+  // Rows that are not the main thread's turn do not reopen a finished one.
+  const aside = [
+    { ...call, isSidechain: true },
+    { type: "user", isMeta: true, message: { content: "<local-command-caveat>…</local-command-caveat>" } },
+    { type: "user", message: { content: "<command-name>/exit</command-name><command-args></command-args>" } },
+    { type: "user", message: { content: "<local-command-stdout>Bye</local-command-stdout>" } },
+    { type: "user", isCompactSummary: true, message: { content: "This session is being continued…" } },
+  ];
+  assert.equal(endsInOpenTurn([...finished, ...aside, ...after]), false);
+  // No transcript, or one in another client's shape: nothing to read a turn from.
+  assert.equal(endsInOpenTurn([]), false);
+  assert.equal(endsInOpenTurn(null), false);
+  const rollout = { type: "response_item", payload: { type: "function_call", call_id: "c1", name: "exec" } };
+  assert.equal(endsInOpenTurn([rollout]), false);
 });
 
 test("buildSessionState shortens a Windows payload path under the cwd", { skip: process.platform !== "win32" }, () => {

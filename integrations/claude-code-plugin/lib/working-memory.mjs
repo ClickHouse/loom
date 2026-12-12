@@ -8,7 +8,8 @@
 // what the session set out to do, which files it has touched, what the
 // working tree looks like, the last check it ran and what the agent last
 // said. A session that ends inside a turn (a turn limit, a signal) has no
-// Stop for that turn, so SessionEnd writes the note too. It is the "where
+// Stop for that turn, so SessionEnd writes the note when the transcript
+// ends in an open turn (`endsInOpenTurn`), and only then. It is the "where
 // was I" note a person keeps on a sticky; `context.pack` puts it first in
 // the primer that SessionStart injects, and Claude Code fires SessionStart
 // again after a compaction, so the note survives the context drop it was
@@ -21,7 +22,7 @@
 // retrieval memory.
 
 import { isAbsolute } from "node:path";
-import { contentText, pathUnder, redactHead, redactTail, resolveToken } from "./loom-client.mjs";
+import { REDACT_MARGIN, contentText, pathUnder, redactHead, redactTail, resolveToken } from "./loom-client.mjs";
 
 export const BLOCK_CHAR_LIMIT = 3000;
 const GOAL_MAX = 300;
@@ -64,6 +65,39 @@ export function firstUserPrompt(objs) {
     return text;
   }
   return "";
+}
+
+/** Whether a main-thread row is a prompt, a tool result or a reply: what a
+ *  turn is made of. Rows of every other type are the client's bookkeeping,
+ *  and a user row may be one the client injected, a compaction's summary or
+ *  a local command's echo. */
+function isTurnRow(o) {
+  if (!o || o.isSidechain || !o.message) return false;
+  if (o.type === "assistant") return true;
+  if (o.type !== "user" || o.isMeta || o.isCompactSummary) return false;
+  const content = o.message.content;
+  if (Array.isArray(content) && content.some((b) => b && b.type === "tool_result")) return true;
+  const text = contentText(content).trim();
+  return !!text && !isLocalCommandEcho(text);
+}
+
+/** Whether Claude Code transcript objects end inside a turn: the last prompt,
+ *  tool result or reply row of the main thread is not a finished reply. The
+ *  client writes one assistant row a content block, each with its message's
+ *  `stop_reason`, and a finished reply is one with text and no tool call
+ *  whose message did not stop for one (`end_turn` after a turn that ended;
+ *  `tool_use` on the text before a call). Open, then: a tool call, a tool
+ *  result (where a turn limit or a signal leaves the transcript), a prompt
+ *  with no reply after it, a reply with no text. False when there is no such
+ *  row: no transcript, or one in another shape. */
+export function endsInOpenTurn(objs) {
+  const last = (objs || []).findLast(isTurnRow);
+  if (!last) return false;
+  if (last.type === "user") return true;
+  const content = last.message.content;
+  const blocks = Array.isArray(content) ? content : [{ type: "text", text: content }];
+  if (last.message.stop_reason === "tool_use" || blocks.some((b) => b && b.type === "tool_use")) return true;
+  return !blocks.some((b) => b && b.type === "text" && String(b.text || "").trim());
 }
 
 const EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
@@ -112,59 +146,81 @@ function short(p, cwd) {
   return (cwd && isAbsolute(String(p)) && pathUnder(String(cwd), p)) || p;
 }
 
-/** The block body. Deterministic for the same inputs (the hook dedupes on
- *  a hash of it), bounded to BLOCK_CHAR_LIMIT, plain text the model reads. */
 /** The line under the title: what this note is and is not. */
 export const BOOKMARK_FRAME =
   "(a bookmark of where the previous session stopped — goal, tree, files, last check, last reply. " +
   "Not a source of facts: answer what/where/who-do-I questions with loom_search, not from here.)";
 
+/** The first `n` chars of `s`, and the last: a cut never leaves half of a
+ *  surrogate pair. */
+const cutEnd = (s, n) => s.slice(0, n).replace(/[\uD800-\uDBFF]$/, "");
+const cutStart = (s, n) => s.slice(-n).replace(/^[\uDC00-\uDFFF]/, "");
+
 /** `text` on one line within `max` chars, redacted before the cut: whole, or
  *  its start and its end around an ellipsis. A reply opens with what was done
  *  and closes with what is left, and the next session needs both. */
 function headAndTail(text, max, token) {
+  const raw = String(text ?? "");
   const flat = (s) => s.replace(/\s+/g, " ").trim();
-  const head = flat(redactHead(text, max, token));
-  const tail = flat(redactTail(text, max, token));
-  // Equal only when both hold the whole text.
-  if (head === tail && head.length <= max) return head;
+  const head = flat(redactHead(raw, max, token));
+  // A text no longer than a scan reaches comes back from it whole.
+  const whole = raw.length <= max + REDACT_MARGIN;
+  if (whole && head.length <= max) return head;
+  const tail = whole ? head : flat(redactTail(raw, max, token));
+  // A redaction can leave nothing of the end: the start alone, then.
+  if (!tail) return `${cutEnd(head, max - 1)}…`;
   const half = Math.floor((max - 3) / 2);
-  return `${head.slice(0, half).trimEnd()} … ${tail.slice(-half).trimStart()}`;
+  return `${cutEnd(head, half).trimEnd()} … ${cutStart(tail, half).trimStart()}`;
 }
 
+/** The block body. Deterministic for the same inputs (the hook dedupes on
+ *  a hash of it), bounded to BLOCK_CHAR_LIMIT, plain text the model reads. */
 export function buildSessionState({ goal, files, git, check, lastText, cwd, writtenAt, reason }) {
-  const lines = [];
   const when = writtenAt || new Date().toISOString();
   // The note is a bookmark of where the previous session stopped, and the
   // next session's primer loads it first unless that session opens on another
   // branch. Without the frame a model may answer a fact question from the
   // previous turn's reply in this note, without a search, after the fact was
   // edited.
-  lines.push(`# Session state — written by the ${reason || "Stop"} hook at ${when}`);
-  lines.push(BOOKMARK_FRAME);
+  const top = [`# Session state — written by the ${reason || "Stop"} hook at ${when}`, BOOKMARK_FRAME];
   const token = resolveToken();
   const g = redactHead(goal, GOAL_MAX, token).trim();
-  if (g) lines.push(`goal: ${g.length > GOAL_MAX ? g.slice(0, GOAL_MAX) + "…" : g}`);
+  if (g) top.push(`goal: ${g.length > GOAL_MAX ? g.slice(0, GOAL_MAX) + "…" : g}`);
   const st = git || { branch: "", changed: [] };
-  if (st.branch || (st.changed && st.changed.length)) {
+  const changed = st.changed || [];
+  const tree = (shown) => {
+    if (!st.branch && !changed.length) return [];
     const head = st.branch ? `branch: ${st.branch}` : "branch: (unknown)";
-    const n = (st.changed || []).length;
-    lines.push(n ? `${head} — ${n} uncommitted change${n === 1 ? "" : "s"}` : `${head} — clean tree`);
-    for (const c of (st.changed || []).slice(0, STATUS_MAX)) lines.push(`  ${c}`);
-    if (n > STATUS_MAX) lines.push(`  … ${n - STATUS_MAX} more`);
-  }
+    const n = changed.length;
+    const lines = [n ? `${head} — ${n} uncommitted change${n === 1 ? "" : "s"}` : `${head} — clean tree`];
+    for (const c of changed.slice(0, shown)) lines.push(`  ${c}`);
+    if (n > shown) lines.push(`  … ${n - shown} more`);
+    return lines;
+  };
   const fs = (files || []).map((p) => short(p, cwd));
-  if (fs.length) {
-    const shown = fs.slice(0, FILES_MAX).join(", ");
-    lines.push(`edited this session: ${shown}${fs.length > FILES_MAX ? `, … ${fs.length - FILES_MAX} more` : ""}`);
-  }
+  const edited = (shown) => {
+    if (!fs.length) return [];
+    const names = fs.slice(0, shown);
+    if (fs.length > shown) names.push(`… ${fs.length - shown} more`);
+    return [`edited this session: ${names.join(", ")}`];
+  };
+  const bottom = [];
   // `check` comes clipped and redacted from lib/session-brief.mjs (lastCheck).
-  if (check) lines.push(`last check: ${check}`);
+  if (check) bottom.push(`last check: ${check}`);
   const last = headAndTail(lastText, LAST_MAX, token);
-  if (last) lines.push(`last reply (the previous turn's words, not a fact): ${last}`);
-  let out = lines.join("\n");
-  if (out.length > BLOCK_CHAR_LIMIT) out = out.slice(0, BLOCK_CHAR_LIMIT - 1) + "…";
-  return out;
+  if (last) bottom.push(`last reply (the previous turn's words, not a fact): ${last}`);
+  // Over the limit, the two lists give way a line or a name at a time: the
+  // tree can be read again, the check's result and the reply's end cannot.
+  const render = (status, names) => [...top, ...tree(status), ...edited(names), ...bottom].join("\n");
+  let status = Math.min(changed.length, STATUS_MAX);
+  let names = Math.min(fs.length, FILES_MAX);
+  let out = render(status, names);
+  while (out.length > BLOCK_CHAR_LIMIT && status + names > 0) {
+    if (status) status--;
+    else names--;
+    out = render(status, names);
+  }
+  return out.length > BLOCK_CHAR_LIMIT ? out.slice(0, BLOCK_CHAR_LIMIT - 1) + "…" : out;
 }
 
 /** The branch a note's tree line names; "" when the note has no such line or

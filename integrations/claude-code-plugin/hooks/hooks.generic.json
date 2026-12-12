@@ -66,7 +66,7 @@
       "stdin": "json hook payload (session_id, transcript_path, cwd)"
     },
     "on_session_end_working_memory": {
-      "description": "Session end — write the note of a session that ended inside a turn, which on_stop_working_memory never saw. Wire alongside on_session_end.",
+      "description": "Session end — write the note when the transcript, in Claude Code's row shape, ends in an open turn (a tool call or its result, or a prompt, with no reply after it), which on_stop_working_memory never saw; nothing for a finished turn or another transcript shape. Wire alongside on_session_end.",
       "command": "sh ${LOOM_PLUGIN_DIR}/bin/loom-node ${LOOM_PLUGIN_DIR}/hooks/loom-working-memory.mjs SessionEnd",
       "stdin": "json hook payload (session_id, transcript_path, cwd)"
     },

@@ -85,7 +85,7 @@ export function outputPointers(text) {
 // Keep only recognizable runner summaries. Full shell output can contain unrelated data.
 // A run of a minute or more ends its time with the clock form: `in 62.27s (0:01:02)`.
 const CHECK_SUMMARY =
-  /^(?:(?:Tests\s+)?\d+ (?:passed|failed|skipped)(?:, \d+ (?:passed|failed|skipped|deselected|xfailed|xpassed|warnings?|errors?))*(?: \(\d+\))?(?: in [\d.]+s(?: \(\d+:\d\d:\d\d\))?)?|All checks passed[.!]?|Success: no issues found in \d+ source files?)$/i;
+  /^(?:(?:Tests\s+)?(?:\d+ (?:passed|failed|skipped|deselected|xfailed|xpassed|errors?)(?:, \d+ (?:passed|failed|skipped|deselected|xfailed|xpassed|warnings?|errors?))*|no tests ran)(?: \(\d+\))?(?: in [\d.]+s(?: \(\d+:\d\d:\d\d\))?)?|All checks passed[.!]?|Success: no issues found in \d+ source files?)$/i;
 const VERIFICATION = "verification: ";
 
 function recordVerification(call, text, ts, ref, out) {
@@ -285,8 +285,9 @@ export function transcriptEvents(objs, { max = MAX_EVENTS } = {}) {
 }
 
 /** The last check the transcript objects record, passed or failed, as
- *  `<command> — <summary>`, and whether a file was edited after it: such a
- *  result no longer describes the tree. "" when no run is recognised. */
+ *  `<command> — <summary>`, and whether an edit tool call of the main thread
+ *  follows it in them: such a result no longer describes the tree. "" when no
+ *  run is recognised. */
 export function lastCheck(objs) {
   const events = transcriptEvents(objs);
   const at = events.findLastIndex((e) => e.kind === "note" && e.text.startsWith(VERIFICATION));

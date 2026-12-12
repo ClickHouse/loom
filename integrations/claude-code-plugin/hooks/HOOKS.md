@@ -184,7 +184,7 @@ receives on stdout.
 | SessionEnd, detached                                          | loom-capture          | session_id                             | none                                                | observe.crystallize                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | no token                           |
 | SessionEnd, detached                                          | loom-conversation     | transcript                             | none                                                | the turns since the last Stop                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | as Stop                            |
 | SessionEnd, detached                                          | loom-run              | transcript, reason                     | none                                                | run.complete, awaited                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | `LOOM_RUN_LEDGER=off`              |
-| SessionEnd, detached                                          | loom-working-memory   | transcript, cwd                        | none                                                | working_memory.set for a session that ended inside a turn, which no Stop wrote a note for                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| SessionEnd, detached                                          | loom-working-memory   | transcript, cwd                        | none                                                | working_memory.set where the transcript ends in an open turn, which no Stop wrote a note for                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | `LOOM_WORKING_MEMORY=off`          |
 | SessionEnd, detached                                          | loom-session-memory   | transcript, cwd                        | none                                                | memory.set_from_messages of the turns since the last hand-off and, for a slow whole run of one test file and for the command conventions row, one memory.set each, via the flusher                                                                                                                                                                                                                                                                                                                                                                                                                                         | `LOOM_SESSION_MEMORY=off`          |
 | SessionEnd, detached                                          | loom-session-brief    | transcript, cwd                        | none                                                | session.brief_save via the flusher                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | `LOOM_SESSION_BRIEF=off`           |
 
@@ -192,7 +192,8 @@ A `detached` row runs in the process `loom-record` starts and an
 `in loom-record` row in `loom-record` itself, not as a hook of its own, and
 only for the tools its row names; the Codex and generic wirings start those
 scripts directly, each at the event its row names (`loom-namespace-health`
-at Stop only), and each prints its own answer.
+at Stop only, and under Codex `loom-working-memory` not at SessionEnd), and
+each prints its own answer.
 `hooks/loom-flush.mjs` is not wired to an event: the hooks above spawn it
 detached (`lib/flush-job.mjs` holds its job shapes and delivery policy).
 
@@ -2330,12 +2331,23 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
   check (`last check: <command> — <summary>`: the last shell command whose
   output ended in a test runner's or checker's summary line, passed or
   failed, the command cut at 220 characters and the summary at 160, with
-  `(files were edited after it)` when they were) and the last assistant
-  text (500 characters: the whole text, or its start and its end), written
-  only when it changed (always at PreCompact). At SessionEnd that is a
-  session that ended inside a turn, at a turn limit or a signal, which had
-  no Stop for it; a session that ends before its first prompt writes
-  nothing, so the earlier note stays. The
+  `(files were edited after it)` when an edit tool call of the main thread
+  follows it in the part of the transcript the hook reads) and the last
+  assistant text (500 characters: the whole text, or its start and its
+  end), written only when it changed (always at PreCompact). A note over
+  3,000 characters sheds tree lines, then file names, and keeps the check
+  and the reply. At SessionEnd it is written only where the transcript ends
+  in an open turn: the last prompt, tool result or reply row of the main
+  thread is a tool call, a tool result, a prompt, or a reply with no text,
+  and not a finished reply (an assistant row with text and no tool call,
+  whose message did not stop for one). That is how a turn limit, a signal
+  or an interrupted request leaves a session, and no Stop wrote a note for
+  that turn. A session whose last turn finished writes nothing at
+  SessionEnd, whatever has changed since its Stop, so closing or resuming
+  an older session leaves a newer session's note in place; so does a client
+  whose transcript is missing or in another shape, which is why the Codex
+  wiring does not start the script at SessionEnd. The test reads the
+  transcript's last MiB before any git call. The
   primer after a compaction or a resume loads it first, and so does a new
   session's unless its checkout is on another branch than the note names. With
   `LOOM_PLUGIN_SCRATCHPAD=on`

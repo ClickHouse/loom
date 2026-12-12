@@ -3,8 +3,8 @@
 //
 //   Stop        → write the note after each assistant turn (deduped)
 //   PreCompact  → write it right before the context window is dropped
-//   SessionEnd  → write it for a session that ended inside a turn, which
-//                 had no Stop for that turn (deduped: nothing after a Stop)
+//   SessionEnd  → write it when the transcript ends in an open turn (a turn
+//                 limit, a signal), which had no Stop; nothing otherwise
 //
 // One `working_memory.set` per project (block `session:<project>`, agent
 // scope): the goal (first prompt), the working tree (`git status --short
@@ -36,11 +36,12 @@ import {
 import { lastAssistantText, sessionRunId } from "../lib/run-hook.mjs";
 import { lastCheck } from "../lib/session-brief.mjs";
 import { readJsonFile, sessionStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
-import { TAIL_BYTES, parseLines, readHeadTail } from "../lib/transcript.mjs";
+import { TAIL_BYTES, parseLines, readHeadTail, readTail } from "../lib/transcript.mjs";
 import { firstUser, lastAssistant, readJournal } from "../lib/turn-journal.mjs";
 import {
   buildSessionState,
   editedFiles,
+  endsInOpenTurn,
   firstUserPrompt,
   parseGitStatus,
   scratchpadAppendBody,
@@ -79,6 +80,15 @@ async function main() {
     scheduleExit(0);
     return;
   }
+  // At SessionEnd the note is for a turn no Stop saw the end of. A session
+  // whose last turn finished has the note its Stop wrote, and one that is
+  // closed later, or resumed and closed, must not put its own over a newer
+  // session's. Asked first: such a session costs a read of the transcript's
+  // tail and no git call. With no transcript in this shape nothing is written.
+  if (event === "SessionEnd" && !(transcript && endsInOpenTurn(parseLines(readTail(transcript))))) {
+    scheduleExit(0);
+    return;
+  }
 
   const cwd = String(payload.cwd || process.cwd());
   const scope = resolveScope(cwd);
@@ -88,15 +98,8 @@ async function main() {
   const journal = readJournal(sessionId);
   const lastText =
     lastAssistantText(objs) || String(payload.last_assistant_message || "").trim() || lastAssistant(journal);
-  const goal = firstUserPrompt(objs) || firstUser(journal);
-  // A session that ends before its first prompt did nothing: a note of it
-  // would replace the one the last working session left.
-  if (event === "SessionEnd" && !goal) {
-    scheduleExit(0);
-    return;
-  }
   const content = buildSessionState({
-    goal,
+    goal: firstUserPrompt(objs) || firstUser(journal),
     files: editedFiles(objs),
     git: gitStatus(cwd),
     check: lastCheck(objs),
@@ -105,8 +108,7 @@ async function main() {
     reason: event,
   });
 
-  // Stop fires after every turn, and SessionEnd after the last Stop; only
-  // write when the note changed.
+  // Stop fires after every turn; only write when the note changed.
   const fp = crypto.createHash("sha1").update(stateFingerprint(content)).digest("hex");
   const sp = sessionStatePath("wm", sessionId);
   const state = readJsonFile(sp);
