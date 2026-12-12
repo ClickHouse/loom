@@ -235,9 +235,12 @@ export function applyDeny(dir, want, project) {
   const file = settingsFile(dir);
   let settings = {};
   let kept = project;
+  let mode = 0;
   try {
     // Replacing a symlink would cut it from the file it names.
-    if (!fs.lstatSync(file).isFile()) return project;
+    const stat = fs.lstatSync(file);
+    if (!stat.isFile()) return project;
+    mode = stat.mode & 0o777;
     settings = JSON.parse(fs.readFileSync(file, "utf8"));
   } catch (e) {
     if (e?.code !== "ENOENT") return project;
@@ -258,6 +261,8 @@ export function applyDeny(dir, want, project) {
     // record first would make a failed write here read as names taken back.
     const text = JSON.stringify({ ...settings, permissions: { ...permissions, deny: next.deny } }, null, 2);
     writePrivateFile(file, `${text}\n`);
+    // The person's file keeps the mode it had; a new one stays private.
+    if (mode) fs.chmodSync(file, mode);
   } catch {
     return project; // not written: the next Stop tries again
   }

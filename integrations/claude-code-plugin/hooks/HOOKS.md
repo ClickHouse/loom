@@ -2369,7 +2369,8 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
     the `Workflow` description then carries its authoring reference (measured
     on Claude Code 2.1.332). Every other key and entry of the file stays, a
     name the list already held is not recorded as Loom's, and the file is
-    written 0600 by a rename. The file is left alone when it is a symlink,
+    written by a rename with the mode it had (0600 where it is new). The
+    file is left alone when it is a symlink,
     is not a JSON object with an object `permissions` and a list `deny`, or
     is tracked by git. In a git work tree that does not ignore the path, the
     path is first appended to the repository's `info/exclude`, which

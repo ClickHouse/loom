@@ -207,7 +207,10 @@ test("the merge keeps every key and entry the person wrote, and records only the
     env: { A: "1" },
   };
   writeJson(p.settings, own);
+  fs.chmodSync(p.settings, 0o644);
   stops(p, 5, ["Workflow"]);
+  // The person's file keeps its mode.
+  assertMode(p.settings, 0o644);
   const added = WITHOUT("Workflow", "Skill", "NotebookEdit");
   assert.deepEqual(readJson(p.settings), {
     ...own,
