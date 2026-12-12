@@ -667,10 +667,10 @@ def _extract(
     from server.code.app.index.ingest_chunks import _chunks_for
     from server.code.app.index.ingest_parse import (
         _LANE_INCLUDE_LANGS,
-        LANE_UNIT_LANGS,
         parse_for_ingest,
     )
     from server.code.domain.extract.edges_treesitter import extract_edges_and_misses
+    from server.code.domain.extract.lane_units import LANE_UNIT_LANGS
     from server.code.domain.extract.lang_prisma import prisma_edges
 
     pf, err = parse_for_ingest(path, source)

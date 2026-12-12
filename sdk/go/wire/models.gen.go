@@ -968,6 +968,8 @@ type CodeCalibrateOutput struct {
 	EmbedderModel    string             `json:"embedder_model"`
 	Positives        int64              `json:"positives"`
 	Distractors      int64              `json:"distractors"`
+	ProbeSource      Optional[string]   `json:"probe_source,omitempty"`
+	Strata           Optional[int64]    `json:"strata,omitempty"`
 }
 
 // CodeCalleesInput is the request to code.callees.

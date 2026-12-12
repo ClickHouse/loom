@@ -238,13 +238,17 @@ def derive_thresholds(
     distractor_cosines: list[float],
     *,
     embedder_model: str,
+    cap_at_answers: bool = False,
 ) -> CalibrationResult:
     """Pure derivation: probe cosine distributions → CalibrationResult.
 
     Filter gates (noise_floor, abstain) anchor to the distractor
     distribution; read-time trigger gates (rerank_skip, hyde,
     query_rewrite) to question→fact; write-time gates (conflict,
-    duplicate) to paraphrase.
+    duplicate) to paraphrase. `cap_at_answers` keeps abstain at most the
+    question→fact 10th percentile, with the floor 0.05 under it, before the
+    trigger gates are clamped to that floor, unless the distractors' 90th
+    percentile reaches the question→fact 75th.
     """
     sim_p10 = _percentile(similar_cosines, 10)
     sim_p25 = _percentile(similar_cosines, 25)
@@ -261,6 +265,11 @@ def derive_thresholds(
     # legitimate hits under the floor.
     noise_floor = dist_p90 + 0.02
     abstain_threshold = noise_floor + 0.05
+    # Units of one code repository share its vocabulary, so an unrelated unit scores
+    # close to the right one, and the distractors alone would abstain on many answers.
+    # Distractors over most answers mean no cosine separates them: no cap, no scale.
+    if cap_at_answers and qf_p10 < abstain_threshold and dist_p90 < qf_p75:
+        abstain_threshold, noise_floor = qf_p10, qf_p10 - 0.05
 
     # Trigger gates can't fire below the floor (sub-floor hits already
     # dropped), so clamp each to floor + margin; the max() chain keeps
@@ -300,25 +309,37 @@ def derive_thresholds(
     )
 
 
+def _root(error: BaseException) -> BaseException:
+    """The first failure inside nested task groups."""
+    while isinstance(error, BaseExceptionGroup):
+        error = error.exceptions[0]
+    return error
+
+
+# not a setting: code.calibrate sends up to 1,000 pairs a phase through the model client
+# every search embeds its query on; 16 calls in flight a calibration leave it the rest of
+# its connections.
+_PROBE_PAIRS_IN_FLIGHT = 8
+
+
 async def calibrate_embedder(
     paraphrase_pairs: list[tuple[str, str]] | None = None,
     distractor_pairs: list[tuple[str, str]] | None = None,
     question_fact_pairs: list[tuple[str, str]] | None = None,
     *,
     paraphrase_pair_purpose: Literal["document_document", "query_document"] = "document_document",
+    cap_at_answers: bool = False,
 ) -> CalibrationResult | None:
     """Probe the configured embedder and compute percentile-based
     thresholds. Returns None on probe failure (gates fall through to
     scalar settings).
 
     Each corpus arg: None → module-level default corpus; a custom list →
-    per-namespace operator-shipped corpus. The operator corpus carries
-    only similar/distractor pairs, so per-NS probes keep the module
-    question→fact corpus — the question-vs-fact register gap is a
-    property of the embedder, not the domain vocabulary. Ordinary memory
-    paraphrases use document/document vectors. Code calibration explicitly
-    supplies query/document positives for both positive distributions.
+    `code.calibrate`'s probes (the namespace's own or the fixed corpus), which
+    supplies all three and passes its query/document positives as both positive
+    distributions. Ordinary memory paraphrases use document/document vectors.
     """
+    from server.embedding.documents import embed_shrinking
     from server.embedding.embedder import get_embedder
 
     para = paraphrase_pairs if paraphrase_pairs is not None else PARAPHRASE_PAIRS
@@ -349,34 +370,49 @@ async def calibrate_embedder(
         )
         return None
 
+    in_flight = asyncio.Semaphore(_PROBE_PAIRS_IN_FLIGHT)
+
     async def _embed_pair(a: str, b: str, *, query: bool) -> float:
         # The recalibration worker's fixed pairs are the deployment's; code.calibrate
-        # probes a namespace's corpus under its request's org, which wins.
-        with customer.system():
-            if query:
-                va, documents = await asyncio.gather(embedder.embed(a), embedder.embed_many([b]))
-                vb = documents[0]
-            else:
-                va, vb = await embedder.embed_many([a, b])
-        return _cosine(va, vb)
+        # probes a namespace's corpus under its request's org, which wins. A document
+        # the provider refuses as too long is halved, as ingest halves one before storing.
+        # The pair owns both calls: one that fails cancels and joins the other before
+        # the pair, and so the semaphore slot, is released.
+        async with in_flight:
+            with customer.system():
+                async with asyncio.TaskGroup() as calls:
+                    va = calls.create_task(
+                        embedder.embed(a) if query else embed_shrinking(embedder, a)
+                    )
+                    vb = calls.create_task(embed_shrinking(embedder, b))
+        return _cosine(va.result(), vb.result())
+
+    # Code calibration passes its positives as both positive corpora: each pair is
+    # embedded once.
+    measured: dict[tuple[str, str, bool], float] = {}
+
+    async def _cosines(pairs: list[tuple[str, str]], *, query: bool) -> list[float]:
+        todo = dict.fromkeys((a, b, query) for a, b in pairs if (a, b, query) not in measured)
+        # A failed pair cancels the rest of the phase instead of leaving it running.
+        async with asyncio.TaskGroup() as group:
+            tasks = {key: group.create_task(_embed_pair(*key[:2], query=query)) for key in todo}
+        measured.update({key: task.result() for key, task in tasks.items()})
+        return [measured[(a, b, query)] for a, b in pairs]
 
     try:
-        similar_cosines = await asyncio.gather(
-            *(_embed_pair(a, b, query=paraphrase_pair_purpose == "query_document") for a, b in para)
-        )
-        question_fact_cosines = await asyncio.gather(
-            *(_embed_pair(a, b, query=True) for a, b in qf)
-        )
-        distractor_cosines = await asyncio.gather(*(_embed_pair(a, b, query=True) for a, b in dist))
+        similar_cosines = await _cosines(para, query=paraphrase_pair_purpose == "query_document")
+        question_fact_cosines = await _cosines(qf, query=True)
+        distractor_cosines = await _cosines(dist, query=True)
     except Exception as e:  # noqa: BLE001 — a failed probe: the scalar gates serve
-        log.warning("calibration: probe failed (%s); falling back to scalar settings", e)
+        log.warning("calibration: probe failed (%s); falling back to scalar settings", _root(e))
         return None
 
     result = derive_thresholds(
-        list(similar_cosines),
-        list(question_fact_cosines),
-        list(distractor_cosines),
+        similar_cosines,
+        question_fact_cosines,
+        distractor_cosines,
         embedder_model=embedder.model_name,
+        cap_at_answers=cap_at_answers,
     )
     log.info(
         "calibration: embedder=%s similar_p50=%.3f question_fact_p25=%.3f "

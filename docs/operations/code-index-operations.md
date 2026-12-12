@@ -449,15 +449,30 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
 Then:
 
 - `POST /v1/code.calibrate` (`ADMIN`) derives the code index's abstention thresholds, and
-  the confident-hit cosine at which `retrieval_confidence` reads 1.0, from
-  `bench/fixtures/code_calibration_probes.jsonl` (shipped in the image). Run it for
-  every code namespace, and again after a change of embedding model. A namespace
-  without its own calibration (`calibration.get` reads `source: cluster`) reads code
-  on the embedder's boot calibration, which is derived from prose. On an embedding
-  model that scores a right code hit lower than a right prose answer, answerable
-  searches then read `medium` or `high`, and with `LOOM_PROMPT_PACK_MIN_CONF` unset the
-  coding-agent plugins send one search pointer there, the first pick, only for a bug
-  report whose answer the pick model words `high` or `medium`
+  the confident-hit cosine at which `retrieval_confidence` reads 1.0, from the
+  namespace's own code. It samples up to `LOOM_CODE_CALIBRATE_PROBES` (200) documented
+  functions across the namespace's languages and directories. Each probe embeds the first
+  paragraph of the function's doc comment as the query against the function without that
+  comment (a function whose doc shares a line with code, or whose body repeats the doc's
+  text, is not drawn), and against a function in another language or another directory two levels
+  deep (another file when every function shares one language and directory). A
+  namespace that yields fewer than 20 probes with both a usable query and a distractor
+  is calibrated on `bench/fixtures/code_calibration_probes.jsonl` (shipped in the image)
+  instead; `probe_source` in the reply says which. The abstain threshold is capped at the
+  probes' 10th-percentile query-to-function cosine: functions of one repository share
+  its vocabulary, so an unrelated one, read as indexed with its doc comment, scores
+  close to the right one read without it, and the distractor percentile alone would
+  abstain on many right answers. The cap is skipped when the distractors' 90th
+  percentile reaches the probes' 75th. The 10th-percentile cap is over the probe pairs
+  and does not bound abstention for unsampled functions or a query whose correct hit
+  never enters the candidate set. Run it for every code namespace, and again
+  after a change of embedding model. A namespace without its own calibration
+  (`calibration.get` reads `source: cluster`) reads code on the embedder's boot
+  calibration, which is derived from prose. On an embedding model that scores a right
+  code hit lower than a right prose answer, answerable searches then read `medium` or
+  `high`, and with `LOOM_PROMPT_PACK_MIN_CONF` unset the coding-agent plugins send one
+  search pointer there, the first pick, only for a bug report whose answer the pick
+  model words `high` or `medium`
   ([the pick](../features/integrations/claude-code.md#model-picked-pointers-for-a-bug-report)).
 - `loom code describe --top-pct 20` (optional, LLM cost) writes one-line descriptions for
   the most central chunks. `--prefix src/auth --top-pct 100` describes one area whole: the
@@ -1521,6 +1536,53 @@ docker exec loom-workers loom code backfill --namespace "$NS" --commit "$HEAD" -
 watermark alone. Files whose content is unchanged keep their chunks and embeddings;
 symbols, facets and edges are re-derived. Add `--edges-second-pass` when many files gained
 symbols at once.
+
+**After the doc rows (migration.202).** `code_chunks.doc_lines` is the 1-indexed rows of a
+chunk's `content` that hold the unit's doc comment: the copy the chunker writes ahead of
+the declaration, and the copy the source keeps inside the chunk, whose rows the parser
+puts on the symbol, and for a lane chunk (Ruby and the other languages the lane
+chunker cuts) the comment run it attached above the unit. `code.calibrate` samples the opening chunk and removes its doc by
+those rows. When the chunk stage stamp changes, the worker fills the rows by re-ingesting
+`LOOM_CODE_EXTRACTOR_RECHUNK_PER_PASS` live paths of the affected language families per
+pass, including paths whose content is unchanged. A chunk row is
+content-addressed and converges onto the same `chunk_id` as a new version. Nothing is
+re-embedded for a chunk whose text did not move. `code.index_status` shows the pass in its
+`extractor_stamp*` state keys; a large index takes hours.
+
+Two cases it does not cover, and the re-index for each: a namespace whose recorded
+`extractor_stamp` is empty (the worker records a first observation and never heals it),
+and an index nothing re-ingests (`LOOM_CODE_EXTRACTOR_RECHUNK_ENABLED=false`, or an entry
+another Loom instance indexes). Re-ingest at the namespace's own watermark:
+
+```bash
+HEAD=$(docker exec loom-workers loom code stats --namespace "$NS" | awk '$1 == "git_head" {print $2}')
+git --git-dir var/code_repos/<name>.git ls-tree -r --name-only "$HEAD" > /tmp/$NS-paths.txt
+docker cp /tmp/$NS-paths.txt loom-workers:/tmp/
+docker exec loom-workers loom code backfill --namespace "$NS" --commit "$HEAD" --no-fetch --embed \
+  --paths-file /tmp/$NS-paths.txt
+```
+
+Until the column is filled, a chunk holds `[]`. A unit whose doc the chunker wrote ahead
+of the body still gives up that copy, which is arithmetic on the chunk's own text; a unit
+whose doc stands inside the chunk behind other text is refused, so the drawn probe set is
+smaller, and a namespace left below the sampler's twenty usable pairs
+(`MIN_NAMESPACE_PROBES`) calibrates on the fixed corpus. The answer says which:
+`code.calibrate` returns `probe_source` as `namespace` or `fixture`. A `fixture` answer on
+a large namespace can indicate that its doc rows still need backfilling.
+
+The migration adds the column to `loom.code_chunks`. Apply the same column addition to
+every existing full chunk table mapped through `LOOM_CODE_VECTOR_TABLES` before starting
+the upgraded API or workers. Ordinary ingest writes `doc_lines` to those tables, and
+`code.calibrate` reads it from them. `loom code reembed` copies the column with the full
+chunk row when writing a second embedding label.
+
+```sql
+ALTER TABLE <table> ADD COLUMN IF NOT EXISTS doc_lines Array(UInt32) DEFAULT [];
+```
+
+The `loom code vector-twin` command fills the prefix shortlist with a narrower row
+containing the vector prefix and lookup fields. That table layout has neither `doc_lines`
+nor `context_text` and needs no column addition.
 
 The optional lanes are switched by settings; after turning one on, run the repair over
 the matching paths:

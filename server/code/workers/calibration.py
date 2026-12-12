@@ -38,8 +38,9 @@ from server.workers.status import record_pass, set_worker_identity
 
 logger = logging.getLogger("loom.workers.code_calibration")
 
-# One calibration is a run of sequential embedding calls: the pass gets an hour rather
-# than the 900 s default, so a slow provider does not cancel the same namespace every pass.
+# One calibration is up to ~4,000 embedding calls, 16 in flight: the pass gets an hour
+# rather than the 900 s default, so a slow provider does not cancel the same namespace
+# every pass.
 MAX_PASS_SECONDS = 3600.0  # not a setting: sized to one calibration, not to the interval
 
 # Namespaces (org, namespace) tried and the monotonic time of the attempt or failure; a
@@ -137,7 +138,7 @@ async def _run(result: CodeCalibrationResult) -> None:
             set_worker_identity("code_calibration", org=org, namespace=ns)
             _failed[(org, ns)] = _now()
             with customer.for_org(org, namespace=ns):
-                await calibrate_namespace(org, ns)
+                out = await calibrate_namespace(org, ns)
         except Exception as e:  # noqa: BLE001 — the next pass reads the namespace again
             logger.warning("code_calibration: %s/%s not calibrated: %s", org, ns, e)
             _failed[(org, ns)] = _now()
@@ -145,4 +146,11 @@ async def _run(result: CodeCalibrationResult) -> None:
         else:
             _failed.pop((org, ns), None)
             result.calibrated = f"{org}/{ns}"
+            logger.info(
+                "code_calibration: %s/%s calibrated from %s probes (%s strata)",
+                org,
+                ns,
+                out.probe_source,
+                out.strata,
+            )
         return  # one namespace a pass, calibrated or failed

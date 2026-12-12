@@ -141,6 +141,7 @@
  "code_bootstrap_mirror_refresh_s": 5.0,
  "code_bootstrap_mirror_retry_s": 60.0,
  "code_bot_authors": "",
+ "code_calibrate_probes": 200,
  "code_calibration_enabled": false,
  "code_calibration_interval_seconds": 3600,
  "code_callers_candidate_min_confidence": 0.2,

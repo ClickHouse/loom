@@ -45,6 +45,9 @@ _COPY_COLS = (
     "context_source",
     "lexemes",
     "symbol_ids",
+    # the rows of `content` the doc stands on: the second label calibrates its probes
+    # the way the served one does, so a re-embedded namespace keeps them
+    "doc_lines",
     "indexed_commit",
 )
 _READ_COLS = (*_COPY_COLS, "embed_last_error")

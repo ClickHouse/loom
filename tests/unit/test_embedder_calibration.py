@@ -11,6 +11,7 @@ and never skip.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import math
 import random
@@ -218,6 +219,13 @@ async def test_code_calibrate_persists_query_document_positive_gates(monkeypatch
     monkeypatch.setattr("server.core.ch.get_client", lambda: SimpleNamespace(insert=insert))
     monkeypatch.setattr("server.embedding.embedder.get_embedder", Asymmetric)
     monkeypatch.setattr(admin, "_PROBES_PATH", corpus)
+
+    class NoDocumentedUnits:
+        async def calibration_units(self, *args, **kwargs):
+            return []
+
+    # a namespace with no documented functions is calibrated on the fixed corpus
+    monkeypatch.setattr(admin, "CodeRepo", NoDocumentedUnits)
     monkeypatch.setattr(admin, "require_code_intel", lambda: None)
     monkeypatch.setattr(admin, "resolve_code_identity", lambda *args: ("org", "team"))
     result = await admin.handle_code_calibrate(CodeCalibrateInput())
@@ -280,6 +288,119 @@ async def test_per_ns_probe_defaults_to_module_question_fact_corpus(monkeypatch)
     )
     assert r is not None
     assert r.question_fact_pairs_n == len(ec.QUESTION_FACT_PAIRS)
+
+
+class _Counting(_HashEmbedder):
+    """Counts every embedding and the most in flight; `fail` raises on that text."""
+
+    def __init__(self, fail: str = "") -> None:
+        self.fail, self.calls, self.now, self.peak = fail, 0, 0, 0
+
+    async def embed(self, text: str) -> list[float]:
+        self.calls += 1
+        self.now += 1
+        self.peak = max(self.peak, self.now)
+        try:
+            await asyncio.sleep(0)
+            if text == self.fail:
+                raise RuntimeError("provider refused")
+            return await super().embed(text)
+        finally:
+            self.now -= 1
+
+
+async def test_probe_embeds_each_pair_once_with_its_calls_bounded(monkeypatch) -> None:
+    # Each pair sends two calls; 200 pairs gathered at once would hold 400 open.
+    embedder = _Counting()
+    monkeypatch.setattr("server.embedding.embedder.get_embedder", lambda: embedder)
+    positives = [(f"q{i}", f"d{i}") for i in range(200)]
+    r = await ec.calibrate_embedder(
+        paraphrase_pairs=positives,
+        distractor_pairs=[(f"q{i}", f"x{i}") for i in range(200)],
+        question_fact_pairs=positives,
+        paraphrase_pair_purpose="query_document",
+    )
+    assert r is not None
+    assert embedder.peak == 16
+    # two calls a pair; the positives, passed as both positive corpora, are embedded once
+    assert embedder.calls == 800
+
+
+async def test_a_failed_pair_stops_the_rest_of_its_phase(monkeypatch) -> None:
+    embedder = _Counting(fail="q0")
+    monkeypatch.setattr("server.embedding.embedder.get_embedder", lambda: embedder)
+    pairs = [(f"q{i}", f"d{i}") for i in range(200)]
+    assert await ec.calibrate_embedder(pairs, pairs, pairs) is None
+    for _ in range(1000):  # a pair still running would start its call here
+        await asyncio.sleep(0)
+    # the 8 pairs in flight when the first one failed, and the one pair that took the
+    # slot it freed once its partner call was joined
+    assert embedder.calls <= 18
+
+
+class _PairStub:
+    """`fail` raises once the other text's call is in flight; every other call waits
+    until it is cancelled. `done` lists the calls that reached their cleanup."""
+
+    model_name = "pair-stub"
+
+    def __init__(self, fail: str, other: str) -> None:
+        self.fail, self.other = fail, other
+        self.started = {fail: asyncio.Event(), other: asyncio.Event()}
+        self.done: list[str] = []
+
+    async def _call(self, text: str) -> list[float]:
+        self.started[text].set()
+        try:
+            if text == self.fail:
+                await self.started[self.other].wait()
+                raise RuntimeError("provider refused")
+            await asyncio.Event().wait()
+            return [1.0, 0.0]
+        finally:
+            self.done.append(text)
+
+    async def embed(self, text: str) -> list[float]:
+        return await self._call(text)
+
+    async def embed_many(self, texts: list[str]) -> list[list[float]]:
+        return [await self._call(texts[0])]
+
+
+@pytest.mark.parametrize("fail", ["q0", "d0"], ids=["query-fails", "document-fails"])
+async def test_a_failed_call_cancels_and_joins_its_partner_before_calibration_returns(
+    monkeypatch, fail: str
+) -> None:
+    # One call of a pair raises while the other is still on the provider: calibration
+    # must not return, and release its connections, before that call is cancelled.
+    embedder = _PairStub(fail, "d0" if fail == "q0" else "q0")
+    monkeypatch.setattr("server.embedding.embedder.get_embedder", lambda: embedder)
+    pairs = [("q0", "d0")]
+    result = await ec.calibrate_embedder(
+        pairs, pairs, pairs, paraphrase_pair_purpose="query_document"
+    )
+    assert result is None
+    assert sorted(embedder.done) == ["d0", "q0"]
+
+
+def test_the_answer_cap_moves_the_trigger_gates_with_the_floor() -> None:
+    answers = [0.40 + 0.02 * i for i in range(17)]  # p10 0.432, p75 0.64
+    r = ec.derive_thresholds(answers, answers, [0.62] * 20, embedder_model="m", cap_at_answers=True)
+    assert r.abstain_threshold == pytest.approx(r.question_fact_p10)
+    assert r.noise_floor == pytest.approx(r.question_fact_p10 - 0.05)
+    assert r.query_rewrite_threshold == pytest.approx(r.question_fact_p10)
+    assert r.rerank_skip_above == pytest.approx(r.question_fact_p75)
+    # the memory derivation keeps the distractors' floor, and its gates clamp to it
+    uncapped = ec.derive_thresholds(answers, answers, [0.62] * 20, embedder_model="m")
+    assert uncapped.abstain_threshold == pytest.approx(0.69)
+    assert uncapped.rerank_skip_above == pytest.approx(0.65)
+
+
+def test_the_answer_cap_leaves_distractors_over_most_answers_without_a_scale() -> None:
+    answers = [0.40 + 0.01 * i for i in range(17)]  # p75 0.52, under the distractors
+    r = ec.derive_thresholds(answers, answers, [0.60] * 20, embedder_model="m", cap_at_answers=True)
+    assert r.abstain_threshold == pytest.approx(0.67)
+    assert r.rerank_skip_above < r.abstain_threshold
 
 
 async def test_probe_failure_returns_none(monkeypatch) -> None:

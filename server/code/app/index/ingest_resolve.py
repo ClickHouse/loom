@@ -18,11 +18,11 @@ from server.code.app.index.ingest_headers import forget_headers, include_candida
 from server.code.app.index.ingest_parse import (
     _LANE_INCLUDE_LANGS,
     CODE_ISLAND_LANGS,
-    LANE_UNIT_LANGS,
     TS_LANGS,
-    _lane_module,
 )
 from server.code.app.index.untrusted_files import PACKAGE_JSON_MAX_BYTES
+from server.code.domain.extract.lane_units import LANE_UNIT_LANGS
+from server.code.domain.extract.lane_units import lane_module as _lane_module
 from server.code.domain.extract.treesitter import ParsedFile
 from server.code.store.index import CodeRepo
 from server.core.ttl_cache import TtlCache

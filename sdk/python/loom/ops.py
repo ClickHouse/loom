@@ -7453,6 +7453,8 @@ class CodeCalibrateOutput(TypedDict, total=False):
     embedder_model: Required[str]
     positives: Required[int]
     distractors: Required[int]
+    probe_source: NotRequired[Optional[Literal["namespace", "fixture"]]]
+    strata: NotRequired[Optional[int]]
 
 
 class CodeCallersInput(TypedDict, total=False):

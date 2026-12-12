@@ -863,6 +863,13 @@
           "type": "string",
           "description": "Comma-separated GitHub logins of autonomous agents that author pull requests or issues in the indexed repositories, beyond the generic bots (dependabot, github-actions, …). They are never suggested as owners, their names are not tracker entities, and bisect ignores the lines they sign."
         },
+        "code_calibrate_probes": {
+          "default": 200,
+          "maximum": 1000,
+          "minimum": 20,
+          "type": "integer",
+          "description": "Probes `code.calibrate` samples from a namespace's documented functions, three embeddings each (four uncached) and no LLM call; under 20 usable probes it uses the fixed corpus."
+        },
         "code_calibration_enabled": {
           "default": false,
           "type": "boolean",

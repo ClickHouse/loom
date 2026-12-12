@@ -110,7 +110,7 @@ async def _embed_texts(texts: list[str], embedder: Any) -> EmbedResult:
                 result.vectors[start + i] = v
             continue
         from server.clients._http_errors import refused_credentials
-        from server.code.app.index.embed_text import embed_shrinking
+        from server.embedding.documents import embed_shrinking
 
         for i, text in enumerate(batch):
             try:
@@ -533,12 +533,14 @@ async def _chunk_stage(
     reference fixture or an embed-excluded path). True when it wrote a row."""
     unembedded = is_reference or embed_excluded
 
-    # The reconcile compares ids and spans, so it reads only those; the full rows — vector included,
-    # a mirrored version must carry every column — are fetched afterwards for just the chunks it
-    # rewrites.
+    # The reconcile compares ids, spans and doc rows, so it reads only those; the full
+    # rows — vector included, a mirrored version must carry every column — are fetched
+    # afterwards for just the chunks it rewrites.
     existing = await repo.live_chunk_index_for_path(org, ns, path, embedding_model)
     diff = diff_chunks(
-        existing, [(c.chunk_id(ns), c.start_line, c.end_line, c.kind) for c in chunks], commit_sha
+        existing,
+        [(c.chunk_id(ns), c.start_line, c.end_line, c.kind, c.doc_lines) for c in chunks],
+        commit_sha,
     )
     to_insert = [chunks[i] for i in diff.new]
     moved_rows, tombstones = await rewritten_chunks(repo, org, ns, path, embedding_model, diff)
@@ -616,6 +618,7 @@ async def _chunk_stage(
             context_source="llm" if i in llm_described and not is_reference else "structural",
             lexemes=c.lexemes,
             symbol_ids=c.symbol_ids,
+            doc_lines=c.doc_lines,
             vector=embed_res.vectors.get(i, []),
             embed_error=marker if unembedded else embed_res.failures.get(i, ""),
             unembedded=unembedded,

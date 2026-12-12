@@ -30,8 +30,14 @@ import io
 from bisect import bisect_left, bisect_right
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Any
 
-from server.code.domain.extract.chunker import Chunk, _assign_ordinals, _split_oversized
+from server.code.domain.extract.chunker import (
+    Chunk,
+    _assign_ordinals,
+    _doc_rows,
+    _split_oversized,
+)
 from server.code.domain.extract.edges_treesitter import REPO_WIDE_CONFIDENCE, Edge
 from server.code.domain.extract.lang_sql_model import STATEMENT_KIND
 from server.code.domain.extract.treesitter import ParsedFile, Symbol
@@ -111,11 +117,67 @@ def _comment_run_above(
     return i + 1
 
 
+DEFAULT_COMMENT_LEADERS: tuple[str, ...] = ("//", "/*", "*")
+
+
+def lane_leader(comment_leaders: Sequence[str]) -> str:
+    """The leader a lane's continuation pieces are written with: its first comment leader."""
+    return comment_leaders[0] if comment_leaders else "//"
+
+
+# The lanes cut on their symbol spans and bound by their reference sites: those without a
+# grammar, and Ruby, which stays out of the stamped chunker and edge walker
+LANE_UNIT_LANGS: frozenset[str] = frozenset(
+    {"proto", "thrift", "gotemplate", "hcl", "k8s", "jsonnet", "lua", "graphql", "ruby"}
+)
+
+
+def lane_module(lang: str) -> Any:
+    """The lane module of a `LANE_UNIT_LANGS` lane: `parse_*`, `reference_sites`,
+    `SITE_RULES`, `CHUNK_OPTIONS`, `wanted_paths` / `resolve_imports` for a lane with
+    imports, and `facets` for one with facet rows."""
+    from server.code.domain.extract import lang_gotemplate, lang_hcl, lang_k8s, lang_proto
+
+    if lang == "hcl":
+        return lang_hcl
+    if lang == "k8s":
+        return lang_k8s
+    if lang == "jsonnet":
+        from server.code.domain.extract import lang_jsonnet
+
+        return lang_jsonnet
+    if lang == "lua":
+        from server.code.domain.extract import lang_lua
+
+        return lang_lua
+    if lang == "thrift":
+        from server.code.domain.extract import lang_thrift
+
+        return lang_thrift
+    if lang == "graphql":
+        from server.code.domain.extract import lang_graphql
+
+        return lang_graphql
+    if lang == "ruby":
+        from server.code.domain.extract import lang_ruby
+
+        return lang_ruby
+    return lang_proto if lang == "proto" else lang_gotemplate
+
+
+def lane_leaders() -> frozenset[str]:
+    """The continuation leader of every `LANE_UNIT_LANGS` lane, from its `CHUNK_OPTIONS`."""
+    return frozenset(
+        lane_leader(lane_module(lang).CHUNK_OPTIONS.get("comment_leaders", DEFAULT_COMMENT_LEADERS))
+        for lang in LANE_UNIT_LANGS
+    )
+
+
 def span_chunks(
     pf: ParsedFile,
     max_chars: int = 6000,
     *,
-    comment_leaders: tuple[str, ...] = ("//", "/*", "*"),
+    comment_leaders: tuple[str, ...] = DEFAULT_COMMENT_LEADERS,
     comment_blocks: tuple[tuple[str, str], ...] = (("/*", "*/"),),
     header_prefixes: tuple[str, ...] = (),
     unit_kinds: frozenset[str] | None = None,
@@ -136,7 +198,7 @@ def span_chunks(
     text = pf.source.decode("utf-8", "replace")
     src_lines = list(io.StringIO(text, newline="\n"))  # Parser coordinates count LF.
     covered = [False] * (len(src_lines) + 2)
-    leader = comment_leaders[0] if comment_leaders else "//"
+    leader = lane_leader(comment_leaders)
     chunks = _unit_chunks(
         pf,
         src_lines,
@@ -194,7 +256,10 @@ def _unit_chunks(
             if len(content) <= max_chars
             else _split_oversized(content, header, start, max_chars, leader=leader)
         )
-        for piece, s_ln, e_ln in pieces:
+        # the comment run this chunk attached above the unit is the unit's doc: the record
+        # a calibration probe reads, so it never has to guess a comment from the text
+        run = (start, top.start_line - 1) if top.doc_comment.strip() else (0, 0)
+        for index, (piece, s_ln, e_ln) in enumerate(pieces):
             chunks.append(
                 Chunk(
                     path=pf.path,
@@ -204,6 +269,7 @@ def _unit_chunks(
                     end_line=e_ln,
                     content=piece,
                     symbol_ids=ids,
+                    doc_lines=_doc_rows("", s_ln, e_ln, span=run, continuation=index > 0),
                 )
             )
     return chunks

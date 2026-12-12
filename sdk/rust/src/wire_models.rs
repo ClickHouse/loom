@@ -9507,6 +9507,15 @@ impl CodeBlameRangeInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CodeCalibrateOutputProbeSource {
+    #[serde(rename = "namespace")]
+    Namespace,
+    #[serde(rename = "fixture")]
+    Fixture,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct CodeCalibrateOutput {
@@ -9516,6 +9525,10 @@ pub struct CodeCalibrateOutput {
     pub embedder_model: String,
     pub positives: Integer,
     pub distractors: Integer,
+    #[serde(default = "default_code_calibrate_output_probe_source")]
+    pub probe_source: Option<CodeCalibrateOutputProbeSource>,
+    #[serde(default = "default_code_calibrate_output_strata")]
+    pub strata: Option<Integer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -81480,6 +81493,12 @@ fn default_code_blame_range_output_tracker_unavailable() -> bool {
 }
 fn default_code_blame_range_output_trace_run_id() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_calibrate_output_probe_source() -> Option<CodeCalibrateOutputProbeSource> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_code_calibrate_output_strata() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_code_callers_output_lessons() -> Vec<std::collections::HashMap<String, Value>> {
     serde_json::from_str("[]").expect("schema default")

@@ -177,8 +177,13 @@ With `LOOM_ADAPTIVE_THRESHOLDS` on (the default), `calibrate_embedder` in
 corpora (paraphrase pairs, question-to-fact pairs, distractor pairs) and reads their
 cosine distributions (`derive_thresholds`). Memory paraphrases use document/document
 vectors; question/fact and distractor pairs use query/document vectors. `code.calibrate`
-explicitly uses query/document vectors for its authored query/code positives in both
-positive distributions, including the persisted conflict and duplicate gates:
+explicitly uses query/document vectors for its query/code positives in both positive
+distributions, including the persisted conflict and duplicate gates. Its probes come from
+the namespace's documented functions (the doc comment's first paragraph as the query, the
+function without it as the positive, a function in another language or another
+directory two levels deep as the distractor, or another file when every function shares
+one language and directory), or from a fixed corpus for a namespace that yields fewer
+than 20 such probes:
 
 | Threshold     | Derived as                                 |
 | ------------- | ------------------------------------------ |
@@ -189,6 +194,15 @@ positive distributions, including the persisted conflict and duplicate gates:
 | rerank skip   | max(question-fact p75, HyDE fallback)      |
 | conflict      | paraphrase p50                             |
 | duplicate     | paraphrase p75                             |
+
+`code.calibrate` caps abstain at the 10th percentile of the query-to-function cosines
+it measured on its probe pairs (up to `LOOM_CODE_CALIBRATE_PROBES`, 200 by default, or
+the fixed corpus) and keeps the noise floor 0.05 under it; the trigger gates are then
+clamped to that floor. When the distractors' 90th percentile reaches the pairs' 75th,
+no cosine separates a right function from an unrelated one, so the cap is skipped and
+the calibration has no confidence scale. The 10th-percentile cap describes the probe
+pairs, not the namespace: it places no bound on how often search abstains for a function the
+sample did not draw, or for a query whose correct hit never enters the candidate set.
 
 Each search resolves thresholds in three tiers:
 
@@ -214,9 +228,9 @@ Each search resolves thresholds in three tiers:
 - With adaptivity off and a real embedder other than `text-embedding-3-small` (the model
   the scalar gates were tuned for), boot logs a warning. You own re-benching.
 - The `recalibration` worker (weekly, `LOOM_RECALIBRATION_ENABLED`, on the leader)
-  re-runs the probe, publishes the result as the cluster calibration,
-  warns on a drift of 0.05 or more, and re-probes namespace corpora with at least 5
-  similar and 3 distractor pairs.
+  re-runs the probe, publishes the result as the cluster calibration and warns on a
+  drift of 0.05 or more. Per-namespace calibrations come only from `code.calibrate`,
+  which the `code_calibration` worker also runs (`LOOM_CODE_CALIBRATION_ENABLED`).
 
 **Why.** Deriving thresholds from the model's own distribution makes an embedder swap a
 configuration change. The cost: thresholds are statistical. A namespace corpus whose

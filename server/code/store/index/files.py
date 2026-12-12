@@ -49,13 +49,13 @@ class FilesMixin(CodeRepoBase):
     async def live_chunk_index_for_path(
         self, org: str, ns: str, path: str, embedding_model: str
     ) -> list[dict[str, Any]]:
-        """(chunk_id, start_line, end_line, version) of one path's live
+        """(chunk_id, start_line, end_line, doc_lines, version) of one path's live
         chunks — what the content-addressed reconcile in ingest compares
         on. The full rows for the chunks it then rewrites (moved spans,
         tombstones) come from `chunks_full_by_ids`."""
         return await self._ch.query_all(
             """
-            SELECT chunk_id, start_line, end_line, kind, version
+            SELECT chunk_id, start_line, end_line, kind, doc_lines, version
             FROM loom.code_chunks FINAL
             WHERE org = {org:String} AND namespace = {ns:String}
               AND path = {path:String}
@@ -75,7 +75,7 @@ class FilesMixin(CodeRepoBase):
         for batch in _batched(sorted(out), 100):
             rows = await self._ch.query_all(
                 """
-                SELECT chunk_id, start_line, end_line, kind, version, path
+                SELECT chunk_id, start_line, end_line, kind, doc_lines, version, path
                 FROM loom.code_chunks FINAL
                 WHERE org = {org:String} AND namespace = {ns:String}
                   AND path IN {paths:Array(String)}

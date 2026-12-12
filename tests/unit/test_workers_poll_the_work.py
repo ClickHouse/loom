@@ -477,11 +477,11 @@ async def test_a_failed_embed_bumps_attempts_and_poisons_at_the_cap(
     async def _shrink(embedder, text):
         raise RuntimeError("provider down")
 
-    from server.code.app.index import embed_text
+    from server.embedding import documents
     from server.embedding import embedder as emb_mod
 
     monkeypatch.setattr(emb_mod, "get_embedder", lambda: _Down())
-    monkeypatch.setattr(embed_text, "embed_shrinking", _shrink)
+    monkeypatch.setattr(documents, "embed_shrinking", _shrink)
     monkeypatch.setattr(settings, "code_embed_max_attempts", 2)
     stub = _chunk_stub("n1", 1, 5)
     stub["embed_attempts"] = 1

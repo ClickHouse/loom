@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from server.code.api.models_ingest import CodeCalibrateOutput
 from server.code.app import admin
 from server.code.app.index import erasing
 from server.code.domain.index import repos as repos_mod
@@ -24,6 +25,16 @@ from server.workers import pass_context, registry
 
 ORG = "acme"
 SERVED = "m-new"
+REPLY = CodeCalibrateOutput(
+    noise_floor=0.2,
+    abstain_threshold=0.25,
+    rerank_skip_above=0.7,
+    embedder_model=SERVED,
+    positives=24,
+    distractors=24,
+    probe_source="namespace",
+    strata=4,
+)
 
 
 class _Cfg:
@@ -111,12 +122,13 @@ class _World:
 def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[_World]:
     out = _World()
 
-    async def calibrate(org: str, ns: str) -> None:
+    async def calibrate(org: str, ns: str) -> CodeCalibrateOutput:
         out.calibrated.append(ns)
         if ns in out.cancelled:
             raise asyncio.CancelledError
         if out.fail or ns in out.failing:
             raise RuntimeError("probe failed")
+        return REPLY
 
     async def no_erasure(org: str, ns: str) -> bool:
         return False
@@ -367,9 +379,10 @@ async def test_a_bare_label_row_the_worker_refreshed_reads_as_missing_after_a_wi
     rows = {"a": SERVED}
     _namespaces(monkeypatch, {"a": (0, 5)}, rows)
 
-    async def calibrate(org: str, ns: str) -> None:
+    async def calibrate(org: str, ns: str) -> CodeCalibrateOutput:
         world.calibrated.append(ns)
         rows[ns] = _stored(SERVED)  # what persist_namespace_calibration writes
+        return REPLY
 
     monkeypatch.setattr(admin, "calibrate_namespace", calibrate)
     assert await ec.get_namespace_calibration(ORG, "a") is not None
