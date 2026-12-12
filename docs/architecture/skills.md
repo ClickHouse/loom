@@ -229,13 +229,13 @@ Nothing else is a call, and each of these reports nothing: another head, a mappi
 | `integrations/claude-code-plugin/skills/loom-setup`               | 1              | 0             | 0      | 0          |
 | `integrations/claude-code-plugin/skills/loom-status`              | 1              | 0             | 0      | 0          |
 | `server/transport/served_skills/loom-memory`                      | 32             | 1             | 0      | 0          |
-| `skills/loom`                                                     | 122            | 0             | 0      | 0          |
+| `skills/loom`                                                     | 123            | 0             | 0      | 0          |
 | `skills/loom-code`                                                | 24             | 0             | 0      | 0          |
 | `skills/loom-memory`                                              | 34             | 1             | 0      | 0          |
 | `skills/loom-status`                                              | 5              | 0             | 0      | 0          |
-| Total                                                             | 369            | 4             | 0      | 0          |
+| Total                                                             | 370            | 4             | 0      | 0          |
 
-26 skill texts are measured; 11 of them name no operation and have no row. 9 more folders are copies that answer the same names as a text above and are counted once.
+27 skill texts are measured; 12 of them name no operation and have no row. 10 more folders are copies that answer the same names as a text above and are counted once.
 
 A miss is looked for with the report's own two patterns, run over every line of the Markdown files, and one more pattern for a tool name behind a host's prefix. A name that also stands in a code span is answered and is no miss, and an operation a text describes without its name is not counted.
 
