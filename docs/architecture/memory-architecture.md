@@ -2223,7 +2223,9 @@ the chunks whose chunk row carries the user's `user_id`, in every namespace of t
 It reads the chunk rows and no row of `loom.chunks`, so it finds a user's postings after
 a purge deleted the chunks. It deletes term rows before chunk rows, and the chunk rows
 only once a count finds no term row of their chunks: a term row carries no `user_id`,
-so a chunk row stays for as long as one is stored. A step that stopped part way, or
+so a chunk row stays for as long as one is stored. The second delete names every row of
+those chunks, so the term rows of a chunk written after the count leave with its chunk
+row. A step that stopped part way, or
 whose delete of term rows did not apply, leaves chunk rows that the census counts and
 its next run finds ([postings](clickhouse.md#postings)).
 

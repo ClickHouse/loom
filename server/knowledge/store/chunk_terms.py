@@ -8,7 +8,7 @@ import logging
 from collections.abc import Sequence
 
 from server.core.repo_base import _CHClient, _default_client
-from server.knowledge.domain.chunk_terms import CHUNK_ROWS, TERM_ROWS, version_id_sql
+from server.knowledge.domain.chunk_terms import TERM_ROWS, version_id_sql
 
 log = logging.getLogger(__name__)
 
@@ -22,13 +22,11 @@ _VERSION_IDS = (
 )
 
 
-def _of_versions(rows: str) -> str:
-    """The predicate of one kind of row (`rows`) of the versions bound as
-    `{ids:Array(UInt64)}`."""
-    return (
-        "org = {org:String} AND namespace = {ns:String} "
-        f"AND {rows} AND version_id IN {{ids:Array(UInt64)}}"
-    )
+# The rows of the versions bound as `{ids:Array(UInt64)}`: their term rows, and every row.
+_NAMESPACE = "org = {org:String} AND namespace = {ns:String}"
+_OF_VERSIONS = "version_id IN {ids:Array(UInt64)}"
+_TERM_ROWS_OF_VERSIONS = f"{_NAMESPACE} AND {TERM_ROWS} AND {_OF_VERSIONS}"
+_ROWS_OF_VERSIONS = f"{_NAMESPACE} AND {_OF_VERSIONS}"
 
 
 async def delete_versions(
@@ -39,11 +37,12 @@ async def delete_versions(
     ch: _CHClient | None = None,
 ) -> None:
     """Delete the postings of these (source, version) pairs, after their chunks: the
-    term rows, then the chunk rows once a count finds no term row of the versions. A
+    term rows, then every row left once a count finds no term row of the versions. A
     term row carries no writer, so the chunk row is what an erasure of the writer and its
-    census find a chunk's words by, and it stays while one of them is stored. The term
-    rows' delete is waited for on every replica, since the count reads it back; the
-    chunk rows' is not: no caller reads those back."""
+    census find a chunk's words by, and it stays while one of them is stored. The second
+    delete names both kinds of row: a chunk of the versions written after the count has
+    its term rows in no earlier delete. The term rows' delete is waited for on every
+    replica, since the count reads it back; the second is not: no caller reads it back."""
     if not versions:
         return
     ch = ch or _default_client()
@@ -53,12 +52,12 @@ async def delete_versions(
     )
     params = {"org": org, "ns": namespace, "ids": [int(i) for i in row["ids"]] if row else []}
     await ch.execute(
-        f"DELETE FROM loom.chunk_terms WHERE {_of_versions(TERM_ROWS)} "
+        f"DELETE FROM loom.chunk_terms WHERE {_TERM_ROWS_OF_VERSIONS} "
         "SETTINGS lightweight_deletes_sync = 2",
         params=params,
     )
     left = await ch.query_one(
-        f"SELECT count() AS term_rows FROM loom.chunk_terms WHERE {_of_versions(TERM_ROWS)}",
+        f"SELECT count() AS term_rows FROM loom.chunk_terms WHERE {_TERM_ROWS_OF_VERSIONS}",
         params=params,
     )
     if left and int(left["term_rows"]):
@@ -69,7 +68,7 @@ async def delete_versions(
         )
         return
     await ch.execute(
-        f"DELETE FROM loom.chunk_terms WHERE {_of_versions(CHUNK_ROWS)} "
+        f"DELETE FROM loom.chunk_terms WHERE {_ROWS_OF_VERSIONS} "
         "SETTINGS lightweight_deletes_sync = 0",
         params=params,
     )

@@ -1,9 +1,9 @@
 """`loom.chunk_terms` on a real ClickHouse: the view writes a chunk's postings inside its
 insert, a retry completes a view write that failed, a refused view write fails the
 insert, a write that deletes its own versions deletes their postings, an erasure in
-either scope and mode leaves no posting and keeps the chunk rows of term rows its
-delete left, and a version written again under another embedding model, or retired and
-restored, keeps its postings.
+either scope and mode leaves no posting, keeps the chunk rows of term rows its delete
+left and leaves no term row of a chunk written during it, and a version written again
+under another embedding model, or retired and restored, keeps its postings.
 
 A defect these fail on: an insert into loom.chunks that leaves the view setting to the
 server's profile, a retry that writes a posting twice, a delete of postings the
@@ -21,7 +21,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 from collections import Counter
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -412,6 +412,63 @@ async def test_a_user_erasure_keeps_the_chunk_rows_of_term_rows_its_delete_left(
         assert await steps_memory.delete_chunk_terms_by_user(org, "alice", ch=lost) == 2  # type: ignore[arg-type]
     assert await _postings(ch, org) == kept
     assert await residue() == 0
+
+
+class _WrittenAgain:
+    """The process's client, running `write` once right before the second delete of
+    postings it is sent: a chunk written after the count of term rows."""
+
+    def __init__(self, ch: CHClient, write: Callable[[], Awaitable[Any]]) -> None:
+        self._ch = ch
+        self._write: Callable[[], Awaitable[Any]] | None = write
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._ch, name)
+
+    @property
+    def written(self) -> bool:
+        return self._write is None
+
+    async def execute(self, sql: str, params: Any = None, **kw: Any) -> Any:
+        if self._write and "DELETE FROM loom.chunk_terms" in sql and "term != ''" not in sql:
+            write, self._write = self._write, None
+            await write()
+        return await self._ch.execute(sql, params, **kw)
+
+
+@pytest.mark.destructive
+@pytest.mark.parametrize("purge", [False, True])
+async def test_a_chunk_written_during_a_user_erasure_keeps_no_term_row_alone(
+    ch: CHClient, purge: bool
+) -> None:
+    """The user's chunk is written again after the step counted no term row left and
+    before its second delete. The second delete is created after that write, so it
+    reaches the write's part, and it names both kinds of row: no posting of the user is
+    left and the census counts none. Fails when the second delete names chunk rows alone:
+    it removes the chunk row of that write and leaves its words, which carry no
+    `user_id`, where no run of the step and no census of the user finds them."""
+    org = unique_org("terms-late")
+
+    def alice(text: str) -> list[chunks_repo.ChunkInsertRow]:
+        return _rows(org, "team", "notes/alice", [text], user_id="alice")
+
+    await chunks_repo.insert_chunks(alice("alpha private note"), ch=ch)
+    await chunks_repo.insert_chunks(
+        _rows(org, "team", "notes/bob", ["beta note"], user_id="bob"), ch=ch
+    )
+    kept = _expected("team", "notes/bob", 1, ["beta note"])
+
+    async def again() -> None:
+        await chunks_repo.insert_chunks(alice("alpha private note again"), ch=ch)
+
+    late = _WrittenAgain(ch, again)
+    with purge_scope(purge):
+        await dict(USER_STEPS)["chunks.supersede"](org, "alice")
+        assert await steps_memory.delete_chunk_terms_by_user(org, "alice", ch=late) == 1  # type: ignore[arg-type]
+        found = await census.table_residue(org, "user_id", "alice", ch=ch, spellings=["alice"])
+    assert late.written
+    assert await _postings(ch, org) == kept
+    assert found["loom.chunk_terms"] == 0
 
 
 @pytest.mark.destructive

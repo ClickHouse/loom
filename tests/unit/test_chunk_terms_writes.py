@@ -123,13 +123,14 @@ def test_no_statement_updates_the_text_of_loom_chunks() -> None:
 async def test_delete_versions_deletes_term_rows_reads_them_back_then_deletes_chunk_rows() -> None:
     """Fails when a write that deletes its own chunks leaves their postings, deletes the
     chunk rows before the term rows are read back as gone (a term row carries no writer,
-    so one whose chunk row is gone is found by no erasure of the writer), does not wait
-    for the term rows' delete it reads back, waits for the chunk rows' delete, names a
-    scope wider than the org and namespace, or computes the versions' ids inside a
+    so one whose chunk row is gone is found by no erasure of the writer), deletes chunk
+    rows alone after the count (the term rows of a chunk written since would stay), does
+    not wait for the term rows' delete it reads back, waits for the second delete, names
+    a scope wider than the org and namespace, or computes the versions' ids inside a
     delete, which the oldest release Loom runs on refuses."""
     ch = _Recorder()
     await chunks_repo.delete_versions("o", "n", [("guide/setup", 41)], ch=ch)  # type: ignore[arg-type]
-    chunk_delete, term_rows, chunk_rows = (sql for sql, _, _ in ch.executed)
+    chunk_delete, term_rows, rows_left = (sql for sql, _, _ in ch.executed)
     assert chunk_delete.startswith("DELETE FROM loom.chunks WHERE")
     versions = {"ns": "n", "rows": [("guide/setup", 41)]}
     ids_read = (
@@ -143,7 +144,7 @@ async def test_delete_versions_deletes_term_rows_reads_them_back_then_deletes_ch
     read_back = f"SELECT count() AS term_rows FROM {scope} term != '' AND {ids}"
     assert ch.read == [(ids_read, versions), (read_back, bound)]
     assert term_rows == f"DELETE FROM {scope} term != '' AND {ids} {_WAITED}"
-    assert chunk_rows == f"DELETE FROM {scope} term = '' AND {ids} {_NOT_WAITED}"
+    assert rows_left == f"DELETE FROM {scope} {ids} {_NOT_WAITED}"
     assert [params for _, params, _ in ch.executed] == [{"org": "o", **versions}, bound, bound]
 
     # A term row left: the chunk rows are not deleted.
@@ -176,6 +177,27 @@ class _TermDeleteLost(clickhouse_local.KeptCH):
         await super().execute(sql, params, settings=settings)
 
 
+class _WrittenAgain(clickhouse_local.KeptCH):
+    """A client that inserts `late` once, right before the second delete of postings it
+    is sent: a chunk written after the count of term rows and before that delete."""
+
+    late: str = ""
+
+    async def execute(
+        self, sql: str, params: dict[str, Any] | None = None, *, settings: Any = None
+    ) -> None:
+        if self.late and "DELETE FROM loom.chunk_terms" in sql and "term != ''" not in sql:
+            late, self.late = self.late, ""
+            await super().execute(_INSERT_CHUNKS + late)
+        await super().execute(sql, params, settings=settings)
+
+
+_INSERT_CHUNKS = (
+    "INSERT INTO loom.chunks (org, namespace, source_uri, chunk_idx, content, context, "
+    "embedding_model, embedding_dim, doc_version, user_id, doc_superseded_at) VALUES "
+)
+
+
 def _kept(
     tmp_path: Any, *chunks: str, client: type[clickhouse_local.KeptCH] = clickhouse_local.KeptCH
 ) -> Any:
@@ -186,9 +208,7 @@ def _kept(
         _chunks_table(),
         parts["table"],
         parts["view"],
-        "INSERT INTO loom.chunks (org, namespace, source_uri, chunk_idx, content, context, "
-        "embedding_model, embedding_dim, doc_version, user_id, doc_superseded_at) VALUES "
-        + ", ".join(chunks),
+        _INSERT_CHUNKS + ", ".join(chunks),
     )
 
 
@@ -271,15 +291,16 @@ async def test_the_erase_step_deletes_term_rows_then_chunk_rows(
     monkeypatch: pytest.MonkeyPatch, scope: tuple[str, str], purge: bool
 ) -> None:
     """Fails when the step, in either scope or mode, issues anything but two lightweight
-    deletes of loom.chunk_terms, the term rows first, or reads loom.chunks, whose rows a
-    purge has deleted by then. The stub answers the count between the two as a delete
-    that applied does: no term row left."""
+    deletes of loom.chunk_terms, the term rows first and then every row of the same
+    chunks, or reads loom.chunks, whose rows a purge has deleted by then. The stub
+    answers the count between the two as a delete that applied does: no term row left."""
     run = saga_runner(monkeypatch)
     trace = dict(await run(*scope, purge=purge))
     assert trace["chunk_terms.erase"] == (("LIGHTWEIGHT", "loom.chunk_terms"),) * 2
     deletes = [" ".join(sql.split()) for sql in run.ch.executed if "loom.chunk_terms" in sql]
     assert ["term != ''" in sql for sql in deletes] == [True, False]
-    assert ["term = ''" in sql for sql in deletes] == [False, True]
+    # The second names both kinds of row: the first's predicate less its `term != ''`.
+    assert deletes[1] == deletes[0].replace(" AND term != ''", "")
     assert all(sql.startswith("DELETE FROM loom.chunk_terms WHERE") for sql in deletes)
     assert all("org = {org:String}" in sql and "SELECT" not in sql for sql in deletes)
 
@@ -451,3 +472,40 @@ async def test_a_namespace_s_chunk_rows_stay_while_a_term_row_of_it_does(
     assert await steps_memory.delete_chunk_terms_by_namespace("o", "n", ch=ch) == 3
     assert await _postings(ch) == {t for t in stored if t[0] == "kept"}
     assert await residue() == (0, 0)
+
+
+@needs_clickhouse
+@pytest.mark.parametrize("path", ["user", "namespace", "versions"])
+async def test_a_chunk_written_between_the_count_and_the_second_delete_leaves_no_term_row(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    """Fails when the second delete of a path removes chunk rows alone. A chunk written
+    after the count of term rows and before that delete has its chunk row deleted by it
+    and its term rows by neither, so its words stay with no chunk row: the census of a
+    user and, outside a purge, of a namespace read zero over them. Here the user's chunk
+    is written again at that point of the user step, the namespace step or the delete of
+    its version. No posting of the scope is left and each census reads zero."""
+    _only_postings(monkeypatch)
+    ch = _kept(
+        tmp_path,
+        _chunk("a1", "alpha one", user_id="alice"),
+        _chunk("k1", "kept words", namespace="kept"),
+        client=_WrittenAgain,
+    )
+    kept = {("kept", "k1", 7, ""), ("kept", "k1", 7, "kept"), ("kept", "k1", 7, "words")}
+
+    ch.late = _chunk("a1", "alpha one again", user_id="alice")
+    if path == "user":
+        assert await steps_memory.delete_chunk_terms_by_user("o", "alice", ch=ch) == 1
+    elif path == "namespace":
+        await steps_memory.delete_chunk_terms_by_namespace("o", "n", ch=ch)
+    else:
+        await chunks_repo.delete_versions("o", "n", [("a1", 7)], ch=ch)
+    assert ch.late == ""
+
+    assert await _postings(ch) == kept
+    for scope, value in (("user_id", "alice"), ("namespace", "n")):
+        for purge in (False, True):
+            with purge_scope(purge):
+                found = await census.table_residue("o", scope, value, ch=ch, spellings=[value])
+            assert found["loom.chunk_terms"] == 0, (scope, purge)

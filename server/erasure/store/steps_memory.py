@@ -547,7 +547,9 @@ async def _term_rows_left(where: str, params: dict[str, Any], *, ch: _CHClient) 
     wait that never saw its mutation, or saw it removed, returns as it does for one that
     ran. A term row carries no writer: with its chunk row gone, no run of the step and no
     census of the writer reaches it. So the chunk rows are deleted only once this is 0,
-    and until then the census counts them."""
+    and until then the census counts them. The delete that follows names both kinds of
+    row: a chunk written after this count has its term rows in no earlier delete, and a
+    delete of chunk rows alone would leave them."""
     row = await ch.query_one(
         f"SELECT count() AS term_rows FROM loom.chunk_terms WHERE {where}", params=params
     )
@@ -567,7 +569,7 @@ async def delete_chunk_terms_by_namespace(
     *,
     ch: _CHClient | None = None,
 ) -> int:
-    """Delete the namespace's postings: the term rows, then the chunk rows once no term
+    """Delete the namespace's postings: the term rows, then every row left once no term
     row of the namespace is stored (`_term_rows_left`). It reads no row of loom.chunks,
     so it runs after a purge and any number of times. Returns the rows deleted."""
     ch = ch or _default_client()
@@ -589,7 +591,7 @@ async def delete_chunk_terms_by_namespace(
     return term_rows + await delete_scoped(
         "loom.chunk_terms",
         org=org,
-        scope_where=f"{NS_EQ} AND {CHUNK_ROWS}",
+        scope_where=NS_EQ,
         params={"ns": namespace},
         lightweight=True,
         ch=ch,
@@ -618,11 +620,11 @@ async def delete_chunk_terms_by_user(
 ) -> int:
     """Delete the postings of every chunk the user wrote, in any namespace of the org.
     The chunk rows name them: read a page at a time in key order, then deleted per
-    namespace by the chunks' ids, the term rows first and the chunk rows once no term row
-    of those chunks is stored (`_term_rows_left`). It reads no row of loom.chunks, so it
-    runs after a purge and any number of times; a run that stopped between the two
-    deletes, or whose term rows stayed, finds the chunk rows again. Returns the chunks
-    whose postings were deleted."""
+    namespace by the chunks' ids, the term rows first and every row left of those chunks
+    once no term row of them is stored (`_term_rows_left`). It reads no row of
+    loom.chunks, so it runs after a purge and any number of times; a run that stopped
+    between the two deletes, or whose term rows stayed, finds the chunk rows again.
+    Returns the chunks whose postings were deleted."""
     ch = ch or _default_client()
     after: tuple[Any, Any, Any] = ("", 0, 0)
     total = 0
@@ -648,10 +650,7 @@ async def delete_chunk_terms_by_user(
                 if await _term_rows_left(term_rows, params, ch=ch):
                     continue
                 await run_lightweight_delete(
-                    "loom.chunk_terms",
-                    where=f"{ORG_NS} AND {CHUNK_ROWS} AND {_CHUNKS_IN}",
-                    params=params,
-                    ch=ch,
+                    "loom.chunk_terms", where=f"{ORG_NS} AND {_CHUNKS_IN}", params=params, ch=ch
                 )
                 total += len(pairs)
         if len(page) < _CHUNK_TERMS_PAGE:

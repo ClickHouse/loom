@@ -1778,7 +1778,8 @@ describes a text its chunk no longer holds (`tests/unit/test_chunk_terms_writes.
 
 **Deletes** remove term rows first and chunk rows last, in two statements, and send the
 second only once a count finds no term row left by the first, so a chunk row stays for
-as long as a term row of its chunk is stored
+as long as a term row of its chunk is stored. The second names every row of the same
+chunks, so it also removes the term rows of a chunk written after the count
 ([deletes and mutations](#deletes-and-mutations)).
 
 ## Deletes and mutations
@@ -1857,15 +1858,22 @@ instance transfer's stored bundle and older versions.
   its census find a chunk's words by. Every delete therefore reads its term rows back:
   after the delete of term rows it counts the term rows of the same predicate, and it
   deletes the chunk rows only when the count is zero. The count reads the namespace's
-  term ranges once, as the delete does. A delete of term rows that did not apply leaves
+  term ranges once, as the delete does. The second delete names every row of the
+  predicate, not the chunk rows alone. A mutation reaches the parts stored when it is
+  created, so a chunk written after the first delete has its term rows in a part that
+  delete never reaches: written before the count, the count finds them and the chunk
+  rows stay; written after it, the second delete removes them with their chunk row;
+  written after the second delete, both kinds stay and the census counts the chunk row.
+  The second delete reads the namespace's term ranges as the first does. A delete of
+  term rows that did not apply leaves
   the chunk rows in place: the wait on `system.mutations` returns for a mutation that
   was removed before it ran as it does for one that finished, and the count tells the
   two apart. `chunks.delete_versions`, which removes a write's own chunks when an
   erasure removed their document meanwhile, and a move's copy that did not land, deletes
   the versions' postings after their chunks, by `(org, namespace, version_id)`
   (`server/knowledge/store/chunk_terms.py`). It waits for the delete of term rows on
-  every replica (`lightweight_deletes_sync = 2`), counts, and sends the delete of chunk
-  rows with `lightweight_deletes_sync = 0`, which no caller reads back. A read that
+  every replica (`lightweight_deletes_sync = 2`), counts, and sends the second delete
+  with `lightweight_deletes_sync = 0`, which no caller reads back. A read that
   names no table computes the versions' ids, and the statements bind them as a literal
   set: the oldest release Loom runs on takes no array computed inside a delete as the
   set of an `IN`. The `chunk_terms.erase` step of an erasure follows `chunks.supersede`,
