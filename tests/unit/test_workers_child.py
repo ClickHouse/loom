@@ -439,7 +439,7 @@ async def _start_and_stop_child(
 
 @pytest.mark.asyncio
 async def test_the_child_stops_its_loops_before_its_writes_drain(monkeypatch) -> None:
-    from server import worker_main
+    from server import boot, worker_main
     from server.insights.app import provider_barrier
     from server.memory.app import embedder_calibration
 
@@ -467,6 +467,8 @@ async def test_the_child_stops_its_loops_before_its_writes_drain(monkeypatch) ->
     monkeypatch.setattr(
         embedder_calibration, "stop_refresh_loop", lambda: events.append("calibration stopped")
     )
+    monkeypatch.setattr(boot, "build_embedder", lambda: None)
+    monkeypatch.setattr(boot, "freeze_startup_heap", lambda: None)
     await _start_and_stop_child(monkeypatch, _start_services, _Sup(events))
     assert events == ["calibration stopped", "service ended", "workers stopped", "drain"]
 
