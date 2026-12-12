@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 
 import server.memory.store as memory_repo
+from server.core import leases
 from server.core.ch import get_client
 from server.core.error_summary import error_summary
 from server.core.hashing import sha256_value_json
@@ -61,8 +62,9 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 AUDIT_EVENT: Final = "memory.restates_flagged"
-# How long a mark waits for each restater's key write lock: well under the lock's own wait,
-# since the write's answer waits for the mark (`_key_locks`).
+# How long the mark of a write that holds its own key's lock waits for each restater's key
+# write lock: well under the lock's own wait, since the write's answer waits for the mark
+# (`_key_locks`).
 LOCK_WAIT_S: Final = 1.0
 
 
@@ -83,6 +85,7 @@ class RestateProbe:
     user_id: str  # the writer's: the peers are read in its scope
     op: str
     cfg: WriteConfig
+    holds_key_lock: bool  # the write holds its own key's write lock across the probe
 
 
 def retired_text(retired: MemoryRow, new_value: str) -> str:
@@ -134,10 +137,12 @@ def revision_probe(
     *,
     op: str,
     cfg: WriteConfig,
+    holds_key_lock: bool,
 ) -> RestateProbe | None:
     """The probe of a write that replaced `retired` with the version row `successor` it
     built; None when nothing searchable was replaced or the successor disputes nothing:
-    not served, a definition, `high`, or undecided."""
+    not served, a definition, `high`, or undecided. `holds_key_lock`: the write holds its
+    own key's write lock across the probe (a conditional write, a pin)."""
     if (
         not retired_embedding
         or str(successor.get("status") or "active") not in SERVED_STATUSES
@@ -159,6 +164,7 @@ def revision_probe(
         user_id=str(successor["user_id"]),
         op=op,
         cfg=cfg,
+        holds_key_lock=holds_key_lock,
     )
 
 
@@ -196,40 +202,52 @@ async def flag_restaters(
 ) -> list[str]:
     """Flag the rows that restate the value `probe`'s write replaced, and record them in
     one audit row. Returns the ids flagged against the successor, now or before. Never
-    raises: the replacement stands, and a failure (a restater's key lock not taken within
-    its wait included) leaves the restaters unflagged."""
+    raises: the replacement stands, a failure leaves the restaters unflagged, and a
+    restater whose key lock is not taken is left out of the mark (`_key_locks`)."""
     try:
         kept = await _restaters(probe, verdict_peer_ids)
         if not kept:
             return []
-        async with _key_locks(probe.org, probe.namespace, kept):
-            return await _mark(probe, kept)
+        async with _key_locks(probe, kept) as locked:
+            flagged = await _mark(probe, locked) if locked else []
     except Exception as e:  # noqa: BLE001 — the replacement stands; restaters stay unflagged
         degradations.partial(probe.op, "restates_unflagged", e)
         log.warning("restates: %s %s: %s", probe.op, probe.successor_key, error_summary(e))
         return []
+    if len(locked) < len(kept):
+        # Not the lock's own error, which would tell the caller to retry a write that landed.
+        degradations.partial(probe.op, "restates_unflagged", "a restater's key lock was not taken")
+    return flagged
 
 
 @contextlib.asynccontextmanager
-async def _key_locks(org: str, namespace: str, rows: list[dict[str, Any]]) -> AsyncIterator[None]:
-    """The key write locks of `rows`, held over the mark and its audit row: a writer of a
-    restater that takes its lock (the conflict resolver settling it, another probe's mark)
-    writes it wholly before the mark's read or after its insert. Taken in lock-name order,
-    as `conflict_resolver._pair_locks` takes a pair's, each waited for at most
-    `LOCK_WAIT_S`. A conditional write's probe already holds its own key's lock, so a
-    writer that holds a restater's lock and waits for that key (the resolver settling the
-    restater against the replaced row) waits with it until one wait ends: the short wait
-    bounds what the write's answer pays, and a lock not taken leaves the restaters
-    unflagged."""
+async def _key_locks(
+    probe: RestateProbe, rows: list[dict[str, Any]]
+) -> AsyncIterator[list[dict[str, Any]]]:
+    """The rows of `rows` whose key write lock was taken, the locks held over the mark and
+    its audit row: a writer of a restater that takes its lock (the conflict resolver
+    settling it, another probe's mark) writes it wholly before the mark's read or after its
+    insert. Taken in lock-name order, as `conflict_resolver._pair_locks` takes a pair's,
+    and each waited for the lock's own wait, so the marks that share a restater land in
+    turn. A write that holds its own key's lock across its probe waits `LOCK_WAIT_S` for
+    each instead: a writer that holds a restater's lock and waits for that key (the
+    resolver settling the restater against the replaced row) waits with it until one wait
+    ends, and the short wait bounds what the write's answer pays. A row whose lock is not
+    taken is left out; the locks after it are still taken in order."""
+    org, ns = probe.org, probe.namespace
+    wait_s = LOCK_WAIT_S if probe.holds_key_lock else None
     keys = sorted(
-        {key_identity(r) for r in rows}, key=lambda k: key_write_lock.lock_name(org, namespace, *k)
+        {key_identity(r) for r in rows}, key=lambda k: key_write_lock.lock_name(org, ns, *k)
     )
+    held: set[tuple[str, str, str, str]] = set()
     async with contextlib.AsyncExitStack() as stack:
         for k in keys:
-            await stack.enter_async_context(
-                key_write_lock.key_write_locks.hold(org, namespace, *k, wait_s=LOCK_WAIT_S)
-            )
-        yield
+            with contextlib.suppress(key_write_lock.KeyBusy, leases.LeaseUnavailable):
+                await stack.enter_async_context(
+                    key_write_lock.key_write_locks.hold(org, ns, *k, wait_s=wait_s)
+                )
+                held.add(k)
+        yield [r for r in rows if key_identity(r) in held]
 
 
 async def _restaters(
@@ -344,7 +362,14 @@ async def after_set(w: _SetWrite, conflict_result: ConflictResult, cfg: WriteCon
     """`after_revision` for a memory.set over its key's live value."""
     if w.existing is None:
         return []
-    probe = revision_probe(w.existing, w.memory_row, w.retired_embedding, op="memory.set", cfg=cfg)
+    probe = revision_probe(
+        w.existing,
+        w.memory_row,
+        w.retired_embedding,
+        op="memory.set",
+        cfg=cfg,
+        holds_key_lock=bool(w.input.if_match_sha256 or w.input.pinned),  # `_handle_memory_set`
+    )
     return await after_revision(probe, conflict_result)
 
 
@@ -399,8 +424,8 @@ async def flag_bulk(
     rode the batch's embed request, and the rows of other sessions it retired by key
     (`same_key_pairs`, (loser, winner) ids), whose texts are embedded here in one request.
     At most the conflict-check cap of them, `bulk_conflict_check_concurrency` at a time;
-    two marks that share a restater run one at a time (`_key_locks`). Returns how many ids
-    were listed. Never raises."""
+    two marks that share a restater run one at a time (`_key_locks`). A batch holds no key
+    lock of its own. Returns how many ids were listed. Never raises."""
     policy = _bulk_policy(state)
     if policy == APPEND_ONLY_POLICY:
         return 0  # under append_only a write disputes no peer
@@ -422,7 +447,9 @@ async def flag_bulk(
         mt = str(successor["memory_type"])
         floor = state.floors.get(mt)
         cfg = WriteConfig(threshold=floor[0] if floor else None, policy=policy, memory_type=mt)
-        probe = revision_probe(retired, successor, vector, op="memory.bulk_set", cfg=cfg)
+        probe = revision_probe(
+            retired, successor, vector, op="memory.bulk_set", cfg=cfg, holds_key_lock=False
+        )
         if probe is not None:
             probes.append(probe)
     listed = await asyncio.gather(*(one(p) for p in probes))

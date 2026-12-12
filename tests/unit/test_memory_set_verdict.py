@@ -29,6 +29,7 @@ from server.memory.store import MemoryRow
 from server.memory.store import reads as memory_reads
 from server.memory.store.rows import identity_key
 from server.observability.event_args import project_result
+from tests.unit.claims_fake import fake_key_locks
 
 _NOW = datetime(2026, 9, 14, 12, 0, 0)
 _PEER_ID = "33333333-3333-3333-3333-333333333333"
@@ -599,6 +600,22 @@ async def test_a_new_key_dry_run_or_proposal_embeds_no_replaced_value(
     assert embedder.requests and all(len(r) <= 2 for r in embedder.requests)
     assert all("Tuesday" not in text for r in embedder.requests for text in r)
     assert probes == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["plain", "conditional", "pin"])
+async def test_a_set_that_holds_its_keys_lock_tells_the_probe(monkeypatch, case: str) -> None:
+    """A conditional write and a pin hold the key's write lock across the probe, so its
+    mark waits `restates.LOCK_WAIT_S` for a restater's lock, not the lock's own wait."""
+    fake_key_locks(monkeypatch, wait_s=5.0)
+    _, probes = _revise(monkeypatch)
+    held = {
+        "conditional": {"if_match_sha256": write_mod.served_sha256(_existing_row())},
+        "pin": {"pinned": True},
+    }
+    await write_mod.handle_memory_set(_input(**held.get(case, {})))
+    (probe,) = probes
+    assert probe.holds_key_lock is (case != "plain")
 
 
 @pytest.mark.asyncio

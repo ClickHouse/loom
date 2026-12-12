@@ -300,18 +300,20 @@ conflicts line and the Review queue badge read, cached per read scope for
 audit row, taken in lock-name order as the conflict resolver takes a pair's
 (`restates._key_locks`). A writer that holds a row's lock (the resolver settling it,
 another probe's mark) writes the row wholly before the mark reads it or after the mark
-wrote it, so neither change is lost: two probes that share a restater write it in turn
-and both land, and the marks of other restaters run at once. A conditional write's probe
-already holds its own key's lock, and the resolver settling a restater against the
-replaced row takes both keys' locks in lock-name order, so it can hold the restater's
-lock while it waits for that key. A mark therefore waits for each restater's lock for at
-most a second (`restates.LOCK_WAIT_S`), and a lock not taken leaves the probe's rows
-unflagged.
+wrote it, so neither change is lost: probes that share a restater write it in turn and
+all land, and the marks of other restaters run at once. A mark waits for each lock as
+long as the lock's own wait, except the mark of a write that holds its own key's lock
+across its probe (a conditional write, a pin): the resolver settling a restater against
+the replaced row takes both keys' locks in lock-name order, so it can hold the
+restater's lock while it waits for that key. That mark waits for each restater's lock
+for at most a second (`restates.LOCK_WAIT_S`). A row whose lock is not taken is left out
+of the mark, the probe's other rows are flagged, and the response's `degraded` names
+`restates_unflagged`.
 
 **Cost.** A replacement that probes adds one text to its embed request, then the head
 read (two statements) and the peer read (two or three), run together, and, when a row is
 flagged, each flagged row's key write lock (three statements, taken one after another),
-the guarded write of the flagged rows (about a dozen statements, one insert) and one
+the guarded write of the flagged rows (about fifteen statements, one insert) and one
 audit row. Under `append_only` a point write still adds the replaced text to its embed
 request, since it reads the policy beside that request, and probes nothing; a batch reads
 its namespace row before its embed request and adds none.

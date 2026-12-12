@@ -160,10 +160,10 @@ that states the old value in other words is out of date once the value changes, 
 nothing about the new value is close to it. So the replaced text is embedded in the
 write's own embed request, and after the write its vector is compared, as a new write's
 is, with the live (active or conflicted) rows of other keys of the same type in the
-writer's scope, at the conflict threshold, policy and allowlist the write was judged by. Each row at or above the threshold that
-does not restate the new value is flagged `conflicted` against the row that holds the new
-value: its `conflict_with` names that row, its version goes up, and nothing else of it
-changes.
+writer's scope, at the conflict threshold, policy and allowlist the write was judged by.
+Each row at or above the threshold that does not restate the new value is flagged
+`conflicted` against the row that holds the new value: its `conflict_with` names that
+row, its version goes up, and nothing else of it changes.
 
 The flag is one-sided. The row that replaced the value is not written and names none of
 the rows flagged against it, so deciding a flagged row decides that row alone
@@ -185,10 +185,11 @@ never flagged, nor a row the write's own verdict already flagged, nor one whose 
 allowed against the new text ([what an exception binds](#what-an-exception-binds)). A row
 whose pair was allowed against the old text is flagged: the allow was about that text.
 
-The probe runs after the write answers its verdict and never changes it. When it fails,
-the write stands, the rows stay unflagged and the response's `degraded` names
-`restates_unflagged`. The rows it flags are recorded in one `memory.restates_flagged`
-audit row, by id, key, identity and content hash, never by value.
+The probe runs once the write is in, before the response, and never changes the verdict.
+When it fails, the write stands, the rows stay unflagged and the response's `degraded`
+names `restates_unflagged`. The rows it flags are recorded in one
+`memory.restates_flagged` audit row, by id, key, identity and content hash, never by
+value.
 
 With the [conflict resolver](#the-conflict-resolver) on, the resolver reads a
 restatement whose value it has not judged yet and judges it against the row that

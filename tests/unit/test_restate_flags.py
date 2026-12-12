@@ -203,6 +203,7 @@ def _probe(table: _Table, cfg: WriteConfig = FULL, **over: Any) -> restates.Rest
         "user_id": "-",
         "op": "memory.update_by_id",
         "cfg": cfg,
+        "holds_key_lock": False,
     }
     return restates.RestateProbe(**{**base, **over})
 
@@ -280,10 +281,11 @@ def test_revision_probe_is_none_for_an_undecided_high_or_definition_successor(
 ) -> None:
     old = _row(S, "staging_deploy_day", OLD)
     row = memory_repo.build_memory_version_row(old, value=_stored(NEW), **successor)
-    assert restates.revision_probe(old, row, VECTOR, op="memory.set", cfg=FULL) is None
-    assert restates.revision_probe(old, row | {"status": "active"}, [], op="x", cfg=FULL) is None
+    kw: dict[str, Any] = {"op": "memory.set", "cfg": FULL, "holds_key_lock": False}
+    assert restates.revision_probe(old, row, VECTOR, **kw) is None
+    assert restates.revision_probe(old, row | {"status": "active"}, [], **kw) is None
     plain = memory_repo.build_memory_version_row(old, value=_stored(NEW))
-    probe = restates.revision_probe(old, plain, VECTOR, op="memory.set", cfg=FULL)
+    probe = restates.revision_probe(old, plain, VECTOR, **kw)
     assert probe is not None and (probe.successor_id, probe.retired_sha) == (S, "sha-1")
 
 
@@ -401,24 +403,30 @@ async def test_a_mark_waits_for_a_writer_that_holds_the_restaters_key_lock(
     assert table.rows[R].version == 5
 
 
-async def test_a_restaters_lock_held_past_the_marks_wait_leaves_it_unflagged(
+async def test_a_restaters_lock_held_past_a_conditional_writes_wait_leaves_it_out(
     table: _Table, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A writer that keeps R's key lock (the resolver settling R against the replaced row,
     while waiting for that row's key, which the conditional write whose probe this is
-    holds) costs the probe `LOCK_WAIT_S`, not the lock's own wait: R stays unflagged."""
+    holds) costs the probe `LOCK_WAIT_S`, not the lock's own wait. R is left out, the
+    probe's other restater X is flagged, and the note names a restater's lock, not the
+    write's own key, so it never says to retry the write."""
     monkeypatch.setattr(restates, "LOCK_WAIT_S", 0.05)
+    table.peers.append(_peer(table.rows[X]))
     r = table.rows[R]
     degradations.begin()
     async with key_write_lock.key_write_locks.hold(
         "acme", "ops", r.agent, r.user_id, r.session_id, r.memory_key
     ):
         # Well inside the fixture's 5 s lock wait.
-        flagged = await asyncio.wait_for(restates.flag_restaters(_probe(table)), timeout=2.0)
-    assert flagged == []
-    (noted,) = degradations.current()
-    assert noted.startswith("memory.update_by_id: restates_unflagged (PRECONDITION_FAILED")
-    assert table.written == [] and table.audit == []
+        probe = _probe(table, holds_key_lock=True)
+        flagged = await asyncio.wait_for(restates.flag_restaters(probe), timeout=2.0)
+    assert flagged == [X]
+    assert (table.rows[R].conflict_with, table.rows[X].conflict_with) == ([], [S])
+    assert [i["memory_id"] for i in table.audit[0]["subject"]["flagged"]] == [X]
+    assert degradations.current() == [
+        "memory.update_by_id: restates_unflagged (a restater's key lock was not taken)"
+    ]
 
 
 # ---- the probe
@@ -867,3 +875,30 @@ async def test_two_revisions_that_share_a_restater_mark_it_in_turn(
         (R, False, 4),
         (R, True, 5),
     ]
+
+
+async def test_five_revisions_that_share_a_restater_all_mark_it(
+    table: _Table, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A batch holds no key lock of its own, so its marks wait for a restater's lock as
+    long as the lock's own wait, not `LOCK_WAIT_S`. Five probes share R and each mark
+    holds R's lock for half of `LOCK_WAIT_S`: the later ones queue past `LOCK_WAIT_S`, and
+    all five land."""
+    monkeypatch.setattr(restates, "LOCK_WAIT_S", 0.1)
+    monkeypatch.setattr(settings, "bulk_conflict_check_concurrency", 5)
+    others = [f"aaaaaaaa-0000-0000-0000-00000000000{c}" for c in "bcde"]
+    for mid in others:
+        table.rows[mid] = _row(mid, f"deploy_rule_{mid[-1]}", f"Rule {mid[-1]}, as it is now")
+    real_mark = cf.mark_restaters
+
+    async def slow_mark(**kw: Any) -> cf.MarkedRestaters:
+        await asyncio.sleep(0.05)  # under R's lock
+        return await real_mark(**kw)
+
+    monkeypatch.setattr(cf, "mark_restaters", slow_mark)
+    degradations.begin()
+    state = _bulk_state(table, (S, OLD), *((mid, f"Rule {mid[-1]}, as it was") for mid in others))
+    assert (await _flag_bulk(state))[0] == 5
+    assert degradations.current() == []
+    assert sorted(table.rows[R].conflict_with) == sorted([S, *others])
+    assert table.rows[R].version == 8

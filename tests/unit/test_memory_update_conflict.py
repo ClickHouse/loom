@@ -28,6 +28,7 @@ from server.memory.app import update as update_mod
 from server.memory.domain.conflicts import ConflictPeer, ConflictResult
 from server.memory.store import MemoryRow, key_write_lock
 from server.memory.store import conflict_candidates as conflict_candidates
+from tests.unit.claims_fake import fake_key_locks
 
 _NOW = datetime.now(UTC).replace(tzinfo=None)
 _ID_A = "22222222-2222-2222-2222-222222222222"
@@ -855,6 +856,24 @@ async def test_a_content_change_probes_the_replaced_value(
     assert probe.op == "memory.update"
     # A peer the revision's own verdict flagged is left to that verdict.
     assert verdict_peers == {p.memory_id for p in peers}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("conditional", [False, True])
+async def test_a_conditional_revision_tells_the_probe_it_holds_its_keys_lock(
+    wired, probes, monkeypatch, conditional: bool
+) -> None:
+    """A conditional revision holds the key's write lock across the probe, so its mark
+    waits `restates.LOCK_WAIT_S` for a restater's lock, not the lock's own wait."""
+    from server.core.hashing import served_content_sha256
+
+    fake_key_locks(monkeypatch, wait_s=5.0)
+    old = _row(status="active", conflict_with=[])
+    wired(ConflictResult(verdict="clear", peers=[]), row=old)
+    held = {"if_match_sha256": served_content_sha256(old.value)} if conditional else {}
+    await update_mod.handle_memory_update(_input(**held))
+    ((probe, _),) = probes
+    assert probe.holds_key_lock is conditional
 
 
 @pytest.mark.asyncio
