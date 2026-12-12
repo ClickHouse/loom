@@ -1788,6 +1788,7 @@ type CodeIndexStatusOutput struct {
 	ChunksTotal        *int64                        `json:"chunks_total,omitempty"`
 	ChunksEmbedded     *int64                        `json:"chunks_embedded,omitempty"`
 	EmbeddingCoverage  *float64                      `json:"embedding_coverage,omitempty"`
+	EventCoverage      Optional[EventCoverage]       `json:"event_coverage,omitempty"`
 }
 
 // CodeLanguageCoverage is a model used by Loom operations.
@@ -5180,6 +5181,18 @@ type ErasureStepResult struct {
 	Notes        *string `json:"notes,omitempty"`
 }
 
+// EventCoverage is a model used by Loom operations.
+type EventCoverage struct {
+	Repo    string  `json:"repo"`
+	RepoTag string  `json:"repo_tag"`
+	State   string  `json:"state"`
+	Cause   *string `json:"cause,omitempty"`
+	Reason  *string `json:"reason,omitempty"`
+	Setting *string `json:"setting,omitempty"`
+	Action  *string `json:"action,omitempty"`
+	Line    *string `json:"line,omitempty"`
+}
+
 // EvidenceChunk is a model used by Loom operations.
 type EvidenceChunk struct {
 	SessionID       string    `json:"session_id"`
@@ -6047,6 +6060,27 @@ type InsightsQueryOutput struct {
 	RowCount    *int64               `json:"row_count,omitempty"`
 	Truncated   *bool                `json:"truncated,omitempty"`
 	SQLDigest   *string              `json:"sql_digest,omitempty"`
+}
+
+// InsightsSQLAccessInput is the request to insights.sql_access.
+type InsightsSQLAccessInput struct {
+	Org       string `json:"org"`
+	Namespace string `json:"namespace"`
+}
+
+// InsightsSQLAccessOutput is the response from insights.sql_access.
+type InsightsSQLAccessOutput struct {
+	IgnoredArgs                   *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean                    *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored                      *bool              `json:"mirrored,omitempty"`
+	Degraded                      *[]string          `json:"degraded,omitempty"`
+	Grants                        *[]SQLAccessGrant  `json:"grants,omitempty"`
+	Total                         *int64             `json:"total,omitempty"`
+	Truncated                     *bool              `json:"truncated,omitempty"`
+	ViewsUnread                   *bool              `json:"views_unread,omitempty"`
+	Restricted                    *bool              `json:"restricted,omitempty"`
+	RestrictedInConfigurationOnly *bool              `json:"restricted_in_configuration_only,omitempty"`
+	Statement                     string             `json:"statement"`
 }
 
 // InspectActivity is a model used by Loom operations.
@@ -13053,18 +13087,19 @@ type OpsProjectionFailuresRetryOutput = ProjectionFailureRetryOutput
 
 // Org is a model used by Loom operations.
 type Org struct {
-	Name                string  `json:"name"`
-	State               string  `json:"state"`
-	DisplayName         string  `json:"display_name"`
-	LegacyName          bool    `json:"legacy_name"`
-	Origin              string  `json:"origin"`
-	Cell                string  `json:"cell"`
-	Version             int64   `json:"version"`
-	CreatedAt           string  `json:"created_at"`
-	UpdatedAt           string  `json:"updated_at"`
-	OwnerClaimVersion   int64   `json:"owner_claim_version"`
-	OwnerClaimExpiresAt *string `json:"owner_claim_expires_at"`
-	ClaimedAt           *string `json:"claimed_at"`
+	Name                string           `json:"name"`
+	State               string           `json:"state"`
+	DisplayName         string           `json:"display_name"`
+	LegacyName          bool             `json:"legacy_name"`
+	Origin              string           `json:"origin"`
+	Cell                string           `json:"cell"`
+	Version             int64            `json:"version"`
+	CreatedAt           string           `json:"created_at"`
+	UpdatedAt           string           `json:"updated_at"`
+	OwnerClaimVersion   int64            `json:"owner_claim_version"`
+	OwnerClaimExpiresAt *string          `json:"owner_claim_expires_at"`
+	ClaimedAt           *string          `json:"claimed_at"`
+	SuspendedAt         Optional[string] `json:"suspended_at,omitempty"`
 }
 
 // OrgClaimed is a model used by Loom operations.
@@ -13085,6 +13120,7 @@ type OrgClaimed struct {
 	OwnerClaimVersion   int64              `json:"owner_claim_version"`
 	OwnerClaimExpiresAt *string            `json:"owner_claim_expires_at"`
 	ClaimedAt           *string            `json:"claimed_at"`
+	SuspendedAt         Optional[string]   `json:"suspended_at,omitempty"`
 	OwnerClaim          string             `json:"owner_claim"`
 	ClaimURL            string             `json:"claim_url"`
 }
@@ -13124,6 +13160,7 @@ type OrgHTTPResponse struct {
 	OwnerClaimVersion   int64              `json:"owner_claim_version"`
 	OwnerClaimExpiresAt *string            `json:"owner_claim_expires_at"`
 	ClaimedAt           *string            `json:"claimed_at"`
+	SuspendedAt         Optional[string]   `json:"suspended_at,omitempty"`
 }
 
 // OrgListInput is the request to org.list.
@@ -13210,6 +13247,7 @@ type OrgUpdateInput struct {
 	Version           int64            `json:"version"`
 	DisplayName       Optional[string] `json:"display_name,omitempty"`
 	ReissueOwnerClaim *bool            `json:"reissue_owner_claim,omitempty"`
+	State             Optional[string] `json:"state,omitempty"`
 	RemoveOrgAdmin    *string          `json:"remove_org_admin,omitempty"`
 }
 
@@ -14891,6 +14929,14 @@ type RunRow struct {
 	Metadata        *map[string]json.RawMessage `json:"metadata,omitempty"`
 	BudgetUsd       *float64                    `json:"budget_usd,omitempty"`
 	BudgetSeconds   *int64                      `json:"budget_seconds,omitempty"`
+}
+
+// SQLAccessGrant is a model used by Loom operations.
+type SQLAccessGrant struct {
+	User      Optional[string]   `json:"user,omitempty"`
+	Views     Optional[[]string] `json:"views,omitempty"`
+	Scope     string             `json:"scope"`
+	UpdatedAt string             `json:"updated_at"`
 }
 
 // SavedMessageHit is a model used by Loom operations.

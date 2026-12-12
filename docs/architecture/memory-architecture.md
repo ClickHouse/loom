@@ -166,6 +166,29 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
     (see [The conflict resolver](#the-conflict-resolver)). A peer below the conflict
     threshold never flags a write.
 
+    An undecided row ([stage and speaker](../features/memory/extraction.md#stage-and-speaker),
+    `memory/domain/memory_stage.py`) disputes nothing, and a decision disputes no idea.
+    Each peer statement selects the stage with its SQL twin
+    (`UNDECIDED_SQL AS undecided`; a Postgres admission reads it from the committed row),
+    and the conflict and the resolver's mark read only the decided peers
+    (`_disputed_verdict`). An idea is
+    no rule to contradict, whoever floated it: flagging a decision against it would put
+    the decision on the review queue and settle nothing, since the idea stays labelled
+    either way, and a `conflicted` row refuses a later adoption. Merge, duplicate, a
+    substitution's refinement and the pinned fence still read every peer, so a
+    restatement folds and a pin refuses as before; a templated idea dated after the
+    write is no substitution conflict. A key that only an idea holds in another session
+    owes a decided write no judgement (`keys_held_elsewhere`). An undecided write's own
+    `conflict` or `refines` answers `clear` and owes no judgement
+    (`memory_stage.undisputed`, at `memory.set`, `memory.bulk_set` and `memory.update`,
+    where a revision that keeps a text a person attested reads decided); its key retires
+    no row under `newest_wins` (`same_key_victims`), the value-update pass and a
+    templated batch sibling retire no row behind it, and it owes no judgement for a key
+    another session holds or an earlier batch row at the floor. No dispute changes an
+    idea: it stays `active` and labelled until someone decides it, unless a decided
+    write retires it under `newest_wins` (a templated substitution or the same key) or
+    the value-update pass retires it behind a later-dated row. A pinned row is decided.
+
 11. **Dry run** returns the verdict with version 0 and writes nothing, not even an audit
     row.
 12. **Dual write** (`_set_dual_write`). The `memory` row commits before its
@@ -360,7 +383,10 @@ flags (by id) and the nearest rows of its key in other sessions are read whateve
 cutoff and the floor. The places go to the flags first, then to those same-key rows (at
 most half the places, so a key held in many sessions leaves room), then to the nearest
 peers: a row owed because another session holds its key is judged against that row. Both stay inside the subject, since a cosine flag can name
-another user's row. A `sensitivity='high'` row is never a peer, so its value never reaches the LLM. The label is outside the content hash, so the
+another user's row. An undecided peer joins only when the row flags it, and an undecided
+row is judged against its flags alone (`only_flagged`), or, with none, stamped judged
+without a call: a flag an older build set is still judged, and the resolver starts no
+dispute that holds an undecided row. A `sensitivity='high'` row is never a peer, so its value never reaches the LLM. The label is outside the content hash, so the
 judged row is re-read strongly and the cluster's labels checked again right before the
 prompt is built: a row relabelled `high` since it was read is not sent.
 
@@ -1665,6 +1691,17 @@ attestation of the current text is dated at or after the event. The mirror is th
 place an item's state lives, so a ref stored before its item is mirrored needs no retry,
 a reopen unmarks at the next read, and a memory is never written by the mark: a person
 keeps it with `memory.verify` or rewrites it.
+
+Coverage says whether those checks run for a repository, and if not why and who fixes it
+(`server/code/domain/event_coverage.py`). The causes are checked in a fixed order, so the
+fix named cures the cause: the repository indexed here; a forge Loom reads PR history
+from; PR history and the link worker on; the entry's first index done; then, for closed
+issues, a GitHub token (a self-service entry has only the one given when it was added) and
+issue sync. A Forgejo host gives merged PRs only. `code.index_status` carries the entry's
+coverage as `event_coverage`, and each process re-reads on the code_repos refresh timer
+which causes hold for the repositories whose memories name a PR or issue, for the
+`out_of_date_checks_<cause>` health problems
+([monitoring](../operations/monitoring.md)).
 
 Alternatives not taken: a column on `loom.memory` would put a derived value in every
 version of the row and in its history; rows in `loom.memory_code_links` would mix a

@@ -182,6 +182,7 @@ OpName = Literal[
     "inbox.register",
     "insights.catalog",
     "insights.query",
+    "insights.sql_access",
     "instance.bundle.get_part",
     "instance.bundle.put_part",
     "instance.export",
@@ -660,6 +661,7 @@ OP_NAMES: tuple[str, ...] = (
     "inbox.register",
     "insights.catalog",
     "insights.query",
+    "insights.sql_access",
     "instance.bundle.get_part",
     "instance.bundle.put_part",
     "instance.export",
@@ -2667,6 +2669,18 @@ OPS: dict[str, OpSpec] = {
         "viewer",
         "experimental",
         2000,
+        False,
+        True,
+    ),
+    "insights.sql_access": OpSpec(
+        "insights.sql_access",
+        "InsightsSqlAccessInput",
+        "InsightsSqlAccessBody",
+        "InsightsSqlAccessOutput",
+        True,
+        "viewer",
+        "experimental",
+        300,
         False,
         True,
     ),
@@ -8618,6 +8632,7 @@ class CodeIndexStatusOutput(TypedDict, total=False):
     chunks_total: NotRequired[int]
     chunks_embedded: NotRequired[int]
     embedding_coverage: NotRequired[float]
+    event_coverage: NotRequired[Optional["EventCoverage"]]
 
 
 class CodeCompilerTier(TypedDict, total=False):
@@ -8660,6 +8675,30 @@ class CodeWorkerStatus(TypedDict, total=False):
     consecutive_failures: NotRequired[int]
     total_runs: NotRequired[int]
     last_error: NotRequired[str]
+
+
+class EventCoverage(TypedDict, total=False):
+    repo: Required[str]
+    repo_tag: Required[str]
+    state: Required[Literal["on", "partial", "off"]]
+    cause: NotRequired[
+        Literal[
+            "",
+            "repo_not_indexed",
+            "forge_unsupported",
+            "pr_history_off",
+            "link_worker_off",
+            "awaiting_first_index",
+            "forge_merged_only",
+            "no_github_token",
+            "added_without_token",
+            "issue_sync_off",
+        ]
+    ]
+    reason: NotRequired[str]
+    setting: NotRequired[str]
+    action: NotRequired[str]
+    line: NotRequired[str]
 
 
 class CodeMapInput(TypedDict, total=False):
@@ -13070,6 +13109,33 @@ class InsightsQueryOutput(TypedDict, total=False):
 class AnalysisColumn(TypedDict, total=False):
     name: Required[str]
     type: Required[str]
+
+
+class InsightsSqlAccessInput(TypedDict, total=False):
+    org: Required[str]
+    namespace: Required[str]
+
+
+class InsightsSqlAccessBody(TypedDict, total=False):
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+
+
+class InsightsSqlAccessOutput(TypedDict, total=False):
+    grants: NotRequired[list["SqlAccessGrant"]]
+    total: NotRequired[int]
+    truncated: NotRequired[bool]
+    views_unread: NotRequired[bool]
+    restricted: NotRequired[bool]
+    restricted_in_configuration_only: NotRequired[bool]
+    statement: Required[str]
+
+
+class SqlAccessGrant(TypedDict, total=False):
+    user: NotRequired[Optional[str]]
+    views: NotRequired[Optional[list[str]]]
+    scope: Required[Literal["namespace", "organization", "deployment"]]
+    updated_at: Required[str]  # date-time as ISO-8601 text
 
 
 class InstanceBundleGetPartInput(TypedDict, total=False):
@@ -24528,6 +24594,7 @@ class OrgClaimed(TypedDict, total=False):
     owner_claim_version: Required[int]
     owner_claim_expires_at: Required[Optional[str]]
     claimed_at: Required[Optional[str]]
+    suspended_at: NotRequired[Optional[str]]
     owner_claim: Required[str]
     claim_url: Required[str]
 
@@ -24553,6 +24620,7 @@ class OrgGetOutput(TypedDict, total=False):
     owner_claim_version: Required[int]
     owner_claim_expires_at: Required[Optional[str]]
     claimed_at: Required[Optional[str]]
+    suspended_at: NotRequired[Optional[str]]
 
 
 class OrgListInput(TypedDict, total=False):
@@ -24641,6 +24709,7 @@ class OrgUpdateInput(TypedDict, total=False):
     version: Required[int]
     display_name: NotRequired[Optional[str]]
     reissue_owner_claim: NotRequired[bool]
+    state: NotRequired[Optional[Literal["active", "suspended"]]]
     remove_org_admin: NotRequired[str]
 
 
@@ -24649,6 +24718,7 @@ class OrgUpdateBody(TypedDict, total=False):
     version: Required[int]
     display_name: NotRequired[Optional[str]]
     reissue_owner_claim: NotRequired[bool]
+    state: NotRequired[Optional[Literal["active", "suspended"]]]
     remove_org_admin: NotRequired[str]
 
 

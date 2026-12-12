@@ -128,7 +128,8 @@ def decide_links(
 ) -> list[UpdateLink]:
     """Pure half: which peers form a value-update pair with the new row, and
     which side is older. `peers` rows carry memory_id, memory_key, value,
-    valid_at, cos; the side with the later valid_at is the newer one."""
+    valid_at, cos and undecided; the side with the later valid_at is the newer one.
+    An undecided peer is never the newer side: no row retires behind an idea."""
     out: list[UpdateLink] = []
     n_at = _as_dt(new_at)
     for p in peers:
@@ -146,6 +147,8 @@ def decide_links(
         if n_at is None or p_at is None or n_at.date() == p_at.date():
             continue
         new_is_newer = n_at > p_at
+        if not new_is_newer and p.get("undecided"):
+            continue
         pid = str(p.get("memory_id") or "")
         cos = float(p.get("cos") or 0.0)
         if new_is_newer:
@@ -205,6 +208,7 @@ async def _peers_codes_first(
             "memory_key": r["memory_key"],
             "value": r["value"],
             "valid_at": r["valid_at"],
+            "undecided": bool(r.get("undecided")),
             "cos": 1.0 - float(r["dist"]),
         }
         for r in rows

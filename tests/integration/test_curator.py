@@ -87,6 +87,14 @@ async def _drafted(o: _Org, monkeypatch: pytest.MonkeyPatch) -> tuple[str, str, 
     return team, gap, model
 
 
+def _draft_calls(model: _Model) -> list[str]:
+    """The prompts of the model's draft calls for the test's question: those that show
+    the question or its document's passage. A tick serves every namespace of the store
+    that set a mode, so the same model is also asked for an opinion on each proposal
+    that waits in another organization, in a prompt that shows neither."""
+    return [p for p in model.prompts if normalize_query(QUESTION) in p or QUOTE in p]
+
+
 def _candidates(ch_client: Any, o: _Org, namespace: str) -> list[tuple[Any, ...]]:
     scope = {"org": o.org, "ns": namespace}
     return [tuple(r) for r in ch_client.query(_ROWS, parameters=scope).result_rows]
@@ -152,7 +160,7 @@ async def test_one_question_gets_one_draft_and_only_an_admin_reads_it(
     # The pointer says where the quote stands, and holds none of its words.
     assert "refund window" not in evidence and "thirty days" not in evidence
     # One call, which was shown the question and the document's passage.
-    (prompt,) = model.prompts
+    (prompt,) = _draft_calls(model)
     assert normalize_query(QUESTION) in prompt and QUOTE in prompt
 
     (passed,) = await org.passes(team)
@@ -266,7 +274,7 @@ async def test_a_rejected_draft_is_not_drafted_again(
     assert second["run_id"] != first["run_id"]
     questions = second["metadata"]["questions"]
     assert questions["counts"] == {"draftable": 0, "already_drafted": 1}
-    assert len(model.prompts) == 1
+    assert len(_draft_calls(model)) == 1  # the first pass's: the second made none
     ((_, status, *_),) = _candidates(ch_client, org, team)
     assert status == "rejected"
     # The question under another wording, with the decided one among its samples.
@@ -304,7 +312,7 @@ async def test_nothing_else_changed(
 
     # The draft landed, so the pass ran every step to its write.
     (row,) = _candidates(ch_client, org, team)
-    assert (row[1], row[3]) == ("pending", gap) and len(model.prompts) == 1
+    assert (row[1], row[3]) == ("pending", gap) and len(_draft_calls(model)) == 1
     assert ch_client.query(_MEMORY, parameters=scope).result_rows == before
     # The pass's own row is the one run the ledger gained, and it grades nothing.
     runs = ch_client.query(

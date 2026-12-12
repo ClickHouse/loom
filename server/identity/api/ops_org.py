@@ -1,4 +1,4 @@
-"""The `org.*` operations: a platform admin creates, reads, lists and renames the platform's
+"""The `org.*` operations: a platform admin creates, reads, lists, renames and suspends the
 orgs in the org directory: the router's, or with no router under the ClickHouse authority
 the deployment's own. Wire models are in models_org.py."""
 

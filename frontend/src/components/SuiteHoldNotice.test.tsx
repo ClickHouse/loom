@@ -119,7 +119,7 @@ describe("SuiteHoldNotice", () => {
     expect(screen.getByRole("alert")).toHaveTextContent("1 more key is held");
   });
 
-  it("a document's refusal shows the address and names source_uri", async () => {
+  it("a document's refusal shows the address and says results are recorded under it", async () => {
     const { memory_key: _key, ...rest } = entry;
     const document = { source_uri: "docs/policies/refunds.md", ...rest };
     const hold = suiteHold(refusal({ held: [document, { ...document, source_uri: "docs/tax.md" }], held_total: 3 }));
@@ -134,7 +134,7 @@ describe("SuiteHoldNotice", () => {
     expect(notice).toHaveTextContent("2 more documents are held");
     expect(notice).not.toHaveTextContent("more key");
     expect(notice).toHaveTextContent(
-      "Record passing results for this hash with knowledge.suites.submit_results (source_uri), then add again.",
+      "Record passing results for this hash from a runner, under the document's address, then add again.",
     );
     expect(screen.getByRole("link", { name: "Open suite finance-terms" })).toBeInTheDocument();
     expect(await axeViolations(container)).toEqual([]);

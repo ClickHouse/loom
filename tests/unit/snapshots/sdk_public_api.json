@@ -905,6 +905,10 @@
             "query": [
               "body",
               "options"
+            ],
+            "sql_access": [
+              "body",
+              "options"
             ]
           }
         },

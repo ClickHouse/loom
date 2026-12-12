@@ -4073,6 +4073,37 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      namespace brought back does. `tests/integration/test_soft_deleted_reach.py` checks N's side, and the
      mixed-version gate does not check this rule.
 
+210. **An undecided write disputes nothing, and a decision disputes no idea** (no
+     migration): N leaves an undecided row out of every dispute. Its own `conflict` or
+     `refines` lands `clear`, it retires no row under `newest_wins` and owes no conflict
+     resolver judgement, and a decided write's conflict and owed mark skip every undecided
+     peer, a key only an idea holds in another session included. The peer statements and
+     the same-key read compute the stage in the statement and store it nowhere. N-1
+     still marks a conflict, or owes a judgement, for an undecided write or against an
+     undecided peer, for the writes it serves, and N-1's resolver still judges pairs that
+     hold an undecided row: today's behaviour, in existing states. N's resolver judges a
+     pair N-1 flagged, the undecided row against its flagged peers only, so no flag is
+     left unjudged, and stamps an undecided row N-1 owed with no flag without a call. A
+     rollback changes no data. `tests/unit/test_conflict_stage.py`,
+     `tests/unit/test_key_supersession.py` and `tests/unit/test_conflict_resolver.py`
+     check it, and the mixed-version gate does not check this rule
+     ([conflicts and refusal](../features/memory/conflicts-and-refusal.md#how-a-write-is-judged)).
+
+211. **An org is suspended** (router migration 008 and ClickHouse migration 197, a column
+     each): `org.update` takes `state`. On a cell this is rule 3: the build before this
+     one already refuses every org state but `active` in its gate and its workers'
+     check, so a process of either build refuses a suspended org, and a router replica
+     of the build before it refuses an update that names a state (503 on the first
+     cell). The carry posts a state only to a router whose feed answers `suspended_at`.
+     With no router, the build before this one neither refuses a suspended org nor
+     keeps `state` when it rewrites the org's `loom.org_directory` row, so a suspension
+     answers 503 while a live replica runs a build before migration 197
+     (`instances.every_live_replica_at`), and before a rollback below this build a
+     platform admin makes every suspended org active again, since the older build serves
+     it.
+     `tests/unit/test_org_suspension.py` checks the wait, and the mixed-version gate does
+     not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
