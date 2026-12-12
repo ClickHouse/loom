@@ -33,6 +33,11 @@ and `dispute` for the underlying facts. The first applicable rule selects the st
 | Eligible current content with a matching human attestation and applicable freshness checks satisfied | `follow_if_applicable` |
 | Other served claims, including authored claims without review and process-verified claims            | `validate_lead`        |
 
+A memory nobody decided (`stage=undecided`, see
+[stage and speaker](extraction.md#stage-and-speaker)) adds `stage_undecided` after the
+rules' reasons. It changes no step: the label a printed line carries says the memory is
+no rule, and the reader asks the user before acting on it.
+
 A person or process attests to a content hash. A missing hash gives `unknown`;
 a successful read showing no verifier gives `none`. Freshness measures the source
 or code the claim describes. A fresh link alone leaves an unreviewed claim a lead.
