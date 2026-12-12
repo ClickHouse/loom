@@ -38,7 +38,7 @@ logger = logging.getLogger("loom.workers.code_scip_apply")
 # clock may be up to a second behind this one.
 CLOCK_MARGIN = timedelta(seconds=2)
 # not a setting: a read's buffer; any page marks the same files
-_MARKS_PAGE = 5_000
+_MARKS_PAGE = 50_000
 
 
 @dataclass

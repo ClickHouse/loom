@@ -144,9 +144,9 @@ class RoundReads:
         # table queued behind it. The flush raises in whichever file's read or write
         # started it, so only this count says how much the round lost.
         self.unwritten: dict[str, int] = {}
-        # The hold that ended a flush (`GoRowsHeld`: a Go file row's fence was held). Its
-        # rows are dropped and the round has not landed, whichever file's handler caught
-        # it, so every later flush, the round's last one too (`__aexit__`), raises it at once.
+        # The hold that ended a flush (`GoRowsHeld`: a held Go-row write). Its rows are
+        # dropped and the round has not landed, whichever file's handler caught it, so
+        # every later flush, the round's last one too (`__aexit__`), raises it at once.
         self._held: GoRowsHeld | None = None
         # A flush in progress still counts as buffered: its paths are not yet
         # durable, so a concurrent reader (the dependents' tasks) waits on the

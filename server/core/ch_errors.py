@@ -10,6 +10,7 @@ setting mid-upgrade is retried without it. Everything else is re-raised.
 from __future__ import annotations
 
 import re
+from typing import Any
 
 from clickhouse_connect.driver.exceptions import DatabaseError, OperationalError
 
@@ -130,12 +131,12 @@ def is_connection_failure(e: BaseException) -> bool:
     return isinstance(e, BackendUnavailableError | OperationalError)
 
 
-async def clickhouse_answers() -> bool:
-    """ClickHouse answers a trivial query now."""
+async def clickhouse_answers(ch: Any = None) -> bool:
+    """ClickHouse answers a trivial query now, on `ch` (the process's client when None)."""
     from server.core.ch import get_client
 
     try:
-        return await get_client().query_one("SELECT 1 AS ok") is not None
+        return await (ch or get_client()).query_one("SELECT 1 AS ok") is not None
     except Exception:  # noqa: BLE001 — a probe that fails is its answer
         return False
 

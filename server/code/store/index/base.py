@@ -5,6 +5,7 @@ tombstone / move mirrors of a live row.
 
 from __future__ import annotations
 
+import logging
 import math
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
@@ -12,7 +13,7 @@ from datetime import datetime
 from typing import Any
 from urllib.parse import quote
 
-from clickhouse_connect.driver.exceptions import OperationalError
+from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server.code.domain.index.compiler_tiers import owns_path
 from server.code.domain.index.state import SCIP_STALE_PREFIX, IndexState, StateEntry
@@ -22,12 +23,19 @@ from server.code.store.index.rows import (
     _mirror_row,
 )
 from server.core.ch import own_write_reads
-from server.core.ch_errors import is_passing_state, is_transient_network_error
+from server.core.ch_errors import (
+    clickhouse_answers,
+    error_code,
+    is_passing_state,
+    is_transient_network_error,
+)
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now as _now
 from server.core.errors import BackendTimeoutError, BackendUnavailableError, caller_text
 from server.core.repo_base import _CHClient, _default_client
 from server.core.versions import next_version
+
+logger = logging.getLogger(__name__)
 
 # How long a Go file row's insert, or a Go upload's batch, waits for its namespace's
 # Go-rows fence before it is held (`GoRowsHeld`; the batch stays pending): a batch holds
@@ -139,26 +147,24 @@ class CodeRepoBase:
         except Exception as e:
             if not await self._passes(e):
                 raise
+            logger.warning("code_files: the Go-row insert of %s is held: %s", names, e)
             raise GoRowsHeld(f"the Go-row insert of {names} failed: {caller_text(e)}") from e
 
     async def _passes(self, error: Exception) -> bool:
         """An insert failure the same insert may not meet later: a deadline (the fence's
-        own, or the statement's), no answer from ClickHouse (the client's reconnect gave
-        up, or the connection dropped), or a server state that clears by itself. A proxy's
-        own status is one only while ClickHouse does not answer a probe on this client:
-        otherwise the request may be its cause."""
-        if (
-            isinstance(error, TimeoutError | BackendTimeoutError | BackendUnavailableError)
-            or is_transient_network_error(error)
-            or is_passing_state(error)
-        ):
+        own, the statement's, or the client's reconnect giving up), a server state that
+        clears by itself, or a failure that is not ClickHouse's own answer (a dropped
+        connection, a proxy's status) while ClickHouse does not answer a probe on this
+        client. While it answers, the request may be the cause."""
+        if isinstance(
+            error, TimeoutError | BackendTimeoutError | BackendUnavailableError
+        ) or is_passing_state(error):
             return True
-        if not isinstance(error, OperationalError):
-            return False
-        try:
-            return await self._ch.query_one("SELECT 1 AS ok") is None
-        except Exception:  # noqa: BLE001 — a probe that fails is its answer
-            return True
+        if isinstance(error, DatabaseError):
+            answered = error.code is not None or error_code(error) is not None
+        else:
+            answered = not is_transient_network_error(error)
+        return not answered and not await clickhouse_answers(self._ch)
 
     async def get_state(self, org: str, ns: str, key: str) -> str:
         return await self.get_state_or_none(org, ns, key) or ""

@@ -148,7 +148,11 @@ _DEADLINE = BackendUnavailableError(
 )
 
 
+_DROPPED = OperationalError("Network Error: peer closed")
 _PROXY_503 = OperationalError("HTTP driver received HTTP status 503, server response: ")
+_PROXY_502 = DatabaseError("HTTP driver received HTTP status 502, server response: ")
+_PROXY_413 = DatabaseError("HTTP driver received HTTP status 413, server response: ")
+_REFUSED = DatabaseError("Code: 53. DB::Exception: Type mismatch in column created_at.")
 
 
 @pytest.mark.asyncio
@@ -158,33 +162,34 @@ _PROXY_503 = OperationalError("HTTP driver received HTTP status 503, server resp
         (_DEADLINE, True, True),
         (TimeoutError(), True, True),
         (BackendTimeoutError("write deadline", statement_class="write", timeout_s=60), True, True),
-        (OperationalError("Network Error: peer closed"), True, True),
         (DatabaseError("Code: 252. DB::Exception: Too many parts (300)."), True, True),
+        (_DROPPED, False, True),
+        (_DROPPED, True, False),
         (_PROXY_503, False, True),
-        (_PROXY_503, True, False),
-        (
-            DatabaseError("Code: 53. DB::Exception: Type mismatch in column created_at."),
-            True,
-            False,
-        ),
+        (_PROXY_502, False, True),
+        (_PROXY_413, True, False),
+        (_REFUSED, False, False),
     ],
     ids=[
         "fence-deadline",
         "timeout",
         "statement-deadline",
-        "network",
         "merge-backlog",
-        "proxy-status-no-answer",
+        "dropped-no-answer",
+        "dropped",
+        "proxy-503-no-answer",
+        "proxy-502-no-answer",
         "proxy-status",
         "refused",
     ],
 )
 async def test_an_admitted_go_row_insert_that_a_later_one_may_land_is_held(
-    ch: _CH, error: Exception, answers: bool, held: bool
+    ch: _CH, error: Exception, answers: bool, held: bool, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """The round that sent it does not land, and its caller keeps its cursor; ClickHouse
-    refusing the rows is the rows' error, which a retry would meet again, and so may a
-    proxy's status be while ClickHouse answers a probe."""
+    """The round that sent it does not land, and its caller keeps its cursor. ClickHouse
+    refusing the rows is the rows' error, which a retry would meet again, whether or not
+    it answers now; a failure that is not ClickHouse's answer is held only while
+    ClickHouse does not answer a probe, as the request may otherwise be its cause."""
 
     async def failing(table: str, rows: list[dict[str, Any]], **kw: Any) -> None:
         raise error
@@ -193,9 +198,11 @@ async def test_an_admitted_go_row_insert_that_a_later_one_may_land_is_held(
     ch.answers = answers
     with pytest.raises(store_base.GoRowsHeld if held else type(error)) as raised:
         await CodeRepo(ch).insert_rows("code_files", [_row("a/x.go")])  # type: ignore[arg-type]
-    assert (raised.value is error) is not held
     if held:
         assert "o/n" in str(raised.value) and raised.value.__cause__ is error
+        assert "the Go-row insert of o/n is held" in caplog.text
+    else:
+        assert raised.value is error
 
 
 @pytest.mark.asyncio
