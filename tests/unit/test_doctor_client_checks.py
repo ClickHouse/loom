@@ -485,7 +485,7 @@ def test_the_start_dir_and_the_managed_settings_decide(tmp_path: Path) -> None:
     """Claude Code applies the project settings of the directory it started
     in, wherever its Bash tool has moved since, and over every file its
     managed settings: the MDM profile when it sets a key, else the files."""
-    home, project = tmp_path / "home", tmp_path / "répo"  # one `-` per UTF-16 unit
+    home, project = tmp_path / "home", tmp_path / "ré😀po"
     record = home / ".claude" / "plugins" / "installed_plugins.json"
     record.parent.mkdir(parents=True)
     install = [{"scope": "user", "installPath": str(tmp_path / "p")}]
@@ -516,7 +516,8 @@ def test_the_start_dir_and_the_managed_settings_decide(tmp_path: Path) -> None:
         return _grades(checks)["client:claude-code:plugin"]
 
     assert grade() == "PASS"  # no transcript: the subdirectory, with no settings
-    slug = re.sub(r"[^A-Za-z0-9]", "-", str(project.resolve()))
+    # One `-` per UTF-16 unit: two for the emoji.
+    slug = re.sub(r"[^A-Za-z0-9]", "-", str(tmp_path.resolve())) + "-r---po"
     (home / ".claude" / "projects" / slug).mkdir(parents=True)
     (home / ".claude" / "projects" / slug / "s-1.jsonl").write_text("")
     assert grade() == "WARN"  # the start directory's settings disable it
