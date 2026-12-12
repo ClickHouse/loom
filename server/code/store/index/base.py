@@ -142,8 +142,11 @@ class CodeRepoBase:
                 with rmt_carry.claim_writes(math.inf) as unanswered:
                     try:
                         await self._ch.insert("loom.code_files", rows)
-                    finally:
+                    except BaseException:
+                        # an insert that returned holds every row; a late copy of an
+                        # attempt it dropped and retried carries the same rows and stamp
                         uncertain(bool(unanswered))
+                        raise
         except (FenceUnavailableError, LeaseUnavailable) as e:
             logger.warning("code_files: the Go-rows fence of %s is held: %s", names, e)
             raise GoRowsHeld(f"the Go-rows fence of {names} is held: {caller_text(e)}") from e
@@ -155,10 +158,17 @@ class CodeRepoBase:
 
     async def _passes(self, error: Exception) -> bool:
         """An insert failure the same insert may not meet later: a deadline (the fence's
-        own, the statement's, or the client's reconnect giving up), a server state that
-        clears by itself, or a failure that is not ClickHouse's own answer (a dropped
-        connection, a proxy's status) while ClickHouse does not answer a probe on this
-        client. While it answers, the request may be the cause."""
+        own or the statement's), a server state that clears by itself, or a failure that
+        is not ClickHouse's own answer (a dropped connection, the client's reconnect
+        giving up on one, a proxy's status) while ClickHouse does not answer a probe on
+        this client. While it answers, the request may be the cause."""
+        cause = error.__cause__
+        if (
+            isinstance(error, BackendUnavailableError)
+            and isinstance(cause, Exception)
+            and is_transient_network_error(cause)
+        ):
+            error = cause  # the client gave up on a dropped connection
         if isinstance(
             error, TimeoutError | BackendTimeoutError | BackendUnavailableError
         ) or is_passing_state(error):

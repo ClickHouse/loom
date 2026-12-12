@@ -141,6 +141,21 @@ async def test_a_failed_insert_leaves_the_fence_uncertain_only_while_its_send_ma
     assert ch.uncertain is uncertain
 
 
+@pytest.mark.asyncio
+async def test_an_insert_that_lands_on_its_retry_releases_the_fence(ch: _CH) -> None:
+    """The client's first attempt dropped and its retry landed: the rows are in, and a late
+    copy of the first carries the same rows and stamp, so the next batch need not wait."""
+
+    async def retried(table: str, rows: list[dict[str, Any]], **kw: Any) -> None:
+        rmt_carry.note_send("q0")  # dropped: no answer
+        rmt_carry.note_send("q1")
+        rmt_carry.note_ended("q1")
+
+    ch.insert = retried  # type: ignore[method-assign]
+    await CodeRepo(ch).insert_rows("code_files", [_row("a/x.go")])  # type: ignore[arg-type]
+    assert ch.uncertain is False
+
+
 _DEADLINE = BackendUnavailableError(
     "the fenced write exceeded its deadline; retry shortly",
     operation="leased_write",
@@ -149,6 +164,9 @@ _DEADLINE = BackendUnavailableError(
 
 
 _DROPPED = OperationalError("Network Error: peer closed")
+# `CHClient` reconnected once and the second attempt dropped too
+_GAVE_UP = BackendUnavailableError("ClickHouse is unavailable", operation="insert")
+_GAVE_UP.__cause__ = OperationalError("Network Error: connection reset by peer")
 _PROXY_503 = OperationalError("HTTP driver received HTTP status 503, server response: ")
 _PROXY_502 = DatabaseError("HTTP driver received HTTP status 502, server response: ")
 _PROXY_413 = DatabaseError("HTTP driver received HTTP status 413, server response: ")
@@ -165,6 +183,8 @@ _REFUSED = DatabaseError("Code: 53. DB::Exception: Type mismatch in column creat
         (DatabaseError("Code: 252. DB::Exception: Too many parts (300)."), True, True),
         (_DROPPED, False, True),
         (_DROPPED, True, False),
+        (_GAVE_UP, False, True),
+        (_GAVE_UP, True, False),
         (_PROXY_503, False, True),
         (_PROXY_502, False, True),
         (_PROXY_413, True, False),
@@ -177,6 +197,8 @@ _REFUSED = DatabaseError("Code: 53. DB::Exception: Type mismatch in column creat
         "merge-backlog",
         "dropped-no-answer",
         "dropped",
+        "reconnect-gave-up-no-answer",
+        "reconnect-gave-up",
         "proxy-503-no-answer",
         "proxy-502-no-answer",
         "proxy-status",
