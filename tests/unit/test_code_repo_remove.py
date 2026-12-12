@@ -245,7 +245,7 @@ async def test_a_removal_near_its_write_deadline_answers_504_before_the_registry
     remove = CodeRepoRemoveInput(org=ORG, namespace="code-widgets", confirm="code-widgets")
     write_deadline.start()
     clock.advance(write_deadline.DEADLINE_S - HANDOFF_BEFORE_DEADLINE_S)
-    with pytest.raises(RequestDeadlineError):
+    with pytest.raises(RequestDeadlineError, match="too close to the request's write deadline"):
         await admin.handle_code_repo_remove(remove)
     assert plane.registry_active and plane.sagas == [] and plane.inserted == []
     write_deadline.clear()

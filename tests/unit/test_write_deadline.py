@@ -451,7 +451,7 @@ def erasures(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
     async def nothing(*args: Any, **kwargs: Any) -> None:
         return None
 
-    async def steps(**kwargs: Any) -> None:
+    async def steps(*args: Any) -> None:
         seen["steps"].append("started")
         try:
             await asyncio.sleep(2)
@@ -603,7 +603,7 @@ async def test_a_hand_off_point_that_passes_during_the_receipt_does_not_stop_it(
 async def test_a_timeout_inside_the_saga_is_not_taken_for_the_hand_off(
     clock: ManualClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def steps(**kwargs: Any) -> Any:
+    async def steps(*args: Any) -> Any:
         raise TimeoutError("a statement")
 
     monkeypatch.setattr(saga, "_run_steps", steps)

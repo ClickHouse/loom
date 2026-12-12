@@ -348,18 +348,17 @@ async def run_erasure_detached(input: ErasureRequestInput) -> str:
 async def _reopen_checkpointed_steps(
     org: str,
     erasure_id: str,
-    completed: set[str],
+    previously_completed: set[str],
     residue: Mapping[str, Any] | str | None,
     census_scope_type: str,
-) -> None:
-    """Remove from `completed`, the checkpointed steps, the ones this run runs again, so
-    it keeps the ones the run skips. The census always runs again: a run that stopped
-    between it and the terminal row left no census on the ledger, so a resume that
-    skipped it would complete without one. A step that owns a table the last census
-    found rows in runs again, and under Postgres its mark in the ledger row is dropped
-    (`pg_ledger.unmark_steps`); `memory.refusals.delivered` runs again whenever
+) -> set[str]:
+    """The checkpointed steps a run of the saga skips. The census always runs again: a
+    run that stopped between it and the terminal row left no census on the ledger, so a
+    resume that skipped it would complete without one. A step that owns a table the last
+    census found rows in runs again, and under Postgres its mark in the ledger row is
+    dropped (`pg_ledger.unmark_steps`); `memory.refusals.delivered` runs again whenever
     `pg_memory.delete` does."""
-    completed.discard("verify.residue")
+    completed = set(previously_completed) - {"verify.residue"}
     reopened = erasure_census.steps_to_reopen(residue, census_scope_type) & completed
     if reopened:
         log.warning(
@@ -368,13 +367,14 @@ async def _reopen_checkpointed_steps(
             erasure_id,
             sorted(reopened),
         )
-        completed.difference_update(reopened)
+        completed -= reopened
         if pg.enabled() and reopened & PG_ONLY_STEPS:
             await erasure_pg_ledger.unmark_steps(org, erasure_id, sorted(reopened & PG_ONLY_STEPS))
     if "pg_memory.delete" not in completed:
         # Its rerun waits out the deliveries it removes again, and only the capture after it
         # finds what lands during that wait.
         completed.discard("memory.refusals.delivered")
+    return completed
 
 
 class MirrorMarkUnavailable(RuntimeError):
@@ -409,8 +409,13 @@ HANDOFF_BEFORE_DEADLINE_S = 60.0  # not a setting: a share of the fixed write de
 
 @dataclass
 class _Run:
-    """One run of the saga, as its steps leave it for its answer and terminal rows."""
+    """One run of the saga: its request, its ledger row, and what its steps leave for its
+    answer and terminal rows."""
 
+    input: ErasureRequestInput
+    row: RequestRow
+    erasure_id: str
+    requested_at: datetime
     purge: bool
     # The steps done: the checkpointed ones it does not run again, then each one it ends.
     completed: set[str]
@@ -448,67 +453,57 @@ async def run_saga(
     CLI command have no such deadline.
     """
     run = _Run(
+        input=input,
+        row=row,
+        erasure_id=erasure_id,
+        requested_at=requested_at,
         purge=applied_purge(input.scope_type, input.scope_value, bool(input.purge)),
         completed=set(previously_completed),
         scope_value=input.scope_value,
     )
     left = write_deadline.left_s()
     if left is not None and left <= HANDOFF_BEFORE_DEADLINE_S:
-        return _handed_off(erasure_id, requested_at, run)  # not started
+        return _handed_off(run)  # not started
     stop = asyncio.timeout(None if left is None else left - HANDOFF_BEFORE_DEADLINE_S)
     try:
         async with stop:
-            error = await _run_steps(
-                input=input,
-                row=row,
-                erasure_id=erasure_id,
-                requested_at=requested_at,
-                residue=residue,
-                run=run,
-            )
+            error = await _run_steps(run, residue)
     except TimeoutError:
         if not stop.expired():
             raise  # the saga's own, not the hand-off
-        return _handed_off(erasure_id, requested_at, run)
+        return _handed_off(run)
     if error is None:
-        return await _record_completed(input, row, erasure_id, requested_at, run)
+        return await _record_completed(run)
     if _held_by_another_run(error):
         log.info(
             "erasure %s: another run of the saga holds a claim; leaving the row to it", erasure_id
         )
-        return _in_progress(erasure_id, requested_at, run)
-    return await _record_failed(input, row, erasure_id, requested_at, run, error)
+        return _in_progress(run)
+    return await _record_failed(run, error)
 
 
-def _in_progress(erasure_id: str, requested_at: datetime, run: _Run) -> ErasureRequestOutput:
+def _in_progress(run: _Run) -> ErasureRequestOutput:
     return ErasureRequestOutput(
-        erasure_id=erasure_id,
+        erasure_id=run.erasure_id,
         status="in_progress",
         steps=[],
-        requested_at=requested_at,
+        requested_at=run.requested_at,
         purge=run.purge,
         steps_completed=sorted(run.completed),
     )
 
 
-def _handed_off(erasure_id: str, requested_at: datetime, run: _Run) -> ErasureRequestOutput:
+def _handed_off(run: _Run) -> ErasureRequestOutput:
     log.warning(
-        "erasure %s: stopped before its call's write deadline; left to recovery", erasure_id
+        "erasure %s: stopped before its call's write deadline; left to recovery", run.erasure_id
     )
-    return _in_progress(erasure_id, requested_at, run)
+    return _in_progress(run)
 
 
-async def _run_steps(
-    *,
-    input: ErasureRequestInput,
-    row: RequestRow,
-    erasure_id: str,
-    requested_at: datetime,
-    residue: Mapping[str, Any] | str | None,
-    run: _Run,
-) -> Exception | None:
+async def _run_steps(run: _Run, residue: Mapping[str, Any] | str | None) -> Exception | None:
     """`run_saga`'s steps, and the census after a step that failed: what a hand-off stops.
     Returns the failure that stopped the steps, None when they all ran."""
+    input, row, erasure_id = run.input, run.row, run.erasure_id
     await pg.verify_deployment()  # a resumed saga too: refused before any step writes
     if pg.enabled():
         # A saga a process of the previous build registered has no Postgres ledger row,
@@ -516,12 +511,15 @@ async def _run_steps(
         await erasure_pg_ledger.record(row)
     # What the census tail counts if a step fails before `verify.residue`.
     census_scope_type = "user_id" if input.scope_type == "user_id" else "namespace"
-    await _reopen_checkpointed_steps(
+    run.completed = await _reopen_checkpointed_steps(
         input.org, erasure_id, run.completed, residue, census_scope_type
     )
     # The saga id names every mutation this run submits,
     # so a resumed step finds its own pending mutation instead of adding one.
-    with erasure_mutations.saga_scope(erasure_id), erasure_mutations.recorded_scope(requested_at):
+    with (
+        erasure_mutations.saga_scope(erasure_id),
+        erasure_mutations.recorded_scope(run.requested_at),
+    ):
         try:
             if input.scope_type == "user_id":
                 # A user's erasure purges when asked: the rows leave the parts, not just
@@ -600,15 +598,9 @@ async def _run_steps(
     return None
 
 
-async def _record_failed(
-    input: ErasureRequestInput,
-    row: RequestRow,
-    erasure_id: str,
-    requested_at: datetime,
-    run: _Run,
-    error: Exception,
-) -> ErasureRequestOutput:
+async def _record_failed(run: _Run, error: Exception) -> ErasureRequestOutput:
     """The failed row and audit row of a run whose steps `error` stopped."""
+    input, row, erasure_id = run.input, run.row, run.erasure_id
     # What the requester reads: the step and `caller_text` of the cause; a failure outside
     # a step (a checkpoint's insert) is its `caller_text` alone. The text is in the log.
     reason = str(error) if isinstance(error, ErasureStepError) else caller_text(error)
@@ -646,7 +638,7 @@ async def _record_failed(
         erasure_id=erasure_id,
         status="failed",
         steps=run.steps,
-        requested_at=requested_at,
+        requested_at=run.requested_at,
         completed_at=completed_at,
         residue_count=int(run.verify.get("count") or 0),
         residue={t: n for t, n in (run.verify.get("per_table") or {}).items() if n},
@@ -658,15 +650,10 @@ async def _record_failed(
     )
 
 
-async def _record_completed(
-    input: ErasureRequestInput,
-    row: RequestRow,
-    erasure_id: str,
-    requested_at: datetime,
-    run: _Run,
-) -> ErasureRequestOutput:
+async def _record_completed(run: _Run) -> ErasureRequestOutput:
     """The terminal rows of a run whose steps all ran: the webhook event, the completed
     row, the Postgres ledger row and the audit receipt."""
+    input, row, erasure_id = run.input, run.row, run.erasure_id
     # After the census and before the checkpoint: a crash in between reopens the saga,
     # which announces again under the same event id. The event names the erasure only,
     # never the user or a key.
@@ -692,7 +679,7 @@ async def _record_completed(
         erasure_id=erasure_id,
         status="completed",
         steps=run.steps,
-        requested_at=requested_at,
+        requested_at=run.requested_at,
         completed_at=completed_at,
         residue_count=int(run.verify.get("count") or 0),
         residue={},

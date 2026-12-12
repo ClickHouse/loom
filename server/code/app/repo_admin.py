@@ -53,6 +53,7 @@ from server.core.errors import (
     GrantBusyError,
     LoomServerError,
     RepoQuotaError,
+    RequestDeadlineError,
     ValidationError,
     caller_text,
 )
@@ -630,7 +631,9 @@ async def handle_code_repo_remove(input: CodeRepoRemoveInput) -> CodeRepoRemoveO
         # delete and the purge's registration after it start with a minute in hand.
         left = write_deadline.left_s()
         if left is not None and left <= HANDOFF_BEFORE_DEADLINE_S:
-            raise write_deadline.refusal("the repository's retirement")
+            raise RequestDeadlineError(
+                "too close to the request's write deadline to retire the repository; retry it"
+            )
         registry_off = await retire.deactivate_registry_row(ch, input.org, input.namespace)
     await reg.refresh_db_repos(force=True)
     from server.identity.app.namespace import handle_namespace_delete
