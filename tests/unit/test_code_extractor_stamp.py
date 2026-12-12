@@ -109,10 +109,15 @@ NON_EXTRACTOR_MODULES: dict[str, str] = {
         "module outside the stamp like lang_ruby.py; rows arrive by `loom code backfill "
         "--languages kotlin --embed`"
     ),
+    "lang_swift.py": (
+        "Swift types, protocols, extensions, members, call sites, constructions and "
+        "inheritance clauses — a lane module outside the stamp like lang_csharp.py; rows "
+        "arrive by `loom code backfill --languages swift --embed`"
+    ),
     "lane_tree.py": (
         "the iterative walk the grammar lanes outside the stamp share (lang_csharp.py, "
-        "lang_kotlin.py): declarations, reference sites and include specifiers; its rows "
-        "arrive with its lanes' backfills"
+        "lang_kotlin.py, lang_swift.py): declarations, reference sites and include "
+        "specifiers; its rows arrive with its lanes' backfills"
     ),
     "lang_lua.py": (
         "lua functions, call sites and require candidates — a lane module outside the "

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // A plugin-only client's status check. No Loom checkout, Python or SDK needed.
-import { readdirSync, statSync } from "node:fs";
+import { readFileSync, readdirSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -25,6 +25,7 @@ import {
   tokenLookup,
   unknownRecallValue,
 } from "../lib/loom-client.mjs";
+import { untrustedHooks } from "../lib/hook-trust.mjs";
 import { EndpointError } from "../lib/mcp-endpoint.mjs";
 import {
   entryIsFixed,
@@ -100,6 +101,9 @@ export async function clientStatus({
   // The checkout's last saved repository rules sync (`lastSyncOutcome`), where
   // the memory plane runs; unset elsewhere.
   instructionsSync,
+  // Under Codex, whether it runs every wired hook (`untrustedHooks`): an
+  // untrusted prompt hook never applies a `loom:` switch. Unset elsewhere.
+  trust = null,
   fetchImpl,
   now = Date.now(),
   tempDirectory = tmpdir(),
@@ -200,6 +204,7 @@ export async function clientStatus({
     if (state === "current") add("instructions", "PASS", `${file} holds the Loom instruction block${rule}`);
     else add("instructions", "WARN", missingBlockMessage(instructions));
   }
+  if (trust) add("hooks", trust.grade, trust.detail);
   // Why a prompt here gets code pointers or does not, with the facts by name
   // in the result's `pointers`. It asks the server only after the server,
   // the token and its acceptance passed: a rejected token's lookup would read
@@ -276,6 +281,13 @@ if (process.env.LOOM_HOOK_NO_MAIN !== "1") {
         root,
         serverUrl: asked.serverUrl,
       },
+      // Under Codex, a Loom hook it has not run since its neighbours did.
+      trust: fixed
+        ? untrustedHooks({
+            client: "codex",
+            wiring: JSON.parse(readFileSync(new URL("../hooks/hooks.json", import.meta.url), "utf8")),
+          })
+        : null,
       // The option reaches hooks alone: the one the last SessionStart saved
       // stands in for it, below the variable as for the hooks. Code mode has
       // no recall for the setting to turn off.

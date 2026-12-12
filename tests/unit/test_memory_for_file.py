@@ -17,6 +17,7 @@ import pytest
 from server.memory.api.models_for_file import MemoryForFileInput
 from server.memory.app import for_file as mff
 from server.memory.domain import code_change, served_label
+from server.memory.domain.fact_scope import ServeLine
 
 
 class _CH:
@@ -262,7 +263,7 @@ async def test_a_hot_files_links_are_bound_in_slices_and_the_best_of_all_are_kep
         return linked
 
     task = asyncio.ensure_future(links())
-    rows = await mff._rows_for(request, "ns", "src/a.cpp", [], task)
+    rows = await mff._rows_for(request, "ns", "src/a.cpp", [], task, line=ServeLine())
     assert file_scans == 1  # the files match runs once, not once per slice
     assert len(bound) > 1 and sorted(m for part in bound for m in part) == sorted(linked)
     assert [r["memory_key"] for r in rows] == ["named", f"k{len(bound)}", f"k{len(bound) - 1}"]
@@ -1820,7 +1821,7 @@ async def test_a_failed_extra_namespace_read_is_dropped_and_named(
     monkeypatch.setattr(mff, "_rows_for", rows_for)
     request = MemoryForFileInput(org="o", namespace="ns", path="src/a.cpp")
     with degradations.unit():
-        rows, skipped, _dropped = await mff._merged_rows(request, "src/a.cpp")
+        rows, skipped, _dropped = await mff._merged_rows(request, "src/a.cpp", line=ServeLine())
         assert degradations.current() == [
             "memory.for_file: other_namespaces_dropped (TimeoutError)"
         ]
