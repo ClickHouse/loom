@@ -140,7 +140,9 @@ async def test_the_undeclared_edge_drop_deletes_by_parameters_only(monkeypatch) 
     await edge_links._drop_links_of(
         scope, {_ROW: {"alice", "bob"}}, {_ROW: 1}, ch=ch, op="memory.set"
     )
-    assert ch.executed and all("DELETE FROM" in sql for sql in ch.executed)
+    assert ch.executed and all(
+        "ALTER TABLE loom.entity_edge_rows DELETE" in sql for sql in ch.executed
+    )
     assert not [sql for sql in ch.executed if "SELECT" in sql]
 
 

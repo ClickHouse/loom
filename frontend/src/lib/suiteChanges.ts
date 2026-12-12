@@ -239,13 +239,11 @@ export function caseErrors(c: SuiteCase, others: readonly string[]): CaseErrors 
   return errors;
 }
 
-/** What a suite holds where a document to send leaves it out: its document selection and
- *  its requirement. */
-export type Held = Pick<SuiteDocument, "source_uris" | "source_uri_prefixes" | "required">;
+/** What a suite holds where a document to send leaves it out: its document selection. */
+export type Held = Pick<SuiteDocument, "source_uris" | "source_uri_prefixes">;
 
 /** Why a document cannot be published as it stands, or null. `held` is the suite the
- *  document is published on: it keeps the document lists and the requirement `doc` leaves
- *  out. */
+ *  document is published on: it keeps the document lists `doc` leaves out. */
 export function documentProblem(doc: SuiteDocument, held: Held = {}): string | null {
   const documents = doc.source_uris ?? held.source_uris ?? [];
   const documentPrefixes = doc.source_uri_prefixes ?? held.source_uri_prefixes ?? [];
@@ -258,8 +256,6 @@ export function documentProblem(doc: SuiteDocument, held: Held = {}): string | n
     return `A suite covers at most ${fmtInt(LIMITS.documentPrefixes)} document address prefixes.`;
   if (doc.cases.length > LIMITS.cases) return `A suite holds at most ${fmtInt(LIMITS.cases)} cases.`;
   const selected = documents.length + documentPrefixes.length > 0;
-  if (selected && (doc.required ?? held.required ?? false))
-    return "A required suite cannot select documents: turn the requirement off or remove the documents.";
   const covers = selected || doc.memory_keys.length + doc.memory_key_prefixes.length > 0;
   return covers && doc.cases.length === 0 ? "A suite that covers a key or a document holds at least one case." : null;
 }

@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 229 tables + 6 views + 21 materialized views.
+-- Counts: 230 tables + 6 views + 21 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (229)
+-- Tables (230)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -1493,7 +1493,8 @@ CREATE TABLE IF NOT EXISTS loom.conversation_embeddings
     `run_id` String DEFAULT '-',
     `tombstoned_at` Nullable(DateTime) DEFAULT NULL,
     `is_saved` Bool DEFAULT false,
-    `saved_at` Nullable(DateTime64(3, 'UTC')) DEFAULT if(is_saved, ts, NULL)
+    `saved_at` Nullable(DateTime64(3, 'UTC')) DEFAULT if(is_saved, ts, NULL),
+    `writer` LowCardinality(String) DEFAULT ''
 )
 ENGINE = ReplacingMergeTree(ts)
 PARTITION BY toYYYYMM(ts)
@@ -1541,7 +1542,8 @@ CREATE TABLE IF NOT EXISTS loom.conversations
     `saved_at` Nullable(DateTime64(3, 'UTC')) DEFAULT if(is_saved, ts, NULL),
     `retention_days` UInt16 DEFAULT 0,
     `org_retention_days` UInt16 DEFAULT 0,
-    `warm_days` UInt16 DEFAULT 0
+    `warm_days` UInt16 DEFAULT 0,
+    `writer` LowCardinality(String) DEFAULT ''
 )
 ENGINE = MergeTree
 PARTITION BY toYYYYMM(ts)
@@ -3271,7 +3273,8 @@ CREATE TABLE IF NOT EXISTS loom.memory_evidence
     `observed_at` DateTime DEFAULT now(),
     `created_at` DateTime DEFAULT now(),
     `metadata` String DEFAULT '{}',
-    `tombstoned_at` Nullable(DateTime) DEFAULT NULL
+    `tombstoned_at` Nullable(DateTime) DEFAULT NULL,
+    `writer` LowCardinality(String) DEFAULT ''
 )
 ENGINE = ReplacingMergeTree(created_at)
 PARTITION BY toYYYYMM(created_at)
@@ -3350,6 +3353,33 @@ PARTITION BY toYYYYMM(enqueued_at)
 ORDER BY (org, namespace, agent, user_id, session_id, queue_id)
 TTL enqueued_at + toIntervalDay(30)
 SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
+
+-- loom.memory_instruction_refs
+CREATE TABLE IF NOT EXISTS loom.memory_instruction_refs
+(
+    `org` LowCardinality(String),
+    `repo_id` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `memory_id` UUID,
+    `agent` LowCardinality(String) DEFAULT '',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `memory_key` String DEFAULT '',
+    `repo_name` String DEFAULT '',
+    `path` String DEFAULT '',
+    `content_sha8` String DEFAULT '',
+    `state` Enum8('present' = 1, 'declined' = 2, 'kept' = 3, 'synced' = 4),
+    `declined_sha8` String DEFAULT '',
+    `loaded_by` Array(LowCardinality(String)) DEFAULT [],
+    `commit` String DEFAULT '',
+    `committed_at` UInt32 DEFAULT 0,
+    `version` UInt64,
+    `observed_at` DateTime64(3) DEFAULT now64(3),
+    INDEX idx_memory_instruction_refs_memory_id memory_id TYPE bloom_filter GRANULARITY 1
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, repo_id, namespace, memory_id)
+SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
 
 -- loom.memory_projection_failures
 CREATE TABLE IF NOT EXISTS loom.memory_projection_failures
@@ -4107,7 +4137,8 @@ CREATE TABLE IF NOT EXISTS loom.namespaces
     `retention_lengthened_at` DateTime64(3) DEFAULT 0,
     `captured_conflict_policy` LowCardinality(String) DEFAULT 'manual_review',
     `captured_conflict_confidence` Float64 DEFAULT 0.98,
-    `review_policy` LowCardinality(String) DEFAULT ''
+    `review_policy` LowCardinality(String) DEFAULT '',
+    `conversation_logging_set_at` UInt64 DEFAULT 0
 )
 ENGINE = ReplacingMergeTree(updated_at)
 PARTITION BY org
