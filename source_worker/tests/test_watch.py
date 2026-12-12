@@ -669,6 +669,8 @@ async def test_a_keep_alive_gives_a_slow_session_one_period(
     await first
     assert worker.upstream.subscriptions == [*sent, "-" + _A]
     assert worker.upstream.count("ping") == 2 and worker.clients[0].failure is None
+    # The withdrawal that was left and the pings are not held to the short period.
+    monkeypatch.setattr("loom_source_worker.watch._KEEPALIVE_SECONDS", 30)
     await worker.watches.keepalive()
     assert worker.upstream.subscriptions == [*sent, "-" + _A, "-" + _B]
     assert worker.upstream.count("ping") == 4
