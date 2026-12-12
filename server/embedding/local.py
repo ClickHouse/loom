@@ -20,6 +20,7 @@ from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
 from typing import ClassVar, Protocol
 
+from server.core import request_work
 from server.embedding import local_models
 from server.embedding._cache import cached_embed
 from server.settings.catalog import DEFAULT_LOCAL_EMBEDDING_MODEL, LOCAL_EMBEDDING_MODELS
@@ -166,22 +167,24 @@ class LocalEmbedder:
         live = [i for i, t in enumerate(texts) if t and t.strip()]
         if not live:
             return out
-        await self._ensure_loaded()
-        embedder = self._embedder
-        assert embedder is not None  # _ensure_loaded set it or raised
+        # The model's time, its first load included, is the request's provider wait.
+        with request_work.provider_wait():
+            await self._ensure_loaded()
+            embedder = self._embedder
+            assert embedder is not None  # _ensure_loaded set it or raised
 
-        def _run(part: list[int], batch_size: int) -> None:
-            vectors = embedder.embed([texts[i] for i in part], batch_size=batch_size)
-            for i, v in zip(part, vectors, strict=True):
-                vec = v.tolist()
-                # fastembed models are mostly unit-norm already; make it certain.
-                n = math.sqrt(sum(x * x for x in vec)) or 1.0
-                out[i] = [x / n for x in vec]
+            def _run(part: list[int], batch_size: int) -> None:
+                vectors = embedder.embed([texts[i] for i in part], batch_size=batch_size)
+                for i, v in zip(part, vectors, strict=True):
+                    vec = v.tolist()
+                    # fastembed models are mostly unit-norm already; make it certain.
+                    n = math.sqrt(sum(x * x for x in vec)) or 1.0
+                    out[i] = [x / n for x in vec]
 
-        streams = self._streams
-        if streams is None:
-            await asyncio.to_thread(_run, live, settings.local_embedding_batch_size)
-        else:
-            loop = asyncio.get_running_loop()
-            await asyncio.gather(*(loop.run_in_executor(streams, _run, [i], 1) for i in live))
+            streams = self._streams
+            if streams is None:
+                await asyncio.to_thread(_run, live, settings.local_embedding_batch_size)
+            else:
+                loop = asyncio.get_running_loop()
+                await asyncio.gather(*(loop.run_in_executor(streams, _run, [i], 1) for i in live))
         return out

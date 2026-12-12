@@ -292,21 +292,27 @@ Each request row also carries its service-level columns:
   read-only, else `read`.
 - `status_class`: `ok`; `client` for a 4xx refusal or a retried idempotency key still
   running; `server` otherwise.
-- `budget_ms`: the latency budget the request was held to, its gates' own waits added (see
-  below). A budget of 0 (an override that forces violations) makes every successful request
-  slow.
+- `budget_ms`: the `latency_ms` the request was allowed: its latency budget plus its gates'
+  own waits and its provider waits (see below), so `latency_ms > budget_ms` exactly when its
+  Loom time is over budget. A budget of 0 (an override that forces violations) makes every
+  successful request slow.
 
-A request's `latency_ms`, which its budget and its `budget.violated` row are judged on, runs
-from the outermost ASGI layer, where the server first holds the request, to the handler's
-return: middleware, the body read, the gates and the handler all count. A gate's wait that
-depends on the caller or the namespace rather than on the op is added to its `budget_ms` as
-well, so it does not count against the op: the MCP rate tier's retry sleep, the
-restricted-access audit row, the first-write namespace registration, the history policy's
-reads and, for a call that sends an idempotency key, the claim and the replay read. In an
-MCP batch the first `tools/call` or `prompts/get` entry carries the time before the batch,
-and each later one is timed from the end of the one before it. A refusal before the handler
-is recorded at 0 ms. The wait before the outermost layer, while the event loop is busy, is
-`loom.event_loop.lag_ms`.
+A request's `latency_ms` is its end-to-end time: it runs from the outermost ASGI layer,
+where the server first holds the request, to the handler's return, and middleware, the body
+read, the gates and the handler all count. Its budget judges its Loom time: `latency_ms`
+less its waits on model providers (embedders, LLMs, rerankers and a namespace's classifier):
+the time at least one of its model calls was in flight, so calls that overlap count once.
+The ledger row carries that wait as `out_provider_wait_ms`, absent when the request made no
+model call. A gate's wait that depends on the caller or the namespace rather than on the op
+is added to its budget, so it does not count against the op: the MCP rate tier's retry
+sleep, the restricted-access audit row, the first-write namespace registration, the history
+policy's reads and, for a call that sends an idempotency key, the claim and the replay read.
+A `budget.violated` row carries the request's end-to-end `elapsed_ms`, its Loom time
+`loom_ms`, the `budget_ms` its Loom time was judged by (its gates' waits added) and
+`overage_ratio`, `loom_ms / budget_ms`. In an MCP batch the first `tools/call` or
+`prompts/get` entry carries the time before the batch, and each later one is timed from the
+end of the one before it. A refusal before the handler is recorded at 0 ms. The wait before
+the outermost layer, while the event loop is busy, is `loom.event_loop.lag_ms`.
 
 A call that names no org or namespace is recorded under the ones the gate admitted it
 against (a code op's default is the deployment's code namespace), so the row is that
@@ -349,24 +355,23 @@ Refusals before a call is admitted:
 
 A refreshable materialized view folds the ledger into `loom_telemetry.sli_minute` once a
 minute (requests, server and client errors, rate-limited requests, which are among the
-client errors, over-budget successes, latency quantiles, kept 400 days; latency is the
-request's `latency_ms`, the time the budgets are set against, the gates included), for SLO
-dashboards and alert rules to read without scanning the ledger. It resumes from when
-ClickHouse took each row (`ingested_at`), not from the row's `ts`, so a row whose flush
-was delayed is still counted once, in the minute of its `ts`; a row is folded at least 70
-seconds (up to about 130) after ClickHouse took it, which leaves its insert that long to
-commit. A refresh writes one part, so a failed refresh leaves nothing for its retry to
-fold twice or skip. A ledger part that commits more than 70 seconds after ClickHouse
-stamped its rows is never folded; `loom.sli.rollup_missed_rows` counts such rows over the
-last day, and refolding the rollup ([ClickHouse](../../architecture/clickhouse.md))
-recovers them. Rows with no SLO class (the `/v1/me/*` routes, and MCP calls that name no
-registered op, such as `initialize`) are left out. A minute can arrive as several rows
-until they merge, so a reader groups by its keys with `sum()` for the counts and
-`quantilesTDigestMerge(0.5, 0.95, 0.99)(latency)` for the latencies. Each refresh also
-writes a row with every key empty and every count 0, where the next refresh resumes: a
-reader filters `slo_class != ''`. To leave out test traffic, filter `traffic_class NOT IN
-('bench', 'background')`: a refusal recorded before the call is classified has an empty
-class.
+client errors, successes whose Loom time was over budget, latency quantiles of the
+end-to-end `latency_ms`, kept 400 days), for SLO dashboards and alert rules to read without
+scanning the ledger. It resumes from when ClickHouse took each row (`ingested_at`), not from
+the row's `ts`, so a row whose flush was delayed is still counted once, in the minute of its
+`ts`; a row is folded at least 70 seconds (up to about 130) after ClickHouse took it, which
+leaves its insert that long to commit. A refresh writes one part, so a failed refresh leaves
+nothing for its retry to fold twice or skip. A ledger part that commits more than 70 seconds
+after ClickHouse stamped its rows is never folded; `loom.sli.rollup_missed_rows` counts such
+rows over the last day, and refolding the rollup
+([ClickHouse](../../architecture/clickhouse.md)) recovers them. Rows with no SLO class (the
+`/v1/me/*` routes, and MCP calls that name no registered op, such as `initialize`) are left
+out. A minute can arrive as several rows until they merge, so a reader groups by its keys
+with `sum()` for the counts and `quantilesTDigestMerge(0.5, 0.95, 0.99)(latency)` for the
+latencies. Each refresh also writes a row with every key empty and every count 0, where the
+next refresh resumes: a reader filters `slo_class != ''`. To leave out test traffic, filter
+`traffic_class NOT IN ('bench', 'background')`: a refusal recorded before the call is
+classified has an empty class.
 
 The emitter is batched and never fails a request; a crash can lose the unflushed queue.
 
