@@ -1026,25 +1026,31 @@ The study spends real provider money and runs for days, so each paid stage needs
 owner's yes; its numbers are internal and never go to [results](./results.md). The host
 needs Docker and the Harbor launcher's setup
 ([example](../../examples/software_factory/README.md)). The study needs a profile with a
-conventions file. The flask profile gets
-`examples/software_factory/evals/flask/conventions.json` with its eight-task change;
-until then `corrections plan` and the launch refuse flask like any profile without one,
-before Docker, with `launch: evals/<eval>/conventions.json not found; the corrections
-study needs a profile with conventions (flask has one)`. The corrections decision rows
+conventions file. Only flask has one
+([its conventions](../../examples/software_factory/evals/flask/README.md#conventions));
+`corrections plan` and the launch refuse any other profile before Docker with
+`launch: evals/<eval>/conventions.json not found; the corrections study needs a
+profile with conventions (flask has one)`. The corrections decision rows
 need two repositories. Until a second profile exists the study is descriptive: it
 informs no default, and `corrections report` prints `single repository: descriptive
 only; a second repository profile is needed before any decision row` in place of the
 decision rows.
 
-1. Print the pilot's attempts and spend:
+1. Print the pilot's attempts and spend. With the suite lock's pinned dataset, the plan
+   also reads the reference patches and prints each convention's applicable tasks and
+   the exact qualification attempts; it refuses a replacement pair they cannot test:
 
    ```bash
+   curl -L -o tasks.parquet https://huggingface.co/datasets/princeton-nlp/SWE-bench/resolve/e48e2bd1e9fecd5bbd641e9414ac59da9f2e69f6/data/test-00000-of-00001.parquet
    PYTHONPATH=$PWD .venv/bin/python -m examples.software_factory.harbor.corrections plan \
-     --eval flask --repeats 1 --max-spend-usd 300
+     --eval flask --repeats 1 --max-spend-usd 300 --dataset tasks.parquet
    ```
 
-2. Run qualification and one series per arm. The launch prints the failure rate per
-   arm and the relaunch command:
+2. Run qualification and one series per arm. Qualification prints each dropped
+   convention with its reason and `replacement pairs qualified: <n>`. Every flask
+   convention is in a pair, so for flask n = 0 means nothing qualified and the launch
+   stops at qualify with `qualify: no convention qualified`. The launch prints the
+   failure rate per arm and the relaunch command:
 
    ```bash
    ANTHROPIC_API_KEY=… python3 -m examples.software_factory run --eval flask \
