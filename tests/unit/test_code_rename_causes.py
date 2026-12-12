@@ -79,6 +79,14 @@ def test_next_steps_name_each_cause_once_in_first_seen_order() -> None:
     assert next_steps([], new="x", lang="python") == {}
 
 
+def test_next_steps_quote_the_new_name_as_given() -> None:
+    steps = next_steps(["not_an_identifier"], new="a<language>b", lang="python")
+
+    assert steps == {
+        "not_an_identifier": "a<language>b is not a Python identifier; choose one that is."
+    }
+
+
 def _strings(node: ast.AST) -> set[str]:
     """The string constants an expression spells out as values: itself, the members of a
     literal collection, either side of `|`, either branch of a conditional."""

@@ -2,8 +2,9 @@
 
 `lang` is a grammar name: "python" reads Python's rules; "typescript", "tsx" and
 "javascript" read JavaScript's, with TypeScript's type-name rules for the TS grammars.
-The scan is lexical and not string-aware: it serves the files a rename plan does not
-parse, and the tree-sitter pass in `server/code/domain/rename/` classifies the rest.
+The scan is lexical and not string-aware: `identifier_columns` serves the files a rename
+plan does not parse, and `word_starts` is also the lexical find whose matches the
+tree-sitter pass in `server/code/domain/rename/` classifies.
 """
 
 from __future__ import annotations
@@ -40,7 +41,7 @@ def _js_identifier(name: str) -> bool:
     """Unicode ID_Start then ID_Continue, as near as Python's `isidentifier` reads them:
     `$` is a letter, and ZWNJ and ZWJ continue a name."""
     head, rest = name[:1], name[1:]
-    tail = "_" + rest.replace("$", "_").replace("\u200c", "").replace("\u200d", "")
+    tail = "_" + "".join(c for c in rest if c not in _JOINERS).replace("$", "_")
     return (head in ("$", "_") or head.isidentifier()) and tail.isidentifier()
 
 

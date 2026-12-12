@@ -142,6 +142,8 @@ def _corrupt(path: tuple[Any, ...], value: Any) -> dict[str, Any]:
         (("v",), 3),
         (("c",), "dynamic_dispatch"),  # a string is not a list of causes
         (("c", 0), None),
+        (("c", 0), "new_cause"),  # a cause this build has no next step for
+        (("c", 1), "crlf_file"),  # a reply cause is never stored
         (("t",), ["only", "three", "fields"]),
         (("t", 5), 1),
         (("f", 0, 3), "120"),
@@ -153,13 +155,16 @@ def _corrupt(path: tuple[Any, ...], value: Any) -> dict[str, Any]:
         (("f", 0), ["app/use.py", "1" * 40]),
         (("r",), {"0": "Account"}),
         (("u", 0), ["app/run.py:2:x.save()"]),
+        (("u", 0, 1), "new_cause"),
         (("uc",), 1.0),
         (("k",), [["id", "a.py:3", "a::save"]]),
         (("e",), None),
     ],
 )
 def test_a_payload_it_did_not_write_is_a_value_error(path: tuple[Any, ...], value: Any) -> None:
-    with pytest.raises(ValueError, match="not a rename plan payload|expected|edits of|unpack"):
+    with pytest.raises(
+        ValueError, match="not a rename plan payload|expected|edits of|unpack|unknown cause"
+    ):
         Plan.from_payload(_corrupt(path, value))
 
 

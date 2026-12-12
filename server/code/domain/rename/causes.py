@@ -162,6 +162,6 @@ def next_steps(causes: Iterable[str], *, new: str, lang: str) -> dict[str, str]:
     """cause -> its step, once per cause, in first-seen order."""
     language = _LANGUAGE_NAMES.get(lang, lang)
     return {
-        c: NEXT_STEP[c].replace("<new>", new).replace("<language>", language)
+        c: NEXT_STEP[c].replace("<language>", language).replace("<new>", new)
         for c in dict.fromkeys(causes)
     }

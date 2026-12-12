@@ -17,7 +17,7 @@ from server.code.domain.rename.plan import Edit, TargetInfo
 
 # Applies a diff piped to it from any directory of the checkout.
 APPLY_LINE = 'git -C "$(git rev-parse --show-toplevel)" apply --3way'
-CONTEXT = 3  # lines around a change, as `git diff -U3`; two hunks this close merge
+CONTEXT = 3  # lines around a change, as `git diff -U3`
 _NO_NEWLINE = b"\\ No newline at end of file\n"
 # git's C quoting of a path (quote.c): a letter escape where C has one, else octal.
 _C_QUOTE = {i: f"\\{i:03o}" for i in (*range(0x20), 0x7F)} | {

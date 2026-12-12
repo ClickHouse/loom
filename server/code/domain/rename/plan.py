@@ -9,6 +9,11 @@ from collections.abc import Mapping
 from dataclasses import astuple, dataclass, field
 from typing import Any
 
+from server.code.domain.rename.causes import PLAN_CAUSES, REFUSAL_CAUSES, SITE_CAUSES
+
+# A cause a stored plan can carry; a reply cause is set per page and never stored.
+_STORED_CAUSES = SITE_CAUSES | PLAN_CAUSES | REFUSAL_CAUSES
+
 # (line, start_col, end_col, replacement): a 1-based line and byte columns of the old name.
 Edit = tuple[int, int, int, str]
 
@@ -90,14 +95,14 @@ class Plan:
 
     @classmethod
     def from_payload(cls, d: Mapping[str, Any]) -> Plan:
-        """The plan `to_payload` wrote; ValueError for anything else, which a cache
-        treats as a miss."""
+        """The plan `to_payload` wrote, with causes this build knows; ValueError for any
+        other shape or cause, which a cache treats as a miss."""
         try:
             reps = _strs(d["r"])
             target = d["t"]
             return cls(
                 verdict=_value(d["v"], str),
-                causes=_strs(d["c"]),
+                causes=tuple(map(_cause, _strs(d["c"]))),
                 as_of=_value(d["a"], str),
                 target=None if target is None else TargetInfo(*_strs(target)),
                 files=tuple(_file_plan(row, reps) for row in _list(d["f"])),
@@ -131,9 +136,17 @@ def _strs(v: object) -> tuple[str, ...]:
     return tuple(_value(x, str) for x in _list(v))
 
 
+def _cause(cause: str) -> str:
+    """A cause this build has a next step for. Builds N-1 and N share the cache, so a row
+    with a cause only the other build knows is a miss here, not a KeyError in a reply."""
+    if cause not in _STORED_CAUSES:
+        raise ValueError(f"unknown cause {cause!r}")
+    return cause
+
+
 def _site(v: object) -> tuple[str, str]:
     site, cause = _strs(v)
-    return site, cause
+    return site, _cause(cause)
 
 
 def _candidate(v: object) -> tuple[str, str, str, str]:
