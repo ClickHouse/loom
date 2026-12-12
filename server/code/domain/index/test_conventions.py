@@ -49,7 +49,7 @@ def _segments(path: str) -> list[str]:
 
 def is_test_unit_path(path: str) -> bool:
     """Whether `path` holds test units under the conventions of Go, Python,
-    TypeScript / JavaScript, Java / Kotlin, C#, Swift, Rust, C / C++, Ruby, bats, or
+    TypeScript / JavaScript, Java / Kotlin, C#, Swift, PHP, Rust, C / C++, Ruby, bats, or
     the ClickHouse test trees (`coverage_claim.is_test_file`)."""
     p = path.strip().lstrip("./")
     if not p or p.endswith(".pb.go"):
@@ -89,6 +89,8 @@ def is_test_unit_path(path: str) -> bool:
         # project's `NotesTests/…`
         stem = base.rpartition(".")[0]
         return stem.endswith(("Test", "Tests")) or any(d.endswith("Tests") for d in dirs)
+    if base.endswith(".php"):
+        return base.endswith("Test.php") or "tests" in dirs  # PHPUnit's `tests/…Test.php`
     if base.endswith(".rs"):
         return base.endswith("_test.rs") or "tests" in dirs
     if base.endswith((".cc", ".cpp", ".cxx", ".c")):

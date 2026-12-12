@@ -182,6 +182,19 @@ LANES: tuple[Lane, ...] = (
         "sections, cross-document links, backticked references to the TLA+ spec's names, "
         "and fenced code whose names are not references",
     ),
+    Lane(
+        "php/",
+        "php",
+        "a shop: an abstract base model, a trait, an enum with a method, an interface, a "
+        "class extending the base and using the trait, a function declared behind "
+        "`function_exists`, calls bound within the file and across it, `new` and static "
+        "calls, `use` and `require_once __DIR__` includes resolved to files, a script's "
+        "top-level calls bound from the file, and a template's PHP blocks in HTML",
+        limits="names bind as written, though PHP resolves function and class names "
+        "whatever their case; a `use` resolves by guessing PSR-4's path, without the "
+        "autoload map; the Laravel route registrations and Symfony route attributes derive "
+        "no facet",
+    ),
     Lane("prisma/", "prisma", "models, relations, an enum and attributes of the vendored schema"),
     Lane("proto/", "proto", "a package, an import, messages, an enum, a service and its RPCs"),
     Lane(

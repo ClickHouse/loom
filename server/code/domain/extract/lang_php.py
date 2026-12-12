@@ -1,0 +1,349 @@
+"""PHP: classes, interfaces, traits, enums, functions and methods, calls, `new`, `extends`,
+`implements` and trait `use` as inherits, and `use` / `require` as includes.
+
+Chunks and edges come from `lane_units`, not the stamped chunker and edge walker, so the
+lane moves no stamp: a namespace gains its PHP rows by `loom code backfill --languages
+php --embed`. The grammar is the HTML-aware one: the text around `<?php` blocks is read as
+no code, and lines keep their place in the file. A namespace does not enter a qualified
+name, which the file's dotted scope already keeps apart from another file's. PHP resolves
+function and class names whatever their case; the lane binds them as written.
+"""
+
+from __future__ import annotations
+
+import functools
+import posixpath
+from typing import Any
+
+from server.code.domain.extract import bounded_parse
+from server.code.domain.extract.lane_tree import (
+    KIND_FUNCTION,
+    SITE_BARE,
+    SITE_CALL,
+    SITE_HERITAGE,
+    SITE_NEW,
+    SKIP,
+    Frame,
+    LaneWalk,
+    Skip,
+    squash,
+)
+from server.code.domain.extract.lane_units import (
+    OwnedSite,
+    SiteRule,
+    ancestor_candidates,
+    ancestor_dirs,
+)
+from server.code.domain.extract.treesitter import ParsedFile
+
+LANG_PHP = "php"
+
+KIND_CLASS = "class"
+KIND_INTERFACE = "interface"
+KIND_TRAIT = "trait"
+KIND_ENUM = "enum"
+
+# The receiver's class is unknown, so a method the caller's class defines under the same
+# name is as likely a target as another class's
+SITE_RULES: dict[str, SiteRule] = {
+    SITE_CALL: SiteRule("calls", frozenset({KIND_FUNCTION}), caller_counts=True),
+    SITE_BARE: SiteRule("calls", frozenset({KIND_FUNCTION}), caller_counts=True),
+    # `new Order()` lands on the class, not on its `__construct`
+    SITE_NEW: SiteRule("calls", frozenset({KIND_CLASS})),
+    SITE_HERITAGE: SiteRule("inherits", frozenset({KIND_CLASS, KIND_INTERFACE, KIND_TRAIT})),
+}
+# A script's statements outside every definition bind from the file's own unit
+# (`lane_units.bind_lane_sites`)
+TOP_LEVEL_UNIT = True
+
+# how `lane_units.span_chunks` cuts a PHP file: one chunk per bodied function or method, and
+# one per type that holds none (an interface, an enum of cases)
+CHUNK_OPTIONS: dict[str, Any] = {
+    "comment_leaders": ("//", "#", "/*", "*"),
+    "comment_blocks": (("/*", "*/"),),
+    "header_prefixes": ("<?php", "namespace ", "use ", "require", "include", "declare("),
+    "unit_kinds": frozenset({KIND_FUNCTION}),
+    "leaf_kinds": frozenset({KIND_CLASS, KIND_INTERFACE, KIND_TRAIT, KIND_ENUM}),
+}
+
+# Built-in functions and framework helpers a repository may shadow in a namespace: never a
+# site as a bare call
+_NOISE: frozenset[str] = frozenset(
+    (
+        "count strlen sprintf printf implode explode array_map array_filter array_keys "
+        "array_values array_merge in_array is_array is_string is_null isset empty trim "
+        "str_replace preg_match json_encode json_decode var_dump print_r dd dump config env "
+        "app view response request route collect __ trans abort now"
+    ).split()
+)
+# Query-builder and collection methods: a site only as a call on `$this`, `self`, `static`
+# or `parent`
+_RECEIVER_NOISE: frozenset[str] = frozenset(
+    "get set has save delete find first all toArray".split()
+)
+# `new static`, `new self` and `new parent` name a class by where the call is, not by a name
+# a site can bind
+_OWN_CLASS = frozenset({"static", "self", "parent"})
+# a path joined to one of these is relative to the file's own directory
+_FILE_DIRS = frozenset({"__DIR__", "dirname(__FILE__)"})
+
+_TYPE_KINDS: dict[str, str] = {
+    "class_declaration": KIND_CLASS,
+    "interface_declaration": KIND_INTERFACE,
+    "trait_declaration": KIND_TRAIT,
+    "enum_declaration": KIND_ENUM,
+}
+_FUNCTIONS = frozenset({"method_declaration", "function_definition"})
+_RECEIVER_CALLS = frozenset({"member_call_expression", "nullsafe_member_call_expression"})
+_INCLUDES = frozenset(
+    {
+        "require_expression",
+        "require_once_expression",
+        "include_expression",
+        "include_once_expression",
+    }
+)
+
+
+@functools.lru_cache(maxsize=1)
+def _parser() -> Any:
+    import tree_sitter
+    import tree_sitter_php
+
+    return tree_sitter.Parser(tree_sitter.Language(tree_sitter_php.language_php()))
+
+
+def _last_name(node: Any) -> Any:
+    """The name a class or function reference ends in: `Order`, `App\\Models\\Order` and
+    `\\strlen` → their last name; None for any other expression (a variable, `static`'s
+    relative scope, an anonymous class)."""
+    if node is None:
+        return None
+    if node.type == "name":
+        return node
+    if node.type == "qualified_name" and node.named_children:
+        last = node.named_children[-1]
+        return last if last.type == "name" else None
+    return None
+
+
+class _PhpWalk(LaneWalk):
+    """The PHP lane's walk: a type, a function or a method is a symbol; a call, an object
+    creation, a base or interface clause entry and a trait `use` are sites; a `use`
+    declaration and a `require` or `include` of a literal path are include specifiers."""
+
+    def __init__(self, pf: ParsedFile) -> None:
+        super().__init__(pf)
+        # the members and clauses of anonymous classes: no symbol and no inherits site, so
+        # their calls are the enclosing definition's, as a closure's are
+        self._unnamed: set[int] = set()
+
+    def visit(self, node: Any, frame: Frame) -> Frame | Skip | None:
+        t = node.type
+        if t in _TYPE_KINDS:
+            return self._type(node, frame, _TYPE_KINDS[t])
+        if t in _FUNCTIONS:
+            return self._function(node, frame)
+        if t == "function_call_expression":
+            name = _last_name(node.child_by_field_name("function"))
+            if name is not None and (text := self.text(name)) not in _NOISE:
+                self.site(name, text, SITE_BARE, frame)
+        elif t in _RECEIVER_CALLS:
+            obj = node.child_by_field_name("object")
+            own = obj is not None and obj.type == "variable_name" and self.text(obj) == "$this"
+            self._call(node.child_by_field_name("name"), frame, own)
+        elif t == "scoped_call_expression":
+            scope = node.child_by_field_name("scope")
+            own = scope is not None and scope.type == "relative_scope"
+            self._call(node.child_by_field_name("name"), frame, own)
+        elif t == "object_creation_expression":
+            kids = node.named_children
+            name = _last_name(kids[0]) if kids else None
+            if name is not None and (text := self.text(name)).lower() not in _OWN_CLASS:
+                self.site(name, text, SITE_NEW, frame)
+        elif t in ("base_clause", "class_interface_clause", "use_declaration"):
+            if node.id not in self._unnamed:
+                for entry in node.named_children:  # a trait use's `{ … insteadof … }` is none
+                    name = _last_name(entry)
+                    if name is not None:
+                        self.site(name, self.text(name), SITE_HERITAGE, frame)
+            return SKIP
+        elif t == "anonymous_class":
+            body = node.child_by_field_name("body")
+            members = body.named_children if body is not None else []
+            self._unnamed.update(c.id for c in (*node.named_children, *members))
+        elif t == "namespace_use_declaration":
+            self._use(node)
+            return SKIP
+        elif t in _INCLUDES:
+            spec = self._include_spec(node.named_children[0] if node.named_children else None)
+            if spec:
+                self.includes.append(spec)
+        elif t in ("comment", "text"):
+            return SKIP
+        return None
+
+    def _type(self, node: Any, frame: Frame, kind: str) -> Frame | None:
+        name = node.child_by_field_name("name")
+        if name is None:
+            return None
+        type_name = self.text(name)
+        sig = f"{kind} {type_name}"
+        return self.declare(node, type_name, kind, frame, signature=sig, doc=self.doc_above())
+
+    def _function(self, node: Any, frame: Frame) -> Frame | None:
+        name = node.child_by_field_name("name")
+        if name is None or node.id in self._unnamed:
+            return None
+        params = node.child_by_field_name("parameters")
+        returns = node.child_by_field_name("return_type")
+        return self.declare(
+            node,
+            self.text(name),
+            KIND_FUNCTION,
+            frame,
+            signature=squash(self.text(params)) if params is not None else "",
+            has_body=node.child_by_field_name("body") is not None,
+            return_type=squash(self.text(returns)) if returns is not None else "",
+            doc=self.doc_above(),
+        )
+
+    def _call(self, name: Any, frame: Frame, own: bool) -> None:
+        """A method called on a receiver or a class (`$a->b()`, `A::b()`): a query-builder
+        name is a site only on the caller's own object or class; `$a->$b()` is none."""
+        if name is None or name.type != "name":
+            return
+        text = self.text(name)
+        if own or text not in _RECEIVER_NOISE:
+            self.site(name, text, SITE_CALL, frame)
+
+    def _use(self, node: Any) -> None:
+        """One specifier per imported name, its namespace prefix joined in a group
+        (`use App\\Models\\{Order, Line}`); a function or a constant's file is its
+        namespace's, the name minus its last segment."""
+        group = node.child_by_field_name("body")
+        prefix = ""
+        if group is not None:
+            ns = next((c for c in node.named_children if c.type == "namespace_name"), None)
+            prefix = f"{self.text(ns)}\\" if ns is not None else ""
+            clauses = group.named_children
+        else:
+            clauses = node.named_children
+        whole = node.child_by_field_name("type")  # `use function …;` for every clause
+        for clause in clauses:
+            if clause.type != "namespace_use_clause" or not clause.named_children:
+                continue
+            fqn = (prefix + self.text(clause.named_children[0])).lstrip("\\")
+            if (whole or clause.child_by_field_name("type")) is not None:
+                fqn = fqn.rpartition("\\")[0]
+            if fqn:
+                self.includes.append(fqn)
+
+    def _include_spec(self, arg: Any) -> str:
+        """The path a `require` or `include` names: a literal as written, or a literal
+        joined to `__DIR__` as a path beside the file (`./…`); '' for anything else."""
+        while arg is not None and arg.type == "parenthesized_expression":
+            arg = arg.named_children[0] if arg.named_children else None
+        if arg is None:
+            return ""
+        if arg.type != "binary_expression":
+            return self._literal(arg)
+        left = arg.child_by_field_name("left")
+        if left is None or "".join(self.text(left).split()) not in _FILE_DIRS:
+            return ""
+        tail = self._literal(arg.child_by_field_name("right"))
+        return f"./{tail.lstrip('/')}" if tail else ""
+
+    def _literal(self, node: Any) -> str:
+        """A quoted string's text when nothing is interpolated or escaped in it, else ''."""
+        if node is None or node.type not in ("string", "encapsed_string"):
+            return ""
+        parts = node.named_children
+        if not parts or any(p.type != "string_content" for p in parts):
+            return ""
+        return "".join(self.text(p) for p in parts)
+
+
+def parse_php(path: str, source: bytes) -> ParsedFile:
+    """Every type, function and method of one PHP file, and the include specifiers it names.
+    The tree stays on the result for the sites."""
+    tree = bounded_parse.parse(_parser(), source)
+    pf = ParsedFile(path=path, lang=LANG_PHP, tree=tree, source=source)
+    walk = _PhpWalk(pf).run()
+    pf.symbols, pf.includes = walk.symbols, walk.includes
+    return pf
+
+
+def reference_sites(pf: ParsedFile) -> list[OwnedSite]:
+    """(line, name, kind, symbol) of every `call`, `bare`, `new` and `heritage` site, in
+    source order, with the index in `pf.symbols` of the definition it is read in (-1 for a
+    statement outside every definition): the parse's walk run again over its tree."""
+    if pf.tree is None:
+        return []
+    return _PhpWalk(pf).run().sites
+
+
+def _candidates(from_path: str, spec: str) -> list[str]:
+    """The repository paths an include specifier may name, nearest first.
+
+    A path (`./x.php`, `lib/x.php`, `x.inc`) is joined to the file's directory when it
+    starts with `./` or `../`, else tried under the file's directory, each ancestor and the
+    root. A namespaced name (`App\\Models\\Order`) is PSR-4's file guessed without the
+    autoload map: `App/Models/Order.php`, then with its first directory lower-cased
+    (`app/Models/Order.php`), then the same with 1, 2 … leading segments dropped
+    (`Models/Order.php`, `models/Order.php`, `Order.php`), each under the file's directory,
+    each ancestor and the root. The most segments kept come first: the longer the path
+    that matches, the more of the name it confirms. A name holds neither `/` nor `.`."""
+    if "/" in spec or "." in spec:
+        if spec.startswith(("./", "../")):
+            rel = posixpath.normpath(posixpath.join(posixpath.dirname(from_path), spec))
+            return [] if rel.startswith("..") else [rel]
+        return [] if spec.startswith("/") else ancestor_candidates(from_path, spec)
+    parts = [p for p in spec.split("\\") if p]
+    bases = (*ancestor_dirs(from_path), "")
+    out: dict[str, None] = {}
+    for k in range(len(parts)):
+        first, *rest = parts[k:]
+        # a directory's case varies (`App\` → `app/`), a class file's matches its class
+        heads = dict.fromkeys((first, first.lower())) if rest else (first,)
+        for head in heads:
+            tail = "/".join((head, *rest)) + ".php"
+            out.update(dict.fromkeys(f"{base}/{tail}" if base else tail for base in bases))
+    return list(out)
+
+
+def wanted_paths(from_path: str, specs: list[str]) -> list[str]:
+    """Every repository path the specifiers may name, for one membership read."""
+    out: dict[str, None] = {}
+    for spec in specs:
+        out.update(dict.fromkeys(_candidates(from_path, spec)))
+    return list(out)
+
+
+def resolve_imports(from_path: str, specs: list[str], present: set[str]) -> list[str]:
+    """One indexed file per specifier: the first candidate `present` holds other than the
+    file itself; a package under `vendor/` the namespace does not index resolves to nothing."""
+    out: dict[str, None] = {}
+    for spec in specs:
+        hit = next(
+            (c for c in _candidates(from_path, spec) if c in present and c != from_path), None
+        )
+        if hit:
+            out[hit] = None
+    return list(out)
+
+
+__all__ = [
+    "CHUNK_OPTIONS",
+    "KIND_CLASS",
+    "KIND_ENUM",
+    "KIND_INTERFACE",
+    "KIND_TRAIT",
+    "LANG_PHP",
+    "SITE_RULES",
+    "TOP_LEVEL_UNIT",
+    "parse_php",
+    "reference_sites",
+    "resolve_imports",
+    "wanted_paths",
+]

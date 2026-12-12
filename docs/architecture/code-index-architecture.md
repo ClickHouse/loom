@@ -393,12 +393,11 @@ Tree-sitter modules import lazily, so a server with the code workers off boots w
 Python search responses omit a prefixed class docstring when the skeleton already contains its text.
 
 Files without a tree fall back to whole-line windows; lanes without a grammar, Ruby, C#,
-Kotlin and Swift cut on their symbol spans (`lane_units.span_chunks`: one chunk per
-method for Ruby, C#, Kotlin and Swift, and one per C#, Kotlin or Swift type that holds no
-method). A chunk id is
-`uuid5("loom://code/{namespace}/{path}#{scope}@{sha16}")`. It is content-addressed, so
-an unchanged chunk keeps its id and hash and the embed step skips it without a lookup.
-Identical chunks in one file get an ordinal suffix.
+Kotlin, Swift and PHP cut on their symbol spans (`lane_units.span_chunks`: one chunk per
+method for Ruby, C#, Kotlin, Swift and PHP, and one per C#, Kotlin, Swift or PHP type that
+holds no method). A chunk id is `uuid5("loom://code/{namespace}/{path}#{scope}@{sha16}")`.
+It is content-addressed, so an unchanged chunk keeps its id and hash and the embed step
+skips it without a lookup. Identical chunks in one file get an ordinal suffix.
 
 Class skeletons carry compacted presentation text, not physical source coordinates.
 The chunker retains class source outside method chunks as `other` chunks, including

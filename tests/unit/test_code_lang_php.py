@@ -1,0 +1,501 @@
+"""PHP fast-tier parsing: types, functions and methods as symbols under file-scoped names,
+call, `new`, base and trait sites bound by `lane_units`, `use` and `require` specifiers
+resolved to repository files, and chunks cut on the function spans."""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+
+import pytest
+
+pytest.importorskip("tree_sitter_php")
+
+from server.code.app.index.ingest_chunks import _chunks_for
+from server.code.app.index.ingest_edges import _lane_site_edges
+from server.code.app.index.ingest_parse import parse_for_ingest
+from server.code.app.index.ingest_resolve import _resolve_lane_includes
+from server.code.domain.extract import lang_php
+from server.code.domain.extract.edges_treesitter import Edge, extract_edges_and_misses
+from server.code.domain.extract.lane_units import bind_lane_sites
+from server.code.domain.extract.lang_detect import detect_by_extension
+from server.code.domain.extract.lang_php import parse_php, reference_sites, resolve_imports
+from server.code.domain.extract.name_scope import gate_name_table, qualified_name_class
+from server.code.domain.extract.treesitter import ParsedFile, file_symbol_id
+
+ORDER = b"""<?php
+
+declare(strict_types=1);
+
+namespace App\\Models;
+
+use App\\Concerns\\HasTotals;
+use JsonSerializable;
+
+/** A customer's order. */
+#[Table('orders')]
+final class Order extends Model implements JsonSerializable, \\Countable
+{
+    use HasTotals, Audited;
+
+    private array $lines = [];
+
+    public function __construct(private int $id) {}
+
+    // The lines summed.
+    public function total(): float { return $this->subtotal() + self::tax(); }
+    private function subtotal(): float { return 0.0; }
+    private static function tax(): float { return 0.1; }
+    abstract protected function audit(): void;
+    public static function make(int $id): static { return new static($id); }
+}
+
+interface Shippable { public function weight(): float; }
+trait Audited { public function audited(): bool { return true; } }
+enum Status: string { case Draft = 'draft'; case Paid = 'paid'; }
+function helper(int $n): int { return $n; }
+"""
+
+
+def _parse(path: str, source: bytes) -> ParsedFile:
+    pf, err = parse_for_ingest(path, source)
+    assert err == "" and pf is not None
+    return pf
+
+
+def _table(*files: ParsedFile) -> dict[str, list[tuple[str, str, str]]]:
+    table: dict[str, list[tuple[str, str, str]]] = {}
+    for pf in files:
+        for s in pf.symbols:
+            table.setdefault(s.name, []).append((s.id, s.qualified_name, s.kind))
+    return table
+
+
+def _edges(pf: ParsedFile, *others: ParsedFile) -> list[Edge]:
+    table = gate_name_table(_table(pf, *others), pf.lang)
+    return bind_lane_sites(pf, lang_php, reference_sites(pf), table)
+
+
+def _calls(edges: list[Edge]) -> set[tuple[str, str, str, float]]:
+    return {(e.edge_kind, e.from_qualified_name, e.to_qualified_name, e.confidence) for e in edges}
+
+
+def _sites(pf: ParsedFile) -> list[tuple[str, str]]:
+    return [(name, kind) for _line, name, kind, _owner in reference_sites(pf)]
+
+
+class _Repo:
+    """The reads the ingest makes of the index for a PHP file, over a fixed namespace."""
+
+    def __init__(
+        self,
+        paths: frozenset[str] | set[str] = frozenset(),
+        table: dict[str, list[tuple[str, str, str]]] | None = None,
+    ) -> None:
+        self.paths, self.table = set(paths), table or {}
+        self.asked: list[str] = []
+
+    async def live_paths_present(self, org: str, ns: str, paths: list[str]) -> list[str]:
+        return [p for p in paths if p in self.paths]
+
+    async def name_candidates(
+        self, org: str, ns: str, names: list[str]
+    ) -> dict[str, list[tuple[str, str, str]]]:
+        self.asked.extend(names)
+        return {n: self.table[n] for n in names if n in self.table}
+
+
+def _resolved(path: str, source: bytes, paths: set[str]) -> list[str]:
+    pf = parse_php(path, source)
+    asyncio.run(_resolve_lane_includes(_Repo(paths), "o", "n", pf))  # type: ignore[arg-type]
+    return pf.includes
+
+
+def test_detects_php() -> None:
+    assert detect_by_extension("app/Models/Order.php") == detect_by_extension("a/B.PHP") == "php"
+    pf = _parse("app/Models/Order.php", ORDER)
+    assert pf.lang == "php" and pf.tree is not None
+    # a dotted scope: the name gate reads the symbols as a script language's
+    assert {qualified_name_class(s.qualified_name) for s in pf.symbols} == {"script"}
+    root = parse_php("index.php", b"<?php function boot() {}\n").symbols
+    assert [(s.qualified_name, qualified_name_class(s.qualified_name)) for s in root] == [
+        ("root.index::boot", "script")
+    ]
+
+
+def test_types_and_functions_with_kinds_and_no_namespace_in_qn() -> None:
+    types = {
+        (s.qualified_name, s.kind, s.signature)
+        for s in _parse("app/Models/Order.php", ORDER).symbols
+        if s.kind != "function" or "::" not in s.qualified_name.split("::", 1)[1]
+    }
+    assert types == {
+        ("app.Models.Order::Order", "class", "class Order"),  # modifiers and bases excluded
+        ("app.Models.Order::Shippable", "interface", "interface Shippable"),
+        ("app.Models.Order::Audited", "trait", "trait Audited"),
+        ("app.Models.Order::Status", "enum", "enum Status"),
+        ("app.Models.Order::helper", "function", "(int $n)"),
+    }
+    # a braced namespace block reads the same as a file-wide one
+    braced = parse_php("src/Tax.php", b"<?php namespace App { class Tax { function f() {} } }\n")
+    assert [s.qualified_name for s in braced.symbols] == ["src.Tax::Tax", "src.Tax::Tax::f"]
+
+
+def test_methods_constructor_and_bodyless_members() -> None:
+    pf = _parse("app/Models/Order.php", ORDER)
+    members = [
+        (s.name, s.signature, s.has_body)
+        for s in pf.symbols
+        if s.qualified_name.startswith("app.Models.Order::Order::")
+    ]
+    assert members == [
+        ("__construct", "(private int $id)", True),
+        ("total", "()", True),
+        ("subtotal", "()", True),
+        ("tax", "()", True),
+        ("audit", "()", False),  # abstract
+        ("make", "(int $id)", True),
+    ]
+    weight = next(s for s in pf.symbols if s.name == "weight")
+    assert (weight.qualified_name, weight.has_body) == (
+        "app.Models.Order::Shippable::weight",
+        False,
+    )
+    # an overload-free language: one id per method, distinct by qualified name
+    assert len({s.id for s in pf.symbols}) == len(pf.symbols)
+
+
+def test_doc_comment_return_type_and_attribute_lines() -> None:
+    pf = _parse("app/Models/Order.php", ORDER)
+    by_name = {s.name: s for s in pf.symbols}
+    order = by_name["Order"]
+    # the attribute line is the declaration's: its span starts on it, under the docblock
+    assert (order.doc_comment, order.start_line, order.end_line) == (
+        "/** A customer's order. */",
+        11,
+        26,
+    )
+    total = by_name["total"]
+    assert (total.doc_comment, total.return_type) == ("// The lines summed.", "float")
+    assert (by_name["make"].return_type, by_name["__construct"].return_type) == ("static", "")
+
+
+def test_html_around_php_blocks_keeps_symbols_and_lines() -> None:
+    src = b"""<!doctype html>
+<h1>Orders</h1>
+<?php
+function row_html(array $row): string { return implode(', ', $row); }
+?>
+<table>
+<?php foreach ($rows as $row): ?>
+<tr><td><?= row_html($row) ?></td></tr>
+<?php endforeach; ?>
+</table>
+<?php class Footer { public function html() { return '</html>'; } } ?>
+"""
+    pf = _parse("resources/views/orders.php", src)
+    assert [(s.name, s.start_line) for s in pf.symbols] == [
+        ("row_html", 4),
+        ("Footer", 11),
+        ("html", 11),
+    ]
+    assert [(line, name, owner) for line, name, _kind, owner in reference_sites(pf)] == [
+        (8, "row_html", -1)
+    ]
+
+
+def test_same_file_call_on_this_binds_at_1() -> None:
+    calls = _calls(_edges(_parse("app/Models/Order.php", ORDER)))
+    assert (
+        "calls",
+        "app.Models.Order::Order::total",
+        "app.Models.Order::Order::subtotal",
+        1.0,
+    ) in (calls)
+
+
+def test_static_calls_on_self_and_on_a_class() -> None:
+    pf = _parse("app/Models/Order.php", ORDER)
+    assert ("calls", "app.Models.Order::Order::total", "app.Models.Order::Order::tax", 1.0) in (
+        _calls(_edges(pf))
+    )
+    caller = parse_php(
+        "app/Jobs/Ship.php",
+        b"<?php class Ship { function run() { Order::make(1); \\App\\Models\\Order::make(2); } }\n",
+    )
+    assert _sites(caller) == [("make", "call"), ("make", "call")]
+    assert {
+        (e.from_qualified_name, e.to_qualified_name, e.confidence) for e in _edges(caller, pf)
+    } == {("app.Jobs.Ship::Ship::run", "app.Models.Order::Order::make", 0.6)}
+
+
+def test_cross_file_call_binds_repo_unique_at_0_6() -> None:
+    order = _parse("app/Models/Order.php", ORDER)
+    controller = _parse(
+        "app/Http/Controllers/OrderController.php",
+        b"<?php\nclass OrderController\n{\n    function show($o) { return $o->total(); }\n}\n",
+    )
+    repo = _Repo(table=_table(order))
+    edges = asyncio.run(_lane_site_edges(repo, "o", "n", controller))  # type: ignore[arg-type]
+    assert [(e.to_qualified_name, e.confidence, e.line) for e in edges] == [
+        ("app.Models.Order::Order::total", 0.6, 4)
+    ]
+    assert repo.asked == ["total"]
+
+
+def test_new_binds_to_the_class_not_its_constructor() -> None:
+    order = _parse("app/Models/Order.php", ORDER)
+    caller = parse_php(
+        "app/Make.php",
+        b"<?php\nclass Make\n{\n    function a() { return new Order(1); }\n"
+        b"    function b() { return new \\App\\Models\\Order(2); }\n"
+        b"    function c() { return new self(); }\n"
+        b"    function d() { return new class { }; }\n"
+        b"    function e($cls) { return new $cls(); }\n}\n",
+    )
+    assert {
+        (e.from_qualified_name, e.to_qualified_name, e.confidence) for e in _edges(caller, order)
+    } == {
+        ("app.Make::Make::a", "app.Models.Order::Order", 0.6),
+        ("app.Make::Make::b", "app.Models.Order::Order", 0.6),
+    }
+    # `new static` names the class around it: no site
+    assert ("static", "new") not in _sites(order)
+
+
+def test_extends_implements_and_trait_use_are_inherits() -> None:
+    model = parse_php("app/Models/Model.php", b"<?php abstract class Model { }\n")
+    countable = parse_php("lib/Countable.php", b"<?php interface Countable { }\n")
+    pf = _parse("app/Models/Order.php", ORDER)
+    assert pf.inherits == []
+    inherits = {
+        (e.from_qualified_name, e.to_qualified_name, e.confidence)
+        for e in _edges(pf, model, countable)
+        if e.edge_kind == "inherits"
+    }
+    assert inherits == {
+        ("app.Models.Order::Order", "app.Models.Model::Model", 0.6),
+        ("app.Models.Order::Order", "lib.Countable::Countable", 0.6),  # `\Countable`'s name
+        ("app.Models.Order::Order", "app.Models.Order::Audited", 1.0),  # a trait
+    }
+    # an interface's own bases; a trait use's conflict block names no base
+    more = parse_php(
+        "app/More.php",
+        b"<?php interface Sized extends Countable { }\n"
+        b"class Both { use Audited, Other { Audited::audited insteadof Other; } }\n",
+    )
+    assert [(n, k) for n, k in _sites(more)] == [
+        ("Countable", "heritage"),
+        ("Audited", "heritage"),
+        ("Other", "heritage"),
+    ]
+
+
+def test_a_variable_call_is_no_site() -> None:
+    src = b"<?php function run($fn, $o, $m) { $fn(); $o->$m(); Order::{$m}(); helper(); }\n"
+    assert _sites(parse_php("a.php", src)) == [("helper", "bare")]
+
+
+def test_noise_names_only_on_own_receivers() -> None:
+    src = b"""<?php
+class Repo
+{
+    function count() { return 0; }
+    function get() { return null; }
+    function run($q) {
+        count([]);
+        $q->get();
+        $q->first();
+        Order::find(1);
+        $this->get();
+        self::find(2);
+        parent::all();
+        static::save();
+        $q->count();
+    }
+}
+"""
+    sites = reference_sites(parse_php("src/Repo.php", src))
+    assert [(line, name, kind) for line, name, kind, _owner in sites] == [
+        (11, "get", "call"),  # `$this->get()`
+        (12, "find", "call"),
+        (13, "all", "call"),
+        (14, "save", "call"),
+        (15, "count", "call"),  # a builtin's name is noise only as a bare call
+    ]
+
+
+def test_anonymous_class_members_are_no_symbols() -> None:
+    src = b"""<?php
+class Hooks
+{
+    function register() {
+        return new class extends Base implements Hook {
+            use Audited;
+            public function handle() { notify(); }
+        };
+    }
+}
+"""
+    pf = parse_php("src/Hooks.php", src)
+    assert [s.qualified_name for s in pf.symbols] == [
+        "src.Hooks::Hooks",
+        "src.Hooks::Hooks::register",
+    ]
+    # its calls are the enclosing method's, and its bases are no inherits site
+    assert [(name, kind, owner) for _l, name, kind, owner in reference_sites(pf)] == [
+        ("notify", "bare", 1)
+    ]
+
+
+def test_group_use_expands_each_name() -> None:
+    pf = parse_php(
+        "app/Http/C.php",
+        b"<?php\nuse App\\Models\\{Order, Line as L};\nuse \\App\\Support\\Money, Foo\\Bar;\n",
+    )
+    assert pf.includes == [
+        "App\\Models\\Order",
+        "App\\Models\\Line",
+        "App\\Support\\Money",
+        "Foo\\Bar",
+    ]
+
+
+def test_use_function_and_const_drop_the_last_segment() -> None:
+    pf = parse_php(
+        "app/C.php",
+        b"<?php\nuse function App\\Support\\money;\nuse const App\\Support\\RATE;\n"
+        b"use function App\\Text\\{slug, title};\nuse App\\{function f, Models\\Order};\n"
+        b"use function strlen;\n",
+    )
+    assert pf.includes == [
+        "App\\Support",
+        "App\\Support",
+        "App\\Text",
+        "App\\Text",
+        "App",
+        "App\\Models\\Order",
+    ]
+
+
+def test_require_once_beside_the_file_resolves() -> None:
+    src = (
+        b"<?php\nrequire_once __DIR__ . '/../lib/helpers.php';\n"
+        b"include_once(dirname(__FILE__) . '/config.php');\nrequire 'vendor/autoload.php';\n"
+        b'require "views/$name.php";\n'
+    )
+    pf = parse_php("public/index.php", src)
+    assert pf.includes == ["./../lib/helpers.php", "./config.php", "vendor/autoload.php"]
+    paths = {"lib/helpers.php", "public/config.php", "public/index.php"}
+    assert _resolved("public/index.php", src, paths) == ["lib/helpers.php", "public/config.php"]
+    # a path that leaves the repository names nothing
+    assert resolve_imports("index.php", ["./../outside.php"], {"outside.php"}) == []
+
+
+def test_psr4_use_resolves_to_its_file() -> None:
+    src = b"<?php\nnamespace App\\Http\\Controllers;\nuse App\\Models\\Order;\n"
+    paths = {
+        "app/Models/Order.php",  # `App\` → `app/`: the first segment lower-cased
+        "app/Http/Controllers/Order.php",  # nearer, but it names less of `App\Models\Order`
+    }
+    assert _resolved("app/Http/Controllers/OrderController.php", src, paths) == [
+        "app/Models/Order.php"
+    ]
+    # `App\` → `src/`: the first segment dropped, under the nearest directory that holds it,
+    # so a monorepo package's own copy comes first
+    src = b"<?php\nuse App\\Entity\\Order;\n"
+    paths = {"shop/src/Entity/Order.php", "admin/src/Entity/Order.php"}
+    assert _resolved("shop/src/Controller/OrderController.php", src, paths) == [
+        "shop/src/Entity/Order.php"
+    ]
+
+
+def test_a_vendor_use_resolves_to_nothing() -> None:
+    src = b"<?php\nuse Illuminate\\Support\\Facades\\Route;\nuse JsonSerializable;\n"
+    paths = {"app/Models/Order.php", "app/Http/Kernel.php"}
+    assert _resolved("app/Http/Controllers/C.php", src, paths) == []
+    # a class file's case is its class's: `route.php` is not `Route`
+    assert _resolved("routes/api.php", src, {"routes/route.php"}) == []
+
+
+def test_includes_are_paths_for_the_stamped_walker_and_it_adds_no_call() -> None:
+    src = b"<?php\nuse App\\Models\\Order;\nfunction f() { g(); }\nfunction g() {}\n"
+    pf = parse_php("app/F.php", src)
+    asyncio.run(_resolve_lane_includes(_Repo({"app/Models/Order.php"}), "o", "n", pf))  # type: ignore[arg-type]
+    edges, misses = extract_edges_and_misses(pf, {})
+    assert [(e.edge_kind, e.to_qualified_name) for e in edges] == [
+        ("includes", "app/Models/Order.php")
+    ]
+    assert misses == [] and pf.inherits == []
+
+
+def test_top_level_script_calls_bind_from_the_file_unit() -> None:
+    src = b"""<?php
+require_once __DIR__ . '/lib/helpers.php';
+$order = build(1);
+echo money($order->total()), PHP_EOL;
+
+function build(int $id) { return check($id); }
+function money(float $v): string { return sprintf('%.2f', $v); }
+"""
+    pf = parse_php("bootstrap.php", src)
+    assert [(name, owner) for _line, name, _kind, owner in reference_sites(pf)] == [
+        ("build", -1),
+        ("money", -1),
+        ("total", -1),
+        ("check", 0),
+    ]
+    edges = _edges(pf)
+    assert {(e.from_symbol_id, e.from_qualified_name, e.to_qualified_name) for e in edges} == {
+        (file_symbol_id("bootstrap.php"), "bootstrap.php", "root.bootstrap::build"),
+        (file_symbol_id("bootstrap.php"), "bootstrap.php", "root.bootstrap::money"),
+    }
+
+
+def test_span_chunks_one_per_function_and_leaf_types() -> None:
+    pf = _parse("app/Models/Order.php", ORDER)
+    chunks, _prefixes, facets = _chunks_for(pf, pf.path, pf.source, 6000)
+    assert facets == []
+    units = [(c.scope.rsplit("::", 1)[-1], c.start_line) for c in chunks if c.kind == "function"]
+    assert units == [
+        ("__construct", 18),
+        ("total", 20),  # its comment line rides it
+        ("subtotal", 22),
+        ("tax", 23),
+        ("make", 25),
+        # the class holds methods: it is no unit; an interface of bodyless members and an
+        # enum of cases are
+        ("Shippable", 28),
+        ("audited", 29),
+        ("Status", 30),
+        ("helper", 31),
+    ]
+    # the header runs to the class's docblock and its attribute line, which reads as a `#`
+    # comment: the class is no unit to take them
+    header = next(c for c in chunks if c.kind == "file_header")
+    assert (header.start_line, header.end_line) == (1, 11)
+    # the trait use, the property and the abstract member are lines of the class
+    others = "".join(c.content for c in chunks if c.kind == "other")
+    assert "use HasTotals, Audited;" in others and "abstract protected function audit" in others
+    lines = pf.source.decode().splitlines()
+    covered = {i for c in chunks for i in range(c.start_line, c.end_line + 1)}
+    assert {i + 1 for i, line in enumerate(lines) if line.strip()} <= covered
+
+
+def test_truncated_file_does_not_raise() -> None:
+    other = parse_php("app/Models/Model.php", b"<?php abstract class Model { function key() {} }\n")
+    for end in range(0, len(ORDER) + 1, 97):
+        pf = parse_php("app/Models/Order.php", ORDER[:end])
+        _edges(pf, other)
+        _chunks_for(pf, pf.path, pf.source, 6000)
+        resolve_imports(pf.path, pf.includes, {"app/Concerns/HasTotals.php"})
+
+
+def _kinds(pf: ParsedFile) -> dict[str, Any]:
+    return {s.name: s.kind for s in pf.symbols}
+
+
+def test_a_broken_statement_loses_only_itself() -> None:
+    src = b"<?php\nclass A {\n    function a() { $x = ; }\n    function b() { a(); }\n}\n"
+    pf = parse_php("src/A.php", src)
+    assert _kinds(pf) == {"A": "class", "a": "function", "b": "function"}

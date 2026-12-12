@@ -576,6 +576,7 @@ SAMPLES: dict[str, tuple[str, str, str]] = {
     "csharp": ("a.cs", "", "csharp"),
     "kotlin": ("a.kt", "", "kotlin"),
     "swift": ("a.swift", "", "swift"),
+    "php": ("a.php", "<?php\n", "php"),
     "vue": ("a.vue", "", "javascript"),
     "svelte": ("a.svelte", "", "javascript"),
     "astro": ("a.astro", "", "typescript"),
