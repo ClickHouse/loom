@@ -182,6 +182,7 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 | `code_caller_guards` | `ReplacingMergeTree(version)` | `(org, namespace, from_symbol_id, path)` |  |  | 1 skip index (bloom_filter) |
 | `code_chunks` | `ReplacingMergeTree(version)` | `(org, namespace, embedding_model, path, chunk_id)` |  |  | 4 skip index (bloom_filter, text) |
 | `code_chunks_prefix` | `ReplacingMergeTree(version)` | `(org, namespace, embedding_model, path, chunk_id)` |  |  |  |
+| `code_commit_cache` | `ReplacingMergeTree(created_at)` | `(org, namespace, key)` | `toYYYYMMDD(created_at)` | `created_at + toIntervalDay(7)` |  |
 | `code_context_packs` | `ReplacingMergeTree(version)` | `(org, namespace, pr_number)` |  |  |  |
 | `code_contract_facets` | `ReplacingMergeTree(version)` | `(org, namespace, facet_kind, name, path, ordinal)` |  |  | 1 skip index (bloom_filter) |
 | `code_coverage_files` | `ReplacingMergeTree(version)` | `(org, namespace, path)` |  |  |  |

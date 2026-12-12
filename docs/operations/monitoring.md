@@ -799,6 +799,8 @@ that passes the endpoint's checks records one span with
 | `loom.call.outcome`                                    | `success`, `refusal`, `error` or `timeout`, the same on both transports                |
 | `loom.call.hook_name`, `loom.call.hook_event`          | The plugin hook script and host event that made the call                               |
 | `loom.prompt.conversation_id`, `loom.prompt.prompt_id` | Supplied conversation and turn                                                         |
+| `gen_ai.conversation.id`                               | The supplied conversation, under its OpenTelemetry GenAI name                          |
+| `loom.call.client`                                     | Declared client: `claude-code`, `codex`, `cursor`, `copilot`, `gemini` or `opencode`   |
 | `loom.prompt.tool_call_id`                             | Supplied tool-call correlation                                                         |
 | `loom.benchmark.run_id`, `.case_id`, `.variant`        | Supplied evaluator correlation                                                         |
 
@@ -813,7 +815,7 @@ made with a token whose org is `*` or empty has `loom.org` `-` until it is
 admitted; the request span of an MCP batch keeps `-`.
 
 HTTP callers send the fields as headers: `X-Loom-Call-Origin`,
-`X-Loom-Caller-Type`, `X-Loom-Hook-Name`, `X-Loom-Hook-Event`,
+`X-Loom-Caller-Type`, `X-Loom-Client`, `X-Loom-Hook-Name`, `X-Loom-Hook-Event`,
 `X-Loom-Conversation-Id`, `X-Loom-Prompt-Id`, `X-Loom-Tool-Call-Id`,
 `X-Loom-Benchmark-Run-Id`, `X-Loom-Benchmark-Case-Id` and
 `X-Loom-Benchmark-Variant`. An identifier is at most 128 ASCII letters,

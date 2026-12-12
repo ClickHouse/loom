@@ -769,6 +769,23 @@ ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, embedding_model, path, chunk_id)
 SETTINGS index_granularity = 8192, min_bytes_for_wide_part = 134217728, non_replicated_deduplication_window = 1000;
 
+-- loom.code_commit_cache
+CREATE TABLE IF NOT EXISTS loom.code_commit_cache
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `key` String,
+    `commit` FixedString(40),
+    `kind` LowCardinality(String),
+    `payload` String CODEC(ZSTD(3)),
+    `created_at` DateTime DEFAULT now()
+)
+ENGINE = ReplacingMergeTree(created_at)
+PARTITION BY toYYYYMMDD(created_at)
+ORDER BY (org, namespace, key)
+TTL created_at + toIntervalDay(7)
+SETTINGS index_granularity = 1024, ttl_only_drop_parts = 1, non_replicated_deduplication_window = 1000;
+
 -- loom.code_context_packs
 CREATE TABLE IF NOT EXISTS loom.code_context_packs
 (

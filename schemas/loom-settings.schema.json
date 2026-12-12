@@ -1547,7 +1547,7 @@
           "default": 3,
           "minimum": 1,
           "type": "integer",
-          "description": "Maximum render attempts for code.map and orientation context packs when the indexed head advances; at least 1. Exhaustion returns a retryable overload."
+          "description": "Attempts of a head-stable build (code.map, orientation context packs) when the indexed head advances during it; at least 1. Exhaustion returns a retryable overload."
         },
         "code_merge_shas_log_timeout_s": {
           "default": 8.0,
@@ -2304,7 +2304,7 @@
         "code_search_memo_max_payload_bytes": {
           "default": 200000,
           "type": "integer",
-          "description": "Max bytes of a response the memo stores; a larger one is not memoised. 0 = no cap."
+          "description": "Max bytes of a response the memo stores, and of a per-commit payload loom.code_commit_cache stores; a larger one is not stored there (a per-commit payload stays in the process cache). 0 = no cap."
         },
         "code_search_memo_ttl_s": {
           "default": 1800,

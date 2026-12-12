@@ -114,6 +114,11 @@ An explicit `LOOM_MCP_ALWAYS_LOAD_TOOLS` list controls loading on every profile.
 It marks tools the listing carries and adds none: on the listing of code tools
 alone, a named tool outside the code tools is not listed.
 
+The entries of `code.read` and `loom_op` set `_meta["anthropic/maxResultSizeChars"]`
+to 100,000, on every listing that carries them: a client that saves a long text
+result to a file and hands the model its path (Claude Code past 50,000 characters)
+shows a long reply of these tools inline.
+
 Compact coding connections list grep's main inputs for reading enclosing
 definitions. Use `mode: "files"` to list matching paths. Where `loom_op` is
 listed, use it with `{"op": "help", "query": "code.grep"}` to find controls for
