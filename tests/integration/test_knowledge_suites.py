@@ -693,7 +693,9 @@ def test_publish_get_and_list_carry_documents(
     # A required suite keeps its document selection.
     required = _document(cases, 4, required=True)
     assert _ok(url, admin, "knowledge.suites.publish", {**base, **required})["revision"] == 5
-    assert _stored(ch_client, org, ns)[-1][3:6] == ([RUNBOOK], [PAGES], 1)
+    assert _stored(ch_client, org, ns)[-1][3:6] == ([], [], -1)
+    kept = _ok(url, admin, "knowledge.suites.get", get)
+    assert (kept["source_uris"], kept["source_uri_prefixes"]) == ([RUNBOOK], [PAGES])
 
     audit = _ok(url, admin, "audit.list", {**base, "limit": 100})
     assert "docs.example.com" not in str(audit["rows"])
