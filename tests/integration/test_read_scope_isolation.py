@@ -400,6 +400,7 @@ def _payload(model: type, seed: _Seed, user_id: str) -> dict[str, Any] | None:
         "entries": [{"memory_key": seed.keys_v[0], "value": "canary"}],
         "failure_ids": [str(uuid.uuid4())],
         "queue_ids": [uuid.uuid4().hex],
+        "correction_id": "cor-0123456789abcdef0123-01",
         "conversation_id": seed.conversation_id,
         "message_ids": [_saved_message_id(seed.nonce_v)],
         # The source worker setup ops: the gate refuses them before any lookup, so the
