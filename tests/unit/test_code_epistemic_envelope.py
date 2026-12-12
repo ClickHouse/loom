@@ -357,6 +357,32 @@ async def test_impact_dispatch_missing_without_override_edges(intel, monkeypatch
     assert out.causes == ["dispatch_seeds_missing"] and out.epistemic == "lower_bound"
 
 
+@pytest.mark.parametrize(
+    ("qualified_name", "capped"),
+    [
+        # a function of a script module is no override: its scope is the module
+        ("source.core.ky::ky", False),
+        ("pkg.mod::helper", False),
+        # a method of a script class may override a base the tier cannot show
+        ("source.core.Ky::Ky::request", True),
+        ("pkg.mod::Widget::draw", True),
+        # native scopes are classes or namespaces and stay capped
+        ("DB::A::insert", True),
+        ("Foo::bar", True),
+        ("parseQuery", False),
+    ],
+)
+async def test_dispatch_cap_applies_to_method_seeds_only(
+    monkeypatch, qualified_name: str, capped: bool
+) -> None:
+    async def no_overrides(*a, **k):
+        return False
+
+    monkeypatch.setattr(dispatch, "_namespace_has_override_edges", no_overrides)
+    seeds = [{"qualified_name": qualified_name, "kind": "function"}]
+    assert await dispatch._dispatch_missing(None, "o", "n", seeds, [], attempted=True) is capped
+
+
 DIFF = """\
 diff --git a/src/A.cpp b/src/A.cpp
 --- a/src/A.cpp
