@@ -51,7 +51,7 @@ def test_client_header_parsed() -> None:
         assert parse_request_client(other) == ""
 
 
-def test_without_request_repo_names_none_inside_and_restores_after() -> None:
+async def test_without_request_repo_names_none_inside_and_restores_after() -> None:
     set_request_repo("repo:0123456789")
     with without_request_repo():
         assert current_request_repo() == ""

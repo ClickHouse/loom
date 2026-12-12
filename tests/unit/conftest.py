@@ -1390,6 +1390,21 @@ def _auth_context_left_as_found() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _request_repo_left_as_found() -> Iterator[None]:
+    """Start every test with no request repository or client, and put back what was
+    there: a sync test that publishes one writes the main thread's context, and every
+    later test's search, context.pack and for_file would then leave out what that
+    repository's instruction file carries."""
+    from server.memory.domain import request_repo
+
+    repo_token = request_repo._REQUEST_REPO.set("")
+    client_token = request_repo._REQUEST_CLIENT.set("")
+    yield
+    request_repo._REQUEST_CLIENT.reset(client_token)
+    request_repo._REQUEST_REPO.reset(repo_token)
+
+
+@pytest.fixture(autouse=True)
 def _query_tag_left_as_found() -> Iterator[None]:
     """Restore `ch.query_tag_var` after every test.
 
