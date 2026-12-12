@@ -234,30 +234,57 @@ def test_a_relations_interval_is_half_open() -> None:
         assert ">= now()" not in sql and "valid_to > now()" in sql
 
 
+# A neighbour's `role` over the side of each of its relations, and over those that pass.
+ROLE = "if(min(side) = max(side), min(side), 'both') AS role"
+ROLE_OF_PASSING = "if(minIf(side, ok) = maxIf(side, ok), minIf(side, ok), 'both') AS role"
+# One row a neighbour, both sides summed, cut after the sum; equal sums in name order.
+NEIGHBOURS = "GROUP BY neighbor ORDER BY co_occur DESC, neighbor LIMIT {lim:UInt32}"
+
+
 def test_the_neighbours_are_summed_over_supported_relations_only() -> None:
     # Fails when a neighbour is counted on a relation no row stands behind, or the
     # test is applied after the sum: a neighbour only a deleted row related would stay.
+    # And when the rows are cut before a neighbour's two sides are summed, or the cut
+    # of equal sums is not the same at every read.
     sql = _flat(related_sql(supported=True))
     test = _flat(followed_sql(past=False, fact=RELATIONS))
     assert sql.count("FROM loom.entity_triples") == 1
     assert "(subject IN {ent:Array(String)} OR object IN {ent:Array(String)})" in sql
-    for role, end, other in (("object", "subject", "object"), ("subject", "object", "subject")):
+    for side, end, other in (("object", "subject", "object"), ("subject", "object", "subject")):
         assert (
-            f"SELECT {other} AS neighbor, '{role}' AS role, weight AS co_occur FROM reached"
+            f"SELECT {other} AS neighbor, '{side}' AS side, weight FROM reached"
             f" WHERE {end} IN {{ent:Array(String)}} AND {test}"
         ) in sql
-    assert sql.index(f"AND {test}") < sql.index("GROUP BY neighbor, role")
-    assert sql.endswith("ORDER BY co_occur DESC, neighbor, role LIMIT {lim:UInt32}")
+    assert sql.index(f"AND {test}") < sql.index("GROUP BY neighbor")
     plain = _flat(related_sql())
     assert "entity_triple_rows" not in plain and plain.count("FROM loom.entity_triples") == 2
-    assert plain.endswith("ORDER BY co_occur DESC LIMIT {lim:UInt32}")
+    for side, other in (("object", "object"), ("subject", "subject")):
+        assert f"SELECT {other} AS neighbor, '{side}' AS side, sum(co_occur) AS weight" in plain
+    for whole in (sql, plain):
+        assert f"SELECT neighbor, {ROLE}, sum(weight) AS co_occur FROM (" in whole
+        assert whole.endswith(f"WHERE neighbor NOT IN {{ent:Array(String)}} {NEIGHBOURS}")
+        assert whole.count("LIMIT") == 1
+
+
+def test_no_related_statement_ranks_a_neighbours_sides_apart() -> None:
+    # Fails when a statement groups, partitions or orders by `role`: a neighbour on
+    # both sides of the entity would be two rows, each ranked by one side's sum, and
+    # the cut could fall between them.
+    keys = r"(?:GROUP|PARTITION|ORDER) BY (\w+(?: DESC)?(?:, \w+(?: DESC)?)*)"
+    for past in (False, True):
+        whole = related_sql(supported=True, past=past)
+        for sql in map(_flat, (related_sql(past=past), whole, related_window_sql(past=past))):
+            assert sql.count(" AS role") == 1
+            named = {key for clause in re.findall(keys, sql) for key in clause.split(", ")}
+            assert "neighbor" in named and not named & {"role", "side"}, named
 
 
 def test_a_windowed_related_tests_its_strongest_neighbours_and_says_when_it_is_short() -> None:
     # Fails when the first read of `facts.related` tests the relations of a neighbour
     # outside its window, ranks the window by anything but the sum of every relation
-    # in the interval, calls itself an answer while a neighbour past the window could
-    # outrank one it keeps, or returns no row to carry the mark.
+    # in the interval over both sides, calls itself an answer while a neighbour past
+    # the window could outrank one it keeps, returns no row to carry the mark, or
+    # gives a neighbour the side of a relation that did not pass.
     ent = "{ent:Array(String)}"
     for past in (False, True):
         first, whole = related_statements(past=past)
@@ -269,18 +296,23 @@ def test_a_windowed_related_tests_its_strongest_neighbours_and_says_when_it_is_s
         assert reached.count("FROM loom.entity_triples") == 1
         assert f"if(subject IN {ent}, object, subject) AS neighbor" in reached
         assert f"AND NOT (subject IN {ent} AND object IN {ent})" in reached
-        assert "sum(weight) OVER (PARTITION BY neighbor, role) AS total" in reached
-        assert "dense_rank() OVER (ORDER BY total DESC, neighbor, role) AS rn" in reached
+        assert f"if(subject IN {ent}, 'object', 'subject') AS side" in reached
+        assert "sum(weight) OVER (PARTITION BY neighbor) AS total" in reached
+        assert "dense_rank() OVER (ORDER BY total DESC, neighbor) AS rn" in reached
         assert f"max(rn) OVER () > {run} AS more" in reached
         assert f"maxIf(total, rn = {run} + 1) OVER () AS bound" in reached
         assert reached.rstrip().endswith(f"WHERE rn <= {run} )")
+        ranked = "neighbor, total, rn, bound, more"
         summed = "sumIf(weight, ok) AS co_occur, countIf(ok) AS held"
-        assert f"{summed} FROM (SELECT *, {test} AS ok FROM reached)" in sql
+        assert (
+            f"SELECT {ranked}, {ROLE_OF_PASSING}, {summed}"
+            f" FROM (SELECT *, {test} AS ok FROM reached) GROUP BY {ranked} )"
+        ) in sql
         assert (
             "countIf(held > 0 AND (co_occur > bound OR co_occur = total)) OVER () AS placed,"
             " more AND placed < {lim:UInt32} AS short"
         ) in sql
         assert sql.endswith(
             "WHERE held > 0 OR (short AND rn = 1)"
-            " ORDER BY co_occur DESC, neighbor, role LIMIT {lim:UInt32}"
+            " ORDER BY co_occur DESC, neighbor LIMIT {lim:UInt32}"
         )
