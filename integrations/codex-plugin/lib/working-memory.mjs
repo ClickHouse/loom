@@ -89,7 +89,8 @@ function isTurnRow(o) {
 /** How long before a SessionEnd the last row of an open turn may have been
  *  written for the session to have ended inside that turn. A turn limit or a
  *  signal ends a session seconds after the row, or within the ten minutes a
- *  shell command or a model request may run by default; a session left open
+ *  shell command or a model request may run by default (a call that ran
+ *  longer, a subagent's, leaves no note); a session left open
  *  on an interrupted turn and closed later is past it, and by then a newer
  *  session may have written the project's note. */
 export const OPEN_TURN_WINDOW_MS = 15 * 60 * 1000;

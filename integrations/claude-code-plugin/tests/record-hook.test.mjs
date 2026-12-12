@@ -1489,7 +1489,7 @@ const BOOKKEEPING = [{ type: "last-prompt" }, { type: "cost-state" }];
 /** The transcript of a session that ended inside its turn, as a turn limit
  *  or a signal leaves one: an edit, a test run of over a minute, then words,
  *  a call and its result, with no reply after it. */
-function cutTranscript(box, at) {
+function cutTranscript(box, at, after = []) {
   fs.writeFileSync(
     box.transcript,
     jsonl(
@@ -1514,6 +1514,7 @@ function cutTranscript(box, at) {
         ),
         said("a4", [{ type: "tool_use", id: "t3", name: "Grep", input: { pattern: "safe_divide" } }], "tool_use"),
         result("u4", "t3", "calc.py:9:def safe_divide(a, b):"),
+        ...after,
         ...BOOKKEEPING,
       ],
       at,
@@ -1569,6 +1570,46 @@ test("a session that ended inside a turn leaves its note at SessionEnd", async (
       stderr: "",
     });
     assert.equal(loom.notes.length, 2, "sent in the hook");
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("a turn a failed request ended leaves the model's last words in its note, not the client's error", async () => {
+  const box = sandbox();
+  cutTranscript(box, undefined, [
+    { ...said("a5", [{ type: "text", text: "API Error: 529 Overloaded" }], "stop_sequence"), isApiErrorMessage: true },
+  ]);
+  const loom = await heldLoom();
+  loom.release();
+  try {
+    assert.deepEqual(await runHook("SessionEnd", box, loom.url), { code: 0, stdout: "", stderr: "" });
+    await arrived(loom, ["working_memory.set"]);
+    assert.match(loom.notes[0], /\nlast reply \(the previous turn's words, not a fact\): add_totals is fixed\./);
+    assert.doesNotMatch(loom.notes[0], /API Error/);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("a check in the head of a transcript too long to read whole is not the note's last check", async () => {
+  const box = sandbox();
+  cutTranscript(box);
+  // The run is in the first rows; more than the head and the tail together
+  // follow it, so what came between the run and the session's end is unread.
+  const filler = said("pad", [{ type: "text", text: "x".repeat(64 * 1024) }], "tool_use");
+  const rows = fs.readFileSync(box.transcript, "utf8").trimEnd().split("\n");
+  const pad = Array.from({ length: 24 }, () => JSON.stringify({ ...filler, timestamp: new Date().toISOString() }));
+  fs.writeFileSync(box.transcript, [...rows.slice(0, 5), ...pad, ...rows.slice(5)].join("\n") + "\n");
+  const loom = await heldLoom();
+  loom.release();
+  try {
+    assert.deepEqual(await runHook("SessionEnd", box, loom.url), { code: 0, stdout: "", stderr: "" });
+    await arrived(loom, ["working_memory.set"]);
+    assert.match(loom.notes[0], /\ngoal: fix add_totals/);
+    assert.doesNotMatch(loom.notes[0], /\nlast check: /);
   } finally {
     await loom.close();
     await removeSandbox(box);

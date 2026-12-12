@@ -2358,8 +2358,9 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
   git call. The row that decides is the last prompt, tool result or reply
   row of the main thread. Passed over are rows of other types, sidechain
   rows, user rows the client injected (`isMeta`), a compaction's summary, a
-  user row whose text opens with a client tag (`<`: a local command with or
-  without arguments, its output, a shell line typed at the prompt) and the
+  user row whose text opens with `<` (a client tag: a local command with or
+  without arguments, its output, a shell line typed at the prompt; a prompt
+  that begins with markup is passed over with them) and the
   client's report of a failed request (`isApiErrorMessage`), after which no
   Stop runs. The turn is open when that row is a tool call, the text before
   one, a tool result, a prompt, or a reply with no text; it is finished
@@ -2368,8 +2369,10 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
   recent: its `timestamp` within 15 minutes before the hook runs
   (`OPEN_TURN_WINDOW_MS` in `lib/working-memory.mjs`; a row with no
   timestamp that parses is not recent). A turn limit, a signal or a failed
-  request ends a session within that time of its last row; a session left
-  on an interrupted turn and closed later is past it. So a session whose
+  request ends a session within that time of its last row, unless one call
+  ran longer (a subagent, a command under a raised limit), and then no note
+  is written; a session left on an interrupted turn and closed later is
+  past it. So a session whose
   last turn finished writes nothing at SessionEnd, whatever has changed
   since its Stop, and closing or resuming an older session, finished or
   not, leaves a newer session's note in place; so does a client whose
@@ -2504,7 +2507,9 @@ moment the client exits (a container whose entrypoint is the client, a CI
 runner that kills what a job leaves behind) loses what the process had not
 sent by then. Such a host sets `LOOM_SESSION_END_WAIT=true`: `loom-record`
 then runs the six scripts in the hook and exits when they have returned,
-about half a second, most of it the conversation script's settle. By then
+about half a second, most of it the conversation script's settle; a
+session that ended inside a turn adds the note's `git status`, bounded at
+1.5 s. By then
 `run.complete` is answered, `observe.crystallize` is sent, and the flushers
 that carry session memory and the brief have run beside it for most of that
 time; the last turns are handed to a flusher just before, and a host torn

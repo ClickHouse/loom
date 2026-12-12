@@ -81,12 +81,8 @@ async function main() {
     scheduleExit(0);
     return;
   }
-  // At SessionEnd the note is for a turn no Stop saw the end of, left a
-  // moment ago. A session whose last turn finished has the note its Stop
-  // wrote, and one closed long after its last row, finished or not, must not
-  // put its own over a newer session's. Asked first: such a session costs a
-  // read of the transcript's tail and no git call. With no transcript in
-  // this shape nothing is written.
+  // Asked before the scope and git: a session that did not end inside a turn
+  // just now costs a read of the transcript's tail and nothing else.
   if (event === "SessionEnd" && !(transcript && endedInsideTurn(parseLines(readTail(transcript))))) {
     scheduleExit(0);
     return;
@@ -104,7 +100,9 @@ async function main() {
     goal: firstUserPrompt(objs) || firstUser(journal),
     files: editedFiles(objs),
     git: gitStatus(cwd),
-    check: lastCheck(objs),
+    // From the tail alone: it reaches the session's end unbroken, where a run
+    // in the head of a long transcript has the unread middle after it.
+    check: lastCheck(transcript ? parseLines(readTail(transcript)) : []),
     lastText,
     cwd,
     reason: event,
