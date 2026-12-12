@@ -1,4 +1,4 @@
-{{- range $k, $_ := .Values.settingsFile }}
+{{- range $k, $_ := include "loom.settingsFileMap" . | fromYaml }}
 {{- if has (printf "LOOM_%s" (upper $k)) (include "loom.guardedNames" $ | fromJsonArray) }}
 {{- fail (printf "set %s through %s, not settingsFile" $k (include "loom.guardedThrough" (dict "key" $k "root" $))) }}
 {{- end }}

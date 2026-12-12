@@ -4160,6 +4160,17 @@ settings:
   # [restart]
   # entity_extract_recent_seconds: 7200
 
+  # Rows one entity extraction pass works on: the recent rows first, then backlog keys.
+  # [live]
+  # entity_extract_pass_rows: 40
+
+  # Values one entity extraction model call carries at most, all of one namespace, user
+  # and session. [live]
+  # entity_extract_call_rows: 20
+
+  # Entity extraction model calls one pass has in flight at once. [live]
+  # entity_extract_call_concurrency: 1
+
   # --- dedup and expiry ---
 
   # Bulk-path exact dedup. "session" = a byte-identical value is skipped only under the

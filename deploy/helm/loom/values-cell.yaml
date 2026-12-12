@@ -49,6 +49,18 @@ settingsFile:
   # agent_cost_rollup_daily, which no retention reaches.
   retention_agent_events_days: 90
 
+# Under the Postgres authority only; a ClickHouse-only deployment keeps the defaults.
+settingsFileWithPostgres:
+  # Entity extraction at a cell's write rate: passes of 2,000 rows 1 s apart, with up to
+  # 32 model calls of 20 values in flight.
+  entity_extract_pass_rows: 2000
+  entity_extract_call_rows: 20
+  entity_extract_call_concurrency: 32
+  entity_extract_interval_seconds: 1
+  # A namespace's model spend a day, every model call it makes counted, extraction's
+  # included; a namespace's own daily_cost_cap_usd replaces it.
+  default_daily_cost_cap_usd: 5.0
+
 workers:
   enabled: true
 

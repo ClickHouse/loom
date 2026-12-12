@@ -65,6 +65,11 @@ edges of the entities its writer declared, never its text.
    `windows 10` and `windows 1.0`, `ghcr.io/acme/api:16` and `ghcr.io/acme/api:15`). A `.js` name without a slash
    (`node.js`) and a date (`2024/01/05`) are names, not identifiers. A stored mapping that breaks that rule is split the
    next time a write names the mention; the rows already written keep the entity they were stored with.
+
+   The extractor's sizes are live settings: a pass works on `LOOM_ENTITY_EXTRACT_PASS_ROWS` rows (40), a call carries up
+   to `LOOM_ENTITY_EXTRACT_CALL_ROWS` values (20), and `LOOM_ENTITY_EXTRACT_CALL_CONCURRENCY` calls (1) are in flight at
+   once.
+
 2. **Edges.** Every pair of a memory's entities becomes one observation row, at most 100 pairs per memory.
 3. **Triples.** An extracted fact's relations become triples, at most 8 per memory. Verbs are normalised to
    `lower_snake`. `namespace.register_ontology` (admin) registers preferred entity types, verbs and attributes with a

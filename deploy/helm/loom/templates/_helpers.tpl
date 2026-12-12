@@ -179,7 +179,7 @@ file stays valid when it is switched off. */}}
 {{- /* The analytics export's name key reaches the export pod only. */}}
 {{- $nameKey := "LOOM_ANALYTICS_EXPORT_NAME_KEY" }}
 {{- $nameKeyRefused := printf "set %s through analyticsExport.nameKeySecret, which only the export pod reads, not env, extraEnv, secrets.extra or settingsFile" $nameKey }}
-{{- if or (hasKey .Values.env $nameKey) (hasKey .Values.secrets.extra $nameKey) (hasKey (.Values.settingsFile | default dict) "analytics_export_name_key") }}
+{{- if or (hasKey .Values.env $nameKey) (hasKey .Values.secrets.extra $nameKey) (hasKey (include "loom.settingsFileMap" . | fromYaml) "analytics_export_name_key") }}
 {{- fail $nameKeyRefused }}
 {{- end }}
 {{- range .Values.extraEnv }}
@@ -199,7 +199,7 @@ file stays valid when it is switched off. */}}
 {{- range .Values.extraEnv }}
 {{- if has .name $pgNames }}{{ fail (printf "set %s through postgres.*, not extraEnv, beside postgres.host" .name) }}{{ end }}
 {{- end }}
-{{- range $k, $_ := .Values.settingsFile | default dict }}
+{{- range $k, $_ := include "loom.settingsFileMap" . | fromYaml }}
 {{- if has (printf "LOOM_%s" (upper $k)) $pgNames }}{{ fail (printf "set %s through postgres.*, not settingsFile, beside postgres.host" $k) }}{{ end }}
 {{- end }}
 {{- end }}
@@ -215,7 +215,7 @@ and an extraEnv entry, appended after the chart's own, would win over them. */}}
 {{- range .Values.extraEnv }}
 {{- if has .name $shape }}{{ fail (printf "set %s through %s, not extraEnv, while postgres.connectionBudget is set" .name $through) }}{{ end }}
 {{- end }}
-{{- range $k, $_ := .Values.settingsFile | default dict }}
+{{- range $k, $_ := include "loom.settingsFileMap" . | fromYaml }}
 {{- if has (printf "LOOM_%s" (upper $k)) $shape }}{{ fail (printf "set %s through %s, not settingsFile, while postgres.connectionBudget is set" $k $through) }}{{ end }}
 {{- end }}
 {{- end }}
@@ -234,7 +234,7 @@ too, and an extraEnv entry, appended last, would also win over the web pods' ent
 {{- range .Values.extraEnv }}
 {{- if has .name $mirrorNames }}{{ fail (printf "set %s through cache.cloneMirrors, not extraEnv" .name) }}{{ end }}
 {{- end }}
-{{- range $k, $_ := .Values.settingsFile | default dict }}
+{{- range $k, $_ := include "loom.settingsFileMap" . | fromYaml }}
 {{- if has (printf "LOOM_%s" (upper $k)) $mirrorNames }}{{ fail (printf "set %s through cache.cloneMirrors, not settingsFile" $k) }}{{ end }}
 {{- end }}
 {{- end }}
@@ -246,7 +246,7 @@ too, and an extraEnv entry, appended last, would also win over the web pods' ent
 {{- range .Values.extraEnv }}
 {{- if eq .name $otelName }}{{ fail (printf "set %s through otelServiceName, not extraEnv" $otelName) }}{{ end }}
 {{- end }}
-{{- if hasKey (.Values.settingsFile | default dict) "otel_service_name" }}
+{{- if hasKey (include "loom.settingsFileMap" . | fromYaml) "otel_service_name" }}
 {{- fail "set otel_service_name through otelServiceName, not settingsFile" }}
 {{- end }}
 {{- /* The names the tls block renders (loom.tlsEnv), with the mount and the HTTPS probes
@@ -260,7 +260,7 @@ they need: set anywhere else, the probes would still use HTTP. */}}
 {{- range .Values.extraEnv }}
 {{- if has .name $tlsNames }}{{ fail (printf "set %s through tls.*, not extraEnv" .name) }}{{ end }}
 {{- end }}
-{{- range $k, $_ := .Values.settingsFile | default dict }}
+{{- range $k, $_ := include "loom.settingsFileMap" . | fromYaml }}
 {{- if has (printf "LOOM_%s" (upper $k)) $tlsNames }}{{ fail (printf "set %s through tls.*, not settingsFile" $k) }}{{ end }}
 {{- end }}
 LOOM_DEPLOYMENT: "1"
@@ -284,7 +284,7 @@ LOOM_TRUSTED_PROXIES: {{ .Values.trustedProxies | quote }}
 {{- range $.Values.extraEnv }}
 {{- if eq .name $name }}{{ $elsewhere = true }}{{ end }}
 {{- end }}
-{{- range $k, $_ := $.Values.settingsFile | default dict }}
+{{- range $k, $_ := include "loom.settingsFileMap" $ | fromYaml }}
 {{- if eq (printf "LOOM_%s" (upper $k)) $name }}{{ $elsewhere = true }}{{ end }}
 {{- end }}
 {{- if $elsewhere }}
@@ -702,16 +702,27 @@ passes and runs an overdue worker instead of restarting its interval. */}}
 {{- end }}
 {{- end }}
 
+{{/* The settings the settings file holds, as YAML: settingsFile, and with postgres.host
+set the keys of settingsFileWithPostgres that settingsFile does not name. Every check of
+what the settings file names reads this. */}}
+{{- define "loom.settingsFileMap" -}}
+{{- $file := deepCopy (.Values.settingsFile | default dict) -}}
+{{- if (.Values.postgres | default dict).host -}}
+{{- $file = merge $file (deepCopy (.Values.settingsFileWithPostgres | default dict)) -}}
+{{- end -}}
+{{- toYaml $file -}}
+{{- end }}
+
 {{/* The settings file's `data`, for the release's ConfigMap and each hook Job's copy. */}}
 {{- define "loom.settingsFileData" -}}
 loom.yaml: |
   # yaml-language-server: $schema=https://raw.githubusercontent.com/ClickHouse/loom/main/schemas/loom-settings.schema.json
-  {{- dict "version" 1 "settings" (.Values.settingsFile | default dict) | toYaml | nindent 2 }}
+  {{- dict "version" 1 "settings" (include "loom.settingsFileMap" . | fromYaml) | toYaml | nindent 2 }}
 {{- end }}
 
 {{/* A hash of the settings file, so a change to it rolls the pods. */}}
 {{- define "loom.settingsFileChecksum" -}}
-{{- .Values.settingsFile | toJson | sha256sum -}}
+{{- include "loom.settingsFileMap" . | fromYaml | toJson | sha256sum -}}
 {{- end }}
 
 {{/* A claim's name in its string form, "" when none is set. Helm gives
@@ -951,7 +962,7 @@ for the workers. */}}
     turns one on: the env wins over the settings file, so a name settingsFile sets gets
     no entry here. With workers.enabled the web pods run no workers, and a "false" would
     only make them report the workers pods' tiers as off. */}}
-    {{- $settingsFile := $.Values.settingsFile | default dict }}
+    {{- $settingsFile := include "loom.settingsFileMap" $ | fromYaml }}
     {{- range $name := include "loom.compilerTierNames" $ | fromJsonArray }}
     {{- $own := or (hasKey $.Values.env $name) (hasKey $settingsFile (trimPrefix "LOOM_" $name | lower)) }}
     {{- range $.Values.extraEnv }}{{ if eq .name $name }}{{ $own = true }}{{ end }}{{ end }}

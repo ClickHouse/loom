@@ -1,0 +1,133 @@
+"""The entity extractor's pass rows, call rows and call concurrency are LIVE settings: a
+changed value reaches the next pass, and the defaults are the sizes the extractor had as
+module constants (40 rows a pass, 20 values a call, one call at a time). CH-free: the
+reads, the write and the model are fakes, as in test_entity_extract_batched."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Callable
+from typing import Any
+
+import pytest
+
+from server.llm import customer
+from server.memory.workers import entity_extractor as ee
+from server.observability import cost_accumulator
+from server.settings import Settings
+from tests.unit.test_entity_extract_batched import _Model, _model, _postgres, _row
+from tests.unit.test_entity_extract_batched import wired as wired
+
+
+def test_the_defaults_are_the_sizes_the_extractor_had() -> None:
+    fields = Settings.model_fields
+    assert fields["entity_extract_pass_rows"].default == 40
+    assert fields["entity_extract_call_rows"].default == 20
+    assert fields["entity_extract_call_concurrency"].default == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("postgres", [False, True])
+async def test_a_changed_setting_sizes_the_next_pass(
+    monkeypatch: pytest.MonkeyPatch,
+    wired: dict[str, Any],
+    settings_override: Callable[..., None],
+    postgres: bool,
+) -> None:
+    if postgres:
+        _postgres(monkeypatch)
+    wired["rows"] = [_row(i) for i in range(60)]
+    model = _model(monkeypatch, _Model())
+    await ee.run_pass()
+    assert [len(c) for c in model.calls] == [20, 20]
+
+    model.calls.clear()
+    settings_override(entity_extract_pass_rows=45, entity_extract_call_rows=15)
+    await ee.run_pass()
+    assert [len(c) for c in model.calls] == [15, 15, 15]
+
+
+class _SlowModel(_Model):
+    """`_Model`, whose calls yield to the loop before they answer and count the calls in
+    flight; each call charges $1."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.in_flight = 0
+        self.most_in_flight = 0
+
+    async def complete(self, system: str, user: str, **kw: Any) -> Any:
+        self.in_flight += 1
+        self.most_in_flight = max(self.most_in_flight, self.in_flight)
+        try:
+            for _ in range(3):
+                await asyncio.sleep(0)
+            cost_accumulator.report_charge("m", 1.0)
+            return await super().complete(system, user, **kw)
+        finally:
+            self.in_flight -= 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("postgres", [False, True])
+@pytest.mark.parametrize("concurrency", [1, 3])
+async def test_a_pass_has_the_set_number_of_calls_in_flight(
+    monkeypatch: pytest.MonkeyPatch,
+    wired: dict[str, Any],
+    settings_override: Callable[..., None],
+    postgres: bool,
+    concurrency: int,
+) -> None:
+    """Each call's spend goes on its own cost event, whatever else is in flight."""
+    if postgres:
+        _postgres(monkeypatch)
+    wired["rows"] = [_row(i, namespace=f"ns{i // 10}") for i in range(50)]
+    settings_override(
+        entity_extract_pass_rows=50,
+        entity_extract_call_rows=10,
+        entity_extract_call_concurrency=concurrency,
+    )
+    events: list[tuple[str, int]] = []
+
+    def emit(**kw: Any) -> None:
+        acc = cost_accumulator.current()
+        assert acc is not None
+        events.append((kw["namespace"], acc.drain().llm_calls))
+
+    monkeypatch.setattr(ee, "emit_worker_cost_event_for", emit)
+    model = _SlowModel()
+    _model(monkeypatch, model)
+    result = await ee.run_pass()
+    assert model.most_in_flight == concurrency
+    assert sorted(events) == [(f"ns{n}", 1) for n in range(5)]
+    assert len(result.extracted) == 50 and not result.failures
+
+
+@pytest.mark.asyncio
+async def test_a_call_that_raises_stops_the_others(
+    monkeypatch: pytest.MonkeyPatch,
+    wired: dict[str, Any],
+    settings_override: Callable[..., None],
+) -> None:
+    """A failure outside a call's own handling fails the pass, and no call it started is
+    left running past it."""
+    wired["rows"] = [_row(i, namespace=f"ns{i}") for i in range(4)]
+    settings_override(entity_extract_call_concurrency=4)
+    model = _SlowModel()
+    _model(monkeypatch, model)
+
+    checks: list[str] = []
+
+    async def switched_off(org: str) -> bool:
+        checks.append(org)
+        if len(checks) == 1:
+            await asyncio.sleep(0)
+            raise RuntimeError("switch unread")
+        return False
+
+    monkeypatch.setattr(customer, "switched_off", switched_off)
+    with pytest.raises(RuntimeError, match="switch unread"):
+        await ee.run_pass()
+    assert model.most_in_flight == 3
+    assert model.in_flight == 0
+    assert not wired["applied"]

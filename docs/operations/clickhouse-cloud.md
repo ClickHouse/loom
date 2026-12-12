@@ -135,7 +135,8 @@ empty, so an install without one refuses to start. The cell's name and the route
 are set per cell ([attaching a cell](cell-attach.md)). A ClickHouse-only deployment that
 holds many orgs with no router ([with no router](../architecture/cells.md#with-no-router))
 takes the overlay over the EKS one alone and names its bucket the same way; the router's
-limit, the Postgres parameter and payload clearing below do not apply to it.
+limit, the Postgres parameter, payload clearing and the extractor's sizes below do not apply
+to it.
 
 ClickHouse advises keeping a table under about 1,000 partitions, and the tables that
 partition by org (`namespaces`, `user_state`, `namespace_grants` and the rest) hold one
@@ -196,6 +197,15 @@ SELECT count() FROM loom.namespaces FINAL WHERE retention_days > 0 OR warm_days 
 
 Under the Postgres memory authority the TTLs read each row's stamps once the
 `retention_backfill` worker has run, and their size does not grow with that count.
+
+Under the Postgres memory authority the overlay also sizes the entity extractor for a cell's
+write rate, through `settingsFileWithPostgres` ([settings file](kubernetes.md#install)):
+passes of 2,000 rows 1 s apart, with up to 32 model calls of 20 values in flight. It raises
+`default_daily_cost_cap_usd` to $5.00, a namespace's model spend over the last day with
+every model call counted. A pass reads the cap before its calls; the rows of a namespace
+past it wait for a later pass, and a namespace with its own `daily_cost_cap_usd` keeps that
+cap. A ClickHouse-only deployment keeps the defaults: 40 rows a pass 60 s apart, one call at
+a time, and $1.00.
 
 Two settings are not the chart's. After attach, bound the cell at half of that advice with
 the router operator credential:
