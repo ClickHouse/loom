@@ -22,7 +22,6 @@ from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError
 from server.core.hashing import served_content_sha256
 from server.embedding import get_embedder
-from server.embedding.documents import document_vector, document_vectors
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import (
     WHOLE_NAMESPACE,
@@ -38,7 +37,7 @@ from server.memory.api.models_crud import (
     MemorySetInput,
     MemorySetOutput,
 )
-from server.memory.app import after_write, pg_admission, webhooks
+from server.memory.app import after_write, pg_admission, restates, webhooks
 from server.memory.app.auto_resolution import Follow, follow_beside_response
 from server.memory.app.drops import record_drop
 from server.memory.app.edge_links import drop_undeclared_edges_beside, owes_undeclared_drop
@@ -277,6 +276,9 @@ class _SetWrite:
     embedding: list[float] = field(default_factory=list)
     key_embedding: list[float] = field(default_factory=list)
     key_text: str = ""
+    # The replaced value's vector, from this write's embed request ([] when it replaced no
+    # searchable value): the restate probe's (`restates`).
+    retired_embedding: list[float] = field(default_factory=list)
     # The (loser, winner) pairs this write retired, followed once its relations are in.
     follows: list[Follow] = field(default_factory=list)
     # Under the Postgres authority: the scope generations the verdict was reached at,
@@ -690,7 +692,8 @@ async def _set_embed(w: _SetWrite, embedder: Any = None) -> None:
     """Phase 8 of memory.set: the excerpt and both vectors (value axis, key axis).
 
     Sets embedder, excerpt, embedding, key_embedding and key_text ("" when the
-    key has no axis text, in which case key_embedding is all zeros).
+    key has no axis text, in which case key_embedding is all zeros), and with a live
+    value replaced, its vector from the same request (retired_embedding).
     """
     from server.observability.otel import traced
 
@@ -704,16 +707,14 @@ async def _set_embed(w: _SetWrite, embedder: Any = None) -> None:
     excerpt, embed_text, key_text = embedding_texts(
         input.memory_type, input.value, serialized_value, input.memory_key
     )
+    retired = restates.set_retired_text(w)
+    texts = [embed_text, key_text] if key_text else [embed_text]
     with traced("embed.compute", model=embedder.model_name, excerpt_len=len(excerpt)):
-        if not key_text:
-            embedding = await document_vector(embedder, embed_text)
-            key_embedding = [0.0] * embedder.dim
-        else:
-            embedding, key_embedding = await document_vectors(embedder, [embed_text, key_text])
+        vectors, w.retired_embedding = await restates.embed_with_retired(embedder, texts, retired)
     w.embedder = embedder
     w.excerpt = excerpt
-    w.embedding = embedding
-    w.key_embedding = key_embedding
+    w.embedding = vectors[0]
+    w.key_embedding = vectors[1] if key_text else [0.0] * embedder.dim
     w.key_text = key_text
 
 
@@ -1206,7 +1207,10 @@ async def _set_after_write(
             return 0
         return await _set_chunks.write_set_chunks_fail_open(input, ch=ch, embedder=embedder)
 
-    _, chunks_written = await _await_point_followups([_projections(), _chunks()])
+    # The restate probe runs beside them: it writes rows of other keys only.
+    _, chunks_written, _ = await _await_point_followups(
+        [_projections(), _chunks(), restates.after_set(w, conflict_result, _cfg)]
+    )
     # The insert happened either way; the verdict says what kind of row it is.
     count_write(_set_write_outcome(duplicate_of_id, conflict_result.verdict, had_existing_row))
     return MemorySetOutput(

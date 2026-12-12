@@ -267,7 +267,7 @@ Fields for every `conflicts` op: [operations/conflicts.md](operations/conflicts.
 | [`conflicts.bulk_accept`](operations/conflicts.md#conflictsbulk_accept) | Accept reviewed update suggestions, each on its own. | admin | idempotent | hidden | yes |
 | [`conflicts.list`](operations/conflicts.md#conflictslist) | List unresolved conflicts: memories flagged as contradicting another, each with its peers' ids in `conflict_with`. | viewer | read | yes |  |
 | [`conflicts.propose_revision`](operations/conflicts.md#conflictspropose_revision) | Return non-destructive revise/contract/allow suggestions. | viewer | read | hidden |  |
-| [`conflicts.resolve`](operations/conflicts.md#conflictsresolve) | Settle a conflict for one `memory_id`: `revise` keeps it and tombstones its peers, `contract` tombstones it and reactivates the peers, `allow` keeps all as distinct facts. | admin | idempotent | yes | yes |
+| [`conflicts.resolve`](operations/conflicts.md#conflictsresolve) | Settle a conflict for one `memory_id`: `revise` keeps it and tombstones the peers flagged against it, `contract` tombstones it and reactivates them, `allow` keeps all as distinct facts. | admin | idempotent | yes | yes |
 
 ### connection
 

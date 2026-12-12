@@ -4203,6 +4203,20 @@ full stop covers it.
      `tests/unit/test_sdk_example_knowledge_factory.py` the example's failed check; the
      mixed-version gate does not check this rule.
 
+214. **A replaced value's restatements are flagged by N** (no migration): a write N
+     serves that replaces a value flags the live rows of other keys that restate it,
+     one-sided, against the row that replaced it, and `memory.health` answers
+     `conflicted`. N-1 runs no probe, and its `memory.health` omits `conflicted`, which
+     the SDKs read as null (unknown). N's flags are conflicted rows that N-1 lists and
+     resolves. A resolve of a restater that N-1 serves still writes the row that replaced
+     the value when that row awaits a decision of its own (`revise` tombstones it,
+     `contract` and `allow` make it active), and an N-1 `allow` of a restater that still
+     names the retired row records its pair by key, so decide restate rows once every
+     replica runs N. A rollback leaves the flags, which a person resolves as conflicts.
+     `tests/unit/test_restate_flags.py` and `tests/unit/test_conflicts_resolve_writes.py`
+     check it, and the mixed-version gate does not check this rule
+     ([a replaced value's restatements](../features/memory/conflicts-and-refusal.md#a-replaced-values-restatements)).
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

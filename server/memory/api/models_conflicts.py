@@ -105,15 +105,17 @@ class ConflictsResolveInput(BaseModel):
     # The conflicted memory the decision is about (an org-wide id); it must live in
     # `namespace`.
     memory_id: str
-    # `revise` keeps it and tombstones the peers; `contract` tombstones it and reactivates
-    # the peers; `allow` reactivates all and allowlists each key pair for the two texts it
-    # read; `confirm` records that two definitions disagree. A later edit of either
+    # `revise` keeps it and tombstones the peers flagged against it; `contract` tombstones
+    # it and reactivates them; `allow` reactivates all and allowlists each key pair for the
+    # two texts it read; `confirm` records that two definitions disagree. An `allow` records
+    # no pair for a peer that was superseded or is a duplicate. A later edit of either
     # memory of an allowed pair is checked again, and a `confirm` settles no conflict: it
     # takes the two definitions `memory_id` and `peer_id` name as they read now.
     decision: ResolveDecision
-    # Optional: scope the resolve to one specific peer (revise against
-    # just that one), which must be flagged too. If unset, the resolve fans
-    # out across the flagged peers in conflict_with. An `allow` whose `peer_id` the
+    # Optional: scope the resolve to one specific peer (revise against just that one),
+    # which must be flagged against it too: conflicted and naming it in its own
+    # conflict_with. If unset, the resolve fans out across the peers flagged against it; a
+    # peer flagged only against other rows is left as it is. An `allow` whose `peer_id` the
     # memory does not list in conflict_with settles no conflict: it is a decision that
     # two definitions both apply. The two must be live definitions saved for the whole
     # namespace under a `definition/` key that share a name and differ in text (the

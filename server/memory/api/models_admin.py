@@ -253,8 +253,8 @@ class MemoryHealthInput(_Identity):
     silent_after_days: int = Field(default=30, ge=1, le=3650)
     # How many entries `top_recalled` lists.
     top_k: int = Field(default=10, ge=1, le=50)
-    # True skips the scan of the live rows: only `staleness.event_*` is filled, and every
-    # other count is 0.
+    # True skips the scan of the live rows: only `staleness.event_*` and `conflicted` are
+    # filled, and every other count is 0.
     events_only: bool = False
 
 
@@ -348,6 +348,11 @@ class MemoryHealthOutput(BaseModel):
     staleness: MemoryHealthStaleness = Field(default_factory=MemoryHealthStaleness)
     # Summed value length of the live rows and its chars/4 token estimate.
     footprint: MemoryHealthFootprint = Field(default_factory=MemoryHealthFootprint)
+    # Live conflicted rows in the caller's read scope, restatements of a replaced value
+    # included: the count the session primer's conflicts line and the Review queue badge
+    # read, cached per read scope for `LOOM_MEMORY_CONFLICTS_COUNT_TTL_S`. Null when the
+    # count could not be read, or from a server that does not report it.
+    conflicted: int | None = None
 
 
 # ============================================================
