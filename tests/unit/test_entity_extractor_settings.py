@@ -1,10 +1,10 @@
 """The entity extractor's pass rows, call rows and call concurrency are LIVE settings: a
 changed value reaches the next pass, and the defaults are the sizes the extractor had as
 module constants (40 rows a pass, 20 values a call, one call at a time). A pass starts no
-group in the second half of its deadline (`entity_extract_max_pass_seconds`, by default
-four intervals as before), cuts the calls still running at three quarters of it and writes
-what the finished ones extracted, and a call cut short still records its spend. CH-free:
-the reads, the write and the model are fakes, as in test_entity_extract_batched."""
+group in the second half of its deadline (`entity_extract_max_pass_seconds`, by default four
+intervals as before), cuts the calls still running at three quarters of it and writes what
+the finished ones extracted, and a call cut short still records its spend. CH-free: the
+reads, the write and the model are fakes, as in test_entity_extract_batched."""
 
 from __future__ import annotations
 
