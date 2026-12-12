@@ -6,11 +6,11 @@ issued again in the restored copy (docs/operations/backup-and-recovery.md).
 delete and erasure, the tombstones of the deletes a writer asked for and of blacklist
 sweeps, the redactions, the live blacklist patterns, the completed erasures and the grant
 revocations, each with its time. It holds no memory value, but unsalted SHA-256 digests of
-deleted and redacted values, and of the value a redacted version's key serves when the
-version's row has no hash, which give away a short or guessable one to enumeration, and in
-clear the keys, user ids, erasure scopes, blacklist patterns, grant subjects, the actors
-and requesters of the removals and the reasons given for redactions and patterns, because
-issuing them again needs them: it is written owner-only.
+deleted and redacted values, and of the value the head of a redacted version's key serves
+when the version's row or the head has no hash, which give away a short or guessable one
+to enumeration, and in clear the keys, user ids, erasure scopes, blacklist patterns, grant
+subjects, the actors and requesters of the removals and the reasons given for redactions
+and patterns, because issuing them again needs them: it is written owner-only.
 
 `apply`, run with every server and worker stopped, issues again in the restored copy each
 entry the copy lacks, after reading what it holds, and each erasure completed from the
@@ -45,6 +45,7 @@ ACTOR = cli_actor("restore-carry")
 END = "end"
 WOULD = "would issue"
 ISSUED = "issued"
+SCRUBBED_WITH = "skipped: scrubbed with an earlier entry's redaction"
 # The apply's exit code when nothing failed and it names an erasure it does not carry.
 UNCARRIED_EXIT = 3
 
@@ -186,14 +187,15 @@ _REVOKED = (
     "WHERE revoked_at IS NOT NULL ORDER BY revoked_at"
 )
 # The carried erasures the copy holds a checkpoint of later than the point, one an apply
-# wrote aside.
+# of the record wrote aside, and those it completed left out.
 _LATER_CHECKPOINTS = (
     "SELECT toString(id) AS erasure_id, max(last_checkpoint_at) AS at FROM loom.erasure_requests "
-    "WHERE id IN {ids:Array(UUID)} AND actor != {actor:String} GROUP BY id "
-    "HAVING max(last_checkpoint_at) > {point:DateTime}"
+    "WHERE id IN {ids:Array(UUID)} AND actor != {actor:String} AND id NOT IN (SELECT id "
+    "FROM loom.erasure_requests WHERE id IN {ids:Array(UUID)} AND actor = {actor:String} "
+    "AND status = 'completed') GROUP BY id HAVING max(last_checkpoint_at) > {point:DateTime}"
 )
 # Every erasure the copy holds unfinished, whatever its age, and whether the live ledger
-# holds its request: `_ledger_notes` fills `{live}` with `LIVE_LEDGER`.
+# holds its request: `_unfinished_erasures` fills `{live}` with `LIVE_LEDGER`.
 _COPY_UNFINISHED = (
     "SELECT toString(id) AS erasure_id, org, scope_type, status, failure_reason, "
     "({live}) AS live "
@@ -239,8 +241,9 @@ def _add_restore_carry_parser(sub: Any) -> None:
         "export",
         help="Write the record of removals from the current store into a new owner-only "
         "file. It holds no memory value, but SHA-256 digests of deleted and redacted values, "
-        "and of the value a redacted version's key serves when its row has no hash, which "
-        "give away a short or guessable one to enumeration, and in clear the keys, user ids, "
+        "and of the value the head of a redacted version's key serves when the version's row "
+        "or the head has no hash, which give away a short or guessable one to enumeration, "
+        "and in clear the keys, user ids, "
         "erasure scopes, blacklist patterns, grant subjects, the actors and requesters of "
         "the removals and the reasons given for redactions and patterns. Stop every server "
         "and worker first. Reads only.",
@@ -285,7 +288,8 @@ def _add_restore_carry_parser(sub: Any) -> None:
         help="apply although the copy holds checkpoints of carried erasures later than the "
         "point, which a store that is not a restored copy, or a point earlier than the "
         "backup's start, shows too: a backup that copied the erasure ledger after a saga's "
-        "later steps. Each runs again from the steps done before the point",
+        "later steps, as each checkpoint at or before the backup's end time shows. Each "
+        "runs again from the steps done before the point",
     )
     add_apply_flags(a, writes="issue the removals again")
     a.set_defaults(func=_cmd_apply)
@@ -700,13 +704,24 @@ async def _apply_run(path: Path, run: _Apply, checkpoints_after_point: bool) -> 
             )
             return 2
     uncarried = _uncarried_erasures(path, run)
-    if (later := await _ledger_notes(path, run)) and run.apply and not checkpoints_after_point:
+    await _unfinished_erasures(path, run)
+    later = await _later_checkpoints(path, run)
+    for row in later:
+        print(
+            f"  the copy holds a checkpoint of erasure {row['erasure_id']} at "
+            f"{as_aware_utc(row['at']).isoformat()}, after the point"
+        )
+    if later and not checkpoints_after_point:
         # Run again, an erasure would delete what its user wrote after it.
         print(
-            f"loom restore-carry: refused: the copy holds checkpoints of {later} carried "
-            "erasures later than the point. Check --point against the backup's own record "
-            "and that this store is a restored copy; when the backup copied the erasure "
-            "ledger after a saga's later steps, pass --checkpoints-after-point",
+            f"loom restore-carry: refused: the copy holds checkpoints of {len(later)} "
+            "carried erasures later than the point: the backup started later, this store is "
+            "not a restored copy, or the backup copied the erasure ledger after a saga's "
+            "later steps. Check --point against the backup's own record. With its start "
+            "time, a checkpoint at or before the backup's end time is one the backup copied "
+            "after a saga's later steps: pass --checkpoints-after-point to run each erasure "
+            "again from the steps done before the point. One after the backup's end says "
+            "this store is not that backup's copy; a Lite copy shows none",
             file=sys.stderr,
         )
         return 2
@@ -842,13 +857,10 @@ def margin() -> timedelta:
     return timedelta(seconds=2 * write_limit_s())
 
 
-async def _ledger_notes(path: Path, run: _Apply) -> int:
+async def _unfinished_erasures(path: Path, run: _Apply) -> None:
     """Name each erasure the copy holds unfinished, however old, that the record does
-    not carry (a carried delete in its scope waits for one that will run, as every memory
-    write there does), and each carried erasure the copy holds a checkpoint of later than
-    the point: the point is earlier than the backup's start, the backup ran while the saga
-    did, or this store is not a restored copy. Returns how many of those."""
-    from server.core.ch_params import chunks
+    not carry: a carried delete in its scope waits for one that will run, as every memory
+    write there does."""
     from server.erasure.store.ledger import LIVE_LEDGER
 
     carried = {str(e["id"]) for e in _read(path, "erasure")}
@@ -859,25 +871,20 @@ async def _ledger_notes(path: Path, run: _Apply) -> int:
                 f"{row['scope_type']}, {row['status']}), which the record does not carry: "
                 f"{_to_finish(row)}"
             )
-    later = 0
-    for part in chunks(sorted(carried)):
-        for row in await run.ch.query_all(
-            _LATER_CHECKPOINTS,
-            params={
-                "ids": part,
-                "point": to_naive_utc_second(run.point),
-                "actor": run.actor,
-            },
-        ):
-            later += 1
-            print(
-                f"  the copy holds a checkpoint of erasure {row['erasure_id']} at "
-                f"{as_aware_utc(row['at']).isoformat()}, "
-                "after the point: the backup started later, ran while the saga did, or this "
-                "store is not a restored copy; --apply refuses unless "
-                "--checkpoints-after-point, which runs the erasure again from the steps done "
-                "before the point"
-            )
+
+
+async def _later_checkpoints(path: Path, run: _Apply) -> list[dict[str, Any]]:
+    """The carried erasures the copy holds a checkpoint of later than the point, each
+    with its latest: the point is earlier than the backup's start, the backup ran while
+    the saga did, or this store is not a restored copy. One an apply of the record
+    completed is left out."""
+    from server.core.ch_params import chunks
+
+    carried = sorted({str(e["id"]) for e in _read(path, "erasure")})
+    later: list[dict[str, Any]] = []
+    for part in chunks(carried):
+        params = {"ids": part, "point": to_naive_utc_second(run.point), "actor": run.actor}
+        later += await run.ch.query_all(_LATER_CHECKPOINTS, params=params)
     return later
 
 
@@ -900,8 +907,8 @@ def _to_finish(row: dict[str, Any]) -> str:
     if row["status"] == "failed":
         return fenced + f"run it with {resume} until it completes, then run the apply again"
     return fenced + (
-        "start the deployment on an address no client is configured for until the "
-        "recovery worker completes it, stop it, and run the apply again"
+        "once `--apply` ran, start the deployment on an address no client is configured "
+        "for until the recovery worker completes it, stop it, and run the apply again"
     )
 
 
@@ -917,9 +924,9 @@ class _Apply:
     # The record's export time, and the time an erasure is run again from (`_since`).
     exported: datetime
     since: datetime
-    # The second the run began in, as a redaction's mark is stored: a version marked
-    # later was marked by an earlier entry's call in this run.
-    began: datetime = field(default_factory=lambda: datetime.now(UTC).replace(microsecond=0))
+    # The marks this run's redaction calls returned, to the second as they are stored: a
+    # version holding one was marked by an earlier entry's call in this run.
+    marks: set[datetime] = field(default_factory=set)
     # The sweeps an audit row was written for: (org, namespace, pattern id).
     sweeps: set[tuple[str, str, str]] = field(default_factory=set)
     # The redactions a dry run would run: (org, memory id, time, the version's hash).
@@ -989,10 +996,10 @@ async def _memory_delete(run: _Apply, e: dict[str, Any], head: Any) -> str:
     from server.memory.api.models_crud import MemoryDeleteInput
     from server.memory.domain import lock
     from server.memory.domain.expire_reasons import SWEEP_REASON_PREFIX
-    from server.memory.store.rows import IDENTITY_COLUMNS, identity_key
+    from server.memory.store.rows import Identity, identity_key
 
     key = identity_key(e)
-    who = {c: str(e[c]) for c in IDENTITY_COLUMNS[:5]}
+    who = {c: str(e[c]) for c in Identity.model_fields}
     if head is None:
         return "skipped: the copy does not hold the key"
     if head.tombstoned_at is not None or key in run.tombstoned:
@@ -1073,12 +1080,14 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
     if held is None:
         return "skipped: the copy does not hold the version"
     redacted = held["redacted_at"] is not None
-    # Marked since this run began: by an earlier entry's call, in an earlier batch.
-    if run.apply and redacted and as_aware_utc(held["redacted_at"]) > run.began:
+    # Marked by an earlier entry's call in this run, read in a later batch.
+    if redacted and _mark(held["redacted_at"]) in run.marks:
         return await _scrubbed_with_earlier(e)
     again = _scrub_again(run, e, held)
-    if not again and (redacted or (not run.apply and _listed_as_copy(run, e, held))):
+    if not again and redacted:
         return "skipped: redacted in the copy"
+    if not again and not run.apply and _listed_as_copy(run, e, held):
+        return SCRUBBED_WITH
     keeps = bool(e["head_keeps"]) or bool(
         e["head_value"] and held.get("head_value") == e["head_value"]
     )
@@ -1106,8 +1115,15 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
     )
     if out.refused_head:  # a head the batch's read did not see
         return "failed: the version is the copy's head since it was read; run again"
+    if out.redacted_at is not None:
+        run.marks.add(_mark(out.redacted_at))
     await _redacted(e)
     return ISSUED
+
+
+def _mark(at: datetime) -> datetime:
+    """A redaction's mark as `redacted_at` stores it: UTC, to the second."""
+    return as_aware_utc(at).replace(microsecond=0)
 
 
 def _scrub_again(run: _Apply, e: dict[str, Any], held: dict[str, Any]) -> bool:
@@ -1130,7 +1146,7 @@ def _listed_as_copy(run: _Apply, e: dict[str, Any], held: dict[str, Any]) -> boo
     """For the dry run: a copy, below the live head, of an earlier entry's version whose
     call would scrub it, told by a real hash (a placeholder is every text's). A copy under
     a placeholder, and a profile version a redaction of another memory marks, are listed
-    as issued: the apply finds them marked and writes their rows."""
+    as the apply would issue them: it finds them marked and writes their rows."""
     from server.memory.domain.redaction_lineage import is_content_hash
 
     return not held["head"] and is_content_hash(str(e["sha"])) and _call(e) in run.redactions
@@ -1142,7 +1158,7 @@ async def _scrubbed_with_earlier(e: dict[str, Any]) -> str:
     that failed once it marked is run again for its own entry, which reaches the rows it
     marked again."""
     await _redacted(e)
-    return "skipped: scrubbed with an earlier entry's redaction"
+    return SCRUBBED_WITH
 
 
 async def _redacted(e: dict[str, Any]) -> None:

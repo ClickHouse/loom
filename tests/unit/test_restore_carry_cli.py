@@ -429,7 +429,7 @@ class _Copy:
         monkeypatch.setattr(blacklist, "add", issuer("blacklist.add", blacklist_add))
         monkeypatch.setattr(saga, "run_saga", issuer("erasure", erased))
         monkeypatch.setattr(memory_repo, "find_history_target", find_history_target)
-        scrubbed = SimpleNamespace(redacted=True, refused_head=False)
+        scrubbed = SimpleNamespace(redacted=True, refused_head=False, redacted_at=None)
         monkeypatch.setattr(curation, "redact_version", issuer("redaction", scrubbed))
         monkeypatch.setattr(grants, "revoke_grant", issuer("grants.revoke", lambda i: _revoked()))
         monkeypatch.setattr(connected_accounts, "restore_workers_recent", no_worker_ran)
@@ -1076,7 +1076,7 @@ def test_a_carried_redaction_scrubs_a_version_the_copy_serves_unscrubbed(
 
     async def redact(*args: Any, **kwargs: Any) -> Any:
         calls.append((args, kwargs))
-        return SimpleNamespace(redacted=True, refused_head=False)
+        return SimpleNamespace(redacted=True, refused_head=False, redacted_at=None)
 
     monkeypatch.setattr(memory_repo, "find_history_target", find)
     monkeypatch.setattr(curation, "redact_version", redact)
@@ -1128,7 +1128,7 @@ def test_a_dry_run_lists_the_copies_a_redaction_scrubs_with_its_version(
     assert _run(_record(tmp_path, named, copied), apply=False, ch=copy.ch) == 0
     out = capsys.readouterr().out
     assert f"v4 at {_iso(AFTER)}: would issue" in out
-    assert f"v5 at {_iso(AFTER)}: skipped: redacted in the copy" in out
+    assert f"v5 at {_iso(AFTER)}: {restore_carry.SCRUBBED_WITH}" in out
 
 
 def test_a_copy_of_another_deployment_is_applied_only_when_asked(
@@ -1158,18 +1158,21 @@ def test_a_carried_erasure_with_a_later_checkpoint_in_the_copy_is_named(
     entry = _erasure(AFTER)
     ch = RecordingCH().on("max(last_checkpoint_at)", [{"erasure_id": entry["id"], "at": later}])
     copy = _Copy(monkeypatch, _copy(ch))
-    assert _run(_record(tmp_path, entry), apply=False, ch=copy.ch) == 0
-    out = capsys.readouterr().out
-    assert f"checkpoint of erasure {entry['id']} at {_iso(POINT + timedelta(minutes=3))}" in out
+    # Run again, the erasure would delete what its user wrote after it: the apply and its
+    # dry run refuse unless the backup copied the ledger after the saga's later steps.
+    assert _run(_record(tmp_path, entry), apply=False, ch=copy.ch) == 2
+    captured = capsys.readouterr()
+    assert f"checkpoint of erasure {entry['id']} at {_iso(POINT + timedelta(minutes=3))}" in (
+        captured.out
+    )
+    assert "at or before the backup's end time" in captured.err
     (read, *_) = copy.ch.statements("max(last_checkpoint_at)")
     assert read.params["ids"] == [entry["id"]] and read.params["point"] == POINT.replace(
         tzinfo=None
     )
     assert read.params["actor"] == f"process:cli:restore-carry/{_iso(NOW)}"
-    # Run again, the erasure would delete what its user wrote after it: the apply refuses
-    # unless the backup is said to have copied the ledger after the saga's later steps.
     assert _run(_record(tmp_path, entry), apply=True, ch=copy.ch) == 2
-    assert "pass --checkpoints-after-point" in capsys.readouterr().err
+    assert "pass --checkpoints-after-point to run each erasure again" in capsys.readouterr().err
     assert copy.issued == []
     rc = asyncio.run(
         restore_carry.apply_record(
@@ -1184,13 +1187,13 @@ def test_an_erasure_an_earlier_apply_completed_is_skipped_past_the_live_ledger(
 ) -> None:
     """The live ledger leaves out a request older than its window, the rows an earlier
     apply wrote for it too: its own completed row is read whatever the request's age."""
-    ch = RecordingCH().on("AND actor = {actor:String} AND status = 'completed'", [{"hit": 1}])
+    ch = RecordingCH().on("SELECT 1 AS hit FROM loom.erasure_requests", [{"hit": 1}])
     copy = _Copy(monkeypatch, _copy(ch))
     entry = _erasure(AFTER)
     assert _run(_record(tmp_path, entry), apply=True, ch=copy.ch) == 0
     assert copy.issued == []
     assert ": skipped: completed in the copy by an earlier apply" in capsys.readouterr().out
-    (read,) = copy.ch.statements("AND actor = {actor:String} AND status = 'completed'")
+    (read,) = copy.ch.statements("SELECT 1 AS hit FROM loom.erasure_requests")
     assert read.params == {
         "id": entry["id"],
         "org": "o",
@@ -1348,7 +1351,7 @@ def test_a_version_stored_with_no_hash_keeps_its_head_by_the_hash_of_its_value(
 
     async def redact(*args: Any, **kwargs: Any) -> Any:
         calls.append(kwargs)
-        return SimpleNamespace(redacted=True, refused_head=False)
+        return SimpleNamespace(redacted=True, refused_head=False, redacted_at=None)
 
     monkeypatch.setattr(curation, "redact_version", redact)
     entry = _redaction(AFTER) | {"sha": "0"} | exported
@@ -1481,7 +1484,6 @@ def test_a_redaction_that_may_have_stopped_before_its_derived_rows_runs_again(
         mark = redacted_at.replace(tzinfo=None)
         return [{"mid": m, "version": v, "redacted_at": mark} for m, v in params["pairs"]]
 
-    _clock(monkeypatch, lambda: NOW + timedelta(hours=1))
     last = redacted_at + timedelta(minutes=1)
     done = [{"mid": entry["memory_id"], "version": 4, "last": last}] if ended else []
     ch = RecordingCH().on("FROM loom.audit_log", done).on("FROM loom.memory FINAL", [])
@@ -1501,18 +1503,6 @@ def test_a_redaction_that_may_have_stopped_before_its_derived_rows_runs_again(
     (read,) = copy.ch.statements("FROM loom.audit_log")
     pairs = [(entry["memory_id"], 4)]
     assert read.params == {"org": "o", "pairs": pairs, "exported": NOW.replace(tzinfo=None)}
-
-
-def _clock(monkeypatch: pytest.MonkeyPatch, now: Any) -> None:
-    """The apply's clock reads `now()`: a version an earlier apply marked after the export
-    is marked before this apply began."""
-
-    class _Clock(datetime):
-        @classmethod
-        def now(cls, tz: Any = None) -> Any:
-            return now()
-
-    monkeypatch.setattr(restore_carry, "datetime", _Clock)
 
 
 class _Marks:
@@ -1552,7 +1542,8 @@ class _Marks:
             if named in self.failing:
                 self.failing.discard(named)
                 raise RuntimeError("the shared copies were not scrubbed")
-            return SimpleNamespace(redacted=True, refused_head=False)
+            mark = self.now.replace(tzinfo=None)
+            return SimpleNamespace(redacted=True, refused_head=False, redacted_at=mark)
 
         async def emit(op: str, **kwargs: Any) -> str:
             subject = kwargs["subject"]
@@ -1560,7 +1551,6 @@ class _Marks:
             self.rows.append({"mid": subject["memory_id"], "version": subject["version"], "ts": ts})
             return ""
 
-        _clock(monkeypatch, lambda: self.now)
         monkeypatch.setattr(memory_repo, "find_history_target", find)
         monkeypatch.setattr(curation, "redact_version", redact)
         monkeypatch.setattr(audit, "emit_strict", emit)
@@ -1613,7 +1603,8 @@ def test_a_version_an_earlier_entrys_call_marked_is_ended_with_its_own_row(
     other = named | {"memory_id": scrubbed[0], "version": scrubbed[1]}
     path = _record(tmp_path, named, other)
     assert _run(path, apply=False, ch=ch) == 0
-    listed = "skipped: redacted in the copy" if scrubbed[0] == named["memory_id"] else WOULD
+    copied = scrubbed[0] == named["memory_id"]
+    listed = restore_carry.SCRUBBED_WITH if copied else WOULD
     assert f"v{scrubbed[1]} at {_iso(AFTER)}: {listed}\n" in capsys.readouterr().out
     assert marks.apply(path, ch) == 0
     out = capsys.readouterr().out
@@ -1648,6 +1639,30 @@ def test_a_redaction_that_failed_is_run_again_though_a_later_version_of_its_memo
     assert f"v6 at {_iso(AFTER)}: skipped: redacted in the copy\n" in out
 
 
+def test_a_version_a_failed_call_marked_is_ended_and_the_call_runs_again(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """v4's call marks its copy v5 and fails before the derived rows. v5's row ends it,
+    and a second apply runs v4 again, which reaches v5's rows again. Only a mark this
+    run's own calls returned is this run's: the first apply's is later than the second's
+    clock here, as on a host whose clock is behind."""
+    mid = _redaction(AFTER)["memory_id"]
+    marks = _Marks((mid, 4), (mid, 5))
+    marks.scrubs[(mid, 4)] = [(mid, 5)]
+    marks.failing = {(mid, 4)}
+    ch = marks.copy(monkeypatch)
+    path = _record(tmp_path, _redaction(AFTER), _redaction(AFTER) | {"version": 5})
+    assert marks.apply(path, ch) == 1
+    out = capsys.readouterr().out
+    assert f"v4 at {_iso(AFTER)}: failed: RuntimeError" in out
+    assert f"v5 at {_iso(AFTER)}: {restore_carry.SCRUBBED_WITH}\n" in out
+    assert marks.apply(path, ch) == 0
+    assert marks.calls == [(mid, 4), (mid, 4)]
+    out = capsys.readouterr().out
+    assert f"v4 at {_iso(AFTER)}: issued\n" in out
+    assert f"v5 at {_iso(AFTER)}: skipped: redacted in the copy\n" in out
+
+
 @pytest.mark.parametrize(
     ("sha", "mark", "listed"),
     [
@@ -1655,7 +1670,7 @@ def test_a_redaction_that_failed_is_run_again_though_a_later_version_of_its_memo
         ("0", None, "would issue"),
         # A version scrubbed again is reached by its own call.
         ("c" * 64, BEFORE, "would issue"),
-        ("c" * 64, None, "skipped: redacted in the copy"),
+        ("c" * 64, None, restore_carry.SCRUBBED_WITH),
     ],
 )
 def test_a_dry_run_lists_a_copy_only_by_a_real_hash_and_not_one_scrubbed_again(
@@ -1759,7 +1774,6 @@ def test_a_second_apply_leaves_the_redactions_an_apply_ended_in_every_org(
 ) -> None:
     """The apply's audit rows are read for each org of a batch, and each org's versions
     are matched to its own."""
-    _clock(monkeypatch, lambda: NOW + timedelta(hours=1))
     marked = NOW + timedelta(minutes=1)
 
     def versions(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1904,3 +1918,36 @@ def test_the_redactions_read_names_the_head_of_their_key_and_the_call_that_ended
         setup, restore_carry._REDACTED_BY_APPLY, params | {"pairs": [(_N, 10)]}
     )
     assert got == []
+
+
+@pytest.mark.skipif(
+    __import__("tests.unit.clickhouse_local", fromlist=["CLICKHOUSE"]).CLICKHOUSE is None,
+    reason="clickhouse binary not installed",
+)
+def test_the_later_checkpoints_read_leaves_out_an_erasure_the_apply_completed() -> None:
+    """On clickhouse-local: e1 and e2 hold a checkpoint of the store's saga after the point,
+    e3 one before it. An apply of the record completed e1 since: until a part merge keeps
+    the apply's later row alone, e1 is left out by that row."""
+    from tests.unit import clickhouse_local
+
+    actor, ids = (
+        "process:cli:restore-carry/x",
+        [f"00000000-0000-0000-0000-0000000000e{i}" for i in (1, 2, 3)],
+    )
+
+    def ledger(erasure_id: str, at: str, version: int, **cols: Any) -> str:
+        row = {"id": erasure_id, "org": "o", "scope_type": "user_id", "scope_value": "u"}
+        row |= {"requester": "r", "status": "in_progress", "version": version}
+        return json.dumps(row | {"last_checkpoint_at": at, "actor": "human:dave"} | cols)
+
+    rows = [
+        ledger(ids[0], "2026-01-01 00:05:00", 2),
+        ledger(ids[0], "2026-01-02 00:00:00", 3, actor=actor, status="completed"),
+        ledger(ids[1], "2026-01-01 00:05:00", 1),
+        ledger(ids[2], "2025-12-31 23:00:00", 1),
+    ]
+    setup = [clickhouse_local.ddl("erasure_requests"), "SYSTEM STOP MERGES loom.erasure_requests"]
+    setup += [_insert("erasure_requests", r) for r in rows]
+    params = {"ids": ids, "point": datetime(2026, 1, 1), "actor": actor}
+    got = clickhouse_local.run(setup, restore_carry._LATER_CHECKPOINTS, params)
+    assert got == [{"erasure_id": ids[1], "at": "2026-01-01 00:05:00"}]

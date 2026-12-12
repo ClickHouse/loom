@@ -229,8 +229,8 @@ loom restore-carry apply --file <file> --point <the time the backup started> --a
 ```
 
 No worker acts on a restored row before its removal is issued again. Start the deployment
-as usual once the apply exits 0, and once each erasure it names is sent again
-([below](#a-backup-from-before-a-delete)).
+as usual once the apply exits 0, or exits 3 with nothing failed and each erasure it names
+is sent again ([below](#a-backup-from-before-a-delete)).
 
 ## Verifying the audit log after a restore
 
@@ -553,11 +553,12 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   revocations, each with its time. An erasure requested before those 89 days is not in
   it: restore a backup younger than that less the longest an erasure runs. It holds no
   memory value, but it holds unsalted SHA-256 digests of the deleted and redacted values,
-  and of the value a redacted version's key serves when the version's row has no hash,
-  which give away a short or guessable value to anyone who hashes the candidates, and in
-  clear the keys, user ids, erasure scopes, blacklist patterns, grant subjects, the actors
-  and requesters of the removals and the reasons given for redactions and patterns: keep
-  it as you keep the blacklist, off the machine with the backup.
+  and of the value the head of a redacted version's key serves when the version's row or
+  the head has no hash, which give away a short or guessable value to anyone who hashes
+  the candidates, and in clear the keys, user ids, erasure scopes, blacklist patterns,
+  grant subjects, the actors and requesters of the removals and the reasons given for
+  redactions and patterns: keep it as you keep the blacklist, off the machine with the
+  backup.
 - `loom restore-carry apply --file <file> --point <time>` issues again in the restored
   copy each entry the copy lacks, a dry run unless `--apply`. Every entry but an erasure
   is checked against the copy whatever its time: a write lands a while after it draws its
@@ -570,15 +571,18 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   for a ClickHouse `BACKUP`, `system.backup_log` where that log is on (`system.backups`
   lists only the operations since the server last started).
   `SELECT formatDateTime(start_time, '%FT%TZ', 'UTC') FROM system.backup_log WHERE id = '<backup id>' AND status = 'BACKUP_CREATED'`
-  prints it in UTC: the column reads in the server's time zone, with no offset. The dry
-  run names a carried erasure whose checkpoint in the copy is later than the point, and
-  `--apply` refuses then: a store that is not a restored copy, or a point earlier than the
-  backup's start, shows one, and run again the erasure would delete what its user wrote
-  after it. Pass `--checkpoints-after-point` only when the backup copied the erasure
-  ledger after a saga's later steps: each runs again from the steps done before the
-  point. The dry run does not run the erasures, so it lists an entry a carried erasure
-  removes as it would issue it; the apply runs the erasures first and skips it. The apply
-  refuses a file of another deployment, one cut off or unread, a point later than the
+  prints it in UTC: the column reads in the server's time zone, with no offset. The apply
+  and its dry run refuse a copy that holds a checkpoint of a carried erasure later than
+  the point, and name each: a store that is not a restored copy, or a point earlier than
+  the backup's start, shows one, and run again the erasure would delete what its user
+  wrote after it. With `--point` the backup's start time, a checkpoint at or before the
+  backup's end (`end_time` in `system.backup_log`) is one the backup copied after a
+  saga's later steps: pass `--checkpoints-after-point`, and each runs again from the
+  steps done before the point. A checkpoint after the backup's end says the store is not
+  that backup's copy, and a Lite copy of a stopped directory shows none. One an apply of
+  the file completed is not counted. The dry run does not run the erasures, so it lists
+  an entry a carried erasure removes as it would issue it; the apply runs the erasures
+  first and skips it. The apply refuses a file of another deployment, one cut off or unread, a point later than the
   export, and a run while a worker reported a pass within two lease terms (a minute by
   default). A point older than the erasures the file holds is refused too;
   `--past-erasure-window` carries every other kind. The apply names each erasure whose
@@ -605,12 +609,13 @@ pattern the copy does not hold under its own id and author, and revokes a grant 
 holds live. The erasure runs past the steps the copy's ledger shows done before the
 point, and leaves out the external backends and a pre-copy of `loom authority migrate`,
 which the restore did not bring back. An erasure the copy holds unfinished and the file
-does not carry is named, as a carried delete in its scope fails until it ends, with what
-finishes it: the recovery worker a queued or running one, with the deployment started on
-an address no client is configured for; `loom erasure-re-verify --resume --id <id>` a
-failed one; and for one requested more than 89 days before, no command, and the
-ledger's TTL drops it 90 days after its request. Stop the deployment and run the apply
-again then.
+does not carry is named with what finishes it. A carried delete in its scope fails until
+it ends, unless it was abandoned, which the refusal check leaves out:
+`loom erasure-re-verify --resume --id <id>` runs a failed or abandoned one again. The
+recovery worker finishes a queued or running one: once `--apply` ran, start the
+deployment on an address no client is configured for until it completes. One requested
+more than 89 days before no command runs again, and the ledger's TTL drops it 90 days
+after its request. Stop the deployment and run the apply again then.
 
 A revocation that would leave a namespace no admin is refused when its other admin was
 granted after the backup: start the server with its workers off
