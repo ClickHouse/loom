@@ -599,6 +599,7 @@ test('first: "why did we drop Redis" as the third prompt asks for the turns alon
   assert.equal(requests.length, 2);
   assert.deepEqual(requests[1].body.only_sections, ["conversations"]);
   assert.equal(requests[1].body.history_cue, true);
+  assert.equal(requests[1].body.query, "drop Redis");
   assert.ok(text.includes(TURN) && text.length <= 1600, text);
   assert.equal(text.includes("use the unit suite"), false);
 });
@@ -628,6 +629,12 @@ test("past-session turns are asked on at most three prompts a session", async (t
     every.requests.map((r) => r.body.only_sections),
     [RECALL_SECTIONS, RECALL_SECTIONS, RECALL_SECTIONS, MEMORY_SECTIONS],
   );
+  // A history pass searches the prompt without its cue phrases; a cue past the third
+  // is an ordinary prompt and sends it whole.
+  assert.deepEqual(
+    every.requests.map((r) => r.body.query),
+    ["drop Redis", "pnpm for the workspace", "the retry budget?", "last time the deploy failed, what broke?"],
+  );
   assert.equal("history_cue" in every.requests[3].body, false);
   // `first`: the first prompt's memories and turns, then turns alone, then nothing.
   const first = await fixture(t, packFor, "first");
@@ -636,6 +643,36 @@ test("past-session turns are asked on at most three prompts a session", async (t
     first.requests.map((r) => r.body.only_sections),
     [RECALL_SECTIONS, ["conversations"], ["conversations"]],
   );
+});
+
+test("a prompt of cue phrases alone asks for no past-session turns and spends no pass", async (t) => {
+  const first = await fixture(t, packFor, "first");
+  await first.run("which test should I run for the parser?");
+  assert.deepEqual(await first.run("why did we, last time?"), SILENT);
+  assert.equal(first.requests.length, 1);
+  // `on`: an ordinary recall for the whole prompt, and three passes are still left.
+  const on = await fixture(t, packFor, "on");
+  const cues = [
+    "why did we drop Redis",
+    "have we tried pnpm for the workspace",
+    "what did we decide about the retry budget?",
+  ];
+  for (const prompt of ["why did we, last time?", ...cues]) await on.run(prompt);
+  assert.deepEqual(
+    on.requests.map((r) => r.body.only_sections),
+    [MEMORY_SECTIONS, RECALL_SECTIONS, RECALL_SECTIONS, RECALL_SECTIONS],
+  );
+  assert.equal(on.requests[0].body.query, "why did we, last time?");
+});
+
+test("only `first` keeps a first-prompt marker", async (t) => {
+  const marked = async (mode) => {
+    const { run, tmp } = await fixture(t, packFor, mode);
+    await run("which test should I run for the parser?");
+    return fs.readdirSync(tmp).some((name) => name.startsWith("loom-prompt-recall-first-"));
+  };
+  assert.equal(await marked("first"), true);
+  assert.equal(await marked("on"), false);
 });
 
 test("off asks for nothing, history cue or not", async (t) => {

@@ -41,6 +41,8 @@
     "in a session the token expires early",
     "where is the session cursor written?",
     "decide which queue library fits better",
-    "the previous commit broke the parser"
+    "the previous commit broke the parser",
+    "store the last time the user logged in",
+    "skip the job when the last time it ran is under an hour ago"
   ]
 }

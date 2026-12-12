@@ -891,14 +891,18 @@ in.
   the mode (**What a prompt gets**, above).
   A prompt with a history cue (`HISTORY_CUE_RE` in `lib/prompt-pack.mjs`: "why
   did we", "what did we decide about", "last time", "in a previous session",
-  "have we tried" and their kin; "why did I" is none) also asks for
-  `conversations`, the past-session turns that hold its words, with
-  `include_conversations` and `history_cue: true`, on at most three prompts a
-  session, the first included (a counter in the session's tmp state). Its
-  query is the prompt without the cue phrases. Under `first` a later prompt
-  with a cue asks for `conversations` alone; under `on` a cue past the third
-  asks for the memory planes only. A prompt without a cue never asks for past
-  turns, in any mode. The turns are taken when
+  "have we tried" and their kin; "why did I" and "the last time" are none)
+  also asks for `conversations`, the past-session turns that hold its words,
+  with `include_conversations` and `history_cue: true`, on at most three
+  prompts a session, the first included (a counter in the session's tmp
+  state). Its query is the prompt's request text (`searchQuery`) without the
+  cue phrases. Under `first` a later prompt with a cue asks for
+  `conversations` alone; under `on` a cue past the third asks for the memory
+  planes only. A prompt without a cue never asks for past turns, in any mode,
+  nor does one of cue phrases alone, which leaves no word to search. A cue
+  qualifies the prompt for recall as a memory question does, and its
+  file-linked records come whole; the code pointers and
+  `loom-prompt-rows` read it as any other prompt. The turns are taken when
   `section_meta.conversations.lexical_hits` is above 0 (the server's
   word gate, whatever memory's confidence; an older server sends no count and
   no turns are added), and follow the memory planes inside the same block,

@@ -820,13 +820,15 @@ text as the code pointers' search: the inside of an `<issue>` block, or the requ
 value of a prompt that opens as labelled lines. A request there that opens `Use only the
 provided source` gets neither recall nor pointers, and one that opens `Remember ...`
 qualifies for recall and gets no pointers. A turn the host writes itself when a background
-command ends qualifies for neither. The memory search itself is sent the whole prompt, less
-the cue phrases of a prompt that asks about past sessions.
+command ends qualifies for neither. The memory search itself is sent the whole prompt; on a
+prompt that asks for past-session turns, it is sent the request text the code search reads,
+without the cue phrases.
 
 A prompt that asks about past sessions also gets the turns of past sessions that hold its
 words. It asks with a history cue: "why did we", "what did we decide about", "last time",
 "in a previous session" or "have we tried" and their kin; "why did I get this error" asks
-about the present and is no cue. Such a prompt, the first included, asks for the turns on
+about the present and is no cue, nor is "the last time" in "store the last time the user
+logged in". Such a prompt, the first included, asks for the turns on
 at most three prompts a session, searched without the cue's own words. They come only when
 a turn holds one of the prompt's rarer words, and follow the memories inside the same
 block: whole lines within the same 1,600 characters, none the session has already seen.

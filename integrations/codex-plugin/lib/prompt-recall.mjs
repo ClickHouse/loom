@@ -46,7 +46,6 @@ import os from "node:os";
 import path from "node:path";
 
 import { redactHead } from "./loom-client.mjs";
-import { historyQuery } from "./prompt-pack.mjs";
 import { sessionRunId } from "./run-hook.mjs";
 import { gitBeside } from "./session-memory.mjs";
 import { readPrivateFile, removeFile, writePrivateFile } from "./tmp-state.mjs";
@@ -725,24 +724,30 @@ export function renderRecall(
  * run id the run hook uses (sessionRunId) so the pack's exposure row and
  * its out_procedure_keys can be joined to the session's judged outcome;
  * without them no pack names its session.
- * `sections` are the planes asked for. With `historyCue` the query is the
- * prompt without its cue phrases (historyQuery), which name no topic for any
- * plane, and the server needs one rare word of it in a turn instead of two. */
+ * `sections` are the planes asked for. `query` is the search text, the prompt
+ * unless the caller gives another (the hook drops a history cue's phrases).
+ * With `historyCue` the server needs one rare word of it in a turn instead of two. */
 export function recallBody(
   scope,
   payload,
   prompt,
-  { budget = 600, topK = 3, deadlineMs = 0, excludeKeys = [], sections = MEMORY_SECTIONS, historyCue = false } = {},
+  {
+    budget = 600,
+    topK = 3,
+    deadlineMs = 0,
+    excludeKeys = [],
+    sections = MEMORY_SECTIONS,
+    historyCue = false,
+    query = prompt,
+  } = {},
 ) {
   const sessionId = String(payload?.session_id || payload?.sessionId || "").trim();
-  // A prompt of cue phrases alone keeps its words: the server finds no turn for them.
-  const query = (historyCue && historyQuery(prompt)) || prompt || "";
   const body = {
     org: scope.org,
     namespace: scope.namespace,
     agent: scope.agent,
     // Redacted like every text the plugin sends (search_trace_log may keep it).
-    query: redactHead(query, 2000).slice(0, 2000),
+    query: redactHead(query || "", 2000).slice(0, 2000),
     mode: "task",
     token_budget: budget,
     top_k: topK,

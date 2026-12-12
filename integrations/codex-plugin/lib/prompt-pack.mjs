@@ -58,11 +58,12 @@ export function shouldRecall(prompt, asksMemory) {
 
 // A prompt that asks about past sessions ("why did we drop Redis", "last time the deploy
 // failed", "have we tried pnpm"): its recall also asks for past-session turns. "why did I"
-// is no cue: "why did I get this error" asks about the present. The server drops these
-// words from a cue's query (HISTORY_CUE_WORDS, server/knowledge/domain/session_refs.py),
-// and its unit test reads them from this pattern.
+// is no cue: "why did I get this error" asks about the present. Nor is "the last time",
+// a noun ("store the last time the user logged in"). The server drops these words from a
+// cue's query (HISTORY_CUE_WORDS, server/knowledge/domain/session_refs.py), and its unit
+// test reads them from this pattern.
 export const HISTORY_CUE_RE =
-  /\bwhy did we\b|\bwhat did (?:we|i) (?:decide|agree|settle|conclude)(?: on)? about\b|\blast time\b|\bin (?:a|an|the|our) (?:previous|earlier|past|prior|last) (?:session|conversation|chat)\b|\bhave (?:we|i) (?:ever )?(?:seen|tried|discussed)\b/i;
+  /\bwhy did we\b|\bwhat did (?:we|i) (?:decide|agree|settle|conclude)(?: on)? about\b|(?<!\bthe )\blast time\b|\bin (?:a|an|the|our) (?:previous|earlier|past|prior|last) (?:session|conversation|chat)\b|\bhave (?:we|i) (?:ever )?(?:seen|tried|discussed)\b/i;
 // The same pattern for every cue in a text, to remove them all.
 const EVERY_HISTORY_CUE_RE = new RegExp(HISTORY_CUE_RE.source, "gi");
 
@@ -70,8 +71,6 @@ const MEMORY_QUERY_RES = [
   /\b(?:did|have) (?:we|i) (?:decide|choose|say|save)\b|\bcite (?:the )?saved (?:decision|memory|preference)\b|^(?:remember|recall (?:our|my)|save (?:this|that) (?:fact|decision))\b/i,
   /^(?:recall|retrieve|find|show(?: me)?) (?:(?:the|my|our) )?(?:saved|recorded) (?:decisions?|memor(?:y|ies)|preferences?|conventions?|lessons?)\b/i,
   /^what (?:is|are) (?:my|our) (?:(?:saved|recorded) )?(?:decisions?|memor(?:y|ies)|preferences?|conventions?|lessons?)\b/i,
-  // A question about past sessions asks memory too.
-  HISTORY_CUE_RE,
 ];
 
 export function memoryRequested(prompt) {

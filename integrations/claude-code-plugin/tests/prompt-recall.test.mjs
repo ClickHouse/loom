@@ -998,22 +998,17 @@ test("recallBody threads the session id and the run hook's run id into the pack"
   assert.equal(body.query, "why did the deploy fail?");
 });
 
-test("recallBody under a history cue asks for the turns and searches the prompt without its cue", () => {
+test("recallBody under a history cue asks for the turns and sends the query it is given", () => {
   const scope = { org: "o", namespace: "n", agent: "a" };
-  const body = recallBody(scope, {}, "Why did we drop Redis last time?", {
+  const body = recallBody(scope, {}, "Why did we drop Redis?", {
     sections: RECALL_SECTIONS,
     historyCue: true,
+    query: "drop Redis?",
   });
   assert.deepEqual(body.only_sections, RECALL_SECTIONS);
   assert.equal(body.include_conversations, true);
   assert.equal(body.history_cue, true);
-  assert.equal(body.query, "drop Redis ?");
-  // The turns alone, as a later prompt of the `first` mode asks for them.
-  const later = recallBody(scope, {}, "have we tried pnpm here", { sections: ["conversations"], historyCue: true });
-  assert.deepEqual(later.only_sections, ["conversations"]);
-  assert.equal(later.query, "pnpm here");
-  // A prompt of cue phrases alone keeps its words; the server finds no turn for them.
-  assert.equal(recallBody(scope, {}, "why did we, last time?", { historyCue: true }).query, "why did we, last time?");
+  assert.equal(body.query, "drop Redis?");
 });
 
 test("recallBody without a session id sends no identity it would have to invent", () => {

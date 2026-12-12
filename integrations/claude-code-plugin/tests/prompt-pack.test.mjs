@@ -1180,16 +1180,21 @@ test("the cause sentence is the last line of a block built from a high pick, and
 
 test("a history cue is a prompt about past sessions, and a present-tense question is none", () => {
   assert.equal(HISTORY_CUES.match.length, 20);
-  assert.equal(HISTORY_CUES.no_match.length, 20);
+  assert.equal(HISTORY_CUES.no_match.length, 22);
   assert.ok(HISTORY_CUES.no_match.includes("why did I get this error"));
   for (const prompt of HISTORY_CUES.match) assert.equal(historyCue(prompt), true, prompt);
   for (const prompt of HISTORY_CUES.no_match) assert.equal(historyCue(prompt), false, prompt);
 });
 
-test("a history cue asks memory, so it gets no code pointers", () => {
-  for (const prompt of ["why did we drop Redis from the cache layer", "have we tried pnpm for the workspace"]) {
-    assert.equal(memoryRequested(prompt), true, prompt);
-    assert.equal(codeLookup(prompt), null, prompt);
+test("a history cue is no memory request: the code pointers search the prompt as any other", () => {
+  for (const prompt of [
+    "have we seen this ECONNRESET error before?",
+    "why did we drop Redis from the cache layer",
+    // A task that names a last time is no cue either.
+    "store the last time the user logged in in the session table",
+  ]) {
+    assert.equal(memoryRequested(prompt), false, prompt);
+    assert.deepEqual(codeLookup(prompt), { op: "code.search", prompt }, prompt);
   }
 });
 

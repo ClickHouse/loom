@@ -50,7 +50,15 @@ import {
   scheduleExit,
 } from "../lib/loom-client.mjs";
 import { holdPromptRecords } from "../lib/file-context.mjs";
-import { codeLookup, historyCue, memoryRequested, pickAsked, searchQuery, shouldRecall } from "../lib/prompt-pack.mjs";
+import {
+  codeLookup,
+  historyCue,
+  historyQuery,
+  memoryRequested,
+  pickAsked,
+  searchQuery,
+  shouldRecall,
+} from "../lib/prompt-pack.mjs";
 import {
   acceptedSections,
   DEFAULT_MAX_CHARS,
@@ -80,7 +88,7 @@ const MAX_CHARS = Math.round(envNumber("LOOM_PROMPT_RECALL_MAX_CHARS", DEFAULT_M
 const MAX_DEADLINE_MS = 60000;
 
 // The most prompts of a session that ask for past-session turns.
-export const HISTORY_PASSES = 3;
+const HISTORY_PASSES = 3;
 
 const firstMarkerPath = (sessionId) => sessionStatePath("prompt-recall-first", sessionId, { ext: "" });
 // How many prompts of the session have asked for past-session turns.
@@ -152,20 +160,20 @@ export function markFirstPromptDone(sessionId) {
   writeCursor(firstMarkerPath(sessionId), Date.now());
 }
 
-export function historyPassesLeft(sessionId) {
+function historyPassesLeft(sessionId) {
   return HISTORY_PASSES - readCursor(historyCountPath(sessionId));
 }
 
-export function markHistoryPass(sessionId) {
+function markHistoryPass(sessionId) {
   const file = historyCountPath(sessionId);
   writeCursor(file, readCursor(file) + 1);
 }
 
-/** The pack sections a prompt asks for. Under `first`, a prompt after the first
- *  gets here only with a history pass, and asks for the turns alone: its memory
- *  recall was the first prompt's. */
+/** The pack sections a prompt asks for. `firstDone` is set under `first` only, where a
+ *  prompt after the first gets here only with a history pass, and asks for the turns
+ *  alone: its memory recall was the first prompt's. */
 function sectionsFor(historyPass, firstDone) {
-  if (MODE === "first" && firstDone) return ["conversations"];
+  if (firstDone) return ["conversations"];
   return historyPass ? RECALL_SECTIONS : MEMORY_SECTIONS;
 }
 
@@ -184,7 +192,11 @@ async function main() {
   // A prompt that names a definition is the code index's to answer, where the code
   // plane runs: by the pointers when they are on, else by the agent's own lookup.
   const lookup = MODE === "first" && planeEnabled("code") ? codeLookup(prompt, token) : null;
+  // A question about past sessions asks memory here: it qualifies for recall, and its
+  // file-linked records come whole (fileHookDefers). memoryRequested leaves it out, so
+  // it keeps its code pointers.
   const asksMemory =
+    historyCue(prompt) ||
     memoryRequested(prompt) ||
     /\b(?:remember|recall|memory|memories|decisions?|conventions?|lessons?|preferences?|constraints?)\b/i.test(
       searchQuery(prompt),
@@ -195,15 +207,18 @@ async function main() {
     return;
   }
   // A prompt with a history cue asks for past-session turns, on at most
-  // HISTORY_PASSES prompts a session; a prompt without one never does.
-  const historyPass = historyCue(prompt) && historyPassesLeft(payload.session_id) > 0;
-  const firstDone = firstPromptDone(payload.session_id);
-  if (MODE === "first" && firstDone && !historyPass) {
+  // HISTORY_PASSES prompts a session, searched without the cue phrases, which say
+  // when, not what. A prompt without a cue never does, nor one of cue phrases alone
+  // (cueQuery ""), which leaves no word to search the turns for.
+  const cueQuery = historyCue(prompt) ? historyQuery(prompt) : "";
+  const historyPass = cueQuery !== "" && historyPassesLeft(payload.session_id) > 0;
+  const firstDone = MODE === "first" && firstPromptDone(payload.session_id);
+  if (firstDone && !historyPass) {
     scheduleExit(0);
     return;
   }
   const sections = sectionsFor(historyPass, firstDone);
-  if (!firstDone) markFirstPromptDone(payload.session_id);
+  if (MODE === "first" && !firstDone) markFirstPromptDone(payload.session_id);
   if (historyPass) markHistoryPass(payload.session_id);
 
   const cwd = payload.cwd || process.cwd();
@@ -221,6 +236,7 @@ async function main() {
       excludeKeys,
       sections,
       historyCue: historyPass,
+      query: historyPass ? cueQuery : prompt,
     }),
     // The server leaves out what the checkout's instruction file already says.
     { token, serverUrl: resolveServerUrl(), timeoutMs: bound, headers: repoHeader(scope) },
