@@ -43,28 +43,28 @@ edges of the entities its writer declared, never its text.
 
 1. **Entities.** The writer passes `entities` on `memory.set`, or `memory.set_from_messages` extracts them. The
    `entity_extractor` worker (`LOOM_ENTITY_EXTRACT_ENABLED`, on) tags rows written without them, off the write path; it
-   needs a real LLM provider. Entity text is canonicalised the same way on write and read (articles and possessives
-   stripped, head noun singularised, first person mapped to `user`), so "The Billing Service's" and "billing service"
-   are one node. The head noun loses a plural ending only when what is left is an English common noun and the name
-   does not end in a proper noun, per a noun lexicon derived from WordNet 3.0 that ships with the server: `kits` is
-   `kit` and `Billing Services` is `billing service`, while `Texas`, `United States`, `Tomas`, `Kubernetes` and
-   `Postgres` keep their "s". A name that is also an ordinary plural folds unless it is a place, a natural object
-   or an acronym: `Gates` and `Windows` are `gate` and `window`, while `Wales` and `AIDS` are kept. The lexicon
-   holds names in lower case, so a name that ends in such a word keeps its "s" as well (`hearing aids`). A word the
-   lexicon does not know keeps its "s" too (`repos`, `webhooks`). A
-   `commit:<sha>` or `error:<name>` name is an identifier, canonicalised the same way but never
-   singularised: `error:Timeouts`, or the same name in backticks or quotes, is the node `error:timeouts`. A blank or
-   markup right after the colon (`Error: the build failed`, ``error:`Timeouts` ``) makes it prose. Pronouns,
+   needs a real LLM provider. It sends up to 20 values of one namespace, user and session in one model call, and sends a
+   value in a call of its own when the answer leaves it out or garbles it, or when the provider rejects the call for
+   what it carries. Entity text is canonicalised the same way on write and read (articles and possessives stripped, head
+   noun singularised, first person mapped to `user`), so "The Billing Service's" and "billing service" are one node. The
+   head noun loses a plural ending only when what is left is an English common noun and the name does not end in a
+   proper noun, per a noun lexicon derived from WordNet 3.0 that ships with the server: `kits` is `kit` and
+   `Billing Services` is `billing service`, while `Texas`, `United States`, `Tomas`, `Kubernetes` and `Postgres` keep
+   their "s". A name that is also an ordinary plural folds unless it is a place, a natural object or an acronym: `Gates`
+   and `Windows` are `gate` and `window`, while `Wales` and `AIDS` are kept. The lexicon holds names in lower case, so a
+   name that ends in such a word keeps its "s" as well (`hearing aids`). A word the lexicon does not know keeps its "s"
+   too (`repos`, `webhooks`). A `commit:<sha>` or `error:<name>` name is an identifier, canonicalised the same way but
+   never singularised: `error:Timeouts`, or the same name in backticks or quotes, is the node `error:timeouts`. A blank
+   or markup right after the colon (`Error: the build failed`, ``error:`Timeouts` ``) makes it prose. Pronouns,
    interjections, light verbs and two-character tokens are dropped, and so is text longer than 256 characters as written
    or once normalised (NFKC turns `ﬁ` into `fi`), on write and in an `entity_filter`; a point write refuses such a fact
-   subject or object instead. Within a namespace, a new mention spelled almost like a known entity
-   (`Billing_Service`, `billing service`) joins it when one candidate clearly wins (`loom.entity_canonical_map`).
-   An identifier (a path, URL, version, commit or error name) joins only another spelling of itself (`a/server/x.py`,
-   `server/x.py:469` and `server/x.py`; never `x.py` and `x.pyi`), and names whose numbers differ stay apart
-   (`shard-12` and `shard-13`, `windows 10` and `windows 1.0`, `ghcr.io/acme/api:16` and `ghcr.io/acme/api:15`). A
-   `.js` name without a slash (`node.js`) and a date (`2024/01/05`) are names, not identifiers. A stored mapping that
-   breaks that rule is split the next time a write names the mention; the rows already written keep the entity they
-   were stored with.
+   subject or object instead. Within a namespace, a new mention spelled almost like a known entity (`Billing_Service`,
+   `billing service`) joins it when one candidate clearly wins (`loom.entity_canonical_map`). An identifier (a path,
+   URL, version, commit or error name) joins only another spelling of itself (`a/server/x.py`, `server/x.py:469` and
+   `server/x.py`; never `x.py` and `x.pyi`), and names whose numbers differ stay apart (`shard-12` and `shard-13`,
+   `windows 10` and `windows 1.0`, `ghcr.io/acme/api:16` and `ghcr.io/acme/api:15`). A `.js` name without a slash
+   (`node.js`) and a date (`2024/01/05`) are names, not identifiers. A stored mapping that breaks that rule is split the
+   next time a write names the mention; the rows already written keep the entity they were stored with.
 2. **Edges.** Every pair of a memory's entities becomes one observation row, at most 100 pairs per memory.
 3. **Triples.** An extracted fact's relations become triples, at most 8 per memory. Verbs are normalised to
    `lower_snake`. `namespace.register_ontology` (admin) registers preferred entity types, verbs and attributes with a

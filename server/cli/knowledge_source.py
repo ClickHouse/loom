@@ -5,9 +5,9 @@ a credential is read from a file, never from the command line. `update --pause` 
 `--resume` pause and resume a worker source. `sync-now` records a sync request and
 prints when its turn starts; `list` names on stderr each source whose turn held a
 retirement, which `sync-now --accept-absent` accepts. `assign` names the worker subject
-that syncs a source and takes no credential. `exclude` keeps documents out of a source
-by their addresses, and
-with `--remove` lets them back in. `remove` retires a source of any kind and sends
+that syncs a source and takes no credential; with `--dry-run` it previews the assignment
+in words and writes nothing. `exclude` keeps documents out of a source by their
+addresses, and with `--remove` lets them back in. `remove` retires a source of any kind and sends
 nothing unless the name is typed again. A pause, a resume, a refresh and a removal of a
 worker source say what becomes of its stored copies (`_copies_sentence`). The `worker-*`
 commands call the source worker setup ops: a selection is given as `--resource` flags or
@@ -146,6 +146,9 @@ def register_knowledge_source_cli(ksub: Any) -> None:
     )
     p_assign.add_argument(
         "--paused", action="store_true", help="Keep the assignment and stop its sync"
+    )
+    p_assign.add_argument(
+        "--dry-run", action="store_true", help="Preview the assignment and write nothing"
     )
     p_assign.set_defaults(func=_cmd_assign)
     p_remove = ssub.add_parser(
@@ -611,6 +614,7 @@ def _call(
     show: Callable[[dict[str, Any]], None] | None = None,
     refused: Callable[[argparse.Namespace, str, str], list[str]] | None = None,
     notes: Callable[[dict[str, Any]], list[str]] | None = None,
+    unserved: str = "",
 ) -> int:
     """Call `op` and print its answer: as JSON, followed on stderr by the lines `notes`
     makes of it, or through `show` for a command that words it, with one line on stderr
@@ -618,7 +622,8 @@ def _call(
     holds the mark itself). A refusal prints one line, or what `refused` makes of that line
     and the refusal's code. A `denied` or `unavailable` status of a call that declared
     no session protection is followed by `UNDECLARED_HINT`, and so is its refusal with
-    `SESSION_PROTECTION_REQUIRED`."""
+    `SESSION_PROTECTION_REQUIRED`. With `unserved`, a server that does not serve `op`
+    prints that sentence and exits 2."""
     principal = _principal(args)
     if principal is None:
         return 2
@@ -635,6 +640,11 @@ def _call(
     if status != 200:
         phrase = _phrase(status)
         detail = out.get("detail")
+        if unserved and status in (404, 405) and not isinstance(detail, dict):
+            # The transport's own answer for a path it does not serve: a Loom refusal's
+            # detail is an object with a code.
+            print(unserved, file=sys.stderr)
+            return 2
         # A string detail here is another server's page (a proxy's), never printed.
         line = detail_line(status, phrase, None if isinstance(detail, str) else detail)
         code = str(detail.get("code") or "") if isinstance(detail, dict) else ""
@@ -862,6 +872,37 @@ def _cmd_sync_now(args: argparse.Namespace) -> int:
     )
 
 
+def _show_assign_preview(out: dict[str, Any]) -> None:
+    """A previewed assignment in words: what it would do to the source, who reads the
+    copies, whether a copy is stored, whether later matches are included and how many
+    items it names. A policy other than `collection_wide` prints its code and reason as
+    the server sent them."""
+    name, source_id = out.get("name", ""), out.get("source_id", "")
+    if out.get("created") is True:
+        print(f"Would create source {name}.")
+    elif out.get("changed") is True:
+        print(f"Would change source {name} (id {source_id}).")
+    else:
+        print(
+            f"Source {name} (id {source_id}) is already as sent: the assignment would "
+            "write nothing."
+        )
+    rule = out.get("access_rule")
+    rule = rule if isinstance(rule, dict) else {}
+    policy, reason = str(rule.get("reader_policy") or ""), str(rule.get("reason") or "")
+    if policy == "collection_wide":
+        print("Read by: every reader of the namespace.")
+    else:
+        print(f"Read by: {policy}{f' ({reason})' if reason else ''}.")
+    print("A copy is stored." if out.get("stores_copy") is True else "No copy is stored.")
+    if out.get("includes_later_matches") is True:
+        print("Later matches are included: the worker lists the container on each pass.")
+    else:
+        print("Later matches are not included: only the items named are read.")
+    print(f"Items named: {out.get('item_count', 0)}.")
+    print("Nothing was written.")
+
+
 def _cmd_assign(args: argparse.Namespace) -> int:
     body: dict[str, Any] = {
         "name": args.name,
@@ -877,7 +918,15 @@ def _cmd_assign(args: argparse.Namespace) -> int:
     }
     if args.max_documents is not None:
         body["max_documents"] = args.max_documents
-    return _call(args, "knowledge.source.worker_assign", body)
+    if not args.dry_run:
+        return _call(args, "knowledge.source.worker_assign", body)
+    return _call(
+        args,
+        "knowledge.source.worker_assign_preview",
+        body,
+        show=_show_assign_preview,
+        unserved="This server cannot preview; nothing was written.",
+    )
 
 
 def _cmd_remove(args: argparse.Namespace) -> int:

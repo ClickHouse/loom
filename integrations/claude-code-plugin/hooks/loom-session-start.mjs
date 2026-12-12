@@ -42,6 +42,7 @@ import {
   readStdinJson,
   recordRoundTrip,
   recordSessions,
+  repoHeader,
   requestTimeoutMs,
   resolveScope,
   resolveServerUrl,
@@ -95,8 +96,8 @@ import {
   endpointModeNotice,
   helperEnvHidden,
   installTokenNotice,
+  projectContextOn,
   saveInstall,
-  sessionContextOn,
 } from "../lib/plugin-options.mjs";
 import { cacheIsFresh, countsBody, renderTaskLine, summarizeCounts } from "../lib/task-inbox.mjs";
 import { listBody, listsCollections, renderCollectionsLine } from "../lib/collections-line.mjs";
@@ -113,8 +114,9 @@ const attentionProviders = [];
 
 async function main() {
   const payload = await readStdinJson();
-  // First, for the headers helper waiting on it (an invalid endpoint has no code plane).
-  const project = sessionContextOn() ? publishProject(payload) : null;
+  // First, for the headers helper waiting on it: for its code scope or its
+  // repository header (an invalid endpoint has no plane).
+  const project = projectContextOn() ? publishProject(payload) : null;
   // Every Claude Code start cleans up, also one in memory mode, with the scope
   // off or with an invalid endpoint: the cleanup makes no request.
   if (claudeCodeHooks()) removeExitedProjects();
@@ -316,10 +318,13 @@ function attentionFor(scope, serverUrl, { memory, healthBody, nsState, conflictT
 async function startPack(scope, payload, { tokenBudget, token, serverUrl }) {
   const recallAhead = opensConversation(payload) && recallFollows();
   const runId = sessionRunId(payload.session_id) || "";
+  // The server leaves out what the checkout's instruction file already says.
+  const headers = repoHeader(scope);
   const ask = (bookmark) =>
     postBounded("context.pack", startPackBody(scope, payload, { tokenBudget, runId, bookmark, recallAhead }), {
       token,
       serverUrl,
+      headers,
     });
   const result = await ask(true);
   const noted = opensConversation(payload) ? bookmarkBranch(result, scope.project) : "";

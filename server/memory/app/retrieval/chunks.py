@@ -32,7 +32,7 @@ log = logging.getLogger("server.memory.app.retrieval")
 _ENTITY_RANK_BOOSTS = [0.40, 0.25, 0.15, 0.08, 0.04]
 
 
-def _chunk_candidates_sql(agent_pred: str) -> str:
+def _chunk_candidates_sql(limit: int, agent_pred: str) -> str:
     """Stage 1 of the chunk leg: the one query shape the codes-first read
     serves — a bare `ORDER BY cosineDistance LIMIT` over the table with no
     FINAL and no JOIN — returning only the chunk identity, its parent key and
@@ -61,7 +61,7 @@ def _chunk_candidates_sql(agent_pred: str) -> str:
           {agent_pred}
         ORDER BY distance ASC
         LIMIT {{chunk_limit:UInt32}}
-        {vector_search_settings(table="loom.memory_chunks")}
+        {vector_search_settings(limit=limit, table="loom.memory_chunks")}
     """
 
 
@@ -735,7 +735,7 @@ async def _search_memory_chunks(
         "chunk_limit": int(chunk_params["chunk_limit"]) * 2,
     }
     try:
-        stage1_sql = _chunk_candidates_sql(stage1_pred)
+        stage1_sql = _chunk_candidates_sql(stage1_params["chunk_limit"], stage1_pred)
         candidates = await _chunk_query(ch, stage1_sql, stage1_params)
     except Exception as err:  # the fact leg answers without the chunk plane
         degradations.partial("memory.search", "chunk_leg_dropped", err)

@@ -4,6 +4,7 @@
 import { LONG_CALL_MS, post } from "../api";
 import type { Identity, RequestOpts } from "../api";
 import type {
+  AccessRule,
   KnowledgeSourceAddResult,
   KnowledgeSourceCheckResult,
   KnowledgeSourceDetail,
@@ -222,6 +223,62 @@ export function registerWorkerSource(
     fingerprint,
     evidence,
   });
+}
+
+/** A source's assignment to a worker subject, as the assignment and its preview take it:
+ *  the whole assignment is sent each time, and the server changes the stored one to it. */
+export interface SourceAssignment {
+  name: string;
+  worker_subject: string;
+  reader: string;
+  ref: string;
+  generation: number;
+  profile_digest: string;
+  /** `selected`: the items are the documents; `listed`: the one item is a container. */
+  selection: string;
+  changed_since: boolean;
+  items: { id: string }[];
+  max_documents: number;
+  paused: boolean;
+}
+
+/** What an assignment would do: whether it makes or changes the source, who reads the
+ *  copies, whether a copy is stored, whether later matches are included and how many
+ *  items it names. */
+export interface AssignmentPreview {
+  name: string;
+  source_id: string;
+  created: boolean;
+  changed: boolean;
+  access_rule: AccessRule;
+  stores_copy: boolean;
+  includes_later_matches: boolean;
+  item_count: number;
+}
+
+export interface AssignmentSaved {
+  name: string;
+  source_id: string;
+  created: boolean;
+  changed: boolean;
+}
+
+/** Preview an assignment with the assignment's own checks; nothing is written. */
+export function previewAssignment(
+  id: Ns,
+  assignment: SourceAssignment,
+  opts: RequestOpts = {},
+): Promise<AssignmentPreview> {
+  return post(
+    "/v1/knowledge.source.worker_assign_preview",
+    { org: id.org, namespace: id.namespace, ...assignment },
+    opts.signal,
+  );
+}
+
+/** Send a source's whole assignment; only the subject that assigned it is answered. */
+export function assignSource(id: Ns, assignment: SourceAssignment): Promise<AssignmentSaved> {
+  return post("/v1/knowledge.source.worker_assign", { org: id.org, namespace: id.namespace, ...assignment });
 }
 
 /** Position in a collection's ordered worker profile list: an answer's `next_page`. */

@@ -668,6 +668,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "knowledge.source.list": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "knowledge.source.live": ("sdk_method",),
@@ -712,7 +713,15 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "knowledge.source.worker_approve": ("sdk_method",),
-    "knowledge.source.worker_assign": ("sdk_method",),
+    "knowledge.source.worker_assign": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "knowledge.source.worker_assign_preview": (
+        "sdk_method",
+        "sdk_example",
+        "dashboard",
+    ),
     "knowledge.source.worker_capabilities": ("sdk_method",),
     "knowledge.source.worker_disconnect": (
         "sdk_method",
