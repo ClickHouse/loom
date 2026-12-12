@@ -1028,8 +1028,10 @@ relation is read again with every triple the filter keeps tested, and a list of 
 whole namespace with the strongest `SCAN` (50) pages tested, which it answers from with
 `truncated` set when they hold fewer than a page. `facts.related` ranks an entity's
 neighbours by every triple in the interval and tests the triples of the strongest
-`WINDOW` pages of them (`related_window_sql`). A neighbour past those has at most the
-sum it is ranked by, so the answer stands while a page of the tested neighbours have
+`WINDOW` pages of them (`related_window_sql`). A neighbour on both sides of the entity
+is one neighbour, ranked by the sum of both sides: each statement sums them before its
+cut. A neighbour past the tested ones has at most the sum it is ranked by, so the
+answer stands while a page of the tested neighbours have
 every triple supported or more supported weight than the first neighbour past them;
 otherwise the read is made again with every triple of the entity tested. A labeled hop
 tests each parent's window as a hop over pairs does. The test's read of the rows also gathers the keys of

@@ -276,12 +276,14 @@ what it found. `truncated: true` on such a list that returns fewer than `limit` 
 by a name for the exact list. Those second reads are counted in `loom.memory.graph.support_rereads`
 ([telemetry](observability/telemetry.md#retrieval-quality)).
 
-**The neighbours of an entity.** `facts.related` ranks an entity's neighbours by the `co_occur` of every triple in
-the interval, one row a neighbour and side, and tests the triples of the strongest `8 × top_k` rows. A row keeps its
-place before every row past those when all of its triples pass, or when the ones that pass outweigh the first row
-past them. While `2 × top_k` rows keep their place, the answer is the one a test of every triple gives. Otherwise the
-read is made again with every triple of the entity tested, and counted in the same counter. Equal sums are ranked by
-name.
+**The neighbours of an entity.** `facts.related` answers one row a neighbour: `co_occur` is the sum of the triples
+on both sides of the entity, and `role` is `both` for a neighbour that is the subject of one served triple and the
+object of another. The sum is taken before the cut, so the answer for a smaller `top_k` is the start of the answer
+for a larger one. The read ranks the neighbours by the `co_occur` of every triple in the interval and tests the
+triples of the strongest `4 × top_k` neighbours. A neighbour keeps its place before every neighbour past those when
+all of its triples pass, or when the ones that pass outweigh the first neighbour past them. While `top_k` neighbours
+keep their place, the answer is final: it is the one a test of every triple gives. Otherwise the read is made again
+with every triple of the entity tested, and counted in the same counter. Equal sums are ranked by name.
 
 **Before a namespace's rows are linked.** A namespace is read this way once the `graph_relink` worker's sweep has
 gone past it, as a walk over pairs is ([below](#factstraverse)). Until then it serves every triple whose interval is

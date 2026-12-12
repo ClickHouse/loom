@@ -305,11 +305,11 @@ async def handle_facts_related(input: FactsRelatedInput) -> FactsRelatedOutput:
 async def _facts_related(input: FactsRelatedInput) -> FactsRelatedOutput:
     """The neighbours `handle_facts_related` returns, with no coverage block.
 
-    Walks `entity_triples` in both directions — subject=entity and
-    object=entity — and unions the neighbor sets. Each neighbor
-    carries which direction it appeared in (`role`) so callers can
-    distinguish "alice WORKS_AT acme" (acme is object) from
-    "acme EMPLOYS alice" (alice is object).
+    The statement reads `entity_triples` in both directions, subject=entity and
+    object=entity, and answers one row a neighbour, ranked and cut at `top_k`: its
+    `co_occur` summed over both directions and the direction it appeared in (`role`),
+    so callers can distinguish "alice WORKS_AT acme" (acme is object) from "acme
+    EMPLOYS alice" (acme is subject); `both` when both are stated.
     """
 
     spellings = entity_spellings(input.entity)
@@ -320,7 +320,7 @@ async def _facts_related(input: FactsRelatedInput) -> FactsRelatedOutput:
         "org": input.org,
         "ns": input.namespace,
         "ent": spellings,
-        "lim": input.top_k * 2,  # widen so we can collapse role=both
+        "lim": input.top_k,
     }
     if input.as_of is not None:
         params["as_of"] = input.as_of
@@ -330,25 +330,10 @@ async def _facts_related(input: FactsRelatedInput) -> FactsRelatedOutput:
         rows = await _supported_rows(ch, "facts.related", first, second, params)
     else:
         rows = await ch.query_all(fact_relations.related_sql(past=past), params=params)
-    # Collapse the two role rows per neighbor: if `alice→acme` AND
-    # `acme→alice` both exist, role='both' on a single row with the
-    # summed co_occur. The sums are ranked here, equal ones by name: the rows
-    # arrive in the order of their own sums, not of the neighbour's.
-    by_neighbor: dict[str, dict[str, Any]] = {}
-    for r in rows:
-        n = str(r["neighbor"])
-        if n in by_neighbor:
-            by_neighbor[n]["co_occur"] += int(r["co_occur"])
-            by_neighbor[n]["role"] = "both"
-        else:
-            by_neighbor[n] = {"co_occur": int(r["co_occur"]), "role": str(r["role"])}
-    related = sorted(
-        (
-            _RelatedEntity(entity=n, co_occur=info["co_occur"], role=info["role"])
-            for n, info in by_neighbor.items()
-        ),
-        key=lambda x: (-x.co_occur, x.entity),
-    )[: input.top_k]
+    related = [
+        _RelatedEntity(entity=str(r["neighbor"]), co_occur=int(r["co_occur"]), role=r["role"])
+        for r in rows
+    ]
 
     # The type of the entity returned: another spelling can be another entity ("mar").
     types = await _types_of(ch, input, spellings[:1], op="facts.related")
