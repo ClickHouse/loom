@@ -21,7 +21,7 @@ from __future__ import annotations
 import hashlib
 import json
 import unicodedata
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from typing import Any
 
 
@@ -75,21 +75,66 @@ def served_content_sha256(value: Any) -> str:
 
 
 def served_row_value(row: Mapping[str, Any]) -> Any:
-    """The full persisted JSON value, never a display excerpt or stored hash."""
+    """The value the row serves, as `SERVED_VALUE` of `memory.store.sql` reads it, never a
+    display excerpt or stored hash. `value` is the stored text or the served projection."""
     encoded = row.get("value_json") or "{}"
     if isinstance(encoded, dict):
         encoded = json.dumps(encoded)
+    text = row.get("value")
     # The native JSON column holds objects, while strings and other scalar values live
-    # in the text column. The SERVED_VALUE projection parses an object from the row's
-    # text instead: the same object, but for a row stored with ClickHouse's date
-    # inference on, whose column holds a string that reads as a date in another spelling.
-    raw = str(encoded) if len(str(encoded)) > 2 else row.get("value")
+    # in the text column.
+    column = len(str(encoded)) > 2
+    raw = str(encoded) if column else text
     if not raw:
         return None
     try:
-        return json.loads(raw)
+        value = json.loads(raw)
     except (json.JSONDecodeError, ValueError, TypeError):
         return raw
+    if column and isinstance(text, str) and text != raw:
+        _spell_as_written(value, text)
+    return value
+
+
+def _spell_as_written(value: Any, text: str) -> None:
+    """Give each string of `value`, a row's JSON column parsed, the spelling it has at the
+    same path of `text`, the text stored beside the column. The column of a row stored
+    with ClickHouse's date inference on renders a string that reads as a date in another
+    spelling, and `SERVED_VALUE` serves the string as the text holds it. A text the JSON
+    type does not parse to an object (a string, unparsed text, a repeated key) leaves the
+    column as it is, which is what `SERVED_VALUE` serves for it."""
+    try:
+        written = json.loads(text, object_pairs_hook=_no_repeated_key)
+    except (json.JSONDecodeError, ValueError, TypeError):
+        return
+    if not isinstance(written, dict):
+        return
+    spelled = {path: part for path, _, _, part in _strings(written)}
+    for path, holder, place, _ in _strings(value):
+        if path in spelled:
+            holder[place] = spelled[path]
+
+
+def _no_repeated_key(members: list[tuple[str, Any]]) -> dict[str, Any]:
+    parsed = dict(members)
+    if len(parsed) != len(members):
+        raise ValueError("a repeated key")
+    return parsed
+
+
+def _strings(value: Any) -> Iterator[tuple[tuple[Any, ...], Any, Any, str]]:
+    """Each string of a parsed JSON value: its path, the object or array that holds it,
+    its place there, and the string. A key is split at its dots, as the JSON type names a
+    path, so `{"a.b": "x"}` and the `{"a":{"b":"x"}}` the column renders name one path."""
+    pending: list[tuple[tuple[Any, ...], Any, Any, Any]] = [((), None, None, value)]
+    while pending:
+        path, holder, place, part = pending.pop()
+        if isinstance(part, dict):
+            pending.extend((path + tuple(k.split(".")), part, k, v) for k, v in part.items())
+        elif isinstance(part, list):
+            pending.extend(((*path, at), part, at, v) for at, v in enumerate(part))
+        elif isinstance(part, str) and holder is not None:
+            yield path, holder, place, part
 
 
 def canonical_document_text(text: str) -> str:
