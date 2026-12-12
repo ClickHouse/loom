@@ -50,8 +50,8 @@ OwnedSite = tuple[int, str, str, int]
 class SiteRule:
     """How one kind of site binds: the edge it records, the symbol kinds it may land on,
     whether a repository-unique definition counts, whether the caller's own definition
-    of the name makes a same-file one ambiguous, and the kinds that pick one of several
-    names on a rung (a class over the constructors Java names after it)."""
+    of the name makes a same-file one ambiguous, and the kinds whose name wins on a rung
+    over the members under it (a class over the constructors named after it)."""
 
     edge_kind: str
     target_kinds: frozenset[str]
@@ -354,13 +354,21 @@ def _enclosing_by_line(pf: ParsedFile, lines: set[int]) -> dict[int, Symbol]:
     return out
 
 
-def _one(cands: list[tuple[str, str, str]], prefer: frozenset[str]) -> tuple[str, str, str] | None:
-    """The (symbol_id, qualified_name, kind) of the one name `cands` hold, or of the one
-    those of a `prefer` kind hold when they hold several; None when there is no one."""
+def _single_target(
+    cands: list[tuple[str, str, str]], prefer: frozenset[str]
+) -> tuple[str, str, str] | None:
+    """The (symbol_id, qualified_name, kind) a site binds to on one rung: the one name
+    `cands` hold, or of several, the one name of a `prefer` kind when every other is a
+    member under it, after `::` or Java's `.` (a class and the constructors named after
+    it); None otherwise."""
     names = {c[1] for c in cands}
     if len(names) > 1 and prefer:
         cands = [c for c in cands if c[2] in prefer]
-        names = {c[1] for c in cands}
+        owner = {c[1] for c in cands}
+        if len(owner) == 1:
+            inside = (f"{cands[0][1]}::", f"{cands[0][1]}.")
+            if all(n.startswith(inside) for n in names - owner):
+                names = owner
     return cands[0] if len(names) == 1 else None
 
 
@@ -377,9 +385,9 @@ def bind_sites(
     else the repository-unique candidate (`name_table`: bare name →
     [(symbol_id, qualified_name, kind)], already gated to the lane's
     language class) at `REPO_WIDE_CONFIDENCE` when the rule allows it,
-    else nothing. Either rung settles several names on the one of the rule's
-    `prefer_kinds` when there is one. A site outside every definition binds from `top_level`
-    when given (the file's own unit), else records nothing, as do a name that stays
+    else nothing. Either rung settles a name of the rule's `prefer_kinds` over the members
+    under it (a class over its constructors). A site outside every definition binds from
+    `top_level` when given (the file's own unit), else records nothing, as do a name that stays
     ambiguous, a self-reference and a repeat of one (edge, source, target,
     line). An object the file's SQL creates is no target."""
     own = _lane_symbols(pf)
@@ -406,7 +414,7 @@ def bind_sites(
             and (rule.caller_counts or s.qualified_name != src.qualified_name)
         ]
         if mine:  # several same-file definitions do not fall through to the repository
-            hit, conf = _one(mine, rule.prefer_kinds), 1.0
+            hit, conf = _single_target(mine, rule.prefer_kinds), 1.0
         elif rule.allow_repo_wide:
             # nothing inherits from itself: `class Admin::User < ::User` names another User
             cands = [
@@ -416,7 +424,7 @@ def bind_sites(
                 and c[0] not in sql_ids
                 and not (rule.edge_kind == "inherits" and c[1] == src.qualified_name)
             ]
-            hit, conf = _one(cands, rule.prefer_kinds), REPO_WIDE_CONFIDENCE
+            hit, conf = _single_target(cands, rule.prefer_kinds), REPO_WIDE_CONFIDENCE
         else:
             continue
         if hit is None or hit[1] == src.qualified_name:

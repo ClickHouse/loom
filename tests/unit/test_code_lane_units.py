@@ -73,7 +73,7 @@ def test_bind_sites_top_level_binds_from_the_file_unit() -> None:
     assert edge.from_symbol_id == file_symbol_id("src/A.cs")
 
 
-def test_bind_sites_prefer_kinds_settle_several_names_on_either_rung() -> None:
+def test_bind_sites_prefer_kinds_settle_a_class_over_its_constructors_on_either_rung() -> None:
     # a class and a function named after it under another qualified name, as Java names
     # a constructor
     pair = [
@@ -103,6 +103,10 @@ def test_bind_sites_prefer_kinds_settle_several_names_on_either_rung() -> None:
     # two classes stay ambiguous
     two = [*pair, ("c2", "src.Other::Ledger", "class")]
     assert bind_sites(caller, sites, {"Ledger": two}, prefer) == []
+    # a function outside the class may be the target as well (`fun Greeting()`)
+    unrelated = [("c1", "src.G::Greeting", "class"), ("f1", "src.H::Greeting", "function")]
+    greeting = [(1, "Greeting", "new", 0)]
+    assert bind_sites(caller, greeting, {"Greeting": unrelated}, prefer) == []
 
 
 def test_bind_lane_sites_reads_TOP_LEVEL_UNIT() -> None:

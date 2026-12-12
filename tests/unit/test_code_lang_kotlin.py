@@ -44,6 +44,9 @@ data class Item(val sku: Sku, val count: Int) : Base(), Countable by counter {
     var note: String = ""
 
     constructor(sku: Sku) : this(sku, 0)
+    constructor(line: String) : this(Sku(line)) {
+        log(this)
+    }
 
     // Adds to the count.
     fun restock(by: Int): Item {
@@ -164,7 +167,8 @@ def test_members_companion_constructor_and_extensions() -> None:
     ]
     assert functions == [
         ("Item::label", "property", True),  # a getter body; `note` with no accessor is none
-        ("Item::constructor", "(sku: Sku)", False),
+        ("Item::Item", "(sku: Sku)", False),  # a secondary constructor, named after its class
+        ("Item::Item", "(line: String)", True),
         ("Item::restock", "(by: Int)", True),
         ("Item::log", "(item: Item)", True),
         ("Item::of", "(line: String)", True),  # a companion's member is its class's
@@ -174,17 +178,21 @@ def test_members_companion_constructor_and_extensions() -> None:
         ("String::slug", "()", True),  # an extension under its receiver's name
         ("List::second", "<T>()", True),
     ]
+    # a constructor's body reads in the constructor
+    ctor = next(i for i, s in enumerate(pf.symbols) if s.signature == "(line: String)")
+    assert (16, "log", "bare", ctor) in reference_sites(pf)
 
 
 def test_doc_comment_return_type_and_span() -> None:
-    by_name = {s.name: s for s in _parse(f"{ROOT}/com/acme/inventory/Item.kt", ITEM).symbols}
+    pf = _parse(f"{ROOT}/com/acme/inventory/Item.kt", ITEM)
+    by_name = {s.qualified_name.split("::", 1)[1]: s for s in pf.symbols}
     assert by_name["Item"].doc_comment == "/** A line of stock. */"
-    assert (by_name["restock"].doc_comment, by_name["restock"].return_type) == (
+    assert (by_name["Item::restock"].doc_comment, by_name["Item::restock"].return_type) == (
         "// Adds to the count.",
         "Item",
     )
-    assert by_name["label"].return_type == "String"
-    assert by_name["second"].return_type == "T"
+    assert by_name["Item::label"].return_type == "String"
+    assert by_name["List::second"].return_type == "T"
     (alias,) = parse_kotlin(
         "src/Shelf.kt", b"/** Items on a shelf. */\ntypealias Items = List<Int>\n"
     ).symbols
@@ -228,6 +236,32 @@ def test_lines_after_one_line_bodies_the_grammar_drops_are_read() -> None:
     assert [s.qualified_name for s in parse_kotlin("src/T.kt", template).symbols] == ["src.T::s"]
 
 
+def test_multi_line_code_after_a_dropped_one_line_body_reads_as_written() -> None:
+    # the second parse rewrites only a blank between code and `}` on one line: an indented
+    # brace and an empty `{ }` stay, and the multi-line class reads whole
+    source = (
+        b"class A { companion object { fun of() = A() } }\n"
+        b"class B {\n"
+        b"    fun save() { }\n"
+        b"    fun go() {\n"
+        b"        try {\n"
+        b"            save()\n"
+        b"        } catch (e: Exception) {\n"
+        b"        }\n"
+        b"    }\n"
+        b"}\n"
+    )
+    pf = parse_kotlin("src/A.kt", source)
+    assert [(s.qualified_name, s.start_line, s.end_line) for s in pf.symbols] == [
+        ("src.A::A", 1, 1),
+        ("src.A::A::of", 1, 1),
+        ("src.A::B", 2, 10),
+        ("src.A::B::save", 3, 3),
+        ("src.A::B::go", 4, 9),
+    ]
+    assert ("calls", "src.A::B::go", "src.A::B::save", 1.0) in _calls(_edges(pf))
+
+
 def test_bare_call_binds_in_the_file_at_1() -> None:
     pf = _parse(f"{ROOT}/com/acme/inventory/Item.kt", ITEM)
     assert ("calls", _qn("Item::restock"), _qn("Item::log"), 1.0) in _calls(_edges(pf))
@@ -236,7 +270,7 @@ def test_bare_call_binds_in_the_file_at_1() -> None:
 def test_upper_case_call_binds_a_class_or_a_function_named_like_one() -> None:
     pf = _parse(f"{ROOT}/com/acme/inventory/Item.kt", ITEM)
     calls = _calls(_edges(pf))
-    # the class, not its secondary constructor: the constructor is named `constructor`
+    # the class, not its secondary constructors, which are named after it
     assert ("calls", _qn("Item::restock"), _qn("Item"), 1.0) in calls
     assert ("calls", _qn("Item::of"), _qn("Item"), 1.0) in calls
     ui = parse_kotlin(
@@ -320,10 +354,16 @@ def test_a_parameter_or_local_called_is_no_site() -> None:
     ]
 
 
+def test_a_top_level_property_is_no_local_of_the_functions_after_it() -> None:
+    pf = parse_kotlin("src/L.kt", b'val log = 1\nfun log(m: String) {}\nfun start() { log("x") }\n')
+    assert reference_sites(pf) == [(3, "log", "bare", 1)]
+    assert _calls(_edges(pf)) == {("calls", "src.L::start", "src.L::log", 1.0)}
+
+
 def test_noise_names_only_on_this_or_super() -> None:
     sites = reference_sites(_parse(f"{ROOT}/com/acme/inventory/Item.kt", ITEM))
     noise = [(line, name) for line, name, _kind, _owner in sites if name == "toString"]
-    assert noise == [(24, "toString")]  # `this.toString()`, not `item.toString()`
+    assert noise == [(27, "toString")]  # `this.toString()`, not `item.toString()`
     src = b"fun f(xs: List<Int>) = xs.map { it }.let { println(it) }\n"
     assert reference_sites(parse_kotlin("src/F.kt", src)) == []
 
@@ -511,19 +551,20 @@ def test_span_chunks_one_per_function_and_leaf_types() -> None:
     units = [(c.scope.split("::", 1)[1], c.start_line) for c in chunks if c.kind == "function"]
     assert units == [
         ("Item::label", 9),
-        ("Item::restock", 16),  # its comment line rides it
-        ("Item::log", 23),
-        ("Item::of", 29),
+        ("Item::Item", 15),  # the constructor with a body; the one without is none
+        ("Item::restock", 19),  # its comment line rides it
+        ("Item::log", 26),
+        ("Item::of", 32),
         # the classes that hold functions are no units; the types after them hold none
-        ("Shelf", 33),
-        ("Level", 34),
-        ("Countable", 35),
-        ("Listener", 38),
-        ("Registry::register", 42),
-        ("Audited", 44),
-        ("Items", 45),
-        ("String::slug", 47),
-        ("List::second", 48),
+        ("Shelf", 36),
+        ("Level", 37),
+        ("Countable", 38),
+        ("Listener", 41),
+        ("Registry::register", 45),
+        ("Audited", 47),
+        ("Items", 48),
+        ("String::slug", 50),
+        ("List::second", 51),
     ]
     # the header runs to the class's doc comment: the class is no unit to take it
     header = next(c for c in chunks if c.kind == "file_header")

@@ -5,8 +5,9 @@ Chunks and edges come from `lane_units`, not the stamped chunker and edge walker
 lane moves no stamp: a namespace gains its Kotlin rows by `loom code backfill --languages
 kotlin --embed`. A package does not enter a qualified name, which the file's dotted scope
 already keeps apart from another file's; an extension function is a member of its
-receiver's name (`fun String.slug()` → `<scope>::String::slug`), and a companion object's
-members are its class's. An `import` names a class, which lives in a file named after it,
+receiver's name (`fun String.slug()` → `<scope>::String::slug`), a companion object's
+members are its class's, and a secondary constructor is named after its class, as Java's
+is (`<scope>::Item::Item`). An `import` names a class, which lives in a file named after it,
 so each import is an include specifier that `resolve_imports` settles on a Kotlin or a
 Java file of the repository. Code outside every definition (a Gradle script's DSL, a
 top-level property's initializer) is no caller, so its calls are no sites.
@@ -47,8 +48,8 @@ SITE_RULES: dict[str, SiteRule] = {
     SITE_CALL: SiteRule("calls", frozenset({KIND_FUNCTION}), caller_counts=True),
     SITE_BARE: SiteRule("calls", frozenset({KIND_FUNCTION}), caller_counts=True),
     # an upper-case call constructs a class, or calls a function named like one
-    # (`@Composable fun Greeting()`); a class wins over the functions of its name, such as
-    # a Java class's constructors
+    # (`@Composable fun Greeting()`); a class wins over its own constructors, which Kotlin
+    # and Java both name after it
     SITE_NEW: SiteRule(
         "calls", frozenset({KIND_CLASS, KIND_FUNCTION}), prefer_kinds=frozenset({KIND_CLASS})
     ),
@@ -92,9 +93,10 @@ _TYPE_KEYWORDS = frozenset({"fun", "class", "interface"})
 _COMMENTS = frozenset({"line_comment", "block_comment"})
 # the declarations of a parameter or a local, whose first child names it
 _LOCALS = frozenset({"parameter", "variable_declaration", "catch_block"})
-# A blank before a closing brace: a `;` in its place ends the member before it as a line
-# break does, and keeps every byte at its offset
-_BLANK_BEFORE_BRACE = re.compile(rb"[ \t]\}")
+# A blank between code and a closing brace on one line: a `;` in its place ends the member
+# before it as a line break does, and keeps every byte at its offset; the indentation of a
+# brace on its own line and an empty `{ }` stay as written
+_BLANK_BEFORE_BRACE = re.compile(rb"(?<=[^\s{])[ \t]\}")
 
 
 @functools.lru_cache(maxsize=1)
@@ -119,7 +121,7 @@ def _drops_tail(tree: Any, source: bytes) -> bool:
 
 def _parse_tree(source: bytes) -> Any:
     """The file's tree; when the grammar leaves its tail unread, the tree of the same bytes
-    with a `;` in place of the blank before each `}`, if that one reads to the end."""
+    with a `;` in place of each blank between code and a `}`, if that one reads to the end."""
     tree = bounded_parse.parse(_parser(), source)
     if not _drops_tail(tree, source):
         return tree
@@ -231,7 +233,14 @@ class _KtWalk(LaneWalk):
             self._call(node, frame)
         elif t in _LOCALS:
             local = node.named_children[0] if node.named_children else None
-            if local is not None and local.type == "identifier" and self.in_body(frame):
+            # a top-level property is a member of the package, not a local of the functions
+            # declared after it
+            if (
+                local is not None
+                and local.type == "identifier"
+                and frame.owner >= 0
+                and self.in_body(frame)
+            ):
                 frame.locals.add(self.text(local))
         elif t == "function_declaration":
             return self._function(node, frame)
@@ -244,13 +253,14 @@ class _KtWalk(LaneWalk):
             if name is not None:
                 return self._type(node, name, KIND_CLASS, f"object {self.text(name)}", frame)
         elif t == "secondary_constructor":
-            # named by its keyword, as Swift's `init` is: an upper-case call lands on the class
+            # named after its class, as Java names a constructor; an ERROR tree may hold one
+            # outside every class
             params = next(
                 (c for c in node.named_children if c.type == "function_value_parameters"), None
             )
             return self.declare(
                 node,
-                "constructor",
+                frame.names[-1] if frame.names else "constructor",
                 KIND_FUNCTION,
                 frame,
                 signature=squash(self.text(params)) if params is not None else "",

@@ -110,8 +110,9 @@ NON_EXTRACTOR_MODULES: dict[str, str] = {
         "--languages kotlin --embed`"
     ),
     "lane_tree.py": (
-        "the iterative walk the grammar lanes outside the stamp share (lang_csharp.py): "
-        "declarations and reference sites; its rows arrive with its lanes' backfills"
+        "the iterative walk the grammar lanes outside the stamp share (lang_csharp.py, "
+        "lang_kotlin.py): declarations, reference sites and include specifiers; its rows "
+        "arrive with its lanes' backfills"
     ),
     "lang_lua.py": (
         "lua functions, call sites and require candidates — a lane module outside the "
