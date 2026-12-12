@@ -44,6 +44,8 @@ from server.memory.api.models_instructions import (
     InstructionRefusal,
     InstructionsPlanInput,
     InstructionsPlanOutput,
+    PlanReason,
+    RefusalReason,
 )
 from server.memory.app.conflicts import _resolve_threshold
 from server.memory.app.instruction_hide import BOTH, CLIENT_BIT, client_mask
@@ -54,6 +56,7 @@ from server.memory.domain.instruction_lines import (
     REDACTED,
     Doc,
     Edits,
+    TextRefusal,
     apply,
     default_target,
     ends_with_marker,
@@ -90,7 +93,7 @@ PRE_RANK = 2_000
 # Automatic candidates whose current version is read, best by served days.
 HEAD_POOL = 200
 SERVED_WINDOW_DAYS = 14  # not a setting: the ranking counts the last two weeks
-# File lines compared with the rules, the first ones by file order.
+# File lines compared with the rules, the startup files' first.
 MAX_RULE_LINES = 400  # not a setting: the op's p99 budget is sized on it
 EMBED_TIMEOUT_S = 3.0  # not a setting: fits inside the op's p99 budget
 # Codex stops reading an instruction file here; a line past it must not hide a memory.
@@ -248,7 +251,7 @@ class _Reading:
     said_by: str
     stage: str
     text: str  # the line's text as a reader is served it; "" when `refusal` is set
-    refusal: str  # rule_text's refusal of the value
+    refusal: TextRefusal  # rule_text's refusal of the value
 
 
 def _reading(head: MemoryRow) -> _Reading:
@@ -471,7 +474,7 @@ class _Planner:
         if all(m.key != memory.key for _, m in self.named):
             self.named.append((as_named, memory))
 
-    def _refuse(self, as_named: str, reason: Any, detail: str = "") -> None:
+    def _refuse(self, as_named: str, reason: RefusalReason, detail: str = "") -> None:
         self.out.refused.append(
             InstructionRefusal(memory_id=as_named, reason=reason, detail=detail)
         )
@@ -571,11 +574,12 @@ class _Planner:
     def _judge_one(self, memory: _Memory, *, as_named: str | None) -> None:
         head = self.heads.get(memory.identity)
         named = as_named is not None
-        rule, reason, detail = self._judge(memory, head, named=named)
-        if rule is not None:
-            self.eligible.append(rule)
+        verdict = self._judge(memory, head, named=named)
+        if isinstance(verdict, _Rule):
+            self.eligible.append(verdict)
             self.scanned.eligible += 1
             return
+        reason, detail = verdict
         if as_named is not None:
             self._refuse(as_named, reason, detail)
         if not named or memory.key in self.in_scan:
@@ -583,23 +587,23 @@ class _Planner:
 
     def _judge(
         self, memory: _Memory, head: MemoryRow | None, *, named: bool
-    ) -> tuple[_Rule | None, str, str]:
-        """(the rule, "", "") for an eligible memory, else (None, reason, detail): the first
-        check it fails, in order."""
+    ) -> _Rule | tuple[RefusalReason, str]:
+        """The rule of an eligible memory, else (reason, detail) of the first check it
+        fails, in order."""
         if head is None or _gone(memory, head) or head.status != "active":
             proposed = head is not None and head.status == "proposed"
-            return None, "not_active", "waiting for review" if proposed else ""
+            return "not_active", "waiting for review" if proposed else ""
         read = _reading(head)
         if not hash_is_set(read.sha):
-            return None, "not_text", ""
-        refusal, detail = self._refusal(memory, head, read, named=named)
-        if refusal:
-            return None, refusal, detail
-        return _Rule(memory, read.text, read.sha, named), "", ""
+            return "not_text", ""
+        refusal = self._refusal(memory, head, read, named=named)
+        if refusal is not None:
+            return refusal
+        return _Rule(memory, read.text, read.sha, named)
 
     def _refusal(
         self, memory: _Memory, head: MemoryRow, read: _Reading, *, named: bool
-    ) -> tuple[str, str]:
+    ) -> tuple[RefusalReason, str] | None:
         if _expired(head):
             return "expired", ""
         if self.tag not in head.tags:
@@ -626,7 +630,7 @@ class _Planner:
             return "declined", ""
         if len(self.by_id12[id12(memory.memory_id)]) > 1:
             return "id_prefix_collision", ""
-        return "", ""
+        return None
 
     def _count_refusal(self, reason: str, head: MemoryRow | None) -> None:
         if reason == "said_by_assistant":
@@ -716,12 +720,12 @@ class _Planner:
     # -- 6. what is already stated, and what to add
 
     def select(self) -> list[_Rule]:
-        """The eligible rules no loaded file holds yet, in rank order, at most
-        `limit + _LOOKAHEAD`. A rule whose marker a sent startup file carries is skipped
-        (`marked`); one a ref holds in a file the client loads, at any path, is listed and
-        never added again; one a startup line already states is marked on that line when
-        the line is in the target. Only startup files count: a rule stated elsewhere alone
-        is added, and `also_in` names that line."""
+        """The eligible rules no loaded file holds yet, in rank order: every named one and
+        at most `limit + _LOOKAHEAD` automatic ones. A rule whose marker a sent startup
+        file carries is skipped (`marked`); one a ref holds in a file the client loads, at
+        any path, is listed and never added again; one a startup line already states is
+        marked on that line when the line is in the target. Only startup files count: a
+        rule stated elsewhere alone is added, and `also_in` names that line."""
         self.start_lines, other_lines = self._file_lines()
         stated = {
             marker_id
@@ -731,6 +735,7 @@ class _Planner:
         need = CLIENT_BIT.get(self.input.client, BOTH)
         seen: set[tuple[str, ...]] = set()
         batch: list[_Rule] = []
+        automatic = 0
         for rule in self.eligible:
             if id12(rule.memory.memory_id) in stated:
                 if rule.memory.memory_id not in self.rewritten:
@@ -755,17 +760,23 @@ class _Planner:
                 if elsewhere is not None:
                     rule.also_in = f"{elsewhere.path}:{elsewhere.index + 1}"
                 batch.append(rule)
-                if len(batch) == self.input.limit + _LOOKAHEAD:
+                automatic += not rule.named
+                if automatic == self.input.limit + _LOOKAHEAD:
                     break
         return batch
 
     def _file_lines(self) -> tuple[list[_FileLine], list[_FileLine]]:
         """The rule lines of the startup files and of the other sent files, the first
-        `MAX_RULE_LINES` of them all by file order."""
+        `MAX_RULE_LINES` of them all, the startup files' first. A target line this plan
+        removes or rewrites states nothing: its memory's replacement must not read as
+        already stated or close by it."""
+        gone = self.edits.remove | set(self.edits.replace)
+        order = sorted(self.files.docs, key=lambda path: path not in self.files.startup)
         found = [
             (path, index, text)
-            for path, doc in self.files.docs.items()
-            for index, text in rule_lines(doc)
+            for path in order
+            for index, text in rule_lines(self.files.docs[path])
+            if not (path == self.files.target and index in gone)
         ]
         if len(found) > MAX_RULE_LINES:
             self.out.unavailable.append(
@@ -890,11 +901,13 @@ class _Planner:
     # -- 8. what fits
 
     def fit(self, ready: list[_Rule]) -> tuple[list[_Rule], int]:
-        """The rules to add: the first `limit` of `ready`, and for Codex only while the new
-        text stays within the 32 KiB it reads. Returns them and how many the 32 KiB cut. A
-        named one cut is refused `past_32_kib`; an automatic one adds the note
-        `cut_at_32_kib`."""
-        adds = ready[: self.input.limit]
+        """The rules to add: every named one of `ready`, then automatic ones up to `limit`
+        in all, and for Codex only while the new text stays within the 32 KiB it reads.
+        Returns them and how many the 32 KiB cut. A named one cut is refused `past_32_kib`;
+        an automatic one adds the note `cut_at_32_kib`."""
+        named = [r for r in ready if r.named]
+        auto = [r for r in ready if not r.named]
+        adds = named + auto[: max(0, self.input.limit - len(named))]
         self.scanned.more_ready = len(ready) - len(adds)
         if self.input.client != "codex":
             return adds, 0
@@ -965,12 +978,13 @@ class _Planner:
             entry.own_namespace = is_own[entry.namespace]
             entry.served_days = self.served.get(entry.memory_id, 0)
 
-    def _reason(self, adds: list[_Rule], cut: int) -> Any:
+    def _reason(self, adds: list[_Rule], cut: int) -> PlanReason:
         """Why nothing was added, "" when something was. `updated` and `removed` may hold
-        entries under any reason: the edits carry them."""
+        entries under any reason: the edits carry them. A scan cut at the locate's ceiling
+        found memories it could not read, never none."""
         if adds:
             return ""
-        if self.scanned.repo_tagged == 0 and not self.cited:
+        if self.scanned.repo_tagged == 0 and not self.cited and not self.too_broad:
             return "no_repo_tagged_memories"
         if self.scanned.eligible == 0:
             return "none_eligible"
@@ -1042,7 +1056,9 @@ async def handle_instructions_plan(input: InstructionsPlanInput) -> Instructions
     else:
         out.scanned.namespaces = namespaces
         out = await _plan(_Planner(input, tag, namespaces, files, named_ids, out))
-    record_instruction_plan(outcome="counted" if input.count_only else _outcome(out))
+    # A refused count_only call shows under its reason, as any refused plan does.
+    counted = input.count_only and out.reason not in ("not_readable", "no_namespace")
+    record_instruction_plan(outcome="counted" if counted else _outcome(out))
     return out
 
 

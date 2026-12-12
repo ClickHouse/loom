@@ -1418,7 +1418,7 @@ Plan the rules from Loom for one instruction file of a repository.
 | `target_path` | `str` | `''` | The file to edit: one of `files[].path`, or a file that does not exist yet (the plan creates it). "" chooses: AGENTS.md or CLAUDE.md, as the client loads them. |
 | `client` | `str` | `''` | The client the file is for: "claude-code", "codex" or another; it decides which sent files count as loaded at session start. |
 | `memory_ids` | `list[str]` | *(computed)* | Memories to add even when nobody else said them (full ids or their first 12 hex digits); each one refused is listed in `refused`. |
-| `limit` | `int` | `5` | The most rules to add, best first. |
+| `limit` | `int` | `5` | The most ranked rules to add, best first; every named memory is added on top. |
 | `count_only` | `bool` | `False` | Only count the rules a plan would add (scanned.addable), with no edit. |
 | `user_id` | `str` | `'-'` | Identity-tuple convention; a token pinned to one user plans that user's memories. |
 

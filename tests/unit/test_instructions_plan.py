@@ -268,6 +268,12 @@ async def test_not_readable_reason_names_namespace(world: World) -> None:
     assert (out.reason, out.refused_namespace) == ("not_readable", "Q")
 
 
+async def test_count_only_refused_records_its_reason(world: World) -> None:
+    await plan(namespaces=[], count_only=True)
+    await plan(namespaces=["Q"], count_only=True)
+    assert world.outcomes == ["no_namespace", "not_readable"]
+
+
 async def test_unverified_reach_fails_closed(world: World) -> None:
     world.readable.add("Q")
     world.unverified.add("Q")
@@ -483,6 +489,14 @@ async def test_locate_ceiling_named_uuid_handled(world: World) -> None:
     )
 
 
+async def test_locate_ceiling_is_not_no_repo_tagged(world: World) -> None:
+    """A scan cut at the locate's ceiling found memories it could not read, never none."""
+    world.too_broad = True
+    out = await plan()
+    assert out.reason == "none_eligible"
+    assert out.unavailable[0].startswith("partial: rules from Loom — P holds too many memories")
+
+
 async def test_named_uuid_outside_read_scope_is_not_found(world: World) -> None:
     world.memory(1, user_id="bob", located=False)
     world.scope = ReadFilters(scope="own", user_id="u", session_id=None)
@@ -597,6 +611,16 @@ async def test_limit_default_and_cap(world: World) -> None:
         await plan(limit=21)
 
 
+async def test_named_added_past_limit(world: World) -> None:
+    """Every named memory is added whatever `limit`, more of them than the selection's
+    lookahead included; `limit` bounds the automatic ones."""
+    for i in range(1, 15):
+        world.memory(i, f"Rule number {i} holds.")
+    named = [mid(i) for i in range(1, 13)]
+    out = await plan(memory_ids=named, limit=1)
+    assert (added_ids(out), out.refused, out.scanned.more_ready) == (named, [], 2)
+
+
 async def test_more_ready_and_looked_at(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(instructions_plan, "HEAD_POOL", 4)
     for i in range(1, 7):
@@ -633,6 +657,50 @@ async def test_restatement_only_in_startup_files(world: World) -> None:
     out = await plan({"AGENTS.md": "# App\n", "GEMINI.md": f"- {RULE}\n"})
     assert added_ids(out) == [mid(1)]
     assert out.added[0].also_in == "GEMINI.md:1"
+
+
+async def test_comment_block_states_nothing(world: World) -> None:
+    """Claude Code strips a comment block: a line inside one that says the rule is neither
+    marked nor stated, so the rule is added."""
+    world.memory(1)
+    text = f"# App\n\n<!--\n- {RULE}\n- Run the e2e suite before a push\n-->\n"
+    out = await plan({"AGENTS.md": text})
+    assert (out.already_stated, out.scanned.already_stated) == ([], 0)
+    assert added_ids(out) == [mid(1)]
+    assert [e.op for e in out.edits] == ["insert"]
+    assert (out.new_text or "").startswith(text)
+
+
+async def test_rule_line_cap_reads_startup_files_first(world: World) -> None:
+    """A standalone CLAUDE.md is compared before the AGENTS.md it does not load, however
+    many lines that AGENTS.md holds."""
+    world.memory(1)
+    agents = "".join(f"- Rule number {i} holds.\n" for i in range(401))
+    out = await plan({"AGENTS.md": agents, "CLAUDE.md": f"# App\n- {RULE}\n"})
+    assert out.target_path == "CLAUDE.md"
+    assert [(e.path, e.line, e.applied) for e in out.already_stated] == [("CLAUDE.md", 2, True)]
+    assert out.added == []
+
+
+async def test_redacted_line_not_marked(world: World) -> None:
+    text = "Ping [redacted:email] before a deploy."
+    world.memory(1, text)
+    out = await plan({"AGENTS.md": f"- {text}\n"})
+    entry = out.already_stated[0]
+    assert (entry.line, entry.applied, out.edits, out.added) == (1, False, [], [])
+
+
+async def test_marker_in_rules_dir_not_added_again(world: World) -> None:
+    world.memory(1)
+    world.ref(1, path=".claude/rules/x.md", loaded_by=("claude-code",))
+    out = await plan({"AGENTS.md": "# App\n"})
+    entry = out.already_stated[0]
+    assert (out.added, entry.path, entry.line, entry.applied) == (
+        [],
+        ".claude/rules/x.md",
+        0,
+        False,
+    )
 
 
 async def test_marker_in_nested_agents_md_not_added_again(world: World) -> None:
@@ -778,6 +846,31 @@ async def test_removal_reasons(world: World, changes: dict[str, Any], reason: st
     assert [(e.op, e.line) for e in out.edits] == [("remove", 2)]
 
 
+async def test_replaced_line_does_not_state_its_replacement(world: World) -> None:
+    """The line of a memory marked a duplicate goes, and the memory in the same words is
+    added: the line that goes states nothing."""
+    world.memory(1)
+    world.ref(1)
+    world.revise(1, status="duplicate")
+    world.memory(2)
+    out = await plan({"AGENTS.md": f"{line(1, RULE)}\n"})
+    assert [r.reason for r in out.removed] == ["replaced by a newer memory"]
+    assert (added_ids(out), out.already_stated) == ([mid(2)], [])
+    assert [(e.op, e.line) for e in out.edits] == [("insert", 2), ("remove", 1)]
+
+
+async def test_replaced_line_is_not_close_to_its_replacement(world: World) -> None:
+    world.fake_embedder = False
+    newer = "Run make check and make lint before a push."
+    world.memory(1)
+    world.ref(1)
+    world.revise(1, status="superseded")
+    world.memory(2, newer)
+    world.same = {RULE, newer}
+    out = await plan({"AGENTS.md": f"{line(1, RULE)}\n"})
+    assert (added_ids(out), out.close, world.embedded) == ([mid(2)], [], [])
+
+
 async def test_cited_line_known_only_to_refs(world: World) -> None:
     world.memory(1, located=False)
     world.ref(1)
@@ -800,6 +893,15 @@ async def test_other_users_cited_line_untouched(world: World) -> None:
     world.revise(1, status="rejected")
     out = await plan({"AGENTS.md": f"{line(1, RULE)}\n"}, user_id="u")
     assert (out.removed, out.edits) == ([], [])
+
+
+async def test_other_users_cited_line_untouched_ci_token(world: World) -> None:
+    """A namespace token (user_id "-") reads bob's memory, yet the line stays his."""
+    world.memory(1, user_id="bob")
+    world.ref(1)
+    world.revise(1, status="rejected")
+    out = await plan({"AGENTS.md": f"{line(1, RULE)}\n"})
+    assert (out.removed, out.updated, out.edits) == ([], [], [])
 
 
 async def test_foreign_marker_untouched(world: World) -> None:

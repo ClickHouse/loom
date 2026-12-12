@@ -5,8 +5,8 @@ A line Loom writes into `AGENTS.md` or `CLAUDE.md` ends with `<!-- loom:<12 hex>
 the first 12 hex digits of the memory's id (dashes removed) and the first 8 of its
 `content_sha256`. Written as text, the marker is `loom:3f2a9c1e7b4d.9e1c22ab`. Loom adds
 lines only to its learned section, which starts at the line `<!-- loom:learned -->`, and
-never edits a setup block (`<!-- loom:start … -->` to `<!-- loom:end -->`) or a code fence.
-Pure functions, no I/O.
+never edits a setup block (`<!-- loom:start … -->` to `<!-- loom:end -->`), a code fence or
+an HTML comment block. Pure functions, no I/O.
 """
 
 from __future__ import annotations
@@ -32,6 +32,8 @@ SETUP_END = "<!-- loom:end -->"
 # never saw the real line, so it never replaces or marks one holding it.
 REDACTED = "[redacted"
 MAX_RULE_CHARS = 400  # not a setting: a rule line longer than this is refused
+# Why `rule_text` refuses a memory value; "" when it does not.
+TextRefusal = Literal["", "not_text", "multi_line", "has_html_comment", "too_long"]
 # Words a file line may add around a memory's words and still restate it. Any other word
 # ("forbidden", "deprecated", "no longer", "only", "rather") may change what the line says:
 # the pair goes to the close tier, never to "already stated".
@@ -119,7 +121,7 @@ class Doc:
     eol: str  # the line end of the lines a plan adds: "\r\n" when most lines end so
     lines: tuple[str, ...]  # without their line ends
     ends: tuple[str, ...]  # each line's end: "\n", "\r\n", or "" for a last line without one
-    blocked: frozenset[int]  # indexes inside a setup block or a code fence
+    blocked: frozenset[int]  # indexes inside a setup block, a code fence or a comment block
     section: tuple[int, int] | None  # [start, end) of the learned section; start is LEARNED
     trailing_setup: int | None  # start of a setup block followed only by blank lines
 
@@ -165,12 +167,15 @@ def _split(text: str) -> tuple[list[str], list[str]]:
 
 
 def _blocked(lines: list[str]) -> tuple[set[int], list[tuple[int, int]]]:
-    """The indexes inside a code fence or a setup block, and each setup block's
-    [start, end) span. An unterminated block or fence runs to the end of the file: Loom
-    never edits a block it did not see closed."""
+    """The indexes inside a code fence, a setup block or an HTML comment block, and each
+    setup block's [start, end) span. A comment block starts at a line that begins with
+    `<!--` and does not close it, and runs through the next line holding `-->`: Claude Code
+    strips such a block, so none of its lines is read. An unterminated block or fence runs
+    to the end of the file: Loom never edits a block it did not see closed."""
     blocked: set[int] = set()
     setups: list[tuple[int, int]] = []
     fence = ""
+    comment = False
     setup_start: int | None = None
     for i, line in enumerate(lines):
         stripped = line.strip()
@@ -184,12 +189,18 @@ def _blocked(lines: list[str]) -> tuple[set[int], list[tuple[int, int]]]:
             mark = _FENCE.match(stripped)
             if mark and mark.group(1)[0] == fence[0] and len(mark.group(1)) >= len(fence):
                 fence = ""
+        elif comment:
+            blocked.add(i)
+            comment = "-->" not in line
         elif SETUP_START in line:
             blocked.add(i)
             if SETUP_END in line:
                 setups.append((i, i + 1))
             else:
                 setup_start = i
+        elif stripped.startswith("<!--") and "-->" not in stripped[4:]:
+            blocked.add(i)
+            comment = True
         elif mark := _FENCE.match(stripped):
             blocked.add(i)
             fence = mark.group(1)
@@ -264,7 +275,7 @@ def rule_lines(doc: Doc) -> list[tuple[int, str]]:
 # ---- a memory as a rule
 
 
-def rule_text(value: object) -> tuple[str, str]:
+def rule_text(value: object) -> tuple[str, TextRefusal]:
     """(text, refusal) for a memory value: a string on one line, its whitespace collapsed
     and a leading list bullet dropped; else ("", reason) with reason "not_text" (not a
     string, or empty), "multi_line", "has_html_comment" or "too_long"."""
@@ -325,18 +336,14 @@ def _has_text(text: str) -> bool:
 
 
 def _imports(text: str, importer: str, target: str) -> bool:
-    """Whether a line of `importer` (outside a code fence) is `@<path>` naming `target`,
-    the path read from the importer's folder."""
-    fence = ""
+    """Whether a line of `importer` outside a code fence and an HTML comment block (setup
+    blocks hold no import) is `@<path>` naming `target`, the path read from the importer's
+    folder."""
+    lines = text.removeprefix("\ufeff").split("\n")
+    blocked, _ = _blocked(lines)
     folder = posixpath.dirname(importer)
-    for line in text.splitlines():
-        stripped = line.strip()
-        mark = _FENCE.match(stripped)
-        if mark and not fence:
-            fence = mark.group(1)
-        elif mark and mark.group(1).startswith(fence):
-            fence = ""
-        elif not fence and (m := _IMPORT.match(stripped)):
+    for i, line in enumerate(lines):
+        if i not in blocked and (m := _IMPORT.match(line.strip())):
             if posixpath.normpath(posixpath.join(folder, m.group(1))) == target:
                 return True
     return False
@@ -386,9 +393,6 @@ class Edits:
     replace: dict[int, str] = field(default_factory=dict)  # index → the new line
     remove: set[int] = field(default_factory=set)
     mark: dict[int, str] = field(default_factory=dict)  # index → the marker to append
-
-    def __bool__(self) -> bool:
-        return bool(self.add or self.replace or self.remove or self.mark)
 
 
 @dataclass(frozen=True, slots=True)

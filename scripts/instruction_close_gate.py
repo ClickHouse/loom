@@ -5,7 +5,10 @@ gate) instead of adding, on the deployment's embedder. The lexical half runs in 
 
 Manual, not CI: it embeds 200 short texts with the configured embedder.
 
-    .venv/bin/python -m scripts.instruction_close_gate [--threshold 0.85]
+    .venv/bin/python -m scripts.instruction_close_gate --threshold 0.85
+
+`--threshold` is the gate a plan compares with: the namespace's `conflict_threshold` when
+it sets one, else the `conflict_threshold` that `calibration.get` answers for it.
 
 Exits 0 when at least 80% are close, 1 below it, 2 with no embedder configured.
 """
@@ -21,7 +24,6 @@ import numpy as np
 
 from server.embedding.embedder import embedder_is_fake, get_embedder
 from server.memory.domain.instruction_lines import parse, rule_lines, rule_text
-from server.settings import settings
 
 FIXTURE = (
     Path(__file__).resolve().parents[1] / "tests/unit/fixtures/instruction_restatement_pairs.json"
@@ -54,7 +56,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--threshold",
         type=float,
-        default=settings.conflict_threshold,
-        help="the conflict gate a plan compares with (the namespace's, or the calibrated one)",
+        required=True,
+        help="the conflict gate a plan compares with (the namespace's, or calibration.get's)",
     )
     raise SystemExit(asyncio.run(main(parser.parse_args().threshold)))

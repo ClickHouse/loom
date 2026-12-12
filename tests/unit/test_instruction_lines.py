@@ -110,6 +110,27 @@ def test_unterminated_setup_blocks_to_end() -> None:
     assert (sorted(doc.blocked), doc.trailing_setup, file_markers(doc)) == ([1, 2], 1, [])
 
 
+def test_comment_block_blocked() -> None:
+    """A comment block runs from a line that starts `<!--` without closing it through the
+    line that holds `-->`, the marker's own included; a one-line comment and an inline
+    `<!--` open none. An unterminated block runs to the end."""
+    text = (
+        "# App\n"
+        "<!--\n"
+        "- old rule\n"
+        f"- commented rule <!-- {M1} -->\n"
+        "<!-- one line -->\n"
+        "Never write `<!--` alone.\n"
+        "- live rule\n"
+        "  <!-- opened\n"
+        "- tail\n"
+    )
+    doc = parse(text)
+    assert sorted(doc.blocked) == [1, 2, 3, 7, 8]
+    assert file_markers(doc) == []
+    assert [i for i, _ in rule_lines(doc)] == [5, 6]
+
+
 def test_learned_section_bounds() -> None:
     doc = parse(f"# App\n\n{LEARNED}\n{HEADING}\n\n- a <!-- {M1} -->\n\n## Next\nprose\n")
     assert doc.section == (2, 7)
@@ -317,6 +338,9 @@ def test_startup_paths() -> None:
     assert startup_paths(claude, "codex", "AGENTS.md") == {"AGENTS.md"}
     fenced = {"CLAUDE.md": "```\n@AGENTS.md\n```\nRules.\n", "AGENTS.md": "x"}
     assert startup_paths(fenced, "claude-code", "CLAUDE.md") == {"CLAUDE.md"}
+    commented = {"CLAUDE.md": "Rules.\n<!--\n@AGENTS.md\n-->\n", "AGENTS.md": "x"}
+    assert startup_paths(commented, "claude-code", "CLAUDE.md") == {"CLAUDE.md"}
+    assert default_target(commented, "claude-code") == "CLAUDE.md"
 
 
 def test_default_target_matches_plugin_fixture() -> None:

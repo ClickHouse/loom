@@ -66,7 +66,7 @@ class InstructionsPlanInput(BaseModel):
     # Memories to add even when nobody else said them (full ids or their first 12 hex
     # digits); each one refused is listed in `refused`.
     memory_ids: list[str] = Field(default_factory=list, max_length=20)
-    # The most rules to add, best first.
+    # The most ranked rules to add, best first; every named memory is added on top.
     limit: int = Field(default=5, ge=1, le=20)
     # Only count the rules a plan would add (scanned.addable), with no edit.
     count_only: bool = False

@@ -20,8 +20,9 @@ holds a rule, a request that names the repository and its client (`X-Loom-Repo`,
 ## Which memories become rules
 
 The plan reads the memories tagged for the repository (`repo:<10 hex>`, the tag the plugins
-write) in up to four namespaces: the ones the request names, then the namespaces the caller
-took up from a team. A memory becomes a rule when all of these hold:
+write) in up to four namespaces: the ones the request names, then `optional_namespaces` the
+token may read, then the namespaces the caller took up from a team. A memory becomes a rule
+when all of these hold:
 
 | Check                                                                                                  | Refusal                                                  |
 | ------------------------------------------------------------------------------------------------------ | -------------------------------------------------------- |
@@ -38,9 +39,10 @@ took up from a team. A memory becomes a rule when all of these hold:
 | The first 12 hex digits of its id name no other memory the plan reads                                  | `id_prefix_collision`                                    |
 
 The plan ranks the rules by the days they were served in the last two weeks, then by
-reinforcement, then by recency, and adds at most `limit` (5 by default, 20 at most).
-`memory_ids` names memories to add whatever their rank, by full id or by the first 12 hex
-digits of the id; a named memory that fails a check is listed in `refused` with its reason.
+reinforcement, then by recency, and adds at most `limit` of them (5 by default, 20 at most).
+`memory_ids` names memories to add whatever their rank and `limit`, by full id or by the
+first 12 hex digits of the id; a named memory that fails a check is listed in `refused` with
+its reason.
 
 ## The marker
 
@@ -59,16 +61,17 @@ rule came from, paste its marker into the search on the dashboard's Memories pag
 Added lines go in a learned section at the end of the file, before a trailing Loom setup
 block:
 
-```markdown
+```text
 <!-- loom:learned -->
-
 ## Rules learned in Loom sessions
 
 - Run make check before a push. <!-- loom:3f2a9c1e7b4d.9e1c22ab -->
 ```
 
-The plan never edits a setup block (`<!-- loom:start` to `<!-- loom:end -->`) or a code
-fence. Untouched lines keep their bytes, line ends and byte-order mark.
+The plan never edits a setup block (`<!-- loom:start` to `<!-- loom:end -->`), a code fence
+or an HTML comment block (a line that starts with `<!--` through the line that closes it).
+Claude Code strips a comment block, so a line inside one states no rule and its marker
+counts for nothing. Untouched lines keep their bytes, line ends and byte-order mark.
 
 ## What counts as already stated
 
@@ -150,15 +153,15 @@ text, not `new_text`.
 
 An answer that adds nothing says why in `reason`:
 
-| `reason`                  | Meaning                                                                       |
-| ------------------------- | ----------------------------------------------------------------------------- |
-| `no_namespace`            | No namespace to read: the request named none and the caller took none up      |
-| `not_readable`            | The token cannot read `refused_namespace`, a namespace the request named      |
-| `no_repo_tagged_memories` | No memory is tagged for the repository and no line names one                  |
-| `none_eligible`           | Memories are tagged, but none passes the checks; `scanned` counts each reason |
-| `no_room`                 | For Codex, no rule fits within the 32 KiB it reads                            |
-| `only_close`              | Every rule left is close in meaning to a loaded line                          |
-| `all_stated`              | Every rule is already in a file the client loads                              |
+| `reason`                  | Meaning                                                                                                   |
+| ------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `no_namespace`            | No namespace to read: the request named none the token reads (`namespaces` or `optional_namespaces`)      |
+| `not_readable`            | The token cannot read `refused_namespace`, a namespace the request named                                  |
+| `no_repo_tagged_memories` | No memory is tagged for the repository and no line names one                                              |
+| `none_eligible`           | Memories are tagged, but none passes the checks; `scanned` counts each reason, none when the scan was cut |
+| `no_room`                 | For Codex, no rule fits within the 32 KiB it reads                                                        |
+| `only_close`              | Every rule left is close in meaning to a loaded line                                                      |
+| `all_stated`              | Every rule is already in a file the client loads                                                          |
 
 `updated` and `removed` can hold entries under any reason: the edits carry them.
 `unavailable` names a check the plan could not run, as `unavailable: <check> — <cause>;
@@ -174,9 +177,9 @@ the Memories page copies it).
 | Namespaces read                | 4, the named ones first                                                |
 | Files sent                     | 8 instruction files, 256 KiB each in UTF-8                             |
 | Named memories                 | 20                                                                     |
-| Rules added                    | `limit`, 5 by default, 20 at most                                      |
+| Rules added                    | `limit`, 5 by default, 20 at most, and every named memory              |
 | Memories read in full per plan | the 200 best ranked; `scanned.truncated` says when more were tagged    |
-| File lines compared            | the first 400 rule lines of the sent files                             |
+| File lines compared            | the first 400 rule lines of the sent files, loaded files first         |
 | Codex                          | no rule added past 32 KiB, where Codex stops reading (`cut_at_32_kib`) |
 
 The plan adds the note `over_200_lines` when the file would pass 200 lines, and
