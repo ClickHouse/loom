@@ -639,7 +639,7 @@ counts.
 - **The write.** The change is computed first on the state the turn's proof read, with
   no statement: an admitted put of a document the record does not name, and a repeated
   hold of an unchanged, marked entry, take no lease and write nothing. A put that
-  changes the record takes the namespace's source lease for at most one second, proves
+  changes the record waits at most one second for the namespace's source lease, proves
   the turn again, reads the state again and applies the change to that read, so a
   commit that landed since the proof keeps its checkpoint, and no record lands for a
   source a removal or an erasure retired. That is the lease, two reads for the proof,
