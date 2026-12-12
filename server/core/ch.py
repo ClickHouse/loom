@@ -389,16 +389,31 @@ def _raise_if_caller_cap(e: BaseException) -> None:
 # issued while the scope is active carries the setting. Tasks spawned inside the scope
 # inherit it (contextvars copy on task creation); nothing leaks out.
 sequential_reads_var: ContextVar[bool] = ContextVar("ch_sequential_reads", default=False)
+# With LOOM_CH_LOG_COMMENT_SEQ_SITE, the function that entered the active scope.
+_sequential_site_var: ContextVar[str] = ContextVar("ch_sequential_site", default="")
+
+
+def _scope_site() -> str:
+    """`<module>.<function>` of the code that entered a sequential scope: the frame
+    above the scope's generator and the `contextlib` frames that run it."""
+    frame = sys._getframe(2)
+    while frame.f_back is not None and frame.f_globals.get("__name__", "").startswith("contextlib"):
+        frame = frame.f_back
+    module = str(frame.f_globals.get("__name__", "?")).removeprefix("server.")
+    return f"{module}.{frame.f_code.co_name}"
 
 
 @contextmanager
 def sequential_reads() -> Iterator[None]:
     """Every CH query in this block reads with sequential consistency."""
     token = sequential_reads_var.set(True)
+    site = _sequential_site_var.set(_scope_site()) if settings.ch_log_comment_seq_site else None
     try:
         yield
     finally:
         sequential_reads_var.reset(token)
+        if site is not None:
+            _sequential_site_var.reset(site)
 
 
 def sequential_reads_active() -> bool:
@@ -419,10 +434,13 @@ def own_write_reads() -> Iterator[None]:
         yield
         return
     token = sequential_reads_var.set(True)
+    site = _sequential_site_var.set(_scope_site()) if settings.ch_log_comment_seq_site else None
     try:
         yield
     finally:
         sequential_reads_var.reset(token)
+        if site is not None:
+            _sequential_site_var.reset(site)
 
 
 # Every statement belongs to a class with its own deadline.
@@ -857,6 +875,8 @@ def statement_settings(
         shape_only = _uncaptured_var.get() or analyst is not None
         digest = statement_shape(sql) if shape_only else statement_digest(sql)
         out["log_comment"] = f"{tag} {digest}".strip()
+    if settings.ch_log_comment_seq_site and not diagnostics.codes_only():
+        _note_sequential_site(out, sql)
     if analyst is not None:
         # The analyst's profile pins its own caps, its time cap included: a
         # class deadline, a traffic class's or the caller's settings could only
@@ -885,6 +905,16 @@ def statement_settings(
             use_query_condition_cache=0,
         )
     return _with_request_query_id(out)
+
+
+def _note_sequential_site(out: dict[str, Any], sql: str) -> None:
+    """Append `seq@<site>` to a sequentially consistent statement's `log_comment`: the
+    code that entered its scope, or, for a statement that asks for the setting itself,
+    the nearest caller outside the ClickHouse plumbing."""
+    if not out.get("select_sequential_consistency") and "select_sequential_consistency" not in sql:
+        return
+    site = _sequential_site_var.get() or _untagged_caller().removeprefix("untagged:")
+    out["log_comment"] = f"{out.get('log_comment') or ''} seq@{site or '?'}".strip()
 
 
 def _untagged_caller() -> str:

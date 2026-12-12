@@ -852,6 +852,9 @@ class ClickHouseSettings(BaseModel):
     # shape alone. Off by default: readers that split log_comment on spaces
     # gain tokens.
     ch_log_comment_statement_digest: bool = False
+    # Append `seq@<module.function>` to the `log_comment` of a sequentially consistent
+    # read: the code that asked for it. For CI's statement-shape test; off in production.
+    ch_log_comment_seq_site: bool = False
     # A file path: append one JSON line (`digest`, `sql`) per executed statement, to
     # collect the shapes an acceptance run executes for the analyzer corpus. '' = off;
     # never set it in production.

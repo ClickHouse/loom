@@ -1,14 +1,26 @@
 """The ClickHouse statements of a write, and of a read sent with no time field, are the
-ones its snapshot file holds: `tests/snapshots/write_statement_shapes/<authority>/<op>.txt`,
-one line a statement with its tables, written rows, fired views, settings and shape.
+ones its snapshot file holds: `tests/snapshots/mode_shapes/<authority>/<op>.txt`, one
+line a statement with its tables, written rows, fired views, settings and shape. The
+authority is the server's (`/v1/health`), so each mode's CI job checks its own files.
 
 A change that adds a statement, a view, a row or a setting to one of these ops changes
 its file, so the diff shows it. `make write-shapes` (`LOOM_UPDATE_WRITE_SHAPES=1`)
-rewrites the files. The ClickHouse storage authority is the one whose statements are
-read (`_AUTHORITY`); against a server of another authority the test skips. Against a
-server of that authority that lists no code repository, each case and the rewrite fail
-with one message and write no file (`_require_code_repository`): `memory.search` reads
-a hit's code links only where a repository is configured.
+rewrites the files of the server's authority. Against a server that lists no code
+repository, each case and the rewrite fail with one message and write no file
+(`_require_code_repository`): `memory.search` reads a hit's code links only where a
+repository is configured.
+
+Under the Postgres authority the rules of `tests/mode_shapes.py` then run over every
+request the test sent for the op: each KeeperMap statement, FINAL read and sequential
+read must match an entry of `P_ALLOWED` or `P_KEPT`, and each entry must still match a
+statement and not have expired. The server runs with `LOOM_CH_LOG_COMMENT_SEQ_SITE`, so
+a sequential read names its site. A registry's refresh read and a read a process caches
+by org (`_CACHED_READS`) are not flagged, except the blacklist's watermark
+(`_WATERMARK`): the test waits out its interval, so each write that checks the
+blacklist sends it. Under the ClickHouse authority `memory.set` must show its insert
+fences, the control that the rules see a KeeperMap statement. A ClickHouse-authority
+server has no `LOOM_PG_DSN` in CI, so a Postgres statement on one of these paths fails
+its request, and every request must answer 200.
 
 A queued insert is one line, its own; the flush ClickHouse runs later for the queue,
 and the views that flush fires, belong to no single request and are not in a file.
@@ -57,6 +69,7 @@ from bench.scale_load import WORDS
 from bench.write_parity import shape_counts, shape_lines
 from server.core.ch_statement_text import statement_shape
 from server.memory.store.refusals import fence_names
+from tests import mode_shapes
 from tests.integration._resources import unique_org
 
 pytestmark = pytest.mark.lite_differs(
@@ -65,24 +78,35 @@ pytestmark = pytest.mark.lite_differs(
     "HTTP interface's) and keeps no system.query_views_log"
 )
 
-SNAPSHOTS = Path(__file__).resolve().parents[1] / "snapshots" / "write_statement_shapes"
+SNAPSHOTS = Path(__file__).resolve().parents[1] / "snapshots" / "mode_shapes"
 WRITES = [
     "memory.set",
+    "memory.set.if_match",
+    "memory.set.proposed",
+    "memory.pin",
     "memory.update",
     "memory.update_by_id",
     "memory.amend",
     "memory.delete",
+    "memory.delete_version",
     "memory.bulk_set",
     "memory.promote",
     "memory.demote",
     "memory.redact",
     "memory.redact.promoted",
+    "erasure.request.user_id",
     "knowledge.add",
+    "knowledge.delete",
     "knowledge.restore",
 ]
 # A snapshot named for one case of an op, and the op it sends.
-_WIRE_OP = {"memory.redact.promoted": "memory.redact"}
-READS = ["memory.get", "memory.list", "memory.search", "knowledge.search"]
+_WIRE_OP = {
+    "memory.redact.promoted": "memory.redact",
+    "memory.set.if_match": "memory.set",
+    "memory.set.proposed": "memory.set",
+    "erasure.request.user_id": "erasure.request",
+}
+READS = ["memory.get", "memory.list", "memory.search", "knowledge.get", "knowledge.search"]
 _NS = "shapes"
 _KEYS = ["first", "second"]
 _BULK_ITEMS = 20
@@ -100,6 +124,13 @@ _SETTLE_S = 30.0
 # are taken: a statement the request sends in the background (the served-reads insert
 # of a search) starts after its answer, up to most of a second later on a busy host.
 _QUIET_S = 2.0
+# Under the Postgres authority a write reaches ClickHouse after its answer, from a
+# publisher that marks the namespace in its own process until the marks' next flush
+# (`namespace_write_marks_flush_interval_s`, 5 s). A search in that window runs again
+# under sequential reads, one after it reads under the barrier: the search waits past
+# the flush, so each of its requests takes the barrier's path.
+_MARKED_READS = {"memory.search"}
+_MARKS_FLUSHED_S = 8.0
 
 Call = Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]]
 Bodies = Callable[[Call, dict[str, str]], Awaitable[list[dict[str, Any]]]]
@@ -134,6 +165,51 @@ async def _set(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
     ]
 
 
+async def _set_if_match(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
+    """A set of each stored key that names the text it replaces."""
+    rows = await _stored(call, ident, _KEYS)
+    return [
+        {
+            **ident,
+            "memory_key": key,
+            "memory_type": "semantic",
+            "value": _text(i),
+            "if_match_sha256": r["content_sha256"],
+        }
+        for i, (key, r) in enumerate(zip(_KEYS, rows, strict=True))
+    ]
+
+
+async def _set_proposed(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
+    """A proposal of each new key that quotes the namespace's own document."""
+    document = {
+        "org": ident["org"],
+        "namespace": ident["namespace"],
+        "source_uri": "doc://shapes/0",
+    }
+    await call("knowledge.add", {**document, "content": _document(0)})
+    quote = {"ref": {"key": document["source_uri"]}, "quote": _text(0, 12)}
+    return [
+        {
+            **ident,
+            "memory_key": f"proposed-{i}",
+            "memory_type": "semantic",
+            "value": _text(i),
+            "proposed": True,
+            "citations": [quote],
+        }
+        for i in range(2)
+    ]
+
+
+async def _pin(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
+    await _stored(call, ident, _KEYS)
+    return [
+        {**ident, "memory_key": key, "memory_type": "semantic", "value": _text(i)}
+        for i, key in enumerate(_KEYS)
+    ]
+
+
 async def _update(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
     await _stored(call, ident, _KEYS)
     return [{**ident, "memory_key": key, "value": _text(i)} for i, key in enumerate(_KEYS)]
@@ -155,6 +231,34 @@ async def _amend(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
 async def _by_key(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
     await _stored(call, ident, _KEYS)
     return [{**ident, "memory_key": key} for key in _KEYS]
+
+
+async def _delete_version(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
+    """The first version of each key, which a second set made history."""
+    first = await _stored(call, ident, _KEYS)
+    for i, key in enumerate(_KEYS):
+        again = {**ident, "memory_key": key, "memory_type": "semantic", "value": _text(200 + i)}
+        await call("memory.set", again)
+    return [
+        {**ident, "memory_key": key, "version": str(r["version"])}
+        for key, r in zip(_KEYS, first, strict=True)
+    ]
+
+
+async def _erase_user(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
+    """Two users who hold the same keys: each body erases one."""
+    users = ["erased-0", "erased-1"]
+    for user in users:
+        await _stored(call, {**ident, "user_id": user}, _KEYS)
+    return [
+        {
+            "org": ident["org"],
+            "scope_type": "user_id",
+            "scope_value": user,
+            "requester": "ops@example.com",
+        }
+        for user in users
+    ]
 
 
 def _bulk_entries(c: int) -> list[dict[str, str]]:
@@ -238,6 +342,23 @@ async def _knowledge_restore(call: Call, ident: dict[str, str]) -> list[dict[str
     return bodies
 
 
+async def _knowledge_delete(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
+    """Two documents added: each body deletes one."""
+    scope = {"org": ident["org"], "namespace": ident["namespace"]}
+    bodies = []
+    for n in range(2):
+        body = {**scope, "source_uri": f"doc://shapes/{n}"}
+        await call("knowledge.add", {**body, "content": _document(n)})
+        bodies.append(body)
+    return bodies
+
+
+async def _knowledge_get(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
+    body = {"org": ident["org"], "namespace": ident["namespace"], "source_uri": "doc://shapes/0"}
+    await call("knowledge.add", {**body, "content": _document(0)})
+    return [body] * 2
+
+
 def _same_read(body: dict[str, Any]) -> Bodies:
     async def bodies(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
         await _stored(call, ident, [*_KEYS, "third"])
@@ -256,20 +377,27 @@ async def _knowledge_search(call: Call, ident: dict[str, str]) -> list[dict[str,
 # caches and the one whose statements are read.
 _BODIES: dict[str, Bodies] = {
     "memory.set": _set,
+    "memory.set.if_match": _set_if_match,
+    "memory.set.proposed": _set_proposed,
+    "memory.pin": _pin,
     "memory.update": _update,
     "memory.update_by_id": _update_by_id,
     "memory.amend": _amend,
     "memory.delete": _by_key,
+    "memory.delete_version": _delete_version,
     "memory.bulk_set": _bulk_set,
     "memory.promote": _by_key,
     "memory.demote": _demote,
     "memory.redact": _redact(promoted=False),
     "memory.redact.promoted": _redact(promoted=True),
+    "erasure.request.user_id": _erase_user,
     "knowledge.add": _knowledge_add,
+    "knowledge.delete": _knowledge_delete,
     "knowledge.restore": _knowledge_restore,
     "memory.get": _same_read({"memory_key": _KEYS[0]}),
     "memory.list": _same_read({}),
     "memory.search": _same_read({"query": _text(100, 4)}),
+    "knowledge.get": _knowledge_get,
     "knowledge.search": _knowledge_search,
 }
 
@@ -280,10 +408,33 @@ _REFRESH_READS = frozenset(
     statement_shape(f"{sql} FORMAT Native")
     for sql in (
         "SELECT count() AS n, sum(version) AS s FROM loom.blacklist_version",
+        "SELECT pattern_id, org, namespace, pattern, pattern_type, scope, reason"
+        " FROM loom.blacklist FINAL WHERE tombstoned_at IS NULL"
+        " ORDER BY created_at ASC, pattern_id ASC",
         "SELECT org, namespace, webhook_id, url, secret_ref, events, created_at, is_deleted,"
         " version FROM loom.memory_webhooks FINAL WHERE is_deleted = 0"
         " LIMIT _CAST(100000, 'UInt32')",
         "SELECT org FROM loom.org_model_calls FINAL WHERE enabled = 0",
+    )
+)
+# The blacklist's version watermark, which a write reads at most once a check interval
+# (`blacklist_version_check_interval_seconds`, 2 s). Under the Postgres authority the
+# policy generation in Postgres tells a write the patterns moved, so this read is a
+# ClickHouse-only step: the test waits out the interval before the request it reads,
+# and the rules see the watermark read of every write that checks the blacklist.
+_WATERMARK = statement_shape(
+    "SELECT count() AS n, sum(version) AS s FROM loom.blacklist_version FORMAT Native"
+)
+_WATERMARK_WAIT_S = 2.5
+# Reads a process caches by org for a while: a fresh org's first request in each process
+# sends them, so they are in some of an op's requests and not in others. They drop out
+# of a file as an expiring cache's reads do, and the rules do not flag them.
+_CACHED_READS = frozenset(
+    statement_shape(f"{sql} FORMAT Native")
+    for sql in (
+        "SELECT namespace, kind, active FROM loom.namespaces FINAL WHERE org = 'o'",
+        "SELECT capture_generation_io FROM loom.namespaces FINAL"
+        " WHERE (org = 'o') AND (namespace = 'n') LIMIT 1",
     )
 )
 # A redaction deletes the vector rows of the key's older texts. One stays beside the
@@ -308,10 +459,9 @@ _SWITCHED_TAGS = [
     "memory.shared_consent",
     "memory.retire_orphan_shared",
 ]
-# The storage authority whose statements are read. Under the Postgres authority a
-# write's inserts are sent by its process's publication batch
-# (server/memory/store/pg_batch.py), under a tag that names no request.
-_AUTHORITY = "clickhouse"
+# The ClickHouse-authority control: a set takes its insert fences in Keeper, a step the
+# Postgres authority does not run.
+_CONTROL = ("memory.set", "keeper:memory_insert/")
 
 
 def _tagged(q: str = "") -> str:
@@ -332,12 +482,14 @@ def _tagged(q: str = "") -> str:
 _LOGGED = f"""
 SELECT q.type AS type, q.query_kind AS query_kind, q.tables AS tables,
        q.written_rows AS written_rows, q.Settings AS settings, q.query AS query,
+       q.log_comment AS log_comment, q.exception AS exception,
        groupArrayIf(concat(v.view_name, ':', toString(v.written_rows)), v.view_name != '')
            AS views
 FROM system.query_log AS q
 LEFT JOIN system.query_views_log AS v ON v.initial_query_id = q.query_id
 WHERE q.type != 'QueryStart' AND {_tagged("q.")}
-GROUP BY q.query_id, q.type, q.query_kind, q.tables, q.written_rows, q.Settings, q.query
+GROUP BY q.query_id, q.type, q.query_kind, q.tables, q.written_rows, q.Settings, q.query,
+         q.log_comment, q.exception
 """
 # A statement that failed before it started has no `QueryStart` row.
 _RUNNING = f"""
@@ -376,12 +528,16 @@ async def _logged(ch_client: Any, tag: str, sent: float, answered: float) -> lis
 
 @pytest.fixture
 async def http(control_plane_url: str) -> AsyncIterator[httpx.AsyncClient]:
-    async with httpx.AsyncClient(base_url=control_plane_url, timeout=60.0) as client:
+    # A Postgres-authority user erasure answers once the publishers of the deliveries it
+    # removed can land nothing more, a minute or more after the user's writes.
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=180.0) as client:
         yield client
 
 
-async def _sent_once(op: str, http: httpx.AsyncClient, ch_client: Any) -> Counter[str]:
-    """The statements of the op's second send in a fresh org, as counted lines."""
+async def _sent_once(
+    op: str, http: httpx.AsyncClient, ch_client: Any, authority: str
+) -> tuple[list[dict[str, Any]], Counter[str]]:
+    """The statements of the op's second send in a fresh org, and their counted lines."""
     ident = {"org": unique_org("shapes"), "namespace": _NS, "agent": "bot"}
 
     async def call(name: str, body: dict[str, Any], request_id: str = "") -> dict[str, Any]:
@@ -390,15 +546,45 @@ async def _sent_once(op: str, http: httpx.AsyncClient, ch_client: Any) -> Counte
         return dict(r.json())
 
     fills_caches, read = await _BODIES[op](call, ident)
+    if authority == "postgres" and op in _MARKED_READS:
+        await asyncio.sleep(_MARKS_FLUSHED_S)
     wire_op = _WIRE_OP.get(op, op)
     await call(wire_op, fills_caches)
+    if authority == "postgres":
+        await asyncio.sleep(_WATERMARK_WAIT_S)
     request_id = secrets.token_hex(8)
     sent = time.time()
     await call(wire_op, read, request_id)
     rows = await _logged(ch_client, f"{wire_op} {request_id}", sent, time.time())
-    failed = [r["query"][:200] for r in rows if r["type"] != "QueryFinish"]
+    # A strict KeeperMap insert that finds its key taken is a claim that lost, which its
+    # caller handles: a graph mark tries a random slot first, and another projection of
+    # the namespace may hold it. The request then sends other lines, so it is sent again.
+    failed = [
+        r["query"][:200]
+        for r in rows
+        if r["type"] != "QueryFinish" and "Node exists" not in r["exception"]
+    ]
     assert not failed, f"{op}: a statement of the request failed: {failed}"
-    return shape_counts(rows, _REFRESH_READS | _UNMERGED_PURGES)
+    return rows, shape_counts(rows, _REFRESH_READS | _UNMERGED_PURGES)
+
+
+def _keepermap_tables(ch_client: Any) -> set[str]:
+    rows = ch_client.query(
+        "SELECT concat(database, '.', name) FROM system.tables WHERE engine = 'KeeperMap'"
+    ).result_rows
+    return {str(r[0]) for r in rows}
+
+
+def _check_targets(op: str, health: dict[str, Any], sent: set[str]) -> None:
+    """The no-impact rules for a Postgres-authority server, the control for the other."""
+    if health["storage_authority"] == "postgres":
+        build = mode_shapes.build_offset(str(health["version"]))
+        broken = mode_shapes.problems(op, sent, build)
+        assert not broken, f"{op} breaks the Postgres-mode rules (tests/mode_shapes.py):\n" + (
+            "\n".join(broken)
+        )
+    elif op == _CONTROL[0]:
+        assert _CONTROL[1] in sent, f"{op} sent no {_CONTROL[1]}: the rules would miss one"
 
 
 async def _require_code_repository(http: httpx.AsyncClient) -> None:
@@ -420,31 +606,33 @@ async def _require_code_repository(http: httpx.AsyncClient) -> None:
 
 
 async def _check(op: str, http: httpx.AsyncClient, ch_client: Any) -> None:
-    authority = str((await http.get("/v1/health")).json()["storage_authority"])
-    if authority != _AUTHORITY:
-        pytest.skip(
-            f"the server runs the {authority} storage authority: the statements read "
-            f"and the snapshot files are those of the {_AUTHORITY} authority"
-        )
+    health = (await http.get("/v1/health")).json()
+    authority = str(health["storage_authority"])
     await _require_code_repository(http)
     update = bool(os.environ.get("LOOM_UPDATE_WRITE_SHAPES"))
     folder, name = SNAPSHOTS / authority, f"{op}.txt"
     path = folder / name
     assert update or path.is_file(), (
-        f"tests/snapshots/write_statement_shapes/{authority}/{name} is missing: "
+        f"tests/snapshots/mode_shapes/{authority}/{name} is missing: "
         "run `make write-shapes` and commit it"
     )
     stored = None if update else path.read_text(encoding="utf-8")
-    common = await _sent_once(op, http, ch_client)
+    keepermap = _keepermap_tables(ch_client)
+    unflagged = (_REFRESH_READS | _CACHED_READS) - {_WATERMARK}
+    rows, common = await _sent_once(op, http, ch_client, authority)
+    sent = mode_shapes.flagged(rows, keepermap, unflagged)
     text = "\n".join(shape_lines(common)) + "\n"
     for _ in range((_UPDATE_REPEATS if update else _REPEATS) - 1):
         if text == stored:
-            return
-        common &= await _sent_once(op, http, ch_client)
+            break
+        rows, counts = await _sent_once(op, http, ch_client, authority)
+        common &= counts
+        sent |= mode_shapes.flagged(rows, keepermap, unflagged)
         text = "\n".join(shape_lines(common)) + "\n"
     if update:
         folder.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
+        _check_targets(op, health, sent)
         return
     assert stored is not None
     diff = "".join(
@@ -459,6 +647,7 @@ async def _check(op: str, http: httpx.AsyncClient, ch_client: Any) -> None:
         f"{op} sends other statements than its snapshot holds; if the change is meant, "
         f"run `make write-shapes` and commit the file:\n{diff}"
     )
+    _check_targets(op, health, sent)
 
 
 @pytest.mark.parametrize("op", WRITES)
@@ -507,7 +696,7 @@ async def test_a_server_that_lists_no_code_repository_is_refused(
     def answer(request: httpx.Request) -> httpx.Response:
         paths.append(request.url.path)
         if request.url.path == "/v1/health":
-            return httpx.Response(200, json={"storage_authority": _AUTHORITY})
+            return httpx.Response(200, json={"storage_authority": "clickhouse"})
         if request.url.path == "/v1/code.repos":
             return httpx.Response(status, json=body)
         return httpx.Response(404)

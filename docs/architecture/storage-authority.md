@@ -1976,6 +1976,33 @@ upgrades](rolling-upgrades.md#the-rules), rule 42).
 | A string holding a NUL character or a lone surrogate | 422 `VALIDATION_FAILED` before the commit: Postgres text and jsonb cannot store it (a knowledge document keeps such text in base64, and refuses it only in a source URI or a writer's id)                                                                                                                                                                                                                                                                                                                                  |
 | An erasure's idempotency fence                       | a request with an `Idempotency-Key` in that org answers 503 `IDEMPOTENT_IN_PROGRESS` while the fence's two statements run, and retries                                                                                                                                                                                                                                                                                                                                                                                     |
 
+## No impact between modes
+
+A Postgres-authority request sends ClickHouse no KeeperMap statement, no FINAL read
+and no sequential read that only the ClickHouse authority needs, beyond what a named
+item still has to move, and it never answers from ClickHouse's copy when Postgres fails.
+A ClickHouse-authority server opens no Postgres connection. Two tests hold this:
+
+- `tests/integration/test_write_statement_shapes.py` runs against each authority's CI
+  server and compares each op's statements with its file under
+  `tests/snapshots/mode_shapes/<authority>/`. Under the Postgres authority it then
+  flags, over every request it sent for the op, each KeeperMap statement (by table, or
+  by a lease's name prefix), each FINAL read (by table) and each sequential read (by the
+  code that asked for it, which `LOOM_CH_LOG_COMMENT_SEQ_SITE` writes into
+  `log_comment`). A registry's refresh read and a read a process caches by org are not
+  flagged, except the blacklist's version watermark: the test waits out its check
+  interval, so each write sends it. Each flag must match an entry of
+  `tests/mode_shapes.py`: `P_ALLOWED` names the change that takes the statement off the
+  path and the release it lands in, `P_KEPT` a statement kept for good, with its reason.
+  A flag no entry names fails, an entry no request matches fails, so the change that
+  takes a statement off the path deletes its entry, and an entry whose release the build
+  has reached fails. Under the ClickHouse authority `memory.set` must show its insert
+  fences, which shows the flags see a KeeperMap statement; CI's ClickHouse server has no
+  `LOOM_PG_DSN`, so a Postgres statement on one of these paths fails its request.
+- `tests/unit/test_pg_down_no_fallback.py` refuses every Postgres connection: each op
+  whose rows Postgres holds answers 503 `POSTGRES_UNAVAILABLE` and writes ClickHouse
+  nothing but a key lease.
+
 ## Recorded authority
 
 At first boot a deployment records its authority, under the deployment-wide lease
