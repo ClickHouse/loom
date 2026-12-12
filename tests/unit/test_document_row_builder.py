@@ -138,13 +138,22 @@ def _capture_inserts(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
 
     async def _one(
-        row, *, over=0, sources_added=0, retire_older=False, built_from="", chunked=False, ch=None
+        row,
+        *,
+        admission,
+        over=0,
+        sources_added=0,
+        retire_older=False,
+        built_from="",
+        chunked=False,
+        ch=None,
     ):
         rows.append(row)
 
     async def _many(
         batch,
         *,
+        admission,
         over=None,
         sources_added=0,
         retire_older=frozenset(),
@@ -403,7 +412,9 @@ def test_a_delete_retires_older_chunks_even_when_its_count_saw_none(monkeypatch)
 
     seen: list[bool] = []
 
-    async def _one(row, *, over=0, sources_added=0, retire_older=False, built_from="", ch=None):
+    async def _one(
+        row, *, admission, over=0, sources_added=0, retire_older=False, built_from="", ch=None
+    ):
         seen.append(retire_older)
 
     async def _zero(*a, **kw):

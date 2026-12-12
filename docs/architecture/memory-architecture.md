@@ -2257,7 +2257,7 @@ through `guidance_heads`, which reads Postgres heads there.
   Loom deletes only what its writer asked, and the repository is not Loom's.
 - **Rolling upgrade.** The migration is additive. N-1 answers the op with the unknown-op
   error and serves `memory.get` without `instruction_refs`. An erasure N-1 runs misses
-  the table ([rule 201](rolling-upgrades.md#the-rules)).
+  the table ([rule 203](rolling-upgrades.md#the-rules)).
 
 ## Audit rows
 
