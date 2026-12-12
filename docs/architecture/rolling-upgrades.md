@@ -4204,8 +4204,9 @@ full stop covers it.
      and reuses a `memory.ask` precedent over a row that carries a recheck time, which N
      does neither; with precedents on, N's fast path, which reads no window, can serve
      such a precedent without `recheck_due_keys` for up to
-     `LOOM_MEMORY_ASK_PRECEDENTS_FAST_MAX_AGE_HOURS` after N-1 last reused it. N-1's reads carry no `recheck_due` and its guidance never reads
-     the time; its worklist has no `recheck_due` kind and answers the name in
+     `LOOM_MEMORY_ASK_PRECEDENTS_FAST_MAX_AGE_HOURS` after N-1 last reused it. N-1's
+     reads carry no `recheck_due` and its guidance never reads the time; its worklist
+     has no `recheck_due` kind and answers the name in
      `unknown_kinds`. A `memory.get` or `memory.bulk_get` whose `fields` names
      `recheck_at`, `recheck_after_seconds` or `recheck_due` answers 422 on N-1, which
      knows no such field. The use guidance reason `recheck_date_passed` and
