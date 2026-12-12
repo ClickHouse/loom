@@ -1400,7 +1400,7 @@ def test_erasures_are_read_from_the_point_and_revisions_from_before_it(
     assert seen["redactions"] == point - cli_restore.margin()
 
 
-def test_a_failed_step_does_not_stop_the_rest(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_failed_entry_does_not_stop_the_rest(monkeypatch: pytest.MonkeyPatch) -> None:
     """What `hold` held is published, and the redactions run, whatever an erasure did."""
     from server.memory.app import restore_reconcile
 
@@ -1413,7 +1413,7 @@ def test_a_failed_step_does_not_stop_the_rest(monkeypatch: pytest.MonkeyPatch) -
         return []
 
     async def boom(entry: Any, restored: str, point: datetime) -> str:
-        raise RuntimeError("the step failed")
+        raise RuntimeError("the erasure failed")
 
     async def held(*a: Any) -> int:
         order.append("held")
