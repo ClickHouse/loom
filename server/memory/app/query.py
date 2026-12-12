@@ -406,6 +406,9 @@ async def _handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
     truncated = len(rows) > input.limit
     rows = rows[: input.limit]
     rows_read = len(rows)
+    # A row whose located version was gone before its preview was read is left out, after
+    # the page's own figures are taken: the next read lists it at its head.
+    rows = [r for r in rows if not r.value_unread]
     rows = await _served_by_authority(input, rows, _served)
     if _wants_usage(keep):
         rows = await memory_repo.overlay_usage_totals_many(rows)

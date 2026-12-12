@@ -180,6 +180,8 @@ async def handle_conflicts_list(
     has_next = len(rows) > input.limit
     if has_next:
         rows = rows[: input.limit]
+    # The cursor is the located page's, whichever of its rows are served.
+    next_before = int(rows[-1]["version"]) if has_next else None
     out_rows = [
         _ConflictRow(
             memory_id=str(r["memory_id"]),
@@ -195,8 +197,10 @@ async def handle_conflicts_list(
             capture_origin=str(r.get("capture_origin") or ""),
         )
         for r in rows
+        # A row that is not high and has no value: its located version was gone before
+        # its value was read. The next read lists it at its head.
+        if r["sensitivity"] == HIGH or r["value"] is not None
     ]
-    next_before = out_rows[-1].version if has_next and out_rows else None
     project_rows(
         out_rows, _ConflictRow, input.fields, always=frozenset({"memory_key", "sensitivity"})
     )

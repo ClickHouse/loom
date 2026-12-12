@@ -1086,8 +1086,10 @@ class MemoryListOutput(BaseModel):
     # true when more rows matched than `limit`, or, on a list at another time, when the
     # page ended before the end of the scope
     truncated: bool
-    # Rows this page read from `offset` before the authority dropped any: the next page's
-    # offset is `offset + rows_read`, which `len(entries)` understates when rows were dropped.
+    # Rows this page read from `offset`, those left out included: the next page's offset is
+    # `offset + rows_read`, which `len(entries)` understates when the authority dropped a
+    # row or a row's listed version was gone before its value was read. Such a row's key
+    # was written again, or erased, while the page was read.
     rows_read: int = 0
     # Total rows matching this scope (ignores `limit`), so callers can show
     # "N of TOTAL". 0 on an `unchanged` poll, which carries no counts.
