@@ -351,7 +351,12 @@ async def test_an_assign_by_the_curator_that_is_accepted_fails_the_stage(
 
 NO_STAGE = "argument --stage: the case two-source has no opt-in stage"
 REFUSED = [
-    ("", "", "argument --stage: not a stage of the case correction; valid: stewardship, skill"),
+    (
+        "",
+        "",
+        "argument --stage: not a stage of the case correction; valid: stewardship, skill,"
+        " required-suite",
+    ),
     ("two-source", "", NO_STAGE),
     # A stage of another case is no stage of this one.
     ("two-source", STAGE, NO_STAGE),

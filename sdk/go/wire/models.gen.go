@@ -9869,6 +9869,7 @@ type MemoryHistoryRow struct {
 	Agent           *string           `json:"agent,omitempty"`
 	WrittenAt       Optional[string]  `json:"written_at,omitempty"`
 	Status          *string           `json:"status,omitempty"`
+	RejectionReason Optional[string]  `json:"rejection_reason,omitempty"`
 	ConflictWith    *[]string         `json:"conflict_with,omitempty"`
 	Tags            *[]string         `json:"tags,omitempty"`
 	VerifiedAt      Optional[string]  `json:"verified_at,omitempty"`

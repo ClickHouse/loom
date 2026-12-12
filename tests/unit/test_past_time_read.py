@@ -364,6 +364,33 @@ def test_a_delete_records_no_retirement_whatever_its_stamp() -> None:
     assert retired.retired_at == deleted.replace(tzinfo=UTC)
 
 
+def test_a_rejected_version_carries_its_reason_where_its_text_is_served() -> None:
+    """`memory.history` says why a version was rejected. The reason is a reviewer's own
+    text and can quote the value, and a redaction rewrites the value and leaves the
+    stored reason: a version that is redacted, anonymized by an expiry or withheld as a
+    deletion's match carries none. Fails when a rejected version lacks its stored reason,
+    when a version of another status or one rejected with none carries one, or when a
+    version whose text is not served does."""
+    from server.memory.app.curation import _history_row
+
+    reason = "the board withdrew the budget"
+    stored: dict[str, Any] = {"confidence": 1.0, "source_trace": "", "rejection_reason": reason}
+    served = past_time.HistoryGuard(KEY[3], frozenset(), {}, frozenset())
+    rejected = _listed(7, status="rejected", **stored)
+    assert _history_row(rejected, served).rejection_reason == reason
+    no_reason = _listed(7, status="rejected", confidence=1.0, source_trace="")
+    assert _history_row(no_reason, served).rejection_reason is None
+    # A version that is not rejected carries none, whatever its row holds.
+    assert _history_row(_listed(7, status="active", **stored), served).rejection_reason is None
+    redacted = _listed(7, status="rejected", redacted_at=NOW.replace(tzinfo=None), **stored)
+    assert _history_row(redacted, served).rejection_reason is None
+    refused = replace(served, refused_rows=frozenset({(rejected.memory_id, rejected.version)}))
+    anonymized = replace(served, anonymized={KEY: (rejected.version, None, "expired")})
+    for guard in (refused, anonymized):
+        row = _history_row(rejected, guard)
+        assert (row.value, row.rejection_reason) == (None, None)
+
+
 def _exact(version: int) -> Instants:
     return Instants(clock="record", record_ns=version, version=version)
 

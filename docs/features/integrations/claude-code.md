@@ -1241,11 +1241,11 @@ the client's budget for a slower one
 Where the memory plane runs, the SessionStart primer ends with at most one
 `## Loom: needs attention` section, and a session start shows you at most one notice.
 The section holds at most three lines of at most 40 tokens each (a trailing link apart)
-and 150 tokens in all; what does not fit is counted in one `Also waiting:` line. It
-counts inside `LOOM_CONTEXT_TOKEN_BUDGET`: a primer that would go over loses whole lines
-from the end of the memory primer, and nothing else is cut. A primer already over the
-budget without the section, as when `context.pack` serves the other namespaces' section
-on top of it, loses only the section's size.
+and 150 tokens in all; what does not fit is counted in one `Also waiting:` line, as
+far as that line fits. It counts inside `LOOM_CONTEXT_TOKEN_BUDGET`: a primer that
+would go over loses whole lines from the end of the memory primer, and nothing else is
+cut. A primer already over the budget without the section, as when `context.pack`
+serves the other namespaces' section on top of it, loses only the section's size.
 
 | Line                                                                                                              | When                                                            | How often                                |
 | ----------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- | ---------------------------------------- |

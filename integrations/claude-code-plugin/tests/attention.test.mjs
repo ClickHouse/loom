@@ -103,11 +103,88 @@ test("an item of a slot with a trailer prints only when the trailer fits too", (
 test("the Also waiting line takes the last item line's place when it would not fit", (t) => {
   const run = composer(dirs(t));
   // Three of these fit in 148 tokens; the Also waiting line would bring them to 154.
-  const long = (key) => item(1, key, { line: `${wordsOf(40)} https://x.example/abcdefgh.` });
-  const out = run({ items: [long("a"), long("b"), long("c"), long("d")] });
+  const long = (slot, key) => item(slot, key, { line: `${wordsOf(40)} https://x.example/abcdefgh.` });
+  const out = run({ items: [long(1, "a"), long(2, "b"), long(2, "c"), long(2, "d")] });
   assert.ok(tokensOf(out.section) <= MAX_TOKENS, out.section);
   assert.deepEqual(out.printed, ["a", "b"]);
   assert.equal(sectionLines(out.section).at(-1), "Also waiting: 2 things.");
+});
+
+test("a slot's trailer goes with its last item line into Also waiting", (t) => {
+  const run = composer(dirs(t));
+  // a, b and b's trailer take 149 tokens, so "Also waiting: 1 thing." for c does not fit.
+  const out = run({
+    items: [
+      item(1, "a", { line: wordsOf(38) }),
+      item(2, "b", { line: wordsOf(38), trailer: wordsOf(66) }),
+      item(3, "c", { line: wordsOf(30) }),
+    ],
+  });
+  assert.deepEqual(sectionLines(out.section), [wordsOf(38), "Also waiting: 2 things."]);
+  assert.deepEqual(out.printed, ["a"]);
+});
+
+test("count-only item: an item with no line takes none, is counted in Also waiting and is not printed", (t) => {
+  const run = composer(dirs(t));
+  const nouns = ["out-of-date memory", "out-of-date memories"];
+  const out = run({
+    items: [
+      item(1, "a", { noun: nouns }),
+      item(1, "rest", { line: "", noun: nouns, count: 4 }),
+      item(2, "b"),
+      item(3, "c"),
+      item(4, "d", { noun: nouns }),
+    ],
+  });
+  assert.deepEqual(sectionLines(out.section), ["Do a.", "Do b.", "Do c.", "Also waiting: 5 out-of-date memories."]);
+  assert.deepEqual(out.printed, ["a", "b", "c"]);
+  const alone = run({ items: [item(2, "offer", { line: "", noun: "memories that could become rules", count: 3 })] });
+  assert.deepEqual(alone, {
+    section: `${HEADER}\nAlso waiting: 3 memories that could become rules.`,
+    notice: "",
+    printed: [],
+    noticeKey: "",
+  });
+});
+
+test("slot 1 never folds: Also waiting drops its groups from the highest slot down, then itself", (t) => {
+  const run = composer(dirs(t));
+  const leftovers = [
+    item(2, "review", { line: wordsOf(30), noun: ["memory to review", "memories to review"], count: 3 }),
+    item(4, "offer", { line: wordsOf(30), noun: "memories that could become rules", count: 5 }),
+    item(5, "conflicts", { line: wordsOf(30), noun: ["conflicting memory", "conflicting memories"], count: 12 }),
+    item(6, "gap", { line: wordsOf(30), noun: ["operator gap", "operator gaps"] }),
+  ];
+  const withTrailer = (trailer) =>
+    run({ items: [item(1, "a", { line: wordsOf(38), trailer }), item(1, "b", { line: wordsOf(38) }), ...leftovers] });
+  // The slot-1 lines and their trailer take 132 tokens. The 18 left hold neither
+  // four groups nor three: the slot-6 and slot-5 groups go, the slot-1 lines stay.
+  const some = withTrailer(wordsOf(49));
+  assert.equal(tokensOf(some.section.split("\n").slice(0, 4).join("\n")), 132);
+  assert.deepEqual(sectionLines(some.section), [
+    wordsOf(38),
+    wordsOf(38),
+    wordsOf(49),
+    "Also waiting: 3 memories to review; 5 memories that could become rules.",
+  ]);
+  assert.deepEqual(some.printed, ["a", "b"]);
+  assert.ok(tokensOf(some.section) <= MAX_TOKENS);
+  // With 7 tokens left no group fits: no Also waiting line, and still both slot-1 lines.
+  const none = withTrailer(wordsOf(60));
+  assert.deepEqual(sectionLines(none.section), [wordsOf(38), wordsOf(38), wordsOf(60)]);
+  assert.deepEqual(none.printed, ["a", "b"]);
+});
+
+test("with no item line printed, an Also waiting line that does not fit is left out", (t) => {
+  const run = composer(dirs(t));
+  // A Codex notice line of 135 tokens leaves room for no item line and no Also waiting line.
+  const out = run({
+    items: [item(5, "conflicts", { line: wordsOf(30), noun: ["conflicting memory", "conflicting memories"] })],
+    notices: [{ priority: 1, key: "long", text: wordsOf(130), once: true }],
+  });
+  assert.deepEqual(sectionLines(out.section), [`Tell the user once: ${wordsOf(130)}`]);
+  assert.deepEqual(out.printed, []);
+  assert.ok(tokensOf(out.section) <= MAX_TOKENS);
 });
 
 test("a line over the cap is cut at a word; a trailing link is never cut and is outside the cap", (t) => {
