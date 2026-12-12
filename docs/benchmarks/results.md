@@ -2232,16 +2232,9 @@ subject reads 8,238 rows both in a namespace of 40,000 links and in one of 400,0
 unfiltered list stops at its last tested candidate and reports `truncated`
 (`test_a_list_of_the_whole_namespace_tests_a_bounded_run_of_candidates`). A third holds
 when `facts.related` is read a second time
-(`test_the_neighbours_of_an_entity_are_tested_from_its_strongest`). On synthetic rows,
-one entity with 100,000 triples to 100,000 neighbours, each triple linked to its own row
-and a tenth of the rows deleted, `facts.related` took 505 ms at the p50 of 15 calls
-through its handler (193 ms without the rule, and 5,389 ms with every triple of the
-entity tested), and its statements read 109,423 rows a call (108,522 without the rule).
-With the 2,000 strongest neighbours' rows deleted the second read is made, and a call
-took 5,681 ms at the p50 of 5. One run on a busy machine: the times are indicative
-only. The commands
-below hold the four reads to the bar on a machine: `--run` on a server built without the
-rule, then on the server under test with `--baseline`.
+(`test_the_neighbours_of_an_entity_are_tested_from_its_strongest`). The commands below
+hold the four reads to the bar on a machine: `--run` on a server built without the rule,
+then on the server under test with `--baseline`.
 
 Reproduce, on a ClickHouse started for the run, with a server from source with background
 workers off and the fake providers. The support-rule table needs a sweep of the
