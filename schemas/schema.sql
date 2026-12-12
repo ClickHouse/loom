@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 229 tables + 6 views + 21 materialized views.
+-- Counts: 230 tables + 6 views + 21 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (229)
+-- Tables (230)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -1493,7 +1493,8 @@ CREATE TABLE IF NOT EXISTS loom.conversation_embeddings
     `run_id` String DEFAULT '-',
     `tombstoned_at` Nullable(DateTime) DEFAULT NULL,
     `is_saved` Bool DEFAULT false,
-    `saved_at` Nullable(DateTime64(3, 'UTC')) DEFAULT if(is_saved, ts, NULL)
+    `saved_at` Nullable(DateTime64(3, 'UTC')) DEFAULT if(is_saved, ts, NULL),
+    `writer` LowCardinality(String) DEFAULT ''
 )
 ENGINE = ReplacingMergeTree(ts)
 PARTITION BY toYYYYMM(ts)
@@ -1541,7 +1542,8 @@ CREATE TABLE IF NOT EXISTS loom.conversations
     `saved_at` Nullable(DateTime64(3, 'UTC')) DEFAULT if(is_saved, ts, NULL),
     `retention_days` UInt16 DEFAULT 0,
     `org_retention_days` UInt16 DEFAULT 0,
-    `warm_days` UInt16 DEFAULT 0
+    `warm_days` UInt16 DEFAULT 0,
+    `writer` LowCardinality(String) DEFAULT ''
 )
 ENGINE = MergeTree
 PARTITION BY toYYYYMM(ts)
@@ -2092,6 +2094,25 @@ ENGINE = MergeTree
 PARTITION BY toYYYYMM(last_seen)
 ORDER BY (org, namespace, subject, relation, object)
 SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
+
+-- loom.entity_type_rows
+CREATE TABLE IF NOT EXISTS loom.entity_type_rows
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `entity` String,
+    `entity_type` LowCardinality(String),
+    `memory_id` UUID,
+    `user_id` String,
+    `content_sha256` FixedString(64),
+    `agent` LowCardinality(String),
+    `session_id` String,
+    `memory_key` String,
+    INDEX memory_id_skip memory_id TYPE bloom_filter(0.01) GRANULARITY 4
+)
+ENGINE = ReplacingMergeTree
+ORDER BY (org, namespace, entity, entity_type, memory_id, user_id, content_sha256, agent, session_id, memory_key)
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 128;
 
 -- loom.entity_vectors
 CREATE TABLE IF NOT EXISTS loom.entity_vectors
@@ -3252,7 +3273,8 @@ CREATE TABLE IF NOT EXISTS loom.memory_evidence
     `observed_at` DateTime DEFAULT now(),
     `created_at` DateTime DEFAULT now(),
     `metadata` String DEFAULT '{}',
-    `tombstoned_at` Nullable(DateTime) DEFAULT NULL
+    `tombstoned_at` Nullable(DateTime) DEFAULT NULL,
+    `writer` LowCardinality(String) DEFAULT ''
 )
 ENGINE = ReplacingMergeTree(created_at)
 PARTITION BY toYYYYMM(created_at)
@@ -4115,7 +4137,8 @@ CREATE TABLE IF NOT EXISTS loom.namespaces
     `retention_lengthened_at` DateTime64(3) DEFAULT 0,
     `captured_conflict_policy` LowCardinality(String) DEFAULT 'manual_review',
     `captured_conflict_confidence` Float64 DEFAULT 0.98,
-    `review_policy` LowCardinality(String) DEFAULT ''
+    `review_policy` LowCardinality(String) DEFAULT '',
+    `conversation_logging_set_at` UInt64 DEFAULT 0
 )
 ENGINE = ReplacingMergeTree(updated_at)
 PARTITION BY org

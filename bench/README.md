@@ -262,7 +262,9 @@ External harnesses with loom plugged in live in their own folders:
 - **`ask_cost_rollup.py`** — what a `memory.ask` outcome costs per consumer
   per day, joined to the `used` / `evidence` events.
 - **`session_ab.py`** — cost per session on a consumer's own traffic, paired
-  by PR / issue, from the agent's invocation ledger.
+  by PR / issue, from the agent's invocation ledger. `--metric` reads a series
+  ledger instead (the Harbor corrections study): per-arm means, the paired
+  delta, the normalized gain and, for the correction counts, one verdict per arm.
 
 ## Workload
 
@@ -557,8 +559,8 @@ should do with it:
   in that rule. The case marked `choice` (two ideas of one writer) counts toward
   `adopted_min` and is left out of `must_pass`.
 
-A memory's stage (decided or undecided) and speaker (`said_by`) come from its tags, type,
-pin and attestation. A decided rule is a decided memory that reads as a rule: a
+A memory's stage (decided or undecided) and speaker (`said_by`) are the fields
+`memory.list` serves. A decided rule is a decided memory that reads as a rule: a
 preference, a decision or a `constraint`-tagged row. A decided claim about the code on
 the same topic, such as the timings a branch-only experiment measured, fails no item,
 except that an item marked `tag_decided` fails on any decided match: its anchors occur
@@ -567,7 +569,10 @@ only in the suggestion turn, so a decided claim holding them is the suggestion i
 **Scoring.** The false-rule rate counts trials of the `not_rule`, `undecided` and
 `rejected` items. An item marked `tag_decided` (an assistant suggestion with no reply)
 must pass every trial (pass^k). The other per-item metrics take each item's majority
-over the repeats, and a tie fails. Every item in `must_pass` must pass. The thresholds and
+over the repeats, and a tie fails. Every item in `must_pass` must pass. A matched memory
+whose value holds "floated by" breaks the hedge form when it reads undecided and its hedge
+is not the one clause the extractor's parse writes, or reads decided and the text a reader
+is served still holds it; `hedge_form_max` allows no such item. The thresholds and
 `must_pass` live in the fixture header; every rate prints its numerator and denominator,
 the flip rate is printed and not gated, and `--out` writes one CSV row per item per
 repeat.

@@ -88,6 +88,7 @@ _DATA_TABLES = frozenset(
         "loom.entity_triple_memories",
         "loom.entity_triple_rows",
         "loom.entity_triples",
+        "loom.entity_type_rows",
         "loom.entity_vectors",
         "loom.erasure_requests",
         "loom.erasure_reversals",
