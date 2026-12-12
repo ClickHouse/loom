@@ -32,6 +32,7 @@ from server.memory.domain.context_layout import (
     unshown_notes,
 )
 from server.memory.domain.cut_mark import rest_mark
+from server.memory.domain.recheck import RECHECK_NOTE
 from server.operations.base import Operation
 from server.operations.registry import ALL_OPERATIONS
 from server.operations.toolsets import (
@@ -1013,7 +1014,7 @@ def _memory_section_lines(
         )
         excerpt = served.replace("\n", " ").strip()
         ns_label = h.get("namespace") or "-"
-        code = code_change.hit_note(h)
+        code = code_change.hit_note(h) + (RECHECK_NOTE if h.get("recheck_due") else "")
         why = why_note(h) if explain else (h.get("explanation") or "").replace("\n", " ").strip()
         rest = rest_mark(h)
         said = served_label.lead(lbl) + (f"{lead} " if lead else "")

@@ -226,6 +226,7 @@ async def _rmw_procedure(
     mutate: Callable[[dict[str, Any]], dict[str, Any]],
     attempts: int = 6,
     trace: str = "",
+    confirms: bool = True,
 ) -> tuple[int, dict[str, Any]]:
     """Read-modify-write a procedure row under optimistic concurrency.
 
@@ -239,6 +240,8 @@ async def _rmw_procedure(
     hold it: the read reaches the same user's row under another agent or session, and
     the precondition is checked where the write lands.
     `trace` is the server's own `source_trace` of the version written, '' for none.
+    `confirms` False carries the row's recheck time instead of confirming the procedure
+    (`MemorySetInput._confirms`): a fold of run counts is no look at it.
     """
     import asyncio
 
@@ -272,6 +275,7 @@ async def _rmw_procedure(
             if_match_sha256=sha,
         ).model_copy(update=stored)
         write._trace = trace
+        write._confirms = confirms
         try:
             result = await handle_memory_set(write)
             return int(result.version), new_value
@@ -581,6 +585,8 @@ async def handle_procedure_evolve(input: ProcedureEvolveInput) -> ProcedureEvolv
         input.session_id,
         input.memory_key,
         mutate,
+        # Folding run counts confirms nothing about the procedure: its recheck time stays.
+        confirms=False,
     )
     _record_evolve_metric(out)
     return _evolve_output(input, version, out)

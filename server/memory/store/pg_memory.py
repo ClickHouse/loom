@@ -107,6 +107,7 @@ DATETIME_COLS = frozenset(
         "verified_at",
         "lock_until",
         "locked_at",
+        "recheck_at",
     }
 )
 # Float32 columns, rounded as ClickHouse stores them.

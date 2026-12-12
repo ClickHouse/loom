@@ -5,6 +5,7 @@ time."""
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import dataclass
 from dataclasses import field as dc_field
@@ -57,7 +58,7 @@ from server.memory.app.ask.supersession import (
     superseded_rows_for_pool,
 )
 from server.memory.app.ask.synthesis import _publish_window_keys
-from server.memory.domain.search_types import governed_after_computed
+from server.memory.domain.search_types import governed_after_computed, is_shared_row
 from server.observability import degradations
 
 logger = logging.getLogger(__name__)
@@ -835,6 +836,49 @@ async def _mark_definitions(run: _AskRun) -> None:
             hits[i]._ask_withheld_claims = frozenset(
                 head.memory_key for head in mark.heads if row_is_probationary(head)
             )
+
+
+async def _mark_recheck(run: _AskRun) -> None:
+    """The recheck state of the pool's fact rows that a leg of the ask added without it
+    (identifier injection and its chase, the completions): read from their heads in one
+    statement, as the search reads it for its own hits, so the due list, the reader's
+    label and the precedent check see them. Fail-open: a failed read leaves them unmarked."""
+    from server.core.datetimes import naive_utc_now
+    from server.memory.app.search.dispute_mark import MARK_TIMEOUT_S
+    from server.memory.domain import recheck
+    from server.memory.store.reads import guidance_heads
+    from server.memory.store.rows import IdentityKey
+
+    unread: dict[IdentityKey, list[_MemorySearchHit]] = {}
+    org, home = str(run.search_input.org), str(run.search_input.namespace)
+    for h in run.ranked:
+        if (
+            not isinstance(h, _MemorySearchHit)
+            or h._recheck_read
+            or h._row_identity is None
+            or h.source not in ("fact", "anchor")
+            or is_shared_row(h)  # a shared copy holds no recheck time
+        ):
+            continue
+        agent, user_id, session_id = h._row_identity
+        key = (org, h.namespace or home, agent, user_id, session_id, h.memory_key)
+        unread.setdefault(key, []).append(h)
+    if not unread:
+        return
+    try:
+        # Bounded as the search's own head read is: the state is advisory.
+        heads = await asyncio.wait_for(guidance_heads(list(unread)), MARK_TIMEOUT_S)
+    except Exception as e:  # noqa: BLE001 — the recheck state is advisory
+        degradations.partial("memory.ask", "recheck_state_unread", e)
+        return
+    now = naive_utc_now()
+    for key, hits in unread.items():
+        head = heads.get(key)
+        if head is None:
+            continue
+        for h in hits:
+            h._recheck_at, h._recheck_read = head.get("recheck_at"), True
+            h.recheck_due = recheck.read_fields(head, now)["recheck_due"]
 
 
 async def _tag_belt(ranked: list[Any], search_input: Any) -> list[Any]:

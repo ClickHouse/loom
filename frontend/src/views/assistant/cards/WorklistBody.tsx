@@ -124,6 +124,7 @@ const KINDS: Record<string, KindSpec> = {
   },
   evidence_changed: { label: "Evidence changed", opens: "drawer" },
   proposal: { label: "Proposals", opens: "proposal" },
+  recheck_due: { label: "Due for a recheck", opens: "drawer" },
   report: {
     label: "Reports",
     // The Reports tab at the report, where an admin takes, resolves or dismisses it.

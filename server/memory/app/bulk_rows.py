@@ -38,6 +38,7 @@ from server.memory.app.sensitivity_level import decoded_text, resolve_level
 from server.memory.app.set_commit import count_attribute_tags, set_next
 from server.memory.domain import lock as _lock
 from server.memory.domain import provenance as _prov
+from server.memory.domain import recheck
 from server.memory.domain.embed_text import _build_embed_text, key_axis_text
 from server.memory.domain.excerpt import build_excerpt
 from server.memory.domain.expire_reasons import carried_reason
@@ -309,7 +310,8 @@ def _full_version_row(
     state: _BulkWriteState, memory_row: dict[str, Any], now: datetime
 ) -> dict[str, Any]:
     """Every row carries every column (one insert, one column list): a revision
-    carries the live row forward (`build_revision_row`), a first write takes the
+    carries the live row forward (`build_revision_row`) and confirms its recheck time
+    (`recheck.next_columns`; an entry names no recheck field), a first write takes the
     DDL defaults (`build_first_version_row`)."""
     import server.memory.store as memory_repo
 
@@ -317,7 +319,7 @@ def _full_version_row(
     if live is not None:
         return memory_repo.build_revision_row(
             live,
-            memory_row,
+            {**memory_row, **recheck.next_columns(live, confirmed=True, now=now)},
             capture_origin=revision_capture_origin(
                 str(live.content_sha256 or ""), str(memory_row.get("content_sha256") or "")
             ),

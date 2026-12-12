@@ -1060,15 +1060,30 @@ number written in its text is edited, and `files` only by the link pass's own re
 
 ## Time
 
-| Column            | Axis   | Meaning                                                                                 |
-| ----------------- | ------ | --------------------------------------------------------------------------------------- |
-| `valid_at`        | world  | When the fact became true, as the writer stated it. `NULL` = unknown.                   |
-| `valid_to`        | world  | When the fact stopped being true. A read drops a row past its `valid_to`.               |
-| `temporal_anchor` | world  | The date the fact is about (an event date), set by extraction.                          |
-| `created_at`      | record | When Loom wrote the row.                                                                |
-| `invalid_at`      | record | When Loom retired the row (supersession).                                               |
-| `tombstoned_at`   | record | When the writer deleted it.                                                             |
-| `expires_at`      | record | When the row leaves the served set, if its writer or the namespace owner set an expiry. |
+| Column                  | Axis   | Meaning                                                                                 |
+| ----------------------- | ------ | --------------------------------------------------------------------------------------- |
+| `valid_at`              | world  | When the fact became true, as the writer stated it. `NULL` = unknown.                   |
+| `valid_to`              | world  | When the fact stopped being true. A read drops a row past its `valid_to`.               |
+| `temporal_anchor`       | world  | The date the fact is about (an event date), set by extraction.                          |
+| `created_at`            | record | When Loom wrote the row.                                                                |
+| `invalid_at`            | record | When Loom retired the row (supersession).                                               |
+| `tombstoned_at`         | record | When the writer deleted it.                                                             |
+| `expires_at`            | record | When the row leaves the served set, if its writer or the namespace owner set an expiry. |
+| `recheck_at`            | record | When the writer wants the fact looked at again. The row stays served. `NULL` = never.   |
+| `recheck_after_seconds` | record | The cadence a confirmation moves `recheck_at` forward by. `0` = none.                   |
+
+`valid_to` and `ttl_seconds` take a row out of service; `recheck_at` and
+`recheck_after_seconds` do not. Use `valid_to` when the writer knows the date a fact stops
+being true, and `ttl_seconds` when a fact should stop being offered after a while whether
+or not it still holds. Use a recheck time for a fact that may change without notice, such
+as a price, an owner or another system's setting: past `recheck_at` the row is still the
+best answer the store has, and every read says so. `memory.get` and search hits carry
+`recheck_due: true`, the hit's `use_guidance` reads `recheck_source` with the reason
+`recheck_date_passed`, `memory.ask` lists the due facts it cited under `recheck_due_keys`, and
+`namespace.worklist` lists the row under the kind `recheck_due`. A restatement, a new value
+or a `memory.verify` confirms the fact: it moves a cadence forward from that moment and
+clears a one-off date that has passed. A touch, a lock or a status change keeps both
+columns as they are ([facts to recheck](../features/memory/writing.md#facts-to-recheck)).
 
 A read or a search with a time field answers from the version history. `as_of` asks
 what held at T in the world: the versions whose content applied then, by `valid_at`,

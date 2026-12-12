@@ -7561,6 +7561,7 @@ class UseGuidance(TypedDict, total=False):
                 "dispute_unresolved",
                 "source_recheck_needed",
                 "code_recheck_needed",
+                "recheck_date_passed",
                 "review_pending",
                 "review_hash_mismatch",
                 "required_evidence_unknown",
@@ -7611,6 +7612,7 @@ class GuidanceFreshness(TypedDict, total=False):
     code: Required[
         Literal["fresh", "moved", "changed", "unresolved", "missing", "not_applicable", "unknown"]
     ]
+    recheck: NotRequired[Literal["due", "not_due", "not_set"]]
 
 
 class DefinitionDisputeDetail(TypedDict, total=False):
@@ -18131,6 +18133,7 @@ class MemoryAskOutput(TypedDict, total=False):
     abstain: NotRequired[bool]
     abstain_reason: NotRequired[str]
     memory_keys: NotRequired[list[str]]
+    recheck_due_keys: NotRequired[list[str]]
     results: NotRequired[list["MemorySearchHit"]]
     cited_sessions: NotRequired[list[str]]
     next: NotRequired[str]
@@ -18251,6 +18254,7 @@ class MemorySearchHit(TypedDict, total=False):
     source_class: NotRequired[str]
     verified: NotRequired[bool]
     use_guidance: NotRequired[Optional["UseGuidance"]]
+    recheck_due: NotRequired[bool]
     explanation: NotRequired[str]
     session_id: NotRequired[str]
     speaker: NotRequired[str]
@@ -18536,6 +18540,9 @@ class MemoryGetOutput(TypedDict, total=False):
     expire_reason: NotRequired[str]
     valid_at: NotRequired[Optional[str]]
     valid_to: NotRequired[Optional[str]]
+    recheck_at: NotRequired[Optional[str]]
+    recheck_after_seconds: NotRequired[int]
+    recheck_due: NotRequired[bool]
     temporal_anchor: NotRequired[Optional[str]]
     temporal_confidence: NotRequired[float]
     pinned: NotRequired[bool]
@@ -19838,6 +19845,7 @@ class MemoryForFileHit(TypedDict, total=False):
         Union[Literal["fresh", "moved", "changed", "unresolved", "missing"], Literal[""]]
     ]
     use_guidance: NotRequired[Optional["UseGuidance"]]
+    recheck_due: NotRequired[bool]
     code_moved: NotRequired[list["CodeLink"]]
 
 
@@ -19942,6 +19950,9 @@ class MemoryGetByIdOutput(TypedDict, total=False):
     expires_at: NotRequired[Optional[str]]
     valid_at: NotRequired[Optional[str]]
     valid_to: NotRequired[Optional[str]]
+    recheck_at: NotRequired[Optional[str]]
+    recheck_after_seconds: NotRequired[int]
+    recheck_due: NotRequired[bool]
     pinned: NotRequired[bool]
     content_sha256: NotRequired[str]
     verified_by: NotRequired[str]
@@ -20122,6 +20133,7 @@ class MemoryHistoryRow(TypedDict, total=False):
     lock_mode: NotRequired[str]
     lock_reason: NotRequired[str]
     lock_until: NotRequired[Optional[str]]
+    recheck_at: NotRequired[Optional[str]]
     withheld: NotRequired[Optional[Literal["refused"]]]
     valid_from: NotRequired[Optional[str]]
     valid_basis: NotRequired[Optional[Literal["stated", "anchor", "first_write"]]]
@@ -21185,6 +21197,9 @@ class MemorySetInput(TypedDict, total=False):
     expire_reason: NotRequired[str]
     valid_at: NotRequired[Optional[str]]
     valid_to: NotRequired[Optional[str]]
+    recheck_after_seconds: NotRequired[Optional[int]]
+    recheck_at: NotRequired[Optional[str]]
+    clear_recheck: NotRequired[bool]
     pinned: NotRequired[bool]
     classify: NotRequired[bool]
     if_match_sha256: NotRequired[str]
@@ -21219,6 +21234,9 @@ class MemorySetBody(TypedDict, total=False):
     expire_reason: NotRequired[str]
     valid_at: NotRequired[Optional[str]]
     valid_to: NotRequired[Optional[str]]
+    recheck_after_seconds: NotRequired[Optional[int]]
+    recheck_at: NotRequired[Optional[str]]
+    clear_recheck: NotRequired[bool]
     pinned: NotRequired[bool]
     classify: NotRequired[bool]
     if_match_sha256: NotRequired[str]
@@ -22824,6 +22842,9 @@ class MemoryUpdateInput(TypedDict, total=False):
     revive: NotRequired[bool]
     entities: NotRequired[Optional[list[str]]]
     relations: NotRequired[list[tuple[str, str, str]]]
+    recheck_after_seconds: NotRequired[Optional[int]]
+    recheck_at: NotRequired[Optional[str]]
+    clear_recheck: NotRequired[bool]
 
 
 class MemoryUpdateBody(TypedDict, total=False):
@@ -22846,6 +22867,9 @@ class MemoryUpdateBody(TypedDict, total=False):
     revive: NotRequired[bool]
     entities: NotRequired[Optional[list[str]]]
     relations: NotRequired[list[tuple[str, str, str]]]
+    recheck_after_seconds: NotRequired[Optional[int]]
+    recheck_at: NotRequired[Optional[str]]
+    clear_recheck: NotRequired[bool]
 
 
 class MemoryUpdateOutput(TypedDict, total=False):
@@ -22881,6 +22905,9 @@ class MemoryUpdateByIdInput(TypedDict, total=False):
     revive: NotRequired[bool]
     entities: NotRequired[Optional[list[str]]]
     relations: NotRequired[list[tuple[str, str, str]]]
+    recheck_after_seconds: NotRequired[Optional[int]]
+    recheck_at: NotRequired[Optional[str]]
+    clear_recheck: NotRequired[bool]
 
 
 class MemoryUpdateByIdBody(TypedDict, total=False):
@@ -22894,6 +22921,9 @@ class MemoryUpdateByIdBody(TypedDict, total=False):
     revive: NotRequired[bool]
     entities: NotRequired[Optional[list[str]]]
     relations: NotRequired[list[tuple[str, str, str]]]
+    recheck_after_seconds: NotRequired[Optional[int]]
+    recheck_at: NotRequired[Optional[str]]
+    clear_recheck: NotRequired[bool]
 
 
 class MemoryUpdateByIdOutput(TypedDict, total=False):
@@ -24043,6 +24073,8 @@ class SnapshotMemoryRow(TypedDict, total=False):
     locked_at: NotRequired[Optional[str]]
     on_expire: NotRequired[str]
     expire_reason: NotRequired[str]
+    recheck_at: NotRequired[Optional[str]]
+    recheck_after_seconds: NotRequired[int]
     files: NotRequired[list[str]]
     concepts: NotRequired[list[str]]
 

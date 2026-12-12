@@ -128,6 +128,9 @@ class _MemoryForFileHit(BaseModel):
     # its text names a file by its path.
     code_state: CodeState | Literal[""] = ""
     use_guidance: UseGuidance | None = None
+    # True when the row's recheck time has passed: still served, but check it at its source
+    # and confirm (memory.verify) or replace it; `rendered` marks its line `recheck due`.
+    recheck_due: bool = False
     # The row's links to code in the file that are now at another path or symbol than it
     # was written against, each with where the code is and what the row's text still calls
     # it (`was_path`, `was_symbol`); `rendered` names them on the row's line.

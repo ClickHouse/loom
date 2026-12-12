@@ -25,13 +25,16 @@ Rules, all enforced here rather than trusted from the body:
     The 409 carries the live hash, except for a `high` row.
   * A new ReplacingMergeTree version row is written through
     `build_memory_version_row`, carrying every column forward; the three
-    attestation columns and `content_sha256` are the only deltas. The
-    embeddings' `verified` ranking mirror follows after the answer; the orphan
-    reconcile pass heals it when that write was lost.
+    attestation columns, `content_sha256` and the two recheck columns are the
+    only deltas. The embeddings' `verified` ranking mirror follows after the
+    answer; the orphan reconcile pass heals it when that write was lost.
   * Every attestation writes a version dated now, a repeat by the same actor on
     unchanged content too: a "still true" after a PR merges clears the memory's
     out-of-date mark however often it is given. Revoking a row that has no
     attestation writes nothing.
+  * An attestation confirms the row: it moves a recheck cadence forward and drops a
+    recheck date that has passed (`server/memory/domain/recheck.py`); a revoke leaves
+    the recheck time as it is.
 """
 
 from __future__ import annotations
@@ -51,7 +54,7 @@ from server.core.errors import AuthInsufficientError, PreconditionFailedError
 from server.core.hashing import served_content_sha256
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_crud import MemoryVerifyInput, MemoryVerifyOutput
-from server.memory.domain import trust
+from server.memory.domain import recheck, trust
 from server.memory.store.rows import identity_key, version_over
 from server.operations.base import Role
 
@@ -199,6 +202,7 @@ async def handle_memory_verify(input: MemoryVerifyInput) -> MemoryVerifyOutput:
             version=row.version,
             content_sha256=sha,
         )
+    now = naive_utc_now()
     if input.revoke:
         actor = ""
         verified_at: datetime | None = None
@@ -207,7 +211,7 @@ async def handle_memory_verify(input: MemoryVerifyInput) -> MemoryVerifyOutput:
         # A repeat by the same actor writes too: its new `verified_at` is what clears an
         # out-of-date mark from an event after the earlier attestation.
         actor = _actor_for_caller(input.actor)
-        verified_at = naive_utc_now()
+        verified_at = now
         verified_sha = sha
 
     version = version_over(row)
@@ -220,6 +224,8 @@ async def handle_memory_verify(input: MemoryVerifyInput) -> MemoryVerifyOutput:
         # Populate the stored hash on the way past so the row's own column
         # agrees with the attestation (a row holding the DEFAULT reads '0').
         content_sha256=sha,
+        # An attestation is a confirmation; a revoke leaves the recheck time as it is.
+        **recheck.next_columns(row, confirmed=not input.revoke, now=now),
     )
     await memory_repo.insert_versions_over_heads([new_row], [row], ch=get_client(), exact=True)
     # The caller waits for the durable attestation, not for the ranking signal. The

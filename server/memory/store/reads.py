@@ -663,6 +663,7 @@ _GUIDANCE_COLUMNS = (
     "redacted_at",
     "expires_at",
     "valid_to",
+    "recheck_at",
     "tags",
     "files",
     "source_resource_id",
@@ -1262,7 +1263,8 @@ _BULK_FETCH_SQL = """
             tags, entities,
             content_sha256, duplicate_of, superseded_by, recall_count, last_recalled_at,
             verified_by, verified_at, verified_sha256, sensitivity, actor, source_class,
-            lock_mode, lock_reason, lock_until, locked_by, locked_at
+            lock_mode, lock_reason, lock_until, locked_by, locked_at,
+            recheck_at, recheck_after_seconds
         FROM loom.memory
         WHERE org = {org:String}
           AND namespace = {ns:String}
@@ -1682,7 +1684,8 @@ async def list_by_namespace(
             created_at, updated_at, expires_at, valid_at, tombstoned_at, redacted_at,
             status, requires_review, run_id, source_trace, tags, entities,
             evidence_count, recall_count, last_recalled_at, sensitivity,
-            content_sha256, verified_by, verified_at, verified_sha256, actor, source_class
+            content_sha256, verified_by, verified_at, verified_sha256, actor, source_class,
+            recheck_at, recheck_after_seconds
         FROM loom.memory FINAL
         WHERE {" AND ".join(where)}
         {order_clause}
@@ -1717,7 +1720,8 @@ async def _locate_then_preview(
             created_at, updated_at, expires_at, valid_at, tombstoned_at, redacted_at,
             status, requires_review, run_id, source_trace, tags, entities,
             evidence_count, recall_count, last_recalled_at, sensitivity,
-            content_sha256, verified_by, verified_at, verified_sha256, actor, source_class
+            content_sha256, verified_by, verified_at, verified_sha256, actor, source_class,
+            recheck_at, recheck_after_seconds
         FROM loom.memory FINAL
         WHERE {" AND ".join(where)}
         {order_clause}

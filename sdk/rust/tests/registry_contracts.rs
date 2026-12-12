@@ -1119,6 +1119,11 @@ fn memory_ask() {
         "memory.ask:memory_keys"
     );
     assert_eq!(
+        encoded["recheck_due_keys"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.ask:recheck_due_keys"
+    );
+    assert_eq!(
         encoded["results"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "memory.ask:results"
@@ -2341,6 +2346,21 @@ fn memory_get_by_id() {
         encoded["valid_to"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.get_by_id:valid_to"
+    );
+    assert_eq!(
+        encoded["recheck_at"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:recheck_at"
+    );
+    assert_eq!(
+        encoded["recheck_after_seconds"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.get_by_id:recheck_after_seconds"
+    );
+    assert_eq!(
+        encoded["recheck_due"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "memory.get_by_id:recheck_due"
     );
     assert_eq!(
         encoded["pinned"],

@@ -157,6 +157,7 @@ FIXED_ORDER = [
     "evidence_changed",
     "report",
     "stale_verification",
+    "recheck_due",
     "review",
     "proposal",
     "curator_draft",
@@ -590,6 +591,7 @@ def test_a_waiting_item_with_no_time_leaves_the_review_kind_unavailable(
         "evidence_changed",
         "report",
         "stale_verification",
+        "recheck_due",
         "proposal",
         "curator_draft",
         "skill_draft",
@@ -682,6 +684,7 @@ def test_a_stewardship_read_that_raises_makes_the_review_kind_unavailable(
         ("evidence_changed", 0),
         ("report", 0),
         ("stale_verification", 0),
+        ("recheck_due", 0),
         ("proposal", 1),
         ("curator_draft", 0),
         ("skill_draft", 0),
@@ -846,6 +849,7 @@ def test_a_dispute_read_that_raises_makes_the_kind_unavailable_and_the_rest_answ
         ("evidence_changed", 0),
         ("report", 0),
         ("stale_verification", 0),
+        ("recheck_due", 0),
         ("review", 0),
         ("proposal", 0),
         ("curator_draft", 0),
@@ -1047,7 +1051,7 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
         assert k.listing_role in LISTING_ROLES == ("viewer", "writer", "admin")
         assert k.rule_version >= 1
     # The kinds of memory rows are listed to every reader of the namespace.
-    assert [(k.row, k.listing_role, k.rule_version) for k in ROW_KINDS] == [(True, "viewer", 1)] * 4
+    assert [(k.row, k.listing_role, k.rule_version) for k in ROW_KINDS] == [(True, "viewer", 1)] * 5
     # A writer saves the text of a fact whose evidence changed.
     changed = next(k for k in KINDS if k.kind == EVIDENCE_CHANGED)
     assert (changed.settle_op, changed.settle_role) == ("memory.update_by_id", "writer")
@@ -1167,6 +1171,7 @@ def test_a_lister_that_raises_makes_its_kind_unavailable_and_the_rest_answer(
         ("conflict", 4),
         ("evidence_changed", 0),
         ("stale_verification", 0),
+        ("recheck_due", 0),
         ("proposal", 0),
         ("review", 2),
     ]
@@ -1719,6 +1724,7 @@ def test_kinds_lists_only_the_named_kinds_and_counts_every_kind(
         ("conflict", 5, True),
         ("evidence_changed", 0, False),
         ("stale_verification", 0, False),
+        ("recheck_due", 0, False),
         ("proposal", 3, True),
         ("report", 7, True),
         ("review", 1, False),
@@ -1752,6 +1758,7 @@ def test_an_empty_kinds_lists_nothing_and_counts_every_kind(
         ("conflict", 5),
         ("evidence_changed", 0),
         ("stale_verification", 0),
+        ("recheck_due", 0),
         ("proposal", 3),
         ("report", 7),
     ]
@@ -1781,6 +1788,7 @@ def test_an_unknown_kind_name_is_skipped_and_returned(monkeypatch: pytest.Monkey
         ("evidence_changed", 0),
         ("report", 0),
         ("stale_verification", 0),
+        ("recheck_due", 0),
         ("review", 0),
         ("proposal", 1),
         ("curator_draft", 0),
@@ -1923,6 +1931,7 @@ def test_sections_follow_the_kind_table_and_a_row_is_listed_once_per_kind(
         "evidence_changed",
         "report",
         "stale_verification",
+        "recheck_due",
         "review",
         "proposal",
         "curator_draft",
@@ -2774,6 +2783,7 @@ def test_a_cut_citing_scan_marks_the_kind_capped(
         "conflict": False,
         EVIDENCE_CHANGED: True,
         "stale_verification": False,
+        "recheck_due": False,
         "proposal": False,
     }
     assert _changed(out).total == 1

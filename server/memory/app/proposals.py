@@ -722,7 +722,7 @@ def _decided_version(
             status=PROPOSED, requires_review=1, rejection_reason="", updated_at=naive_utc_now()
         )
         return memory_repo.build_memory_version_row(row, **overrides)
-    from server.memory.domain import memory_stage
+    from server.memory.domain import memory_stage, recheck
     from server.memory.domain.trust import row_content_sha256
 
     # An accepted proposal that met a contradiction on trial lands as a conflicted fact
@@ -735,10 +735,14 @@ def _decided_version(
     if self_review:
         overrides.update(verified_by="", verified_at=None, verified_sha256="")
     else:
+        # The acceptance attests the text, so it confirms the row's recheck time as
+        # `memory.verify` does; a self-keep attests nothing and carries it.
+        now = naive_utc_now()
         overrides.update(
             verified_by=actor,
-            verified_at=naive_utc_now(),
+            verified_at=now,
             verified_sha256=row_content_sha256(row),
+            **recheck.next_columns(row, confirmed=True, now=now),
         )
     if self_review or adopt:
         overrides["tags"] = memory_stage.adopted_tags(row.tags or [], roles=("user",))

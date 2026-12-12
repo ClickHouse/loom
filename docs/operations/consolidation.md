@@ -278,8 +278,10 @@ and a map naming more than 10,000 orgs, counting those prefixes.
   it brings, and none is stored on the target's namespace. A merge writes the rows reads
   serve, active or conflicted (the target's admission judges the pair again): a row in
   another state, redacted, or past its expiry when the run starts, is left out (one that
-  expires before its write lands with a one-second expiry), and pins and locks are not
-  carried. A merged row's `created_at` is the import's; its validity, expiry,
+  expires before its write lands with a one-second expiry), and pins, locks and recheck
+  times are not carried: a `memory.bulk_set` entry takes no recheck field, so a writer
+  sets the time again on a merged row that had one, or lands its namespace as a created
+  one, which keeps it. A merged row's `created_at` is the import's; its validity, expiry,
   sensitivity and evidence are the source's, except the grade and references of a
   `cited` row, which name documents of the source and are left out. The target's
   sensitive retention window applies to a merged row as to any write there, and

@@ -885,11 +885,15 @@ its case and on no other, not how often a finding on a production namespace is r
 ### The worklist
 
 `namespace.worklist` (viewer) lists what waits for a person's decision in one namespace,
-in sections called kinds. Four kinds are live memories: `conflict` (rows marked
+in sections called kinds. Five kinds are live memories: `conflict` (rows marked
 `conflicted`), `evidence_changed` (served facts that cite a document that changed or is
 gone, [below](#changed-evidence-in-the-worklist)), `stale_verification` (active or
 conflicted rows someone verified, whose content changed after the verification or whose
-stored content hash cannot confirm it) and `proposal` (rows written with `proposed`).
+stored content hash cannot confirm it), `recheck_due` (active or conflicted rows past the
+recheck time their writer set, still served until someone confirms them with
+`memory.verify` or writes a new value,
+[facts to recheck](memory/writing.md#facts-to-recheck)) and `proposal` (rows written
+with `proposed`).
 The `review` kind is the items under
 [stewardship](../architecture/stewardship.md) whose review waits for a person
 ([below](#reviews-in-the-worklist)), the `definition_dispute` kind the names whose
@@ -902,7 +906,8 @@ drafted that wait for an admin ([below](#drafted-answers-in-the-worklist)), the
 [corrections](../architecture/corrections.md) that stopped or whose change plan waits
 for review ([below](#corrections-in-the-worklist)). The order of kinds is fixed and
 every answer keeps it: conflicts, disputed definitions, changed evidence, reports, stale
-verifications, reviews, proposals, drafted answers, skill drafts, then corrections, so
+verifications, rows due for a recheck, reviews, proposals, drafted answers, skill drafts,
+then corrections, so
 what is served wrong comes first, then what waits unserved. The
 conflict and proposal totals are the two counts of the Review queue badge. A kind carries
 its whole count (`total`), `truncated` when it holds more than `limit` lists (10 per kind

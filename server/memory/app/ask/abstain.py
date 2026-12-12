@@ -17,7 +17,7 @@ from server.memory.app.ask.question_shapes import (
     is_mention_time_question,
 )
 from server.memory.app.ask.records import _gh_items_fallback_answer
-from server.memory.app.ask.result import MemoryAskResult, _keys_of
+from server.memory.app.ask.result import MemoryAskResult, cited_rows
 
 logger = logging.getLogger(__name__)
 
@@ -183,7 +183,7 @@ async def _early_answer(
         return MemoryAskResult(
             source="retrieval_only",
             answer="",
-            memory_keys=_keys_of(run.results),
+            **cited_rows(run.results),
             results=run.results,
             embedding_model=run.model,
             facets=run.facets,
@@ -200,7 +200,7 @@ async def _early_answer(
             source="retrieval_only",
             answer="",
             abstain_reason="budget_capped",
-            memory_keys=_keys_of(run.results),
+            **cited_rows(run.results),
             results=run.results,
             embedding_model=run.model,
             pool_k=run.pool_k_used,
@@ -212,7 +212,7 @@ async def _early_answer(
         return MemoryAskResult(
             source="retrieval_only",
             answer="",
-            memory_keys=_keys_of(run.results),
+            **cited_rows(run.results),
             results=run.results,
             embedding_model=run.model,
             facets=run.facets,

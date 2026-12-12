@@ -224,6 +224,9 @@ class _MemoryHistoryRow(BaseModel):
     lock_mode: str = ""
     lock_reason: str = ""
     lock_until: datetime | None = None
+    # When the revision said the fact is due for a fresh look; null = never. A
+    # confirmation (memory.verify, a restatement) moves it.
+    recheck_at: datetime | None = None
     # `refused` when the revision's text matches a deletion and is not returned.
     withheld: Literal["refused"] | None = None
     # When the revision's content starts to hold in the world, and where that time

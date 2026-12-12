@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -103,6 +103,19 @@ async def test_matching_version_returns_unchanged_without_body_audit_or_exposure
     assert out.memory_id == env.row.memory_id
     assert env.audits == [] and env.exposures == []
     assert current_budget_shape() == ""  # no audit row, so the base budget
+
+
+@pytest.mark.asyncio
+async def test_an_unchanged_answer_says_whether_the_row_has_fallen_due(
+    env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A row falls due with no new version: the poll of the version the caller holds says so.
+    now = datetime(2026, 9, 20)
+    monkeypatch.setattr(mem, "naive_utc_now", lambda: now)
+    for recheck_at, due in ((now - timedelta(days=1), True), (now + timedelta(days=1), False)):
+        env.row = _row(version=7).model_copy(update={"recheck_at": recheck_at})
+        out = await mem.handle_memory_get(_input(if_version=7))
+        assert out.unchanged and out.recheck_due is due and out.recheck_at == recheck_at
 
 
 @pytest.mark.asyncio

@@ -65,7 +65,9 @@
     "on_expire",
     "expire_reason",
     "capture_origin",
-    "capture_sha256"
+    "capture_sha256",
+    "recheck_at",
+    "recheck_after_seconds"
   ],
   "memory_types": {
     "org": "string",
@@ -114,6 +116,7 @@
     "verified_at": "nullable_utc_second",
     "lock_until": "nullable_utc_second",
     "locked_at": "nullable_utc_second",
+    "recheck_at": "nullable_utc_second",
     "entities": "array_string",
     "tags": "array_string",
     "files": "array_string",
@@ -121,6 +124,7 @@
     "evidence_count": "uint32_not_bool",
     "recall_count": "uint32_not_bool",
     "reinforcement_count": "uint32_not_bool",
+    "recheck_after_seconds": "uint32_not_bool",
     "confidence": "finite_exact_float32_not_bool",
     "temporal_confidence": "finite_exact_float32_not_bool",
     "value_json": "json_object_field",
@@ -177,6 +181,8 @@
     "locked_at": null,
     "on_expire": "",
     "expire_reason": "",
+    "recheck_at": null,
+    "recheck_after_seconds": 0,
     "requires_review": 0
   },
   "audit_fields": [

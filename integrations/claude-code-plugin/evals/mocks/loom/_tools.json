@@ -180,6 +180,20 @@
           "valid_to": {
             "type": "string"
           },
+          "recheck_after_seconds": {
+            "maximum": 315360000,
+            "minimum": 1,
+            "type": [
+              "integer",
+              "string"
+            ]
+          },
+          "recheck_at": {
+            "type": "string"
+          },
+          "clear_recheck": {
+            "type": "boolean"
+          },
           "pinned": {
             "type": "boolean"
           },

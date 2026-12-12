@@ -46,13 +46,14 @@ def test_new_input_fields_default_off() -> None:
 
 # `instruction_refs` is left out while the memory has none: an org that never synced an
 # instruction file pays no tokens for it. `events` likewise while the memory names no PR
-# or issue.
+# or issue, and `recheck_after_seconds` for a row with no recheck cadence, as these are.
 _NOT_ON_A_PLAIN_READ = {
     "canonical_key",
     "resolved_from",
     "coverage",
     "instruction_refs",
     "events",
+    "recheck_after_seconds",
     *PAST_TIME_ITEM_FIELDS,
 }
 # What an entry of a list with no time field never carries: the item fields and the

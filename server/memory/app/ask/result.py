@@ -6,7 +6,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from dataclasses import field as dc_field
-from typing import Any, Literal
+from typing import Any, Literal, TypedDict
 
 from server.memory.app.ask.prompts import _INFERENCE_MARK, _WORLD_KNOWLEDGE_MARK
 from server.memory.domain.ask_definitions import other_claims
@@ -151,6 +151,8 @@ class MemoryAskResult:
     # The ANSWER count was rewritten from the model's own ITEMS verdicts:
     # the list said N, the model said something else.
     count_recomputed: bool = False
+    # Of `memory_keys`, those whose row the reader read past its recheck time.
+    recheck_due_keys: list[str] = dc_field(default_factory=list)
 
 
 def _by_keys(memories: list[Any], keys: list[str]) -> list[Any]:
@@ -185,6 +187,23 @@ def _keys_of(memories: list[Any]) -> list[str]:
             seen.add(k)
             out.append(k)
     return out
+
+
+def due_keys(memories: list[Any], keys: list[str]) -> list[str]:
+    """Of `keys`, in order, those whose row among `memories` is past its recheck time."""
+    due = {getattr(m, "memory_key", "") for m in memories if getattr(m, "recheck_due", False)}
+    return [k for k in dict.fromkeys(keys) if k in due]
+
+
+class CitedRows(TypedDict):
+    memory_keys: list[str]
+    recheck_due_keys: list[str]
+
+
+def cited_rows(memories: list[Any]) -> CitedRows:
+    """`memory_keys` and `recheck_due_keys` of an answer that cites every row of `memories`."""
+    keys = _keys_of(memories)
+    return {"memory_keys": keys, "recheck_due_keys": due_keys(memories, keys)}
 
 
 _CITE_MARKER_RE = re.compile(r"\[([^\[\]]+)\]")

@@ -22,6 +22,7 @@ from server.memory.domain.context_layout import (
     unshown_note,
     unshown_notes,
 )
+from server.memory.domain.recheck import RECHECK_NOTE
 
 READER_EXCERPT_CHARS = 2000
 
@@ -77,7 +78,8 @@ def render_reader_block(
     names it beside its type: `(decision, code-acme)`. A hit that names code says
     before its excerpt which state its code is in, the commit its link was anchored
     at and the day it was written, and one whose code is now at another name or path
-    says where (`code_change.hit_note`). An undecided hit carries its label
+    says where (`code_change.hit_note`); one past its writer's recheck time says
+    `(recheck due)` there too. An undecided hit carries its label
     (`served_label.label`) before its served text (`served_label.text`), and no `[use: …]`:
     a step beside the label would be a second instruction on one line. The block then
     opens with what was compared (`code_change.compared`) and the legend of the labels
@@ -130,7 +132,7 @@ def render_reader_block(
         guidance = _get(h, "use_guidance")
         step = _get(guidance, "next_step") if guidance and not lbl else ""
         use = f" [use: {step}]" if step else ""
-        code = code_change.hit_note(h)
+        code = code_change.hit_note(h) + (RECHECK_NOTE if _get(h, "recheck_due") else "")
         text = served_label.lead(lbl) + (f"{lead} {text}" if lead else text)
         items = ""
         for claim in claims:

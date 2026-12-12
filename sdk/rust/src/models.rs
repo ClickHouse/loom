@@ -179,6 +179,10 @@ pub struct SearchHit {
     pub source_class: String,
     #[serde(default)]
     pub verified: bool,
+    /// True when the row is past the recheck time its writer set: still served, but
+    /// check the fact at its source, then confirm it (`memory.verify`) or replace it.
+    #[serde(default)]
+    pub recheck_due: bool,
     #[serde(default)]
     pub explanation: String,
     #[serde(default)]

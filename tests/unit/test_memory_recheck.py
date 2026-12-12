@@ -1,0 +1,939 @@
+"""A recheck time flags a fact instead of expiring it.
+
+`server/memory/domain/recheck.py` decides what each version writes: a write's own field
+sets the time, a confirmation (a restatement or new value, an attestation) moves a
+cadence forward and drops a passed one-off date, and every other version carries both
+columns. A read derives `recheck_due` against its clock, and a due row's guidance is
+`recheck_source`.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from fastapi import HTTPException
+from pydantic import ValidationError
+
+from server.auth import authz
+from server.auth.context import set_current_auth
+from server.memory.api.models_crud import (
+    MemorySetInput,
+    MemoryUpdateByIdInput,
+    MemoryUpdateInput,
+    MemoryVerifyInput,
+)
+from server.memory.api.models_search import _MemorySearchHit
+from server.memory.app import for_file
+from server.memory.app import update as mu
+from server.memory.app import verify as mv
+from server.memory.app import write as mw
+from server.memory.app.ask.reader_render import render_reader_block
+from server.memory.app.ask.rendering import _memory_line
+from server.memory.app.ask.result import cited_rows, due_keys
+from server.memory.app.bulk_rows import _BulkWriteState, _full_version_row
+from server.memory.app.consolidate import _consolidation_canonical_row
+from server.memory.domain import recheck
+from server.memory.domain.evidence_pack import EvidenceItem, _line
+from server.memory.domain.recheck import MAX_RECHECK_SECONDS, next_columns, state
+from server.memory.domain.search_types import SHARED_AGENT
+from server.memory.domain.use_guidance import (
+    at_code_state,
+    guidance_for_row,
+    recheck_due,
+    with_dispute,
+)
+from server.memory.domain.worklist import KINDS
+from server.memory.store import MEMORY_PERSISTED_COLS, MemoryRow
+from server.memory.store.worklist import KIND_SQL
+from server.transport.lean_results import lean
+from server.transport.mcp_tools import _memory_section_lines
+from tests.unit.test_memory_verify import _row, _token, _wire
+
+_NOW = datetime(2026, 9, 11, 12, 0, 0)
+_WEEK = 7 * 86_400
+
+
+@pytest.fixture(autouse=True)
+def _guidance_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Guidance reads the recheck time against `_NOW`."""
+    from server.memory.domain import use_guidance
+
+    monkeypatch.setattr(use_guidance, "naive_utc_now", lambda: _NOW)
+
+
+class _Request:
+    """A write's recheck fields, as the three write inputs carry them."""
+
+    def __init__(
+        self,
+        recheck_at: datetime | None = None,
+        recheck_after_seconds: int | None = None,
+        clear_recheck: bool = False,
+    ) -> None:
+        self.recheck_at = recheck_at
+        self.recheck_after_seconds = recheck_after_seconds
+        self.clear_recheck = clear_recheck
+
+
+def _columns(at: datetime | None, every: int = 0) -> dict[str, Any]:
+    return {"recheck_at": at, "recheck_after_seconds": every}
+
+
+# ---------------- the rule ----------------
+
+
+@pytest.mark.parametrize(
+    ("row", "request_", "confirmed", "expected"),
+    [
+        # a first write that names nothing has no recheck time
+        (None, None, True, _columns(None)),
+        # a cadence is due one cadence from now; with a date, the date is the first
+        (
+            None,
+            _Request(recheck_after_seconds=_WEEK),
+            True,
+            _columns(_NOW + timedelta(days=7), _WEEK),
+        ),
+        (
+            None,
+            _Request(recheck_at=_NOW + timedelta(days=2), recheck_after_seconds=_WEEK),
+            True,
+            _columns(_NOW + timedelta(days=2), _WEEK),
+        ),
+        # one date alone replaces a cadence: it is due once
+        (
+            _row(recheck_at=_NOW + timedelta(days=1), recheck_after_seconds=_WEEK),
+            _Request(recheck_at=_NOW - timedelta(days=1)),
+            True,
+            _columns(_NOW - timedelta(days=1)),
+        ),
+        # a clear drops both
+        (
+            _row(recheck_at=_NOW, recheck_after_seconds=_WEEK),
+            _Request(clear_recheck=True),
+            True,
+            _columns(None),
+        ),
+        # a confirmation moves a cadence forward from now, even when it is not due yet
+        (
+            _row(recheck_at=_NOW + timedelta(days=3), recheck_after_seconds=_WEEK),
+            None,
+            True,
+            _columns(_NOW + timedelta(days=7), _WEEK),
+        ),
+        # and keeps a first date the writer set beyond one cadence: never brought forward
+        (
+            _row(recheck_at=_NOW + timedelta(days=90), recheck_after_seconds=_WEEK),
+            None,
+            True,
+            _columns(_NOW + timedelta(days=90), _WEEK),
+        ),
+        # a confirmation drops a one-off date that has passed, at the second it is due too
+        (_row(recheck_at=_NOW - timedelta(days=1)), None, True, _columns(None)),
+        (_row(recheck_at=_NOW), None, True, _columns(None)),
+        # and keeps one still ahead
+        (
+            _row(recheck_at=_NOW + timedelta(days=1)),
+            None,
+            True,
+            _columns(_NOW + timedelta(days=1)),
+        ),
+        # every other version carries both, a passed date included
+        (
+            _row(recheck_at=_NOW - timedelta(days=1), recheck_after_seconds=_WEEK),
+            None,
+            False,
+            _columns(_NOW - timedelta(days=1), _WEEK),
+        ),
+        # a request that names no field is no request
+        (
+            _row(recheck_at=_NOW - timedelta(days=1)),
+            _Request(),
+            False,
+            _columns(_NOW - timedelta(days=1)),
+        ),
+    ],
+)
+def test_what_a_version_writes(
+    row: MemoryRow | None, request_: Any, confirmed: bool, expected: dict[str, Any]
+) -> None:
+    assert next_columns(row, request_, confirmed=confirmed, now=_NOW) == expected
+
+
+def test_an_aware_date_is_stored_as_naive_utc_to_the_second() -> None:
+    sent = datetime(2026, 9, 12, 14, 30, 15, 999, tzinfo=UTC)
+    out = next_columns(None, _Request(recheck_at=sent), confirmed=True, now=_NOW)
+    assert out == _columns(datetime(2026, 9, 12, 14, 30, 15))
+
+
+def test_the_state_is_derived_against_the_clock() -> None:
+    assert state(None, _NOW) == "not_set"
+    assert state(_NOW, _NOW) == "due"
+    assert state(_NOW - timedelta(seconds=1), _NOW) == "due"
+    assert state(_NOW + timedelta(seconds=1), _NOW) == "not_due"
+    assert state(_NOW.replace(tzinfo=UTC), _NOW) == "due"
+    assert recheck.read_fields(_row(recheck_at=_NOW, recheck_after_seconds=60), _NOW) == {
+        "recheck_at": _NOW,
+        "recheck_after_seconds": 60,
+        "recheck_due": True,
+    }
+
+
+# ---------------- the write inputs ----------------
+
+
+_SHAPES: list[dict[str, Any]] = [
+    {"memory_key": "k", "value": "v", "org": "o", "namespace": "ns", "agent": "a"},
+    {"org": "o", "namespace": "ns", "memory_key": "k"},
+    {"org": "o", "memory_id": "11111111-1111-1111-1111-111111111111"},
+]
+
+
+@pytest.mark.parametrize(
+    ("model", "base"),
+    list(zip((MemorySetInput, MemoryUpdateInput, MemoryUpdateByIdInput), _SHAPES, strict=True)),
+)
+def test_every_write_input_takes_the_fields_and_refuses_a_clear_with_a_time(
+    model: Any, base: dict[str, Any]
+) -> None:
+    ok = model(**base, recheck_after_seconds=_WEEK, recheck_at=_NOW)
+    assert (ok.recheck_after_seconds, ok.recheck_at, ok.clear_recheck) == (_WEEK, _NOW, False)
+    assert model(**base, clear_recheck=True).clear_recheck
+    for bad in (
+        {"clear_recheck": True, "recheck_at": _NOW},
+        {"clear_recheck": True, "recheck_after_seconds": _WEEK},
+        {"recheck_after_seconds": 0},
+        {"recheck_after_seconds": MAX_RECHECK_SECONDS + 1},
+        {"recheck_at": datetime(2200, 1, 1)},
+    ):
+        with pytest.raises(ValidationError):
+            model(**base, **bad)
+
+
+def test_a_read_only_row_refuses_a_recheck_field_only_where_it_changes_what_a_restatement_writes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(mw, "naive_utc_now", lambda: _NOW)
+    locked = _row(lock_mode="read_only", content_sha256="")
+    restated = MemorySetInput(
+        org="o",
+        namespace="ns",
+        agent="claude-code",
+        memory_key=locked.memory_key,
+        value=locked.value,
+    )
+    ahead = locked.model_copy(update={"recheck_at": _NOW + timedelta(days=1)})
+    passed = locked.model_copy(update={"recheck_at": _NOW - timedelta(days=1)})
+    weekly = passed.model_copy(update={"recheck_after_seconds": _WEEK})
+    assert mw._guard_existing_row(locked, restated, "") == (True, None)
+    for row, fields in (
+        (locked, {"recheck_after_seconds": _WEEK}),
+        (ahead, {"clear_recheck": True}),
+        (ahead, {"recheck_at": _NOW + timedelta(days=2)}),
+        (weekly, {"recheck_after_seconds": 60}),
+    ):
+        with pytest.raises(HTTPException) as ei:
+            mw._guard_existing_row(row, restated.model_copy(update=fields), "")
+        assert ei.value.status_code == 423
+        assert ei.value.detail["refused_action"] == "expire"
+    # A field that writes what the plain restatement writes anyway changes nothing, so the
+    # lock admits it: no time to clear, the date the row holds, a passed one-off date the
+    # restatement clears, the cadence the restatement moves forward.
+    for row, fields in (
+        (locked, {"clear_recheck": True}),
+        (ahead, {"recheck_at": ahead.recheck_at}),
+        (passed, {"clear_recheck": True}),
+        (weekly, {"recheck_after_seconds": _WEEK}),
+    ):
+        assert mw._guard_existing_row(row, restated.model_copy(update=fields), "") == (True, None)
+
+
+def test_a_no_delete_lock_lets_a_recheck_field_through() -> None:
+    restated = MemorySetInput(
+        org="o", namespace="ns", agent="claude-code", memory_key="deploy_window", value="v"
+    )
+    locked = _row(lock_mode="no_delete")
+    mw._guard_existing_row(locked, restated.model_copy(update={"clear_recheck": True}), "")
+
+
+def test_a_revision_confirms_only_a_callers_new_value(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(mu, "naive_utc_now", lambda: _NOW)
+    row = _row(recheck_at=_NOW - timedelta(days=1), recheck_after_seconds=_WEEK)
+    moved = _columns(_NOW + timedelta(days=7), _WEEK)
+    kept = _columns(_NOW - timedelta(days=1), _WEEK)
+    by_id = MemoryUpdateByIdInput(org="o", memory_id=row.memory_id, value="new")
+    assert mu._time_columns(by_id, row, pipeline=False) == moved
+    # nobody looked at the fact: a pipeline's rewrite and a tags-only edit move nothing
+    assert mu._time_columns(by_id, row, pipeline=True) == kept
+    tags_only = MemoryUpdateByIdInput(org="o", memory_id=row.memory_id, tags=["x"])
+    assert mu._time_columns(tags_only, row, pipeline=False) == kept
+    cleared = MemoryUpdateByIdInput(org="o", memory_id=row.memory_id, clear_recheck=True)
+    assert mu._time_columns(cleared, row, pipeline=False) == _columns(None)
+    revived = by_id.model_copy(update={"revive": True})
+    assert mu._time_columns(revived, row, pipeline=False) == {**moved, "expires_at": None}
+
+
+# ---------------- memory.verify ----------------
+
+
+@pytest.fixture
+def _auth(monkeypatch: pytest.MonkeyPatch):
+    async def _plain(org: str, ns: str) -> bool:
+        return False
+
+    async def _no_grant(org: str, ns: str, subject: str) -> None:
+        return None
+
+    monkeypatch.setattr(authz, "may_be_restricted", _plain)
+    monkeypatch.setattr(authz, "_lookup_grant", _no_grant)
+    monkeypatch.setattr(mv, "naive_utc_now", lambda: _NOW)
+    set_current_auth(_token("alice"))
+    yield
+    set_current_auth(None)
+
+
+def _attested(**over: Any) -> MemoryRow:
+    from tests.unit.test_memory_verify import _sha
+
+    value = "Tue and Thu only; never Friday."
+    return _row(verified_by="human:alice", verified_sha256=_sha(value), value=value, **over)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("_auth")
+async def test_a_repeat_verify_keeps_a_recheck_time_it_does_not_move(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # No recheck time, and a one-off date still ahead, which a confirmation keeps.
+    for held in (_columns(None), _columns(_NOW + timedelta(days=1))):
+        row = _attested(**held)
+        ch = _wire(monkeypatch, row)
+        out = await mv.handle_memory_verify(MemoryVerifyInput(org="o", memory_id=row.memory_id))
+        ((_, (new,)),) = ch.inserted
+        assert out.changed and {k: new[k] for k in held} == held
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("_auth")
+@pytest.mark.parametrize(
+    ("columns", "after"),
+    [
+        (_columns(_NOW - timedelta(days=1)), _columns(None)),
+        (_columns(_NOW - timedelta(days=1), _WEEK), _columns(_NOW + timedelta(days=7), _WEEK)),
+        (_columns(_NOW + timedelta(days=1), _WEEK), _columns(_NOW + timedelta(days=7), _WEEK)),
+    ],
+)
+async def test_a_repeat_verify_writes_the_version_that_moves_the_recheck_time(
+    monkeypatch: pytest.MonkeyPatch, columns: dict[str, Any], after: dict[str, Any]
+) -> None:
+    row = _attested(**columns)
+    ch = _wire(monkeypatch, row)
+    out = await mv.handle_memory_verify(MemoryVerifyInput(org="o", memory_id=row.memory_id))
+    assert out.changed and out.verified_by == "human:alice" and out.verification == "human"
+    ((table, (new,)),) = ch.inserted
+    assert table == "loom.memory" and set(MEMORY_PERSISTED_COLS) <= set(new)
+    assert {k: new[k] for k in after} == after
+    assert new["verified_by"] == "human:alice" and new["verified_at"] == _NOW
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("_auth")
+async def test_a_first_attestation_confirms_and_a_revoke_leaves_the_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    passed = _columns(_NOW - timedelta(days=1), _WEEK)
+    row = _row(**passed)
+    ch = _wire(monkeypatch, row)
+    await mv.handle_memory_verify(MemoryVerifyInput(org="o", memory_id=row.memory_id))
+    ((_, (new,)),) = ch.inserted
+    assert (new["recheck_at"], new["recheck_after_seconds"]) == (_NOW + timedelta(days=7), _WEEK)
+    attested = _attested(**passed)
+    ch = _wire(monkeypatch, attested)
+    out = await mv.handle_memory_verify(
+        MemoryVerifyInput(org="o", memory_id=attested.memory_id, revoke=True)
+    )
+    ((_, (revoked,)),) = ch.inserted
+    assert out.changed and revoked["verified_by"] == ""
+    assert {k: revoked[k] for k in passed} == passed
+
+
+# ---------------- guidance ----------------
+
+
+def _guidance_row(**over: Any) -> dict[str, Any]:
+    return {
+        "status": "active",
+        "source_class": "asserted",
+        "source_trace": "",
+        "source_resource_id": "",
+        "requires_review": 0,
+        "verified_by": "",
+        **over,
+    }
+
+
+def test_a_due_row_is_guided_to_recheck_its_source() -> None:
+    due = guidance_for_row(
+        _guidance_row(recheck_at=_NOW), code_state="not_applicable", dispute="none"
+    )
+    assert due.next_step == "recheck_source" and due.reasons[0] == "recheck_date_passed"
+    assert due.freshness.recheck == "due"
+    assert due.model_dump()["freshness"]["recheck"] == "due"
+    ahead = guidance_for_row(
+        _guidance_row(recheck_at=_NOW + timedelta(seconds=1)),
+        code_state="not_applicable",
+        dispute="none",
+    )
+    assert ahead.next_step == "validate_lead" and "recheck_date_passed" not in ahead.reasons
+    assert ahead.freshness.recheck == "not_due"
+    # a row with no recheck time serves the guidance it always did
+    unset = guidance_for_row(_guidance_row(), code_state="not_applicable", dispute="none")
+    assert unset.freshness.recheck == "not_set"
+    assert "recheck" not in unset.model_dump()["freshness"]
+
+
+def test_a_dispute_a_retired_row_and_changed_code_decide_before_a_passed_recheck_time() -> None:
+    def guided(row: dict[str, Any], **kw: Any) -> Any:
+        return guidance_for_row(_guidance_row(recheck_at=_NOW, **row), **kw)
+
+    disputed = guided({"status": "conflicted"}, code_state="not_applicable")
+    assert disputed.next_step == "clarify_dispute"
+    assert disputed.reasons[:2] == ["dispute_unresolved", "recheck_date_passed"]
+    retired = guided({"status": "superseded"}, code_state="not_applicable", dispute="none")
+    assert retired.next_step == "inspect_only"
+    code = guided({}, code_state="changed", dispute="none")
+    assert code.reasons[:2] == ["code_recheck_needed", "recheck_date_passed"]
+
+
+def test_a_reread_guidance_keeps_the_recheck_state() -> None:
+    due = guidance_for_row(_guidance_row(recheck_at=_NOW), code_state="changed", dispute="none")
+    fresh = at_code_state(due, "fresh")
+    assert fresh.freshness.recheck == "due" and fresh.next_step == "recheck_source"
+    assert fresh.reasons[0] == "recheck_date_passed"
+    assert with_dispute(due, "none", None).freshness.recheck == "due"
+
+
+# ---------------- the read surfaces ----------------
+
+
+def _hit(**over: Any) -> _MemorySearchHit:
+    fields: dict[str, Any] = {
+        "memory_key": "vendor/rate_limit",
+        "memory_type": "semantic",
+        "content_excerpt": "The vendor API allows 600 requests a minute.",
+        "distance": 0.1,
+        "similarity": 0.9,
+    }
+    return _MemorySearchHit(**(fields | over))
+
+
+def test_a_search_hit_says_recheck_due_only_when_it_is() -> None:
+    assert "recheck_due" not in json.loads(_hit().model_dump_json())
+    assert json.loads(_hit(recheck_due=True).model_dump_json())["recheck_due"] is True
+
+
+def test_the_text_surfaces_mark_a_due_row() -> None:
+    due = guidance_for_row(_guidance_row(recheck_at=_NOW), code_state="not_applicable")
+    line = _line(EvidenceItem(citation="vendor/rate_limit", text="600 a minute", use_guidance=due))
+    assert "recheck_due=true" in line
+    fresh = guidance_for_row(_guidance_row(), code_state="not_applicable")
+    assert "recheck_due" not in _line(
+        EvidenceItem(citation="vendor/rate_limit", text="600 a minute", use_guidance=fresh)
+    )
+    assert "past the recheck time" in _memory_line(_hit(recheck_due=True), nonce="n")
+    assert "recheck" not in _memory_line(_hit(), nonce="n")
+
+
+def test_an_ask_names_the_due_rows_it_cites() -> None:
+    rows = [
+        _hit(recheck_due=True),
+        _hit(memory_key="other"),
+        _hit(memory_key="late", recheck_due=True),
+    ]
+    assert due_keys(rows, ["other", "vendor/rate_limit", "vendor/rate_limit"]) == [
+        "vendor/rate_limit"
+    ]
+    assert due_keys(rows, []) == []
+    # A retrieval-only answer cites every row it recalled.
+    assert cited_rows(rows) == {
+        "memory_keys": ["vendor/rate_limit", "other", "late"],
+        "recheck_due_keys": ["vendor/rate_limit", "late"],
+    }
+
+
+def test_the_worklist_lists_due_rows_under_their_own_kind() -> None:
+    row_kinds = [k.kind for k in KINDS if k.row and k.kind != "evidence_changed"]
+    assert row_kinds == list(KIND_SQL)
+    kind = next(k for k in KINDS if k.kind == "recheck_due")
+    assert (kind.settle_op, kind.settle_role, kind.listing_role) == (
+        "memory.verify",
+        "writer",
+        "viewer",
+    )
+
+
+def test_the_line_of_a_due_row_says_so_on_every_text_surface() -> None:
+    due, fresh = _hit(recheck_due=True), _hit(memory_key="vendor/support_hours")
+    block = render_reader_block([due, fresh])
+    assert "[vendor/rate_limit]" in block and block.count(recheck.RECHECK_NOTE) == 1
+    lines = _memory_section_lines({}, [due.model_dump(), fresh.model_dump()], top_k=5)
+    marked = [line for line in lines if recheck.RECHECK_NOTE in line]
+    assert len(marked) == 1 and "[vendor/rate_limit]" in marked[0]
+    assert for_file._status_notes({"recheck_due": True}, decision=False) == recheck.RECHECK_NOTE
+    assert for_file._status_notes({}, decision=False) == ""
+
+
+def test_a_for_file_hit_carries_the_due_state_of_its_guidance() -> None:
+    def hit(row: dict[str, Any]) -> Any:
+        guidance = guidance_for_row(_guidance_row(**row), code_state="not_applicable")
+        r = {"memory_key": "vendor/rate_limit", "value": "600 a minute", "use_guidance": guidance}
+        return for_file._hit(r, SimpleNamespace(namespace="ns"))
+
+    assert hit({"recheck_at": _NOW}).recheck_due is True
+    assert hit({"recheck_at": _NOW + timedelta(days=1)}).recheck_due is False
+    assert hit({}).recheck_due is False
+
+
+def test_a_batch_revision_confirms_and_a_batch_first_write_has_no_time() -> None:
+    live = _row(memory_key="k", recheck_at=_NOW - timedelta(days=1), recheck_after_seconds=_WEEK)
+    state = _BulkWriteState(existing_rows={"k": live})
+    new = {"memory_key": "k", "value": json.dumps("v2"), "content_sha256": "c" * 64}
+    revision = _full_version_row(state, {**new, "version": live.version + 5}, _NOW)
+    assert (revision["recheck_at"], revision["recheck_after_seconds"]) == (
+        _NOW + timedelta(days=7),
+        _WEEK,
+    )
+    first = _full_version_row(_BulkWriteState(), {**new, "memory_key": "other"}, _NOW)
+    assert (first["recheck_at"], first["recheck_after_seconds"]) == (None, 0)
+
+
+def test_a_merged_row_is_due_when_its_first_source_is_at_the_shortest_cadence() -> None:
+    from tests.unit.test_memory_consolidate_handler import _T0, _cand, _input
+
+    def merged(*over: dict[str, Any]) -> dict[str, Any]:
+        cluster = [
+            _cand(f"k{i}", f"{i + 1:08d}-1111-1111-1111-111111111111", age_days=i, emb=[1.0], **o)
+            for i, o in enumerate(over)
+        ]
+        return _consolidation_canonical_row(
+            _input(),
+            cluster,
+            canonical_key="merged",
+            canonical_value="merged",
+            content_sha256="0" * 64,
+            version=1,
+            now=_T0,
+            sensitivity="",
+        )
+
+    row = merged(
+        {"recheck_at": _NOW + timedelta(days=3), "recheck_after_seconds": _WEEK},
+        {"recheck_at": _NOW + timedelta(days=1), "recheck_after_seconds": 0},
+        {"recheck_at": None, "recheck_after_seconds": 86_400},
+    )
+    assert (row["recheck_at"], row["recheck_after_seconds"]) == (_NOW + timedelta(days=1), 86_400)
+    none = merged({}, {})
+    assert (none["recheck_at"], none["recheck_after_seconds"]) == (None, 0)
+
+
+def test_an_mcp_answer_keeps_a_due_flag_and_the_due_keys_and_drops_a_false_flag() -> None:
+    from server.memory.api.models_ask import MemoryAskOutput
+
+    answer = MemoryAskOutput(
+        answer="600 a minute",
+        memory_keys=["vendor/rate_limit", "other"],
+        recheck_due_keys=["vendor/rate_limit"],
+        results=[_hit(recheck_due=True), _hit(memory_key="other")],
+    ).model_dump(mode="json")
+    leaned = lean(answer, top=True)
+    assert leaned["recheck_due_keys"] == ["vendor/rate_limit"]
+    assert [h.get("recheck_due") for h in leaned["results"]] == [True, None]
+    # An answer that cites no due row says nothing of it.
+    assert "recheck_due_keys" not in lean(MemoryAskOutput().model_dump(mode="json"), top=True)
+
+
+def _set_row(input: MemorySetInput, head: MemoryRow) -> dict[str, Any]:
+    """The version row memory.set builds for `input` over `head`."""
+    from server.memory.app.set_commit import _SetWrite
+
+    w = _SetWrite(
+        input=input,
+        version=head.version + 5,
+        retyped_from="",
+        existing=head,
+        expires_at=None,
+        serialized_value=json.dumps(input.value),
+        new_sha="c" * 64,
+    )
+    mw._set_build_memory_row(w)
+    return {k: w.memory_row[k] for k in ("recheck_at", "recheck_after_seconds")}
+
+
+def test_a_procedures_run_fold_keeps_its_recheck_time_and_a_revision_confirms_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+
+    from server.memory.api.models_procedure import ProcedureEvolveInput, ProcedureReviseInput
+    from server.memory.app.procedure_evolve import (
+        handle_procedure_evolve,
+        handle_procedure_revise,
+    )
+    from tests.unit.test_procedure_found_identity import _ASKED, _graph, _stored_under
+
+    monkeypatch.setattr(mw, "naive_utc_now", lambda: _NOW)
+    held = _columns(_NOW - timedelta(days=1), _WEEK)
+    head = _row(memory_key=_ASKED["memory_key"], **held)
+    landed = _stored_under(monkeypatch, ("reader", "-", "-"))
+    asyncio.run(handle_procedure_evolve(ProcedureEvolveInput(**_ASKED)))
+    asyncio.run(
+        handle_procedure_revise(ProcedureReviseInput(**_ASKED, graph=_graph("a", "b", "c")))
+    )
+    fold, revision = landed
+    assert _set_row(fold, head) == held
+    assert _set_row(revision, head) == _columns(_NOW + timedelta(days=7), _WEEK)
+
+
+def test_a_set_confirms_the_head_it_writes_over(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(mw, "naive_utc_now", lambda: _NOW)
+    head = _row(**_columns(_NOW - timedelta(days=1), _WEEK))
+    input = MemorySetInput(
+        org="o", namespace="ns", agent="claude-code", memory_key=head.memory_key, value="v2"
+    )
+    assert _set_row(input, head) == _columns(_NOW + timedelta(days=7), _WEEK)
+
+
+def test_an_accepted_proposal_confirms_its_recheck_time_and_a_rejected_one_keeps_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.core import datetimes
+    from server.memory.app import proposals
+
+    monkeypatch.setattr(datetimes, "naive_utc_now", lambda: _NOW)
+    held = _columns(_NOW - timedelta(days=1), _WEEK)
+    row = _row(status="proposed", requires_review=True, **held)
+    accepted = proposals._decided_version(row, "accept", "human:ana", "")
+    rejected = proposals._decided_version(row, "reject", "human:ana", "")
+    assert {k: accepted[k] for k in held} == _columns(_NOW + timedelta(days=7), _WEEK)
+    assert accepted["verified_by"] == "human:ana"
+    assert {k: rejected[k] for k in held} == held
+    # The writer keeping its own capture attests nothing; a reopen waits again. Both carry.
+    kept = proposals._decided_version(row, "accept", "claude-code", "", self_review=True)
+    rejected_row = row.model_copy(update={"status": "rejected"})
+    reopened = proposals._decided_version(rejected_row, "reopen", "human:ana", "")
+    assert kept["verified_by"] == "" and kept["status"] == "active"
+    assert {k: kept[k] for k in held} == held
+    assert {k: reopened[k] for k in held} == held
+
+
+@pytest.mark.parametrize(
+    ("recheck_at", "stored"), [(None, 1), (_NOW, 0), (_NOW + timedelta(days=9), 0)]
+)
+def test_an_answer_over_a_row_with_a_recheck_time_is_not_kept_as_a_precedent(
+    monkeypatch: pytest.MonkeyPatch, recheck_at: datetime | None, stored: int
+) -> None:
+    from server.memory.app import after_write, precedents
+
+    scheduled: list[Any] = []
+
+    def schedule(coro: Any, *, name: str) -> None:
+        coro.close()
+        scheduled.append(name)
+
+    monkeypatch.setattr(after_write, "schedule", schedule)
+    row = _guidance_row(recheck_at=recheck_at)
+    hit = _hit(
+        version=3,
+        use_guidance=guidance_for_row(row, code_state="not_applicable"),
+    )
+    hit._recheck_at, hit._recheck_read = recheck_at, True
+    hit._row_identity = ("a", "-", "-")
+    hit._row_content_sha256 = "c" * 64
+    precedents.schedule_store(
+        "k",
+        org="o",
+        namespace="ns",
+        question="How many requests a minute?",
+        shape_sha256="s",
+        answer="600",
+        cited_keys=[hit.memory_key],
+        window=[hit],
+    )
+    assert len(scheduled) == stored
+
+
+def test_a_retired_row_is_never_due() -> None:
+    for status, due in (
+        ("active", True),
+        ("conflicted", True),
+        ("superseded", False),
+        ("proposed", False),
+    ):
+        row = _row(recheck_at=_NOW - timedelta(days=1), status=status)
+        assert recheck.read_fields(row, _NOW)["recheck_due"] is due
+        guidance = guidance_for_row(
+            _guidance_row(recheck_at=_NOW, status=status), code_state="not_applicable"
+        )
+        assert recheck_due(guidance) is due
+        assert ("recheck_date_passed" in guidance.reasons) is due
+        line = _line(EvidenceItem(citation="k", text="t", use_guidance=guidance))
+        assert ("recheck_due=true" in line) is due
+    assert recheck_due(None) is False
+
+
+def test_the_answers_leave_off_a_cadence_of_none_and_an_empty_due_list() -> None:
+    from server.memory.api.models_ask import MemoryAskOutput
+    from server.memory.api.models_crud import MemoryGetByIdOutput, MemoryGetOutput
+
+    for model in (MemoryGetOutput, MemoryGetByIdOutput):
+        assert "recheck_after_seconds" not in model(found=True).model_dump()
+        assert (
+            model(found=True, recheck_after_seconds=60).model_dump()["recheck_after_seconds"] == 60
+        )
+    assert "recheck_due_keys" not in MemoryAskOutput().model_dump()
+    assert MemoryAskOutput(recheck_due_keys=["k"]).model_dump()["recheck_due_keys"] == ["k"]
+
+
+def test_the_python_sdk_sends_the_recheck_fields_it_is_given() -> None:
+    from loom.memory import MemoryClient
+
+    payload = MemoryClient._set_payload(
+        SimpleNamespace(_identity=lambda *a, **k: {}),
+        "k",
+        "v",
+        "semantic",
+        user_id=None,
+        session_id=None,
+        run_id=None,
+        agent_id=None,
+        confidence=1.0,
+        source_trace="",
+        recheck_after_seconds=_WEEK,
+        recheck_at=_NOW,
+        clear_recheck=False,
+    )
+    assert payload["recheck_after_seconds"] == _WEEK
+    assert payload["recheck_at"] == _NOW.isoformat() and "clear_recheck" not in payload
+
+
+def test_a_moved_key_keeps_the_sources_recheck_time_none_included() -> None:
+    from server.memory.api.models_move import MemoryMoveInput
+    from server.memory.app import move
+
+    request = MemoryMoveInput(
+        org="o", namespace="ns", agent="claude-code", from_key="a", to_key="b"
+    )
+    dest = _row(memory_key="b", recheck_at=_NOW + timedelta(days=2), recheck_after_seconds=60)
+    held = _columns(_NOW - timedelta(days=1), _WEEK)
+    for source, carried in ((_row(**held), held), (_row(), _columns(None))):
+        write = move._destination_input(request, source)
+        assert next_columns(dest, write, confirmed=True, now=_NOW) == carried
+
+
+def test_a_redacted_expired_or_ended_row_is_never_due() -> None:
+    passed = _NOW - timedelta(days=1)
+    assert recheck.read_fields(_row(recheck_at=passed), _NOW)["recheck_due"] is True
+    for over in (
+        {"redacted_at": passed},
+        {"expires_at": passed},
+        {"valid_to": passed},
+        {"status": "proposed"},
+    ):
+        row = _row(recheck_at=passed, **over)
+        assert recheck.read_fields(row, _NOW)["recheck_due"] is False, over
+    # The worklist's kind reads the same rule in SQL.
+    assert recheck.CURRENT_SQL in KIND_SQL["recheck_due"]
+
+
+@pytest.mark.asyncio
+async def test_a_precedent_is_not_reused_over_a_row_with_a_recheck_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.memory.app import precedents
+    from server.memory.store import ask_precedents
+
+    looked: list[str] = []
+
+    async def lookup(org: str, namespace: str, key: str) -> None:
+        looked.append(key)
+
+    monkeypatch.setattr(ask_precedents, "lookup", lookup)
+    for recheck_at, reads in ((None, 1), (_NOW + timedelta(days=9), 0), (_NOW, 0)):
+        looked.clear()
+        guided = guidance_for_row(_guidance_row(recheck_at=recheck_at), code_state="not_applicable")
+        window = [_hit(version=3, use_guidance=guided)]
+        window[0]._recheck_at = recheck_at
+        assert await precedents.reuse("k", org="o", namespace="ns", window=window) is None
+        assert len(looked) == reads
+
+
+def test_a_move_onto_a_read_only_key_is_refused_only_when_its_recheck_time_would_change(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.memory.api.models_move import MemoryMoveInput
+    from server.memory.app import move
+
+    monkeypatch.setattr(mw, "naive_utc_now", lambda: _NOW)
+
+    request = MemoryMoveInput(
+        org="o", namespace="ns", agent="claude-code", from_key="a", to_key="b"
+    )
+    plain, timed = _row(memory_key="a"), _row(memory_key="a", recheck_at=_NOW + timedelta(days=1))
+    dest = _row(memory_key="b", value=plain.value, lock_mode="read_only", content_sha256="")
+    # The same value and no recheck time on either side: a restatement the lock admits.
+    assert mw._guard_existing_row(dest, move._destination_input(request, plain), "")[0] is True
+    with pytest.raises(HTTPException) as ei:
+        mw._guard_existing_row(dest, move._destination_input(request, timed), "")
+    assert ei.value.status_code == 423 and ei.value.detail["refused_action"] == "expire"
+    # A destination that holds a time the source has none of is cleared: also a change.
+    held = _row(
+        memory_key="b",
+        value=plain.value,
+        lock_mode="read_only",
+        content_sha256="",
+        recheck_at=_NOW + timedelta(days=1),
+    )
+    with pytest.raises(HTTPException):
+        mw._guard_existing_row(held, move._destination_input(request, plain), "")
+
+
+def test_a_row_that_is_not_current_reads_as_having_no_recheck_time() -> None:
+    passed = _NOW - timedelta(days=1)
+    for over in ({"redacted_at": passed}, {"expires_at": passed}, {"valid_to": passed}):
+        guidance = guidance_for_row(
+            _guidance_row(recheck_at=passed, **over), code_state="not_applicable"
+        )
+        assert guidance.freshness.recheck == "not_set" and not recheck_due(guidance), over
+        assert "recheck_date_passed" not in guidance.reasons
+    # for_file rows name the status `status_text`.
+    row = _guidance_row(recheck_at=passed, status_text="active")
+    del row["status"]
+    assert recheck_due(guidance_for_row(row, code_state="not_applicable"))
+
+
+@pytest.mark.asyncio
+async def test_an_ask_reads_the_recheck_state_of_the_rows_its_own_legs_added(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.memory.app.ask import pool
+    from server.memory.app.precedents import _has_recheck_time
+    from server.memory.store import reads
+
+    passed = _NOW - timedelta(days=1)
+    asked: list[Any] = []
+
+    async def heads(keys: list[Any]) -> dict[Any, dict[str, Any]]:
+        asked.extend(keys)
+        return {k: {"status": "active", "recheck_at": passed} for k in keys}
+
+    monkeypatch.setattr(reads, "guidance_heads", heads)
+    monkeypatch.setattr("server.core.datetimes.naive_utc_now", lambda: _NOW)
+    searched = _hit(memory_key="searched", recheck_due=False)
+    searched._recheck_read = True  # the search read its head
+    injected = _hit(memory_key="injected")
+    injected._row_identity = ("a", "-", "-")
+    chunk = _hit(memory_key="chunk:s:1")  # no row identity: no head to read
+    run = SimpleNamespace(
+        search_input=SimpleNamespace(org="o", namespace="ns"), ranked=[searched, injected, chunk]
+    )
+    await pool._mark_recheck(run)
+    assert asked == [("o", "ns", "a", "-", "-", "injected")]
+    assert injected.recheck_due and injected._recheck_at == passed and _has_recheck_time(injected)
+    assert not searched.recheck_due and not chunk.recheck_due
+    assert due_keys(run.ranked, ["searched", "injected"]) == ["injected"]
+
+
+def test_a_hit_whose_guidance_was_dropped_still_keeps_the_precedent_check() -> None:
+    from server.memory.app.precedents import _has_recheck_time
+
+    hit = _hit(use_guidance=None)  # a whole body served under `bodies=unit` drops it
+    hit._recheck_at, hit._recheck_read = _NOW + timedelta(days=9), True
+    assert _has_recheck_time(hit)
+    assert not _has_recheck_time(_hit())
+
+
+@pytest.mark.asyncio
+async def test_an_ask_whose_head_read_fails_answers_with_its_rows_unmarked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.memory.app.ask import pool
+    from server.memory.store import reads
+    from server.observability import degradations
+
+    async def heads(keys: list[Any]) -> dict[Any, dict[str, Any]]:
+        raise TimeoutError
+
+    monkeypatch.setattr(reads, "guidance_heads", heads)
+    injected = _hit(memory_key="injected")
+    injected._row_identity = ("a", "-", "-")
+    run = SimpleNamespace(search_input=SimpleNamespace(org="o", namespace="ns"), ranked=[injected])
+    with degradations.scoped():
+        await pool._mark_recheck(run)
+        noted = degradations.current()
+    assert not injected.recheck_due and injected._recheck_at is None
+    assert any("recheck_state_unread" in n for n in noted)
+
+
+def test_a_fact_row_whose_recheck_state_no_read_settled_keeps_an_answer_out_of_the_store(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.memory.app import after_write, precedents
+
+    scheduled: list[str] = []
+
+    def schedule(coro: Any, *, name: str) -> None:
+        coro.close()
+        scheduled.append(name)
+
+    monkeypatch.setattr(after_write, "schedule", schedule)
+
+    def store(hit: _MemorySearchHit) -> int:
+        scheduled.clear()
+        hit._row_identity, hit._row_content_sha256 = ("a", "-", "-"), "c" * 64
+        precedents.schedule_store(
+            "k",
+            org="o",
+            namespace="ns",
+            question="How many requests a minute?",
+            shape_sha256="s",
+            answer="600",
+            cited_keys=[hit.memory_key],
+            window=[hit],
+        )
+        return len(scheduled)
+
+    read = _hit(version=3)
+    read._recheck_read = True
+    assert store(read) == 1
+    # The head read failed or timed out: the row may hold a time nobody saw.
+    assert store(_hit(version=3)) == 0
+    # A chunk is no fact row and a shared copy holds no recheck time: neither has one to miss.
+    assert store(_hit(version=3, memory_key="chunk:s:1", source="chunk")) == 1
+    shared = _hit(version=3)
+    shared._row_identity = (SHARED_AGENT, "-", "-")
+    assert not precedents._has_recheck_time(shared)
+
+
+def test_a_copy_into_another_namespace_carries_the_sources_recheck_time() -> None:
+    from server.memory.app.copy_ops import copied_memory_row
+
+    held = _columns(_NOW + timedelta(days=2), _WEEK)
+    row = copied_memory_row(
+        _row(**held),
+        org="o",
+        namespace="other",
+        agent="claude-code",
+        memory_key="deploy_window",
+        memory_id="22222222-2222-2222-2222-222222222222",
+        version=200,
+        value=json.dumps("v"),
+        from_memory_id=None,
+        from_namespace="ns",
+        actor="human:ana",
+        now=_NOW,
+    )
+    assert {k: row[k] for k in held} == held

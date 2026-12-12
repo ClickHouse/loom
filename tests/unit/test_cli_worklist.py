@@ -33,7 +33,13 @@ from tests.unit.test_cli_curator import _wired
 NOW = datetime(2027, 1, 15, 12, tzinfo=UTC).timestamp()
 AT = "2027-01-12T12:00:00"
 SESSION = {"agent": "loom-cli", "user_id": "-", "session_id": "-", "run_id": "-"}
-TOTALS = {"conflict": 12, "evidence_changed": 2, "stale_verification": 0, "proposal": 3}
+TOTALS = {
+    "conflict": 12,
+    "evidence_changed": 2,
+    "stale_verification": 0,
+    "recheck_due": 1,
+    "proposal": 3,
+}
 # The fake deployment's own kinds are the memory-row kinds; a kind of entries is one a
 # test hands it.
 ROW_KINDS = tuple(k for k in KINDS if k.row)
@@ -162,6 +168,8 @@ def test_without_a_kind_it_prints_each_kind_and_lists_nothing(
         f"  {by_name['evidence_changed'].reason}",
         "stale_verification: 0 waiting, settled by writer (memory.verify)",
         f"  {by_name['stale_verification'].reason}",
+        "recheck_due: 1 waiting, settled by writer (memory.verify)",
+        f"  {by_name['recheck_due'].reason}",
         "proposal: 3 waiting, settled by writer (memory.proposal_decide)",
         f"  {by_name['proposal'].reason}",
         "",
