@@ -14,7 +14,7 @@ import pytest
 from tests.integration._eventually import eventually
 from tests.integration._resources import unique_org
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("ch_target_required")]
+pytestmark = pytest.mark.asyncio
 
 FACTS = {
     "home_city": "The user lives in Lisbon, near the river",

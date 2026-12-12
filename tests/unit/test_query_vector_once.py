@@ -88,7 +88,7 @@ class _Driver:
 
 
 def _chdb_driver(conn: _Connection) -> Any:
-    """Loom Lite's chDB client, which binds on its own threads, over `conn`."""
+    """Loom Lite's chDB client, running `conn`'s bind on its own threads."""
     from server.core import chdb
 
     client = chdb.AsyncChdbClient(size=2)
@@ -114,7 +114,6 @@ async def test_one_search_pass_formats_its_vector_once(
         return {}
 
     monkeypatch.setattr(ch_schema_guard, "pending_tables", nothing_pending)
-    ch_mod.describe_cache_clear()
 
     driver_format = binding.format_bind_value
     formats = 0

@@ -1104,10 +1104,8 @@ def _as_utc_instant(value: Any) -> Any:
 
 
 class QueryVector(list[float]):
-    """A search's embedding, bound by many of its statements. clickhouse-connect formats a
-    bound list element by element in Python (3.5 ms at 3,072 floats), once per statement, so
-    the client sends this text instead: built on the first bind, byte for byte what the
-    driver would build. Never changed once made, or the text would go stale."""
+    """A query embedding whose parameter text the client builds once, on its first bind.
+    Never mutate one: the statements after that bind would send the old text."""
 
     @functools.cached_property
     def param_text(self) -> str:
