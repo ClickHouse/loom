@@ -370,7 +370,7 @@ async def test_the_quarantine_counts_the_rejections_inside_the_window(
 @needs_clickhouse
 @pytest.mark.stamp_clauses  # the real note_defaults
 async def test_the_first_window_counts_as_a_lowering(tmp_path: Path) -> None:
-    """The table never had a TTL, so migration 202 records forever: setting N starts a
+    """The table never had a TTL, so the migration records forever: setting N starts a
     recalculation of every partition, and the months written before it leave too."""
     table = "loom.memory_usage_events"
     seeded = KeptCH(
