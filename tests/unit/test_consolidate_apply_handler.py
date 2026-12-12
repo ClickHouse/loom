@@ -46,6 +46,7 @@ from tests.unit.test_memory_consolidate_handler import (
     _PerCluster,
     _two_row_cluster,
     _wire,
+    retiring_seen,
 )
 
 pytestmark = pytest.mark.usefixtures("no_blacklisted_values")
@@ -684,13 +685,13 @@ def test_a_request_outside_its_bounds_is_refused(clusters: list[dict[str, Any]])
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("org_over_its_memories_limit")
-async def test_an_org_over_its_limit_may_apply_a_previewed_consolidation(
+async def test_an_applied_summary_write_retires_the_two_members_it_replaces(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Fails when the summary's write is not marked as retiring the members.
+    """An org over its memories limit can still apply a previewed merge."""
     world = _World(monkeypatch, _two_row_cluster())
     (cluster,) = await _previewed(world, _LLM(_DOG))
+    seen = retiring_seen(monkeypatch)
     out = await _apply([cluster])
     assert [(c.status, c.canonical_key) for c in out.clusters] == [("applied", "dog")]
-    assert org_quota.usage("o", org_quota.MEMORIES) == 2
+    assert seen == [2] and org_quota.retiring_heads() == 0

@@ -37,9 +37,9 @@ read, and [monitoring](monitoring.md#what-to-alert-on) the signals no rule cover
   (`probes.startup.periodSeconds` times `failureThreshold`, 15 minutes by default), so a
   release that exports nothing pages once, as LoomTelemetryAbsent.
 - **Groups.** `requests`, `objectives`, `clickhouse`, `process`, `workers`, `code-tiers`,
-  `retention`, `org-usage` and `meter` always render; `postgres` and `delivery` render with
-  `postgres.host`, under the Postgres memory authority. The thresholds are starting
-  values: the ones the chart takes from `alerts.prometheusRule` state their formula in
+  `retention` and `meter` always render; `postgres` and `delivery` render with
+  `postgres.host`, under the Postgres memory authority. The thresholds are starting values:
+  the ones the chart takes from `alerts.prometheusRule` state their formula in
   `values.yaml`.
 - The usage meter's rules (the `meter` group) cover server and worker processes. A `loom`
   command exports no metrics: its lost meter increments are in its own ERROR line
@@ -246,11 +246,6 @@ A lengthened namespace or org default has been missing from a table's installed 
 
 The reconcile pass has not installed a table's planned TTL for 30 minutes. The runbook is
 in [monitoring](monitoring.md#retention-restamp-behind).
-
-## LoomOrgUsageStale
-
-The org limits count from a measure older than 30 minutes, for 15 minutes. The runbook is
-in [monitoring](monitoring.md#org-usage-measure-behind).
 
 ## LoomPostgresPoolSaturated
 

@@ -564,17 +564,14 @@ class AuthSettings(BaseModel):
     # Hours an org's owner claim stays redeemable, from 1 to 720 (30 days); a platform
     # admin reissues an expired one (org.update reissue_owner_claim).
     org_owner_claim_ttl_hours: Annotated[int, LIVE] = Field(default=72, ge=1, le=720)
-    # Live memories one org may hold; 0 = no limit. A per-org limit set through
-    # /v1/admin/tenant_quota.set replaces it. Org sign-up needs this and the next one set.
+    # Live memories one org may hold under the Postgres memory authority; 0 = no limit. A
+    # per-org limit set through /v1/admin/tenant_quota.set replaces it. Org sign-up there
+    # needs this and the next one set.
     org_default_max_memories: Annotated[int, LIVE] = Field(default=0, ge=0)
-    # Live knowledge sources one org may hold, each at most knowledge_ingest_max_chunks
-    # chunks; 0 = no limit. A per-org limit set through /v1/admin/tenant_quota.set replaces it.
+    # Live knowledge sources one org may hold under the Postgres memory authority, each at
+    # most knowledge_ingest_max_chunks chunks; 0 = no limit. A per-org limit set through
+    # /v1/admin/tenant_quota.set replaces it.
     org_default_max_documents: Annotated[int, LIVE] = Field(default=0, ge=0)
-    # Seconds between counts of every org's live memories and sources, with no router
-    # under the ClickHouse authority; counted only while a limit is set. At least 60.
-    org_usage_measure_interval_s: int = Field(default=300, ge=60)
-    # Seconds between each process's reads of those counts, at least 5.
-    org_usage_refresh_s: int = Field(default=30, ge=5)
     # Seconds between recounts of an org's live memories and sources under the Postgres
     # authority, which correct its usage counters; at least 3600. An org is first counted
     # once it changes what it holds, and its limit is checked from then on.

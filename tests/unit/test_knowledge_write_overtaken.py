@@ -62,7 +62,6 @@ class _Writes(_Store):
         *,
         admission: Any,
         over: int,
-        sources_added: int,
         retire_older: bool = False,
         built_from: str = "",
         chunked: bool = False,
@@ -71,7 +70,6 @@ class _Writes(_Store):
             [row],
             admission=admission,
             over={row["source_uri"]: over},
-            sources_added=sources_added,
             retire_older={row["source_uri"]} if retire_older else frozenset(),
             chunked=chunked,
         )

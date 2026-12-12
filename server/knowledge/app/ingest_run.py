@@ -627,7 +627,6 @@ async def _insert_document(
             row,
             admission=admission,
             over=documents_repo.version_of(prior),
-            sources_added=documents_repo.new_source(prior),
             retire_older=True,
             chunked=True,
         )

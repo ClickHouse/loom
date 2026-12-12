@@ -265,8 +265,9 @@ class PreconditionFailedError(LoomServerError):
     the backfill and the rollout are done. On a ClickHouse-only deployment
     `namespace.register` answers it, with no hash, for a `retention_days` or `warm_days`
     that would render a table's TTL past the server's `max_query_size`: clear another
-    namespace's value, or have the operator raise the limit.
-    `knowledge.corrections.open` answers it with `reason:
+    namespace's value, or have the operator raise the limit, and
+    `/v1/admin/tenant_quota.set` for a `memories` or `documents` limit, which only the
+    Postgres memory authority holds. `knowledge.corrections.open` answers it with `reason:
     "attempts_exhausted"` once one opener's input set has had 20 attempts: open a
     correction on another set of inputs. `knowledge.corrections.cancel` answers it with
     `reason: "state"` and the `state` of a correction that is closed: only an open
@@ -498,19 +499,17 @@ class WrongCellError(LoomServerError):
 
 
 class QuotaExceededError(LoomServerError):
-    """409 — the write would take its org past its limit on what it holds: `unit`
-    (`memories` or `documents`), `limit`, and the org's `usage`, which counts from the
-    count taken at `measured_at` (UTC; null before the first). `adding` is what the write
-    adds. Nothing was written. Revisions of live memories and sources, deletes and erasure
-    stay open: delete what the org no longer needs, or ask a platform admin to raise the
-    org's limit (`/v1/admin/tenant_quota.set`)."""
+    """409 — the write would take its org past its limit on what it holds, under the
+    Postgres memory authority: `unit` (`memories` or `documents`), `limit`, and the org's
+    `usage` as counted at `measured_at` (UTC). `adding` is what the write adds. Nothing
+    was written. Revisions of live memories and sources, deletes and erasure stay open:
+    delete what the org no longer needs, or ask a platform admin to raise the org's limit
+    (`/v1/admin/tenant_quota.set`)."""
 
     code = "QUOTA_EXCEEDED"
     status_code = 409
 
-    def __init__(
-        self, unit: str, limit: int, usage: int, adding: int, measured_at: str | None
-    ) -> None:
+    def __init__(self, unit: str, limit: int, usage: int, adding: int, measured_at: str) -> None:
         super().__init__(
             f"this org holds {usage} live {unit}, and adding {adding} would pass its limit "
             f"of {limit}: delete some, or ask a platform admin to raise the limit",
