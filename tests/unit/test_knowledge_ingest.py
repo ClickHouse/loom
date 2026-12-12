@@ -2546,7 +2546,9 @@ def test_an_ingest_job_held_by_a_suite_fails_before_chunking(
 ) -> None:
     """A required regression suite holds the job's text: the job fails `checks_required`
     with the refusal's sentence, before a chunk is cut, the artifact stored or anything
-    embedded. The same upload publishes once the suite holds passing results."""
+    embedded. The sentence names the address and the hash and no state of the suite: the
+    status op serves it to every reader of the job, a token narrowed below the namespace
+    among them. The same upload publishes once the suite holds passing results."""
     from server.knowledge.app import suite_checks
 
     state = {"state": "missing"}
@@ -2574,8 +2576,10 @@ def test_an_ingest_job_held_by_a_suite_fails_before_chunking(
     job = world.job(job_id)
     assert job is not None and job["error_code"] == "checks_required"
     [(uri, sha)] = asked
-    assert uri == "repo://retention.sql" and sha in job["error_message"]
-    assert "'billing'" in job["error_message"]
+    message = job["error_message"]
+    assert uri == "repo://retention.sql" and f"'{uri}'" in message and sha in message
+    assert "'billing'" in message and "(revision 2)" in message
+    assert not any(word in message for word in ("missing", "failed", "outdated"))
     assert world.documents == [] and world.chunks == [] and world.embedded == []
     assert "artifact" not in world.log
 

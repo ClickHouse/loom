@@ -686,8 +686,10 @@ held.
   with its address, the suite, the revision, the state, the cases by outcome and
   `content_sha256`: the hash results are recorded under with
   `knowledge.suites.submit_results` and `source_uri`. A token narrowed below the
-  namespace is served no state and no counts. A refused revision stores nothing: no
-  original, no artifact, no chunk and no document row.
+  namespace is served no state and no counts. The sentence an ingest job stores names
+  no state either: `knowledge.ingest_status` serves it to every reader of the job. A
+  refused revision stores nothing: no original, no artifact, no chunk and no document
+  row.
 
 | Route                                      | Where it reads the suites                                          | A held text                                                                   |
 | ------------------------------------------ | ------------------------------------------------------------------ | ----------------------------------------------------------------------------- |
@@ -699,7 +701,7 @@ held.
 | `knowledge.ingest`                         | In the job, once the text is extracted and before it is chunked    | The job fails with `checks_required` and the refusal's sentence               |
 | A source's sync turn                       | In the write of each file                                          | The file is recorded as held ([below](#a-held-file-of-a-synced-source))       |
 | `knowledge.source.worker.put`              | In the upload's write                                              | 409; the worker counts the document `failed` and its turn goes on             |
-| `loom import`                              | In each document's write                                           | Counted `documents_checks_required`; the import goes on                       |
+| `loom instance import`                     | In each document's write                                           | Counted `documents_checks_required`; the import goes on                       |
 | A learning candidate promoted to knowledge | In the write                                                       | 409 from `learnings.review`; the candidate stays pending                      |
 
 Why one admission that the store demands: many writers in several modules reach the two

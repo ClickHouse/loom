@@ -364,12 +364,15 @@ async def _admitted(job: dict[str, Any], artifact: Artifact) -> DocumentAdmissio
     before it is chunked, its artifact stored or anything embedded.
     JobFailed("checks_required"), with the refusal's sentence, when a required
     regression suite holds it: the op answered its job before the text existed, so the
-    job's status carries the refusal."""
+    job's status carries the refusal. The sentence stored is the narrowed one, with no
+    state of the suite: the status op serves it to every reader of the job."""
     digest = sha256_document_text(f"{job['title']}\n{render_text(artifact)}")
     try:
         return await document_gate.require(job["org"], job["namespace"], job["source_uri"], digest)
     except ChecksRequiredError as e:
-        raise JobFailed("checks_required", e.message) from e
+        raise JobFailed(
+            "checks_required", ChecksRequiredError(e.held, narrowed=True).message
+        ) from e
 
 
 async def _vectors(job: dict[str, Any], inputs: list[str]) -> tuple[list[list[float]], int]:
