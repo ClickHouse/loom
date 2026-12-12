@@ -67,7 +67,10 @@ from server.memory.api.ops_graph import (
 )
 from server.memory.api.ops_import import memory_import
 from server.memory.api.ops_inspect import memory_inspect
-from server.memory.api.ops_instructions import memory_instructions_sync
+from server.memory.api.ops_instructions import (
+    memory_instructions_plan,
+    memory_instructions_sync,
+)
 from server.memory.api.ops_lifecycle import (
     memory_copy_to,
     memory_cross_promote,
@@ -122,6 +125,7 @@ OPERATIONS: list[Operation] = [
     memory_related,
     memory_for_file,
     memory_instructions_sync,
+    memory_instructions_plan,
     memory_search,
     memory_search_trace,
     memory_search_trace_log,

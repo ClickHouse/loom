@@ -1022,9 +1022,13 @@ undecided decision record's statement prints without its "Proposed" verb. The JS
 No undecided memory reaches the session-start primer (its pinned and recent listings and
 its search), the memory stack, the profile, a symbol's lessons, the review brief's
 decision listing or the memory excerpts of `code.ask`. A search still finds it,
-labelled, and `memory.list undecided_only=true` lists every one. An agent that meets an
-undecided line asks the user before acting on it and never rewrites it as decided; the
-user decides it by pinning it.
+labelled, and `memory.list undecided_only=true` lists every one, as the dashboard's
+Memories page does under Status → Undecided. An agent that meets an undecided line asks
+the user before acting on it and never rewrites it as decided; the user decides it by
+pinning it or by editing it on the dashboard. The dashboard's pin and edit write the
+`kept_tags` that `memory.get` serves for a memory undecided by its tags, so the memory
+then reads decided whether or not it is pinned
+([undecided memories on the dashboard](../dashboard.md#undecided-memories)).
 
 ### Why a memory no longer appears at session start
 
@@ -1032,9 +1036,10 @@ A memory a coding session stored from an option nobody decided (an assistant's
 suggestion, or a user's "maybe") reads `stage=undecided`. Loom leaves it out of the
 session-start primer, the profile and the memory stack, and a search still finds it,
 labelled `(undecided)` or `(undecided, said=assistant)`. Older memories said by the
-assistant alone are read the same way. To make one standing context, decide it: pin it.
-`memory.get` shows a memory's `stage` and `said_by`, and `memory.list undecided_only`
-lists them.
+assistant alone are read the same way. To make one standing context, decide it: pin it,
+or edit it on the dashboard. To see them all, filter the dashboard's Memories by
+Status → Undecided. `memory.get` shows a memory's `stage` and `said_by`, and
+`memory.list undecided_only` lists them.
 
 ## When captures keep task-only instructions
 

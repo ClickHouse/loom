@@ -217,7 +217,7 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "messages there",
     ),
     # ---- a repository's instruction files, read from a checkout
-    dict.fromkeys(("memory.instructions_sync",), NEEDS_CHECKOUT),
+    dict.fromkeys(("memory.instructions_plan", "memory.instructions_sync"), NEEDS_CHECKOUT),
     # ---- the dashboard does this through another op
     {
         "grants.share_agent": (

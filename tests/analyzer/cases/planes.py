@@ -1273,6 +1273,48 @@ async def _conversation_threads(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
 
 
+# memory.instructions_plan: one memory the locate finds, so the served-days read and the head
+# read by identity key render after the locate and the refs read.
+_INSTRUCTIONS_ROWS = rows_by_substring(
+    {
+        "AS last_updated": [
+            {
+                "namespace": NS,
+                "agent": AGENT,
+                "user_id": "-",
+                "session_id": "-",
+                "memory_key": "k1",
+                "head_id": _UUID,
+                "head_tags": ["repo:0123456789", "source:claude-code", "source_role:user"],
+                "head_status": "active",
+                "head_live": 1,
+                "head_reinforcement": 1,
+                "last_updated": _DT,
+            }
+        ],
+    }
+)
+
+
+async def _instructions_plan(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """memory.instructions_plan through its input model; a named id the locate did not
+    find adds the head read by id."""
+    from server.memory.api.models_instructions import InstructionFile, InstructionsPlanInput
+    from server.memory.app.instructions_plan import handle_instructions_plan
+
+    named = ["00000000-0000-0000-0000-000000000002"] if c["named"] else []
+    await handle_instructions_plan(
+        InstructionsPlanInput(
+            org=ORG,
+            namespaces=[NS],
+            repo="repo:0123456789",
+            client="claude-code",
+            files=[InstructionFile(path="AGENTS.md", text="# App\n\n- Run make check.\n")],
+            memory_ids=named,
+        )
+    )
+
+
 async def _category_guard(ch: RecordingCH, _v: dict[str, Any]) -> None:
     """namespace.register_category with a precondition: the read of the live category,
     which a register without one never makes."""
@@ -2355,6 +2397,15 @@ def cases() -> list[Case]:
         )
         for name, module in HANDLER_MODULES
     ]
+    out.append(
+        Case(
+            "handlers.instructions_plan",
+            "server.memory.app.instructions_plan",
+            _instructions_plan,
+            {"named": (False, True)},
+            rows=_INSTRUCTIONS_ROWS,
+        )
+    )
     out.append(
         Case(
             "handlers.conversation_threads",
