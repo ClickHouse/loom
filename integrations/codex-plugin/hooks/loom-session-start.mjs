@@ -28,13 +28,13 @@
 // A hung server degrades to no primer; the unref'd exit timer bounds the
 // rest. LOOM_INJECT_CONTEXT=false turns the primer off.
 
+import { hookClient } from "../lib/hook-client.mjs";
 import {
   claudeEntryInUse,
   envNumber,
   envSwitch,
   git,
   gitToplevel,
-  hookClient,
   planeEnabled,
   postBounded,
   probeHealth,

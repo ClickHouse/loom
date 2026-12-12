@@ -290,6 +290,22 @@ test("local-first, LOOM_CODE_SHUNT=off and memory mode judge nothing, record not
   }
 });
 
+test("LOOM_SHUNT_GREP=off passes a symbol grep and LOOM_SHUNT_BASH=off a whole-file cat, recording and asking nothing", async () => {
+  const cases = [
+    [
+      { LOOM_SHUNT_GREP: "off" },
+      (dir) => judge(grepCall(dir, { pattern: "renameTempPartAndAdd", path: "src/a.h" }), ample()),
+    ],
+    [{ LOOM_SHUNT_BASH: "off" }, (dir) => judgeShell(shellCall(dir, "cat src/a.cpp"))],
+  ];
+  for (const [env, run] of cases) {
+    await inSession({ ...SYMBOL, ...OUTLINE }, env, async ({ dir, seen, log }) => {
+      assert.deepEqual(await run(dir), { action: "allow", events: [] }, JSON.stringify(env));
+      assert.deepEqual([seen, log()], [[], ""], JSON.stringify(env));
+    });
+  }
+});
+
 test("the tracker answers an issue search once per query with no event, and stands aside where it does not apply", async () => {
   const command = 'gh issue list --search "merge hangs"';
   await inSession(TRACKER, {}, async ({ dir, seen, log }) => {

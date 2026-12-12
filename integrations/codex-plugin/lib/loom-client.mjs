@@ -788,10 +788,6 @@ function scopeFor(cwd) {
   return { org, namespace: baseNs, agent, project, repo, relDir, tags };
 }
 
-// --- which coding agent is running the hook ----------------------------------
-// hookClient (lib/hook-client.mjs) names it from the hook's arguments or
-// LOOM_CLIENT.
-export { hookClient };
 const _RUN_PREFIX = { "claude-code": "cc", codex: "cx" };
 
 /** The run-id prefix for a client: `cc-<session>` for Claude Code,

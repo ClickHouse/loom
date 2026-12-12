@@ -9,7 +9,7 @@
 // usage block is not a row, nor is one whose input or output count is missing,
 // negative or not a whole number; a later line may carry it.
 
-import { hookClient } from "./loom-client.mjs";
+import { hookClient } from "./hook-client.mjs";
 
 function isCount(v) {
   return Number.isSafeInteger(v) && v >= 0;

@@ -1,6 +1,5 @@
 // Which coding agent is running the hook. No imports: the code hook's entry
-// loads this before anything that could fail or hang, and lib/loom-client.mjs
-// re-exports it for every other hook.
+// loads this before anything that could fail or hang.
 //
 // The Claude Code and Codex plugins ship these scripts byte for byte; each
 // plugin's hooks.json names its client as the hook's third argument

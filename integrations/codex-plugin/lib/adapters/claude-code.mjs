@@ -45,8 +45,17 @@ export function parse(payload) {
     return { ...call, kind: "read", read: { path: field(input.file_path), offset: input.offset, limit: input.limit } };
   }
   if (tool === "Grep") {
-    const grep = { pattern: input.pattern, path: input.path, output_mode: input.output_mode, input };
-    return { ...call, kind: "grep", grep: { ...grep, wants_lines: wantsLines(input) } };
+    return {
+      ...call,
+      kind: "grep",
+      grep: {
+        pattern: input.pattern,
+        path: input.path,
+        output_mode: input.output_mode,
+        input,
+        wants_lines: wantsLines(input),
+      },
+    };
   }
   if (normalizeToolName(tool) === "Bash")
     return { ...call, kind: "shell", shell: { command: commandText(input), cwd } };

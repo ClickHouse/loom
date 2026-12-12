@@ -66,7 +66,8 @@ const BUDGET_UNRECORDED = "budget_unrecorded";
 const COMPOUND_COMMAND = { deny: null, reason: "compound_command" };
 // The index did not answer in full, so there is nothing to refuse with.
 const INDEX_UNANSWERED = { deny: null, reason: "index_unanswered" };
-const ALLOW = Object.freeze({ action: "allow", events: Object.freeze([]) });
+// The call runs: no event, nothing to log.
+export const ALLOW = Object.freeze({ action: "allow", events: Object.freeze([]) });
 
 /** Whether the code hook judges anything: the code plane runs, LOOM_CODE_SHUNT
  *  is not off, and the developer did not choose local-first, which stands the

@@ -225,8 +225,8 @@ Clients:
   In an indexed checkout their code hook, by default, refuses two kinds of call with
   the index's answer: a whole-file read of a file over 800 lines, with the file's
   declarations, and a one-file grep for a symbol, with its definition, once per symbol
-  per session; targeted reads, tree-wide greps, files the session modified or git does
-  not track, and any call the index does not answer in full run locally. With
+  per session; targeted reads, tree-wide greps, files with uncommitted changes or that
+  git does not track, and any call the index does not answer in full run locally. With
   `LOOM_SHUNT_READ_CAP` set, a ranged read longer than the cap is refused with the
   declarations in its span, at most twice per file per session. The index holds merged
   commits, never uncommitted or unpushed work.

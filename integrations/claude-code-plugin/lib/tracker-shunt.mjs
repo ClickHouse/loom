@@ -12,7 +12,15 @@
 
 import crypto from "node:crypto";
 import { capBudgetSpent, spendCapBudget } from "./code-shunt.mjs";
-import { indexedCheckout, readCapCounts, sessionKey, shuntOn, timeLeft, writeCapCounts } from "./code-policy.mjs";
+import {
+  ALLOW,
+  indexedCheckout,
+  readCapCounts,
+  sessionKey,
+  shuntOn,
+  timeLeft,
+  writeCapCounts,
+} from "./code-policy.mjs";
 import { envSwitch, planeEnabled, postBounded, redactSecrets } from "./loom-client.mjs";
 import { recalledDataBlock } from "./prompt-recall.mjs";
 import { repoLookupOutcome } from "./repo-scope.mjs";
@@ -23,8 +31,6 @@ import { SHUNT_CONSUMER } from "./shunt-ledger.mjs";
 export const TRACKER_SEARCH_DENIALS_PER_QUERY = 1;
 
 const TRACKER_SEARCH_TIMEOUT_MS = Math.max(500, Number(process.env.LOOM_TRACKER_SHUNT_TIMEOUT_MS || 3000) || 3000);
-// The search runs: a repeat, or a search the record could not answer.
-const RUNS = Object.freeze({ action: "allow", events: Object.freeze([]) });
 
 /** Whether a GitHub issue search is judged here: the code hook runs, the
  *  memory plane runs, and LOOM_TRACKER_SHUNT is not off. */
@@ -50,7 +56,7 @@ export async function judgeTracker(call, search, ctx) {
   const sessionId = sessionKey(call);
   const key = `qa:${crypto.createHash("sha1").update(String(search.query)).digest("hex").slice(0, 16)}`;
   const counts = readCapCounts(sessionId);
-  if (capBudgetSpent(counts, key, TRACKER_SEARCH_DENIALS_PER_QUERY)) return RUNS;
+  if (capBudgetSpent(counts, key, TRACKER_SEARCH_DENIALS_PER_QUERY)) return ALLOW;
   const scope = { org: repo.org || "", namespace: repo.namespace };
   try {
     // `gh … --repo ClickHouse/ClickHouse` from a loom checkout asks
@@ -60,16 +66,16 @@ export async function judgeTracker(call, search, ctx) {
     let target = repo;
     const other = otherSearchRepo(search, repo.repo);
     if (other) {
-      const timeoutMs = timeLeft(ctx.deadline, TRACKER_SEARCH_TIMEOUT_MS);
+      const reposMs = timeLeft(ctx.deadline, TRACKER_SEARCH_TIMEOUT_MS);
       const repos =
-        timeoutMs && (await postBounded("code.repos", { consumer: SHUNT_CONSUMER, repo: other }, { timeoutMs }));
+        reposMs && (await postBounded("code.repos", { consumer: SHUNT_CONSUMER, repo: other }, { timeoutMs: reposMs }));
       // `gh` names a GitHub repository: an index of the same owner and name on another host is not it.
       const hit = repos && repoLookupOutcome(repos, other, "", `github.com/${other}`).hit;
       target = hit ? { ...repo, org: hit.org, namespace: hit.namespace } : null;
     }
-    const timeoutMs = target ? timeLeft(ctx.deadline, TRACKER_SEARCH_TIMEOUT_MS) : 0;
+    const checkMs = target ? timeLeft(ctx.deadline, TRACKER_SEARCH_TIMEOUT_MS) : 0;
     const res =
-      timeoutMs &&
+      checkMs &&
       (await postBounded(
         "tracker.duplicate_check",
         {
@@ -79,7 +85,7 @@ export async function judgeTracker(call, search, ctx) {
           frames: search.frames || [],
           top_k: 5,
         },
-        { timeoutMs },
+        { timeoutMs: checkMs },
       ));
     const answer = res ? trackerAnswerText(res, { query: search.query, namespace: target.namespace }) : "";
     // A denial is given only when its spend was written (readCapCounts).
@@ -94,7 +100,8 @@ export async function judgeTracker(call, search, ctx) {
   } catch {
     /* the search runs */
   }
-  return { ...RUNS, scope };
+  // A search the record could not answer runs.
+  return { ...ALLOW, scope };
 }
 
 /** The repository a gh search asks about when it is not the checkout's own:
