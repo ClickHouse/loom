@@ -570,9 +570,10 @@ reads `knowledge.suites.get`, `knowledge.suites.list` and
   `LOOM_RATELIMIT_CLASS_FRACTIONS` (default `{"bench": 0.5}`), so a benchmark
   never spends production's budget.
 - `POST /v1/admin/ratelimit.set` installs a per-namespace or per-org override
-  for one op class. It is stored in `loom.runtime_overrides` and every process
-  adopts it within `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS` (default 10), so it
-  survives a restart; `clear: true` removes it. Bucket fill stays per host.
+  for one op class; its `capacity` is at least 1, the token one call costs. It is
+  stored in `loom.runtime_overrides` and every process adopts it within
+  `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS` (default 10), so it survives a restart;
+  `clear: true` removes it. Bucket fill stays per host.
 - An empty bucket answers `429 RATE_LIMITED` with `Retry-After`, the
   `X-RateLimit-*` headers and `detail.retry_after_s`. Both SDKs pace on these
   headers and wait out a 429 for up to 15 s per call by default.
