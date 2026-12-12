@@ -383,7 +383,10 @@ func (s *storedSession) exchangeResponse(resp *http.Response, entry sessionEntry
 	defer resp.Body.Close()
 	_, marked := resp.Header[http.CanonicalHeaderKey("Loom-Sessions")]
 	if entry.Marked && resp.StatusCode >= 400 && resp.StatusCode < 500 && !marked {
-		return refreshedTokens{}, false, authUnavailable("server build does not recognize this session; run loom login", false)
+		// A previous build cannot consume a session token it does not recognize.
+		failure := authUnavailable("server build predates this session; retry or run loom login if it persists", true)
+		failure.authUnspent = true
+		return refreshedTokens{}, false, failure
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, credentialResponseLimit+1))
 	if err != nil || len(raw) > credentialResponseLimit {

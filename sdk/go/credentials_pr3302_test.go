@@ -10,11 +10,119 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 )
+
+func TestCredentialPreviousBuildPreservesSessionForLaterRefresh(t *testing.T) {
+	for _, status := range []int{400, 401, 403, 404} {
+		for _, route := range []string{"json", "upload", "download"} {
+			t.Run(strconv.Itoa(status)+"/"+route, func(t *testing.T) {
+				path := credentialHome(t)
+				var exchanges, operations atomic.Int32
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					switch r.URL.Path {
+					case "/.well-known/oauth-authorization-server":
+						serveDiscovery(w, r)
+					case "/oauth/token":
+						if exchanges.Add(1) == 1 {
+							w.WriteHeader(status)
+							_, _ = io.WriteString(w, `{"error":"invalid_grant"}`)
+							return
+						}
+						serveRefresh(t, w, r)
+					default:
+						operations.Add(1)
+						if r.Header.Get("Authorization") != "Bearer new-access" {
+							t.Error("operation used the previous access token")
+						}
+						if route == "upload" {
+							w.WriteHeader(201)
+							_ = json.NewEncoder(w).Encode(fileReceipt([]byte("document")))
+						} else if route == "download" {
+							_, _ = io.WriteString(w, "document")
+						} else {
+							_, _ = io.WriteString(w, `{}`)
+						}
+					}
+				}))
+				defer server.Close()
+				saveTestSession(t, path, server.URL, -1)
+				before, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				retry := DefaultRetryPolicy()
+				retry.MaxAttempts = 1
+				cfg := Config{Profile: "work", Org: "org", Namespace: "docs", Retry: &retry}
+				client := New(cfg)
+				err = callCredentialRoute(WithRequestID(context.Background(), "old-build-request"), client, route)
+				var failure *Error
+				if !errors.As(err, &failure) || failure.Code != "AUTH_UNAVAILABLE" ||
+					!failure.Retryable || failure.authTerminal || failure.RequestID != "old-build-request" {
+					t.Fatalf("previous build refusal: %v", err)
+				}
+				if exchanges.Load() != 1 || operations.Load() != 0 {
+					t.Fatalf("exchange=%d operation=%d", exchanges.Load(), operations.Load())
+				}
+				after, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var original, restored map[string]any
+				if json.Unmarshal(before, &original) != nil || json.Unmarshal(after, &restored) != nil ||
+					!reflect.DeepEqual(original, restored) {
+					t.Fatal("previous build refusal changed the saved session or other fields")
+				}
+				for _, later := range []*Client{New(cfg), client.WithRun("run-1"), client} {
+					if err := callCredentialRoute(context.Background(), later, route); err != nil {
+						t.Fatalf("later session-aware request: %v", err)
+					}
+				}
+				data, err := readCredentialFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				entry, _, err := data.entry("work")
+				if err != nil || entry.AccessToken != "new-access" ||
+					entry.RefreshToken != "new-refresh" || !entry.Marked ||
+					exchanges.Load() != 2 || operations.Load() != 3 {
+					t.Fatalf("entry=%+v exchanges=%d operations=%d error=%v", entry,
+						exchanges.Load(), operations.Load(), err)
+				}
+			})
+		}
+	}
+}
+
+func TestCredentialInvalidGrantRequiresKnownPreviousBuildToPreserve(t *testing.T) {
+	for _, test := range []struct {
+		name          string
+		known, marked bool
+	}{
+		{"unknown session", false, false},
+		{"marked refusal", true, true},
+		{"first marked refusal", false, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			header := make(http.Header)
+			if test.marked {
+				header.Set("Loom-Sessions", "1")
+			}
+			resp := &http.Response{StatusCode: 400, Header: header,
+				Body: io.NopCloser(strings.NewReader(`{"error":"invalid_grant"}`))}
+			_, _, err := (&storedSession{}).exchangeResponse(resp, sessionEntry{Marked: test.known})
+			var failure *Error
+			if !errors.As(err, &failure) || failure.Code != "AUTH_INVALID" || failure.Retryable ||
+				!failure.authForget || failure.authUnspent {
+				t.Fatalf("invalid grant=%v", err)
+			}
+		})
+	}
+}
 
 func TestCredentialRenewalIgnoresAPITimeout(t *testing.T) {
 	for _, phase := range []string{"discovery", "exchange", "cancel exchange"} {

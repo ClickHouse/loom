@@ -349,7 +349,6 @@ func TestCredentialExchangeFailuresAreTerminalAndPreserveFile(t *testing.T) {
 		{"null expiry", `{"access_token":"new","refresh_token":"new","expires_in":null}`, 200, true, false},
 		{"zero expiry", `{"access_token":"new","refresh_token":"new","expires_in":0}`, 200, true, false},
 		{"expired session", `{"error":"invalid_grant"}`, 400, true, true},
-		{"old build", `{"error":"invalid_grant"}`, 400, false, false},
 		{"lost response", "", 0, true, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
