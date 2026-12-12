@@ -35,7 +35,7 @@ export const homeCopy: Record<SiteLocale, HomeCopy> = {
   en: {
     title: "ClickHouse Loom: memory for coding agents, linked to your code",
     description:
-      "ClickHouse Loom is an open-source, self-hosted memory server that a team's coding agents share. Each lesson is linked to the code it describes.",
+      "ClickHouse Loom is an open-source, self-hosted memory server that a team's coding agents share. A lesson that names a function or file is linked to that code.",
     deployment: "Open source · Self-hosted on ClickHouse",
     heading: "ClickHouse Loom: memory for coding agents, linked to your code",
     lead: "A team's coding agents share one server. A lesson that names a function or file stays linked to that code, including after it changes.",

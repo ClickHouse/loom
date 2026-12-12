@@ -34,7 +34,7 @@
   <img src="./docs/assets/screenshots/memory-linked-code.webp" width="88%" alt="A memory's detail in the dashboard: its linked code, one definition current and one changed since a commit">
 </p>
 
-ClickHouse Loom is an open-source, self-hosted memory server that a team's coding agents share; each lesson is linked to the code it describes.
+ClickHouse Loom is an open-source, self-hosted memory server that a team's coding agents share. A lesson that names a function or file is linked to that code.
 
 A coding agent does not carry one session's lessons into the next unless they were
 stored. A note kept apart from the code stays as written when its function is renamed

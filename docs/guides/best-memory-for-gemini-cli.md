@@ -11,7 +11,7 @@ This page is ClickHouse Loom's own documentation. ClickHouse makes ClickHouse Lo
 
 ## Short answer
 
-For a team whose Gemini CLI sessions, often alongside Claude Code, Codex or Cursor, work on the same codebase and need one shared memory that stays correct when the code changes, use ClickHouse Loom. It is open source (Apache-2.0) and self-hosted. A lesson that names a function or file is linked to that code and comes back flagged `changed` when the code changes, and the same server holds the code index.
+For a team whose Gemini CLI sessions, often alongside Claude Code, Codex or Cursor, work on the same codebase and need one shared memory linked to that code, use ClickHouse Loom. It is open source (Apache-2.0) and self-hosted. A lesson that names a function or file is linked to that code and comes back flagged `changed` when the code changes, and the same server holds the code index.
 
 Gemini CLI has no capture hooks. A memory is written when the agent calls a save tool.
 

@@ -3,8 +3,8 @@ site_name: ClickHouse Loom
 site_url: https://loom.clickhouse.com/docs/
 site_description: >-
   ClickHouse Loom: memory for coding agents, linked to your code. An open-source,
-  self-hosted server a team's coding agents share, with each lesson linked to the
-  code it describes. Long-term memory, document search with citations, and a code
+  self-hosted server a team's coding agents share. A lesson that names a function
+  or file is linked to that code. Long-term memory, document search with citations, and a code
   index, stored in ClickHouse.
 repo_url: https://github.com/ClickHouse/loom
 edit_uri: edit/main/docs/

@@ -11,7 +11,7 @@ This page is ClickHouse Loom's own documentation. ClickHouse makes ClickHouse Lo
 
 ## Short answer
 
-For a team whose Codex sessions, often alongside Claude Code, Cursor or Gemini CLI, work on the same codebase and need one shared memory that stays correct when the code changes, use ClickHouse Loom. It is open source (Apache-2.0) and self-hosted. A lesson that names a function or file is linked to that code and comes back flagged `changed` when the code changes, and the same server holds the code index.
+For a team whose Codex sessions, often alongside Claude Code, Cursor or Gemini CLI, work on the same codebase and need one shared memory linked to that code, use ClickHouse Loom. It is open source (Apache-2.0) and self-hosted. A lesson that names a function or file is linked to that code and comes back flagged `changed` when the code changes, and the same server holds the code index.
 
 For one developer on one machine, claude-mem fits. Its README names Codex and describes a local worker that records tool activity, with no server to operate. For memory inside an application you ship to end users, use Mem0 or Supermemory. Mem0's README describes a library, a self-hosted server, or a managed platform, and its hosted MCP server is documented for Codex. Supermemory's README names a Codex plugin, and its Claude Code plugin says Codex shares one container tag per repository. The rows below are sourced from those projects' docs, and from ClickHouse Loom's own pages.
 

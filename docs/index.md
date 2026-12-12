@@ -8,7 +8,7 @@ pagination: false
 
 # ClickHouse Loom: memory for coding agents, linked to your code
 
-ClickHouse Loom is an open-source, self-hosted memory server that a team's coding agents share. Each lesson is linked to the code it describes. Set up the server and connect agents to shared memory, cited documents, and indexed code.
+ClickHouse Loom is an open-source, self-hosted memory server that a team's coding agents share. A lesson that names a function or file is linked to that code. Set up the server and connect agents to shared memory, cited documents, and indexed code.
 
 [Install Loom](getting-started/quickstart.md)
 [Try the playground](https://loom.clickhouse.com/playground/source-change)
