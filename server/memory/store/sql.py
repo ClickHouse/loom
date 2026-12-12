@@ -23,10 +23,11 @@ def _served_value(text: str) -> str:
 
 SERVED_VALUE = _served_value("value")
 # The file projection also names its display column `value`; the served-value
-# expression reads the stored bytes and keeps the value_json fallback, so the
-# classifier sees the complete persisted object of an import whose object lives
-# beside a scalar value.
-_PROCEDURE_BODY = SERVED_VALUE
+# expression reads the stored bytes through its qualified reference (an earlier
+# `AS value` alias in the same projection would otherwise shadow the column) and
+# keeps the value_json fallback, so the classifier sees the complete persisted
+# object of an import whose object lives beside a scalar value.
+_PROCEDURE_BODY = _served_value("memory.value")
 
 
 # Preserve short scalar values for the classifier without transferring arbitrary JSON.

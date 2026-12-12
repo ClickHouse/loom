@@ -107,7 +107,7 @@ async def promote_candidate(
     if plan.write_needed(head, shared_value, value, now=naive_utc_now()):
         uncertain(True)
         try:
-            await handle_memory_set(
+            out = await handle_memory_set(
                 MemorySetInput(
                     org=org,
                     namespace=namespace,
@@ -131,10 +131,20 @@ async def promote_candidate(
         uncertain(False)
         # The token the row now serves is the rendering the shared layer will verify
         # against (the same one a read of the written row returns), not a hash of the
-        # proposed object: under `projection` a dotted key renders nested.
+        # proposed object: under `projection` a dotted key renders nested. The approval
+        # binds that rendering of the revision this write stored: a later revision
+        # arriving before the read would otherwise bind its hash to this draft.
         source = await memory_repo.get_by_key(
             identity, key, scope=WHOLE_NAMESPACE, fresh=True, strong=True
         )
+        if (
+            source is not None
+            and out.memory_id
+            and (source.memory_id != out.memory_id or source.version != out.version)
+        ):
+            raise PreconditionFailedError(
+                "the definition changed while its review ran; the approval was not bound"
+            )
     else:
         source = head
     uncertain(True)
