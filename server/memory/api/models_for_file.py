@@ -42,9 +42,9 @@ are marked `binding`, to be left in.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
 
 from server.memory.api.models_crud import CodeLink
 from server.memory.domain.code_change import CodeState
@@ -147,6 +147,17 @@ class _MemoryForFilePrintedRow(BaseModel):
 
 
 class MemoryForFileOutput(BaseModel):
+    @model_serializer(mode="wrap")
+    def _omit_zero_instruction_drops(
+        self, handler: SerializerFunctionWrapHandler
+    ) -> dict[str, Any]:
+        # A request that names no repository, or whose repository's instruction files
+        # carry none of these rows, pays no tokens for the count.
+        data: dict[str, Any] = handler(self)
+        if not self.in_instruction_file_dropped:
+            data.pop("in_instruction_file_dropped", None)
+        return data
+
     # The path matched, normalised to repo-relative form.
     path: str
     # Number of `hits` returned (after the `top_k` cut, with the taken-up rows).
@@ -182,6 +193,10 @@ class MemoryForFileOutput(BaseModel):
     # read (rewritten, retired, deleted, redacted or expired since): dropped with no
     # refill, so a short answer says why. 0 with ClickHouse as the only authority.
     stale_dropped: int = 0
+    # Rows left out because an instruction file of the request's repository (the
+    # `X-Loom-Repo` header) already carries them, at their current text, in a file the
+    # request's client loads. Absent when 0.
+    in_instruction_file_dropped: int = 0
     # The memory namespaces the caller took up that `include_taken_up` left unread: the
     # read stops at three.
     namespaces_skipped: list[str] = Field(default_factory=list)

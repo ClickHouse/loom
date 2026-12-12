@@ -48,6 +48,7 @@ from server.core.errors import (
     unverified_class,
 )
 from server.core.naming import present
+from server.memory.domain.request_repo import set_request_client, set_request_repo
 from server.observability import capture_consent, genai, invocation, otel
 from server.observability.consumer import (
     bind_current_consumer,
@@ -630,6 +631,10 @@ async def _bind_context_and_policy(
     from server.observability.run_context import set_ledger_run
 
     set_ledger_run(request.headers.get("X-Loom-Run-Id") or "")
+    # The coding-agent plugins name the checkout's repository and their client: a memory
+    # the repository's instruction file already carries for that client is not served.
+    set_request_repo(request.headers.get("X-Loom-Repo"))
+    set_request_client(request.headers.get("X-Loom-Client"))
 
     # Read scope first: a body naming another user than the token's pin is refused
     # before any rule is evaluated for that user, and the policy sees the pinned input.
