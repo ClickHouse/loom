@@ -429,7 +429,8 @@ source (a path, document id or URL). The values are in
 its `valid_to`. `memory.get` and `memory.list` still return it. Extraction fills
 `valid_at` for past-tense state changes; most writers leave it unset.
 
-`memory.timeline` orders by `coalesce(valid_at, created_at)`. `memory.get`,
+`memory.timeline` orders by `coalesce(valid_at, created_at)`, or by `valid_to` for a row
+with no `valid_at` that ended before it was written. `memory.get`,
 `memory.get_by_id`, `memory.bulk_get`, `memory.list`, `memory.search`, `search.query` and
 `memory.ask` answer `as_of` (what held on that date) and `known_as_of` (what was
 recorded by then) from the version history, with what the answer covers

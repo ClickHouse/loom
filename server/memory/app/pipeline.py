@@ -12,6 +12,7 @@ import asyncio
 import logging
 import time
 from collections import Counter
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from server.core.datetimes import parse_iso_dt
@@ -53,6 +54,7 @@ from server.memory.domain.forget_requests import (
     replacement_facts,
 )
 from server.memory.domain.ownership import ownership_of, user_names_in
+from server.memory.domain.past_time import start_before_end
 from server.memory.domain.premise_facts import premise_facts_from_messages
 from server.memory.domain.recall_echoes import key_tokens, recall_echoes
 from server.observability import degradations
@@ -1305,6 +1307,23 @@ async def _adopt(
     return unadopted
 
 
+def _stand_in_start(
+    fact: dict[str, Any], state: WorkflowState, end: datetime | None
+) -> datetime | None:
+    """The start of a fact the extractor gave none: the call's `valid_at`, else (with an
+    observation date) the fact's `temporal_anchor` when it is not in the future, since a
+    plan holds from when it was stated, else the observation date. The first of them
+    before the end the text gave: all fall on or after it for a fact that ended before
+    it was said. A foresight end, set later, is not tested: "until tonight" ends at
+    midnight of the day it was said."""
+    fallbacks = [state.valid_at]
+    obs_dt = parse_iso_dt(state.observation_date)
+    if obs_dt is not None:
+        anchor_dt = parse_iso_dt(fact.get("temporal_anchor"))
+        fallbacks.append(anchor_dt if anchor_dt is not None and anchor_dt <= obs_dt else obs_dt)
+    return next((f for f in fallbacks if start_before_end(f, end) is not None), None)
+
+
 async def _step_bulk_write(
     state: WorkflowState,
     config: dict[str, Any],
@@ -1404,19 +1423,10 @@ async def _step_bulk_write(
             trace = f"{trace}|prompt={prompt_version}"
         if verdict in ("UNCERTAIN", "CORRECT"):
             trace = f"{trace}|verdict={verdict.lower()}"
-        # valid_at precedence: extractor value, then per-call default, then
-        # the fact's own temporal_anchor (only if non-future — a fact about a
-        # plan is true from when it was stated, not the planned date), then
-        # observation_date. All NULL only when no observation_date was given.
-        fact_valid_at = parse_iso_dt(fact.get("valid_at")) or state.valid_at
-        if fact_valid_at is None:
-            obs_dt = parse_iso_dt(state.observation_date)
-            if obs_dt is not None:
-                anchor_dt = parse_iso_dt(fact.get("temporal_anchor"))
-                fact_valid_at = (
-                    anchor_dt if anchor_dt is not None and anchor_dt <= obs_dt else obs_dt
-                )
         fact_valid_to = parse_iso_dt(fact.get("valid_to"))
+        fact_valid_at = parse_iso_dt(fact.get("valid_at")) or _stand_in_start(
+            fact, state, fact_valid_to
+        )
         # Ownership: a fact about someone other than the user
         # carries `about:other`, so the profile fold leaves it out and the
         # reader sees whose preference it is.
