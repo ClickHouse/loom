@@ -165,8 +165,10 @@ async def search(q: SessionQuery) -> SessionPage:
         )
         if meaning_wanted and q.phrase is not None:
             # The meaning leg reads only the recorded turns that hold the phrase, in their
-            # namespace.
-            words = await _words(q, turns, reach, window)
+            # namespace. In semantic mode the words leg only finds those turns, so it reads
+            # the conversations alone: kept turns would take places in its window.
+            words_q = replace(q, sources=("conversation",)) if q.mode == "semantic" else q
+            words = await _words(words_q, turns, reach, window)
             keys: dict[str, list[tuple[str, str]]] = {}
             for h in words.hits:
                 if h.source == "conversation":

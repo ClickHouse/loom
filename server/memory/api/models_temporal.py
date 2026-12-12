@@ -494,7 +494,8 @@ class MemoryRecallInput(_Identity):
     the messages `memory.set_from_messages` extracted from — by text and by
     time. This is the read for what the extractor did not keep as a fact:
     the exact wording, the date a statement was made, a detail that became
-    no memory. `memory.search` ranks facts; this returns turns.
+    no memory. `memory.search` ranks facts; this returns turns: the user and
+    assistant messages, never a kept document or other evidence row.
 
     At least one of `query` (with a non-stop-word token), `since`/`until`,
     or `thread` is required so the read is scoped. `match="all"` requires
@@ -509,6 +510,8 @@ class MemoryRecallInput(_Identity):
     page exists.
     """
 
+    # `*` or `-` reads every agent the caller may read; any other value, that agent's turns.
+    agent: str
     # Text to match in turns: lowercased tokens of 3+ characters, stop words dropped,
     # at most 32 kept; empty reads by time window or thread alone.
     query: str = Field(default="", max_length=2000)
@@ -519,7 +522,7 @@ class MemoryRecallInput(_Identity):
     # Restrict to one conversation (the session_id the turns were ingested
     # under). Distinct from the identity `session_id`, which read scope binds.
     thread: str = Field(default="", max_length=200)
-    # Only turns of this speaker role; empty returns turns of every role.
+    # Only turns of this speaker (user or assistant); empty returns both.
     role: Literal["", "user", "assistant"] = ""
     # `all`: a turn must carry every query token; `any`: at least one of them.
     match: Literal["all", "any"] = "all"

@@ -342,6 +342,22 @@ async def test_a_phrase_bounds_the_meaning_leg_to_each_namespaces_own_turns(
     assert world.vector_namespaces == ["ns"] and world.vector_keys == [[("t1", "m1")]]
 
 
+async def test_in_semantic_mode_kept_turns_holding_the_phrase_crowd_out_no_recorded_one(
+    world: World,
+) -> None:
+    window = ss.leg_window(1)
+    # more kept turns than the words leg ranks, each holding the phrase twice and newer
+    world.evidence = [
+        ("ns", f"s{i}", "user", 10 + i, "connection reset, connection reset") for i in range(window)
+    ]
+    world.turns = [("ns", "t1", "m1", "user", 1, "connection reset by peer")]
+    world.stats = _stats(100, peer=1, connection=window + 1, reset=window + 1)
+    world.semantic = [("t1", "m1", 0.1)]
+    page = await ss.search(_q("peer", phrase="connection reset", mode="semantic", top_k=1))
+    assert world.ranked_evidence == [] and world.vector_keys == [[("t1", "m1")]]
+    assert [(h.session_id, h.match) for h in page.hits] == [("t1", "semantic")]
+
+
 async def test_a_phrase_no_turn_holds_skips_the_meaning_leg(world: World) -> None:
     world.semantic = [("t1", "m1", 0.1)]
     world.turns = [("ns", "t1", "m1", "user", 1, "other words")]

@@ -20,6 +20,9 @@ export interface ConversationHit {
   ref?: string; // session:<id>#<n>
   title?: string;
   by?: string; // who said it, when not the caller
+  // "evidence": a turn kept for memories from a session that was not recorded, so it has
+  // no thread to open. Absent from a previous build's answer during a rolling upgrade.
+  source?: "conversation" | "evidence";
 }
 
 export type SearchScope = "this" | "all_mine";

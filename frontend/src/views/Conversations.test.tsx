@@ -227,6 +227,32 @@ describe("Conversations: answers follow the current thread and namespace", () =>
     expect(screen.getByText("Title A")).toBeInTheDocument();
   });
 
+  // Fails when a kept turn opens the replay: its session has no thread, so the replay would
+  // say it was deleted.
+  it("shows a kept turn's hit in place and opens no replay for it", async () => {
+    listConversationThreads.mockResolvedValue({ threads: [] });
+    getNamespace.mockResolvedValue({ conversation_logging_enabled: false });
+    searchConversations.mockResolvedValueOnce({
+      hits: [{ ...hit("session-k", "the retry budget lives in settings"), source: "evidence" }],
+    });
+    listMemories.mockResolvedValue(noMemories);
+
+    render(<Conversations />);
+    const box = screen.getByLabelText("Search conversation transcripts");
+    fireEvent.change(box, { target: { value: "retry" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(await screen.findByText("Kept for memories; this session was not recorded.")).toBeInTheDocument();
+    // The row's name (the user's turn) and its line: neither is a button.
+    const shown = screen.getAllByText((_, el) => el?.textContent === "the retry budget lives in settings");
+    expect(shown).toHaveLength(2);
+    for (const el of shown) {
+      expect(el.closest("button")).toBeNull();
+      fireEvent.click(el);
+    }
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(getConversationThread).not.toHaveBeenCalled();
+  });
+
   it("opens a hit from another namespace in that namespace", async () => {
     listConversationThreads.mockResolvedValue({ threads: [] });
     getNamespace.mockResolvedValue({ conversation_logging_enabled: true });

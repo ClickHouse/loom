@@ -39,7 +39,7 @@ CONVERSATIONS_HEADER = (
     '"session:ID#N", "window": 3}}. No said= means the session\'s user wrote it; no by= '
     "means the session is yours."
 )
-# The empty answers whose cause is the caller's writer list (`reach_note`).
+# The empty answers whose cause is the caller's writer list.
 MINE_NOTE = "Only your own sessions are searched in {ns} (its recording is off)."
 TOKEN_NOTE = (
     "Only this token's sessions are searched in {ns}: it writes as itself. "
@@ -271,9 +271,3 @@ def fit_lines(header: str, lines: Sequence[str], char_budget: int) -> tuple[str,
             break
         text, kept = longer, kept + 1
     return (text, kept) if kept else ("", 0)
-
-
-def reach_note(note: str) -> bool:
-    """Whether an empty answer's note says the caller's writer list limited it
-    (`MINE_NOTE` or `TOKEN_NOTE`): a caller that prints only those reads it."""
-    return note.startswith((MINE_NOTE.split("{ns}")[0], TOKEN_NOTE.split("{ns}")[0]))

@@ -467,7 +467,8 @@ class ConversationSearchInput(BaseModel):
 class _ConversationHit(BaseModel):
     # session:<id>#<n>: the session and the turn's place in it, to read around the turn.
     ref: str
-    # The session id: the conversation's thread.
+    # The session id: the conversation's thread for a conversation hit, the kept turn's
+    # session for an evidence hit (no thread to open; see source).
     thread_id: str
     msg_id: str = ""
     # Who spoke the turn.

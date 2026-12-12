@@ -231,8 +231,10 @@ session: among its recorded turns, or among its kept turns by the first copy kep
 when it is not the caller), `match`, and an excerpt of
 `LOOM_CONVERSATION_SEARCH_EXCERPT_CHARS` characters (200 by default) centred on the first
 match. `namespace` is set only on a hit outside the addressed namespace. No hit returns
-text that reads as high: each turn is checked whole. Read the turn with
-`conversation.get` or `conversation.list`.
+text that reads as high: each turn is checked whole. Read a recorded turn with
+`conversation.get` or `conversation.list`. A kept turn (`source: "evidence"`) belongs to no
+recorded thread: the dashboard's Conversations page shows its excerpt in place and opens no
+replay for it.
 
 The word statistics come from `loom.session_term_freq`, which views fill as turns are
 written: per namespace and month, the number of turns holding each term (keyed by the

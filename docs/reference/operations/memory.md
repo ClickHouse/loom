@@ -1964,7 +1964,7 @@ Search the raw conversation turns behind this namespace's memories — the messa
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `agent` | `str` | required | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
+| `agent` | `str` | required | `*` or `-` reads every agent the caller may read; any other value, that agent's turns. |
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
@@ -1972,7 +1972,7 @@ Search the raw conversation turns behind this namespace's memories — the messa
 | `since` | `datetime \| None` | `None` | Inclusive lower bound on the turn's observed time; `None` = unbounded. |
 | `until` | `datetime \| None` | `None` | Inclusive upper bound on the turn's observed time; `None` = unbounded. |
 | `thread` | `str` | `''` | Restrict to one conversation (the session_id the turns were ingested under). |
-| `role` | `Literal['', 'user', 'assistant']` | `''` | Only turns of this speaker role; empty returns turns of every role. |
+| `role` | `Literal['', 'user', 'assistant']` | `''` | Only turns of this speaker (user or assistant); empty returns both. |
 | `match` | `Literal['all', 'any']` | `'all'` | `all`: a turn must carry every query token; `any`: at least one of them. |
 | `order` | `Literal['auto', 'recent', 'relevance']` | `'auto'` | `recent` = newest first, `relevance` = best BM25 score first, `auto` = relevance with a query, else recent. |
 | `top_k` | `int` | `20` | At most this many turns per page. |

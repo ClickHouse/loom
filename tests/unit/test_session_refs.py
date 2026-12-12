@@ -22,7 +22,6 @@ from server.knowledge.domain.session_refs import (
     format_ref,
     parse_ref,
     phrase_pattern,
-    reach_note,
     rrf,
     turn_line,
 )
@@ -176,16 +175,3 @@ HISTORY_CUE_RE = (
 def test_the_history_cue_words_are_the_cues_indexed_words() -> None:
     words = re.findall(r"[a-z]+", HISTORY_CUE_RE.replace(r"\b", " ").replace("?:", ""))
     assert HISTORY_CUE_WORDS == {w for w in words if len(w.encode()) >= 3}
-
-
-def test_reach_note_reads_only_the_writer_list_sentences() -> None:
-    from server.knowledge.app import session_search as ss
-
-    assert reach_note(ss.MINE_NOTE.format(ns="team")) and reach_note(ss.TOKEN_NOTE.format(ns="me"))
-    others = [
-        ss.SEMANTIC_NOTE,
-        ss.NOTHING_KEPT_NOTE,
-        ss.NOTHING_KEPT_WORKER_OFF_NOTE,
-        ss.NO_MATCH_NOTE,
-    ]
-    assert not any(reach_note(note.format(ns="team")) for note in others)

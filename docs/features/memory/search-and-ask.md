@@ -593,7 +593,8 @@ read. It needs a `query` with a word of 3 or more characters (stop words do not 
 default) or any. `order="relevance"` ranks by Okapi BM25 with the evidence's word
 statistics and pages by `offset`; `order="recent"` lists newest first and pages by
 `cursor`. A turn several extraction windows kept is one row, and `total_matched` counts it
-once. It reads inside the caller's [session reach](../conversations-and-sessions.md#searching-past-sessions)
+once. `agent` `*` or `-` reads every author; any other value narrows to that one. It reads
+inside the caller's [session reach](../conversations-and-sessions.md#searching-past-sessions)
 and the namespace's retention window, like session search, of which it is the evidence
 leg.
 
