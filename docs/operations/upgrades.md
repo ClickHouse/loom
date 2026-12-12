@@ -210,7 +210,7 @@ far it has got, and `is_done` is 1 once it has run.
 
 ## The spelling roll-up
 
-Migration 199 adds `loom.memory_spelling_freq`, the spelling counts a whole-namespace
+Migration 203 adds `loom.memory_spelling_freq`, the spelling counts a whole-namespace
 `memory.search` reads for its query spelling, and its refresh view. The view's first pass, a
 minute after the migration, folds every served row `memory_embeddings` already holds: it
 reads `content_excerpt` of each row once, and later passes read only the rows written since.

@@ -4227,7 +4227,7 @@ full stop covers it.
      does not check this rule.
 
 216. **The spelling roll-up** (`loom.memory_spelling_freq`, migration
-     `199_memory_spelling_freq.sql`): N-1 neither reads nor writes it, and its refresh view
+     `203_memory_spelling_freq.sql`): N-1 neither reads nor writes it, and its refresh view
      folds the rows either build writes. A search N-1 serves keeps its own spelling lookup.
      An erasure N-1 runs has no step for the roll-up and its census does not count it, so a
      namespace erasure leaves the namespace's spelling counts and a user erasure leaves the

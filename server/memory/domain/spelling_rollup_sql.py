@@ -2,7 +2,7 @@
 lookup reads, as SQL. Pure.
 
 The roll-up counts, per (org, namespace, lowercase word, spelling), the identities of
-the served rows that write that spelling. Its refresh view (migration 199) folds new
+the served rows that write that spelling. Its refresh view (migration 203) folds new
 rows once a minute; the late-row fold and the rebuilds run the same SELECT under
 `FINAL` through `fold_sql`, a rebuild one range of a namespace's sort key at a time.
 """

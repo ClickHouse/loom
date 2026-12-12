@@ -21910,7 +21910,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "Skip memory excerpts",
+       "help": "Skip memory excerpts (their BM25 statistics and spelling counts)",
        "metavar": null
       },
       {
@@ -24001,7 +24001,7 @@
     },
     {
      "dest": "lexical-stats-rebuild",
-     "help": "Recompute BM25 document frequency for a namespace from its live rows (the term-frequency views only see inserts; supersession and tombstones leave stale vocabulary behind), or fill the session statistics of every namespace with --backfill.",
+     "help": "Recompute BM25 document frequency and the spelling counts for a namespace from its live rows (the views that fold them only see inserts; supersession and tombstones leave stale vocabulary behind), or fill the session statistics of every namespace with --backfill.",
      "metavar": "lexical-stats-rebuild"
     },
     {

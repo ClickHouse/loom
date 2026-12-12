@@ -686,7 +686,7 @@ _NEWEST_SEARCH_VERSION = (
     "SELECT max(version) AS v FROM loom.memory_embeddings WHERE org = {org:String} AND " + NS_IN
 )
 # How long a step waits for the spelling refresh to fold past the erased rows, starting
-# a pass each second: two of the view's one-minute periods (migration 199), so a
+# a pass each second: two of the view's one-minute periods (migration 203), so a
 # scheduled pass also runs within it.
 _SPELLING_FOLD_WAIT_S = 120.0  # not a setting: follows the view's schedule
 

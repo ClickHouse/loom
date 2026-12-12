@@ -108,7 +108,7 @@ REVIEWED_REPLACES = {
 }
 # A column drop no release can read, by migration file, with the reason.
 REVIEWED_COLUMN_DROPS = {
-    "199_memory_spelling_freq.sql": "content_excerpt_cased and content_excerpt_plain, "
+    "203_memory_spelling_freq.sql": "content_excerpt_cased and content_excerpt_plain, "
     "MATERIALIZED columns migration 185 added and no release carries: the last release never "
     "names them, so it serves beside this one",
 }
