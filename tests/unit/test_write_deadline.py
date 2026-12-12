@@ -520,13 +520,13 @@ async def test_a_purge_registered_after_retiring_a_repository_survives_the_deadl
     clock: ManualClock, erasures: dict[str, list[Any]]
 ) -> None:
     """code.repo.remove has retired the repository, so a retry could not start the purge:
-    the registration is not refused. The saga it spawns is held to the deadline and left to
-    the recovery worker at once."""
+    the registration is not refused. The saga it spawns is held to the deadline, so it does
+    not start and is left to the recovery worker."""
     _past(clock)
     erasure_id = await saga.run_erasure_detached(_erasure())
     (task,) = [t for t in saga._DETACHED if t.get_name() == f"erasure-{erasure_id[:8]}"]
     assert await task is True
-    assert erasures == {"checkpoints": ["in_progress"], "steps": ["started", "stopped"]}
+    assert erasures == {"checkpoints": ["in_progress"], "steps": []}
     with pytest.raises(RequestDeadlineError):  # the lift ends with the registration
         write_deadline.check("a write")
 

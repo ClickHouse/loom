@@ -12,6 +12,7 @@ Plane restart mid-Saga doesn't leave a half-erased user.
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
 import time
@@ -438,11 +439,13 @@ async def run_saga(
 
     A saga a call runs, in its handler or in a task it spawned, is stopped
     `HANDOFF_BEFORE_DEADLINE_S` before the call's write deadline (`write_deadline`), as a
-    recovery pass is at its own deadline, and answers `in_progress`: erasure_recovery
-    resumes its row from the last checkpoint once the row is stale. So its writes end
-    with the call's. A worker pass and a CLI command have no such deadline.
+    recovery pass is at its own deadline, or not started past that point, and answers
+    `in_progress`: erasure_recovery resumes its row from the last checkpoint once the row
+    is stale. So its writes end with the call's. A worker pass and a CLI command have no
+    such deadline.
     """
-    run = _run_saga(
+    run = functools.partial(
+        _run_saga,
         input=input,
         row=row,
         erasure_id=erasure_id,
@@ -452,14 +455,15 @@ async def run_saga(
     )
     left = write_deadline.left_s()
     if left is None:
-        return await run
-    stop = asyncio.timeout(left - HANDOFF_BEFORE_DEADLINE_S)
-    try:
-        async with stop:
-            return await run
-    except TimeoutError:
-        if not stop.expired():
-            raise  # the saga's own, not the hand-off
+        return await run()
+    if left > HANDOFF_BEFORE_DEADLINE_S:  # else it does not start
+        stop = asyncio.timeout(left - HANDOFF_BEFORE_DEADLINE_S)
+        try:
+            async with stop:
+                return await run()
+        except TimeoutError:
+            if not stop.expired():
+                raise  # the saga's own, not the hand-off
     log.warning(
         "erasure %s: stopped before its call's write deadline; left to recovery", erasure_id
     )
