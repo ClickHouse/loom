@@ -640,6 +640,18 @@ def _support_sql(test: str = "WHERE held") -> str:
     return support_sql(hub, ["src", "dst"]) + f" SELECT entity_a, entity_b FROM backed {test}"
 
 
+async def _rows_read(ch: Any, tag: str) -> int:
+    """`read_rows` of the statement sent under `tag`, from `system.query_log`."""
+    await ch.execute("SYSTEM FLUSH LOGS query_log")
+    (row,) = await ch.query_all(
+        "SELECT max(read_rows) AS read_rows FROM system.query_log"
+        " WHERE position(log_comment, {tag:String}) > 0 AND type = 'QueryFinish'"
+        " AND event_time > now() - INTERVAL 10 MINUTE",
+        params={"tag": tag},
+    )
+    return int(row["read_rows"])
+
+
 async def _support_read(ch: Any, org: str, namespace: str) -> tuple[int, int]:
     """One read of the pairs of `alice` and the hub's spokes that are supported: the
     rows it read, from `system.query_log`, and the pairs it kept."""
@@ -650,14 +662,7 @@ async def _support_read(ch: Any, org: str, namespace: str) -> tuple[int, int]:
         kept = await ch.query_all(
             _support_sql(), params={"org": org, "ns": namespace, "spokes": _SPOKES}
         )
-    await ch.execute("SYSTEM FLUSH LOGS query_log")
-    (row,) = await ch.query_all(
-        "SELECT max(read_rows) AS read_rows FROM system.query_log"
-        " WHERE position(log_comment, {tag:String}) > 0 AND type = 'QueryFinish'"
-        " AND event_time > now() - INTERVAL 10 MINUTE",
-        params={"tag": tag},
-    )
-    return int(row["read_rows"]), len(kept)
+    return await _rows_read(ch, tag), len(kept)
 
 
 # The entities the hub `alice` is paired with, one row each.
@@ -1202,13 +1207,6 @@ async def test_a_hop_from_a_hub_tests_no_more_rows_as_the_hub_gains_pairs(org, c
         with query_tag(tag):
             kept = await ch.query_all(sql, params=scope | {"top_k_per_hop": 20, "spokes": spokes})
         assert [(row["dst"], row["short"]) for row in kept] == [(spoke, 0) for spoke in spokes[:20]]
-        await ch.execute("SYSTEM FLUSH LOGS query_log")
-        (row,) = await ch.query_all(
-            "SELECT max(read_rows) AS read_rows FROM system.query_log"
-            " WHERE position(log_comment, {tag:String}) > 0 AND type = 'QueryFinish'"
-            " AND event_time > now() - INTERVAL 10 MINUTE",
-            params={"tag": tag},
-        )
-        read[namespace] = int(row["read_rows"])
+        read[namespace] = await _rows_read(ch, tag)
     # One index granule is the least a read can read; the bar is twice the small read.
     assert read["many"] <= 2 * max(read["few"], 8192), read

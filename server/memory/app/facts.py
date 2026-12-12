@@ -497,7 +497,8 @@ async def handle_facts_traverse(input: FactsTraverseInput) -> FactsTraverseOutpu
 
 
 async def _handle_facts_traverse_uncached(input: FactsTraverseInput) -> FactsTraverseOutput:
-    """N-hop entity graph walk, one bounded ClickHouse query per hop.
+    """N-hop entity graph walk, one bounded ClickHouse query per hop; a hop under the
+    support test whose window cannot answer is read a second time (`_supported_rows`).
 
     The walk trims BEFORE it expands. Each hop sends the current frontier (at most
     `top_k_per_hop` entities per parent of the previous hop) as an IN list, aggregates the

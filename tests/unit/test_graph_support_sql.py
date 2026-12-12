@@ -238,12 +238,11 @@ def _window(rank: str) -> str:
 def _kept(columns: str, test: str, needs: str = KEEPS) -> str:
     """What a windowed read keeps of the pairs it tested, and when a parent is short."""
     return (
-        f"SELECT {columns}, short FROM ( SELECT *, countIf(ok) OVER ( PARTITION BY src"
-        " ORDER BY rn ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW ) AS place,"
+        f"SELECT {columns}, short FROM ( SELECT *,"
         " countIf(ok) OVER (PARTITION BY src) AS held_pairs,"
         f" more AND held_pairs < {needs} AS short"
         f" FROM (SELECT *, {test} AS ok FROM reached) )"
-        f" WHERE (ok AND place <= {KEEPS}) OR (short AND rn = 1) ORDER BY src, rn"
+        f" WHERE ok OR (short AND rn = 1) ORDER BY src, rn LIMIT {KEEPS} BY src"
     )
 
 
@@ -276,7 +275,7 @@ def test_a_windowed_hop_tests_only_the_first_candidates_of_each_parent() -> None
         assert "loom.entity_edges" not in rest and "loom.entity_degree" not in rest
         assert "IN (SELECT least(src, dst), greatest(src, dst) FROM reached)" in rest
         assert rest.endswith(_kept(f"{HOP_COLUMNS}{degree}", HELD))
-        assert "LIMIT" not in hop
+        assert hop.count("LIMIT") == 1  # the top-K of each parent, after the test
 
 
 def test_a_windowed_read_is_short_by_the_pairs_of_its_window_not_by_the_rows_it_keeps() -> None:
@@ -292,7 +291,8 @@ def test_a_windowed_read_is_short_by_the_pairs_of_its_window_not_by_the_rows_it_
         # Counted over every pair of the window, before the rows are cut to the top-K.
         assert "countIf(ok) OVER (PARTITION BY src) AS held_pairs" in inner
         assert f"more AND held_pairs < {KEEPS} AS short" in inner
-        assert outer == f"WHERE (ok AND place <= {KEEPS}) OR (short AND rn = 1) ORDER BY src, rn"
+        # A short parent's first candidate sorts first, so the top-K keeps it.
+        assert outer == f"WHERE ok OR (short AND rn = 1) ORDER BY src, rn LIMIT {KEEPS} BY src"
 
 
 def test_a_windowed_past_time_hop_carries_the_counts_its_test_asks() -> None:

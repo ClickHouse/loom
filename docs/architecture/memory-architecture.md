@@ -926,10 +926,11 @@ answer of the test on every pair whenever a parent has no pair past its window o
 set, counted over the parent's window and not over the rows it keeps, and the handler
 makes the read again with the statement that tests every pair before the rank
 (`facts._supported_rows`). A path frontier also reports whether it trimmed a parent, so
-it is short unless one holder more than it keeps lies inside the window. The second
-reads are counted in `loom.memory.graph.support_rereads` by operation. They need most
-of a parent's strongest pairs to belong to rows that are gone, so the links and rows a
-hop reads are bounded by the window and not by the pairs of the entity it starts from.
+a parent with pairs past its window is short there unless one holder more than the
+frontier keeps lies inside it. The second reads are counted in
+`loom.memory.graph.support_rereads` by operation. They need most of a parent's strongest
+pairs to belong to rows that are gone; without one, the links and rows a hop reads are
+bounded by the window and not by the pairs of the entity it starts from.
 
 So a delete, an expiry at the second it passes, a rejection, a supersession and an ended
 validity stop a row's pairs with the statements those writes already issue, a pair

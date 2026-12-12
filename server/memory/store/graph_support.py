@@ -152,15 +152,13 @@ def kept_sql(columns: Sequence[str], *, past: bool, spare: int = 0) -> str:
     SELECT {", ".join(columns)}, short
     FROM (
         SELECT *,
-               countIf(ok) OVER (
-                   PARTITION BY src ORDER BY rn ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
-               ) AS place,
                countIf(ok) OVER (PARTITION BY src) AS held_pairs,
                more AND held_pairs < {needs} AS short
         FROM (SELECT *, {followed_sql(past=past)} AS ok FROM reached)
     )
-    WHERE (ok AND place <= {keeps}) OR (short AND rn = 1)
+    WHERE ok OR (short AND rn = 1)
     ORDER BY src, rn
+    LIMIT {keeps} BY src
     """
 
 
