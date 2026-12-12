@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import inspect
 import json
 import re
+from typing import Any
+
+import pytest
 
 from server.memory.api.models_loom_search import SearchOutput
 from server.memory.domain.use_guidance import guidance_for_row
@@ -244,6 +248,53 @@ def test_both_return_sites_go_through_the_trim() -> None:
         r"lean_search_result\(\s*payload,\s*arguments,\s*namespace,\s*why_note,?\s*\)",
         inspect.getsource(mcp_tools),
     )
+
+
+def test_a_by_name_search_that_found_nothing_keeps_its_request_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a `memory.search` or `knowledge.search` result that found nothing usable
+    lacks the call's request id in its text or its structure, or a result with hits
+    carries one."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import gates, post_rows
+
+    async def no_rows(op: Any, **kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(post_rows, "post_handler_rows", no_rows)
+
+    def served(op_name: str, result: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+        op = OPERATIONS_BY_NAME[op_name]
+        arguments = {"org": "acme", "namespace": "team", "query": "freeze"}
+        target = gates.authz_target(op, org="acme", namespace="team", auth=None)
+        call = mcp_call._AdmittedCall(
+            1, op, op.input_model(**arguments), arguments, None, "req-1", "", "team", "acme", target
+        )
+        reply = asyncio.run(mcp_outcome._success_response(call, result, 0, (None, None), None))
+        answer = reply["result"]
+        return json.loads(answer["content"][0]["text"]), answer["structuredContent"]
+
+    hit = {"memory_key": "k", "content_excerpt": "text", "rank_score": 0.9}
+    usable = {"results": [hit], "abstain": False, "retrieval_risk": "low", "embedding_model": "m"}
+    passage = {"source_uri": "loom://runbooks/freeze", "content": "text"}
+    nothing = [
+        ("memory.search", {**usable, "results": []}),
+        ("memory.search", {**usable, "abstain": True, "retrieval_risk": "abstain"}),
+        ("memory.search", {**usable, "retrieval_risk": "high"}),
+        ("memory.search", {**usable, "degraded": ["rerank: input_order_kept (ReadTimeout)"]}),
+        ("knowledge.search", {"results": [], "embedding_model": "m"}),
+    ]
+    for op_name, result in nothing:
+        text, structured = served(op_name, result)
+        assert text["request_id"] == structured["request_id"] == "req-1", (op_name, result)
+    for op_name, result in (
+        ("memory.search", usable),
+        ("knowledge.search", {"results": [passage], "embedding_model": "m"}),
+    ):
+        text, structured = served(op_name, result)
+        assert "request_id" not in text and "request_id" not in structured, op_name
+        assert text == structured
 
 
 def test_a_definition_never_carries_the_compiler_tiers_placeholder_signature() -> None:

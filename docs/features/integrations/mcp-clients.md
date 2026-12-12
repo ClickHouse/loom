@@ -581,6 +581,31 @@ client that supports MCP OAuth connects with the bare URL and a browser sign-in,
 a Loom JWT for the signed-in user. Details: [MCP reference](../../reference/mcp.md#oauth),
 [configuration](../../reference/configuration.md#auth).
 
+## A search that found nothing usable
+
+An MCP client reads no response header, so a search result that found nothing usable
+carries the request id of its call. A
+[report of missing knowledge](agent-instructions.md#reporting-a-problem-with-knowledge-that-is-not-yours-to-change)
+names that id in `search`.
+
+| Search                                           | Carries the id when                                                                                                                                                             |
+| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `loom_search`                                    | the memory section abstains or holds no hit and the knowledge section holds no hit; or the memory section's `retrieval_risk` is `high`; or the answer's `degraded` has an entry |
+| `memory.search`, by name or through `loom_op`    | `abstain` is true, `results` is empty, `retrieval_risk` is `high`, or `degraded` has an entry                                                                                   |
+| `knowledge.search`, by name or through `loom_op` | `results` is empty                                                                                                                                                              |
+
+`loom_search` shows the id twice: `Request id: <id>` as the last line of its text, after
+the `Degraded:` line when there is one, and the key `request_id` in its structured
+result. The two searches by name carry the key `request_id`, in the JSON text and in the
+structured result alike. A memory section that abstains while the knowledge section
+holds a hit carries no id, and neither does any result with usable hits or the result
+of any other tool. A call that fails answers as any failed tool call, with no such
+line.
+
+The id is the one the call's read record and event rows carry. It matches a read record
+only under the caller's own subject, org and namespace, so it gives a reader of the
+result no reach.
+
 ## Checking the connection
 
 - The client lists `loom_*` tools after a restart. A `401` in the client means the
