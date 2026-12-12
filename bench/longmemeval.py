@@ -40,16 +40,20 @@ from __future__ import annotations
 import argparse
 import asyncio
 import csv
+import hashlib
 import json
 import os
 import re
+import shlex
 import sys
 import time
 import uuid
 from collections import defaultdict
-from collections.abc import Collection, Iterable
-from dataclasses import dataclass
+from collections.abc import Collection, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import httpx
 
@@ -80,6 +84,19 @@ from bench._gate import (
     printed_lines,
 )
 from bench.judges import achat, is_claude
+from bench.raw_sessions import (
+    JUDGE_USD,
+    DatasetItem,
+    JudgeOut,
+    Question,
+    Thread,
+    Turn,
+    add_agent_arguments,
+    agent_flag_refusals,
+    dry_run,
+    run_stage,
+    seeded_order,
+)
 from bench.relevance_gate import (
     GATE_SYSTEM,
     apply_verdict,
@@ -87,6 +104,7 @@ from bench.relevance_gate import (
     parse_relevant,
 )
 from server.memory.domain.relevance_gate import similarity_floor_cut
+from server.observability.cost_accumulator import turn_cost_usd
 
 _NORMALIZE_RE = re.compile(r"[^a-z0-9]+")
 _HAYSTACK_DATE_RE = re.compile(r"^(\d{4})/(\d{2})/(\d{2})")
@@ -1265,15 +1283,14 @@ async def _run_one_item(
                 if i < len(haystack_session_ids) and haystack_session_ids[i]
                 else ""
             )
-            body: dict = {**identity, "messages": session, "max_tokens": 4096}
-            if ingest_json:
-                body.update(ingest_json)  # e.g. {"detect_updates": true} for an A/B
-            if sid:
-                body["session_id"] = sid
-            if not no_extraction_instructions:
-                body["extraction_instructions"] = narrative_instructions
-            if session_date:
-                body["observation_date"] = session_date
+            body = _lme_session_write_body(
+                identity,
+                session,
+                session_date,
+                sid,
+                instructions=None if no_extraction_instructions else narrative_instructions,
+                ingest_json=ingest_json,
+            )
             async with ingest_sem:
                 seed_resp = await _post(
                     client, base_url + "/v1/memory.set_from_messages", body, token
@@ -1947,6 +1964,237 @@ def _write_csv(path: Path, results: list[ItemResult]) -> None:
             )
 
 
+# ============================================================
+# Agent answerer (--answerer agent): raw sessions vs extracted memory
+# ============================================================
+# A bounded Claude agent answers each question with Loom's tools over the item's
+# extracted memories, its raw sessions, or both (bench/raw_sessions.py). Extraction
+# runs on the product-default body here: the narrative instructions tune extraction
+# for this dataset, and no product path sends them.
+
+# Per question type: which arm the study expects to do at least as well. The
+# abstention questions span types and are checked as their own group.
+LME_EXPECTATIONS = {
+    "single-session-user": "raw>=extracted",
+    "single-session-assistant": "raw>=extracted",
+    "multi-session": "raw>=extracted",
+    "knowledge-update": "extracted>=raw",
+    "abstention": "extracted>=raw",
+}
+LME_WRITER = "lme-bench"
+_HAYSTACK_TS_FORMAT = "%Y/%m/%d (%a) %H:%M"
+
+
+def _lme_session_write_body(
+    identity: dict[str, Any],
+    session: list[dict[str, Any]],
+    date: str,
+    sid: str,
+    *,
+    instructions: str | None,
+    ingest_json: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """One session's memory.set_from_messages body. The key order is the wire order."""
+    body: dict[str, Any] = {**identity, "messages": session, "max_tokens": 4096}
+    if ingest_json:
+        body.update(ingest_json)  # e.g. {"detect_updates": true} for an A/B
+    if sid:
+        body["session_id"] = sid
+    if instructions:
+        body["extraction_instructions"] = instructions
+    if date:
+        body["observation_date"] = date
+    return body
+
+
+def _lme_extraction_body_sha256() -> str:
+    """The agent-mode body with its per-session parts blank: what the plan pins."""
+    template = _lme_session_write_body(
+        {"org": "", "namespace": "", "agent": LME_WRITER, "user_id": "-"},
+        [],
+        "",
+        "",
+        instructions=None,
+        ingest_json=None,
+    )
+    return hashlib.sha256(json.dumps(template, sort_keys=True).encode()).hexdigest()
+
+
+def _haystack_start(text: str) -> datetime:
+    """A haystack date ('2023/04/10 (Mon) 17:50') as a UTC datetime."""
+    return datetime.strptime(text, _HAYSTACK_TS_FORMAT).replace(tzinfo=UTC)
+
+
+def _lme_item(item: dict[str, Any], *, org: str, writer: str = LME_WRITER) -> DatasetItem:
+    """One LongMemEval item as the agent study ingests it: one thread per haystack
+    session (thread id = the session id = the write body's session_id), its turns a
+    second apart from the session's start. A session id the haystack repeats (same
+    content, another date) is kept once, so thread ids stay unique."""
+    identity = {"org": org, "namespace": "", "agent": writer, "user_id": "-"}
+    threads, bodies, gold_refs, seen = [], [], set(), set()
+    sessions = zip(
+        item["haystack_session_ids"], item["haystack_dates"], item["haystack_sessions"], strict=True
+    )
+    for i, (sid, date, session) in enumerate(sessions):
+        sid = str(sid)
+        if sid in seen or not session:
+            continue
+        seen.add(sid)
+        start = _haystack_start(date)
+        turns = []
+        for k, t in enumerate(session):
+            turns.append(Turn(t["role"], t["content"], start + timedelta(seconds=k), f"{sid}:{k}"))
+            if t.get("has_answer"):
+                gold_refs.add(f"{sid}:{k}")
+        threads.append(Thread(sid, f"Session {i + 1}", tuple(turns)))
+        bodies.append(
+            _lme_session_write_body(
+                identity, session, _to_iso_date(date), sid, instructions=None, ingest_json=None
+            )
+        )
+    qid = str(item["question_id"])
+    question = Question(
+        qid=qid,
+        text=str(item["question"]),
+        date=str(item.get("question_date") or ""),
+        date_iso=_to_iso_date(str(item.get("question_date") or "")),
+        qtype=str(item["question_type"]),
+        gold_sessions=frozenset(str(s) for s in item.get("answer_session_ids") or []),
+        gold_refs=frozenset(gold_refs),
+        abstention="_abs" in qid,
+        payload={"answer": str(item["answer"])},
+    )
+    return DatasetItem(qid, qid, tuple(bodies), tuple(threads), (question,))
+
+
+@dataclass
+class LmeAdapter:
+    """LongMemEval's side of the agent study: items, the official judge, the judge
+    calibration and the full-history reference row."""
+
+    raw: dict[str, dict[str, Any]]  # question_id -> dataset item
+    harness: str = "longmemeval"
+    title: str = "LongMemEval-S"
+    prefix: str = "lme"
+    writer_agent: str = LME_WRITER
+    ingest_sequential: bool = False
+    questions_per_namespace: int = 1
+    expectations: Mapping[str, str] = field(default_factory=lambda: dict(LME_EXPECTATIONS))
+    command_args: str = ""
+
+    def items(self, ids: Iterable[str], org: str) -> dict[str, DatasetItem]:
+        return {i: _lme_item(self.raw[i], org=org) for i in ids if i in self.raw}
+
+    def extraction_body_sha256(self) -> str:
+        return _lme_extraction_body_sha256()
+
+    async def judge(
+        self, client: httpx.AsyncClient, q: Question, answer: str, model: str
+    ) -> JudgeOut:
+        sink: dict[str, Any] = {}
+        label, raw = await _llm_judge(
+            client, q.text, q.payload["answer"], answer, model, "", q.qtype, q.abstention, sink
+        )
+        usage = {"prompt_tokens": sink.get("tin", 0), "completion_tokens": sink.get("tout", 0)}
+        return JudgeOut(label, None, "" if label else raw, usage)
+
+    async def calibrate(
+        self, client: httpx.AsyncClient, model: str, item_ids: Sequence[str]
+    ) -> tuple[dict[str, Any] | None, float]:
+        from bench.judge_calibration import build_lme_probes, judge_lme_probes, summarize
+
+        probes = build_lme_probes([self.raw[i] for i in item_ids], 100, 7)
+        usage = await judge_lme_probes(client, probes, model, concurrency=8)
+        summary = summarize(probes, model)
+        cost = turn_cost_usd(model, input_tokens=usage["tin"], output_tokens=usage["tout"])
+        if not summary["n_pos"] or not summary["n_neg"]:
+            return None, cost
+        return summary, cost
+
+    async def full_context_row(
+        self, client: httpx.AsyncClient, item_id: str, model: str, sem: asyncio.Semaphore
+    ) -> tuple[dict[str, Any], float]:
+        from bench.lme_full_context import one
+
+        row = await one(client, self.raw[item_id], model, model, "", sem)
+        # `one` reports the reader's usage; the judge's short call is priced at its
+        # planning figure.
+        cost = turn_cost_usd(
+            model,
+            input_tokens=row["reader_prompt_tokens"],
+            output_tokens=row["reader_completion_tokens"],
+        )
+        return row, cost + JUDGE_USD[1]
+
+
+def _agent_refusals(args: argparse.Namespace) -> list[str]:
+    lines = agent_flag_refusals(
+        args,
+        {
+            "--reader-model": args.reader_model,
+            "--judge-model": args.judge_model,
+            "--simplify-model": args.simplify_model,
+        },
+    )
+    if args.sessions_per_call != 1:
+        lines.append(
+            "--sessions-per-call must be 1 with --answerer agent: each session is a thread"
+        )
+    if args.no_extraction_instructions:
+        lines.append(
+            "--no-extraction-instructions is redundant with --answerer agent, which sends the "
+            "product-default extraction body"
+        )
+    if args.ingest_json:
+        lines.append(
+            "--ingest-json conflicts with --answerer agent, which sends the product-default "
+            "extraction body"
+        )
+    return lines
+
+
+def _select_dry_items(data: list[dict[str, Any]], args: argparse.Namespace) -> list[dict[str, Any]]:
+    """The items a dry run plans: --question-type, --question-ids, then --limit, taken
+    from the head of the plan's seeded order so a limited plan is a seeded sample
+    (unset plans every item, as a stage needs)."""
+    if args.question_type:
+        wanted = {t.strip() for t in args.question_type.split(",") if t.strip()}
+        data = [d for d in data if str(d.get("question_type", "")) in wanted]
+    if args.question_ids:
+        spec = str(args.question_ids)
+        raw = Path(spec[1:]).read_text().split() if spec.startswith("@") else spec.split(",")
+        ids = {t.strip() for t in raw if t.strip()}
+        data = [d for d in data if str(d.get("question_id", "")) in ids]
+    if (args.limit or 0) <= 0:
+        return data
+    kept = set(seeded_order((str(d["question_id"]) for d in data), args.seed)[: args.limit])
+    return [d for d in data if str(d["question_id"]) in kept]
+
+
+async def _run_agent(
+    args: argparse.Namespace, *, transport: httpx.AsyncBaseTransport | None = None
+) -> int:
+    """`--answerer agent`: a dry run writes the plan; a paid run or a resume follows one."""
+    lines = _agent_refusals(args)
+    if lines:
+        for line in lines:
+            print(line)
+        return 2
+    out = Path(args.out)
+    if not args.out_given:
+        out = Path(f"/tmp/loom_raw_vs_extracted_{time.strftime('%Y%m%d_%H%M%S')}")
+        args.out = str(out)
+    data = await asyncio.to_thread(_load_dataset, Path(args.dataset))
+    dataset = f"--dataset {shlex.quote(args.dataset)}"
+    if args.dry:
+        selected = _select_dry_items(data, args)
+        adapter = LmeAdapter({str(d["question_id"]): d for d in selected}, command_args=dataset)
+        items = list(adapter.items(list(adapter.raw), args.org or "dev").values())
+        return dry_run(adapter, items, args, out)
+    adapter = LmeAdapter({str(d["question_id"]): d for d in data}, command_args=dataset)
+    return await run_stage(adapter, args, adapter.items, transport=transport)
+
+
 async def main() -> int:
     import random
 
@@ -1963,8 +2211,9 @@ async def main() -> int:
     parser.add_argument(
         "--limit",
         type=int,
-        default=50,
-        help="Cap on items processed (cost control). Pass 0 for the full 500.",
+        default=None,
+        help="Cap on items processed (cost control): default 50 for the reader, "
+        "every item for --answerer agent. Pass 0 for the full 500.",
     )
     # The published LongMemEval benchmark runs at --top_k 30 (their
     # library default is 10, but the eval scripts use 30). We match
@@ -2030,14 +2279,14 @@ async def main() -> int:
     )
     parser.add_argument(
         "--reader-model",
-        default=_DEFAULT_READER_MODEL,
+        default="",
         help="Answer-synthesis model (produces the hypothesis the judge "
         "grades). Pinned so the instrument doesn't move between runs; "
         "override via BENCH_READER_MODEL or this flag.",
     )
     parser.add_argument(
         "--judge-model",
-        default=_DEFAULT_JUDGE_MODEL,
+        default="",
         help="Judge model. Defaults to the official LongMemEval snapshot "
         f"({_OFFICIAL_JUDGE_MODEL}); BENCH_JUDGE_MODEL or this flag "
         "overrides. A non-official judge prints a comparability warning.",
@@ -2122,13 +2371,15 @@ async def main() -> int:
     parser.add_argument(
         "--answerer",
         default="reader",
-        choices=["reader", "loom-ask"],
+        choices=["reader", "loom-ask", "agent"],
         help="Who writes the hypothesis the judge grades. 'reader' = the pinned "
         "external reader over memory.search hits (the comparable headline). "
         "'loom-ask' = server-side memory.ask synthesis; use it to A/B "
         'memory.ask configurations (e.g. --ask-json \'{"depth":"raw"}\' vs '
         '\'{"depth":"excerpt"}\') under one synth model. '
-        "Not comparable to reader runs.",
+        "Not comparable to reader runs. 'agent' = a bounded Claude agent answers "
+        "with Loom's tools over extracted memory, raw sessions or both "
+        "(bench/raw_sessions.py; --dry writes the plan a paid run follows).",
     )
     parser.add_argument(
         "--namespace-json",
@@ -2250,7 +2501,15 @@ async def main() -> int:
         "(labelled 'heuristic' in the CSV).",
     )
     add_gate_arguments(parser)  # --repeats / --gate* / --credit / --judge-calibration
+    add_agent_arguments(parser, stages=("pilot", "lme"))
+    # The agent answerer's plan holds these; None = not given (resolved below otherwise).
+    parser.set_defaults(repeats=None, gate_min_delta=None)
     args = parser.parse_args()
+    if args.answerer == "agent":
+        args.out_given = args.out != parser.get_default("out")
+        return await _run_agent(args)
+    args.repeats = 1 if args.repeats is None else args.repeats
+    args.gate_min_delta = 0.0 if args.gate_min_delta is None else args.gate_min_delta
     if args.reuse_csv:
         with open(args.reuse_csv, newline="", encoding="utf-8") as fh:
             for row in csv.DictReader(fh):
@@ -2315,8 +2574,9 @@ async def main() -> int:
     # Padding donors come from the whole filtered set, not only the --limit slice,
     # so a small run is padded as far as a full one.
     _donors = dataset
-    if args.limit > 0:
-        dataset = dataset[: args.limit]
+    limit = 50 if args.limit is None else args.limit
+    if limit > 0:
+        dataset = dataset[:limit]
     if args.evidence_position or abs(float(args.context_scale) - 1.0) > 1e-9:
         from bench.lme_variants import apply_variant, distractor_pool
 

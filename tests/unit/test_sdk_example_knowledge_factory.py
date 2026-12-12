@@ -40,6 +40,7 @@ from tests.knowledge_factory_scripted import (
     checks,
     cleanup,
     coded,
+    follow_stages,
     garbled,
     lost,
     misses,
@@ -91,7 +92,7 @@ async def test_the_result_equals_the_expected_document(
     assert json.loads(printed.out) == result
     first, *_, last = printed.err.splitlines()
     assert "checks Loom's contract" in first and "does not measure an agent" in first
-    assert last == "14 of 24 coverage entries exercised; qualified: true"
+    assert last == "14 of 25 coverage entries exercised; qualified: true"
     assert (result["case"], result["stages_selected"]) == ("correction", [])
     assert [entry["stage"] for entry in result["stages"]] == list(kf.STAGES)
 
@@ -211,6 +212,59 @@ async def test_the_stage_order_is_fixed_whatever_the_flag_order(
         "stand-in",
         "stewardship",
     ]
+
+
+async def test_the_review_policy_stage_runs_after_every_other_opt_in_stage(
+    kf: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    last = "review-policy"
+    registry = kf.CASES[kf.DEFAULT_CASE].opt_in
+    names = [name for name, _, _ in registry]
+    others = [name for name in names if name != last]
+    assert last in names and len(others) >= 2
+    files = {file_name: name for name, _, file_name in registry}
+
+    def stand_in(name: str) -> ModuleType:
+        """Another opt-in stage as one read and one check: the order is under test, and
+        each stage's own ops are played by the server of its own tests."""
+
+        async def stage(run: Any) -> None:
+            await run.call("reviewer", "namespace.get")
+            run.check("stand_in_ran", True)
+
+        held = ModuleType(name)
+        held.NEEDS = {}  # type: ignore[attr-defined]
+        setattr(held, name.replace("-", "_"), stage)
+        return held
+
+    sibling = kf.sibling
+    monkeypatch.setattr(
+        kf,
+        "sibling",
+        lambda file: stand_in(files[file]) if files.get(file, last) != last else sibling(file),
+    )
+    # Every opt-in stage of the registry, in three flag orders: the registry's
+    # reversed, the policy's stage first, and the policy's stage twice among the others.
+    orders = (names[::-1], [last, *others], [others[0], last, *others[1:], last])
+    for number, typed in enumerate(orders):
+        with monkeypatch.context() as patch:
+            loom = scripted_server(patch)
+            follow_stages(kf, loom, patch)
+            flags = tuple(word for name in typed for word in ("--stage", name))
+            code, result = await run(kf, tmp_path / f"result-{number}.json", flags=flags)
+            assert code == 0 and result["status"] == "passed"
+            assert result["stages_selected"] == names
+            assert [entry["stage"] for entry in result["stages"]] == [*kf.STAGES, *names]
+            # The reviewer sets the policy once, and no call of another stage follows.
+            sets = [
+                at
+                for at, call in enumerate(loom.calls)
+                if call["subject"] == REVIEWER and "review_policy" in call["body"]
+            ]
+            assert len(sets) == 1
+            assert {call["stage"] for call in loom.calls[sets[0] :]} == {last}
+            # Each other stage sent its call before the set.
+            assert set(others) <= {call["stage"] for call in loom.calls[: sets[0]]}
 
 
 async def test_the_default_stages_read_the_same_with_and_without_an_opt_in_stage(
