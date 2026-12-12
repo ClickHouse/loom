@@ -964,11 +964,11 @@ suite accepts proposals on its keys unchecked; nothing is turned off before the
 rollback, and the stored requirement applies again once the newer build serves
 (rule 102). A publish that build serves writes no `knowledge.suites.requirement` audit
 row: a key, a prefix or a case it removes from a required suite shows only in the
-counts of its `knowledge.suites.publish` row. A namespace erasure the previous build runs once session word search exists leaves
-the namespace's rows of `loom.session_term_freq`, hashed terms and counts; run the
-erasure again once the newer build serves (rule 210). A namespace erasure
-the previous build runs leaves the namespace's promoted rows live; step 14 of the upgrade
-procedure lists them once the newer build serves again (rule 45).
+counts of its `knowledge.suites.publish` row. A namespace erasure the previous build
+runs once session word search exists leaves the namespace's rows of
+`loom.session_term_freq`, hashed terms and counts; run the erasure again once the
+newer build serves (rule 212). A namespace erasure the previous build runs leaves the
+namespace's promoted rows live; step 14 of the upgrade procedure lists them once the newer build serves again (rule 45).
 After a rollback to a build without bot token maximums, every bot's tokens last an hour,
 and a bot that build saves keeps 3600 as its maximum; reapply a shorter or longer one
 once the newer build serves

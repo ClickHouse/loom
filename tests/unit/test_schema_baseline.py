@@ -243,8 +243,9 @@ def test_the_journal_files() -> None:
         "194_session_writers.sql",
         "195_entity_type_rows.sql",
         "196_memory_event_refs.sql",
-        "197_session_lexical.sql",
-        "198_session_term_backfill.sql",
+        "197_org_directory_state.sql",
+        "198_session_lexical.sql",
+        "199_session_term_backfill.sql",
     ]
 
 

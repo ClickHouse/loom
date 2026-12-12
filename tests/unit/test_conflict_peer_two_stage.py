@@ -107,7 +107,7 @@ def test_the_widening_cap_falls_back_to_the_join(monkeypatch: pytest.MonkeyPatch
 
 
 def test_the_gates_own_stage_a_reads_every_type() -> None:
-    assert "memory_type" not in conflict_candidates._peer_candidates_sql()
+    assert "memory_type" not in conflict_candidates._peer_candidates_sql(32)
 
 
 def test_the_pinned_arm_takes_type_from_the_memory_row_never_the_vector() -> None:
@@ -119,7 +119,7 @@ def test_the_pinned_arm_takes_type_from_the_memory_row_never_the_vector() -> Non
 
 
 def test_stage_a_keeps_the_codes_first_shape_and_never_decodes_the_column() -> None:
-    sql = conflict_candidates._peer_candidates_sql()
+    sql = conflict_candidates._peer_candidates_sql(32)
     assert "ORDER BY dist ASC" in sql and "LIMIT {k:UInt32}" in sql
     assert "embedding.size0 = {dim:UInt16}" in sql
     # length()/notEmpty() read the full-precision column: codes-first off.

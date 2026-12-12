@@ -1395,7 +1395,8 @@ read-only scope, lists any tenancy row the directory does not place.
 - **Rows are never deleted.** A tenancy row and a placement name an org, not its memory:
   both are classified for erasure as holding no memory content, as a namespace's claim
   is, and stay after any erasure, so an org name never comes free for another cell. A
-  process keeps the orgs it has seen held, and a kept org is never wrong to serve.
+  process keeps the orgs it has seen held, and a kept org is never wrong to route; the
+  gate refuses one that is not active ([suspending an org](#suspending-an-org)).
 - **One org name limit.** A cell records or places no new org longer than
   `ORG_MAX_BYTES` (2048 UTF-8 bytes, `server/core/cell.py`, below Postgres's index entry
   limit): a recording cell's tenancy check refuses one with 422 and writes nothing, and
@@ -1414,7 +1415,8 @@ judge an org by its row before they serve a call in it. The gate never writes th
 which only the cell's sync worker copies from the router ([the org
 directory](#the-org-directory)), and while it is empty and not required the gate refuses
 nothing. With `LOOM_CELL` unset, and under the ClickHouse authority, there is no registry:
-an org is a claim its tokens carry.
+an org is a claim its tokens carry, and only an org the deployment's own directory
+suspended is refused ([with no router](#with-no-router)).
 
 - **The map.** Every server process and the workers child of a cell hold the live rows
   (every state but `deleted`) in memory (`server/core/org_registry.py`). Their first
@@ -1555,12 +1557,12 @@ Postgres deployment with no router has none, and its org ops answer 503
   `CELL_FULL`, nothing written) and writes the row: `active`, origin `admin`, version 1. A
   cell not reconciled (below) is never chosen, and a create that no cell takes answers 409
   `DIRECTORY_RECONCILING` when a cell refused only for that, since that cell opens once it
-  reconciles. `org.update` changes the display name at a version (409 `PRECONDITION_FAILED`
-  for a stale one); it has no state in this build, so the directory holds only `active`
-  rows. `org.get` and `org.list` read the directory, and every row they answer carries
-  `host`, the host of the org's cell, which no route takes back. A router replica of the
-  previous build answers the org routes 404, which the first cell answers as 503 with a
-  Retry-After.
+  reconciles. `org.update` changes the display name or the state
+  ([suspending an org](#suspending-an-org)) at a version (409 `PRECONDITION_FAILED` for a
+  stale one). `org.get` and `org.list` read the directory, and every row they answer
+  carries `host`, the host of the org's cell, which no route takes back. A router replica
+  of the previous build answers the org routes 404, which the first cell answers as 503
+  with a Retry-After.
 - **The sync worker.** Every 2 s, each cell reads its feed after the generation and seq it
   stored (`loom.org_sync_state`), 1,000 entries a page, and in one transaction writes each
   listed org's row into `loom.orgs`, its `loom.tenancy` row and the new position. Each
@@ -1631,7 +1633,11 @@ posted back whole through the carry, under the name lock, as a version above bot
 refuses an org the restored directory does not place on the cell; `loom doctor` names such a
 row. A cell of the build before owner claims posts no claim columns: its carry keeps the
 directory's `claimed_at` and claim version and drops a live claim, since the restore may
-have rewound its redeem, and a platform admin reissues it. At the feed's end the cell posts
+have rewound its redeem, and a platform admin reissues it. The carry posts the cell's state
+too, so a suspension or a reactivation the restore rewound comes back; it goes only to a
+router whose feed answers `suspended_at`, since one of the build before suspension refuses
+it, and the directory's state stays on an org a later build moved past suspended. At the
+feed's end the cell posts
 `reconciled` with the generation it read under, and the router sets the cell's
 `reconciled_generation` to it only while it is still the cell's `mutation_generation`: a
 claim that commits meanwhile costs one more reload. Until they are equal, `org.update` and
@@ -1802,12 +1808,54 @@ answer 503 `MAIL_UNAVAILABLE` while the deployment cannot send email, and 503
   `loom.signup.orgs_created`, and `LOOM_SELF_SIGNUP_NEW_ORG=false` stops new sign-ups at
   once.
 
+### Suspending an org
+
+A platform admin suspends an org with `org.update` (`state: "suspended"`) and makes it
+active again with `state: "active"`, at the row's version, as the update's one change.
+Nothing is deleted: a suspended org's calls, its workers' items and its sign-in sessions
+wait until it is active. A token cannot suspend the org it acts in (422), since the gate
+would then refuse its reactivation too.
+
+- **The write.** On a cell, the router writes the state in the directory row's transaction
+  with an `org_update` audit row naming it, and sets `suspended_at` (router migration
+  `008_org_suspension.sql`): a suspension sets it, a repeated one keeps the first time, and
+  a reactivation clears it. `org.get` and `org.list` answer it. Only an active or suspended
+  row changes; a state a later build writes answers 409 `PRECONDITION_FAILED`. A router
+  replica of the build before suspension refuses an update that names a state, which the
+  first cell answers as 503.
+- **What refuses it.** The feed carries the row to the org's cell, and the sync worker
+  writes the state into `loom.orgs`. Each process then refuses the org as it refuses any
+  row that is not active ([the org registry](#the-org-registry)): a call answers 403
+  `ORG_SUSPENDED`, a worker pass takes none of the org's items, and the
+  authorization-code, refresh and device grants of `/oauth/token`, which mint with no call
+  the gate checks, answer 403 `access_denied` before they mint. A refresh is refused before
+  it calls the identity provider, and its token is put back, so the session refreshes again
+  once the org is active. A process refuses it within one sync interval and one cell-state
+  read, and every org once its view is older than the stale bound.
+- **The release.** The build before the one that writes a suspension already refuses every
+  state but `active`, in its gate and in its workers' check, so a process of either build
+  refuses a suspended org during the rollout and after a rollback
+  ([rolling upgrades](rolling-upgrades.md#the-rules), rule 3).
+- **With no router**, the deployment's own directory holds the state (ClickHouse migration
+  `197_org_directory_state.sql`), and with auth on every process reads the orgs it holds
+  not active every `LOOM_JWT_REVOCATION_CACHE_TTL_SECONDS`, the process that wrote a change
+  at its next call (`org_registry.gates_locally`). A call in such an org answers 403
+  `ORG_SUSPENDED`, the grants answer `access_denied`, and each worker pass leaves out the
+  orgs it read before its picks (`org_registry.work_refused`), so a suspension made
+  during a pass stops the org's items at the next pass. A copy older than
+  `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS` refuses every call in an org with 503 and every
+  pass takes nothing, as an unread revocation list refuses every token. A build before
+  that migration neither refuses the org nor keeps the state when it rewrites the row, so a
+  suspension answers 503 while a live replica runs one (`instances.every_live_replica_at`).
+  With auth off no org op runs, and nothing is read.
+
 ### With no router
 
 With `LOOM_CELL` unset under the ClickHouse authority, on a ClickHouse server or embedded,
 owner claims and the org sign-up work as above, from ClickHouse tables of the deployment's
-own (migration `175_local_org_directory.sql`). Nothing in them gates a request: an org with
-no row still serves as the claim its tokens carry.
+own (migration `175_local_org_directory.sql`). An org with no row still serves as the claim
+its tokens carry; one a platform admin suspended is refused ([suspending an
+org](#suspending-an-org)).
 
 - **The directory** is `loom.org_directory`, a row per org with the router directory's
   columns and no cell (`server/auth/local_orgs.py`). Each write reads the org's row and

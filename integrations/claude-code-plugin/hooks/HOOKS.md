@@ -240,11 +240,11 @@ record: the run and its usage counters.
   hand-off, so the server has nothing to extract and makes no model call for
   the session. It reads no memory either: no primer pack, no recall, no file
   context.
-- **Memory mode sends no code request.** The headers helper names no
-  repository and looks none up, so the file lookup has no team-rules
-  namespace to ask and covers the person's own. A first prompt that names a
-  definition gets the recall, which a session with the code plane leaves to
-  the code index.
+- **Memory mode sends no code request.** The headers helper names the
+  checkout's repository (`X-Loom-Repo`) but looks up no index and binds no
+  code namespace, so the file lookup has no team-rules namespace to ask and
+  covers the person's own. A first prompt that names a definition gets the
+  recall, which a session with the code plane leaves to the code index.
 - **The MCP entry leaves out the tools of the `coding` toolset whose op a
   script runs in that mode.** In `both` and `memory`: `loom_context_pack`
   (loom-session-start and loom-prompt-recall load the pack) and
@@ -523,7 +523,15 @@ in.
   every tool stays listed for the client's tool search, and a Loom call costs
   one tool-search request first. The header needs a server that reads it: an
   older one keeps its own loading and its own startup instructions. An entry in
-  memory mode sends neither header and binds no checkout. When memory is on and
+  memory mode sends neither header and binds no checkout. Where the entry lists
+  memory tools (`both` and `memory` modes, also with `LOOM_MCP_CODE_SCOPE`
+  off), the helper names the checkout's repository and the client
+  (`X-Loom-Repo: repo:<id>`, `X-Loom-Client: claude-code`), as the primer's
+  pack, the prompt recall and the file lookup do; the server then leaves out
+  the memories that repository's instruction file already carries for that
+  client. Code mode lists no memory tool and sends neither. Codex's fixed entry
+  names the repository of its working directory, with `X-Loom-Client: codex`.
+  A server that does not read the two headers ignores them. When memory is on and
   scope is unverified, the primer tells the model to pass the repository tag on
   saves: the server adds it only on a bound connection. An owned entry shows the
   recording line only when its roster is `all` or one the URL leaves to the
@@ -597,12 +605,17 @@ in.
   turns), else `fake_embedding: true` (session search by meaning). Each is
   printed at most once a week per server, org and namespace, and the
   conflicts line sooner when the count rose; a count back at zero starts
-  over. The notice, the first due by priority: the personal-token notice,
-  once on this machine, when `namespace.get` says recording is off and the
-  session's token writes as itself in a namespace its creator owns
-  (`own: false`, `own_with_personal_token: true`; a server that answers
-  neither field shows nothing); then the review notice for conflicted rows,
-  at most once a day unless the count changed. Under Claude Code's plugin
+  over. The notice, the first due by priority: a shared namespace that
+  records everyone's sessions (`namespace.get` answers recording on and
+  `own: false`), once on this machine and again after each turn-on, which
+  stamps a later `conversation_logging_set_at`; the personal-token notice,
+  once on this machine, when recording is off and the session's token writes
+  as itself in a namespace its creator owns (`own: false`,
+  `own_with_personal_token: true`), and once more, naming `record_sessions`,
+  when that option is turned on; with `record_sessions` on in a shared
+  namespace, once, that its admin sets its recording; then the review notice
+  for conflicted rows, at most once a day unless the count changed. A server
+  that answers no `own` shows none of the first three. Under Claude Code's plugin
   the notice is the hook's `systemMessage` and the primer its
   `additionalContext`; without a notice the hook prints plain text. Under
   Codex or a hand-wired client the notice is the section's first line,
@@ -614,6 +627,18 @@ in.
   the flusher wrote, which holds only the recording switch, is asked again.
   `LOOM_INJECT_CONTEXT=false` turns the section and the notice off with the
   primer.
+- **loom-session-start, record_sessions.** With `record_sessions` on
+  (`LOOM_RECORD_SESSIONS`, else the plugin option, else `record_sessions` in
+  `~/.loom/config.json`), a namespace the session's person owns whose
+  recording switch nobody ever set (`namespace.get` answers
+  `logging_never_set: true`) gets one `conversation.set_logging` with
+  `enabled: true`. The server then holds a change time, so no later session
+  asks again and a turn-off made on the dashboard or by the agent stands. A
+  refusal or no answer changes nothing; the next session asks again. A cached
+  "never set" is read again from the server before it is acted on. With
+  recording on in an own namespace, the primer tells the agent how to stop
+  it when the user asks: on the recording line, or, where the toolset lists
+  no conversation tool (the default `coding` one), on a line of its own.
 - **loom-file-context.** After a local read of a file in the checkout and
   before Edit/Write, asks memory.for_file what Loom knows about the file (its
   files[] facet, the person's namespace and the repository's team-rules

@@ -25,8 +25,13 @@ extracted memory, and a brief never competes with facts in recall.
 `conversation.append` and `conversation.import` store a turn only when the namespace
 has conversation logging on. The switch (`conversation_logging_enabled` on
 `loom.namespaces`) is off by default and fails closed: a namespace with no row is not
-recorded. The owner turns it on with `conversation.set_logging(enabled=true)` (admin) or
-the **Record conversations** switch on the dashboard's Conversations page.
+recorded. It is turned on with `conversation.set_logging(enabled=true)` or the **Record
+conversations** switch on the dashboard's Conversations page: by an admin of the namespace,
+or by a writer in a namespace that is their own (a personal namespace, or one named after
+them). A coding-agent plugin with `record_sessions` on turns it on once in such a
+namespace, unless someone already set the switch. In a shared namespace the dashboard asks
+an admin to confirm before recording starts, since every member can then read every
+session.
 
 When logging is off the call is accepted and nothing is kept: the response says
 `stored: false, reason: "logging_disabled"`. A client cannot override the owner's choice.

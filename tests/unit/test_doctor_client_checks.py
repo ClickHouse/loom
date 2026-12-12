@@ -7,6 +7,7 @@ from __future__ import annotations
 import argparse
 import base64
 import json
+import os
 import plistlib
 import re
 import sys
@@ -539,13 +540,26 @@ def test_the_start_dir_and_the_managed_settings_decide(tmp_path: Path) -> None:
     assert grade() == "WARN"  # the profile outranks the files
 
 
-def test_a_start_dir_name_that_is_not_utf8_is_looked_up(tmp_path: Path) -> None:
-    """A byte that is not UTF-8 reaches Python as a lone surrogate; it names
-    one `-`, as Node's replacement character does, instead of raising."""
+@pytest.mark.parametrize(
+    ("name", "tail"),
+    [
+        (b"r\x80po", "-r-po"),
+        (b"r\xe2\x82po", "-r-po"),
+        (b"r\xf0\x9f\x98po", "-r-po"),
+        (b"r\x80\x80po", "-r--po"),
+    ],
+)
+def test_a_start_dir_name_that_is_not_utf8_is_found(tmp_path: Path, name: bytes, tail: str) -> None:
+    """Claude Code reads a name that is not UTF-8 with one U+FFFD per stray
+    byte or cut-off sequence: one `-` for a cut-off sequence, one per stray
+    byte."""
     home = tmp_path / "home"
-    project = Path(str(tmp_path) + "/r\udc80po")
-    env = {"PWD": str(project), "CLAUDE_CODE_SESSION_ID": "s-1"}
-    assert dc._claude_start_dir(home, env).name == "r\udc80po"
+    start = Path(os.fsdecode(os.fsencode(tmp_path.resolve()) + b"/" + name))
+    folder = re.sub(r"[^A-Za-z0-9]", "-", str(tmp_path.resolve())) + tail
+    (home / ".claude" / "projects" / folder).mkdir(parents=True)
+    (home / ".claude" / "projects" / folder / "s-1.jsonl").write_text("")
+    env = {"PWD": str(start / "sub"), "CLAUDE_CODE_SESSION_ID": "s-1"}
+    assert dc._claude_start_dir(home, env) == start
 
 
 def test_client_checks_name_an_override_in_the_directory_they_run_in(tmp_path: Path) -> None:

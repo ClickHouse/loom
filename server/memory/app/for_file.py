@@ -26,6 +26,7 @@ from server.memory.api.models_for_file import (
     _MemoryForFilePrintedRow,
 )
 from server.memory.app.code_link_reads import guidance_code_states, relocated
+from server.memory.app.instruction_hide import drop_stated_rows, present_refs
 from server.memory.app.read_receipts import note_selected
 from server.memory.app.use_guidance import guidance_source_states, procedure_status_for_row
 from server.memory.domain import code_change, fix_record, memory_stage, served_label, session_change
@@ -1470,6 +1471,10 @@ async def handle_memory_for_file(input: MemoryForFileInput) -> MemoryForFileOutp
         stale_dropped += own_dropped
     # A row the caller wrote in a taken-up namespace is answered once, as their own row.
     rows, stale_dropped = rows + _not_answered(team, rows), stale_dropped + team_dropped
+    # Nor a row the request's repository already carries in an instruction file its
+    # client loads: the agent has that line in its context.
+    refs = await present_refs(input.org, op="memory.for_file")
+    rows, stated = drop_stated_rows(rows, refs)
     await guided_file_rows(input.org, rows)
     # The rows the answer carries, past the head filter (`current_file_rows`): a row it
     # dropped has no receipt. Each row carries its namespace.
@@ -1505,5 +1510,6 @@ async def handle_memory_for_file(input: MemoryForFileInput) -> MemoryForFileOutp
             for h in shown
         ],
         stale_dropped=stale_dropped,
+        in_instruction_file_dropped=stated,
         namespaces_skipped=unread,
     )
