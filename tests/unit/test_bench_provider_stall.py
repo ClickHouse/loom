@@ -1,10 +1,11 @@
 """bench/provider_stall.py without a Loom server: the row checker holds a stalled answer to
 its bound, its `degraded` entry and the reference list, the stub sorts each provider call
 by the prompt the server sends and times how long a caller waits on a stall, and `compare`
-finds a list that moved between two runs."""
+finds a list that moved between two runs of one build under the two authorities."""
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import math
 from pathlib import Path
@@ -31,7 +32,7 @@ def _answer(**kw: Any) -> ps.Answer:
         "query": "Where does Lena Okafor teach?",
         "status": 200,
         "elapsed_s": 6.2,
-        "calls": ["hyde:stall", "query:answer"],
+        "calls": [("hyde", "stall"), ("query", "answer")],
         "held_s": [6.02],
         "degraded": ["memory.search: hyde_dropped (TimeoutError)"],
         "keys": ["people/lena/job", "people/maria/sister"],
@@ -55,7 +56,7 @@ def test_the_row_fails_a_late_unreached_or_moved_answer() -> None:
     reference = [_answer(calls=[], degraded=[])]
     late = ps.check_row(HYDE, [_answer(held_s=[8.5])], reference, slack_s=1.0)
     assert late == ["'Where does Lena Okafor teach?' waited 8.50s on a call, bound 6.0s"]
-    unreached = ps.check_row(HYDE, [_answer(calls=["query:answer"])], reference, slack_s=2.0)
+    unreached = ps.check_row(HYDE, [_answer(calls=[("query", "answer")])], reference, slack_s=2.0)
     assert unreached == ["'Where does Lena Okafor teach?' never reached the hyde call"]
     moved = ps.check_row(HYDE, [_answer(keys=["people/maria/sister"])], reference, slack_s=2.0)
     assert len(moved) == 1 and "the reference" in moved[0]
@@ -64,14 +65,73 @@ def test_the_row_fails_a_late_unreached_or_moved_answer() -> None:
     ]
 
 
-def test_a_refused_write_must_answer_5xx_and_leave_nothing() -> None:
-    row = ROWS["set_embed_fail"]
-    refused = ps.Answer(query=row.queries[0], status=500, elapsed_s=2.6, calls=["embed:fail"] * 3)
+def test_the_one_stalled_call_must_be_the_rows() -> None:
+    """HyDE spends the wait and the budget refuses the judge: an answer that also waited on
+    a stalled judge ran two bounded calls one after the other."""
+    row = ROWS["every_llm_call"]
+    query = row.queries[0]
+    reference = [_answer(query=query, calls=[("hyde", "nothing")], held_s=[], degraded=[])]
+    hyde_only = _answer(query=query)
+    assert ps.check_row(row, [hyde_only], reference, slack_s=1.0) == []
+    serial = _answer(
+        query=query,
+        calls=[("hyde", "stall"), ("judge", "stall"), ("intent", "stall")],
+        held_s=[6.0, 6.0, 6.0],
+        elapsed_s=18.4,
+    )
+    assert ps.check_row(row, [serial], reference, slack_s=1.0) == [
+        f"{query!r} also waited on a stalled intent, judge call"
+    ]
+
+
+def test_a_reference_that_lost_the_leg_too_fails_the_row() -> None:
+    row = ROWS["triples"]
+    query = row.queries[0]
+    stalled = _answer(
+        query=query,
+        calls=[("triples", "stall"), ("query", "answer")],
+        held_s=[3.0],
+        degraded=["llm: query_entities_dropped (TimeoutError)"],
+    )
+    clean = _answer(query=query, calls=[("triples", "nothing")], held_s=[], degraded=[])
+    assert ps.check_row(row, [stalled], [clean], slack_s=1.0) == []
+    also_dropped = dataclasses.replace(clean, degraded=stalled.degraded)
+    assert ps.check_row(row, [stalled], [also_dropped], slack_s=1.0) == [
+        f"{query!r} has a reference that names 'llm: query_entities_dropped' too"
+    ]
+    unreached = dataclasses.replace(clean, calls=[("query", "answer")])
+    assert ps.check_row(row, [stalled], [unreached], slack_s=1.0) == [
+        f"{query!r} has a reference that never made the triples call"
+    ]
+
+
+def test_a_refused_write_must_blame_its_dependency_and_leave_nothing() -> None:
+    """INTERNAL_ERROR is the server's answer to an unhandled exception: a crash, not a
+    refusal."""
+    row = ROWS["set_embed_stall"]
+    refused = ps.Answer(
+        query=row.queries[0],
+        status=503,
+        elapsed_s=60.2,
+        calls=[("embed", "stall")] * 3,
+        held_s=[20.0] * 3,
+        error_code="EMBED_TIMEOUT",
+        error_category="dependency",
+    )
     assert ps.check_row(row, [refused], [], slack_s=2.0) == []
-    landed = ps.Answer(**(refused.__dict__ | {"written": True}))
-    assert ps.check_row(row, [landed], [], slack_s=2.0)
-    answered = ps.Answer(**(refused.__dict__ | {"status": 200}))
-    assert ps.check_row(row, [answered], [], slack_s=2.0)
+    for broken in (
+        dataclasses.replace(refused, written=True),
+        dataclasses.replace(refused, status=200, error_code="", error_category=""),
+        dataclasses.replace(
+            refused, status=500, error_code="INTERNAL_ERROR", error_category="internal"
+        ),
+        dataclasses.replace(refused, written=None),  # its key never read back
+    ):
+        assert ps.check_row(row, [broken], [], slack_s=2.0), broken
+    store = dataclasses.replace(refused, error_code="BACKEND_UNAVAILABLE")
+    assert ps.check_row(row, [store], [], slack_s=2.0) == [
+        f"{row.queries[0]!r} was refused by the store on every try"
+    ]
 
 
 def test_an_error_row_needs_its_code() -> None:
@@ -80,12 +140,12 @@ def test_an_error_row_needs_its_code() -> None:
         query=row.queries[0],
         status=503,
         elapsed_s=5.1,
-        calls=["query:stall", "query:stall"],
+        calls=[("query", "stall"), ("query", "stall")],
         held_s=[2.51, 2.5],
         error_code="EMBED_TIMEOUT",
     )
     assert ps.check_row(row, [timed_out], [], slack_s=2.0) == []
-    internal = ps.Answer(**(timed_out.__dict__ | {"status": 500, "error_code": "INTERNAL_ERROR"}))
+    internal = dataclasses.replace(timed_out, status=500, error_code="INTERNAL_ERROR")
     assert ps.check_row(row, [internal], [], slack_s=2.0)
 
 
@@ -124,12 +184,12 @@ def test_the_stub_sorts_calls_by_the_prompt_the_server_sends() -> None:
     )
     status, body = stub.embeddings({"input": ["sister"]})
     assert body["data"][0]["embedding"] == [-1 / math.sqrt(8)] * 8  # opposite every row
-    assert [str(call) for call in stub.since(0)] == [
-        "synonyms:stall",
-        "hyde:answer",
-        "other:answer",
-        "query:answer",
-        "embed:nothing",
+    assert [(call.kind, call.action) for call in stub.since(0)] == [
+        ("synonyms", "stall"),
+        ("hyde", "answer"),
+        ("other", "answer"),
+        ("query", "answer"),
+        ("embed", "nothing"),
     ]
 
 
@@ -146,17 +206,30 @@ def test_triples_answer_one_triple_and_nothing_answers_none() -> None:
 
 
 def test_compare_finds_a_list_that_moved_between_two_runs(tmp_path: Path) -> None:
-    def write(name: str, keys: list[str]) -> str:
+    def write(name: str, keys: list[str], authority: str, build: str = "abc123") -> str:
         answer = {"query": "q", "keys": keys}
+        instrument = {
+            "storage_authority": authority,
+            "build_commit": build,
+            "embedding_model": "stub-trigram",
+            "llm_provider": "local",
+        }
+        rows = {
+            "hyde": {"compared": True, "stalled": [answer], "reference": [answer]},
+            # An error row serves no list: [] against [] is not a list compared.
+            "query_embed": {"compared": False, "stalled": [{"query": "e", "keys": []}]},
+        }
         path = tmp_path / name
-        path.write_text(
-            json.dumps({"rows": {"hyde": {"stalled": [answer], "reference": [answer]}}})
-        )
+        path.write_text(json.dumps({"instrument": instrument, "rows": rows}))
         return str(path)
 
-    ch, pg = write("ch.json", ["a", "b"]), write("pg.json", ["a", "b"])
+    ch = write("ch.json", ["a", "b"], "clickhouse")
+    pg = write("pg.json", ["a", "b"], "postgres")
     assert ps.main(["compare", ch, pg]) == 0
-    assert ps.main(["compare", ch, write("moved.json", ["b", "a"])]) == 1
+    assert ps.main(["compare", ch, write("moved.json", ["b", "a"], "postgres")]) == 1
+    # One authority twice, or two builds, says nothing about mode parity.
+    assert ps.main(["compare", ch, ch]) == 1
+    assert ps.main(["compare", ch, write("other.json", ["a", "b"], "postgres", "def456")]) == 1
 
 
 def test_the_stub_times_a_stall_until_the_caller_hangs_up() -> None:
@@ -172,25 +245,38 @@ def test_the_stub_times_a_stall_until_the_caller_hangs_up() -> None:
     finally:
         stub.stopping.set()
         server.shutdown()
-    assert str(call) == "rerank:stall"
+    assert (call.kind, call.action) == ("rerank", "stall")
     assert call.held_s is not None and 0.3 <= call.held_s < 2.0
 
 
-def test_the_run_needs_a_server_on_the_scalar_gates() -> None:
-    """Gates calibrated on the stub's vectors mark distinct corpus facts as duplicates, and
-    a calibration probe is an embed a row could stall."""
+def test_preflight_names_the_setting_that_keeps_the_server_off_the_stub() -> None:
+    """A server on the fake embedder or on calibrated gates would fail rows for reasons
+    that are not the provider's; one with no build cannot be compared."""
+    ready = {
+        "fake_embedding": False,
+        "llm_provider": "local",
+        "adaptive_thresholds": {"calibration_hash": None, "ready": True},
+        "build_commit": "abc123",
+    }
+    assert ps.preflight(ready) == []
+    fake = ps.preflight(ready | {"fake_embedding": True})
+    assert len(fake) == 1 and "LOOM_EMBEDDING_API_KEY" in fake[0]
+    assert ps.preflight(ready | {"llm_provider": "openai"}) == [
+        "the server's LLM is 'openai': set LOOM_LLM_PROVIDER=local"
+    ]
+    calibrated = {"calibration_hash": "c84e771ee904efbe", "ready": True}
+    for adaptive in (calibrated, {"calibration_hash": None, "ready": False}):
+        assert ps.preflight(ready | {"adaptive_thresholds": adaptive}) == [
+            "the server calibrates its gates: set LOOM_ADAPTIVE_THRESHOLDS=false"
+        ]
+    unknown = ps.preflight(ready | {"build_commit": "unknown"})
+    assert len(unknown) == 1 and "LOOM_BUILD_COMMIT" in unknown[0]
 
-    def driver(adaptive: dict[str, Any]) -> ps.Driver:
-        def health(request: httpx.Request) -> httpx.Response:
-            return httpx.Response(200, json={"adaptive_thresholds": adaptive})
 
-        d = ps.Driver(ps.Stub(dim=8, stall_s=0.0, queries=set()), "http://loom", "org", "ns")
-        d.http = httpx.Client(transport=httpx.MockTransport(health))
-        return d
-
-    assert driver({"calibration_hash": None, "ready": True}).scalar_gates()
-    assert not driver({"calibration_hash": "c84e771ee904efbe", "ready": True}).scalar_gates()
-    assert not driver({"calibration_hash": None, "ready": False}).scalar_gates()
+def test_a_stall_shorter_than_a_rows_bound_is_refused(capsys: pytest.CaptureFixture[str]) -> None:
+    """The stub would fail the call at --stall-s, before the server's own bound ran out."""
+    assert ps.main(["run", "--rows", "hyde", "rerank", "--stall-s", "5"]) == 1
+    assert "--stall-s must pass 9.0s" in capsys.readouterr().err
 
 
 def test_a_store_refusal_is_resent_and_a_provider_error_is_not() -> None:

@@ -24,14 +24,15 @@ per org and keeps no failure, so a stalled request meets no answer the reference
 request the store refuses (503 `BACKEND_UNAVAILABLE`) is resent, at most twice. A row
 holds when each of its requests:
 
-- reached the stalled call (the stub saw it);
+- reached the stalled call (the stub saw it), and no stalled call of another kind;
 - waited on no stalled call longer than the row's bound plus `--slack-s`;
-- names the row's entry in `degraded` and serves the reference request's list, or
-  answers the row's error code, or (a refused op) answers 5xx and wrote nothing.
+- names the row's entry in `degraded` and serves the list of the reference request, which
+  made the leg's call and names no such entry; or answers the row's error code; or (a
+  refused op) answers a 5xx of category `dependency` and wrote nothing.
 
 The bounds are the catalog defaults. The server runs the scalar similarity gates and no
 ask recency rerank (docs/benchmarks/running.md says why). `compare` exits 1 when two
-runs, one per storage authority, served a different list for any request.
+runs of one build, one per storage authority, served a different list for any request.
 
     PYTHONPATH=$PWD .venv/bin/python bench/provider_stall.py run \
         --base-url http://127.0.0.1:7790 --port 17998 --out /tmp/stall-ch.json
@@ -60,6 +61,7 @@ from typing import Any
 
 import httpx
 
+from bench import _http
 from server.memory.domain.search_prompts import (
     _DERIVED_INTENT_PROMPT,
     _HYDE_PROMPT,
@@ -113,9 +115,6 @@ class Call:
     kind: str
     action: str
     held_s: float | None = None  # a stall: how long the server waited before it hung up
-
-    def __str__(self) -> str:
-        return f"{self.kind}:{self.action}"
 
 
 Reply = tuple[int, dict[str, Any]]
@@ -289,7 +288,7 @@ class Row:
     bound_s: float = 0.0  # the longest the server may wait on one stalled call
     degraded: str = ""  # the entry the answer names in `degraded`
     error_code: str = ""  # the code the op answers instead of a list
-    refused: bool = False  # the op cannot answer at all: 5xx, nothing written
+    refused: bool = False  # the op cannot answer at all: a dependency's 5xx, nothing written
 
     @property
     def compared(self) -> bool:
@@ -298,22 +297,22 @@ class Row:
 
 
 def contract() -> list[Row]:
-    """Every row of the degraded-answer contract, with main's bounds. Each row keeps its
-    own query texts and side texts: the server caches per org and text, and a row must
-    not meet an answer another row left."""
+    """Every row of the degraded-answer contract, with the catalog defaults as bounds. Each
+    row keeps its own query texts and side texts: the server caches per org and text, and a
+    row must not meet an answer another row left."""
     llm = [kind for kind, _ in LLM_KINDS] + ["other"]
     graph = {"search_mode": "graph"}
     return [
         Row(
             "hyde",
             SEARCH,
-            "hyde",
-            [
+            stalled="hyde",
+            queries=[
                 "Where does Lena Okafor teach?",
                 "What does Jonas Weller repair?",
                 "Who keeps Biscuit?",
             ],
-            {"hyde": "stall"},
+            stall={"hyde": "stall"},
             params={"hyde": True},
             reference_params={"hyde": False},
             bound_s=6.0,  # memory_search_hyde_timeout_s
@@ -322,14 +321,14 @@ def contract() -> list[Row]:
         Row(
             "triples",
             SEARCH,
-            "triples",
-            [
+            stalled="triples",
+            queries=[
                 "Who runs the Harbor Bakery?",
                 "Who keeps a cat named Juniper?",
                 "Who paints watercolors?",
             ],
-            {"triples": "stall"},
-            {"triples": "nothing"},
+            stall={"triples": "stall"},
+            reference={"triples": "nothing"},
             params=graph,
             bound_s=3.0,  # extract_query_triples_llm
             degraded="llm: query_entities_dropped",
@@ -337,14 +336,14 @@ def contract() -> list[Row]:
         Row(
             "verb_synonyms",
             SEARCH,
-            "synonyms",
-            [
+            stalled="synonyms",
+            queries=[
                 "Who teaches violin in Brightwater?",
                 "Who repairs bicycles in Vellmar?",
                 "Who restores old clocks?",
             ],
-            {"synonyms": "stall"},
-            {"synonyms": "nothing"},
+            stall={"synonyms": "stall"},
+            reference={"synonyms": "nothing"},
             params=graph,
             bound_s=3.0,  # expand_verb_synonyms
             degraded="llm: verb_synonyms_dropped",
@@ -353,14 +352,14 @@ def contract() -> list[Row]:
         Row(
             "intent",
             SEARCH,
-            "intent",
-            [
+            stalled="intent",
+            queries=[
                 "How many marathons did Jonas Weller run?",
                 "How many bicycles has Jonas Weller repaired?",
                 "How many trips did Priya Nair take to Kestrel Island?",
             ],
-            {"intent": "stall"},
-            {"intent": "nothing"},
+            stall={"intent": "stall"},
+            reference={"intent": "nothing"},
             bound_s=6.0,  # extract_derived_intent_llm
             degraded="llm: derived_intent_dropped",
         ),
@@ -369,30 +368,31 @@ def contract() -> list[Row]:
         Row(
             "judge",
             SEARCH,
-            "judge",
-            [
+            stalled="judge",
+            queries=[
                 "What does Edda Brandt collect?",
                 "What does the Harbor Bakery sell?",
                 "Who owns the Copper Wheel shop?",
             ],
-            {"judge": "stall"},
-            {"judge": "nothing"},
+            stall={"judge": "stall"},
+            reference={"judge": "nothing"},
             params={"recipe": "quality"},
             bound_s=6.0,  # judge_results_iteratively
             degraded="llm: judge_skipped",
         ),
-        # HyDE spends the wait, and the budget then refuses the judge.
+        # HyDE spends the wait, and the budget then refuses the judge: a second stalled call
+        # fails the row.
         Row(
             "every_llm_call",
             SEARCH,
-            "hyde",
-            [
+            stalled="hyde",
+            queries=[
                 "What does Mira Reyes study?",
                 "When does the Lantern Library open?",
                 "What does Ilan Reyes play?",
             ],
-            dict.fromkeys(llm, "stall"),
-            dict.fromkeys(llm, "nothing"),
+            stall=dict.fromkeys(llm, "stall"),
+            reference=dict.fromkeys(llm, "nothing"),
             params={"recipe": "quality"},
             bound_s=6.0,
             degraded="memory.search: hyde_dropped",
@@ -401,14 +401,14 @@ def contract() -> list[Row]:
         Row(
             "side_embeds",
             SEARCH,
-            "embed",
-            [
+            stalled="embed",
+            queries=[
                 "What pets does Omar Reyes have?",
                 "Who are Maria Okafor's siblings?",
                 "Who are Jonas Weller's parents?",
             ],
-            {"embed": "stall"},
-            {"embed": "nothing"},
+            stall={"embed": "stall"},
+            reference={"embed": "nothing"},
             bound_s=2.5,  # memory_search_embed_bound_s
             degraded="embedder: sub_query_dropped",
         ),
@@ -416,13 +416,13 @@ def contract() -> list[Row]:
         Row(
             "rerank",
             SEARCH,
-            "rerank",
-            [
+            stalled="rerank",
+            queries=[
                 "Where does Priya Nair work?",
                 "What does Tomas Okafor bake?",
                 "Where does the Kestrel ferry leave from?",
             ],
-            {"rerank": "stall"},
+            stall={"rerank": "stall"},
             params={"rerank": "stub"},
             bound_s=8.0,  # memory_search_rerank_timeout_s
             degraded="rerank: input_order_kept",
@@ -430,19 +430,19 @@ def contract() -> list[Row]:
         Row(
             "query_embed",
             SEARCH,
-            "query",
-            ["Which pier does the ferry to Kestrel Island use?"],
-            {"query": "stall"},
+            stalled="query",
+            queries=["Which pier does the ferry to Kestrel Island use?"],
+            stall={"query": "stall"},
             bound_s=2.5,
             error_code="EMBED_TIMEOUT",
         ),
         Row(
             "ask_triples",
             ASK,
-            "triples",
-            ["Who bakes rye bread?", "Who studies marine biology?"],
-            {"triples": "stall"},
-            {"triples": "nothing"},
+            stalled="triples",
+            queries=["Who bakes rye bread?", "Who studies marine biology?"],
+            stall={"triples": "stall"},
+            reference={"triples": "nothing"},
             params=graph,
             bound_s=3.0,
             degraded="llm: query_entities_dropped",
@@ -450,10 +450,10 @@ def contract() -> list[Row]:
         Row(
             "ask_side_embeds",
             ASK,
-            "embed",
-            ["Which children does Omar Reyes have?", "Who are Mira Reyes's grandparents?"],
-            {"embed": "stall"},
-            {"embed": "nothing"},
+            stalled="embed",
+            queries=["Which children does Omar Reyes have?", "Who are Mira Reyes's grandparents?"],
+            stall={"embed": "stall"},
+            reference={"embed": "nothing"},
             bound_s=2.5,
             degraded="embedder: sub_query_dropped",
         ),
@@ -462,37 +462,51 @@ def contract() -> list[Row]:
         Row(
             "ask_query_embed",
             ASK,
-            "query",
-            ["Which day does Old Quarry hold its night market?"],
-            {"query": "stall"},
+            stalled="query",
+            queries=["Which day does Old Quarry hold its night market?"],
+            stall={"query": "stall"},
             bound_s=5.0,
             error_code="EMBED_TIMEOUT",
+        ),
+        # Given the question's date, the memory search embeds the question with "yesterday"
+        # resolved, so only the knowledge read's embed of the question stalls, and the ask
+        # answers without the knowledge read.
+        Row(
+            "ask_knowledge_embed",
+            ASK,
+            stalled="query",
+            queries=["What did Priya Nair visit yesterday?"],
+            stall={"query": "stall"},
+            reference={"query": "nothing"},
+            params={"observation_date": "2026-05-02"},
+            bound_s=5.0,
+            degraded="memory.ask: knowledge_dropped",
         ),
         # The synthesis call has no bound below the LLM client's request timeout: it
         # fails at once, four tries.
         Row(
             "ask_synthesis_fail",
             ASK,
-            "other",
-            ["Which club does Ilan Reyes play chess at?"],
-            {"other": "fail"},
+            stalled="other",
+            queries=["Which club does Ilan Reyes play chess at?"],
+            stall={"other": "fail"},
+            refused=True,
+        ),
+        Row(
+            "set_embed_fail",
+            SET,
+            stalled="embed",
+            queries=["Edda Brandt sails a small boat called Tern."],
+            stall={"embed": "fail"},
             refused=True,
         ),
         # Three tries; a stalled one waits http_client_timeout_s.
         Row(
-            "set_embed_fail",
-            SET,
-            "embed",
-            ["Edda Brandt sails a small boat called Tern."],
-            {"embed": "fail"},
-            refused=True,
-        ),
-        Row(
             "set_embed_stall",
             SET,
-            "embed",
-            ["Ilan Reyes keeps a notebook of chess openings."],
-            {"embed": "stall"},
+            stalled="embed",
+            queries=["Ilan Reyes keeps a notebook of chess openings."],
+            stall={"embed": "stall"},
             bound_s=20.0,
             refused=True,
         ),
@@ -506,50 +520,102 @@ class Answer:
     query: str
     status: int
     elapsed_s: float
-    calls: list[str]  # `kind:action`, in order
+    calls: list[tuple[str, str]]  # (kind, action) of each stub call, in order
     held_s: list[float] = field(default_factory=list)  # each stalled call's wait
     degraded: list[str] = field(default_factory=list)
     keys: list[str] = field(default_factory=list)
     error_code: str = ""
-    written: bool = False  # a set: whether its key reads back afterwards
+    error_category: str = ""  # "dependency" when the server blames a provider or a store
+    written: bool | None = False  # a set: whether its key reads back; None: no read-back
+
+
+def names(degraded: list[str], entry: str) -> bool:
+    """Whether `degraded` holds `entry`, bare or with its exception's kind."""
+    return any(d == entry or d.startswith(f"{entry} (") for d in degraded)
 
 
 def check_row(
     row: Row, stalled: list[Answer], reference: list[Answer], slack_s: float
 ) -> list[str]:
     """Why `row` does not hold on these answers; empty when it does."""
-    problems: list[str] = []
     by_query = {a.query: a for a in reference}
+    problems: list[str] = []
     for a in stalled:
-        q = repr(a.query)
-        if f"{row.stalled}:{row.stall[row.stalled]}" not in a.calls:
-            problems.append(f"{q} never reached the {row.stalled} call")
-            continue
-        if a.held_s and max(a.held_s) > row.bound_s + slack_s:
-            problems.append(f"{q} waited {max(a.held_s):.2f}s on a call, bound {row.bound_s}s")
-        if row.refused:
-            if a.status < 500 or a.written:
-                problems.append(f"{q} answered {a.status}, written: {a.written}")
-        elif row.error_code:
-            if a.error_code != row.error_code:
-                problems.append(f"{q} answered {a.status} {a.error_code!r}, not {row.error_code}")
-        elif a.status != 200:
-            problems.append(f"{q} answered {a.status} {a.error_code!r}")
-        else:
-            if not any(d == row.degraded or d.startswith(f"{row.degraded} (") for d in a.degraded):
-                problems.append(f"{q} names no {row.degraded!r} in degraded {a.degraded}")
-            ref = by_query.get(a.query)
-            if ref is None or ref.status != 200:
-                problems.append(f"{q} has no reference answer")
-            elif a.keys != ref.keys:
-                problems.append(f"{q} served {a.keys}, the reference {ref.keys}")
+        ref = by_query.get(a.query)
+        problems += [f"{a.query!r} {p}" for p in answer_problems(row, a, ref, slack_s)]
     return problems
 
 
-def error_code(payload: Any) -> str:
-    """The code of an error answer (`{"detail": {"code": ...}}`); "" for any other."""
+def answer_problems(row: Row, a: Answer, ref: Answer | None, slack_s: float) -> list[str]:
+    """Why one stalled answer breaks `row`, given the reference request's answer."""
+    if a.error_code == "BACKEND_UNAVAILABLE":
+        return ["was refused by the store on every try"]
+    if (row.stalled, row.stall[row.stalled]) not in a.calls:
+        return [f"never reached the {row.stalled} call"]
+    problems: list[str] = []
+    others = sorted({k for k, action in a.calls if action == "stall" and k != row.stalled})
+    if others:
+        problems.append(f"also waited on a stalled {', '.join(others)} call")
+    if a.held_s and max(a.held_s) > row.bound_s + slack_s:
+        problems.append(f"waited {max(a.held_s):.2f}s on a call, bound {row.bound_s}s")
+    if row.refused:
+        if a.written is None:
+            problems.append("could not read its key back")
+        elif a.status < 500 or a.error_category != "dependency" or a.written:
+            problems.append(
+                f"answered {a.status} {a.error_code!r} ({a.error_category or 'no category'}), "
+                f"written: {a.written}"
+            )
+    elif row.error_code:
+        if a.error_code != row.error_code:
+            problems.append(f"answered {a.status} {a.error_code!r}, not {row.error_code}")
+    elif a.status != 200:
+        problems.append(f"answered {a.status} {a.error_code!r}")
+    else:
+        if not names(a.degraded, row.degraded):
+            problems.append(f"names no {row.degraded!r} in degraded {a.degraded}")
+        leg = row.reference.get(row.stalled)  # what the leg's call does for the reference
+        if ref is None or ref.status != 200:
+            problems.append("has no reference answer")
+        elif leg and (row.stalled, leg) not in ref.calls:
+            problems.append(f"has a reference that never made the {row.stalled} call")
+        elif names(ref.degraded, row.degraded):
+            problems.append(f"has a reference that names {row.degraded!r} too")
+        elif a.keys != ref.keys:
+            problems.append(f"served {a.keys}, the reference {ref.keys}")
+    return problems
+
+
+def error_detail(payload: Any) -> dict[str, Any]:
+    """The detail of an error answer (`{"detail": {"code": ..., "category": ...}}`)."""
     detail = payload.get("detail") if isinstance(payload, dict) else None
-    return str(detail.get("code") or "") if isinstance(detail, dict) else ""
+    return detail if isinstance(detail, dict) else {}
+
+
+# What a run records of the server, so `compare` can tell its two inputs apart.
+INSTRUMENT = ("storage_authority", "build_commit", "embedding_model", "llm_provider")
+
+
+def preflight(health: dict[str, Any]) -> list[str]:
+    """Why the server `health` describes cannot run the rows; empty when it can."""
+    problems: list[str] = []
+    if health.get("fake_embedding"):
+        problems.append(
+            "the server fell back to the fake embedder: set LOOM_EMBEDDING_PROVIDER, "
+            "LOOM_EMBEDDING_BASE_URL and LOOM_EMBEDDING_API_KEY in its process environment"
+        )
+    if health.get("llm_provider") != "local":
+        problems.append(
+            f"the server's LLM is {health.get('llm_provider')!r}: set LOOM_LLM_PROVIDER=local"
+        )
+    # Gates calibrated on the stub's vectors mark distinct corpus facts as duplicates, and a
+    # calibration probe is an embed that a row could stall.
+    adaptive = health.get("adaptive_thresholds") or {}
+    if not adaptive.get("ready") or adaptive.get("calibration_hash"):
+        problems.append("the server calibrates its gates: set LOOM_ADAPTIVE_THRESHOLDS=false")
+    if health.get("build_commit") in (None, "", "unknown"):
+        problems.append("the server names no build: set LOOM_BUILD_COMMIT, which compare checks")
+    return problems
 
 
 class Driver:
@@ -562,32 +628,33 @@ class Driver:
         self.namespace = namespace
         self.http = httpx.Client(timeout=300.0)
 
-    def post(self, op: str, body: dict[str, Any]) -> tuple[httpx.Response, float]:
+    def post(
+        self, op: str, body: dict[str, Any], attempts: int = 1
+    ) -> tuple[httpx.Response, float]:
+        """The answer to `op` whatever its status, and the seconds it took. A 429 waits as
+        told and a 5xx is resent until `attempts` requests were sent (bench/_http.py)."""
         body = {"org": self.org, "namespace": self.namespace, **body}
-        while True:
-            start = time.monotonic()
-            r = self.http.post(f"{self.base_url}/v1/{op}", json=body)
-            elapsed = time.monotonic() - start
-            if r.status_code != 429:  # a rate limit is not an answer: wait as told, resend
-                return r, elapsed
-            time.sleep(float(r.headers.get("retry-after") or 1))
+        start = time.monotonic()
+        try:
+            r = _http.post(
+                self.http, f"{self.base_url}/v1/{op}", body, attempts=attempts, timeout_s=300.0
+            )
+        except httpx.HTTPStatusError as e:
+            r = e.response
+        return r, time.monotonic() - start
 
-    def scalar_gates(self) -> bool:
-        """Whether the server serves the scalar similarity gates. Gates calibrated on the
-        stub's vectors mark distinct corpus facts as duplicates, and a calibration probe is
-        an embed that a row could stall."""
-        health = self.http.get(f"{self.base_url}/v1/health").json()
-        adaptive = health.get("adaptive_thresholds") or {}
-        return bool(adaptive.get("ready")) and not adaptive.get("calibration_hash")
+    def health(self) -> dict[str, Any]:
+        health: dict[str, Any] = self.http.get(f"{self.base_url}/v1/health").json()
+        return health
 
     def seed(self) -> None:
         """The corpus, then one search and one ask, so no row pays for a cold path."""
         for key, value in CORPUS.items():
             r, _ = self.post(SET, {"memory_key": key, "value": value, "memory_type": "semantic"})
-            r.raise_for_status()
+            _http.raise_for_status(r)
         for op in (SEARCH, ASK):
             r, _ = self.post(op, request(op, WARM_UP, {}))
-            r.raise_for_status()
+            _http.raise_for_status(r)
 
     def settled(self, mark: int) -> list[Call]:
         """The calls since `mark`, once every stalled one has seen the server hang up."""
@@ -621,19 +688,21 @@ class Driver:
             payload = r.json()
         except ValueError:
             payload = {}
+        detail = error_detail(payload)
         answer = Answer(
             query=query,
             status=r.status_code,
             elapsed_s=round(elapsed, 3),
-            calls=[str(c) for c in calls],
+            calls=[(c.kind, c.action) for c in calls],
             held_s=[c.held_s for c in calls if c.held_s is not None],
             degraded=list(payload.get("degraded") or []),
             keys=[str(h.get("memory_key", "")) for h in payload.get("results") or []],
-            error_code=error_code(payload),
+            error_code=str(detail.get("code") or ""),
+            error_category=str(detail.get("category") or ""),
         )
         if op == SET:
-            got, _ = self.post("memory.get", {"memory_key": set_key(query)})
-            answer.written = bool(got.json().get("found"))
+            got, _ = self.post("memory.get", {"memory_key": set_key(query)}, attempts=3)
+            answer.written = bool(got.json().get("found")) if got.status_code == 200 else None
         return answer
 
     def run_row(self, row: Row) -> tuple[list[Answer], list[Answer]]:
@@ -662,17 +731,28 @@ def request(op: str, query: str, params: dict[str, Any]) -> dict[str, Any]:
 
 def run(args: argparse.Namespace) -> int:
     rows = [r for r in contract() if not args.rows or r.name in args.rows]
+    longest = max(r.bound_s for r in rows) + args.slack_s
+    if args.stall_s <= longest:
+        # The stub would fail the call before the server's bound runs out.
+        print(
+            f"--stall-s must pass {longest}s, the rows' longest bound plus --slack-s",
+            file=sys.stderr,
+        )
+        return 1
     queries = {q for r in rows if r.op != SET for q in r.queries} | {WARM_UP}
     stub = Stub(dim=args.dim, stall_s=args.stall_s, queries=queries)
     server = stub.serve(args.port)
     org = f"stall-{uuid.uuid4().hex[:8]}"
     driver = Driver(stub, args.base_url, org, args.namespace)
-    report: dict[str, Any] = {"org": org, "rows": {}}
+    report: dict[str, Any] = {"org": org, "instrument": {}, "rows": {}}
     failed = 0
     try:
-        if not driver.scalar_gates():
-            print("start the server with LOOM_ADAPTIVE_THRESHOLDS=false", file=sys.stderr)
+        health = driver.health()
+        if refusals := preflight(health):
+            for refusal in refusals:
+                print(refusal, file=sys.stderr)
             return 1
+        report["instrument"] = {k: health.get(k) for k in INSTRUMENT}
         driver.seed()
         for row in rows:
             stalled, reference = driver.run_row(row)
@@ -689,6 +769,7 @@ def run(args: argparse.Namespace) -> int:
             for p in problems:
                 print(f"    {p}", flush=True)
             report["rows"][row.name] = {
+                "compared": row.compared,
                 "problems": problems,
                 "stalled": [dataclasses.asdict(a) for a in stalled],
                 "reference": [dataclasses.asdict(a) for a in reference],
@@ -704,23 +785,34 @@ def run(args: argparse.Namespace) -> int:
 
 
 def compare(args: argparse.Namespace) -> int:
-    """Exit 1 when two runs served a different list for any request of a row both ran."""
+    """Exit 1 when two runs of one build, one per storage authority, served a different
+    list for any request of a row both ran that compares lists."""
     with open(args.a) as f:
-        a = json.load(f)["rows"]
+        a = json.load(f)
     with open(args.b) as f:
-        b = json.load(f)["rows"]
+        b = json.load(f)
+    left, right = a["instrument"], b["instrument"]
+    if left["storage_authority"] == right["storage_authority"]:
+        print(f"both runs are of the {left['storage_authority']} authority", file=sys.stderr)
+        return 1
+    for k in INSTRUMENT:
+        if k != "storage_authority" and left[k] != right[k]:
+            print(f"the runs differ in {k}: {left[k]} vs {right[k]}", file=sys.stderr)
+            return 1
     same = differ = 0
-    for name in sorted(a.keys() & b.keys()):
+    for name in sorted(a["rows"].keys() & b["rows"].keys()):
+        if not a["rows"][name]["compared"]:
+            continue  # an error or refused row serves no list
         for arm in ("stalled", "reference"):
-            right = {x["query"]: x["keys"] for x in b[name][arm]}
-            for x in a[name][arm]:
-                if x["query"] not in right:
+            theirs = {x["query"]: x["keys"] for x in b["rows"][name][arm]}
+            for x in a["rows"][name][arm]:
+                if x["query"] not in theirs:
                     continue
-                if x["keys"] == right[x["query"]]:
+                if x["keys"] == theirs[x["query"]]:
                     same += 1
                 else:
                     differ += 1
-                    print(f"{name} {arm} {x['query']!r}: {x['keys']} vs {right[x['query']]}")
+                    print(f"{name} {arm} {x['query']!r}: {x['keys']} vs {theirs[x['query']]}")
     print(f"{same} lists identical, {differ} differ")
     return 1 if differ or not same else 0
 
@@ -732,11 +824,11 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--base-url", default=os.environ.get("LOOM_BASE_URL", "http://localhost:7777"))
     r.add_argument("--port", type=int, default=17998, help="the stub's port")
     r.add_argument("--dim", type=int, default=1024, help="the server's LOOM_EMBEDDING_DIM")
-    r.add_argument("--namespace", default="provider-stall")
+    r.add_argument("--namespace", default="bench-provider-stall")
     r.add_argument("--stall-s", type=float, default=30.0, help="how long a stalled call waits")
     r.add_argument("--slack-s", type=float, default=1.0, help="what a wait may add to its bound")
-    names = [row.name for row in contract()]
-    r.add_argument("--rows", nargs="*", default=[], choices=names, help="only these rows")
+    row_names = [row.name for row in contract()]
+    r.add_argument("--rows", nargs="*", default=[], choices=row_names, help="only these rows")
     r.add_argument("--out", default="", help="write every answer here, for compare")
     c = sub.add_parser("compare", help="exit 1 when two runs served different lists")
     c.add_argument("a")
