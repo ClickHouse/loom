@@ -4190,6 +4190,19 @@ full stop covers it.
      N. A rollback leaves the indexes, the table and its views in place, and N-1 keeps
      feeding them.
 
+213. **`audit.list` filters by actor** (no migration): `actor` takes 1 to 20 exact
+     actors, and N answers the rows of any of them inside the caller's scope. N-1 does
+     not know the field: it serves the page unfiltered and names `actor` in
+     `ignored_args`, so while both builds serve, a page can hold other actors' rows. A
+     caller that relies on the filter reads `ignored_args` on every page and treats a
+     page that names `actor` as unfiltered: the knowledge factory example fails its
+     check on such a page and never reads it as proof that a principal wrote nothing.
+     The filter is sent again with every cursor, and a cursor one build issued pages
+     on the other (rule 4).
+     `tests/unit/test_audit_repo.py` checks the filter and
+     `tests/unit/test_sdk_example_knowledge_factory.py` the example's failed check; the
+     mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
