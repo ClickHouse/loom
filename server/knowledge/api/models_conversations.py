@@ -92,11 +92,19 @@ class ConversationAppendOutput(BaseModel):
     msg_id: str
     # Server time of this call; the message's timestamp when it was written.
     ts: datetime
-    # False when recording is off or the turn was removed while embedding ran.
+    # False when recording is off, a new import is older than the namespace's retention,
+    # or the turn was deleted, before this call or while it ran.
     stored: bool = True
-    # "" (written), "duplicate" (this msg_id already landed; stored=True),
+    # "" (written), "duplicate" (this msg_id already landed and is live; stored=True),
     # "logging_disabled" or "deleted" (stored=False).
     reason: Literal["", "duplicate", "logging_disabled", "deleted"] = ""
+    # True when the turn holds a search vector after this call (written now, or already
+    # there on a duplicate); false when it is not stored or has none.
+    indexed: bool = False
+    # "embed_failed": no vector under the current embedder (the embed raised or did not
+    # finish; a re-sent conversation.import within retention embeds it); "high_sensitivity"
+    # or "role" (system or tool turn): never embedded; "" otherwise.
+    not_indexed: Literal["", "embed_failed", "high_sensitivity", "role"] = ""
 
 
 class ConversationSaveMessageInput(BaseModel):
@@ -196,6 +204,9 @@ class ConversationSetLoggingOutput(BaseModel):
     namespace: str
     # The logging switch as it now stands.
     enabled: bool
+    # When this call changed the switch, in epoch milliseconds (`namespace.get`'s
+    # `conversation_logging_set_at`).
+    set_at: int = 0
 
 
 class _ConversationEntry(BaseModel):

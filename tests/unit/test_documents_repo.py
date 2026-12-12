@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 
+from server.knowledge.domain.document_gate import NO_NEW_TEXT
 from server.knowledge.store.documents import (
     DocumentRow,
     get_many_by_uris,
@@ -14,6 +15,7 @@ from server.knowledge.store.documents import (
     insert_many,
     insert_one,
 )
+from tests.unit.document_admission import admitting
 
 
 class StubCH:
@@ -49,6 +51,7 @@ def _doc_row() -> dict[str, Any]:
         "version": 1,
         "superseded_at": None,
         "ingested_at": datetime(2026, 5, 1, tzinfo=UTC),
+        "content_sha256": "c" * 64,
     }
 
 
@@ -219,7 +222,8 @@ async def test_ordinary_sources_read_only_metadata_and_respect_the_current_revis
 @pytest.mark.asyncio
 async def test_insert_one_forces_synchronous_visibility() -> None:
     ch = StubCH()
-    await insert_one(_doc_row(), over=0, sources_added=1, ch=ch)
+    row = _doc_row()
+    await insert_one(row, admission=admitting(row), over=0, sources_added=1, ch=ch)
     table, rows, settings = ch.insert_calls[0]
     assert table == "loom.documents"
     assert len(rows) == 1
@@ -230,9 +234,10 @@ async def test_insert_one_forces_synchronous_visibility() -> None:
 @pytest.mark.asyncio
 async def test_insert_many_returns_count_and_skips_on_empty() -> None:
     ch = StubCH()
-    n = await insert_many([_doc_row(), _doc_row(), _doc_row()], over={}, sources_added=3, ch=ch)
+    rows = [_doc_row(), _doc_row(), _doc_row()]
+    n = await insert_many(rows, admission=admitting(*rows), over={}, sources_added=3, ch=ch)
     assert n == 3
-    n2 = await insert_many([], over={}, sources_added=0, ch=ch)
+    n2 = await insert_many([], admission=NO_NEW_TEXT, over={}, sources_added=0, ch=ch)
     assert n2 == 0
     # Only one CH insert call (the empty one short-circuited)
     assert len(ch.insert_calls) == 1
@@ -481,7 +486,7 @@ async def test_under_postgres_a_publish_whose_delivery_could_not_be_cleared_is_p
     ch = StubCH()
     row = {**_doc_row(), "version": 5}
     with pytest.raises(PublicationPending):
-        await insert_one(row, over=0, sources_added=1, ch=ch)  # type: ignore[arg-type]
+        await insert_one(row, admission=admitting(row), over=0, sources_added=1, ch=ch)  # type: ignore[arg-type]
     assert [t for t, _, _ in ch.insert_calls] == ["loom.documents"]
 
 
@@ -617,7 +622,8 @@ async def test_a_write_cancelled_after_its_commit_is_marked_as_may_have_committe
     monkeypatch.setattr(pg, "enabled", lambda: authority == "postgres")
     monkeypatch.setattr(pg_documents, "commit", _commit)
     with pytest.raises(asyncio.CancelledError) as raised:
-        await insert_one({**_doc_row(), "version": 5}, over=0, sources_added=1, ch=_CH())  # type: ignore[arg-type]
+        row = {**_doc_row(), "version": 5}
+        await insert_one(row, admission=admitting(row), over=0, sources_added=1, ch=_CH())  # type: ignore[arg-type]
     assert pg.may_have_committed(raised.value)
 
 

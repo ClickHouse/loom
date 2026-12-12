@@ -20,6 +20,7 @@ from typing import Any
 
 import httpx
 import pytest
+from loom.transport import Transport
 
 from server.memory.app.sensitivity_level import detect_level
 from server.operations.registry import OPERATIONS_BY_NAME
@@ -46,7 +47,9 @@ from tests.knowledge_factory_scripted import (
     owners,
     page,
     patched_example,
+    rate_limited,
     read,
+    recorded_waits,
     refusal,
     refused_for,
     run,
@@ -242,7 +245,7 @@ EXTENSIONS = {
     "skills": "--stage skill",
     "stewardship": "--stage stewardship",
     "source_schema_check": "registered_database_source",
-    "required_suite": "required_suite_stage",
+    "required_suite": "--stage required-suite",
     "audience": "--case two-source",
     "disputes": "--case dispute",
     "use_guidance": "use_guidance_stage",
@@ -1347,6 +1350,105 @@ async def test_a_refused_write_is_not_sent_again(
         code == 1 and stage(result, "run_1")["detail"] == "run.complete as reporter: 503 OVERLOADED"
     )
     assert len(server.ops("run.complete")) == 1 and not server.ops("run.grade")
+
+
+# ---- a call the rate limiter refused ------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "op,call,sent",
+    [
+        ("knowledge.upsert", 2, 2),
+        (CHECKPOINT, 2, 3),
+        ("knowledge.reports.get", 1, 2),
+        ("memory.search", 3, 8),
+    ],
+    ids=["the source edit", "a checkpoint", "a read by id", "a search"],
+)
+async def test_a_call_a_rate_limit_refused_is_sent_again_after_the_wait_it_names(
+    kf: ModuleType,
+    server: ScriptedLoom,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    op: str,
+    call: int,
+    sent: int,
+) -> None:
+    # Fails for a client that reports the refusal at once: the stage of the call ends
+    # `429 RATE_LIMITED` and the run fails.
+    server.script[(op, call)] = rate_limited(2)
+    waits = recorded_waits(monkeypatch)
+    code, result = await run(kf, tmp_path / "result.json")
+    expected = json.loads((kf.FIXTURE / "expected.json").read_text())
+    # The wait changed no stage, check or count the result holds.
+    assert code == 0 and comparable(result) == expected["result"]
+    assert waits == [2.0]
+    # The refused call ran nothing and the same call followed it, under its request id.
+    refused, again = server.ops(op)[call - 1 : call + 1]
+    assert (again["body"], again["request_id"]) == (refused["body"], refused["request_id"])
+    assert len(server.ops(op)) == sent + 1
+
+
+async def test_a_rate_limit_that_outlasts_the_waits_fails_the_stage_with_the_refusal(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Fails for a client that waits without a bound: the edit is sent until the script
+    # ends, and the run passes.
+    for call in range(2, 60):
+        server.script[("knowledge.upsert", call)] = rate_limited()
+    waits = recorded_waits(monkeypatch)
+    code, result = await run(kf, tmp_path / "result.json")
+    entry = stage(result, "review")
+    assert code == 1 and entry["status"] == "failed"
+    assert entry["detail"] == "knowledge.upsert as reviewer: 429 RATE_LIMITED"
+    # One second a wait, as each refusal names, up to the SDK's bound for one call,
+    # which the guide states.
+    assert waits == [1.0] * int(Transport.DEFAULT_RATELIMIT_MAX_WAIT_S)
+    assert f"up to {len(waits)} seconds of waits a call" in GUIDE.read_text()
+    assert len(server.ops("knowledge.upsert")) == 1 + len(waits) + 1
+    # No edit was stored: the document holds the revision the setup wrote.
+    (document,) = server.state["documents"].values()
+    assert CURATION["source_addition"] not in document["content"]
+
+
+@pytest.mark.parametrize(
+    "answer,text",
+    [
+        (lambda: coded(500, "INTERNAL_ERROR"), "500 INTERNAL_ERROR"),
+        (
+            lambda: httpx.Response(
+                503,
+                json=refusal("OVERLOADED", retry_after_s=1, retryable=True),
+                headers={"Retry-After": "1"},
+            ),
+            "503 OVERLOADED",
+        ),
+    ],
+    ids=["a 500", "a 503 that names a wait"],
+)
+@pytest.mark.parametrize(
+    "op,call,stopped",
+    [("knowledge.upsert", 2, "review"), ("knowledge.reports.get", 1, "report")],
+    ids=["a write", "a read"],
+)
+async def test_a_call_that_reached_its_handler_is_not_sent_again(
+    kf: ModuleType,
+    server: ScriptedLoom,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    op: str,
+    call: int,
+    stopped: str,
+    answer: Callable[[], httpx.Response],
+    text: str,
+) -> None:
+    # Fails for a client that sends again whatever names a wait: a write the server may
+    # have stored is sent twice.
+    server.script[(op, call)] = answer()
+    waits = recorded_waits(monkeypatch)
+    code, result = await run(kf, tmp_path / "result.json")
+    assert code == 1 and stage(result, stopped)["detail"] == f"{op} as reviewer: {text}"
+    assert len(server.ops(op)) == call and waits == []
 
 
 @pytest.mark.parametrize(

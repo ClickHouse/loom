@@ -503,7 +503,7 @@
         "kind": "extension",
         "exercised": false,
         "gates_qualified": false,
-        "needs": "required_suite_stage"
+        "needs": "--stage required-suite"
       },
       "audience": {
         "kind": "extension",

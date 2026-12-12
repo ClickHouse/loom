@@ -429,7 +429,7 @@ def test_a_full_run_that_skipped_a_document_does_not_claim_constructor_calls(
     delta = conv.convert(str(index), None, [], "h" * 40, "", source_root=str(root), full=True)
     assert delta["skipped_files"] == ["src/a.cpp"]
     assert delta["stats"]["factory_ctor_edges"] == 0
-    assert "features" not in delta
+    assert delta["features"] == ["full"]
 
 
 def _occurrences(index, path: str, occs: list[tuple[str, list[int], int]]) -> None:
@@ -507,7 +507,7 @@ def test_a_factory_caller_keeps_its_rows_when_the_overload_scan_misses_a_documen
     # a full run lists the caller beside the document that failed
     full = conv.convert(str(index), None, [], "h" * 40, "", source_root=str(root), full=True)
     assert full["skipped_files"] == ["src/a.cpp", "src/foo.h"]
-    assert "features" not in full
+    assert full["features"] == ["full"]
 
 
 def test_the_scans_read_a_document_whose_path_is_not_utf8_as_absent(tmp_path: Path) -> None:
@@ -553,13 +553,14 @@ def test_a_full_run_whose_constructor_scan_skipped_a_document_outside_its_files_
     )
     assert [f["path"] for f in delta["files"]] == ["src/ok.cpp"]
     assert delta["skipped_files"] == [] and delta["stats"]["skipped_failed"] == 1
-    assert "features" not in delta
+    # still a full run: the server withdraws a claim an earlier one recorded
+    assert delta["features"] == ["full"]
     # the same window over an index the scan reads whole claims it
     index, root = _overload_index(tmp_path, bad=False)
     whole = conv.convert(
         str(index), {"src/ok.cpp"}, [], "h" * 40, "", source_root=str(root), full=True
     )
-    assert whole["features"] == ["ctor_calls"]
+    assert whole["features"] == ["ctor_calls", "full"]
 
 
 def _hierarchy_index(tmp_path: Path, bad: str) -> tuple[Path, Path]:
