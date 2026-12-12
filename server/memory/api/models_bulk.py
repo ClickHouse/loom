@@ -277,8 +277,8 @@ class MemorySetFromMessagesInput(_Identity):
             raise ValueError(f"HTTP hook steps are not supported: {', '.join(hooks)}")
         return v
 
-    # Fallback valid_at for facts the extractor didn't anchor itself, not taken by a fact
-    # that ended on or before it. None = NULL.
+    # Fallback valid_at for facts the extractor gave no start, or one on a later day than
+    # their end; not taken by a fact that ended on or before it. None = NULL.
     valid_at: datetime | None = None
     # Capture now, extract later. True persists the request to
     # loom.memory_extraction_queue and returns in tens of milliseconds with

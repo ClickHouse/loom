@@ -544,8 +544,8 @@ async def check_on_commit(
     its value under a namespace-wide token.
 
     `new_valid_at`: the new row's date (`conflict_date`: its `valid_at`, else a second
-    before the `valid_to` of a fact that ended with no start); it decides which side of
-    a templated substitution `newest_wins` retires.
+    before the `valid_to` of a fact with a `valid_to` and no start); it decides which
+    side of a templated substitution `newest_wins` retires.
 
     `candidate_rows`: the peers a caller already read (`peer_rows` under the Postgres
     authority), pinned arm included; the peer and pinned statements are skipped.

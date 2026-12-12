@@ -110,7 +110,8 @@ export function AmendPastPeriod({
       />
       <TextField id={`${field}-reason`} label="Reason (optional)" value={reason} onChange={setReason} />
       <p className="text-xs text-text-muted">
-        The current text is kept. If the period overlaps it, its stated start moves to the end of the period.
+        The current text is kept. If the period ends after the current text's start, or the text has no known start,
+        that start moves to the end of the period.
       </p>
       {at("form") && <Alert state="danger" text={at("form") ?? ""} />}
       <div className="flex justify-end gap-2">

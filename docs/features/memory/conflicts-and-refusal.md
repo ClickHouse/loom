@@ -44,8 +44,8 @@ judged:
   `conflict_with`.
 - Under `newest_wins`, a value of the same shape with a different fill ("The office
   lease ends in 2025" → "... 2027") is an update: the older row retires (`refines`),
-  unless the peer's `valid_at` is later than the new row's (a new row that ended with no
-  start is dated a second before its `valid_to`), or the peer's source stands above the
+  unless the peer's `valid_at` is later than the new row's (a new row with a `valid_to`
+  and no start is dated a second before it), or the peer's source stands above the
   new row's ([standing](#standing)): either answers `conflict`.
 
 A `decision` row is identified by its key (category and scenario), not its text: in the

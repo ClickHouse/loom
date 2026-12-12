@@ -103,9 +103,11 @@ async def test_extracted_fact_that_ended_before_it_was_said_keeps_no_start(
 ) -> None:
     """The extractor leaves `valid_at` empty when the text gives no start, and the
     fallbacks (the anchor of the change, the observation date) fall on or after the
-    end of a fact that ended before it was said: the row keeps no start. A fact that
-    ends after its fallback start keeps it, as does a start the extractor stated, and a
-    foresight row, whose end is not one the text stated."""
+    end of a fact that ended before it was said: the row keeps no start. A start the
+    extractor stated on a later day than the end gives way to them in the same way. A
+    fact that ends after its fallback start keeps it, as does a start the extractor
+    stated on or before the end's day, and a foresight row, whose end is not one the
+    text stated."""
     from server.memory.app import bulk_set as bulk_set_mod
     from server.memory.app.pipeline import _step_bulk_write
     from server.memory.app.pipeline_state import WorkflowState
@@ -162,6 +164,25 @@ async def test_extracted_fact_that_ended_before_it_was_said_keeps_no_start(
                 "temporal_anchor": "2026-02-01T00:00:00",
                 "valid_to": "2026-06-01",
             },
+            {
+                "key": "k7",
+                "value": "User left Acme on 2026-03-01.",
+                "valid_at": "2026-12-12",
+                "valid_to": "2026-03-01",
+            },
+            {
+                "key": "k8",
+                "value": "Billing ran on the old ledger from 2026-02-01 until 2026-06-01.",
+                "valid_at": "2026-12-12",
+                "temporal_anchor": "2026-02-01T00:00:00",
+                "valid_to": "2026-06-01",
+            },
+            {
+                "key": "k9",
+                "value": "The office was closed on 2026-03-01 from 09:00.",
+                "valid_at": "2026-03-01T09:00:00",
+                "valid_to": "2026-03-01",
+            },
         ],
     )
     await _step_bulk_write(state, {})
@@ -171,8 +192,13 @@ async def test_extracted_fact_that_ended_before_it_was_said_keeps_no_start(
     assert windows["k3"] == (datetime(2026, 12, 1), datetime(2027, 1, 31))
     # A foresight end is not a stated end: the row keeps its start, as before.
     assert windows["k4"][0] == datetime(2026, 12, 12)
-    # A start the extractor stated is kept, even on the end: the row never holds.
+    # A start the extractor stated on the end's day stays, at any time of that day: the
+    # row then holds at no time, where without it the row would hold at every date
+    # before its end. One on a later day gives way to a stand-in before the end, or none.
     assert windows["k5"] == (datetime(2026, 3, 1), datetime(2026, 3, 1))
+    assert windows["k9"] == (datetime(2026, 3, 1, 9), datetime(2026, 3, 1))
+    assert windows["k7"] == (None, datetime(2026, 3, 1))
+    assert windows["k8"] == (datetime(2026, 2, 1), datetime(2026, 6, 1))
     # The call's default on or after the end gives way to the anchor before it.
     state.valid_at = datetime(2026, 12, 1)
     captured.clear()
