@@ -6030,8 +6030,9 @@ class RuntimeSettings(BaseModel):
     # embeddings, and rerank only as named, since a reranker is a model call.
     reads_llm_free: bool = False
 
-    # The rate limiter divides every cap by the deployment's replica count so
-    # the replicas' sum matches the target (approximate, not cluster-strict).
+    # The rate limiter divides every bucket's rate by the deployment's replica
+    # count so the replicas' sum matches the target (approximate, not
+    # cluster-strict); each replica keeps the whole capacity.
     # The count is the hosts with a live serving loom.instances row; this is
     # its floor, and the count while those rows cannot be read.
     replica_count: int = Field(default=1, ge=1)

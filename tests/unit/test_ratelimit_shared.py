@@ -221,8 +221,9 @@ def test_shared_cap_is_divided_by_replicas_not_workers(settings_override, tmp_pa
     )
     lim = Limiter(clock=FakeClock())
     r = lim.check("ns", "memory.search")
-    # 100 / 2 replicas, not 100 / (2 × 4).
-    assert r.allowed and r.limit == DEFAULT_LIMITS["memory"].capacity / 2
+    # The rate over 2 replicas, not over 2 × 4 processes; the capacity is each replica's.
+    assert r.allowed and r.limit == DEFAULT_LIMITS["memory"].capacity
+    assert lim._ns_limit_for("ns", "memory").rate == DEFAULT_LIMITS["memory"].rate / 2
     assert ratelimit.effective_replicas() == 8  # the replica count's meaning is unchanged
     assert ratelimit.effective_divisor(shared=True) == 2
     assert ratelimit.effective_divisor(shared=False) == 8
@@ -247,7 +248,8 @@ def test_per_process_fallback_keeps_the_worker_division(settings_override) -> No
     settings_override(ratelimit_shared="off", web_workers=4, replica_count=1)
     lim = Limiter(clock=FakeClock())
     r = lim.check("ns", "memory.search")
-    assert r.allowed and r.limit == DEFAULT_LIMITS["memory"].capacity / 4
+    assert r.allowed and r.limit == DEFAULT_LIMITS["memory"].capacity
+    assert lim._ns_limit_for("ns", "memory").rate == DEFAULT_LIMITS["memory"].rate / 4
     assert lim.backend_status()["reason"] == "off by LOOM_RATELIMIT_SHARED"
 
 
@@ -258,8 +260,8 @@ def test_unavailable_path_falls_back_and_says_so(settings_override, tmp_path: Pa
         ratelimit_shared_path=str(tmp_path / "no-such-dir" / "rl"),
     )
     lim = Limiter(clock=FakeClock())
-    r = lim.check("ns", "memory.search")
-    assert r.allowed and r.limit == DEFAULT_LIMITS["memory"].capacity / 4
+    assert lim.check("ns", "memory.search").allowed
+    assert lim._ns_limit_for("ns", "memory").rate == DEFAULT_LIMITS["memory"].rate / 4
     status = lim.backend_status()
     assert status["backend"] == "per-process"
     assert "unavailable" in str(status["reason"]) and "FileNotFoundError" in str(status["reason"])
@@ -305,9 +307,11 @@ def test_shared_reset_clears_state_and_keeps_overrides(shared_on) -> None:
 def test_backend_re_resolves_when_settings_change(settings_override, tmp_path: Path) -> None:
     settings_override(ratelimit_shared="off", web_workers=4)
     lim = Limiter(clock=FakeClock())
-    assert lim.check("ns", "memory.search").limit == 25
+    assert lim.check("ns", "memory.search").allowed
+    assert lim._ns_limit_for("ns", "memory").rate == DEFAULT_LIMITS["memory"].rate / 4
     settings_override(ratelimit_shared="on", ratelimit_shared_path=str(tmp_path / "rl"))
-    assert lim.check("ns", "memory.search").limit == 100
+    assert lim.check("ns", "memory.search").allowed
+    assert lim._ns_limit_for("ns", "memory").rate == DEFAULT_LIMITS["memory"].rate
     assert lim.backend_status()["backend"] == "shared"
 
 

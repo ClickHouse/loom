@@ -182,12 +182,14 @@ def test_outside_the_deployment_the_setting_alone_counts(monkeypatch: pytest.Mon
 def test_live_buckets_follow_a_replica_joining(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "ratelimit_shared", "off")
     lim = Limiter()
-    lim.set_namespace_limit("ns", "write", Limit(capacity=100, rate=10))
+    lim.set_namespace_limit("ns", "memory", Limit(capacity=100, rate=10))
     assert lim.check("ns", "memory.set").limit == 100
+    bucket = lim._ns_buckets[("", "ns", "memory")]
+    assert bucket.rate == 10
     monkeypatch.setattr(instances, "live_hosts", lambda: 2)
     res = lim.check("ns", "memory.set")
-    assert res.limit == 50
-    assert res.remaining <= 50
+    assert bucket.rate == 5  # the rate is shared, the capacity is each replica's
+    assert res.limit == 100
 
 
 @pytest.mark.parametrize("shared", ["off", "on"])

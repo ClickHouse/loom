@@ -267,7 +267,7 @@ passwords, and stay on the first cell when it signs in through an IdP
 | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | More web replicas                | N identical replicas behind a load balancer, all with `LOOM_BACKGROUND_WORKERS=auto`.                                                                                                                                                        |
 | `LOOM_WEB_WORKERS`               | uvicorn processes per container; unset, the image starts one per CPU the container may use, at most one per GiB of memory and at most 8. Each process runs its Python on one core; the local embedder gives each an equal share of the CPUs. |
-| `LOOM_REPLICA_COUNT`             | Floor of the replica count that divides each rate-limit bucket (the live serving `loom.instances` rows, below).                                                                                                                              |
+| `LOOM_REPLICA_COUNT`             | Floor of the replica count that divides each rate-limit bucket's rate (the live serving `loom.instances` rows, below).                                                                                                                       |
 | `LOOM_LATENCY_BUDGET_MULTIPLIER` | Scales every op's `budget_p99_ms` before a budget violation fires (default 1.0).                                                                                                                                                             |
 
 A new replica serves once `/v1/health/ready` answers 200: ClickHouse has answered and a
@@ -378,10 +378,12 @@ target org, whether or not the op names a namespace. With auth off there is no s
 
 These are the namespace-tier defaults (`DEFAULT_LIMITS`, `op_class_for`):
 
-- **Per replica.** Buckets live in the process or host. Each replica holds the limit
-  divided by the hosts with a live serving `loom.instances` row, so the replicas' sum
-  approximates the limit. `LOOM_REPLICA_COUNT` is the floor of that count, and the count
-  while the rows cannot be read.
+- **Per replica.** Buckets live in the process or host. Each replica's bucket refills at
+  the rate divided by the hosts with a live serving `loom.instances` row, so the
+  replicas' sum approximates the rate. It keeps the whole capacity, since requests reach
+  the replicas at random ([replicas](../operations/replicas.md#rate-limits)).
+  `LOOM_REPLICA_COUNT` is the floor of that count, and the count while the rows cannot
+  be read.
 - **Within a host.** With `LOOM_WEB_WORKERS > 1`, processes share one bucket table in a
   memory-mapped file (`LOOM_RATELIMIT_SHARED=auto`, `LOOM_RATELIMIT_SHARED_PATH`,
   `LOOM_RATELIMIT_SHARED_SLOTS`). `/v1/health` reports `ratelimit.backend`.

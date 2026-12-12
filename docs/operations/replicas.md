@@ -83,11 +83,19 @@ as replicas.
 
 ## Rate limits
 
-The configured caps are deployment-wide. Each replica's share is the cap
-divided by the hosts with a live `loom.instances` row, so adding or removing a
-replica resizes every bucket within a heartbeat. `LOOM_REPLICA_COUNT` is the
-floor of that count, and the count while the rows cannot be read. Web workers of
-one host share one bucket table ([deployment](deployment.md)).
+The configured caps are deployment-wide. Each replica's bucket refills at the configured
+rate divided by the hosts with a live `loom.instances` row, so adding or removing a
+replica resizes every bucket within a heartbeat. `LOOM_REPLICA_COUNT` is the floor of
+that count, and the count while the rows cannot be read. Web workers of one host share
+one bucket table ([deployment](deployment.md)).
+
+Each replica's bucket keeps the configured capacity. A load balancer deals requests to
+replicas at random, so one caller's requests reach a replica in uneven gaps, and a
+capacity divided by the replica count would refuse a namespace that stays inside its
+limit: at fifty replicas, about a quarter of its memory ops sent at the limit. The
+sustained rate still holds across the replicas; a caller can spend each replica's
+capacity once, at most the replica count times the configured burst, before the divided
+rate bounds it.
 
 ## Code repositories
 

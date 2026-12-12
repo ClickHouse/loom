@@ -1,17 +1,19 @@
 """Per-(namespace, op-class) token bucket rate limiter.
 
-Configured caps target the deployment-wide rate; each replica's cap is
-`configured / replicas`, where replicas is the hosts with a live serving
-`loom.instances` row (`replica_count()`), floored at LOOM_REPLICA_COUNT. That
-correction is approximate — a runaway tenant can hit each replica fresh, so
-aggregate burst can be up to N× the per-replica burst.
+Configured caps target the deployment-wide rate; each replica's bucket refills at
+`configured rate / replicas`, where replicas is the hosts with a live serving
+`loom.instances` row (`replica_count()`), floored at LOOM_REPLICA_COUNT, and keeps the
+configured capacity. A load balancer deals requests to replicas at random, so a divided
+capacity would leave each copy a few tokens and refuse a caller inside its rate. The
+sustained rate holds across replicas; the aggregate burst is up to N× the configured
+capacity, once, before the refill rate bounds it.
 
 Within one replica the web workers share one table: a
 memory-mapped file under /tmp holds the buckets for every process of a
 `uvicorn --workers N` server, so a keep-alive client pinned to one worker
-sees the whole per-replica cap, not 1/N of it. When the table cannot be
+sees the whole per-replica rate, not 1/N of it. When the table cannot be
 opened, or the server runs one worker, buckets live in this process and
-the cap is divided by the worker count;
+the rate is divided by the worker count too;
 `/v1/health` reports which (`ratelimit.backend`).
 
 Bucket fill is per host on purpose: it refills in seconds, and a ClickHouse
@@ -358,18 +360,17 @@ def _scale_for_class(limit: Limit, traffic_class: str) -> Limit:
 
 
 def _scale_for_replicas(base: Limit, *, shared: bool = False) -> Limit:
-    """Divide a deployment-wide cap by the processes that hold separate copies
-    of it: replicas × web workers with per-process buckets, replicas alone
-    when the workers share one table.
+    """Divide a deployment-wide rate by the processes that hold separate copies
+    of the bucket: replicas × web workers with per-process buckets, replicas
+    alone when the workers share one table.
 
-    Floored at the configured cap (n>=1) so a misconfig doesn't open the throttle,
-    and the burst at one request.
+    Each copy keeps the configured capacity: requests reach the copies at random,
+    and a divided burst would refuse a caller inside its rate.
     """
     n = effective_divisor(shared=shared)
     if n == 1:
         return base
-    # A request costs one token: a share below one would refuse every request.
-    return Limit(capacity=max(1.0, base.capacity / n), rate=base.rate / n)
+    return Limit(capacity=base.capacity, rate=base.rate / n)
 
 
 class TokenBucket:
@@ -441,15 +442,15 @@ def replica_count() -> int:
 
 def effective_replicas() -> int:
     """Processes sharing the deployment-wide cap: replicas × uvicorn workers
-    per replica. Each process with its own buckets caps at
-    configured / this."""
+    per replica. Each process with its own buckets refills at the configured
+    rate / this."""
     from server.settings import settings as _s
 
     return replica_count() * max(1, int(_s.web_workers))
 
 
 def effective_divisor(*, shared: bool) -> int:
-    """What one bucket's cap is divided by: the replica count when the
+    """What one bucket's rate is divided by: the replica count when the
     replica's workers share a table, every process otherwise."""
     return replica_count() if shared else effective_replicas()
 
@@ -617,7 +618,7 @@ class Limiter:
         return self._store() is not None
 
     def backend_status(self) -> dict[str, object]:
-        """For /v1/health: which backend holds the buckets and what one cap is divided by."""
+        """For /v1/health: which backend holds the buckets and what one rate is divided by."""
         store = self._store()
         out: dict[str, object] = {
             "backend": "shared" if store is not None else "per-process",

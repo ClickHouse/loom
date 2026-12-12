@@ -5815,10 +5815,10 @@ settings:
   # call. [restart]
   # reads_llm_free: false
 
-  # The rate limiter divides every cap by the deployment's replica count so the
-  # replicas' sum matches the target (approximate, not cluster-strict). The count is the
-  # hosts with a live serving loom.instances row; this is its floor, and the count while
-  # those rows cannot be read. [restart]
+  # The rate limiter divides every bucket's rate by the deployment's replica count so
+  # the replicas' sum matches the target (approximate, not cluster-strict); each replica
+  # keeps the whole capacity. The count is the hosts with a live serving loom.instances
+  # row; this is its floor, and the count while those rows cannot be read. [restart]
   # replica_count: 1
 
   # False for a process no load balancer routes to (a workers-only container): its
