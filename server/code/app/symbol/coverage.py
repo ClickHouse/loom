@@ -113,7 +113,7 @@ EXPANDED_UNREAD = "(expanded files unread)"
 
 async def _marked_stale(repo: CodeRepo, org: str, ns: str) -> set[str]:
     """Files any compiler tier holds marked stale in the namespace: a delta skipped their
-    document, or the Go tier moved past a change to their module without building it, so
+    document, or the Go watermark moved past a change to them without applying it, so
     each may hold a call no edge shows, to a seed neither it nor any served edge path
     names. An incoming answer (callers, an impact radius, the tests linked through
     callers) is not exact while one is. One bounded read per query (a sample of

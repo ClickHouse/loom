@@ -1649,44 +1649,53 @@ holds compiler rows and is not in the batch, if the fast tier wrote the file's r
 the time the watermark holds to (it changed, or the fast tier indexed it again): a file
 of a module the producer could not build, or of one whose batch has not applied yet.
 Such a file already reads stale, and the mark keeps it so after the batch moves the
-watermark. The fast tier stamps a live Go file's row and inserts it inside the
-namespace's Go-rows fence, however long before that it built the row. The batch first
-takes the same fence and gives it up at once, so every Go row inserted before has landed
-or can no longer land. It then reads the files to mark, a page of 50,000 paths at a
-time, outside the fence. It takes the fence again to read only the rows stamped since it
-first took it, which the first read may have missed, and writes the watermark before it
-gives the fence up, holding to two seconds before the second it took the fence in again.
-So a row the batch's reads miss reads newer than the watermark. This holds while the
-hosts' clocks agree within a second. The fence admits one holder at a time, so the fast
-tier's own Go-row inserts of a namespace take turns too, such as those of the workers of
-`loom code backfill --workers`, and one that waits past 30 seconds is held as below.
-ClickHouse still scans every file row of the namespace for the read in the fence, as no
-index prunes by `created_at` or suffix. A batch that cannot take the fence within 30
-seconds stays pending, with the namespace's later Go batches, and the next pass applies
-them again (`batches_held` in the pass's outcome). An insert the server did not answer
-leaves the fence to expire (`lease_writes: fences left to expire` in the log): for that
-lifetime the namespace's Go batches wait, and the fast tier holds the entry for the
-pass, as it does for a held model call, with its watermark unmoved and no tier failure
-(`loom code backfill` stops at the batch, its cursor kept). It logs `code_files: the
-Go-rows fence of <org>/<namespace> is held`. The fast tier also holds the entry for an
-insert the fence admitted that fails as a later one may not: past the fence's or the
-statement's deadline, with no answer from ClickHouse (a dropped connection or a proxy's
-own status counts only while ClickHouse does not answer a probe), or on a server state
-that clears by itself. It logs `code_files: the Go-row insert of <org>/<namespace> is
-held`. The round writes nothing more (the rows of an insert ClickHouse did not answer
-may still land), and a bootstrap slice keeps its cursor and indexes the slice again.
-ClickHouse refusing the rows fails the files. A file an earlier batch of the upload
-applied, whose row the fast tier wrote again since (it indexed the upload's commit after
-that batch, or healed the file), is marked as well and reads stale until its module's
-next batch. So is a changed file that its module's batch leaves out, such as one a build
-constraint now excludes, which keeps its compiler rows: it reads stale until a delta
-applies it or the file is deleted. The mark ends when a delta applies the file, so a
-module whose dependency cannot be fetched keeps those files marked until an upload
-builds it. A repair that re-ingests every Go file (`loom code backfill --paths-file`
-over them) has the next upload's first batch mark every Go file with compiler rows
-outside its module. An upload runs every module in full, so its later batches end those
-marks, except for a module that `MODULES` or `MODULES_FILE` leaves out, whose files stay
-marked until an upload runs it.
+watermark.
+
+A file an earlier batch of the upload applied, whose row the fast tier wrote again since
+(it indexed the upload's commit after that batch, or healed the file), is marked as well
+and reads stale until its module's next batch. So is a changed file that its module's
+batch leaves out, such as one a build constraint now excludes, which keeps its compiler
+rows: it reads stale until a delta applies it or the file is deleted. The mark ends when
+a delta applies the file, so a module whose dependency cannot be fetched keeps those
+files marked until an upload builds it. A repair that re-ingests every Go file (`loom
+code backfill --paths-file` over them) has the next upload's first batch mark every Go
+file with compiler rows outside its module. An upload runs every module in full, so its
+later batches end those marks, except for a module that `MODULES` or `MODULES_FILE`
+leaves out, whose files stay marked until an upload runs it.
+
+The fast tier stamps a live Go file's row and inserts it inside the namespace's Go-rows
+fence, however long before that it built the row. A batch then:
+
+1. takes the same fence and gives it up at once, so every Go row inserted before has
+   landed or can no longer land;
+2. reads the files to mark, a page of 50,000 paths at a time, outside the fence;
+3. takes the fence again, reads only the rows stamped since it first took it, which the
+   first read may have missed, and writes the watermark, holding to two seconds before
+   the second it took the fence in again, before it gives the fence up.
+
+So a row the batch's reads miss reads newer than the watermark, while the hosts' clocks
+agree within a second. ClickHouse still scans every file row of the namespace for the
+read in the fence, as no index prunes by `created_at` or suffix.
+
+The fence admits one holder at a time, so the fast tier's own Go-row inserts of a
+namespace take turns too, such as those of the workers of `loom code backfill
+--workers`. A batch that cannot take the fence within 30 seconds stays pending, with the
+namespace's later Go batches, and the next pass applies them again (`batches_held` in
+the pass's outcome). An insert the server did not answer leaves the fence to expire
+(`lease_writes: fences left to expire` in the log), and for that lifetime the
+namespace's Go batches wait.
+
+The fast tier holds the entry for the pass, as it does for a held model call, with its
+watermark unmoved and no tier failure (`loom code backfill` stops at the batch, its
+cursor kept), when its Go-row insert cannot take the fence within 30 seconds (it logs
+`code_files: the Go-rows fence of <org>/<namespace> is held`), or when an insert the
+fence admitted fails as a later one may not: past the fence's or the statement's
+deadline, with no answer from ClickHouse (a dropped connection or a proxy's own status
+counts only while ClickHouse does not answer a probe), or on a server state that clears
+by itself (it logs `code_files: the Go-row insert of <org>/<namespace> is held`). The
+round writes nothing more (the rows of an insert ClickHouse did not answer may still
+land), and a bootstrap slice keeps its cursor and indexes the slice again. ClickHouse
+refusing the rows fails the files.
 
 Every pass writes the record its own modules give, whatever record it finds: a
 module that failed to build in that pass makes it `module`, since its cause is only in

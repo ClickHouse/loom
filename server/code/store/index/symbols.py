@@ -719,8 +719,8 @@ class SymbolsMixin(CodeRepoBase):
     ) -> set[str]:
         """The paths `tier` (every tier when None) holds marked stale
         (`SCIP_STALE_PREFIX`): its last delta for each skipped the file's document, or the
-        Go tier moved past a change to the file's module without building it, and this
-        build has not ended the mark since (`_marks_in_force`). With `value`, only the
+        Go watermark moved past a change to the file without applying it, and this build
+        has not ended the mark since (`_marks_in_force`). With `value`, only the
         marks that hold it; with `paths`, only theirs, whose marks travel in lists that each
         fit one HTTP form field (`chunks`)."""
         prefix = f"{SCIP_STALE_PREFIX}{tier}:" if tier else SCIP_STALE_PREFIX

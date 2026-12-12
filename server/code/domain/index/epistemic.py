@@ -33,8 +33,8 @@ in fact exact. Both are knowable from what the handler already holds:
                                          its seeds, whose calls may be; for an
                                          incoming answer, any file the
                                          namespace holds marked stale (a skipped
-                                         document, or a file of a Go module the
-                                         tier moved past without building),
+                                         document, or a changed Go file the Go
+                                         watermark moved past without applying),
                                          which may hold a caller no edge shows
                  truncated               the walk stopped short of the graph (a node
                                          cap, a hop read cut at its row limit, a
