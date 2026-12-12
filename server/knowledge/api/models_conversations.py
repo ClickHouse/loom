@@ -92,11 +92,19 @@ class ConversationAppendOutput(BaseModel):
     msg_id: str
     # Server time of this call; the message's timestamp when it was written.
     ts: datetime
-    # False when recording is off or the turn was removed while embedding ran.
+    # False when recording is off, a new import is older than the namespace's retention,
+    # or the turn was removed while this call ran.
     stored: bool = True
     # "" (written), "duplicate" (this msg_id already landed; stored=True),
     # "logging_disabled" or "deleted" (stored=False).
     reason: Literal["", "duplicate", "logging_disabled", "deleted"] = ""
+    # True when the turn holds a search vector after this call (written now, or already
+    # there on a duplicate); false when it is not stored or has none.
+    indexed: bool = False
+    # Why a stored turn has no vector, "" otherwise: "embed_failed" (the embedder raised;
+    # a re-sent conversation.import within retention retries it), "high_sensitivity"
+    # (text that reads as high) or "role" (a system or tool turn), never embedded.
+    not_indexed: Literal["", "embed_failed", "high_sensitivity", "role"] = ""
 
 
 class ConversationSaveMessageInput(BaseModel):

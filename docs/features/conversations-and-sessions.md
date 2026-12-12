@@ -53,8 +53,15 @@ up front.
   those. `system` and `tool` turns stay in the transcript unindexed, except a
   compaction's summary.
 - **The embed is fail-open.** A failed embed still stores the turn, with the error
-  recorded on its embedding row. Nothing retries it: the turn stays out of vector
-  search and is found only by the substring fallback.
+  recorded on its embedding row. The turn stays out of vector search and is found only
+  by the substring fallback until a re-sent `conversation.import` of the same turn,
+  within the namespace's retention, embeds it again; a re-sent `conversation.append`
+  does not.
+- **The reply says whether the turn is searchable by vector.** `indexed` is true when
+  the turn holds a search vector after the call, written now or already there on a
+  duplicate. A stored turn without one names why in `not_indexed`: `embed_failed`,
+  `high_sensitivity` or `role` (a `system` or `tool` turn). A turn that is not stored
+  is never `indexed`.
 - **A turn that reads as high is not embedded.** A turn whose text holds a high shape (a
   pasted API key, a `password=` assignment, a card number, an SSN or a stated PIN) is
   stored as written but gets no embedding row, and its text is never sent to the embedder.

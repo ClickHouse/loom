@@ -20209,6 +20209,19 @@ pub enum ConversationAppendOutputReason {
     Deleted,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ConversationAppendOutputNotIndexed {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "embed_failed")]
+    EmbedFailed,
+    #[serde(rename = "high_sensitivity")]
+    HighSensitivity,
+    #[serde(rename = "role")]
+    Role,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ConversationAppendOutput {
@@ -20218,6 +20231,10 @@ pub struct ConversationAppendOutput {
     pub stored: bool,
     #[serde(default = "default_conversation_append_output_reason")]
     pub reason: ConversationAppendOutputReason,
+    #[serde(default = "default_conversation_append_output_indexed")]
+    pub indexed: bool,
+    #[serde(default = "default_conversation_append_output_not_indexed")]
+    pub not_indexed: ConversationAppendOutputNotIndexed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -81702,6 +81719,12 @@ fn default_conversation_append_output_stored() -> bool {
     serde_json::from_str("true").expect("schema default")
 }
 fn default_conversation_append_output_reason() -> ConversationAppendOutputReason {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_conversation_append_output_indexed() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_conversation_append_output_not_indexed() -> ConversationAppendOutputNotIndexed {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_conversation_compact_output_summary_msg_id() -> String {
