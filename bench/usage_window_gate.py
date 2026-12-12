@@ -225,9 +225,17 @@ def read_dump(local: Local) -> Dump:
     return Dump(events, totals, memories, refold_at, newest, span)
 
 
-def fold(local: Local, dump: Dump, days: int) -> dict[tuple[str, str, str], tuple[int, datetime]]:
-    """Each memory's folded (reinforcement, clock) under a retention of `days`, keyed by
-    (agent, user_id, memory_key); a memory with no reinforcing activity is absent."""
+Folded = dict[tuple[str, str, str], tuple[int, datetime]]
+
+
+def fold(
+    local: Local, dump: Dump, days: int, holders: dict[tuple[str, str, str], str] | None = None
+) -> tuple[Folded, dict[tuple[str, str, str], str]]:
+    """Each identity's folded (reinforcement, clock) under a retention of `days`, keyed by
+    (agent, user_id, memory_key), and the memory that folded it last; an identity with no
+    reinforcing activity is absent. A memory's write-time base replaces only a row it
+    folded itself (`usage_fold._keep_own_resets`): `holders` gives the rows before the
+    replay, the N = 0 fold's."""
     by_time: dict[datetime, list[tuple[str, str, str]]] = defaultdict(list)
     for t in dump.totals:
         key = (str(t["org"]), str(t["namespace"]), str(t["mid"]))
@@ -246,11 +254,16 @@ def fold(local: Local, dump: Dump, days: int) -> dict[tuple[str, str, str], tupl
             r["written_at"] = _time(r["written_at"])
             by_id[(str(r["org"]), str(r["namespace"]), str(r["mid"]))].append(r)
         targets = usage_fold._targets(dump.totals, by_id)
-    return {
-        (t.agent, t.user_id, t.memory_key): (int(t.reinforcement), t.last_activity)
-        for t in targets
-        if t.reinforcement is not None
-    }
+    folded: Folded = {}
+    held = dict(holders or {})
+    # The last refold's row is the identity's newest, as in the ReplacingMergeTree.
+    for target in sorted(targets, key=lambda x: dump.refold_at[(x.org, x.namespace, x.memory_id)]):
+        ident = (target.agent, target.user_id, target.memory_key)
+        if target.reinforcement is None or (target.resets and held.get(ident) != target.memory_id):
+            continue
+        folded[ident] = (int(target.reinforcement), target.last_activity)
+        held[ident] = target.memory_id
+    return folded, held
 
 
 def _chunks(items: list[Any], size: int) -> Iterator[list[Any]]:
@@ -314,7 +327,9 @@ def quarantine_changes(dump: Dump, days: int, threshold: int) -> int | None:
     return changed
 
 
-def pools(dump: Dump, eligible: list[tuple[str, str, str]], queries: int, size: int, seed: int):
+def pools(
+    dump: Dump, eligible: list[tuple[str, str, str]], queries: int, size: int, seed: int
+) -> Iterator[list[tuple[tuple[str, str, str], float]]]:
     """Seeded pools of memory identities with uniform base scores."""
     rng = random.Random(seed)
     for _ in range(queries):
@@ -324,11 +339,11 @@ def pools(dump: Dump, eligible: list[tuple[str, str, str]], queries: int, size: 
 
 def top(
     pool: list[tuple[tuple[str, str, str], float]],
-    folded: dict[tuple[str, str, str], tuple[int, datetime]],
+    folded: Folded,
     base: dict[tuple[str, str, str], dict[str, Any]],
     now: datetime,
 ) -> frozenset[tuple[str, str, str]]:
-    rows = []
+    rows: list[dict[str, Any]] = []
     for ident, score in pool:
         m = base[ident]
         rows.append(
@@ -372,8 +387,8 @@ def run(
         local = Local(Path(tmp))
         local.load(dump_dir)
         dump = read_dump(local)
-        baseline = fold(local, dump, 0)
-        folds = {days: fold(local, dump, days) for days in candidates}
+        baseline, holders = fold(local, dump, 0)
+        folds = {days: fold(local, dump, days, holders)[0] for days in candidates}
     demote = settings.memory_negative_demote_threshold if threshold is None else threshold
     base = {(str(m["agent"]), str(m["user_id"]), str(m["memory_key"])): m for m in dump.memories}
     eligible = sorted(k for k in baseline if k in base)

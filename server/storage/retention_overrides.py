@@ -453,7 +453,7 @@ def compute_alters(
         if target.table in _NO_WARM_TIER:
             overrides = [{**o, "warm_days": 0} for o in ovr_all]
         if not target.per_namespace:
-            overrides = [{**o, "retention_days": 0, "warm_days": 0} for o in ovr_all]
+            overrides = []
         if target.table in (*_PG_HELD, "loom.chunks") and pg.enabled():
             # Postgres holds memory and document heads: a TTL here would delete only
             # ClickHouse's copy (or only its vectors, leaving live memories search no
@@ -493,7 +493,7 @@ def compute_alters(
                 {
                     "retention_global": r_days,
                     "tiering_global": t_days,
-                    "overrides": len(ovr_all),
+                    "overrides": len(overrides),
                 },
             )
         )

@@ -345,6 +345,18 @@ async def record_usage_event(
         await _flush_once(ch, background=False)
 
 
+async def rejection_count(org: str, namespace: str, memory_id: str, *, ch: _CHClient) -> int:
+    """The memory's `rejection` events inside the usage window, which the quarantine
+    counts; nothing compensates one."""
+    row = await ch.query_one(
+        "SELECT sum(event_count) AS n FROM loom.memory_usage_events "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        f"AND memory_id = {{mid:String}} AND event_type = 'rejection' AND {USAGE_WINDOW}",
+        params={"org": org, "ns": namespace, "mid": memory_id, **usage_window_params()},
+    )
+    return int((row or {}).get("n") or 0)
+
+
 async def record_usage_for_keys(
     org: str,
     ns_keys: dict[str, list[str]],
