@@ -248,6 +248,8 @@ def test_the_journal_files() -> None:
         "199_session_lexical.sql",
         "200_session_term_backfill.sql",
         "201_drop_dead_claim_tables.sql",
+        "203_code_repo_embed_exclude.sql",
+        "204_code_repo_indexing_fields.sql",
     ]
 
 

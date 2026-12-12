@@ -115,6 +115,14 @@ Rules:
   setting. A branch inherits it, so `code.repo.add_branch` on such an index takes a
   platform admin too
   ([git through a forward proxy](../../operations/code-index-operations.md#git-through-a-forward-proxy)).
+- A branch is indexed the way the index it is added from is: it takes that index's path
+  rules (`path_prefixes`, `exclude`, `embed_exclude`, `exclude_generated`), its compiler
+  tiers (`scip_producer`, `scip_extra_producers`, `scip_ts_projects`), what it takes in
+  (`include_contrib`, `include_contrib_paths`, `ignore_file`), `depends_on` and `forge`.
+  A tier switched off on the entry stays off on its branches. The row says all of it,
+  so a branch is indexed the way its entry is even where a worker of an earlier build
+  bootstraps it first: the next ingest pass of a current worker, once the branch's first
+  index exists, retires each path the rules refuse, with reconciliation on or off.
 - Admin grants flow between a repository's branches in one direction. The operator's
   entries pass their admins to every branch of the repository, and a branch added here
   passes its admins only to other standard branches added here. A restricted branch

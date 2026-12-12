@@ -635,6 +635,20 @@ Watermarks say which commits were walked, not whether every row is current.
 and `indexed_commit`. One `git ls-tree -r <head>` marks a path stale when its blob
 differs and gone when it is absent. Rows without a blob fall back to one
 `git diff --name-only` per distinct commit, up to `LOOM_CODE_RECONCILE_MAX_COMMITS`.
+The entry's rules, not the row, say what its namespace holds: an indexed path the
+scope refuses — a branch a worker of an earlier build bootstrapped under `.loomignore`
+before the row's `ignore_file` was readable, a prefix list or ignore file narrowed
+since — is tombstoned. Every `code_ingest` pass does that for an entry whose first index
+exists, whether or not reconciliation is enabled, from the rules at head and the file rows,
+with no commit walk. The pass reads the rows in ordered pages of `path`, as many rows as
+`LOOM_CODE_RECONCILE_HEAL_PER_PASS` allows it to retire at once, and checks its budget before
+each page. When the budget ends the scan it saves the last path read in the namespace's state
+(`retire_scan_after`), the next pass resumes after that path, and a scan that reaches the last
+path starts again from the first, so a large namespace is covered across passes. A reconcile
+that still finds such a row reports it `dropped` and judges
+it gone with the paths head lacks, so the heal never re-indexes it. A file refused only as
+generated stays: ingest keeps its declarations. A worker of an earlier build that is still
+running can index a retired path again, and the next pass of a current worker retires it again.
 
 The hourly check in `code_ingest` (`LOOM_CODE_RECONCILE_ENABLED`,
 `LOOM_CODE_RECONCILE_INTERVAL_SECONDS`) re-ingests up to

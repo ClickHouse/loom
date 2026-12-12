@@ -72,6 +72,11 @@ class ReconcileResult:
     # list, a file the commit walk never reached), with the blob each one has at head.
     # Only measured when the caller passes `in_scope`.
     missing: dict[str, str] = field(default_factory=dict)
+    # Indexed paths the entry's rules refuse: a branch an older build bootstrapped under
+    # `.loomignore` before this build's row was readable, a prefix list or exclude file
+    # narrowed since. Reported gone with the paths head no longer has, so the heal
+    # tombstones them and never re-indexes what the rules exclude.
+    dropped: list[str] = field(default_factory=list)
 
     @property
     def stale_count(self) -> int:
@@ -135,7 +140,9 @@ async def find_stale_paths(
     With `in_scope`, also the paths at head the index has no row for (`missing`),
     leaving out each path `unindexable` records at the same blob — a file an earlier
     backfill read and ingest refused (binary, generated, no parser) stays out until
-    its bytes change."""
+    its bytes change — and the indexed paths `in_scope` refuses (`dropped`), which are
+    judged gone: the entry's rules, not the row, say what its namespace holds, so a row
+    an earlier build wrote under a wider profile does not keep its path settled."""
     if diff_files is None:
         from server.code.app.index.gitrepo import diff_files as _df
 
@@ -164,6 +171,7 @@ async def find_stale_paths(
             for p, b in sorted(tree.items())
             if p not in indexed and refused.get(p) != b and in_scope(p)
         }
+        res.dropped = sorted(p for p in indexed if not in_scope(p))
     # -- diff walk for the rest (rows without a blob, or a head the mirror could not list)
     groups: dict[str, set[str]] = defaultdict(set)
     for path, commit, blob in rows3:
@@ -193,7 +201,9 @@ async def find_stale_paths(
             stale.update(paths & changed)
 
     await asyncio.gather(*(_one(c, p) for c, p in ordered))
-    res.stale = sorted(stale)
+    dropped = set(res.dropped)
+    res.stale = sorted(stale - dropped)
+    res.gone = sorted({*res.gone, *dropped})
     res.took_ms = int((time.monotonic() - started) * 1000)
     return res
 

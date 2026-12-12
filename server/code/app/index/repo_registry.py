@@ -21,6 +21,7 @@ import logging
 import os
 import re
 import time
+from collections.abc import Mapping
 from typing import Any
 
 from server.code.domain.index.remote import parse_remote
@@ -110,6 +111,41 @@ def decrypt_token(enc: str) -> str:
 # --- snapshot ---------------------------------------------------------------
 
 
+def _strings(raw: Any) -> tuple[str, ...]:
+    return tuple(str(p) for p in (raw or ()) if str(p))
+
+
+def _indexing(r: dict[str, Any]) -> dict[str, Any]:
+    """The fields of a row that decide how its namespace is indexed beyond the path rules
+    (migration 204), as `RepoConfig` keywords. A column that reads NULL, or is absent from a
+    row an earlier build wrote, leaves the field at the default a row has always had."""
+    out: dict[str, Any] = {
+        "forge": str(r.get("forge") or ""),
+        "depends_on": _strings(r.get("depends_on")),
+        "scip_extra_producers": _strings(r.get("scip_extra_producers")),
+        "scip_ts_projects": _strings(r.get("scip_ts_projects")),
+        "include_contrib": bool(r.get("include_contrib")),
+        "include_contrib_paths": _strings(r.get("include_contrib_paths")),
+    }
+    if r.get("ignore_file") is not None:
+        out["ignore_file"] = str(r["ignore_file"])
+    return out
+
+
+def indexing_columns(cfg: RepoConfig) -> dict[str, Any]:
+    """`cfg`'s indexing fields as row columns, the inverse of `_indexing`: every one is
+    written, so the row says how the entry indexes and no later default moves it."""
+    return {
+        "forge": cfg.forge,
+        "depends_on": list(cfg.depends_on),
+        "scip_extra_producers": list(cfg.scip_extra_producers),
+        "scip_ts_projects": list(cfg.scip_ts_projects),
+        "include_contrib": int(cfg.include_contrib),
+        "include_contrib_paths": list(cfg.include_contrib_paths),
+        "ignore_file": cfg.ignore_file,
+    }
+
+
 def row_to_config(r: dict[str, Any]) -> RepoConfig:
     classification = str(r.get("classification") or "standard")
     restricted = classification == "restricted"
@@ -131,6 +167,7 @@ def row_to_config(r: dict[str, Any]) -> RepoConfig:
         org_readable=False,
         scip_checkout_dir=checkout_dir_for(namespace),
         exclude=tuple(str(p) for p in (r.get("exclude") or ()) if str(p)),
+        embed_exclude=tuple(str(p) for p in (r.get("embed_exclude") or ()) if str(p)),
         classification=classification,
         public=(policy == "open") and not restricted,
         source="registry",
@@ -140,6 +177,7 @@ def row_to_config(r: dict[str, Any]) -> RepoConfig:
         row_kind=str(r.get("row_kind") or ""),
         # A branch added from the page copies the vectors of the namespace it came from.
         embed_reuse_from=str(r.get("base_namespace") or ""),
+        **_indexing(r),
     )
 
 
@@ -263,13 +301,17 @@ async def insert_entry(
     path_prefixes: list[str],
     exclude: list[str],
     created_by: str,
+    embed_exclude: list[str] | None = None,
     git_remote: str = "",
     exclude_generated: bool = True,
     scip_producer: str = "",
     git_proxy_identity: str = "",
     base_namespace: str = "",
+    columns: Mapping[str, Any] | None = None,
     ch: Any | None = None,
 ) -> None:
+    """Write a new version of the entry's row. `columns` are the row's other columns
+    (`indexing_columns`), written over the defaults."""
     from datetime import UTC, datetime
 
     from server.code.store.index import CodeRepo
@@ -277,6 +319,7 @@ async def insert_entry(
     now = datetime.now(UTC).replace(microsecond=0, tzinfo=None)
     await CodeRepo(ch).insert_code_repo_row(
         {
+            **(columns or {}),
             "org": org,
             "namespace": namespace,
             "repo": repo,
@@ -284,6 +327,7 @@ async def insert_entry(
             "git_branch": branch,
             "path_prefixes": list(path_prefixes),
             "exclude": list(exclude),
+            "embed_exclude": list(embed_exclude or ()),
             "exclude_generated": bool(exclude_generated),
             "scip_producer": str(scip_producer or ""),
             "row_kind": "page",

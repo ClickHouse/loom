@@ -383,6 +383,20 @@ class FilesMixin(CodeRepoBase):
                 out.setdefault(str(r["path"]), []).append(r)
         return out
 
+    async def live_paths_page(self, org: str, ns: str, after: str, limit: int) -> list[str]:
+        """The next `limit` live indexed paths past `after`, in order of `path` ('' reads from
+        the first): one bounded page of the namespace, for a scan that keeps its place."""
+        rows = await self._ch.query_all(
+            """
+            SELECT path FROM loom.code_files FINAL
+            WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL
+              AND path > {after:String}
+            ORDER BY path LIMIT {limit:UInt32}
+            """,
+            {"org": org, "ns": ns, "after": after, "limit": limit},
+        )
+        return [str(r["path"]) for r in rows]
+
     async def file_identities(self, org: str, ns: str) -> list[tuple[str, str, str]]:
         """(path, indexed_commit, blob_sha) for every live indexed path — the
         reconcile's input. `indexed_commit` is the commit the file was last

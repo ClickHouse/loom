@@ -173,6 +173,14 @@ async def test_an_operator_entry_over_an_inactive_access_row_writes_a_fresh_one(
         "row_kind": "access",
         "git_proxy_identity": "",
         "base_namespace": "",
+        "embed_exclude": [],
+        "forge": "",
+        "depends_on": [],
+        "scip_extra_producers": [],
+        "scip_ts_projects": [],
+        "include_contrib": 0,
+        "include_contrib_paths": [],
+        "ignore_file": None,
     }
 
 

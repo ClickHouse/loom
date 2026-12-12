@@ -509,10 +509,18 @@ async def _steady_state(
     *,
     budget: PassBudget | None = None,
 ) -> None:
-    """The walk every pass owes an entry whose first index exists: the
-    reconcile heal, then the extractor re-chunk, each in rounds that stop
-    starting at the pass budget. The `embedding` → `ready` flip runs after the
-    cursors, in `_post_steps`."""
+    """The walk every pass owes an entry whose first index exists: retiring the
+    paths its rules refuse, the reconcile heal, then the extractor re-chunk, each
+    in rounds that stop starting at the pass budget. The `embedding` → `ready` flip
+    runs after the cursors, in `_post_steps`."""
+    await _retire_refused(repo, cfg, head, result, budget=budget)
+    if budget is not None and budget.exhausted():
+        result.cut(f"{cfg.namespace}:rechunk", cfg=cfg)
+        return
+    await _drain_pending_unscheduled(repo, cfg, head, result, budget=budget)
+    if budget is not None and budget.exhausted():
+        result.cut(f"{cfg.namespace}:rechunk", cfg=cfg)
+        return
     await _maybe_reconcile(repo, cfg, head, result, budget=budget)
     if budget is not None and budget.exhausted():
         result.cut(f"{cfg.namespace}:rechunk", cfg=cfg)
@@ -527,12 +535,13 @@ _UNINDEXABLE_KEPT = 2000
 
 async def _scope_of(cfg: Any, head: str) -> Any:
     """The entry's scope as a path predicate: under a configured prefix and not
-    refused by the path layers of its denylist (content rules need the bytes)."""
+    refused by the path layers of its denylist (content rules need the bytes). A path
+    refused only as generated is in scope, as ingest keeps its declarations."""
     from server.code.app.index import gitrepo
     from server.code.app.index.denylist import load_denylist, takes_path
 
     denylist = await load_denylist(cfg, head, gitrepo.show_file)
-    return lambda path: takes_path(cfg.path_prefixes, denylist, path, declared=False)
+    return lambda path: takes_path(cfg.path_prefixes, denylist, path, declared=True)
 
 
 async def _tombstone_gone(repo: Any, cfg: Any, paths: list[str]) -> list[FileIngestStats]:
@@ -558,6 +567,165 @@ async def _tombstone_gone(repo: Any, cfg: Any, paths: list[str]) -> list[FileIng
         except Exception as e:  # noqa: BLE001 — one bad path must not stop the pass
             logger.warning("code_ingest: reconcile tombstone %s failed: %s", path, e)
     return done
+
+
+# The state key holding the last path the retirement scan read ('' starts a scan).
+_RETIRE_SCAN_KEY = "retire_scan_after"
+
+
+async def _settle_retired_dependents(
+    repo: Any,
+    cfg: Any,
+    head: str,
+    owed: dict[str, Any],
+    result: CodeIngestResult,
+    stop_after: float | None,
+    keep: Any,
+    after: str,
+) -> bool:
+    """The dependents step of the retirement scan; False when it failed and the scan
+    stops for this pass. A held model call stops it: the owed record stays in storage,
+    `keep` saves `after`, the position of the page the scan was on, and the hold is
+    raised so the repository waits. Any other failure, including the read of the
+    current symbol keys, is recorded here in `result.errors`, leaves the record in
+    storage for the next pass, and saves `after` as a hold does."""
+    from server.code.app.index.reconcile import resolve_owed_dependents
+
+    try:
+        await resolve_owed_dependents(
+            repo, cfg, head, owed, result=result, stop_after=stop_after, reraise=True
+        )
+    except customer.HOLDS:
+        await keep(after)
+        raise
+    except Exception as e:  # noqa: BLE001 — recorded here; the record stays
+        result.errors.append(f"retire: dependents: {type(e).__name__}: {caller_text(e)}")
+        logger.warning("code_ingest: retirement dependents failed for %s: %s", cfg.label, e)
+        await keep(after)
+        return False
+    return True
+
+
+async def _retire_refused(
+    repo: Any,
+    cfg: Any,
+    head: str,
+    result: CodeIngestResult,
+    *,
+    budget: PassBudget | None = None,
+) -> None:
+    """Tombstone the live paths the entry's rules refuse, on every pass and whatever
+    `code_reconcile_enabled` says: a worker of an earlier build indexes under the rules
+    it can read, and no later commit need touch what it wrote. It reads the rules at
+    `head` and the file rows in ordered pages of `path` (`code_reconcile_heal_per_pass`
+    rows, the size of a batch it retires), and walks no commits. The
+    budget is checked before each page and each batch; when it ends the scan, the last
+    path of the pages read is saved in the namespace's state (`_RETIRE_SCAN_KEY`) and the
+    next pass resumes after it, and a scan that reaches the last path starts again from
+    the first. A worker that never reads the key scans from the first path each pass
+    and leaves the saved position unused. Dependents are recorded before each batch is
+    written, as the reconcile records them. A pass that stopped after the last
+    tombstone and before the dependents step left that record with no refused path to
+    find, so the record is settled first, ahead of the scan."""
+    try:
+        in_scope = await _scope_of(cfg, head)
+        from server.code.app.index.dependents import read_owed
+        from server.code.app.index.reconcile import owe_dependents
+
+        stop_after = budget.stop_after if budget is not None else None
+        size = max(1, int(settings.code_reconcile_heal_per_pass))
+        owed = await read_owed(repo, cfg.org, cfg.namespace)
+        saved = after = await repo.get_state(cfg.org, cfg.namespace, _RETIRE_SCAN_KEY)
+
+        async def keep(position: str) -> None:
+            nonlocal saved
+            if position != saved:
+                await repo.set_state(cfg.org, cfg.namespace, _RETIRE_SCAN_KEY, position)
+                saved = position
+
+        while True:
+            if budget is not None and budget.exhausted():
+                await keep(after)
+                where = f"retire@0/{len(owed)}" if owed else "retire@scan"
+                result.cut(f"{cfg.namespace}:{where}", cfg=cfg)
+                return
+            if owed:
+                if not await _settle_retired_dependents(
+                    repo, cfg, head, owed, result, stop_after, keep, after
+                ):
+                    return
+                owed = {}
+                if budget is not None and budget.exhausted():
+                    await keep(after)
+                    result.cut(f"{cfg.namespace}:retire@scan", cfg=cfg)
+                    return
+            page = await repo.live_paths_page(cfg.org, cfg.namespace, after, size)
+            refused = [str(p) for p in page if not in_scope(str(p))]
+            for start in range(0, len(refused), size):
+                if budget is not None and budget.exhausted():
+                    await keep(after)
+                    result.cut(f"{cfg.namespace}:retire@{start}/{len(refused)}", cfg=cfg)
+                    return
+                batch = refused[start : start + size]
+                await owe_dependents(repo, cfg, owed, batch)
+                done = await _tombstone_gone(repo, cfg, batch)
+                if not await _settle_retired_dependents(
+                    repo, cfg, head, owed, result, stop_after, keep, after
+                ):
+                    return
+                owed = {}
+                logger.info(
+                    "code_ingest: %s: retired %d of %d paths the entry's rules refuse",
+                    cfg.label,
+                    len(done),
+                    len(batch),
+                )
+            if len(page) < size:
+                await keep("")
+                return
+            after = str(page[-1])
+    except customer.HOLDS:
+        raise  # the dependents step re-ingests: the repository waits
+    except Exception as e:
+        result.errors.append(f"retire: {type(e).__name__}: {caller_text(e)}")
+        logger.exception("code_ingest: retiring refused paths failed for %s", cfg.label)
+        result.tier_failed(cfg, "ingest", f"retire: {caller_text(e)}")
+
+
+async def _drain_pending_unscheduled(
+    repo: Any,
+    cfg: Any,
+    head: str,
+    result: CodeIngestResult,
+    *,
+    budget: PassBudget | None = None,
+) -> None:
+    """Drain the queued dependents (`dependents_pending`) when scheduled reconciliation
+    is off, as `_drain_dependents` does inside the reconcile: with it off the reconcile
+    never runs, and the retirement's overflow and what a stopped pass left would wait
+    for ever. With it on, the reconcile drains the queue and this step leaves it. A spent
+    budget leaves the queue and cuts the walk at the retirement."""
+    if settings.code_reconcile_enabled or not settings.code_ingest_dependents_enabled:
+        return
+    try:
+        from types import SimpleNamespace
+
+        from server.code.app.index.dependents import read_pending
+
+        queued, _detail = await read_pending(repo, cfg.org, cfg.namespace)
+        if not queued:
+            return
+        if budget is not None and budget.exhausted():
+            result.cut(f"{cfg.namespace}:retire@pending/{len(queued)}", cfg=cfg)
+            return
+        idle = SimpleNamespace(stale_count=0, missing={}, gone=[])
+        await _drain_dependents(repo, cfg, head, idle, result, budget)
+    except customer.HOLDS:
+        raise  # the drain re-ingests: the repository waits
+    except Exception as e:
+        result.errors.append(f"pending: {type(e).__name__}: {caller_text(e)}")
+        logger.exception("code_ingest: draining dependents failed for %s", cfg.label)
+        result.tier_failed(cfg, "ingest", f"pending: {caller_text(e)}")
 
 
 async def _drain_dependents(
@@ -769,6 +937,7 @@ async def _maybe_reconcile(
                     "took_ms": found.took_ms,
                     "by_tree": getattr(found, "by_tree", 0),
                     "gone": len(gone_paths),
+                    "dropped": len(getattr(found, "dropped", ()) or ()),
                     "gone_tombstoned": len(gone_stats),
                     "tree_ms": getattr(found, "tree_ms", 0),
                     "healed": healed.files if healed else 0,

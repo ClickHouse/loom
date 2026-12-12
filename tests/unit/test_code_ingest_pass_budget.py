@@ -401,7 +401,38 @@ def test_a_walk_whose_budget_is_spent_after_the_reconcile_does_not_start_the_rec
     result = ingest_budget.CodeIngestResult()
     spent = ingest_budget.PassBudget(started=0.0, stop_after=0.0)
     asyncio.run(w._steady_state(object(), _cfg(), "h", result, budget=spent))
-    assert calls == ["reconcile"] and result.resume == "o/code-a:rechunk"
+    assert calls == [] and result.resume == "o/code-a:rechunk"
+
+
+def test_a_retirement_that_spends_the_budget_starts_no_reconcile(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+    budget = ingest_budget.PassBudget(started=0.0, stop_after=1e12)
+
+    async def retire(*a: Any, **k: Any) -> None:
+        calls.append("retire")
+        budget.stop_after = 0.0
+
+    async def reconcile_(*a: Any, **k: Any) -> None:
+        calls.append("reconcile")
+
+    async def rechunk(*a: Any, **k: Any) -> None:
+        calls.append("rechunk")
+
+    monkeypatch.setattr(w, "_retire_refused", retire)
+    monkeypatch.setattr(w, "_maybe_reconcile", reconcile_)
+    monkeypatch.setattr(w, "_maybe_rechunk", rechunk)
+    result = ingest_budget.CodeIngestResult()
+    asyncio.run(w._steady_state(object(), _cfg(), "h", result, budget=budget))
+    assert calls == ["retire"] and result.partial
+
+    calls.clear()
+    left = ingest_budget.PassBudget(started=0.0, stop_after=1e12)
+    asyncio.run(
+        w._steady_state(object(), _cfg(), "h", ingest_budget.CodeIngestResult(), budget=left)
+    )
+    assert calls == ["retire", "reconcile", "rechunk"]
 
 
 # ---------------------------------------------------------------------------
@@ -742,3 +773,201 @@ def test_the_registry_deadline_is_the_setting_and_the_default_is_the_cap(
     spec = next(s for s in enabled_workers() if s.name == "code_ingest")
     assert spec.deadline_seconds() == 900.0
     assert ingest_budget.pass_budget(started=0.0).seconds == 675.0
+
+
+# ---------------------------------------------------------------------------
+# a retirement the last pass left owed
+# ---------------------------------------------------------------------------
+
+
+class _OwedRepo:
+    """The entry's state rows and file rows, counting what a pass reads of them."""
+
+    def __init__(self, owed: dict[str, Any] | None = None) -> None:
+        self.owed: dict[str, Any] = dict(owed or {})
+        self.state_reads = 0
+        self.file_reads = 0
+
+    async def live_paths_page(self, org: str, ns: str, after: str, limit: int) -> list[str]:
+        self.file_reads += 1
+        return []  # every refused path is already tombstoned
+
+    async def get_state(self, org: str, ns: str, key: str) -> str:
+        return ""
+
+    async def set_state(self, org: str, ns: str, key: str, value: str) -> None:
+        raise AssertionError("a scan with no position to move writes none")
+
+    async def all_state(self, org: str, ns: str) -> dict[str, Any]:
+        self.state_reads += 1
+        if not self.owed:
+            return {}
+        return {"dependents_owed": {"detail": json.dumps({"at": 1, "paths": self.owed})}}
+
+
+def _wire_owed(
+    monkeypatch: pytest.MonkeyPatch, repo: _OwedRepo
+) -> tuple[list[list[str]], list[int]]:
+    """Stub the parts below the dependents step: the symbols a path has now (none, as
+    it is retired), the step itself, and the record's settling."""
+    resolved: list[list[str]] = []
+    keys_read: list[int] = []
+
+    async def scope(cfg: Any, head: str) -> Any:
+        return lambda path: True
+
+    async def symbol_keys(_repo: Any, org: str, ns: str, paths: list[str]) -> dict[str, Any]:
+        keys_read.append(len(paths))
+        return {p: [] for p in paths}
+
+    async def step(_repo: Any, cfg: Any, head: str, stats: Any, **kw: Any) -> None:
+        resolved.append(sorted(s.path for s in stats))
+
+    async def settle(_repo: Any, org: str, ns: str, done: Any) -> None:
+        for path in done:
+            repo.owed.pop(path, None)
+
+    from server.code.app.index import dependents
+
+    monkeypatch.setattr(w, "_scope_of", scope)
+    monkeypatch.setattr(reconcile, "symbol_keys", symbol_keys)
+    monkeypatch.setattr(reconcile, "resolve_heal_dependents", step)
+    monkeypatch.setattr(dependents, "settle_owed", settle)
+    monkeypatch.setattr(settings, "code_reconcile_enabled", False)
+    return resolved, keys_read
+
+
+def _no_rechunk(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def rechunk(*a: Any, **k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(w, "_maybe_rechunk", rechunk)
+
+
+def test_a_pass_resumes_the_dependents_a_stopped_retirement_left_with_no_refused_path_left(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo = _OwedRepo({"src/gone.py": [["f", "id-1"]]})
+    resolved, _keys = _wire_owed(monkeypatch, repo)
+    _no_rechunk(monkeypatch)
+    result = ingest_budget.CodeIngestResult()
+    budget = ingest_budget.PassBudget(started=0.0, stop_after=1e12)
+    asyncio.run(w._steady_state(repo, _cfg(), "h", result, budget=budget))
+    assert resolved == [["src/gone.py"]]
+    assert repo.owed == {}
+    assert not result.partial and not result.errors
+
+
+def test_a_pass_with_nothing_owed_and_nothing_refused_reads_the_record_once_and_does_no_more(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo = _OwedRepo()
+    resolved, keys = _wire_owed(monkeypatch, repo)
+    _no_rechunk(monkeypatch)
+    result = ingest_budget.CodeIngestResult()
+    asyncio.run(w._retire_refused(repo, _cfg(), "h", result))
+    assert repo.state_reads == 1 and repo.file_reads == 1
+    assert resolved == [] and keys == []
+    assert not result.partial and not result.errors
+
+
+def test_a_spent_budget_keeps_the_owed_record_and_cuts_the_walk_at_the_retirement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo = _OwedRepo({"src/gone.py": [["f", "id-1"]]})
+    resolved, _keys = _wire_owed(monkeypatch, repo)
+    _no_rechunk(monkeypatch)
+    result = ingest_budget.CodeIngestResult()
+    spent = ingest_budget.PassBudget(started=0.0, stop_after=0.0)
+    asyncio.run(w._retire_refused(repo, _cfg(), "h", result, budget=spent))
+    assert resolved == [] and set(repo.owed) == {"src/gone.py"}
+    assert result.partial and result.cuts == {"walk": "o/code-a:retire@0/1"}
+
+
+# ---------------------------------------------------------------------------
+# the queue of dependents when scheduled reconciliation is off
+# ---------------------------------------------------------------------------
+
+
+class _PendingRepo(_OwedRepo):
+    """An entry whose retirement is done and whose dependents queue holds `pending`."""
+
+    def __init__(self, pending: list[str]) -> None:
+        super().__init__()
+        self.pending = list(pending)
+
+    async def all_state(self, org: str, ns: str) -> dict[str, Any]:
+        self.state_reads += 1
+        if not self.pending:
+            return {}
+        return {"dependents_pending": {"detail": json.dumps({"paths": self.pending})}}
+
+
+def _wire_drain(
+    monkeypatch: pytest.MonkeyPatch, repo: _PendingRepo, *, scheduled: bool
+) -> list[int]:
+    """Stub the drain below `_drain_dependents`: it empties the queue and counts its
+    calls (each with the budget it was given)."""
+    budgets: list[int] = []
+
+    async def scope(cfg: Any, head: str) -> Any:
+        return lambda path: True
+
+    async def drain(_repo: Any, cfg: Any, head: str, *, budget: int, **kw: Any) -> Any:
+        budgets.append(budget)
+        files, repo.pending = len(repo.pending), []
+        return SimpleNamespace(files=files)
+
+    async def reconciled(*a: Any, **k: Any) -> None:
+        return None
+
+    from server.embedding import embedder
+
+    monkeypatch.setattr(w, "_scope_of", scope)
+    monkeypatch.setattr(reconcile, "drain_dependents_pending", drain)
+    monkeypatch.setattr(embedder, "get_embedder", lambda: SimpleNamespace(model_name="m"))
+    monkeypatch.setattr(w, "_maybe_reconcile", reconciled)
+    monkeypatch.setattr(settings, "code_reconcile_enabled", scheduled)
+    monkeypatch.setattr(settings, "code_ingest_dependents_enabled", True)
+    _no_rechunk(monkeypatch)
+    return budgets
+
+
+def test_with_reconciliation_off_a_pass_drains_the_queued_dependents_with_no_refused_path(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo = _PendingRepo(["src/a.py", "src/b.py"])
+    budgets = _wire_drain(monkeypatch, repo, scheduled=False)
+    result = ingest_budget.CodeIngestResult()
+    budget = ingest_budget.PassBudget(started=0.0, stop_after=1e12)
+    asyncio.run(w._steady_state(repo, _cfg(), "h", result, budget=budget))
+    assert budgets == [int(settings.code_reconcile_heal_per_pass)]
+    assert repo.pending == [] and result.dependents_drained == 2
+    assert not result.partial and not result.errors
+
+
+def test_with_reconciliation_on_the_pass_leaves_the_queue_to_the_reconcile(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo = _PendingRepo(["src/a.py"])
+    budgets = _wire_drain(monkeypatch, repo, scheduled=True)
+    budget = ingest_budget.PassBudget(started=0.0, stop_after=1e12)
+    asyncio.run(w._steady_state(repo, _cfg(), "h", ingest_budget.CodeIngestResult(), budget=budget))
+    assert budgets == [] and repo.pending == ["src/a.py"]
+
+
+def test_a_spent_budget_keeps_the_queue_and_cuts_the_walk_and_an_empty_queue_costs_a_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo = _PendingRepo(["src/a.py", "src/b.py"])
+    budgets = _wire_drain(monkeypatch, repo, scheduled=False)
+    result = ingest_budget.CodeIngestResult()
+    spent = ingest_budget.PassBudget(started=0.0, stop_after=0.0)
+    asyncio.run(w._drain_pending_unscheduled(repo, _cfg(), "h", result, budget=spent))
+    assert budgets == [] and repo.pending == ["src/a.py", "src/b.py"]
+    assert result.cuts == {"walk": "o/code-a:retire@pending/2"}
+
+    empty = _PendingRepo([])
+    _wire_drain(monkeypatch, empty, scheduled=False)
+    asyncio.run(w._drain_pending_unscheduled(empty, _cfg(), "h", ingest_budget.CodeIngestResult()))
+    assert empty.state_reads == 1 and budgets == []

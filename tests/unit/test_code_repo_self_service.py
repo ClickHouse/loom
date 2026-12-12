@@ -1875,3 +1875,122 @@ async def test_a_branch_added_from_the_page_embeds_no_chunk_its_source_holds(
     assert [c["embedding"] for c in branch_repo.chunks] == [
         c["embedding"] for c in source_repo.chunks
     ]
+
+
+def test_the_embed_exclude_of_a_row_reaches_its_entry() -> None:
+    assert reg.row_to_config(_row(embed_exclude=["b/**", "a/**"])).embed_exclude == (
+        "b/**",
+        "a/**",
+    )
+    assert reg.row_to_config(_row()).embed_exclude == ()
+
+
+def test_the_registry_read_names_the_embed_exclude_column() -> None:
+    from server.code.store.index.code_repos import CodeReposMixin
+
+    seen: list[str] = []
+
+    class _Recorder:
+        async def query_all(self, sql: str, *_a: Any, **_k: Any) -> list[dict[str, Any]]:
+            seen.append(sql)
+            return []
+
+    repo = CodeReposMixin.__new__(CodeReposMixin)
+    repo._ch = _Recorder()  # type: ignore[attr-defined]
+    asyncio.run(repo.registry_rows())
+    assert "embed_exclude" in seen[0]
+
+
+_INDEXING_FIELDS = {
+    "embed_exclude": ["bench/**"],
+    "forge": "forgejo",
+    "depends_on": ["code-other"],
+    "scip_extra_producers": ["typescript"],
+    "scip_ts_projects": ["web"],
+    "include_contrib": 1,
+    "include_contrib_paths": ["contrib/weave"],
+    "ignore_file": ".indexignore",
+}
+
+
+@pytest.mark.asyncio
+async def test_a_branch_of_an_operator_entry_is_registered_with_its_indexing_rules(
+    plane, monkeypatch
+) -> None:
+    """The row `code.repo.add_branch` writes carries how the entry it came from is indexed:
+    an operator entry spells the whole tree and can switch compiler tiers off, take in
+    `contrib/` paths, name other namespaces its calls resolve into and embed-exclude globs.
+    Passing only four fields to `_register` left every one of these at a row's default, so
+    the branch embedded what its source excludes and ran tiers its source does not."""
+    from server.settings import settings
+
+    monkeypatch.setattr(
+        settings,
+        "code_repos_json",
+        json.dumps(
+            [
+                {
+                    "namespace": "code-clickhouse",
+                    "repo": "ClickHouse/ClickHouse",
+                    "path_prefixes": "src/",
+                    "exclude": ["src/gen/**"],
+                    "embed_exclude": _INDEXING_FIELDS["embed_exclude"],
+                    "exclude_generated": True,
+                    "scip_producer": "python",
+                    "scip_extra_producers": _INDEXING_FIELDS["scip_extra_producers"],
+                    "scip_ts_projects": _INDEXING_FIELDS["scip_ts_projects"],
+                    "include_contrib": True,
+                    "include_contrib_paths": _INDEXING_FIELDS["include_contrib_paths"],
+                    "ignore_file": _INDEXING_FIELDS["ignore_file"],
+                    "depends_on": _INDEXING_FIELDS["depends_on"],
+                    "forge": _INDEXING_FIELDS["forge"],
+                }
+            ]
+        ),
+    )
+    reg.reset_for_tests()
+    await admin.handle_code_repo_add_branch(
+        CodeRepoAddBranchInput(org=ORG, namespace="code-clickhouse", branch="feat")
+    )
+    rows = [r for t, rows in plane.ch.inserted if t == "loom.code_repos" for r in rows]
+    row = rows[-1]
+    assert row["path_prefixes"] == ["src/"] and row["exclude"] == ["src/gen/**"]
+    assert row["scip_producer"] == "python"
+    for field, value in _INDEXING_FIELDS.items():
+        assert row[field] == value, field
+
+
+def test_the_registry_read_names_the_indexing_columns() -> None:
+    from server.code.store.index.code_repos import CodeReposMixin
+
+    seen: list[str] = []
+
+    class _Recorder:
+        async def query_all(self, sql: str, *_a: Any, **_k: Any) -> list[dict[str, Any]]:
+            seen.append(sql)
+            return []
+
+    repo = CodeReposMixin.__new__(CodeReposMixin)
+    repo._ch = _Recorder()  # type: ignore[attr-defined]
+    asyncio.run(repo.registry_rows())
+    for field in _INDEXING_FIELDS:
+        assert field in seen[0], field
+
+
+def test_the_indexing_fields_of_a_row_reach_its_entry() -> None:
+    row = _row(
+        embed_exclude=["bench/**"],
+        forge="forgejo",
+        depends_on=["code-other"],
+        scip_extra_producers=["typescript"],
+        scip_ts_projects=["web"],
+        include_contrib=1,
+        include_contrib_paths=["contrib/weave"],
+        ignore_file=".indexignore",
+    )
+    cfg = reg.row_to_config(row)
+    assert cfg.embed_exclude == ("bench/**",)
+    assert (cfg.forge, cfg.depends_on) == ("forgejo", ("code-other",))
+    assert (cfg.scip_extra_producers, cfg.scip_ts_projects) == (("typescript",), ("web",))
+    assert cfg.include_contrib and cfg.include_contrib_paths == ("contrib/weave",)
+    assert cfg.ignore_file == ".indexignore"
