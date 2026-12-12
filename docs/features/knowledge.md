@@ -601,6 +601,28 @@ the worker could not finish; start again). Loom passes the code to the worker an
 holds the token
 ([a person's own authorization](../architecture/mcp-source-worker-boundary.md#a-persons-own-authorization)).
 
+In the dashboard, the Library's open Sources section shows **Worker accounts** beside
+Add a source wherever the server answers the member's accounts; a deployment with no
+source worker shows nothing. The `connect_url` of a profile opens that section, on a
+collection that has no source yet too. The dialog lists each approved profile by its
+worker and profile ids, with its approved modes, whether team reads are approved, and
+whether the member's account is connected. **Connect my account**, on a profile a
+person authorizes, opens the authorization server's page; "Connecting is not available
+here" means the server refused the start. A profile an operator provisions shows the `worker-enroll` command
+for the connection the operator gives. The browser returns to the Library of the
+collection, whose Sources section says once how the attempt ended: "Your account is
+connected.", "You declined; nothing was connected." or "The account could not be
+connected." A collection that has no source yet shows the section for that sentence,
+also where it offers no **Worker accounts**. An expired attempt stays on the return page,
+which says to connect again.
+**Disconnect** asks first and then says what became of the credential, as below; after
+`pending` the row offers **Try again**.
+
+From a terminal, `loom knowledge source worker-connect --namespace <ns>` prints one line
+for each profile a person authorizes: the worker id, the profile digest, `connected` or
+`not connected`, and the address to open in a browser. It starts no connection: the
+browser that starts one must finish it.
+
 A member disconnects their own account on a profile with
 `knowledge.source.worker_disconnect`, or `loom knowledge source worker-disconnect
 --namespace <ns> --worker-id <id> --profile-digest <digest>`. Loom stops reading through
