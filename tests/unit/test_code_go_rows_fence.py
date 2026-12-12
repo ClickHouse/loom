@@ -285,10 +285,11 @@ def test_the_fence_is_a_lease_writes_fence_per_namespace(monkeypatch: pytest.Mon
 
 @pytest.mark.asyncio
 async def test_a_go_row_insert_that_cannot_take_its_fence_is_held(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """An insert the server did not answer leaves the fence to expire: the next Go row's
-    insert is held, sending nothing, instead of failing the fast tier."""
+    insert is held, sending nothing, instead of failing the fast tier, and the log names
+    the namespace."""
     from server.core.lease_writes import FenceUnavailableError
 
     client = _CH()
@@ -302,6 +303,7 @@ async def test_a_go_row_insert_that_cannot_take_its_fence_is_held(
     with pytest.raises(store_base.GoRowsHeld):
         await CodeRepo(client).insert_rows("code_files", [_row("a/x.go")])  # type: ignore[arg-type]
     assert client.inserts == []
+    assert "the Go-rows fence of o/n is held" in caplog.text
 
 
 def test_the_ingest_pass_holds_an_entry_whose_go_rows_fence_is_held(

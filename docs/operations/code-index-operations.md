@@ -1665,10 +1665,11 @@ outcome). An insert the server did not answer leaves the fence to expire (`lease
 fences left to expire` in the log): for that lifetime the namespace's Go batches wait,
 and the fast tier holds the entry for the pass, as it does for a held model call, with
 its watermark unmoved and no tier failure (`loom code backfill` stops at the batch, its
-cursor kept). The fast tier also holds the entry for an insert the fence admitted that
-fails as a later one may not: past the fence's or the statement's deadline, with no
-answer from ClickHouse (a dropped connection or a proxy's own status counts only while
-ClickHouse does not answer a probe), or on a server state that clears by itself. It logs
+cursor kept). It logs `code_files: the Go-rows fence of <org>/<namespace> is held`. The
+fast tier also holds the entry for an insert the fence admitted that fails as a later
+one may not: past the fence's or the statement's deadline, with no answer from
+ClickHouse (a dropped connection or a proxy's own status counts only while ClickHouse
+does not answer a probe), or on a server state that clears by itself. It logs
 `code_files: the Go-row insert of <org>/<namespace> is held`. The round writes nothing
 more (the rows of an insert ClickHouse did not answer may still land), and a bootstrap
 slice keeps its cursor and indexes the slice again. ClickHouse refusing the rows fails

@@ -143,6 +143,7 @@ class CodeRepoBase:
                     finally:
                         uncertain(bool(unanswered))
         except (FenceUnavailableError, LeaseUnavailable) as e:
+            logger.warning("code_files: the Go-rows fence of %s is held: %s", names, e)
             raise GoRowsHeld(f"the Go-rows fence of {names} is held: {caller_text(e)}") from e
         except Exception as e:
             if not await self._passes(e):

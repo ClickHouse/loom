@@ -71,8 +71,8 @@ class CodeIngestResult:
     # `walk`, `documents`), so the next pass starts each phase at the entry this one
     # starved; `resume` shows them all, first cut first.
     cuts: dict[str, str] = field(default_factory=dict)
-    # Every (org, namespace) a cut or a held model call stopped this pass before it was
-    # served in full: its parser tier is not known healthy from this pass.
+    # Every (org, namespace) a cut or a hold (`INGEST_HOLDS`) stopped this pass before it
+    # was served in full: its parser tier is not known healthy from this pass.
     unserved: set[tuple[str, str]] = field(default_factory=set)
     budget_s: float = 0.0
     elapsed_s: float = 0.0
