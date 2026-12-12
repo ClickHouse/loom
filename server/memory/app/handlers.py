@@ -842,14 +842,19 @@ async def handle_memory_delete(input: MemoryDeleteInput) -> MemoryDeleteOutput:
         return MemoryDeleteOutput(tombstoned=False, found=False, version=next_version())
     _lock.assert_unlocked(existing, "delete", op="memory.delete")
     assert_own_row(existing, op="memory.delete")
+    return await tombstone_head(existing, op="memory.delete", refuse_value=True)
+
+
+async def tombstone_head(existing: Any, *, op: str, refuse_value: bool) -> MemoryDeleteOutput:
+    """Tombstone `existing`, a key's live head, above its version, then retire what was
+    derived from it and announce the tombstone. `refuse_value` also records the refusal of
+    its value (`memory.delete`); `loom restore-carry` writes the refusal it carries."""
     # The version is drawn here, right before the insert: the vector retire skips rows at
     # or above it, so the later it is drawn the fewer late vector writes it leaves live.
     version = version_over(existing)
-    await _write_tombstone_row(existing, version=version, refuse_value=True)
+    await _write_tombstone_row(existing, version=version, refuse_value=refuse_value)
     try:
-        tombstoned, downgraded = await _retire_derived(
-            existing, version=version, op="memory.delete"
-        )
+        tombstoned, downgraded = await _retire_derived(existing, version=version, op=op)
     finally:
         # The tombstone is in: a retry finds no live row and returns found=False, so the
         # event is recorded whatever fails while retiring what was derived from it.

@@ -1461,6 +1461,8 @@ async def _deletion_refusals(run: _Run) -> None:
     source keeps repeats) or two source rows land as. The receipt counts each source row
     of a landing this run writes once: landed, held by the target before the run, or
     left out."""
+    from server.memory.store.refusals import held_refusals, refusal_key
+
     firsts: dict[str, NsDecision] = {}
     for (org, _), d in run.by_source.items():
         firsts.setdefault(org, d)
@@ -1476,12 +1478,12 @@ async def _deletion_refusals(run: _Run) -> None:
             if row is None:
                 run.count(d, "deletion_refusals_left_out")
                 continue
-            key = (d.target_org, *_refusal_key(row))
+            key = (d.target_org, *refusal_key(row))
             fresh.setdefault(d.target_org, {}).setdefault(key[1:], row)
             landed.append((d, key))
         held: set[tuple[str, ...]] = set()
         for org, rows in fresh.items():
-            there = await _held_refusals(run.ch, org, list(rows))
+            there = await held_refusals(run.ch, org, list(rows))
             await _write_refusals(run, [row for k, row in rows.items() if k not in there])
             held |= {(org, *k) for k in there}
         for d, key in landed:
@@ -1502,44 +1504,6 @@ async def _parts[T](rows: AsyncIterable[T], n: int) -> AsyncIterator[list[T]]:
         yield part
 
 
-def _refusal_key(row: Mapping[str, Any]) -> tuple[str, ...]:
-    """A refusal's identity in its org: the Postgres table's key less the org."""
-    return tuple(
-        str(row[c]) for c in ("scope_kind", "scope_value", "user_id", "kind", "units", "digest")
-    )
-
-
-async def _held_refusals(ch: Any, org: str, keys: list[tuple[str, ...]]) -> set[tuple[str, ...]]:
-    """Those of `keys` org `org` holds, on the memory authority."""
-    from server.core import pg
-    from server.core.ch_params import chunks
-
-    if pg.enabled():
-        rows = await pg.fetch(
-            "SELECT scope_kind, scope_value, user_id, kind, units, digest "
-            "FROM loom.memory_refusals WHERE org = $1 AND "
-            "(scope_kind, scope_value, user_id, kind, units, digest) IN (SELECT * FROM "
-            "unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::integer[], $7::text[]))",
-            org,
-            *([k[i] for k in keys] for i in range(4)),
-            [int(k[4]) for k in keys],
-            [k[5] for k in keys],
-        )
-        return {_refusal_key(r) for r in rows}
-    held: set[tuple[str, ...]] = set()
-    typed = [(*k[:4], int(k[4]), k[5]) for k in keys]
-    for part in chunks(typed):
-        for r in await ch.query_all(
-            "SELECT scope_kind, scope_value, user_id, kind, units, toString(digest) AS digest "
-            "FROM loom.memory_refusals WHERE org = {org:String} AND "
-            "(scope_kind, scope_value, user_id, kind, units, digest) IN "
-            "{keys:Array(Tuple(String,String,String,String,UInt32,FixedString(64)))}",
-            params={"org": org, "keys": part},
-        ):
-            held.add(_refusal_key(r))
-    return held
-
-
 async def _write_refusals(run: _Run, rows: list[dict[str, Any]]) -> None:
     from server.core import pg
     from server.memory.store import refusals
@@ -1552,11 +1516,7 @@ async def _write_refusals(run: _Run, rows: list[dict[str, Any]]) -> None:
         async with pg.transaction() as conn:
             await refusals.insert_postgres(conn, rows)
         return
-    await run.ch.insert(
-        "loom.memory_refusals",
-        await _typed(run, "memory_refusals", rows),
-        settings={"async_insert": 0, "wait_for_async_insert": 1},
-    )
+    await refusals.insert_clickhouse(run.ch, await _typed(run, "memory_refusals", rows))
 
 
 async def _documents(run: _Run) -> None:
