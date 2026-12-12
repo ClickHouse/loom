@@ -32,6 +32,7 @@ from server.memory.domain.read_receipts import (
 )
 from server.memory.store import read_receipts as store
 from server.settings import settings
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 from tests.unit.clock_fake import ManualClock, idle_time
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -2224,3 +2225,138 @@ def test_the_served_reads_log_and_the_receipts_name_the_same_rows() -> None:
     out = SimpleNamespace(matches=[SimpleNamespace(memory_key="p", namespace="")])
     input = SimpleNamespace(namespace="n")
     assert rr.memory_rows(served_reads.procedure_keys)(input, out) == [Item(MEMORY, "n", "p")]
+
+
+# ------------------------------------------------- the match of a request's items
+
+
+class _Statements:
+    """A client that keeps each statement it is sent and answers no row."""
+
+    def __init__(self) -> None:
+        self.sent: list[tuple[str, dict[str, Any]]] = []
+
+    async def query_all(self, sql: str, params: dict[str, Any], **_: Any) -> list[Any]:
+        self.sent.append((" ".join(sql.split()), params))
+        return []
+
+
+def test_the_request_match_is_scoped_and_bounded() -> None:
+    """The statement reads only the items asked for, in the org and namespace, of the
+    last day, under the request id and the actor, compares no version and carries a
+    limit; it takes at most `MATCH_ITEMS` distinct pairs and is not sent for none."""
+    ch = _Statements()
+    items = [(MEMORY, "k"), (DOCUMENT, "doc://a"), (MEMORY, "k")]
+    asyncio.run(store.request_items("o", "n", "req-1", "alice", items, ch=ch))
+    [(sql, params)] = ch.sent
+    for predicate in (
+        "FROM loom.read_receipts WHERE",
+        "org = {org:String}",
+        "namespace = {ns:String}",
+        "(kind, item_key) IN {items:Array(Tuple(String, String))}",
+        "ts >= now() - INTERVAL 1 DAY",
+        "request_id = {rid:String}",
+        "actor = {actor:String}",
+        "LIMIT 1 BY kind, item_key LIMIT {n:UInt32}",
+    ):
+        assert predicate in sql, predicate
+    assert " OR " not in sql and "version" not in sql
+    assert params == {
+        "org": "o",
+        "ns": "n",
+        "items": [(MEMORY, "k"), (DOCUMENT, "doc://a")],
+        "rid": "req-1",
+        "actor": "alice",
+        "n": 20,
+    }
+    assert store.MATCH_ITEMS == 20
+    many = [(MEMORY, f"k{i}") for i in range(25)]
+    asyncio.run(store.request_items("o", "n", "req-1", "alice", many, ch=ch))
+    assert ch.sent[1][1]["items"] == many[:20]
+    assert asyncio.run(store.request_items("o", "n", "req-1", "alice", [], ch=ch)) == set()
+    assert len(ch.sent) == 2
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_request_match_finds_only_the_caller_s_receipts_of_the_request() -> None:
+    """Run against the table: a receipt matches only under the same org, namespace, item,
+    request id and actor and within a day, whatever version it holds."""
+
+    def receipt(key: str, **other: Any) -> str:
+        row = {
+            "ts": "now() - INTERVAL 1 HOUR",
+            "org": "'o'",
+            "namespace": "'n'",
+            "kind": f"'{MEMORY}'",
+            "item_key": f"'{key}'",
+            "version": "7",
+            "operation": "'memory.search'",
+            "request_id": "'req-1'",
+            "actor": "'alice'",
+            **other,
+        }
+        return (
+            f"INSERT INTO loom.read_receipts ({', '.join(row)}) VALUES ({', '.join(row.values())})"
+        )
+
+    ch = LocalCH(
+        ddl("read_receipts"),
+        receipt("held"),
+        # The same passage recorded for two chunks is one item.
+        receipt("held", chunk_idx="2"),
+        receipt("other-version", version="9"),
+        receipt("as-document", kind=f"'{DOCUMENT}'"),
+        receipt("other-org", org="'o2'"),
+        receipt("other-namespace", namespace="'n2'"),
+        receipt("other-request", request_id="'req-2'"),
+        receipt("other-actor", actor="'bob'"),
+        receipt("no-actor", actor="''"),
+        receipt("too-old", ts="now() - INTERVAL 25 HOUR"),
+    )
+    keys = (
+        "held",
+        "other-version",
+        "as-document",
+        "other-org",
+        "other-namespace",
+        "other-request",
+        "other-actor",
+        "no-actor",
+        "too-old",
+        "never-served",
+    )
+    items = [(MEMORY, key) for key in keys]
+    found = asyncio.run(store.request_items("o", "n", "req-1", "alice", items, ch=ch))
+    assert found == {(MEMORY, "held"), (MEMORY, "other-version")}
+    # With authentication off every caller is the empty actor.
+    found = asyncio.run(store.request_items("o", "n", "req-1", "", items, ch=ch))
+    assert found == {(MEMORY, "no-actor")}
+
+
+def test_the_match_and_the_receipt_name_one_subject(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`recorded` asks for the subject a receipt of the same token is written under, and
+    reads nothing while receipts are off or for no item."""
+    from server.auth import context as auth_context
+
+    asked: list[tuple[Any, ...]] = []
+
+    async def request_items(*args: Any, **_: Any) -> set[tuple[str, str]]:
+        asked.append(args)
+        return {(MEMORY, "k")}
+
+    monkeypatch.setattr(store, "request_items", request_items)
+    monkeypatch.setattr(settings, "read_receipts_enabled", True)
+    token = SimpleNamespace(subject="Alice@Example.com", token_id="tok-1")
+    monkeypatch.setattr(auth_context, "current_auth", lambda: token)
+    items = [(MEMORY, "k"), (DOCUMENT, "doc://a")]
+    assert asyncio.run(rr.recorded("o", "n", "req-1", items)) == {(MEMORY, "k")}
+    assert asked == [("o", "n", "req-1", "Alice@Example.com", items)]
+    assert rr._request_reader(SimpleNamespace(org="o")).actor == "Alice@Example.com"
+    # No token (authentication off) is the empty subject on both sides.
+    monkeypatch.setattr(auth_context, "current_auth", lambda: None)
+    asyncio.run(rr.recorded("o", "n", "req-1", items))
+    assert asked[1][3] == "" == rr._request_reader(SimpleNamespace(org="o")).actor
+    assert asyncio.run(rr.recorded("o", "n", "req-1", [])) == set()
+    monkeypatch.setattr(settings, "read_receipts_enabled", False)
+    assert asyncio.run(rr.recorded("o", "n", "req-1", items)) == set()
+    assert len(asked) == 2

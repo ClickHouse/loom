@@ -142,3 +142,60 @@ export async function syncKnowledgeSourceNow(
     full,
   });
 }
+
+/** Position in a collection's ordered worker profile list: an answer's `next_page`. */
+export interface WorkerProfileCursor {
+  worker_id: string;
+  profile_digest: string;
+}
+
+/** One approved worker profile with the caller's own account on it: ids only. */
+export interface WorkerAccountChoice {
+  worker_id: string;
+  profile_digest: string;
+  approved_modes: string[];
+  approved_team_access: boolean;
+  /** Who creates an account on the profile; a server that does not say reads as `operator`. */
+  authorization?: "person" | "operator";
+  account_linked: boolean;
+  connection_id?: string | null;
+  /** Exact decimal text; "0" when the caller has no account. */
+  connection_generation: string;
+}
+
+export interface WorkerAccountsPage {
+  status: "ok" | "denied" | "unavailable";
+  profiles?: WorkerAccountChoice[];
+  next_page?: WorkerProfileCursor | null;
+}
+
+export interface WorkerDisconnectResult {
+  status: "ok" | "denied" | "overloaded" | "unavailable";
+  credential?: "deleted" | "kept" | "pending" | "none";
+}
+
+/** The worker profiles a collection approves, with the caller's own account on each. */
+export function listWorkerAccounts(
+  org: string,
+  namespace: string,
+  page: { limit: number; after?: WorkerProfileCursor | null },
+  opts: RequestOpts = {},
+): Promise<WorkerAccountsPage> {
+  const body = { org, namespace, limit: page.limit, ...(page.after ? { after: page.after } : {}) };
+  return post("/v1/knowledge.source.worker_accounts", body, opts.signal);
+}
+
+/** Disconnect the caller's own accounts on one profile of a collection. */
+export function disconnectWorkerAccount(
+  org: string,
+  namespace: string,
+  workerId: string,
+  profileDigest: string,
+  opts: RequestOpts = {},
+): Promise<WorkerDisconnectResult> {
+  return post(
+    "/v1/knowledge.source.worker_disconnect",
+    { org, namespace, worker_id: workerId, profile_digest: profileDigest },
+    opts.signal,
+  );
+}

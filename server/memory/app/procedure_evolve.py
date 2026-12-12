@@ -232,6 +232,9 @@ async def _rmw_procedure(
     race. We read the row + its content hash, apply `mutate`, and write back
     with `if_match_sha256`; a stale read makes the precondition fail, and we
     re-read and retry with backoff until it converges. Returns (version, value).
+    The write goes to the row the read found, under the agent, user and session that
+    hold it: the read reaches the same user's row under another agent or session, and
+    the precondition is checked where the write lands.
     `trace` is the server's own `source_trace` of the version written, '' for none.
     """
     import asyncio
@@ -242,7 +245,7 @@ async def _rmw_procedure(
 
     last: Exception | None = None
     for attempt in range(attempts):
-        value, sha = await _load_procedure_value(
+        value, sha, stored = await _load_procedure_value(
             org,
             namespace,
             agent,
@@ -251,6 +254,8 @@ async def _rmw_procedure(
             memory_key,
         )
         new_value = mutate(value)
+        # `stored` is set past the model's validation, which reads an empty user or
+        # session as `-`: a row held under the empty string is written back there.
         write = MemorySetInput(
             org=org,
             namespace=namespace,
@@ -262,7 +267,7 @@ async def _rmw_procedure(
             memory_type="procedural",
             tags=["procedure", *list(new_value.get("tags", []))],
             if_match_sha256=sha,
-        )
+        ).model_copy(update=stored)
         write._trace = trace
         try:
             result = await handle_memory_set(write)
@@ -348,7 +353,7 @@ async def _evolve_ledger(
     by_revision: dict[int, tuple[int, int]] | None = None
     cost_by_revision: dict[int, dict[str, float]] | None = None
     cost_pool: list[int] | None = None
-    probe, _ = await _load_procedure_value(
+    probe, _, _ = await _load_procedure_value(
         input.org,
         input.namespace,
         input.agent,
@@ -780,7 +785,7 @@ async def handle_procedure_fork(input: ProcedureForkInput) -> ProcedureForkOutpu
     from_org = input.from_org or input.org
     caller = await _assert_can_read_namespace(from_org, input.from_namespace)
 
-    source, _ = await _load_procedure_value(
+    source, _, _ = await _load_procedure_value(
         from_org,
         input.from_namespace,
         "*",

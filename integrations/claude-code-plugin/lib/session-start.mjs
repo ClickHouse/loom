@@ -13,6 +13,7 @@
 // is the client that opts in, at session start, where the agent orients.
 // LOOM_CONTEXT_RUNS=false leaves it out; LOOM_CONTEXT_RUNS_LIMIT bounds the rows.
 
+import { tokensOf } from "./attention.mjs";
 import { envNumber, envSwitch, hookClient, planeEnabled, promptRecallMode } from "./loom-client.mjs";
 import { recalledDataBlock } from "./prompt-recall.mjs";
 import { indexStanding } from "./repo-scope.mjs";
@@ -123,9 +124,18 @@ export function repoTagLine(repo, { ownEntry = false } = {}) {
  * first-session, server-version and duplicate-mount notices, the checkout's
  * line (its code namespace, then its memory tag), the memory primer under a
  * heading when context.pack rendered one, then the task, brief, collections
- * and recording lines. What holds in every session (how to route a lookup,
+ * and recording lines, and last the "needs attention" section
+ * (lib/attention.mjs). What holds in every session (how to route a lookup,
  * which tool does what) is in the MCP instructions and the tool descriptions,
  * and is not repeated here: the host re-reads this text on every request.
+ *
+ * The section counts inside `tokenBudget`: with it, a primer over the budget
+ * loses whole trailing lines of the pack text, before the recalled-data block
+ * wraps it, so the block keeps its closing tag. Nothing else is cut. A primer
+ * already over the budget without the section (the pack serves some sections
+ * on top of its `token_budget`, and the hook adds its own lines) loses only
+ * the section's size: the section never costs the session more of its pack
+ * than it adds.
  */
 export function renderPrimer({
   notices = [],
@@ -136,6 +146,8 @@ export function renderPrimer({
   lines = [],
   recordingLine = "",
   ownEntry = false,
+  attention = "",
+  tokenBudget = Infinity,
 }) {
   const code = codeBlock.trim();
   const tag = repoTagLine(repo, { ownEntry });
@@ -147,10 +159,37 @@ export function renderPrimer({
     code.startsWith("# Loom code index") && !code.includes("\n")
       ? [code, tag].filter(Boolean).join(" ")
       : [code, tag && `# Loom memory primer: ${tag}`].filter(Boolean).join("\n\n");
-  const primer = rendered.trim();
-  const memory = primer ? `# Loom memory primer — project: ${project}\n\n${recalledDataBlock(primer)}` : "";
-  const parts = [...notices, checkout, memory, ...lines, recordingLine].filter(Boolean);
-  return parts.length ? `${parts.join("\n\n")}\n` : "";
+  const render = (primer, section = attention) => {
+    const memory = primer ? `# Loom memory primer — project: ${project}\n\n${recalledDataBlock(primer)}` : "";
+    const parts = [...notices, checkout, memory, ...lines, recordingLine, section].filter(Boolean);
+    return parts.length ? `${parts.join("\n\n")}\n` : "";
+  };
+  const packLines = rendered.trim() ? rendered.trim().split("\n") : [];
+  let text = render(packLines.join("\n"));
+  const limit = Math.max(tokenBudget, tokensOf(render(packLines.join("\n"), "")));
+  while (attention && packLines.length && tokensOf(text) > limit) {
+    dropLastLine(packLines);
+    text = render(packLines.join("\n"));
+  }
+  return text;
+}
+
+/** Remove the last line of `lines`, then any blank line or heading left at
+ *  the end with nothing under it: a markdown heading, or a pack section's
+ *  opening tag (`<procedures>`). */
+function dropLastLine(lines) {
+  lines.pop();
+  while (lines.length && (lines.at(-1).trim() === "" || /^(#{1,6}\s|<[a-z_]+>$)/.test(lines.at(-1)))) lines.pop();
+}
+
+/** What the SessionStart hook prints: the primer as plain text, or, with a
+ *  notice for the person, Claude Code's JSON with the notice as its
+ *  systemMessage and the primer as the context it adds. */
+export function sessionStartOutput(primer, notice = "") {
+  if (!notice) return primer;
+  const output = { systemMessage: notice };
+  if (primer) output.hookSpecificOutput = { hookEventName: "SessionStart", additionalContext: primer };
+  return `${JSON.stringify(output)}\n`;
 }
 
 // Code-plane orientation. The checkout's repository is resolved by the
