@@ -10712,6 +10712,8 @@ class ConversationAppendOutput(TypedDict, total=False):
     ts: Required[str]  # date-time as ISO-8601 text
     stored: NotRequired[bool]
     reason: NotRequired[Literal["", "duplicate", "logging_disabled", "deleted"]]
+    indexed: NotRequired[bool]
+    not_indexed: NotRequired[Literal["", "embed_failed", "high_sensitivity", "role"]]
 
 
 class ConversationCompactInput(TypedDict, total=False):

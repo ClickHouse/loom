@@ -6035,6 +6035,16 @@ fn conversation_append() {
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "conversation.append:reason"
     );
+    assert_eq!(
+        encoded["indexed"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "conversation.append:indexed"
+    );
+    assert_eq!(
+        encoded["not_indexed"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "conversation.append:not_indexed"
+    );
 }
 #[test]
 fn conversation_import() {
@@ -6054,6 +6064,16 @@ fn conversation_import() {
         encoded["reason"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "conversation.import:reason"
+    );
+    assert_eq!(
+        encoded["indexed"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "conversation.import:indexed"
+    );
+    assert_eq!(
+        encoded["not_indexed"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "conversation.import:not_indexed"
     );
 }
 #[test]

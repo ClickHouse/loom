@@ -3888,6 +3888,20 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      once N serves alone; it finds only these rows. No gate holds the rollout
      ([instruction-file refs](memory-architecture.md#instruction-file-refs)).
 
+199. **A full C++ delta's `full` feature** (written by
+     `scripts/scip_harness/scip_to_delta.py` on a C++ conversion with `--full` or without
+     `--changed-files`; no migration): N's apply sets `scip_ctor_calls` to `0` for a
+     `clang`-tier delta that carries `full` without `ctor_calls`, which withdraws the
+     claim an earlier full run recorded, and records `1` from a `clang`-tier delta only
+     (N-1 records it from a delta of any tier). N-1's apply reads `ctor_calls` only, so a
+     full run it applies leaves a recorded claim as it is, as before; a claim that should
+     go stays until N applies the next full run. Both builds count only `1` as a claim, so
+     N-1 reads N's `0` as no claim. N reads the claim's row again before an answer relies
+     on a claim its probe cached, so its next answer reads a withdrawal; an N-1 replica
+     keeps a claim it cached for up to an hour. A delta written by N-1's converter carries
+     no `full`, and N leaves the claim as it is. `tests/unit/test_code_ctor_call_edges.py`
+     checks N's side, and the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
