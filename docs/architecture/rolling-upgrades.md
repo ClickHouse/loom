@@ -3888,7 +3888,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      once N serves alone; it finds only these rows. No gate holds the rollout
      ([instruction-file refs](memory-architecture.md#instruction-file-refs)).
 
-199. **A full C++ delta's `full` feature** (written by
+202. **A full C++ delta's `full` feature** (written by
      `scripts/scip_harness/scip_to_delta.py` on a C++ conversion with `--full` or without
      `--changed-files`; no migration): N's apply sets `scip_ctor_calls` to `0` for a
      `clang`-tier delta that carries `full` without `ctor_calls`, which withdraws the
