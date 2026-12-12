@@ -6,6 +6,7 @@ hash of a symbol.
 from __future__ import annotations
 
 from collections.abc import Iterator
+from datetime import datetime
 from typing import Any
 
 from clickhouse_connect.driver.binding import format_bind_value
@@ -664,52 +665,80 @@ class SymbolsMixin(CodeRepoBase):
         ns: str,
         watermark_key: str,
         suffixes: tuple[str, ...],
+        *,
+        limit: int,
+        after: str = "",
+        since: datetime | None = None,
     ) -> list[str]:
         """The live paths ending in one of `suffixes` in any case (`owns_path`'s test)
         whose `code_files` row is newer than the time `watermark_key` holds to (its
         `updated_at`), all of them while it is unset or cleared: the files of a tier that
         `scip_stale_paths` reads stale against its watermark by their rows' age. The fast
         tier writes the row when the file changes, and when it indexes the file again (a
-        heal)."""
+        heal). At most `limit`, in path order from past `after`: the last path of a full
+        page is the next page's `after`. With `since`, only the rows written at or after
+        it."""
         rows = await self._ch.query_all(
-            """
+            f"""
             SELECT path
             FROM loom.code_files FINAL
-            WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL
+            WHERE org = {{org:String}} AND namespace = {{ns:String}} AND tombstoned_at IS NULL
+              AND path > {{after:String}}
               -- `lower` folds ASCII only; `owns_path`'s `str.lower` folds more, but no
               -- fold of another character makes a path end in one of the suffixes
-              AND arrayExists(s -> endsWith(lower(path), s), {suffixes:Array(String)})
+              AND arrayExists(s -> endsWith(lower(path), s), {{suffixes:Array(String)}})
               -- max() over no row is 1970, as the stale read takes a missing key
               AND created_at > (
                   SELECT max(updated_at) FROM loom.code_index_state FINAL
-                  WHERE org = {org:String} AND namespace = {ns:String}
-                    AND state_key = {key:String} AND state_value != '')
+                  WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                    AND state_key = {{key:String}} AND state_value != '')
+              {"AND created_at >= {since:DateTime}" if since is not None else ""}
+            ORDER BY path
+            LIMIT {{limit:UInt32}}
             """,
             {
                 "org": org,
                 "ns": ns,
                 "key": watermark_key,
                 "suffixes": list(suffixes),
+                "after": after,
+                "limit": limit,
+                **({"since": since} if since is not None else {}),
             },
         )
         return [str(r["path"]) for r in rows]
 
     async def scip_stale_marks(
-        self, org: str, ns: str, tier: str | None = None, *, value: str = ""
+        self,
+        org: str,
+        ns: str,
+        tier: str | None = None,
+        *,
+        value: str = "",
+        paths: list[str] | None = None,
     ) -> set[str]:
         """The paths `tier` (every tier when None) holds marked stale
         (`SCIP_STALE_PREFIX`): its last delta for each skipped the file's document, or the
         Go tier moved past a change to the file's module without building it, and this
         build has not ended the mark since (`_marks_in_force`). With `value`, only the
-        marks that hold it."""
+        marks that hold it; with `paths`, only theirs under `tier`, whose marks travel in
+        lists that each fit one HTTP form field (`chunks`)."""
         prefix = f"{SCIP_STALE_PREFIX}{tier}:" if tier else SCIP_STALE_PREFIX
         keys = "startsWith(state_key, {mark:String})"
         if value:
             keys += " AND state_value = {value:String}"
-        rows = await self._ch.query_all(
-            _marks_in_force(keys), {"org": org, "ns": ns, "mark": prefix, "value": value}
-        )
-        return {str(r["path"]) for r in rows}
+        groups: list[list[str]] = [[]]
+        if paths is not None:
+            keys += " AND state_key IN {marks:Array(String)}"
+            groups = list(chunks([f"{prefix}{p}" for p in dict.fromkeys(paths)]))
+        marked: set[str] = set()
+        for group in groups:
+            rows = await self._ch.query_all(
+                _marks_in_force(keys),
+                {"org": org, "ns": ns, "mark": prefix, "value": value, "marks": group},
+            )
+            marked |= {str(r["path"]) for r in rows}
+        return marked
 
     async def scip_stale_sample(
         self, org: str, ns: str, tier: str | None = None, *, limit: int = STALE_SAMPLE

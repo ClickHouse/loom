@@ -50,19 +50,21 @@ class _Uploads:
         self.stamps: list[datetime | None] = []  # each watermark's `updated_at`
         self.statuses: list[str] = []
         self.late: list[str] = []  # rows that landed after the first read
+        self.pages: list[tuple[str, datetime | None]] = []  # each read's `after`, `since`
+        self.mark_reads: list[list[str] | None] = []  # the paths each marks read asked for
         self.covered_reads: list[tuple[list[str], bool]] = []  # paths asked, in a fence
         self.producers: list[str] = []  # each batch's, when they differ
         self.fences: list[list[tuple[str, str]]] = []  # each Go-rows fence taken
         self.fenced = False  # one is held now
-        self.refusals: list[Exception] = []  # the next takes fail with these, in turn
+        self.refusals: list[Exception | None] = []  # the next takes fail with these, in turn
         self.calls: list[tuple[str, bool]] = []  # each call, and whether a fence was held
 
     @asynccontextmanager
     async def fence(
         self, namespaces: list[tuple[str, str]], **kw: object
     ) -> AsyncIterator[Callable[[bool], None]]:
-        if self.refusals:
-            raise self.refusals.pop(0)
+        if self.refusals and (refusal := self.refusals.pop(0)) is not None:
+            raise refusal
         self.fences.append(namespaces)
         self.fenced = True
         try:
@@ -91,22 +93,32 @@ class _Uploads:
         ns: str,
         key: str,
         suffixes: tuple[str, ...],
+        *,
+        limit: int,
+        after: str = "",
+        since: datetime | None = None,
     ) -> list[str]:
+        """`late` holds the rows stamped at `since` or later, `written` the rows before."""
         assert (key, suffixes) == ("scip_commit_go", SUFFIXES["go"])
         self.calls.append(("read", self.fenced))
+        self.pages.append((after, since))
         written = self.written if sequential_reads_active() else self.written_before
-        if self.fenced:
-            written = [*written, *self.late]
-        return [p for p in written if p.lower().endswith(suffixes)]
+        if since is not None:
+            written = self.late if self.fenced else []
+        return sorted(p for p in written if p.lower().endswith(suffixes) and p > after)[:limit]
 
     async def scip_covered_paths(self, org: str, ns: str, paths: list[str]) -> set[str]:
         self.covered_reads.append((list(paths), self.fenced))
         return set(paths) & self.rows
 
-    async def scip_stale_marks(self, org: str, ns: str, tier: str) -> set[str]:
+    async def scip_stale_marks(
+        self, org: str, ns: str, tier: str, *, paths: list[str] | None = None
+    ) -> set[str]:
+        self.mark_reads.append(paths)
         marks = self.marks if sequential_reads_active() else self.replicated
         prefix = f"scip_stale:{tier}:"
-        return {k.removeprefix(prefix) for k, v in marks.items() if v and k.startswith(prefix)}
+        marked = {k.removeprefix(prefix) for k, v in marks.items() if v and k.startswith(prefix)}
+        return marked if paths is None else marked & set(paths)
 
     async def set_states(self, org: str, ns: str, rows: dict[str, str]) -> None:
         self.calls.append(("marks", self.fenced))
@@ -231,17 +243,23 @@ async def test_a_go_batch_stamps_the_watermark_with_the_second_before_its_fence(
     # the fence taken in 12:00:08: a host whose clock is up to a second behind stamps a
     # row it inserts after the fence 12:00:07 or later
     assert repo.stamps == [datetime(2026, 12, 1, 12, 0, 6)]
-    fenced = repo.calls.index(("clock", True))
-    assert repo.calls[fenced + 1] == ("read", True)
+    assert [c for c in repo.calls if c[0] in ("clock", "read")] == [
+        ("clock", True),  # the fence first taken and given up, in 12:00:05
+        ("read", False),
+        ("clock", True),
+        ("read", True),
+    ]
+    # the read in the fence, of the rows inserted after 12:00:05 by a clock a second behind
+    assert repo.pages == [("", None), ("", datetime(2026, 12, 1, 12, 0, 3))]
 
 
 @pytest.mark.asyncio
 async def test_a_go_batch_marks_in_its_fence_a_row_that_landed_after_its_first_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The first read runs outside the fence, so a Go row can land after it; the read in
-    the fence sees it, whenever it was stamped, and the watermark moves only after it. In
-    the fence only the rows the first read did not return are looked at."""
+    """The first read runs outside the fence, so a Go row can land after it; its insert
+    took the fence after the batch first gave it up, and so stamped it after that. The
+    read in the fence returns only those rows, and the watermark moves only after it."""
     repo = _Uploads([_module_b()], rows={"a/x.go", "a/late.go"}, written=["a/x.go"])
     repo.late = ["a/late.go"]
     assert not (await _run(monkeypatch, repo)).errors
@@ -263,8 +281,9 @@ async def test_a_go_batch_marks_in_its_fence_a_row_that_landed_after_its_first_r
         LeaseUnavailable("the lease store did not answer"),
     ],
 )
+@pytest.mark.parametrize("take", [0, 1], ids=["before-its-reads", "for-its-watermark"])
 async def test_a_go_batch_that_cannot_take_its_fence_stays_pending_and_holds_back_the_next(
-    monkeypatch: pytest.MonkeyPatch, refusal: Exception
+    monkeypatch: pytest.MonkeyPatch, refusal: Exception, take: int
 ) -> None:
     """A fast-tier insert the server has not answered keeps the fence until it can no
     longer land. The batch neither fails nor moves the watermark, and the namespace's
@@ -272,7 +291,7 @@ async def test_a_go_batch_that_cannot_take_its_fence_stays_pending_and_holds_bac
     watermark back past it on the next pass."""
     later = ScipDelta(commit="d" * 40, files=[ScipFile(path="b/y.go")])
     repo = _Uploads([_module_b(), later], rows={"a/x.go"})
-    repo.refusals = [refusal]
+    repo.refusals = [*[None] * take, refusal]
     result = await _run(monkeypatch, repo)
     assert not result.errors
     assert (result.batches_applied, result.batches_failed, result.batches_held) == (0, 0, 1)
@@ -305,3 +324,35 @@ async def test_a_held_go_batch_holds_back_no_other_tiers_batch_the_pass_reads(
     assert (result.batches_applied, result.batches_held) == (1, 1)
     assert repo.statuses == ["b1 applied"]
     assert repo.writes[-1] == ("scip_commit", C)
+
+
+@pytest.mark.asyncio
+async def test_a_go_batch_reads_the_files_to_mark_a_page_at_a_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A first upload, or one after the watermark was cleared, finds every live Go file
+    newer than it: the batch reads them in path order, each page past the last path of
+    the one before, and marks the files of each page before it reads the next."""
+    written = [f"a/{i}.go" for i in range(5)]
+    repo = _Uploads([_module_b()], rows={*written, "b/y.go"}, written=[*written, "b/y.go"])
+    monkeypatch.setattr(scip_apply, "_MARKS_PAGE", 2)
+    assert not (await _run(monkeypatch, repo)).errors
+    # a full page may be the last: the read past it finds nothing
+    assert [after for after, since in repo.pages if since is None] == [
+        "",
+        "a/1.go",
+        "a/3.go",
+        "b/y.go",
+    ]
+    assert repo.writes == [
+        ("marks", {"scip_stale:go:a/0.go": C, "scip_stale:go:a/1.go": C}),
+        ("marks", {"scip_stale:go:a/2.go": C, "scip_stale:go:a/3.go": C}),
+        ("marks", {"scip_stale:go:a/4.go": C}),  # its page also holds the batch's b/y.go
+        ("scip_commit_go", C),
+    ]
+    # the marks in force are read for the files each page would mark, not for every file
+    assert [r for r in repo.mark_reads if r is not None] == [
+        ["a/0.go", "a/1.go"],
+        ["a/2.go", "a/3.go"],
+        ["a/4.go"],
+    ]

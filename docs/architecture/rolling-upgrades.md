@@ -4199,8 +4199,8 @@ full stop covers it.
      it, so on N a changed file of a module the producer did not upload while N-1
      applied the batches reads as current until the module's batch applies. N-1's fast
      tier takes no fence and stamps a row when it builds it, so a Go row it built before
-     an N batch took its fence, and that neither of the batch's reads saw, reads as
-     current until its module's batch applies. A rollback leaves the marks, which read
+     an N batch first took its fence, and that the batch's first read did not see, reads
+     as current until its module's batch applies. A rollback leaves the marks, which read
      stale as above. `tests/integration/test_code_scip_tier_watermark.py` checks N's
      writes and ends; the mixed-version gate does not check this rule.
 

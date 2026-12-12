@@ -348,6 +348,7 @@ _PATH_PARAM_REVIEWED = {
     "pr_history_in_window": "PR tables, never written by the ingest",
     "prs_overlapping_paths": "PR tables, never written by the ingest",
     "prs_touching_in_window": "PR tables, never written by the ingest",
+    "scip_stale_marks": "index state rows, which a round never buffers",
 }
 
 

@@ -231,7 +231,7 @@ async def test_the_files_written_after_a_watermark_are_all_while_it_is_unset_or_
     upper = "c/Z.GO"
 
     async def written() -> list[str]:
-        return sorted(await repo.paths_written_after(org, ns, "scip_commit_go", (".go",)))
+        return await repo.paths_written_after(org, ns, "scip_commit_go", (".go",), limit=100)
 
     _fast_tier_writes(ch_client, org, ns, [GO_A, TS], _ago(180))
     _fast_tier_writes(ch_client, org, ns, [GO_B, upper], _ago(60))
@@ -246,6 +246,32 @@ async def test_the_files_written_after_a_watermark_are_all_while_it_is_unset_or_
         column_names=["org", "namespace", "path", "created_at", "tombstoned_at"],
     )
     assert await written() == [GO_A, upper]
+
+
+@pytest.mark.asyncio
+async def test_the_files_written_after_a_watermark_are_read_a_page_at_a_time(
+    ch_client: Any,
+) -> None:
+    """In path order, from past `after`; `since` keeps the rows written at or after it."""
+    org, ns = unique_org("scip-written-pages"), "code-written-pages"
+    repo = await _repo()
+    old, new = [f"a/{i}.go" for i in (0, 2, 4)], ["a/1.go", "a/3.GO"]
+    _fast_tier_writes(ch_client, org, ns, old, _ago(180))
+    _fast_tier_writes(ch_client, org, ns, new, _ago(10))
+
+    async def page(after: str, since: datetime | None = None) -> list[str]:
+        return await repo.paths_written_after(
+            org, ns, "scip_commit_go", (".go",), limit=2, after=after, since=since
+        )
+
+    assert [await page(""), await page("a/1.go"), await page("a/3.GO")] == [
+        ["a/0.go", "a/1.go"],
+        ["a/2.go", "a/3.GO"],
+        ["a/4.go"],
+    ]
+    assert await page("", since=_ago(10)) == new
+    assert await page("a/1.go", since=_ago(10)) == ["a/3.GO"]
+    assert await page("", since=_ago(9)) == []
 
 
 async def _upload(repo: CodeRepo, org: str, ns: str, commit: str, path: str) -> None:
@@ -458,25 +484,66 @@ async def test_a_go_file_row_insert_waits_for_the_batch_that_holds_its_fence(
 async def test_a_go_file_row_that_lands_after_a_batchs_first_read_is_marked_in_its_fence(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The batch's first read of the files to mark runs before its fence; a row stamped
-    before that read whose insert lands after it is read in the fence, and marked, however
-    long before the read it was stamped (a writer with a longer write timeout than the
-    apply worker's holds its fence longer)."""
+    """The batch's first read of the files to mark runs outside its fence; the fast tier
+    inserts `a`'s row after that read, however long before it built the row, and so
+    stamps it after the batch first gave the fence up. The read in the fence, of the
+    rows stamped since, sees it, and the batch marks it."""
     org, ns = unique_org("scip-go-upload-second-read"), "code-go-upload-second-read"
-    repo, _ = await _a_changes_after_b_uploads(ch_client, monkeypatch, org, ns)
+    repo, row = await _a_changes_after_b_uploads(ch_client, monkeypatch, org, ns)
+    row["created_at"] = _ago(10)  # built ten minutes before it is inserted
     read = CodeRepo.paths_written_after
-    reads: list[None] = []
+    reads: list[list[str]] = []
 
     async def then_a_lands(self: CodeRepo, *args: Any, **kw: Any) -> list[str]:
         written = await read(self, *args, **kw)
-        reads.append(None)
+        reads.append(written)
         if len(reads) == 1:
-            _fast_tier_writes(ch_client, org, ns, [GO_A], _ago(10))
+            await repo.insert_rows("code_files", [row])
         return written
 
     with monkeypatch.context() as patch:
         patch.setattr(CodeRepo, "paths_written_after", then_a_lands)
         await _apply_uploads(org, monkeypatch, None)
+    assert reads == [[GO_B], [GO_A]]
     assert await repo.get_state(org, ns, "scip_commit_go") == C2
     assert await repo.scip_stale_marks(org, ns, "go", value=C2) == {GO_A}
     assert await repo.scip_stale_paths(org, ns, [GO_A, GO_B]) == {GO_A}
+
+
+@pytest.mark.asyncio
+async def test_a_go_batch_after_a_cleared_watermark_marks_the_other_modules_a_page_at_a_time(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With the watermark cleared every live Go file reads stale by age: `b`'s batch reads
+    them outside its fence a page at a time and marks the other modules' files, and its
+    read in the fence returns none of them, as none was written since it first took the
+    fence."""
+    org, ns = unique_org("scip-go-upload-pages"), "code-go-upload-pages"
+    repo = await _repo()
+    others = [f"a/{i}.go" for i in range(5)]
+    _fast_tier_writes(ch_client, org, ns, [*others, GO_B], _ago(180))
+    files = [_go_file(p) for p in [*others, GO_B]]
+    await apply_delta(repo, org, ns, ScipDelta(commit=C1, files=files), tier="go")
+    await _tiers_ran(repo, org, ns, _ago(60), ["scip_commit_go"], monkeypatch, commit="")
+    await _upload(repo, org, ns, C2, GO_B)
+    read = CodeRepo.paths_written_after
+    reads: list[tuple[bool, list[str]]] = []
+
+    async def recorded(self: CodeRepo, *args: Any, **kw: Any) -> list[str]:
+        written = await read(self, *args, **kw)
+        reads.append((kw["since"] is not None, written))
+        return written
+
+    with monkeypatch.context() as patch:
+        patch.setattr(CodeRepo, "paths_written_after", recorded)
+        patch.setattr(scip_apply, "_MARKS_PAGE", 2)
+        await _apply_uploads(org, monkeypatch, _ago(30))
+    assert reads == [
+        (False, others[:2]),
+        (False, others[2:4]),
+        (False, [others[4], GO_B]),
+        (False, []),
+        (True, []),
+    ]
+    assert await repo.scip_stale_marks(org, ns, "go", value=C2) == set(others)
+    assert await repo.scip_stale_paths(org, ns, [*others, GO_B]) == set(others)

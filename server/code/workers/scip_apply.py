@@ -13,7 +13,7 @@ import contextlib
 import hashlib
 import logging
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
 import pydantic
@@ -36,6 +36,8 @@ logger = logging.getLogger("loom.workers.code_scip_apply")
 # How far a Go batch's watermark stamp sits before its own clock's second: `created_at`
 # keeps whole seconds, and another host's clock may be up to a second behind this one.
 CLOCK_MARGIN = timedelta(seconds=2)
+# not a setting: a read's buffer; any page marks the same files
+_MARKS_PAGE = 5_000
 
 
 @dataclass
@@ -163,13 +165,15 @@ async def _run(result: CodeScipApplyResult) -> None:
 
 
 async def _publish(repo: CodeRepo, batch: PendingScipBatch, delta: ScipDelta, *, tier: str) -> bool:
-    """Record the applied batch and move its producer's watermark. A Go batch first marks
-    the files it does not hold (`_mark_unlisted`), and then, inside its namespace's
-    Go-rows fence (`go_rows_fence`), marks those whose row the first read could not see,
-    and stamps the watermark `CLOCK_MARGIN` before the second it took the fence in: a Go
-    row the fast tier inserts after that is stamped after it (`insert_rows`). False, the
-    batch left pending, when it cannot take the fence: each pass applies its delta again
-    until one takes it."""
+    """Record the applied batch and move its producer's watermark. A Go batch first takes
+    and releases its namespace's Go-rows fence (`go_rows_fence`), which every Go row insert
+    admitted before has then landed or can no longer land; it marks the files it does not
+    hold (`_mark_unlisted`); then, inside the fence again, it marks those of the rows
+    stamped since it first took the fence, which the first read may not have seen, and
+    stamps the watermark `CLOCK_MARGIN` before the second it took the fence in: a Go row
+    the fast tier inserts after that is stamped after it (`insert_rows`). False, the batch
+    left pending, when it cannot take the fence: each pass applies its delta again until
+    one takes it."""
     from server.code.store.index.base import go_rows_fence
 
     org, ns, batch_id = str(batch["org"]), str(batch["namespace"]), str(batch["batch_id"])
@@ -177,16 +181,18 @@ async def _publish(repo: CodeRepo, batch: PendingScipBatch, delta: ScipDelta, *,
     holds_to = None
     async with contextlib.AsyncExitStack() as stack:
         if tier == "go":
-            seen = await _mark_unlisted(repo, org, ns, delta)
             try:
+                async with go_rows_fence([(org, ns)]):
+                    settled = naive_utc_now_seconds() - CLOCK_MARGIN
+                await _mark_unlisted(repo, org, ns, delta)
                 await stack.enter_async_context(go_rows_fence([(org, ns)]))
             except (FenceUnavailableError, LeaseUnavailable) as e:
                 logger.warning("code_scip_apply: batch %s waits for its fence: %s", batch_id, e)
                 return False
             holds_to = naive_utc_now_seconds() - CLOCK_MARGIN
-            # each Go row inserted before the fence was taken has landed or can no longer
-            # land (`go_rows_fence`), so this read sees every one the first missed
-            await _mark_unlisted(repo, org, ns, delta, seen=seen)
+            # a Go row the first read missed was inserted after the fence was first
+            # released, and so stamped at `settled` or later
+            await _mark_unlisted(repo, org, ns, delta, since=settled)
         await repo.upsert_scip_batch(
             org,
             ns,
@@ -208,33 +214,43 @@ async def _publish(repo: CodeRepo, batch: PendingScipBatch, delta: ScipDelta, *,
 
 
 async def _mark_unlisted(
-    repo: CodeRepo, org: str, ns: str, delta: ScipDelta, *, seen: frozenset[str] = frozenset()
-) -> frozenset[str]:
+    repo: CodeRepo, org: str, ns: str, delta: ScipDelta, *, since: datetime | None = None
+) -> None:
     """The Go producer uploads a batch per module it builds (`run_go_monorepo_delta.sh`),
     so the watermark a batch moves vouches only for the files it lists. Before it moves,
     mark stale, at the batch's commit, each Go file with compiler rows that the batch does
-    not list and that reads stale by age (`paths_written_after`): a file of a module the
-    producer could not build, or of one whose batch has not applied yet. A delta that
-    applies the file ends the mark, and a mark in force stands. The reads see what the
-    batches before this one wrote, or they would mark the files those applied. A file an
-    earlier batch applied that the fast tier wrote again since is marked too. Returns the
-    paths read; a second read passes them as `seen` and looks only at the others, the
-    rows that landed between the two."""
+    not list and that reads stale by age (`paths_written_after`; with `since`, of the rows
+    written at or after it): a file of a module the producer could not build, or of one
+    whose batch has not applied yet. A delta that applies the file ends the mark, and a
+    mark in force stands. The reads see what the batches before this one wrote, or they
+    would mark the files those applied. A file an earlier batch applied that the fast tier
+    wrote again since is marked too. The paths are read `_MARKS_PAGE` at a time."""
     from server.code.domain.index.compiler_tiers import SUFFIXES
     from server.code.domain.index.state import SCIP_STALE_PREFIX
     from server.core.ch import own_write_reads
 
     listed = {f.path for f in delta.files} | {*delta.deleted_files, *delta.skipped_files}
-    with own_write_reads():
-        written = await repo.paths_written_after(org, ns, watermark_key_for("go"), SUFFIXES["go"])
-        unlisted = [p for p in written if p not in listed and p not in seen]
-        to_mark = await repo.scip_covered_paths(org, ns, unlisted)
+    after = ""
+    while True:
+        with own_write_reads():
+            page = await repo.paths_written_after(
+                org,
+                ns,
+                watermark_key_for("go"),
+                SUFFIXES["go"],
+                limit=_MARKS_PAGE,
+                after=after,
+                since=since,
+            )
+            to_mark = await repo.scip_covered_paths(org, ns, [p for p in page if p not in listed])
+            if to_mark:
+                to_mark -= await repo.scip_stale_marks(org, ns, "go", paths=sorted(to_mark))
         if to_mark:
-            to_mark -= await repo.scip_stale_marks(org, ns, "go")
-    if to_mark:
-        marks = {f"{SCIP_STALE_PREFIX}go:{p}": delta.commit for p in sorted(to_mark)}
-        await repo.set_states(org, ns, marks)
-    return frozenset(written)
+            marks = {f"{SCIP_STALE_PREFIX}go:{p}": delta.commit for p in sorted(to_mark)}
+            await repo.set_states(org, ns, marks)
+        if len(page) < _MARKS_PAGE:
+            return
+        after = page[-1]
 
 
 def _fixed_str(v: object) -> str:

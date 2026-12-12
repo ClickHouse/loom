@@ -1651,18 +1651,25 @@ indexed it again): a file of a module the producer could not build, or of one wh
 batch has not applied yet. Such a file already reads stale, and the mark keeps it so
 after the batch moves the watermark. The fast tier stamps a live Go file's row and
 inserts it inside the namespace's Go-rows fence, however long before that it built the
-row. After its first read of the files to mark, the batch takes the same fence and
-reads them again, when every Go row inserted before it took the fence has landed or can
-no longer land, and writes the watermark before it gives the fence up, holding to two
-seconds before the second it took the fence in. So a row the batch's reads miss reads
-newer than the watermark. This holds while the hosts' clocks agree within a second. A
-batch that cannot take the fence within 30 seconds stays pending, with the namespace's
-later Go batches, and the next pass applies them again (`batches_held` in the pass's
-outcome). An insert the server did not answer leaves the fence to expire
+row. The batch first takes the same fence and gives it up at once, so every Go row
+inserted before has landed or can no longer land. It then reads the files to mark, a
+page of 5,000 paths at a time, outside the fence. It takes the fence again to read only
+the rows stamped since it first took it, which the first read may have missed, and
+writes the watermark before it gives the fence up, holding to two seconds before the
+second it took the fence in. So a row the batch's reads miss reads newer than the
+watermark. This holds while the hosts' clocks agree within a second. ClickHouse still
+scans the namespace's Go file rows for the read in the fence, as `created_at` has no
+index. A batch that cannot take the fence within 30 seconds stays pending, with the
+namespace's later Go batches, and the next pass applies them again (`batches_held` in
+the pass's outcome). An insert the server did not answer leaves the fence to expire
 (`lease_writes: fences left to expire` in the log): for that lifetime the namespace's Go
 batches wait, and the fast tier holds the entry for the pass, as it does for a held
 model call, with its watermark unmoved and no tier failure (`loom code backfill` stops
-at the batch, its cursor kept). A file an earlier batch of the upload applied, whose row
+at the batch, its cursor kept). So does an insert the fence admitted that fails as a
+later one may not: past the fence's deadline, with no answer from ClickHouse, or on a
+server state that clears by itself. The round's rows are not written, and a bootstrap
+slice keeps its cursor and indexes the slice again. ClickHouse refusing the rows fails
+the files as before. A file an earlier batch of the upload applied, whose row
 the fast tier wrote again since (it indexed the upload's commit after that batch, or
 healed the file), is marked as well and reads stale until its module's next batch. So
 is a changed file that its module's batch leaves out, such as one a build constraint now
