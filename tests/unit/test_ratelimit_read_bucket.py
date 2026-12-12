@@ -184,6 +184,7 @@ _FLOORED_READS = frozenset(
     {
         "knowledge.corrections.get",
         "knowledge.corrections.list",
+        "knowledge.source.worker_assign_preview",
         "knowledge.source.worker_resources",
         "knowledge.suites.get",
         "knowledge.suites.list",

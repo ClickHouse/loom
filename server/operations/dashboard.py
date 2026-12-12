@@ -298,10 +298,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "knowledge.source.worker_approve": (
             "Experimental source worker setup; the dashboard has no worker approval view yet"
         ),
-        "knowledge.source.worker_assign": (
-            "an account host's control plane assigns a source and is the only place it is "
-            "changed; the Sources page lists the source and who manages it"
-        ),
         "knowledge.source.worker_capabilities": (
             "Experimental source worker setup; the dashboard has no capabilities panel yet"
         ),

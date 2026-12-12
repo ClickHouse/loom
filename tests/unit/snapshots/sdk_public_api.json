@@ -1184,6 +1184,10 @@
               "body",
               "options"
             ],
+            "source_worker_assign_preview": [
+              "body",
+              "options"
+            ],
             "source_worker_capabilities": [
               "body",
               "options"
