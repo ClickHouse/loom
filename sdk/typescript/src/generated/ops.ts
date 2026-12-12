@@ -101,6 +101,8 @@ export interface AuditListInput {
   org: string;
   namespace?: string | null;
   event_type?: string | null;
+  /** Only rows whose actor is exactly one of these (a subject, or `human:<subject>` or `process:<subject>` on a memory write's row), at most 20; unset: every actor. */
+  actor?: string[] | null;
   since?: string | null;
   limit?: number;
   cursor?: string | null;
@@ -3332,6 +3334,7 @@ export interface CuratorDraft {
   content_sha256: string;
   question?: string | null;
   question_state: string;
+  report_id?: string;
   source_uri?: string;
   revision?: number;
   source_actor?: string;

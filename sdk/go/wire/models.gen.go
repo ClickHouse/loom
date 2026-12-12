@@ -206,6 +206,7 @@ type AuditListInput struct {
 	Org       string             `json:"org"`
 	Namespace Optional[string]   `json:"namespace,omitempty"`
 	EventType Optional[string]   `json:"event_type,omitempty"`
+	Actor     Optional[[]string] `json:"actor,omitempty"`
 	Since     Optional[string]   `json:"since,omitempty"`
 	Limit     *int64             `json:"limit,omitempty"`
 	Cursor    Optional[string]   `json:"cursor,omitempty"`
@@ -4407,6 +4408,7 @@ type CuratorDraft struct {
 	ContentSHA256    string               `json:"content_sha256"`
 	Question         Optional[string]     `json:"question,omitempty"`
 	QuestionState    string               `json:"question_state"`
+	ReportID         *string              `json:"report_id,omitempty"`
 	SourceURI        *string              `json:"source_uri,omitempty"`
 	Revision         *int64               `json:"revision,omitempty"`
 	SourceActor      *string              `json:"source_actor,omitempty"`

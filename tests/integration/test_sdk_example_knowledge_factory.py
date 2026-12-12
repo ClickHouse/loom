@@ -12,6 +12,7 @@ import json
 import secrets
 from collections.abc import Iterator
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -38,6 +39,8 @@ TEAM, OWN = "kf-team", "kf-reporter"
 ANOTHER_FORM = "Which accounts are active?"
 # The opens sent at once, and the tries each takes before it gives up.
 OPENS = 20
+# The copies of the person's turn sent at once, and the tries each takes.
+TURNS = 20
 # The tries an accept sent beside another takes before it gives up.
 ACCEPT_TRIES = 20
 
@@ -248,6 +251,9 @@ async def test_the_reads_of_the_guide_show_what_the_result_says(
     reflection = f"reflection:{runs['run_1']['run_id']}"
     problem = await first.call("reporter", "memory.get", memory_key=reflection)
     assert problem["value"]["evidence"] == [example.DEFINITION_KEY]
+    # The reporter's own sentence, and not the person's turn the report holds.
+    texts = example.load_fixture()[0]["curation.json"]
+    assert problem["value"]["what_failed"] == [texts[example.OBSERVATION]]
 
     review = links["review"]["ref"]
     trace = f"correction:{review['correction_id']}:{example.PLAN_ITEM}"
@@ -318,6 +324,24 @@ async def test_the_reads_of_the_guide_show_what_the_result_says(
     graded = await first.call("reviewer", "audit.list", event_type="run.grade")
     assert {r["actor"] for r in graded["rows"]} == {SUBJECTS["reviewer"]}
 
+    # Every memory write of the reporter in the team namespace, by its two actors: the
+    # reflection of run 1 and nothing else, and no row of the personal request's key.
+    writer = example.spellings(SUBJECTS["reporter"], "process")
+    since = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+    by_reporter = await first.call(
+        "reviewer", "audit.list", namespace=TEAM, actor=writer, since=since, limit=500
+    )
+    assert by_reporter["next_cursor"] is None and "ignored_args" not in by_reporter
+    assert {r["actor"] for r in by_reporter["rows"]} == set(writer)
+    wrote = [r for r in by_reporter["rows"] if r["event_type"] in example.MEMORY_WRITES]
+    assert wrote and {r["actor"] for r in wrote} == {writer[1]}
+    assert {json.loads(r["subject"])["memory_key"] for r in wrote} == {reflection}
+    # The queue of each namespace, unfiltered: the one report, and none.
+    queue = (await first.call("reviewer", "knowledge.reports.list"))["reports"]
+    assert [r["report_id"] for r in queue] == [first.result["ids"]["report_id"]]
+    own = await first.call("reporter", "knowledge.reports.list", namespace=OWN)
+    assert (own["reports"], own["truncated"]) == ([], False)
+
     search = {**example.SEARCH, "query": example.QUESTION}
     served = await first.call("reporter", "memory.search", **search)
     assert served["term_leg"] == "complete" and example.governed_definition(served) == amended
@@ -341,14 +365,15 @@ async def test_the_report_names_the_revision_read_and_the_revision_that_resolved
     report_id = result["ids"]["report_id"]
     run_1 = result["runs"]["run_1"]["run_id"]
     published = stages["publication"]["revision"]["version"]
+    turn = example.load_fixture()[0]["curation.json"][example.PROBLEM_TURN]
     for who in ("reviewer", "reporter"):
         got = (await first.call(who, "knowledge.reports.get", report_id=report_id))["report"]
         assert (got["kind"], got["target_kind"]) == ("outdated", "memory"), who
         assert got["target_key"] == example.DEFINITION_KEY, who
         # The revision the reporter read: revision 1, as `memory.get` served its source row.
-        assert got["target_version_text"] == stages["report"]["revision"]["version"], who
+        assert got["target_version_text"] == stages["report"]["reported"]["version"], who
         assert got["target_version_text"] == stages["setup"]["revision"]["version"], who
-        assert got["problem"] == example.PROBLEM and got["run_id"] == run_1, who
+        assert got["problem"] == turn and got["run_id"] == run_1, who
         assert got["evidence"] == [f"run:{run_1}", f"reflection:{run_1}"], who
         assert (got["reporter"], got["assignee"]) == (SUBJECTS["reporter"], SUBJECTS["reviewer"])
         # Resolved with the revision the correction's promotion published, which is not
@@ -363,7 +388,7 @@ async def test_the_report_names_the_revision_read_and_the_revision_that_resolved
             "kind": "memory",
             "namespace": TEAM,
             "key": example.DEFINITION_KEY,
-            "version": stages["report"]["revision"]["version"],
+            "version": stages["report"]["reported"]["version"],
         },
     }
     # The second submit filed no second report about the definition.
@@ -382,6 +407,56 @@ async def test_the_report_names_the_revision_read_and_the_revision_that_resolved
     assert refused.json()["detail"]["code"] == "AUTH_INSUFFICIENT"
     after = (await first.call("reviewer", "knowledge.reports.get", report_id=report_id))["report"]
     assert (after["state"], after["version"]) == ("resolved", 3)
+
+
+async def test_the_person_turn_report_against_a_live_server(
+    example: ModuleType, expected: dict[str, Any], first: Setup
+) -> None:
+    """The report stage of a passing run, against what Loom holds once the run ended:
+    the problem is the person's turn, the stage printed the reported revision beside
+    the one run 1's receipt holds, and the personal request filed nothing and wrote
+    nothing to the team."""
+    result = first.result
+    assert first.code == 0, [check for check in result["checks"] if not check["passed"]]
+    stages = {entry["stage"]: entry for entry in result["stages"]}
+    filed, run_1 = stages["report"], result["runs"]["run_1"]["run_id"]
+    wanted = next(entry for entry in expected["result"]["stages"] if entry["stage"] == "report")
+    assert filed["personal_request"] == wanted["personal_request"] and filed["not_made"] == []
+    turn = (
+        "no_report_before_the_problem_turn",
+        "one_report_after_the_problem_turn",
+        "audit_log_shows_the_setup_write",
+        "reader_wrote_only_its_reflection_to_the_team",
+        "personal_request_absent_from_the_team_namespace",
+    )
+    assert [first.checks()[name] for name in turn] == [True] * len(turn)
+
+    # The reported revision is the source row's first, with its hash; the served one is
+    # the shared copy the first promotion wrote, which `run.reliance` still lists.
+    first_row = stages["setup"]["revision"]
+    reported = {name: filed["reported"][name] for name in ("version", "sha256")}
+    assert reported == {name: first_row[name] for name in reported}
+    assert filed["reported"]["read"] == example.REPORTED_READ
+    reliance = await first.call("reporter", "run.reliance", run_id=run_1)
+    assert filed["served"] == example.served_revision(reliance, TEAM, example.DEFINITION_KEY)
+    assert filed["served"] == stages["run_1"]["revision"]
+    assert filed["served"]["version"] == stages["setup"]["copy"]["version"] != reported["version"]
+
+    # The personal request is in the reporter's namespace. A read by key falls back to
+    # the row of any agent, so the stage's two reads covered every row of the key in the
+    # team namespace. Once the run ended the same reads find one row, written after the
+    # report stage: the proposal the curator wrote in `review`, which the reviewer
+    # rejected. The reporter wrote none.
+    kept = await first.call(
+        "reporter", "memory.get", namespace=OWN, memory_key=example.PERSONAL_KEY
+    )
+    assert kept["found"] is True
+    for agent in (example.AGENTS["reporter"], "-"):
+        there = await first.call(
+            "reporter", "memory.get", agent=agent, memory_key=example.PERSONAL_KEY
+        )
+        row = (there["found"], there["agent"], there["status"])
+        assert row == (True, example.AGENTS["curator"], "rejected"), agent
 
 
 async def test_a_resolution_names_a_revision_newer_than_the_reported_one(first: Setup) -> None:
@@ -607,6 +682,58 @@ async def test_twenty_opens_of_one_pass_at_once_are_one_correction(
     assert {answer["correction"]["state"] for answer in answers} == {"open"}
     listed = (await held.call("curator", "knowledge.corrections.list"))["items"]
     assert [item["correction_id"] for item in listed] == [correction_id]
+
+
+async def test_twenty_copies_of_the_problem_turn_file_one_report(
+    example: ModuleType,
+    control_plane_url: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Twenty clients with the reporter's token submit the person's turn against the
+    revision the reporter read, at once, in an org of their own. A submit that meets
+    another in flight is answered 503, and one past the namespace's write burst 429:
+    each names its wait and is sent again after it. Every answer names one report, and
+    the reviewer's queue holds one."""
+
+    async def stopped(self: Any) -> None:
+        raise example.Stop("failed", "stopped by the test")
+
+    monkeypatch.setattr(example.Factory, "report", stopped)
+    held = await Setup(control_plane_url, tmp_path / "turns.json").run(example)
+    assert held.code == 1 and held.result["stages"][3]["detail"] == "stopped by the test"
+    row = await held.call("reporter", "memory.get", agent="-", memory_key=example.DEFINITION_KEY)
+    run_1 = held.result["runs"]["run_1"]["run_id"]
+    filing = {
+        "agent": "-",
+        "run_id": run_1,
+        "kind": "outdated",
+        "target_kind": "memory",
+        "target_key": example.DEFINITION_KEY,
+        "target_version": row["version_text"],
+        "target_sha256": row["content_sha256"],
+        "problem": example.load_fixture()[0]["curation.json"][example.PROBLEM_TURN],
+        "evidence": [f"run:{run_1}", f"reflection:{run_1}"],
+    }
+
+    async def submitted() -> dict[str, Any]:
+        for _ in range(TURNS):
+            got = await held.send("reporter", "knowledge.reports.submit", **filing)
+            if got.status_code == 200:
+                return dict(got.json())
+            assert got.status_code in (429, 503), got.text
+            await asyncio.sleep(got.json()["detail"]["retry_after_s"])
+        raise AssertionError("a submit was asked to wait at every try")
+
+    answers = await asyncio.gather(*(submitted() for _ in range(TURNS)))
+    [report_id] = {answer["report_id"] for answer in answers}
+    # One submit filed the report and every other read it: none wrote a version.
+    assert {(answer["state"], answer["version"]) for answer in answers} == {("open", 1)}
+    queue = await held.call("reviewer", "knowledge.reports.list", limit=200)
+    assert [found["report_id"] for found in queue["reports"]] == [report_id]
+    assert queue["truncated"] is False
+    own = await held.call("reporter", "knowledge.reports.list", namespace=held.own, limit=200)
+    assert own["reports"] == []
 
 
 async def test_term_forms_are_served_or_miss_silently(example: ModuleType, first: Setup) -> None:

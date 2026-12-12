@@ -53,6 +53,7 @@ function AssistNote({
         <li>the namespace's guide;</li>
         <li>the text of each pending proposal of its shared scope that is not marked high, cut to 2,000 characters;</li>
         <li>the questions people keep asking that no search answered;</li>
+        <li>the text of open missing-knowledge reports, cut to 600 characters;</li>
         <li>the passages of its shared documents that answer them.</li>
       </ul>
       <p className="m-0 text-text-muted">
@@ -145,7 +146,7 @@ export function NamespaceCuratorControl({ org, namespace, locked, save }: Props)
       <p id="ns-curator-hint" className="mt-1.5 text-xs leading-relaxed text-text-muted">
         {personal
           ? "A person's own namespace is never read by the curator, so it stays off."
-          : "With findings, a scheduled pass reports what in this namespace needs a person: the proposal queue, the facts that need a second look, the startup budget and the facts to pin or unpin. It calls no model and changes no fact. With opinions and drafts, a pass also asks the deployment's model whether each pending proposal fits this namespace's guide, and to draft an answer to a question people keep asking from a shared document that answers it; an opinion decides nothing, and a draft is a fact only once an admin accepts it. A pass runs only where the operator of this deployment has turned the curator on."}
+          : "With findings, a scheduled pass reports what in this namespace needs a person: the proposal queue, the facts that need a second look, the startup budget and the facts to pin or unpin. It calls no model and changes no fact. With opinions and drafts, a pass also asks the deployment's model whether each pending proposal fits this namespace's guide, and to draft an answer to a question people keep asking, or to an open missing-knowledge report, from a shared document that answers it; an opinion decides nothing, and a draft is a fact only once an admin accepts it. A pass runs only where the operator of this deployment has turned the curator on."}
       </p>
       {shown === "assist" && (
         <AssistNote
