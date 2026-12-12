@@ -16,6 +16,7 @@ import pytest
 from server.core.ch import JSON_STRINGS_AS_WRITTEN
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.store import past_time, sql
+from server.memory.store.reads import memory_rows_by_identity_keys
 from server.memory.store.sql import SERVED_VALUE
 from tests.unit import clickhouse_local as local
 
@@ -136,17 +137,38 @@ def test_the_final_projection_hands_a_carried_version_the_stored_bytes() -> None
     assert rows["string"]["value"] == rows["string"]["value_text"] == json.dumps("2024-1-1")
 
 
-class _History(local.LocalCH):
-    """`ROWS` as version 7 of each key in `loom.memory_versions`."""
+class _Stored(local.LocalCH):
+    """`ROWS` in `loom.<table>`, stored as `_stored` stores them."""
 
-    def __init__(self) -> None:
-        setup, self.stored = _stored(
-            "memory_versions", ", user_id, session_id, version", ", '-', '-', 7"
-        )
+    def __init__(self, table: str, columns: str = "", values: str = "") -> None:
+        setup, self.stored = _stored(table, columns, values)
         super().__init__(*setup)
 
     async def query_all(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
         return local.run(self.setup, sql, self.stored | (params or {}))
+
+
+class _History(_Stored):
+    """`ROWS` as version 7 of each key in `loom.memory_versions`."""
+
+    def __init__(self) -> None:
+        super().__init__("memory_versions", ", user_id, session_id, version", ", '-', '-', 7")
+
+
+@needs_clickhouse
+async def test_a_value_cap_measures_the_stored_text() -> None:
+    """Fails when the cap of `memory_rows_by_identity_keys` measures the served value: a
+    bare `value` in the WHERE of the FINAL projection reads the alias, so a head whose
+    text is over the cap and whose rendering is under it comes back carrying that text."""
+    cap = 40
+    text, _ = ROWS["as spelled"]
+    assert len('{"b":[1,2],"day":"2024-1-1","whole":1}') <= cap < len(text)
+    ch = _Stored("memory", ", user_id, session_id", ", '-', '-'")
+    keys = [("o", "n", "a", "-", "-", key) for key in ROWS]
+    heads = await memory_rows_by_identity_keys(keys, ch=ch, max_value_chars=cap)
+    assert {key[5]: head.value_text for key, head in heads.items()} == {
+        key: text for key, (text, _) in ROWS.items() if len(text) <= cap
+    }
 
 
 @needs_clickhouse

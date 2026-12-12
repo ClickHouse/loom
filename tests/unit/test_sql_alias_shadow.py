@@ -501,12 +501,12 @@ def test_no_select_item_reads_an_alias_named_as_a_column() -> None:
             for alias in select_list_shadows(sql):
                 offenders.add(f"{path.relative_to(ROOT)}:{lineno}: alias `{alias}`")
     meant: set[tuple[str, str]] = set()
-    for where, sql in _rendered_store_constants():
+    for constant, sql in _rendered_store_constants():
         for alias in select_list_shadows(sql):
-            if (where, alias) in _MEANS_THE_ALIAS:
-                meant.add((where, alias))
+            if (constant, alias) in _MEANS_THE_ALIAS:
+                meant.add((constant, alias))
             else:
-                offenders.add(f"{where}: alias `{alias}`")
+                offenders.add(f"{constant}: alias `{alias}`")
     assert meant == set(_MEANS_THE_ALIAS), "an entry of _MEANS_THE_ALIAS names no such read"
     assert not offenders, (
         "A select item reads the bare name of a column that another item of the same "

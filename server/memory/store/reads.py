@@ -627,8 +627,9 @@ async def memory_rows_by_identity_keys(
     if not include_tombstoned:
         where.append("tombstoned_at IS NULL")
     if max_value_chars is not None:
+        # The stored text, named by its table: a bare `value` here reads the served alias.
         where.append(
-            "length(value) <= {value_cap:UInt64} AND "
+            "length(memory.value) <= {value_cap:UInt64} AND "
             "length(toString(value_json)) <= {value_cap:UInt64}"
         )
     rows = await query_all_sliced(

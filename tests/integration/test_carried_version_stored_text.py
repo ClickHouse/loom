@@ -1,11 +1,11 @@
 """A version written without a new value stores the text its writer stored.
 
-A verification, a lock, an unlock, a touch and a delete each write the next version of a
-row from the head they read. Each case here fails when that version's
-`value` column holds anything but the bytes of the version before it: the value a read
-serves is ClickHouse's rendering of the text (compact, keys in order, a whole float as an
-integer, no null member, no empty object), and a version built from that rendering would
-replace what the writer stored.
+A verification, a lock, an unlock, a touch, a delete, the tombstone of the expiry sweep
+and a restore each write the next version of a row from the head they read. Each case
+here fails when that version's `value` column holds anything but the bytes of the version
+before it: the value a read serves is ClickHouse's rendering of the text (compact, keys in
+order, a whole float as an integer, no null member, no empty object), and a version built
+from that rendering would replace what the writer stored.
 """
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ from typing import Any
 import httpx
 import pytest
 
+from tests.integration._eventually import eventually
 from tests.integration._resources import minted_identity, past_rate_limit
 
 AGENT = "writer"
@@ -57,7 +58,7 @@ CARRYING: tuple[tuple[str, dict[str, Any], str, frozenset[str]], ...] = (
     ),
     ("memory.touch", {"ttl_seconds": 3600}, "touched", frozenset({"expires_at"})),
     # A delete drops the expiry the touch set. It is the last: it refuses the value, so
-    # `memory.restore` writes no version over it.
+    # `memory.restore` writes no version over it. The expiry case below restores a row.
     ("memory.delete", {}, "tombstoned", frozenset({"tombstoned_at", "expires_at"})),
 )
 # Columns a version may change beside the ones its op names: the time of the write,
@@ -113,6 +114,11 @@ def _spelled(value: Any) -> str:
     return json.dumps(value, sort_keys=True)
 
 
+def _changed(before: dict[str, Any], row: dict[str, Any]) -> set[str]:
+    """The columns of `row` that differ from `before`, beside `version`."""
+    return {name for name in row if row[name] != before[name]} - {"version"}
+
+
 async def _history_values(client: httpx.AsyncClient, me: dict[str, str], key: str) -> list[str]:
     """The value of each version `memory.history` lists for `key`, as `_spelled`."""
     history = await _ok(client, me, "memory.history", memory_key=key)
@@ -143,7 +149,7 @@ async def test_each_carrying_op_keeps_the_stored_text(
         before, row = row, await asyncio.to_thread(_newest_row, ch_client, me, KEY)
         assert row["version"] > before["version"], f"{op} wrote no version"
         assert row["value"] == text, f"{op} stored another text"
-        changed = {name for name in row if row[name] != before[name]} - {"version"}
+        changed = _changed(before, row)
         may_change = _MAY_CHANGE.get(op, frozenset({"updated_at"}))
         assert columns <= changed <= columns | may_change, f"{op} changed {sorted(changed)}"
 
@@ -156,6 +162,48 @@ async def test_each_carrying_op_keeps_the_stored_text(
             verification = got["verification"]
             assert verification in ("human", "process"), got
         assert got["verification"] == verification, f"the verification is not current after {op}"
+
+
+async def test_an_expired_row_is_tombstoned_and_restored_with_its_stored_text(
+    client: httpx.AsyncClient, me: dict[str, str], ch_client: Any
+) -> None:
+    """Fails when the tombstone the expiry sweep writes, or the restore of that
+    tombstone, stores the served rendering as its text or changes a column it does not
+    name, or when `memory.get` serves another value or hash after the restore than
+    before the expiry."""
+    await _ok(client, me, "memory.set", memory_key=KEY, value=WRITTEN)
+    got = await _ok(client, me, "memory.get", memory_key=KEY)
+    served = (_spelled(got["value"]), got["content_sha256"])
+    # The same value again, expiring: a read sent after a write that expires within the
+    # second may find the row hidden, so the value and hash are read before this write.
+    await _ok(client, me, "memory.set", memory_key=KEY, value=WRITTEN, ttl_seconds=1)
+    expiring = await asyncio.to_thread(_newest_row, ch_client, me, KEY)
+    text = expiring["value"]
+    assert text == json.dumps(WRITTEN) and expiring["expires_at"] is not None
+
+    async def hidden() -> bool:
+        return not (await _ok(client, me, "memory.get", memory_key=KEY))["found"]
+
+    await eventually(hidden, interval=0.2, description="the row to expire")
+    swept = await _ok(client, me, "memory.sweep_expired")
+    assert (swept["tombstoned"], swept["failures"]) == (1, []), swept
+    tombstone = await asyncio.to_thread(_newest_row, ch_client, me, KEY)
+    assert tombstone["version"] > expiring["version"], "the sweep wrote no version"
+    assert tombstone["tombstoned_at"] is not None and tombstone["expires_at"] is None
+    assert tombstone["value"] == text, "the sweep's tombstone stored another text"
+    changed = _changed(expiring, tombstone)
+    assert changed <= {"tombstoned_at", "expires_at", "updated_at"}, sorted(changed)
+
+    restored = await _ok(client, me, "memory.restore", memory_key=KEY)
+    assert restored["restored"], restored
+    live = await asyncio.to_thread(_newest_row, ch_client, me, KEY)
+    assert live["version"] > tombstone["version"], "the restore wrote no version"
+    assert live["tombstoned_at"] is None
+    assert live["value"] == text, "the restore stored another text"
+    changed = _changed(tombstone, live)
+    assert changed <= {"tombstoned_at", "updated_at"}, sorted(changed)
+    got = await _ok(client, me, "memory.get", memory_key=KEY)
+    assert (_spelled(got["value"]), got["content_sha256"]) == served
 
 
 async def test_a_string_value_is_carried_as_stored(
