@@ -127,8 +127,7 @@ async def _ratelimit_retry_once(
     hint exceeds `mcp_ratelimit_retry_max_wait_s` (0 never waits) — a long wait is the
     client's call, not a hidden stall inside a tool call. A limiter that fails on the
     re-check admits the call, as it does on the first. The sleep is a wait the op's budget
-    does not price (`request_work.gate_wait`): over HTTP the same refusal answers at
-    once."""
+    does not price (`request_work.gate_wait`): an HTTP call gets the same refusal at once."""
     from server.settings import settings as _settings
 
     wait = float(rl.retry_after_s or 0.0)

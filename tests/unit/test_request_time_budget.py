@@ -12,7 +12,7 @@ import pytest
 
 import server.transport._common as common
 import server.transport.mcp_outcome as mcp_outcome
-from server.core import ratelimit, request_work
+from server.core import ratelimit, request_tail, request_work
 from server.observability import budgets, ledger, loop_lag, metrics_gauges
 from server.settings.catalog import OP_BUDGETS_P99_MS
 from server.transport import gates, mcp_call
@@ -237,6 +237,30 @@ async def test_a_later_tool_call_is_timed_from_the_end_of_the_one_before() -> No
     batch = [{"jsonrpc": "2.0", "id": i, "method": "tools/call"} for i in (1, 2)]
     first, second = await _timed_calls(batch, slow_id=1)
     assert first >= 0.2 + _DELAY_S
+    assert second < 0.2
+
+
+async def test_a_calls_mirror_commit_is_not_timed_in_the_next_call() -> None:
+    """A call ends once its required mirror work has committed, so the commit is not
+    counted against the call after it."""
+    seen: list[float] = []
+
+    async def dispatch(req: dict[str, Any]) -> dict[str, Any]:
+        if req["id"] == 1:
+            assert request_work.mark_mirrored()
+            assert request_tail.defer_required(lambda: asyncio.sleep(0.2))
+        else:
+            seen.append(time.perf_counter() - request_work.request_began())
+        return {"jsonrpc": "2.0", "id": req["id"], "result": {}}
+
+    batch = [{"jsonrpc": "2.0", "id": i, "method": "tools/call"} for i in (1, 2)]
+    token = request_tail._tail.set(request_tail._Tail())
+    try:
+        with request_work.http_owner({}):
+            await mcp_mod._dispatch_batch(batch, dispatch)
+    finally:
+        request_tail._tail.reset(token)
+    (second,) = seen
     assert second < 0.2
 
 

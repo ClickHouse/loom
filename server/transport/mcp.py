@@ -472,9 +472,6 @@ async def _dispatch_batch(
             with request_tail.publication_group() as publication:
                 with otel.traced("mcp.batch.entry", rpc_method=method, batch_index=i):
                     resp = await dispatch(req)
-                if method in _TIMED_METHODS:
-                    # This entry's row holds the time so far; the next is timed from here.
-                    request_work.restart_request_clock()
                 marked = request_work.mirror_marked()
                 if marked:
                     if resp is not None and len(payload) > 1:
@@ -484,6 +481,10 @@ async def _dispatch_batch(
                     if not marked or len(payload) == 1:
                         publication.commit()
                     responses.append(resp)
+                if method in _TIMED_METHODS:
+                    # This entry's row holds the time so far. The next is timed from here,
+                    # after this entry's required mirror work has committed.
+                    request_work.restart_request_clock()
     return responses
 
 
