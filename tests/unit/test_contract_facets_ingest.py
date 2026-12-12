@@ -232,6 +232,8 @@ async def _ingest_one(store: _IngestStore, path: str, source: str) -> None:
         ("src/a.ts", ""),
         ("src/a.tsx", ""),
         ("src/a.mjs", ""),
+        ("src/App.vue", ""),
+        ("src/App.svelte", ""),
         ("app/a.py", ""),
         ("cmd/a.go", ""),
         ("api/a.proto", ""),
@@ -459,15 +461,15 @@ async def test_the_contract_backfill_takes_every_contract_file_under_the_prefixe
     from server.code.app.index import gitrepo
 
     async def ls_tree(git_dir: str, sha: str) -> list[str]:
-        return ["src/api.ts", "src/notes.md", "proto/a.proto", "lib/c.py"]
+        return ["src/api.ts", "src/App.vue", "src/notes.md", "proto/a.proto", "lib/c.py"]
 
     monkeypatch.setattr(gitrepo, "ls_tree", ls_tree)
     cfg = SimpleNamespace(git_dir="/g", path_prefixes=("src/", "proto/"))
     run = argparse.Namespace(limit=0, contract_facets=True)
     # a repair says nothing about the files it leaves out, so nothing is retired
     paths, tree = await code_backfill._backfill_paths(cfg, run, "c" * 40)
-    assert sorted(paths) == ["proto/a.proto", "src/api.ts"] and tree is None
-    assert "repair mode: 2 files that can state a contract fact" in capsys.readouterr().out
+    assert sorted(paths) == ["proto/a.proto", "src/App.vue", "src/api.ts"] and tree is None
+    assert "repair mode: 3 files that can state a contract fact" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(
