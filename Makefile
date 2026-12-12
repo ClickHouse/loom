@@ -152,7 +152,9 @@ test-integration:
 # core).
 LITE_IT_ARGS = tests/integration -q -n auto \
 	--ignore=tests/integration/test_mirror_checked_search_http.py \
-	--ignore=tests/integration/test_mirror_checked_list_http.py
+	--ignore=tests/integration/test_mirror_checked_list_http.py \
+	--ignore=tests/integration/test_cross_principal_leakage.py \
+	--ignore=tests/integration/test_read_scope_isolation.py
 test-integration-lite:
 	$(PYTHON) -m tests.integration._lite_server $(or $(ARGS),$(LITE_IT_ARGS))
 

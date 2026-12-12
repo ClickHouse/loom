@@ -20,7 +20,9 @@ extractor and the Lite process on a fresh directory, runs pytest against them wi
 `LOOM_IT_LITE=1` (tests marked `lite_differs` skip with their reason), and with
 `LOOM_IT_LITE_ZERO_SERVER_UUID=1` while the engine reports a zero `serverUUID()`
 (tests marked `lite_zero_server_uuid` skip), then stops both and removes the
-directory. Test code only: nothing here ships.
+directory. With `--auth` the server requires a bearer, as the tenant-isolation job's
+servers do; the test end-user issuer's two variables pass through from the caller's
+environment. Test code only: nothing here ships.
 """
 
 from __future__ import annotations
@@ -80,6 +82,14 @@ _SUITE_ENV = {
     # No checkout .env or settings file: the run names everything it uses.
     "LOOM_ENV_FILE": "",
     "LOOM_SETTINGS_FILE": "",
+}
+# What `--auth` changes: a server that requires a bearer, with the assistant on its offline
+# provider, which calls no model, as the tenant-isolation job's servers run.
+_AUTH_ENV = {
+    "LOOM_AUTH_REQUIRED": "true",
+    "LOOM_INSTANCE_LABEL": "ci:integration-lite-auth",
+    "LOOM_ASSISTANT_ENABLED": "true",
+    "LOOM_ASSISTANT_PROVIDER": "fake",
 }
 _CH_USER = "loom"
 
@@ -558,24 +568,28 @@ def _stop(process: subprocess.Popen[bytes] | None) -> None:
         process.wait()
 
 
-def suite_base(environ: dict[str, str]) -> dict[str, str]:
+def suite_base(environ: dict[str, str], *, auth: bool = False) -> dict[str, str]:
     """The caller's environment without its stores, storage mode or settings files, plus
-    the suite's: every process the run starts begins from it."""
+    the suite's (with `auth`, a server that requires a bearer): every process the run
+    starts begins from it."""
     stores = ("LOOM_CH_", "LOOM_PG_", "LOOM_ROUTER_PG_")
     base = {k: v for k, v in environ.items() if not k.startswith(stores)}
     for name in ("LOOM_STORAGE", "LOOM_CHDB_PATH", "LOOM_BASE_URL", "LOOM_STORAGE_AUTHORITY"):
         base.pop(name, None)
     base.update(_SUITE_ENV)
+    if auth:
+        base.update(_AUTH_ENV)
     base.setdefault("LOOM_JWT_SECRET", secrets.token_hex(32))
     return base
 
 
-def run(pytest_args: list[str], *, keep: bool = False) -> int:
+def run(pytest_args: list[str], *, keep: bool = False, auth: bool = False) -> int:
     """Start the extractor and the Lite process on a fresh directory, run pytest
-    against them, stop both and remove the directory (`keep` leaves it)."""
+    against them, stop both and remove the directory (`keep` leaves it). With `auth`
+    the server requires a bearer."""
     scratch = Path(tempfile.mkdtemp(prefix="loom-lite-it-"))
     password = secrets.token_hex(16)
-    base = suite_base(dict(os.environ))
+    base = suite_base(dict(os.environ), auth=auth)
     extractor = server = None
     try:
         extractor, extractor_env = _extractor(base, scratch / "extractor.log")
@@ -625,6 +639,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--serve", metavar="DATA", help=argparse.SUPPRESS)
     parser.add_argument("--keep", action="store_true", help="keep the data directory and logs")
+    parser.add_argument("--auth", action="store_true", help="the server requires a bearer")
     args, rest = parser.parse_known_args(argv)
     if args.serve:
         return serve(
@@ -632,7 +647,7 @@ def main(argv: list[str] | None = None) -> int:
             Path(os.environ["LOOM_IT_READY"]),
             os.environ["LOOM_IT_SHIM_PASSWORD"],
         )
-    return run([a for a in rest if a != "--"], keep=args.keep)
+    return run([a for a in rest if a != "--"], keep=args.keep, auth=args.auth)
 
 
 if __name__ == "__main__":

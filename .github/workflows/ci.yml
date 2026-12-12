@@ -1077,8 +1077,9 @@ jobs:
           done
           curl -sf http://127.0.0.1:5000/ >/dev/null
           echo "LOOM_TEST_S3_ENDPOINT=http://127.0.0.1:5000" >> "$GITHUB_ENV"
-      # Split ordinary integration cases over the parts. Signed mirror HTTP cases
-      # run in the authenticated isolation step below on every pull request.
+      # Split ordinary integration cases over the parts. Signed mirror HTTP cases run in the
+      # authenticated isolation step below on every pull request, and the two
+      # tenant-isolation files in the tenant-isolation job.
       - name: pytest (this part of tests/integration)
         if: matrix.part != 'isolation'
         env:
@@ -1089,6 +1090,8 @@ jobs:
           --ignore=tests/integration/test_mirror_checked_search_http.py
           --ignore=tests/integration/test_mirror_checked_list_http.py
           --ignore=tests/integration/test_usage_meter_requests.py
+          --ignore=tests/integration/test_cross_principal_leakage.py
+          --ignore=tests/integration/test_read_scope_isolation.py
           --junitxml="junit-integration-${SHARD_PART}.xml"
       # Also after a failure: the shard-weights job reads the part's seconds per test file.
       - name: Upload this part's test times
@@ -1181,12 +1184,10 @@ jobs:
           LOOM_TEST_ASSISTANT_OFFLINE: "1"
         run: >-
           pytest -q
-          tests/integration/test_cross_principal_leakage.py
           tests/integration/test_conversation_reach.py
           tests/integration/test_own_namespace_recording.py
           tests/integration/test_assistant_history.py
           tests/integration/test_analysis_isolation.py
-          tests/integration/test_read_scope_isolation.py
           tests/integration/test_extraction_status_mine.py
           tests/integration/test_token_mint.py
           tests/integration/_sdk_handoff_ci.py
@@ -1572,7 +1573,6 @@ jobs:
           tests/integration/test_restored_memory_ids.py
           tests/integration/test_instance_consolidation.py
           tests/integration/test_memory_import.py
-          tests/integration/test_cross_principal_leakage.py
           tests/integration/test_memory_get.py
           tests/integration/test_structured_value_strings.py
           tests/integration/test_served_reads.py
@@ -1858,13 +1858,12 @@ jobs:
           echo "auth-on control plane never became healthy"
           tail -100 server-auth.log
           exit 1
-      # The isolation files that write or read memory. Two read-scope tests seed
-      # superseded and duplicate rows by writing ClickHouse directly, rows the Postgres
-      # authority never held, and the isolation part's other files (run claims, the
-      # extraction queue, projection failures) hold no Postgres row: they run on the
-      # ClickHouse job. Of the copy rule runs, one test reads its proposal back through
-      # the Postgres read paths and one looks a `served_to` rule's receipts up by the
-      # authority's heads; the others read ClickHouse rows and run on that job.
+      # The isolation part's files that write or read memory; the two tenant-isolation files
+      # run in the tenant-isolation job. The part's other files (run claims, the extraction
+      # queue, projection failures) hold no Postgres row: they run on the ClickHouse job. Of
+      # the copy rule runs, one test reads its proposal back through the Postgres read paths
+      # and one looks a `served_to` rule's receipts up by the authority's heads; the others
+      # read ClickHouse rows and run on that job.
       - name: pytest isolation gates (Postgres authority, auth on)
         if: ${{ !cancelled() && matrix.profile == 'isolation' && steps.auth_on.outcome == 'success' }}
         env:
@@ -1873,8 +1872,6 @@ jobs:
           LOOM_CH_ANALYSIS_PROBE_INTERVAL_S: "10"
         run: >-
           pytest -q
-          tests/integration/test_cross_principal_leakage.py
-          tests/integration/test_read_scope_isolation.py
           tests/integration/test_session_briefs.py
           tests/integration/test_token_mint.py
           tests/integration/_sdk_handoff_ci.py
@@ -1890,8 +1887,6 @@ jobs:
           tests/integration/test_copy_rule_runs_worker.py::test_a_scheduled_pass_proposes_under_the_postgres_authority
           tests/integration/test_copy_rule_runs_worker.py::test_a_pass_stopped_between_a_rules_writes_and_its_run_record_copies_nothing_twice
           tests/integration/test_copy_rule_preview.py::test_a_rule_with_served_to_runs_under_the_postgres_authority
-          -k "not test_a_duplicate_never_resolves_to_a_canonical_outside_the_scope
-          and not test_a_superseded_hit_never_names_a_successor_outside_the_scope"
       # Last in each storage part: `loom reconcile` acts on the whole database, the
       # part's storage tests' rows included, so it runs after them in its file's order.
       # Every part runs it, so it reconciles what each storage file leaves behind.
@@ -1906,6 +1901,204 @@ jobs:
           path: |
             server.log
             server-auth.log
+
+  # Tenant isolation: the two files that send every op under a token narrowed to one user
+  # and probe every read across principals, whole, against a server that requires auth, once
+  # per mode. Each mode is its own check, so a red one is an isolation failure and nothing
+  # else; no other step runs these files and they take no `-k`
+  # (tests/unit/test_isolation_gate_census.py). Loom Lite's check is tenant-isolation-lite.
+  tenant-isolation:
+    name: tenant isolation (${{ matrix.mode }})
+    needs: [validate-ref, clickhouse]
+    runs-on: ubuntu-latest
+    # The two files take about 12 minutes on ClickHouse and 16 under the Postgres authority
+    # (tests/shard_weights*.json), before the setup.
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mode: clickhouse
+          # The oldest supported major and the newest.
+          - mode: postgres-16
+            postgres: "16"
+          - mode: postgres-18
+            postgres: "18"
+    env:
+      LOOM_CLICKHOUSE_IMAGE: ${{ needs.clickhouse.outputs.image }}
+      LOOM_CH_HOST: localhost
+      LOOM_CH_PORT: "8123"
+      LOOM_CH_USER: loom
+      LOOM_CH_READER_USER: loom_reader
+      LOOM_CH_PASSWORD: loomdev
+      LOOM_CH_DATABASE: loom
+      LOOM_CH_SECURE: "false"
+      LOOM_AUTH_REQUIRED: "true"
+      LOOM_JWT_SECRET: ci-only-jwt-secret
+      LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS: "1"
+      LOOM_MODEL_CALLS_POLICY_REFRESH_SECONDS: "2"
+      LOOM_BASE_URL: http://localhost:7777
+      LOOM_EMBEDDING_MODEL: fake-ngram-1024
+      LOOM_LLM_PROVIDER: fake
+      LOOM_LATENCY_BUDGET_MULTIPLIER: "10"
+      LOOM_BACKGROUND_WORKERS: "off"
+      LOOM_INSTANCE_LABEL: "ci:tenant-isolation"
+      # The assistant on its offline provider, which calls no model.
+      LOOM_ASSISTANT_ENABLED: "true"
+      LOOM_ASSISTANT_PROVIDER: fake
+      # The deployment's default code namespace, which the leakage file's code-scope cases
+      # resolve bare code.* calls to.
+      LOOM_CODE_ORG: ci
+      LOOM_CODE_NAMESPACE: code-ci
+      LOOM_CODE_REPO: example/ci
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        id: python
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: false
+      - name: Install Loom from uv.lock (dev, code extras)
+        env:
+          PYTHON_PATH: ${{ steps.python.outputs.python-path }}
+        run: |
+          uv sync --locked --python "${PYTHON_PATH}" --extra dev --extra code
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+      - name: Start ClickHouse (loom config + lemmagen dictionary)
+        run: bash dev/ci_start_clickhouse.sh
+      # integration-postgres's storage settings: a synchronous standby, the cells router's
+      # directory beside the cell's database, and the smallest pool and session caps boot
+      # accepts, so a request path that holds both pooled connections while it waits for a
+      # third waits out the 5 s and fails its test.
+      - name: Start Postgres with a synchronous standby
+        if: matrix.postgres
+        env:
+          LOOM_PG_IMAGE: postgres:${{ matrix.postgres }}
+        run: |
+          bash dev/ci_start_postgres.sh
+          docker exec loom-pg psql -U loom -d loom -qc "CREATE DATABASE loom_router"
+          {
+            echo "LOOM_STORAGE_AUTHORITY=postgres"
+            echo "LOOM_PG_DSN=postgres://loom:loomdev@localhost:5432/loom"
+            echo "LOOM_ROUTER_PG_DSN=postgres://loom:loomdev@localhost:5432/loom_router"
+            echo "LOOM_PG_POOL_MAX_SIZE=2"
+            echo "LOOM_PG_DEDICATED_MAX_SESSIONS=1"
+            echo "LOOM_PG_DEDICATED_LONG_MAX_SESSIONS=1"
+            echo "LOOM_PG_ACQUIRE_WAIT_MS=5000"
+          } >> "$GITHUB_ENV"
+      - name: Apply migrations
+        run: python -m server.cli migrate
+      # The service in front of Loom that signs a token per end user: the server trusts its
+      # fresh key (LOOM_JWT_END_USER_ISSUERS_JSON) and the tests sign with it.
+      - name: Test end-user issuer
+        run: python -m tests.end_user_issuer "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - name: Start the reference extractor
+        run: |
+          token="$(openssl rand -hex 24)"
+          echo "::add-mask::$token"
+          (cd extractor && LOOM_EXTRACTOR_TOKEN="$token" LOOM_EXTRACTOR_PORT=8790 \
+            nohup python -m loom_extractor > "$GITHUB_WORKSPACE/extractor.log" 2>&1 &)
+          for _ in $(seq 1 30); do
+            curl -fsS http://127.0.0.1:8790/healthz >/dev/null && break
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:8790/healthz >/dev/null || { tail -50 extractor.log; exit 1; }
+          echo "LOOM_DOCUMENT_EXTRACTOR_URL=http://127.0.0.1:8790" >> "$GITHUB_ENV"
+          echo "LOOM_DOCUMENT_EXTRACTOR_TOKEN=$token" >> "$GITHUB_ENV"
+      # Several web processes, as the image runs: a session's calls land on different ones.
+      - name: Boot control plane
+        run: |
+          LOOM_WEB_WORKERS=3 nohup sh scripts/serve.sh > server.log 2>&1 &
+          for _ in $(seq 1 60); do
+            curl -fsS http://localhost:7777/v1/health && exit 0
+            sleep 1
+          done
+          echo "control plane never became healthy"
+          tail -100 server.log
+          exit 1
+      - name: pytest tenant isolation
+        run: >-
+          pytest -q
+          tests/integration/test_cross_principal_leakage.py
+          tests/integration/test_read_scope_isolation.py
+      - name: Upload server log on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: server-log-tenant-isolation-${{ matrix.mode }}
+          path: |
+            server.log
+            extractor.log
+
+  # Whether the chdb-core release Loom Lite pins (lite/pyproject.toml) is on PyPI, where
+  # every install of Lite comes from: until it is, no install of Lite resolves and the chdb
+  # check is skipped.
+  lite-engine:
+    name: the chDB engine Lite pins
+    needs: validate-ref
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      published: ${{ steps.engine.outputs.published }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Is that chdb-core release on PyPI
+        id: engine
+        run: python3 scripts/gates/lite_engine.py --report
+
+  # Tenant isolation on Loom Lite: the same two files against the Lite server on embedded
+  # chDB, which starts its own extractor, with auth on (tests/integration/_lite_server.py).
+  tenant-isolation-lite:
+    name: tenant isolation (chdb)
+    needs: [validate-ref, lite-engine]
+    if: ${{ needs.lite-engine.outputs.published == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      # The deployment's default code namespace, as the server cells set it.
+      LOOM_CODE_ORG: ci
+      LOOM_CODE_NAMESPACE: code-ci
+      LOOM_CODE_REPO: example/ci
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        id: python
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: false
+      - name: Install Loom from uv.lock (dev, code extras) and the engine Lite pins
+        env:
+          PYTHON_PATH: ${{ steps.python.outputs.python-path }}
+        run: |
+          uv sync --locked --python "${PYTHON_PATH}" --extra dev --extra code
+          engine=$(sed -n 's/^ *"\(chdb-core==[^"]*\)".*/\1/p' lite/pyproject.toml)
+          uv pip install --python "$PWD/.venv/bin/python" "$engine"
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+      - name: Test end-user issuer
+        run: python -m tests.end_user_issuer "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - name: pytest tenant isolation on Loom Lite
+        run: >-
+          python -m tests.integration._lite_server --auth --keep -q
+          tests/integration/test_cross_principal_leakage.py
+          tests/integration/test_read_scope_isolation.py
+      - name: Upload server log on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: server-log-tenant-isolation-chdb
+          path: /tmp/loom-lite-it-*/*.log
 
   mixed-version:
     needs: [validate-ref, clickhouse]

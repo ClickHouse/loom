@@ -78,7 +78,7 @@ ENV
 make migrate
 ```
 
-The last eight lines are the posture of CI's main integration pass (`.github/workflows/ci.yml`). A server with auth on fails dozens of tests written for that pass: that is the posture, not a bug. CI runs `test_cross_principal_leakage.py` a second time against an auth-on server. Workers stay off: a live supervisor drains the tests' rows.
+The last eight lines are the posture of CI's main integration pass (`.github/workflows/ci.yml`). A server with auth on fails dozens of tests written for that pass: that is the posture, not a bug. CI runs `test_cross_principal_leakage.py` and `test_read_scope_isolation.py` only against an auth-on server, in its `tenant-isolation` job. Workers stay off: a live supervisor drains the tests' rows.
 
 ## 5. Server from source
 
