@@ -1067,8 +1067,9 @@ A read or a search with a time field answers from the version history. `as_of` a
 what held at T in the world: the versions whose content applied then, by `valid_at`,
 else the event date the row carries, else its first write, each of those two only when
 it is before the row's `valid_to`. With neither, the row held from an unknown time until
-that end: a key's first version answers at any date before it, and a later version
-starts at it, so the versions below still answer for earlier dates. `known_as_of` asks
+that end. Such versions in a row down to the key's first, a status change among them,
+answer at any date before their ends; any other starts at its end, so the versions
+below still answer for earlier dates. `known_as_of` asks
 what Loom had recorded by T: each key's newest version at T
 ([past-time reads](../features/memory/past-time-reads.md)).
 

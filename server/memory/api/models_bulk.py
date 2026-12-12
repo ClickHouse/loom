@@ -90,7 +90,8 @@ class _BulkSetEntry(BaseModel):
     # 0 = unscored. Scales the date-match boost; unscored keeps full weight.
     temporal_confidence: float = Field(default=0.0, ge=0.0, le=1.0)
     # Real-world time the fact became true (distinct from temporal_anchor = the
-    # date it's about). None = unknown; as-of reads fall through to created_at.
+    # date it's about). None = unknown; as-of reads fall through to the anchor, then
+    # created_at, each only when it is before valid_to.
     valid_at: datetime | None = None
     # Real-world time the fact STOPPED being true; flows into entity_edges/triples
     # valid_to so the as-of graph filter excludes facts that ended before the query

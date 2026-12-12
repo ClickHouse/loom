@@ -31,9 +31,10 @@ page.
 its stated `valid_at` when it has one, else the event date it carries, else the time of
 the key's first write, each stand-in only when it is before the version's `valid_to`. A
 version with no stated start whose event date and first write fall on or after its
-`valid_to` held from an unknown time until that end, with a null `valid_from`. A key's
-first version answers at any date before that end. A later version starts at its end,
-so the versions below it still answer for earlier dates. Send both to ask what Loom
+`valid_to` held from an unknown time until that end, with a null `valid_from`. Such
+versions in a row down to the key's first, a status change among them, answer at any
+date before their ends. Any other starts at its end, so the versions below it still
+answer for earlier dates. Send both to ask what Loom
 believed at `known_as_of` about the date `as_of`. `version` cannot be combined
 with either. `stated_dates_only: true` makes an `as_of` read count only versions with a
 stated `valid_at`.

@@ -88,6 +88,12 @@ A fact with a `valid_at`, a `valid_to` or a `foresight` window is compared with 
 memory. A `valid_at` equal to the time of the latest timestamped turn the fact cites does
 not count: that fact is compared. An `append_only` namespace skips this read.
 
+A fact the text says ended (`valid_to`) takes no stand-in start on or after that end: not
+the cited turn's time, the call's `valid_at`, the fact's `temporal_anchor` or the
+observation date. With none before the end, the row, its triples and its edges keep no
+`valid_at`: the fact held from an unknown time until that end. A start the extractor
+stated is kept, as is a foresight row's.
+
 **Coding captures** are requests whose `extra_tags` carry `source:claude-code`,
 `source:codex` or `source:cursor` (the plugins tag every capture), or a trajectory replay
 from the observe plane. Only these run `loom.drop_non_durable` and `loom.verify_durable`.
@@ -117,9 +123,7 @@ day. The prompt asks for no `valid_at`, `temporal_confidence`, occurrence record
 of the latest timestamped turn the fact cites, when the fact's `temporal_anchor` names no
 other day or time of day; else from the call's own
 `valid_at`; else from the fact's `temporal_anchor` when that is not in the future; else
-from the observation date. A fact the text says ended (`valid_to`) on or before that time
-keeps no `valid_at`, nor do its triples and edges: it held from an unknown time until that
-end. A foresight row keeps its start. From the work, only knowledge about the codebase
+from the observation date. From the work, only knowledge about the codebase
 that a later session in the repository can reuse without reading the code again is kept:
 
 - how a behaviour is reached across definitions or files, as one claim for the whole path;
@@ -1104,7 +1108,7 @@ Field lists: [operations reference](../../reference/operations.md#memory),
 | `extra_tags`                   | Added to every extracted fact. `source:<client>` marks a coding capture.                                                                    |
 | `extraction_instructions`      | A prompt suffix (up to 4,096 characters). The [operator's policy](#operator-extraction-policy) outranks it.                                 |
 | `record_schema` + `memory_key` | Extract one typed record ([typed records](./writing.md#typed-records)). Never deferred by the allowlist.                                    |
-| `valid_at`                     | Fallback validity time for facts the extractor did not anchor.                                                                              |
+| `valid_at`                     | Fallback validity time for facts the extractor did not anchor; not taken by a fact that ended on or before it.                              |
 | `defer`                        | `true` queues instead of extracting inline; `false` extracts inline even for an agent on `LOOM_EXTRACTION_DEFER_AGENTS`.                    |
 | `agent_learnings`              | `false` stops filing the assistant's rules for this call ([above](#rules-the-assistant-states-about-itself)); only the setting turns it on. |
 

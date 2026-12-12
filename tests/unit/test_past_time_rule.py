@@ -287,11 +287,30 @@ def test_a_later_version_with_no_known_start_leaves_earlier_dates_to_the_version
     assert got == ["A", "B", "ended"]
 
 
+def test_a_status_change_on_a_fact_that_ended_with_no_start_answers_before_its_end() -> None:
+    """A status change copies the version it changes, unknown start and all, so the copy
+    answers wherever that version did, with its own status; so does a revision with no
+    known start over it. Fails when the copy starts at its end and the version below
+    answers with a status it no longer has."""
+    first = Row(k(10), "A", created_at=day(30), temporal_anchor=day(15), valid_to=day(15))
+    rejected = replace(first, version=k(11), status="rejected")
+    assert text(ask([first, rejected], k(12), day(3))) == "withdrawn"
+    proposed = replace(first, status="proposed")
+    accepted = replace(first, version=k(11))
+    assert text(ask([proposed, accepted], k(12), day(3))) == "A"
+    moved_end = replace(first, version=k(11), value="B", temporal_anchor=day(25), valid_to=day(25))
+    got = [text(ask([first, moved_end], k(12), day(d))) for d in (3, 20, 25)]
+    assert got == ["B", "B", "ended"]
+    # A page-cut read may have left an older version unread: the copy starts at its end.
+    cut = ask([rejected], k(12), day(3), truncated=True)
+    assert (cut.verdict, cut.cut) == ("no_recorded_assertion", True)
+
+
 def test_an_amend_of_a_head_with_no_known_start_changes_only_its_span() -> None:
     """The copy above a correction of a head with no known start keeps that unknown
-    start, which, above the head, starts at its end: the correction answers inside its
-    span and nothing outside it changes. Fails when the copy starts at the span's end,
-    which answers for dates the head did not, or hides an earlier correction."""
+    start, which, above the correction, starts at its end: the correction answers inside
+    its span and nothing outside it changes. Fails when the copy starts at the span's
+    end, which answers for dates the head did not, or hides an earlier correction."""
     older = Row(k(20), "A", created_at=day(20), valid_at=day(5))
     ended = Row(k(21), "B", created_at=day(20), valid_to=day(15))
     fix = Row(k(22), "C", valid_at=day(1), valid_to=day(3), source_trace="amend:1")
@@ -310,9 +329,9 @@ def test_an_amend_of_a_head_with_no_known_start_changes_only_its_span() -> None:
 
 
 def test_an_unmoved_copy_of_an_ended_head_lets_its_correction_answer() -> None:
-    """A copy above a correction that keeps its head's unknown start starts at its end,
-    above the head: the correction answers inside its span and the head around it. Fails
-    when the copy answers every date before its end and hides the correction."""
+    """A copy above a correction that keeps its head's unknown start starts at its end:
+    the correction answers inside its span and the head around it. Fails when the copy
+    answers every date before its end and hides the correction."""
     unknown = Row(k(10), "A", created_at=day(20), temporal_anchor=day(15), valid_to=day(15))
     fix = Row(k(20), "B", valid_at=day(5), valid_to=day(10), source_trace="amend:1")
     copy = replace(unknown, version=k(20) + 40)

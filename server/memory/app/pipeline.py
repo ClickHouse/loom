@@ -1132,21 +1132,21 @@ async def _step_bulk_write(
         # the fact's own temporal_anchor (only if non-future — a fact about a
         # plan is true from when it was stated, not the planned date), then
         # observation_date. NULL when no observation_date was given, and for a fact
-        # that ended on or before that start (below).
-        fact_valid_at = parse_iso_dt(fact.get("valid_at")) or state.valid_at
-        if fact_valid_at is None:
-            obs_dt = parse_iso_dt(state.observation_date)
-            if obs_dt is not None:
-                anchor_dt = parse_iso_dt(fact.get("temporal_anchor"))
-                fact_valid_at = (
-                    anchor_dt if anchor_dt is not None and anchor_dt <= obs_dt else obs_dt
-                )
+        # that ended on or before the fallback (below).
         fact_valid_to = parse_iso_dt(fact.get("valid_to"))
-        # A fact the text says ended keeps no start on or after that end. The cited
-        # turn's time, the call's default, the anchor of the change and the observation
-        # date all fall there for a fact that ended before it was said. A foresight end,
-        # set below, is not tested: "until tonight" ends at midnight of the day it was said.
-        fact_valid_at = start_before_end(fact_valid_at, fact_valid_to)
+        fact_valid_at = parse_iso_dt(fact.get("valid_at"))
+        if fact_valid_at is None:
+            fallback = state.valid_at
+            obs_dt = parse_iso_dt(state.observation_date)
+            if fallback is None and obs_dt is not None:
+                anchor_dt = parse_iso_dt(fact.get("temporal_anchor"))
+                fallback = anchor_dt if anchor_dt is not None and anchor_dt <= obs_dt else obs_dt
+            # A fact the text says ended keeps no stand-in start on or after that end:
+            # the call's default, the anchor of the change and the observation date all
+            # fall there for a fact that ended before it was said. A start the extractor
+            # stated is kept, and a foresight end, set below, is not tested: "until
+            # tonight" ends at midnight of the day it was said.
+            fact_valid_at = start_before_end(fallback, fact_valid_to)
         # Type the fact from its extracted tags so the memory_type axis is
         # informative (preference boosting, decision recall, per-type quotas)
         # instead of collapsing to "semantic". Both "preference" and "decision"

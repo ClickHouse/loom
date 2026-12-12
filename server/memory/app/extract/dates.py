@@ -24,6 +24,7 @@ from server.memory.domain.extraction_temporal import (
     relative_phrase_class,
     resolve_relative_date,
 )
+from server.memory.domain.past_time import start_before_end
 
 
 def cited_turn_iso(indices: list[int] | None, stamps: list[str]) -> str | None:
@@ -60,7 +61,11 @@ def apply_message_timestamps(
             continue
         valid = f.valid_at
         valid_day_only = valid is None or (valid.endswith("T00:00:00") and valid[:10] == iso[:10])
-        out.append(replace(f, temporal_anchor=iso, valid_at=iso if valid_day_only else valid))
+        # A turn on or after the fact's end is not when it started: a fact said to have
+        # ended keeps the start it stated, or none.
+        before_end = start_before_end(parse_iso_dt(iso), parse_iso_dt(f.valid_to)) is not None
+        filled = iso if valid_day_only and before_end else valid
+        out.append(replace(f, temporal_anchor=iso, valid_at=filled))
     return out
 
 

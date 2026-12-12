@@ -10,9 +10,11 @@ or before V decides: it answers while V is before its end, and after its end the
 is that the content had ended, so an older version never resumes. A version that starts
 after V is skipped, so the version it replaced still answers for the dates before it. A
 version with no stated start whose anchor and first write are not before its end held
-from an unknown time until that end: the key's first version answers at any date
-before that end, and a later one starts at its end, so the versions below it answer
-before it. A bounded correction (`source_trace` starting `amend:`) decides only inside its own span.
+from an unknown time until that end. Consecutive such versions down to the key's first
+are one claim restated (a status change copies the version it changes): each answers
+at any date before its end. Any other one starts at its end, so the versions below it
+answer before it. A bounded correction (`source_trace` starting `amend:`) decides only
+inside its own span.
 
 Pure: no I/O, and no store type. A caller passes rows of any type with the columns of
 `HeldVersion`.
@@ -252,6 +254,15 @@ def decide[R: HeldVersion](
         return state(head, last_delete)
 
     asked = as_aware_utc(world)
+    # Per version: it and every version below it, down to the key's first, held from an
+    # unknown time. A page-cut read may have left an older version unread.
+    from_first: list[bool] = []
+    unknown_below = not (truncated and last_delete is None)
+    for row in reversed(live):
+        unknown = world_start(row)[0] is None and not is_correction(row.source_trace)
+        unknown_below = unknown_below and unknown
+        from_first.append(unknown_below)
+    from_first.reverse()
     for i, row in enumerate(live):
         start = world_start(row)[0]
         end = None if row.valid_to is None else as_aware_utc(row.valid_to)
@@ -259,9 +270,7 @@ def decide[R: HeldVersion](
             if end is not None and (start is None or start <= asked) and asked < end:
                 return state(row, last_delete)
             continue
-        if start is None and (i + 1 < len(live) or (truncated and last_delete is None)):
-            # Below it, or unread below the bound, is an older version: an unknown start
-            # starts at the end, so the versions below answer before it.
+        if start is None and not from_first[i]:
             start = end
         if start is not None and start > asked:
             continue

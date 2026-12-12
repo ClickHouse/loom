@@ -155,8 +155,8 @@ def _head_copy(head: MemoryRow, *, version: int, end: datetime) -> tuple[dict[st
     column is the head's, its `actor` and `source_class` included: its text is
     unchanged. A span that ends after the head's world start moves the copy's stated
     start to the span's end. A head that held from an unknown time keeps it on the copy,
-    which, above the head, starts at its end, so the correction answers inside its span
-    and nothing outside it changes."""
+    which, above the correction, starts at its end, so the correction answers inside its
+    span and nothing outside it changes."""
     import server.memory.store as memory_repo
 
     start = world_start(head)[0]

@@ -104,8 +104,8 @@ async def test_extracted_fact_that_ended_before_it_was_said_keeps_no_start(
     """The extractor leaves `valid_at` empty when the text gives no start, and the
     fallbacks (the anchor of the change, the observation date) fall on or after the
     end of a fact that ended before it was said: the row keeps no start. A fact that
-    ends after its fallback start keeps it, and so does a foresight row, whose end is
-    not one the text stated."""
+    ends after its fallback start keeps it, as does a start the extractor stated, and a
+    foresight row, whose end is not one the text stated."""
     from server.memory.app import bulk_set as bulk_set_mod
     from server.memory.app.pipeline import _step_bulk_write
     from server.memory.app.pipeline_state import WorkflowState
@@ -150,6 +150,12 @@ async def test_extracted_fact_that_ended_before_it_was_said_keeps_no_start(
                 "value": "Staging is being rebuilt until tonight.",
                 "foresight": {"until": "2026-12-12", "duration_days": None},
             },
+            {
+                "key": "k5",
+                "value": "The office was closed on 2026-03-01.",
+                "valid_at": "2026-03-01",
+                "valid_to": "2026-03-01",
+            },
         ],
     )
     await _step_bulk_write(state, {})
@@ -159,6 +165,8 @@ async def test_extracted_fact_that_ended_before_it_was_said_keeps_no_start(
     assert windows["k3"] == (datetime(2026, 12, 1), datetime(2027, 1, 31))
     # A foresight end is not a stated end: the row keeps its start, as before.
     assert windows["k4"] == (datetime(2026, 12, 12), datetime(2026, 12, 12))
+    # A start the extractor stated is kept, even on the end: the row never holds.
+    assert windows["k5"] == (datetime(2026, 3, 1), datetime(2026, 3, 1))
 
 
 # ----------------------------------------------------------------------
