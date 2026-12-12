@@ -151,7 +151,7 @@ receives on stdout.
 
 | Event                                                         | Script                | Reads                                  | Output                                              | Side effects                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | Off                                |
 | ------------------------------------------------------------- | --------------------- | -------------------------------------- | --------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------- |
-| SessionStart                                                  | loom-session-start    | cwd, session_id, source                | primer text, or JSON with a notice (below)          | context.pack, code.repos/index_status/map, task.counts, namespace.get, conflicts.list (count only), session.brief_list, collection.list; the needs-attention markers under ~/.loom/state/ and the notice throttle in the tmp dir; GET /v1/health: its round trip is cached as the RTT bound, its `version` feeds the server version warning; in a checkout that configures pytest, one line in the file `CLAUDE_ENV_FILE` names and an empty result file; at a new session's start, the session's state for the command conventions, which a resume removes                                                                | `LOOM_INJECT_CONTEXT=false`        |
+| SessionStart                                                  | loom-session-start    | cwd, session_id, source                | primer text, or JSON with a notice (below)          | memory.instructions_sync (new default-branch commit), context.pack, code.repos/index_status/map, task.counts, namespace.get, conflicts.list (count only), session.brief_list, collection.list; the needs-attention markers under ~/.loom/state/ and the notice throttle in the tmp dir; GET /v1/health: its round trip is cached as the RTT bound, its `version` feeds the server version warning; in a checkout that configures pytest, one line in the file `CLAUDE_ENV_FILE` names and an empty result file; at a new session's start, the session's state for the command conventions, which a resume removes          | `LOOM_INJECT_CONTEXT=false`        |
 | UserPromptSubmit                                              | loom-record           | the payload                            | JSON additionalContext                              | keeps the run's begin in the run state; starts one detached process, which runs the event's `detached` rows; runs the event's `in loom-record` rows itself and prints their context as one answer                                                                                                                                                                                                                                                                                                                                                                                                                          | each script's own                  |
 | UserPromptSubmit, in loom-record                              | loom-prompt-pack      | prompt, cwd, session_id                | its context                                         | code.search, or code.symbol, code.callers or code.impact for a named definition; no request with the pointers off; under `auto` none of those unless the server holds the checkout's own repository, and one code.repos where no lookup has answered; for a test line one `git ls-files`, and the test is noted in the test gate's session state                                                                                                                                                                                                                                                                           | `LOOM_PROMPT_PACK=off`             |
 | UserPromptSubmit, in loom-record                              | loom-prompt-rows      | prompt, cwd, session_id                | its context                                         | for a bug report, one memory.get each for the test cost row (with a test report), the command conventions row and the command cost row, unless the session keeps the row; no request for any other prompt                                                                                                                                                                                                                                                                                                                                                                                                                  | `LOOM_TEST_REPORT=off`             |
@@ -207,7 +207,8 @@ same endpoint selects the MCP listing. Codex and hand-wired clients use
 What a hook sends belongs to one of three planes. **memory** is what the
 session's memory is made of or read from: tool observations, the
 conversation, briefs, the working-memory note, the session hand-off the
-server extracts facts from, recall and a file's memories. **code** is the
+server extracts facts from, recall, a file's memories and the repository
+rules sync. **code** is the
 code index: the shunt, the prompt's code pointers, the blast radius, the test
 gate and the outcome of a code lookup. **ledger** is the session's own
 record: the run and its usage counters.
@@ -496,6 +497,23 @@ in.
   the repo map are the code plane's; every other part is memory's, the
   repository's memory tag and the team-rules line included. A session in one
   mode asks for and prints that plane's parts alone (**Modes**, above).
+- **loom-session-start, repository rules sync.** Before the pack asks,
+  `memory.instructions_sync` sends the Loom markers
+  (`<!-- loom:<12 hex>.<8 hex> -->`) of the instruction files on the
+  repository's default branch as last fetched (`git grep` on the
+  remote-tracking ref of the remote that is the session's repository), with
+  the clients that load each file, so the primer leaves out the memories
+  those files already say. It runs in the memory plane, in a checkout with
+  such a remote, and only when that branch's commit changed since the last
+  sync. The pack waits for it at most 1 s. A sync that fails or does not
+  finish is tried again at the next session start, and one the server
+  refused, or a server without the op, a day later. Each outcome is saved in
+  the tmp dir, and the client check's `repository rules` line names a failed
+  one and a namespace the token reads but cannot write. Every git call is
+  bounded and asks for no credential. `bin/loom-instructions.mjs` (the
+  `loom-promote` skill) runs the same sync on request; under `--ci` it takes
+  its namespaces from `LOOM_NAMESPACES` and its target file from
+  `LOOM_TARGET`.
 - **loom-session-start, the plugin's own MCP entry.** Claude Code runs its
   plugin's hooks with `CLAUDE_PLUGIN_ROOT`, and that plugin mounts its own MCP
   entry. Its helper binds `loom_code_*` calls to the checkout's repository when

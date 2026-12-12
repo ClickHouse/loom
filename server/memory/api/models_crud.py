@@ -1086,8 +1086,10 @@ class MemoryListOutput(BaseModel):
     # true when more rows matched than `limit`, or, on a list at another time, when the
     # page ended before the end of the scope
     truncated: bool
-    # Rows this page read from `offset` before the authority dropped any: the next page's
-    # offset is `offset + rows_read`, which `len(entries)` understates when rows were dropped.
+    # Rows this page read from `offset`, those left out included: the next page's offset is
+    # `offset + rows_read`, which `len(entries)` understates when the authority dropped a
+    # row or a row's listed version was gone before its value was read. Such a row's key
+    # was written again, or erased, while the page was read.
     rows_read: int = 0
     # Total rows matching this scope (ignores `limit`), so callers can show
     # "N of TOTAL". 0 on an `unchanged` poll, which carries no counts.
@@ -1390,8 +1392,8 @@ class MemoryAmendInput(BaseModel):
     `valid_to`. The current text is kept and stays the newest version, so a read with no
     time field answers as before. A read about a date inside the period answers `value`
     from the record time of this call onward; a read as recorded before it answers what
-    was held then. When the period ends after the current text's stated start, that
-    start moves to the end of the period.
+    was held then. When the period ends after the current text's start, or the current
+    text has no known start, that start moves to the end of the period.
 
     The key is resolved as memory.update resolves it. The call writes nothing memory.set
     would refuse for the caller and the key (another member's row, a locked key, a

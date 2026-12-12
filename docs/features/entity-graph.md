@@ -43,7 +43,11 @@ edges of the entities its writer declared, never its text.
 
 1. **Entities.** The writer passes `entities` on `memory.set`, or `memory.set_from_messages` extracts them. The
    `entity_extractor` worker (`LOOM_ENTITY_EXTRACT_ENABLED`, on) tags rows written without them, off the write path; it
-   needs a real LLM provider. It sends up to 20 values of one namespace, user and session in one model call, and sends a
+   needs a real LLM provider. A pass works on `LOOM_ENTITY_EXTRACT_PASS_ROWS` rows (40) with up to
+   `LOOM_ENTITY_EXTRACT_CALL_CONCURRENCY` model calls in flight (1), each carrying up to `LOOM_ENTITY_EXTRACT_CALL_ROWS`
+   values (20) of one namespace, user and session; all three are live settings. No new group of values is sent in the
+   second half of the pass's deadline (`LOOM_ENTITY_EXTRACT_MAX_PASS_SECONDS`), and the calls still running at three
+   quarters of it are cut, so a slow pass writes what its finished calls extracted and the other rows wait. It sends a
    value in a call of its own when the answer leaves it out or garbles it, or when the provider rejects the call for
    what it carries. Entity text is canonicalised the same way on write and read (articles and possessives stripped, head
    noun singularised, first person mapped to `user`), so "The Billing Service's" and "billing service" are one node. The
@@ -75,8 +79,9 @@ edges of the entities its writer declared, never its text.
 4. **Supersession closes triples.** When a row supersedes another, the old row's open triples that the new one does
    not attest get `invalid_at`. For a `one` relation (employer, location), the newer value stays current and the older
    one closes when the newer starts. A write that states the older value again while that close runs keeps it open.
-   - Values order by the day they start (an undated value starts when it arrives), then by arrival to the
-     microsecond, so racing writers agree on one current value. Within one write, the later-stated value is newer.
+   - Values order by the day they start (an undated value starts when it arrives, or a second before its end when
+     that end had passed by then), then by arrival to the microsecond, so racing writers agree on one current value.
+     Within one write, the later-stated value is newer.
    - Within one write, an undated value in the past tense (`lived_in`, `worked_at`) is older than a dated one, in
      either order: "user lived_in london" next to Paris from Oct 1 leaves Paris current.
    - A value is judged at its newest row: "London from Oct 15, Paris from Oct 14, London from Oct 13" leaves London
@@ -87,6 +92,16 @@ edges of the entities its writer declared, never its text.
      start ("moving to Berlin on Dec 1"). The other value closes, and its row stays live. A value dated on a later
      day still wins, and so does a value stated after the Undo. Undoing back and forth adds no weight.
    - A failed close is replayed as of the write or Undo that made it, so a value stated since stays current.
+   - A delete and a rejection close none of the row's triples: the value stops being served because no live row
+     states it. A write that makes a row `high` through `memory.set`, `memory.update`, `memory.bulk_set` or the
+     sensitivity sweep closes the triples no other live row states and keeps one value current itself. Where a
+     deleted or rejected row's value was the current one of a `one` relation, the newest value a live row still
+     states is stated again shortly after the response: with the row that said London live, deleting the row that
+     said Paris leaves London current. Where no live row states another value the relation stays empty. A row that
+     expires by time is settled when the expiry sweep writes it.
+   - A row that states its value again without a new write of it (a restore, a rollback, a touch that extends an
+     expired row, a `high` row written plain again) ends the value stated while it was away when its own is the
+     newer, so the relation keeps one current value.
 
    How an Undo restates its facts and edges, weighs them and is replayed is in
    [memory architecture](../architecture/memory-architecture.md#undo).
@@ -116,6 +131,9 @@ the list, and its pairs are linked to the new value.
   mines its new text beside the list it keeps. Only a revision that sends `entities` stops the mining.
 - A list sent as `[]` stays empty: the `entity_extractor` worker does not tag that row. A list no stored name is
   left of is empty as on a row written without entities, and the worker tags it.
+- A `memory.set` that sends no `entities` and repeats the value its row holds keeps the stored entities, as a revision
+  with no new value does, and the `entity_extractor` worker does not read that text again. One over the worker's
+  `_parse_failed_` mark, left after replies it could not parse, keeps none: the worker tries that row again.
 - Fewer than two entities make no pair.
 - A revision that sends `entities` for the value the row already holds removes, after it answers, the row's links
   at that value to every pair the list does not make. An edge that no other row names ends with its link.
@@ -258,12 +276,14 @@ what it found. `truncated: true` on such a list that returns fewer than `limit` 
 by a name for the exact list. Those second reads are counted in `loom.memory.graph.support_rereads`
 ([telemetry](observability/telemetry.md#retrieval-quality)).
 
-**The neighbours of an entity.** `facts.related` ranks an entity's neighbours by the `co_occur` of every triple in
-the interval, one row a neighbour and side, and tests the triples of the strongest `8 × top_k` rows. A row keeps its
-place before every row past those when all of its triples pass, or when the ones that pass outweigh the first row
-past them. While `2 × top_k` rows keep their place, the answer is the one a test of every triple gives. Otherwise the
-read is made again with every triple of the entity tested, and counted in the same counter. Equal sums are ranked by
-name.
+**The neighbours of an entity.** `facts.related` answers one row a neighbour: `co_occur` is the sum of the triples
+on both sides of the entity, and `role` is `both` for a neighbour that is the subject of one served triple and the
+object of another. The sum is taken before the cut, so the answer for a smaller `top_k` is the start of the answer
+for a larger one. The read ranks the neighbours by the `co_occur` of every triple in the interval and tests the
+triples of the strongest `4 × top_k` neighbours. A neighbour keeps its place before every neighbour past those when
+all of its triples pass, or when the ones that pass outweigh the first neighbour past them. While `top_k` neighbours
+keep their place, the answer is final: it is the one a test of every triple gives. Otherwise the read is made again
+with every triple of the entity tested, and counted in the same counter. Equal sums are ranked by name.
 
 **Before a namespace's rows are linked.** A namespace is read this way once the `graph_relink` worker's sweep has
 gone past it, as a walk over pairs is ([below](#factstraverse)). Until then it serves every triple whose interval is
@@ -369,6 +389,43 @@ sequential consistency inside the replication window after the namespace's last 
 `truncated=true` means the answer may be incomplete. `found=false` with `truncated=false` means no connection within
 `max_hops`.
 
+### One rule for every other reader
+
+Every other read that lists a name or a row from the graph applies the test of `facts.list` and of a walk: a pair or
+a relation counts only while a live row states it in its current value.
+
+| Reader                           | Under the test                                                                                                                                                                                      |
+| -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `memory.search` graph expansion  | A query entity reaches a neighbour only over a pair a live row names. With `query_date` the pair is tested as a walk with `as_of` tests it.                                                         |
+| `memory.search` triple match     | A row is boosted for a matched relation only while its current value states that relation.                                                                                                          |
+| `namespace.summary` top entities | An entity is listed only while a pair a live row names holds it.                                                                                                                                    |
+| `memory.outline` hubs            | The same.                                                                                                                                                                                           |
+| `entity_communities` worker      | A pass builds its communities from the pairs live rows name. An entity no such pair holds is in no community of the next pass. When no pair is left, that pass removes the namespace's communities. |
+| `loom entity-export`             | The export holds the facts a live row states. With `--all` it holds every stored fact that was not retired, and its description says so.                                                            |
+| `memory.backlinks`               | An entity is shared with another memory only while a live row under each of the two keys names it in a pair. A deleted memory lists none. An entity whose total degree is over 500 is not followed. |
+
+A graph-mode search whose expansion finds no such pair, or whose triples match no such relation, answers from its
+other legs. An expansion over several namespaces tests each pair in the namespace that stores it. A link an agent or
+a person asserted (`memory.link`) has no row behind it and is followed as its writer left it. A relation stored only
+as facet edges (`<agent> modifies <file>`, `<agent> about <topic>`) has no row behind it and boosts no row in the
+triple match.
+
+The summary and the outline rank entities first and test the strongest of them: four times the number asked for.
+When fewer than that number pass, they rank further down once, to fifty times it, and answer with what they found.
+An entity is tested on its four strongest pairs. One that has more pairs, none of those four named by a live row, has
+every pair tested in a second read of that entity alone, counted in `loom.memory.graph.support_rereads`
+([telemetry](observability/telemetry.md#retrieval-quality)).
+The communities pass tests the strongest pairs it reads: `LOOM_ENTITY_COMMUNITIES_MAX_EDGES` of them and one more.
+It removes a namespace's communities only when that read held every pair of the namespace and found none a live
+row names.
+The export tests every fact of the namespace.
+`memory.backlinks` counts, for every memory, the entities it shares with the asked memory, and lists the memories
+that share most first. A memory shares an entity the read follows when it names that entity first in a pair, or
+holds the asked memory's own pair of that entity and one the read does not follow.
+
+Each of these reads a namespace as before until the `graph_relink` worker's sweep has gone past it
+([above](#factstraverse)).
+
 ## Example
 
 ```python
@@ -400,12 +457,12 @@ Over MCP, call `loom_op` with `op="facts.traverse"`.
 
 ## Maintaining the graph
 
-| Task                                | How                                                                                                            |
-| ----------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| Roll back a bad extractor's triples | `facts.expire_by_adapter(adapter_name=…, max_confidence=…)`. The memories stay.                                |
-| Export the graph                    | `loom entity-export --org O --namespace N --format graphml` (or `jsonld`; `--all` includes invalidated edges). |
-| Cluster entities into communities   | Set `LOOM_ENTITY_COMMUNITIES_ENABLED=true` (below).                                                            |
-| See it                              | The dashboard's Graph view ([dashboard](./dashboard.md)).                                                      |
+| Task                                | How                                                                                                                                                         |
+| ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Roll back a bad extractor's triples | `facts.expire_by_adapter(adapter_name=…, max_confidence=…)`. The memories stay.                                                                             |
+| Export the graph                    | `loom entity-export --org O --namespace N --format graphml` (or `jsonld`; `--all` adds the facts whose interval ended and the facts no live memory states). |
+| Cluster entities into communities   | Set `LOOM_ENTITY_COMMUNITIES_ENABLED=true` (below).                                                                                                         |
+| See it                              | The dashboard's Graph view ([dashboard](./dashboard.md)).                                                                                                   |
 
 The `entity_communities` worker runs label propagation per namespace into `loom.entity_communities`, read by
 `namespace.taxonomy`, graph-mode expansion and `community_id`. It covers namespaces with consolidation on plus those
@@ -451,11 +508,30 @@ every walk makes one partial pass a walk: the streak never reaches three, so the
 - **Degree counts every open pair.** The `cosine` and `specificity` rankings, the hub rule (`hub_share`,
   `hub_degree`) and a node's reported `degree` read a neighbour's degree, which still counts a pair no live row
   names any more. Such a pair is not followed, but it can lower the rank of a neighbour that live rows name, or
-  hold it as a hub.
+  hold it as a hub. The `degree` beside a top entity of `namespace.summary` or a hub of `memory.outline` is that
+  count too: the entity is listed because a live row names one of its pairs, and its number can include pairs no
+  live row names.
+- **Backlinks follow no hub.** Under the test, `memory.backlinks` shares no entity whose total degree is over
+  500, the degree at which a graph-mode search drops a query entity: an entity that common does not say which
+  memories belong together. A memory that shares only such an entity with the asked one is not listed. One that
+  shares it beside another entity is listed for the other entity when it names that entity first in a pair, or
+  holds the asked memory's pair of the two. In a namespace the `graph_relink` worker's sweep has not gone past,
+  the read follows every entity. Both forms find the asked memory's own links by its key name, which reads the
+  namespace's links by key name.
+- **A communities pass tests the strongest pairs only.** In a namespace with more pairs than
+  `LOOM_ENTITY_COMMUNITIES_MAX_EDGES`, a weaker pair a live row names is in no community while the strongest
+  pairs fill the read. Where no live row names one of those strongest pairs, the pass writes nothing and
+  removes nothing: the namespace keeps the communities of its last pass.
 - **An erasure reads a pair's owner by key name.** A user's erasure removes the graph links of the keys that user
   holds and of the summaries built from that user's memories. Where another user's memory under the same key name
   names a pair and no other key name links it, the pair is removed with them: no walk reaches it until a new value
   names the pair.
+- **A settle has no record.** The value a retirement brings back is written by a task of the process that wrote the
+  retired row. If that process dies before the task runs, the relation reads empty, never the retired value, until
+  the next retirement of a row that links a value of it, the next revision that drops one, or a new value
+  ([consistency boundaries](../architecture/failure-and-recovery.md#consistency-boundaries)). An erasure of a user
+  retires that user's rows with no insert and runs no settle: a relation whose current value only the erased user
+  stated reads empty until the next write that touches it.
 - **Validity is valid time.** `as_of` reads when a fact held, not when Loom learned it.
 - **The graph keeps no history.** `as_of` filters the graph as it is projected today: the interval is read at
   `as_of`, and which rows stand behind a pair is read now. An answer to a

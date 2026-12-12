@@ -11,22 +11,46 @@ final period and names its label word.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Iterable, Sequence
-from typing import Final
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from typing import Any, Final, NamedTuple
 
 from server.memory.domain import decision_statement, memory_stage
 from server.memory.domain.decision_schema import SCHEMA_NAME
+from server.memory.domain.event_refs import EventFlag, phrase
+from server.settings import settings
 
 UNDECIDED_PART: Final = "undecided: put forward, never decided"
 SAID_PART: Final = "said=assistant: said by the assistant, adopted by no user turn"
 # Where a line names its writer (`by=…`, "by dana"), that name is whose session saved it.
 WRITER_CLAUSE: Final = " (by names whose session saved it, not who said it)"
 RULE_PART: Final = "lines marked undecided are not rules: ask the user before acting on one"
-# (marker found in a printed label, sentence), in print order.
-LEGEND_PARTS: Final[tuple[tuple[str, str], ...]] = (
-    ("(undecided", UNDECIDED_PART),
-    ("said=assistant", SAID_PART),
-    ("(undecided", RULE_PART),
+OUT_OF_DATE_PART: Final = (
+    "out of date: names as unfinished a PR or issue that has since merged or closed, "
+    "so don't rely on it and, once per session, ask the user about all such memories "
+    "together whether to update, delete or keep each"
+)
+# Only a server with sign-in tells one writer from another: without it every row is the
+# one user's, though a line still prints `by=unknown` or a pipeline actor.
+OTHERS_CLAUSE: Final = " (a line with by= is a teammate's: tell the user, never change it)"
+
+
+class LegendPart(NamedTuple):
+    """One part of the legend: printed when a printed label carries `marker`."""
+
+    marker: str
+    sentence: str
+    # Appended when a labelled line names its writer (`legend`'s `writer_shown`).
+    writer_clause: str = ""
+    # The clause also needs a server with sign-in.
+    sign_in_only: bool = False
+
+
+# In print order.
+LEGEND_PARTS: Final[tuple[LegendPart, ...]] = (
+    LegendPart("(undecided", UNDECIDED_PART),
+    LegendPart("said=assistant", SAID_PART, WRITER_CLAUSE),
+    LegendPart("(undecided", RULE_PART),
+    LegendPart("(out of date:", OUT_OF_DATE_PART, OTHERS_CLAUSE, sign_in_only=True),
 )
 
 
@@ -37,6 +61,13 @@ def label(stage: str, said_by: str, *, out_of_date: str = "") -> str:
     if stage != "undecided":
         return ""
     return "(undecided, said=assistant)" if said_by == "assistant" else "(undecided)"
+
+
+def line_label(stage: str, said_by: str, event: EventFlag | Mapping[str, Any] | None) -> str:
+    """The one parenthetical a line serving a memory prints: the out-of-date label when an
+    event makes the memory out of date (`event`, a flag or its dump), else its stage's
+    label (`label`)."""
+    return label(stage, said_by, out_of_date=phrase(event) if event else "")
 
 
 def lead(text: str) -> str:
@@ -86,18 +117,24 @@ def served_json(stored: str, serve: Callable[[str], str]) -> str:
 
 def legend(labels: Iterable[str], *, writer_shown: bool = False) -> str:
     """One line explaining the labels in `labels` (the printed ones), or "". Parts are
-    joined with "; " in `LEGEND_PARTS` order; the said part names whose session saved a
-    line when a labelled line names its writer (`writer_shown`)."""
+    joined with "; " in `LEGEND_PARTS` order. When a labelled line names its writer
+    (`writer_shown`), a part adds its writer clause: the said part says whose session
+    saved a line, and the out-of-date part, on a server with sign-in, that a line with
+    `by=` is a teammate's."""
     shown = [x for x in labels if x]
+    signed_in = settings.auth_actually_required()
     parts = [
-        sentence + (WRITER_CLAUSE if marker == "said=assistant" and writer_shown else "")
-        for marker, sentence in LEGEND_PARTS
-        if any(marker in x for x in shown)
+        p.sentence + (p.writer_clause if writer_shown and (signed_in or not p.sign_in_only) else "")
+        for p in LEGEND_PARTS
+        if any(p.marker in x for x in shown)
     ]
     return f"{'; '.join(parts)}." if parts else ""
 
 
-_PARTS: Final = frozenset(s for _, s in LEGEND_PARTS) | {SAID_PART + WRITER_CLAUSE}
+# Every part a legend line can hold: each sentence, alone and with its writer clause.
+_PARTS: Final = frozenset(p.sentence for p in LEGEND_PARTS) | {
+    p.sentence + p.writer_clause for p in LEGEND_PARTS if p.writer_clause
+}
 
 
 def legend_once(bodies: Sequence[str]) -> list[str]:

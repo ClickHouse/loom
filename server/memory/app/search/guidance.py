@@ -14,6 +14,7 @@ from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import row_in_read_scope
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app.code_link_reads import guidance_code_states, unlinked
+from server.memory.app.event_ref_reads import guidance_event_flags
 from server.memory.app.search.dispute_mark import (
     MARK_TIMEOUT_S,
     Mark,
@@ -24,6 +25,7 @@ from server.memory.app.search.pg_validation import doc_key, doc_version
 from server.memory.app.use_guidance import guidance_source_states, procedure_status_for_row
 from server.memory.domain import memory_stage
 from server.memory.domain.code_change import UNLINKED, worst
+from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.search_types import SHARED_AGENT, is_shared_row
 from server.memory.domain.temporal_sql import served_statuses
@@ -304,6 +306,7 @@ async def attach_search_guidance(
     }
     code_states: dict[int, str] = {}
     source_states: dict[int, str] = {}
+    event_flags: dict[int, EventFlag | None] = {}
     # The version of the head that holds the body each hit served: what a definition's
     # dispute mark compares with the claim it read.
     served_versions = {i: int(row["version"]) for i, row in usable.items() if "version" in row}
@@ -314,13 +317,16 @@ async def attach_search_guidance(
     )
     if usable:
         eligible = list(usable.values())
-        code_states, source_states, marks = await asyncio.gather(
+        # The event read bounds and catches itself: it never fails the others.
+        code_states, source_states, flags, marks = await asyncio.gather(
             _evidence_states(guidance_code_states(input.org, eligible), usable, timeout_s, "code"),
             _evidence_states(
                 guidance_source_states(input.org, eligible), usable, timeout_s, "source"
             ),
+            guidance_event_flags(input.org, eligible, timeout_s=timeout_s),
             marking,
         )
+        event_flags = dict(zip(usable, flags, strict=True))
     else:
         # A governed definition has no head read here and may be the only hit to mark.
         marks = await marking
@@ -332,12 +338,14 @@ async def attach_search_guidance(
         if _fact_row(hit):
             row = usable.get(i, {"status": hit.status, "source_class": hit.source_class})
             attach_stage(hit, row)
+            hit.event = event_flags.get(i)
             hit.use_guidance = guidance_for_row(
                 row,
                 code_state=code_states.get(i, "unknown"),
                 source_state=source_states.get(i, "unknown"),
                 procedure_status=procedure_status_for_row(row | {"memory_type": hit.memory_type}),
                 stage=hit.stage,
+                event_state="closed" if hit.event else "not_applicable",
             )
             if parked:
                 # Link state can change while the served memory revision stays the same.

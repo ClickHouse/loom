@@ -39,7 +39,7 @@ from server.core.logging_config import configure_logging
 from server.insights.app.provider_barrier import participant_lifespan
 from server.knowledge.app.mcp_worker_runtime import source_worker_runtime
 from server.memory.app import embedder_calibration
-from server.observability import get_emitter
+from server.observability import get_emitter, loop_lag
 from server.operations.capabilities import operation_rows
 from server.operations.registry import retains_no_payload
 from server.settings import settings
@@ -232,11 +232,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         enabled=bool(settings.boot_migrate),
         pending=_migrate_mod.pending_names,
     )
-    if rc != 0:
-        raise RuntimeError(
-            f"schema migrations failed on boot (exit code {rc}); "
-            f"refusing to start workers against an inconsistent schema"
-        )
+    boot.require_migrated(rc, _migrate_mod.FAILED_MIGRATION)
     await boot.require_keeper(ch)
     await boot.require_storage_authority(ch)
     await boot.require_session_protection(ch)
@@ -372,11 +368,12 @@ async def _with_repo_umask(target: FastAPI) -> AsyncIterator[None]:
     """`lifespan` under the code repos umask, so with `code_repos_shared_gid` set every
     clone, checkout and workers child this process starts writes group-writable files.
     The previous umask comes back once the lifespan ends, after the inline workers stop
-    or a failed start."""
+    or a failed start. The event loop's lag is sampled after the lifespan has started."""
     with repo_umask():
         async with (
             source_worker_runtime(settings.knowledge_source_worker_routes_file),
             lifespan(target),
+            loop_lag.sampling(),
         ):
             yield
 

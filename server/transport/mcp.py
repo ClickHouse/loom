@@ -436,6 +436,9 @@ def _accepted(response: Response) -> Response:
 
 
 _SEND_ALONE = "Send this request individually"
+# The methods whose ledger row is timed from the request's start (`request_began`): a tool
+# call, and the `loom` prompt's primer.
+_TIMED_METHODS = ("tools/call", "prompts/get")
 
 
 async def _dispatch_batch(
@@ -478,6 +481,10 @@ async def _dispatch_batch(
                     if not marked or len(payload) == 1:
                         publication.commit()
                     responses.append(resp)
+                if method in _TIMED_METHODS:
+                    # This entry's row holds the time so far. The next is timed from here,
+                    # after this entry's required mirror work has committed.
+                    request_work.restart_request_clock()
     return responses
 
 

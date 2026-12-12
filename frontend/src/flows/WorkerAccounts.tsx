@@ -3,10 +3,11 @@
  * Sources list. A profile a person authorizes is connected here: the start answers the
  * authorization server's address and the browser leaves for it. A profile an operator
  * provisions shows the command that enrolls the connection. A connected account is
- * disconnected, which ends Loom's reads at once and keeps the stored copies. The dialog
- * shows ids only. Loaded on first use, behind `lazy()`.
+ * disconnected, which ends Loom's reads at once and keeps the stored copies, and opens the
+ * panel of what its server supports, which a person reads before choosing how a source is
+ * read. The dialog shows ids only. Loaded on first use, behind `lazy()`.
  */
-import { useId, useRef, useState } from "react";
+import { lazy, Suspense, useId, useRef, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { startWorkerConnect } from "../api/connections";
@@ -14,6 +15,7 @@ import {
   disconnectWorkerAccount,
   listWorkerAccounts,
   type WorkerAccountChoice,
+  type WorkerAccountIds,
   type WorkerProfileCursor,
 } from "../api/knowledgeSources";
 import { confirmAction } from "../components/ConfirmDialog";
@@ -27,6 +29,10 @@ import { useAbortableEffect, useMounted } from "../lib/hooks";
 import { goToConnectionConsent } from "../lib/navigation";
 import { isOpAbsent } from "../lib/opAbsent";
 import { workerAccountStatusWords } from "../lib/workerStatusWords";
+
+const WorkerCapabilitiesDialog = lazy(() =>
+  import("./WorkerCapabilities").then((m) => ({ default: m.WorkerCapabilitiesDialog })),
+);
 
 const PAGE_SIZE = 20;
 
@@ -90,6 +96,8 @@ export function WorkerAccountsDialog({
   // Rows whose start was refused, and rows whose disconnect the worker has not confirmed.
   const [noConnect, setNoConnect] = useState<ReadonlySet<string>>(new Set());
   const [pending, setPending] = useState<ReadonlySet<string>>(new Set());
+  // The connected account whose server's capabilities are open.
+  const [supports, setSupports] = useState<WorkerAccountIds | null>(null);
 
   useAbortableEffect(
     async (signal, live) => {
@@ -229,6 +237,7 @@ export function WorkerAccountsDialog({
             // Loom revoked the account and the worker has not confirmed its deletion: a
             // read of the page answers the row as not connected, and it still asks again.
             const waiting = pending.has(key);
+            const connectionId = row.connection_id;
             return (
               <li key={key} className="flex flex-wrap items-start gap-3 py-3 text-sm">
                 <div className="min-w-0 flex-1 basis-60 space-y-1">
@@ -274,6 +283,18 @@ export function WorkerAccountsDialog({
                     Connect my account
                   </Button>
                 )}
+                {/* The server answers this for the caller's own connection alone. */}
+                {row.account_linked && connectionId && (
+                  <Button
+                    type="secondary"
+                    htmlType="button"
+                    onClick={() =>
+                      setSupports({ workerId: row.worker_id, profileDigest: row.profile_digest, connectionId })
+                    }
+                  >
+                    What this server supports
+                  </Button>
+                )}
                 {(row.account_linked || waiting) && (
                   <Button
                     type={waiting ? "secondary" : "danger"}
@@ -302,6 +323,11 @@ export function WorkerAccountsDialog({
           onPage={setPage}
           topId={headingId}
         />
+      )}
+      {supports && (
+        <Suspense fallback={null}>
+          <WorkerCapabilitiesDialog org={org} namespace={namespace} {...supports} onClose={() => setSupports(null)} />
+        </Suspense>
       )}
     </Modal>
   );

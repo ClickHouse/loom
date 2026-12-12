@@ -71,11 +71,14 @@ LOOM_EMBEDDING_MODEL=fake-ngram-1024
 LOOM_LLM_PROVIDER=fake
 LOOM_LATENCY_BUDGET_MULTIPLIER=10
 LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS=1
+LOOM_CODE_ORG=ci
+LOOM_CODE_NAMESPACE=code-ci
+LOOM_CODE_REPO=example/ci
 ENV
 make migrate
 ```
 
-The last five lines are the posture of CI's main integration pass (`.github/workflows/ci.yml`). A server with auth on fails dozens of tests written for that pass: that is the posture, not a bug. CI runs `test_cross_principal_leakage.py` a second time against an auth-on server. Workers stay off: a live supervisor drains the tests' rows.
+The last eight lines are the posture of CI's main integration pass (`.github/workflows/ci.yml`). A server with auth on fails dozens of tests written for that pass: that is the posture, not a bug. CI runs `test_cross_principal_leakage.py` a second time against an auth-on server. Workers stay off: a live supervisor drains the tests' rows.
 
 ## 5. Server from source
 

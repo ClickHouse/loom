@@ -61,6 +61,7 @@ from server.erasure.store.predicates import (
 from server.erasure.store.provider_copies import copy_residue
 from server.erasure.store.steps_memory import SESSION_OUTCOME_TABLES, TERM_AGGREGATE_TABLES
 from server.erasure.store.steps_pg import pg_census, pg_residue
+from server.knowledge.domain.chunk_terms import CHUNK_ROWS
 from server.knowledge.domain.live_chunks import LIVE_CHUNK_SQL_ALL
 from server.knowledge.domain.source_bindings import (
     NATIVE_ACCOUNT_BINDING,
@@ -94,8 +95,9 @@ class Substrate:
     ns_step: str
     user_step: str | None
     # False for a plain MergeTree that carries a live predicate: FINAL is
-    # illegal there (loom.conversations). Tables whose live predicate is "1"
-    # never read FINAL whatever this says.
+    # illegal there (loom.conversations). False too for a ReplacingMergeTree
+    # no later version of whose rows hides one (loom.chunk_terms). Tables
+    # whose live predicate is "1" never read FINAL whatever this says.
     final: bool = True
     # The namespace-scope predicate for a table the plain `namespace` column does not
     # scope alone: "1" counts org-wide (no namespace column), ANSWER_NS_EQ a code answer
@@ -478,12 +480,17 @@ _CENSUS: tuple[Substrate, ...] = (
         final=False,
     ),
     Substrate("loom.entity_degree", "1", None, "entity_graph.delete", None),
+    # In the user scope: a bot rule left with no supporter, and a curator's draft whose
+    # missing-knowledge report is gone, each while it still holds its text.
     Substrate(
         "loom.learnings_queue",
         "1",
         ORPHAN_LEARNINGS,
         "learnings_queue.delete",
         "learnings_queue.delete",
+        # The predicate reads the reports: a replica behind an acknowledged one would
+        # count the draft that answers it as residue.
+        sequential=True,
     ),
     Substrate(
         "loom.learnings_supporters",
@@ -570,6 +577,13 @@ _CENSUS: tuple[Substrate, ...] = (
     # stays, so originals are counted by namespace only.
     Substrate(
         "loom.chunks", LIVE_CHUNK_SQL_ALL, UID, "chunks.supersede", "chunks.supersede", final=False
+    ),
+    # The postings of loom.chunks: the words of each chunk's text and, on its chunk row,
+    # its address and writer. The count is of chunk rows, which a delete removes last, so
+    # one left reopens the step; a user's are those that carry their `user_id`. No FINAL:
+    # no later version hides a posting.
+    Substrate(
+        "loom.chunk_terms", CHUNK_ROWS, UID, "chunk_terms.erase", "chunk_terms.erase", final=False
     ),
     Substrate(
         "loom.documents",
@@ -671,6 +685,7 @@ CODE_INDEX_STEP_ONLY_TABLES: tuple[str, ...] = (
     "loom.code_caller_guards",
     "loom.code_chunks_prefix",
     "loom.code_context_packs",
+    "loom.code_contract_facets",
     "loom.code_coverage_files",
     "loom.code_coverage_watches",
     "loom.code_doc_stats",
@@ -836,10 +851,6 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "label, fence, lease_until) — identifiers only, deleted on the terminal transition "
         "and by the lease sweep's reconcile for a task that is gone or ended."
     ),
-    "loom.task_claims": (
-        "A task claim arbitration log that no code path writes (task id, fence, "
-        "claimant label, timestamp) — identifiers only, no task text."
-    ),
     "loom.memory_webhook_attempts": (
         "The webhook worker's record per event (event id, status, attempt count, next "
         "attempt, last HTTP status and error): it holds no key or identity, so an event's "
@@ -944,8 +955,6 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "auth plane: OAuth client registrations, refresh grants with optional verified "
         "sign-in email metadata, and owed revocations; no memory content."
     ),
-    "loom.oauth_claims": "auth plane: no code path writes it; never holds memory content.",
-    "loom.grant_claims": "auth plane: no code path writes it; never holds memory content.",
     "loom.service_accounts": "auth plane: service-account definitions.",
     "loom.user_state": "per-subject UI state (default namespace).",
     # -- ledgers of the erasure itself, kept by design ----------

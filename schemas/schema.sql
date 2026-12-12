@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 232 tables + 6 views + 23 materialized views.
+-- Counts: 231 tables + 6 views + 24 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (232)
+-- Tables (231)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -213,6 +213,7 @@ CREATE TABLE IF NOT EXISTS loom.agent_runs
     `budget_usd` Float64 DEFAULT 0,
     `budget_seconds` UInt32 DEFAULT 0,
     `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9))),
+    `used_versions` Array(UInt64) DEFAULT [],
     INDEX run_id_bloom_idx run_id TYPE bloom_filter(0.01) GRANULARITY 1
 )
 ENGINE = ReplacingMergeTree(version)
@@ -463,7 +464,8 @@ CREATE TABLE IF NOT EXISTS loom.chunk_supersessions
     `source_uri` String,
     `doc_version` UInt64,
     `superseded_at` DateTime,
-    `created_at` DateTime DEFAULT now()
+    `created_at` DateTime DEFAULT now(),
+    `version_id` UInt64 MATERIALIZED sipHash64(namespace, source_uri, doc_version)
 )
 ENGINE = ReplacingMergeTree(created_at)
 ORDER BY (org, namespace, embedding_model, source_uri, doc_version)
@@ -484,6 +486,26 @@ ENGINE = AggregatingMergeTree
 PARTITION BY toYYYYMM(df_added_at)
 ORDER BY (org, namespace, term)
 SETTINGS allow_dimensions_outside_sorting_key = 1, index_granularity = 8192, non_replicated_deduplication_window = 1000;
+
+-- loom.chunk_terms
+CREATE TABLE IF NOT EXISTS loom.chunk_terms
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `term` String,
+    `version_id` UInt64,
+    `chunk_idx` UInt32,
+    `term_count` UInt32,
+    `doc_len` UInt32,
+    `shared` UInt8,
+    `source_uri` String DEFAULT '',
+    `doc_version` UInt64 DEFAULT 0,
+    `user_id` String DEFAULT ''
+)
+ENGINE = ReplacingMergeTree
+PARTITION BY cityHash64(org, namespace) % 16
+ORDER BY (org, namespace, term, version_id, chunk_idx)
+SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
 
 -- loom.chunk_vector_state
 CREATE TABLE IF NOT EXISTS loom.chunk_vector_state
@@ -764,6 +786,27 @@ CREATE TABLE IF NOT EXISTS loom.code_context_packs
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, pr_number)
 SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
+
+-- loom.code_contract_facets
+CREATE TABLE IF NOT EXISTS loom.code_contract_facets
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `facet_kind` LowCardinality(String),
+    `name` String,
+    `path` String,
+    `ordinal` UInt16 DEFAULT 0,
+    `line` UInt32 DEFAULT 0,
+    `confidence` Float32 DEFAULT 1,
+    `indexed_commit` FixedString(40) DEFAULT '',
+    `tombstoned_at` Nullable(DateTime) DEFAULT NULL,
+    `created_at` DateTime DEFAULT now(),
+    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9))),
+    INDEX idx_code_contract_facets_path path TYPE bloom_filter(0.01) GRANULARITY 1
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, namespace, facet_kind, name, path, ordinal)
+SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
 
 -- loom.code_coverage_files
 CREATE TABLE IF NOT EXISTS loom.code_coverage_files
@@ -2254,16 +2297,6 @@ ENGINE = ReplacingMergeTree(published_at)
 ORDER BY path
 TTL published_at + toIntervalDay(30)
 SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
-
--- loom.grant_claims
-CREATE TABLE IF NOT EXISTS loom.grant_claims
-(
-    `claim_key` String,
-    `holder` String,
-    `claimed_at` DateTime64(3)
-)
-ENGINE = KeeperMap('/loom/grant_claims')
-PRIMARY KEY claim_key;
 
 -- loom.graph_projections
 CREATE TABLE IF NOT EXISTS loom.graph_projections
@@ -4170,16 +4203,6 @@ PARTITION BY org
 ORDER BY (org, namespace)
 SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
 
--- loom.oauth_claims
-CREATE TABLE IF NOT EXISTS loom.oauth_claims
-(
-    `claim_key` String,
-    `holder` String,
-    `claimed_at` DateTime64(3)
-)
-ENGINE = KeeperMap('/loom/oauth_claims')
-PRIMARY KEY claim_key;
-
 -- loom.oauth_signin_state
 CREATE TABLE IF NOT EXISTS loom.oauth_signin_state
 (
@@ -5159,19 +5182,6 @@ CREATE TABLE IF NOT EXISTS loom.subject_last_seen
 ENGINE = AggregatingMergeTree
 ORDER BY (org, subject)
 SETTINGS allow_dimensions_outside_sorting_key = 1, index_granularity = 8192, non_replicated_deduplication_window = 1000;
-
--- loom.task_claims
-CREATE TABLE IF NOT EXISTS loom.task_claims
-(
-    `task_id` String,
-    `fence` UInt32,
-    `claimant` String,
-    `claim_ts` DateTime64(6) DEFAULT now64(6),
-    `claim_id` UUID DEFAULT generateUUIDv4()
-)
-ENGINE = MergeTree
-ORDER BY (task_id, fence, claim_ts, claim_id)
-SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
 
 -- loom.task_events
 CREATE TABLE IF NOT EXISTS loom.task_events
@@ -6319,7 +6329,7 @@ GROUP BY
     kind;
 
 -- ======================================================================
--- Materialized views (23)
+-- Materialized views (24)
 -- ======================================================================
 
 -- loom.agent_cost_rollup_refresh
@@ -6666,6 +6676,52 @@ GROUP BY
     org,
     namespace,
     term;
+
+-- loom.chunk_terms_mv
+CREATE MATERIALIZED VIEW IF NOT EXISTS loom.chunk_terms_mv TO loom.chunk_terms
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `term` String,
+    `version_id` UInt64,
+    `chunk_idx` UInt32,
+    `term_count` UInt32,
+    `doc_len` UInt32,
+    `shared` UInt8,
+    `source_uri` String,
+    `doc_version` UInt64,
+    `user_id` String
+)
+AS SELECT
+    org,
+    namespace,
+    posting.1 AS term,
+    sipHash64(namespace, of_source_uri, of_doc_version) AS version_id,
+    chunk_idx,
+    posting.2 AS term_count,
+    doc_len,
+    shared,
+    if(term = '', of_source_uri, '') AS source_uri,
+    if(term = '', of_doc_version, 0) AS doc_version,
+    if(term = '', of_user_id, '') AS user_id
+FROM
+(
+    WITH
+        arrayConcat(splitByNonAlpha(lowerUTF8(context)), splitByNonAlpha(lowerUTF8(content))) AS words
+    SELECT
+        org,
+        namespace,
+        chunk_idx,
+        source_uri AS of_source_uri,
+        doc_version AS of_doc_version,
+        user_id AS of_user_id,
+        toUInt32(length(words)) AS doc_len,
+        toUInt8(user_id = '-') AS shared,
+        arrayPushBack(arrayMap(w -> (w.1, toUInt32(w.2)), arrayFilter(w -> (((w.3) = 1) AND ((length(w.1) >= 3) AND (length(w.1) <= 128))), arrayZip(words, arrayEnumerateUniq(words), arrayReverse(arrayEnumerateUniq(arrayReverse(words)))))), ('', toUInt32(0))) AS postings
+    FROM loom.chunks
+    WHERE (content != '') AND (embedding_dim > 0) AND (doc_superseded_at IS NULL) AND (NOT match(namespace, '^acl-[0-9a-f]{24}$'))
+)
+ARRAY JOIN postings AS posting;
 
 -- loom.code_doc_stats_mv
 CREATE MATERIALIZED VIEW IF NOT EXISTS loom.code_doc_stats_mv TO loom.code_doc_stats

@@ -443,7 +443,9 @@ recorded by then) from the version history, with what the answer covers
   `tag_registry`. `namespace.taxonomy` lists the namespace's top tags and entities.
 - `entities` are stored lowercased, so `entity_filter`, the entity graph and
   `memory.timeline` find the row at once. Without them the `entity_extractor` worker
-  fills them later.
+  fills them later. A `memory.set` that sends none and repeats the value the row holds
+  keeps the row's entities, so the worker reads only changed text; the one case that
+  keeps none is in [entities on a revision](../entity-graph.md#entities-on-a-revision).
 - `files` names up to 32 repository files the fact is about; `memory.for_file` serves it
   before an edit. Unset, files are detected from the value. The coding plugins' file block
   asks the session's namespace for rows that carry one of the checkout's `repo:<id>` tags
@@ -1423,8 +1425,9 @@ administrator of the deployment checks. A namespace holds one open request at a 
 In this mode the curator sends content of this namespace to the deployment's model
 provider: the namespace's guide, the text of each pending proposal of its shared scope
 that is not marked `high`, cut to 2,000 characters, the questions people keep asking
-that no search answered, and the passages of its shared documents that answer them. A
-namespace with no guide gets no opinion.
+that no search answered, the text of open missing-knowledge reports, cut to 600
+characters, and the passages of its shared documents that answer them. A namespace with
+no guide gets no opinion.
 
 An opinion is for the person who reviews the proposal. It accepts and rejects nothing,
 and the `advice` of `memory.proposals` does not read it.
@@ -1462,6 +1465,15 @@ memories serves it. It waits in the
 candidate of `source_kind` `curator_draft`, which only the namespace's administrators
 read, until a person accepts it by its hash or rejects it
 ([drafted answers](../../architecture/curator.md#drafted-answers)).
+
+The pass drafts an answer to an open
+[missing-knowledge report](../../architecture/knowledge-reports.md) the same way, from a
+shared document of the namespace the report was filed in, and one person's report is
+enough: it needs no repeated question, no recorded miss and no kept query text. The draft
+names the report and holds none of its words, and its review shows the report beside the
+answer. A pass reads at most 10 open reports, another 10 the next day when the namespace
+holds more ([a report as a question](../../architecture/curator.md#a-report-as-a-question)).
+File a missing-knowledge report in the namespace that should hold the knowledge.
 
 A pass makes at most 5 drafting calls, and none while 20 drafts wait for review in the
 namespace. `curator.status` says how each question ended in the `questions` of its

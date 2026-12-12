@@ -337,7 +337,12 @@ async def test_two_draft_writes_of_one_question_leave_one_row(
     started = int(time.time())
     rows = [
         curator_drafts.candidate(
-            org.org, team, gap, VALUE, {**pointer, "run_id": pass_run_id(started)}, started
+            org.org,
+            team,
+            curator_questions.of_gap(gap),
+            VALUE,
+            {**pointer, "run_id": pass_run_id(started)},
+            started,
         )
         for _ in range(2)
     ]

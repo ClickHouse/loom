@@ -1257,8 +1257,8 @@ async def readable_threads(
 async def handle_conversation_search(
     input: ConversationSearchInput,
 ) -> ConversationSearchOutput:
-    """Recorded turns by words, phrase or meaning (`session_search`). The identity sentinel
-    "-" the SDKs stamp on run_id and user_id filters nothing here."""
+    """Past-session turns by words, phrase or meaning (`session_search`). The identity
+    sentinel "-" the SDKs stamp on run_id and user_id filters nothing here."""
     scope = _conversation_read_scope()
     namespaces, skipped = await namespaces_to_search(
         input.org, input.namespace, input.namespace_scope
@@ -1284,12 +1284,14 @@ async def handle_conversation_search(
             top_k=input.top_k,
             lexical_weight=input.lexical_weight,
             scope=scope,
+            repo=input.repo,
         )
     )
     return ConversationSearchOutput(
         hits=[_wire_hit(h, home=input.namespace) for h in page.hits],
         namespaces_skipped=skipped,
         lexical_truncated=page.lexical_truncated,
+        empty_note=page.empty_note,
     )
 
 
@@ -1334,6 +1336,7 @@ async def handle_conversation_search_saved_messages(
             top_k=input.top_k,
             lexical_weight=input.lexical_weight,
             scope=_conversation_read_scope(),
+            sources=("conversation",),
             saved_only=True,
         )
     )

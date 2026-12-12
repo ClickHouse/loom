@@ -173,6 +173,18 @@ def test_nested_nonfinite_setting_input_refuses_before_business_coercion(bad: fl
         )
 
 
+def test_a_rate_override_below_one_token_is_refused() -> None:
+    """A call costs one token: a smaller burst would refuse every call."""
+    from pydantic import ValidationError
+
+    models = importlib.import_module("server.insights.api.models_cell_admin")
+    body = {"context": _context(), "namespace": "work", "op_class": "memory", "rate": 1.0}
+    with pytest.raises(ValidationError):
+        models.CellRatelimitNamespaceSetInput.model_validate({**body, "capacity": 0.5})
+    one = models.CellRatelimitNamespaceSetInput.model_validate({**body, "capacity": 1})
+    assert one.capacity == 1
+
+
 _SETTING = {"name": "memory_ask_recency_weight", "value": "0.25", "clear": False, "expected": None}
 
 

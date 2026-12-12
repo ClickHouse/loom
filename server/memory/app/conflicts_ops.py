@@ -14,6 +14,7 @@ from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now
 from server.core.errors import ValidationError
 from server.core.hashing import sha256_value_json as _sha256
+from server.core.ttl_cache import TtlCache
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scope_and
 from server.memory.api.models_conflicts import (
@@ -51,13 +52,21 @@ log = logging.getLogger(__name__)
 
 # Each count read takes the next ticket when it starts; a cached entry keeps its read's ticket.
 _count_tickets = itertools.count(1)
-# Keyed by (org, namespace, scope, with the backlog split).
-_count_cache: dict[
+# Keyed by (org, namespace, scope, with the backlog split): (read at, ticket, counts), kept the
+# TTL from the read's start; the setting is live, so a reader checks the age too.
+_count_cache: TtlCache[
     tuple[str, str, ReadFilters, bool],
     tuple[float, int, tuple[int, int, dict[str, dict[str, int]] | None]],
-] = {}
-# A read whose ticket is at or below its namespace's drop, or the last full reset, caches nothing.
-_counts_dropped_at: dict[tuple[str, str], int] = {}
+] = TtlCache(
+    lambda: settings.memory_conflicts_count_ttl_s, name="memory.review_counts", maxsize=1024
+)
+# (org, namespace) -> the ticket of its last decision. A read whose ticket is at or below
+# it, or the last full reset, caches nothing. A read slower than the count TTL caches
+# nothing either, so a drop is kept as long, unless the cap drops it first: see
+# forget_review_counts.
+_counts_dropped_at: TtlCache[tuple[str, str], int] = TtlCache(
+    lambda: settings.memory_conflicts_count_ttl_s, name="memory.review_drops", maxsize=1024
+)
 _counts_reset_at = 0
 
 
@@ -72,11 +81,13 @@ def reset_conflicts_count_cache() -> None:
 def forget_review_counts(org: str, namespace: str) -> None:
     """Drop the namespace's cached badge counts, one per read scope, after a decision. A count
     of that namespace read before the decision that returns after it is not cached."""
-    if len(_counts_dropped_at) >= 1024:
-        reset_conflicts_count_cache()  # empties the cache too, so no refused read leaves a count
-    _counts_dropped_at[(org, namespace)] = next(_count_tickets)
-    for key in [k for k in _count_cache if k[:2] == (org, namespace)]:
-        _count_cache.pop(key, None)
+    global _counts_reset_at
+    key = (org, namespace)
+    if key not in _counts_dropped_at and len(_counts_dropped_at) >= _counts_dropped_at.maxsize:
+        # The put drops another namespace's ticket, so no read in flight may cache.
+        _counts_reset_at = next(_count_tickets)
+    _counts_dropped_at.put(key, next(_count_tickets))
+    _count_cache.pop_where(lambda k, _: k[:2] == key)
 
 
 async def _review_counts_cached(
@@ -104,9 +115,7 @@ async def _review_counts_cached(
     dropped = max(_counts_reset_at, _counts_dropped_at.get((org, namespace), 0))
     if ticket <= dropped or (hit is not None and hit[1] > ticket):
         return counts  # a decision came after this read began, or a newer read is cached
-    if len(_count_cache) > 1024:
-        _count_cache.clear()
-    _count_cache[key] = (now, ticket, counts)
+    _count_cache.put(key, (now, ticket, counts), started=now)
     return counts
 
 
@@ -171,6 +180,8 @@ async def handle_conflicts_list(
     has_next = len(rows) > input.limit
     if has_next:
         rows = rows[: input.limit]
+    # The cursor is the located page's, whichever of its rows are served.
+    next_before = int(rows[-1]["version"]) if has_next else None
     out_rows = [
         _ConflictRow(
             memory_id=str(r["memory_id"]),
@@ -186,8 +197,10 @@ async def handle_conflicts_list(
             capture_origin=str(r.get("capture_origin") or ""),
         )
         for r in rows
+        # A row that is not high and has no value: its located version was gone before
+        # its value was read. The next read lists it at its head.
+        if r["sensitivity"] == HIGH or r["value"] is not None
     ]
-    next_before = out_rows[-1].version if has_next and out_rows else None
     project_rows(
         out_rows, _ConflictRow, input.fields, always=frozenset({"memory_key", "sensitivity"})
     )

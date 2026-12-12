@@ -175,9 +175,11 @@ class KnowledgeSourceSync(BaseModel):
         description="The files whose write a required regression suite holds, by address, "
         "at most 20: each with the suite, its revision, the state and counts of the "
         "file's text under it, and the `content_sha256` results are recorded under. A "
-        "held file is not fetched again until the suite passes its text or stops "
-        "covering it, or the file changes; its stored copy stays served. Empty when "
-        "none is held, and for a source whose copies are in a mirror.",
+        "held file of a source Loom syncs is not fetched again until the suite passes "
+        "its text or stops covering it, or the file changes; its stored copy stays "
+        "served. A source assigned to a worker subject lists the documents whose upload "
+        "the suite refused, each with the state and counts of its last refused upload. "
+        "Empty when none is held, and for a source whose copies are in a mirror.",
     )
     checks_held_total: int = Field(
         default=0,
@@ -285,6 +287,10 @@ class KnowledgeSourceWorker(BaseModel):
     status: str | None = None
     last_synced_at: str | None = None
     requested_at: str | None = None
+    # When a turn last read a resource early because its server said it had changed,
+    # ISO UTC. None unless the caller is its owner with the writer role or a namespace
+    # administrator; '' to them when no turn did.
+    hinted_at: str | None = None
     # The selected resource ids in stored order, on inspect alone; None on the list and
     # unless the caller is its owner with the writer role.
     resources: list[str] | None = None

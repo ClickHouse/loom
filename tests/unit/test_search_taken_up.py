@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import time
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
@@ -1233,8 +1232,8 @@ def _ceiling_world(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "search_scope_ceiling_rows", 1000)
     for ns in ("t1", "t2", "t3", "t4"):
         world.namespace(ns, (f"{ns}-key", 0.9))
-    scan_ceiling._counts[("o", "t2")] = (time.monotonic(), 1001)
-    scan_ceiling._counts[("o", "t3")] = (time.monotonic(), 1000)
+    scan_ceiling._keep(("o", "t2"), 1001)
+    scan_ceiling._keep(("o", "t3"), 1000)
 
 
 async def test_a_taken_up_namespace_past_the_scope_ceiling_is_named_and_not_read(

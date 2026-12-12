@@ -1,8 +1,8 @@
 /**
  * A source worker's status words in the dashboard's sentences: how a registration's last
  * turn ended (`worker.status` on its list entry), what a preview, a registration, the
- * accounts list or a disconnect answered, and how a connection of the person's own account
- * ended. Pure: no I/O, no React.
+ * accounts list, a disconnect or a read of what a server supports answered, and how a
+ * connection of the person's own account ended. Pure: no I/O, no React.
  */
 
 // A map, so a word that happens to name an object member has no sentence.
@@ -35,6 +35,20 @@ const ACCOUNT_STATUS_WORDS = new Map([
 /** The sentence for an accounts op's status; any other word as `workerStatusWords` words it. */
 export function workerAccountStatusWords(status: string): string {
   return ACCOUNT_STATUS_WORDS.get(status) ?? workerStatusWords(status);
+}
+
+// What a read of what a server supports answered instead of `ok`: a refusal is about the
+// account asked for, `unsupported` is an answer the worker could not read, and only the
+// person asks a busy worker again.
+const CAPABILITY_STATUS_WORDS = new Map([
+  ["denied", "Not available for this account"],
+  ["unsupported", "This server's answer could not be read."],
+  ["overloaded", "The source worker is busy: try again."],
+]);
+
+/** The sentence for that read's status; any other word as `workerStatusWords` words it. */
+export function workerCapabilityStatusWords(status: string): string {
+  return CAPABILITY_STATUS_WORDS.get(status) ?? workerStatusWords(status);
 }
 
 // How a connection of the person's own account ended, as the page the authorization

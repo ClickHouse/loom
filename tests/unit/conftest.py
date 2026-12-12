@@ -1275,7 +1275,7 @@ def _provider_clients_left_as_found() -> Iterator[None]:
     embedder._cached = emb_before[0]
     embedder._secondary.clear()
     embedder._secondary.update(emb_before[1])
-    embed_cache._cache._store.clear()
+    embed_cache._cache.clear()
     embed_cache._INFLIGHT.clear()
     if left:
         pytest.fail(

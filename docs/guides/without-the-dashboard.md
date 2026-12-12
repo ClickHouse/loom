@@ -98,7 +98,7 @@ are on `agent.account` and `agent.deployment`.
 | Review queue (definitions)        | `memory.definitions.list`, `memory.definitions.disputes`; a definition's scope: `memory.get`, then `memory.set` with its `applies_to`; a correction: `knowledge.reports.submit` with the claim's key, version and content hash   | `agent.client.memory.definitions_list()`, `.definitions_disputes()`                                                                                      |
 | Review queue (allow both)         | `conflicts.resolve` with `decision=allow`, both definitions' ids and both content hashes                                                                                                                                         | `agent.client.conflicts.resolve(...)`                                                                                                                    |
 | Confirm a definition dispute      | `conflicts.resolve` with `decision=confirm`, both ids, both content hashes and a reason; `conflicts.allowlist_remove` with the two keys withdraws it                                                                             | `agent.client.conflicts.resolve(...)`, `agent.conflicts.allowlist_remove(...)`                                                                           |
-| Review queue (drafted answers)    | `curator.status`, `learnings.list`, `learnings.review approved_sha256=<hash>` ([drafted answers](../architecture/curator.md#drafted-answers))                                                                                    | `agent.learnings.list(...)`, `.review(..., approved_sha256=...)`, as a signed-in person                                                                  |
+| Review queue (drafted answers)    | `curator.status`, `learnings.list`, `learnings.review approved_sha256=<hash>`, then `knowledge.reports.update` for a draft that answers a report ([each call](#accept-a-drafted-answer-to-a-report))                             | `agent.learnings.list(...)`, `.review(..., approved_sha256=...)`, as a signed-in person; `agent.client.knowledge.reports_update(...)`                    |
 | Bulk change, protected rows       | `loom memory apply ... --out <file>`, then `loom memory apply --from <file> --apply` ([a reviewed bulk change](#apply-a-reviewed-bulk-change))                                                                                   | `agent.memory.apply(...)` as a preview, then with `rows=MemoryClient.rows_of(preview)` ([apply a reviewed bulk change](#apply-a-reviewed-bulk-change))   |
 | Copy rules                        | `memory.copy_rule.set`, `memory.copy_rule.list`, `memory.copy_rule.delete` ([copy rules](../features/namespaces-and-sharing.md#copy-rules), [every action](../features/namespaces-and-sharing.md#every-action-on-every-surface)) | `agent.client.memory.copy_rule_set(...)`, `.copy_rule_list(...)`, `.copy_rule_delete(...)`; TypeScript `client.memory.copyRuleSet(...)`                  |
 | Copy rule preview                 | `loom copy-rule run <id>`, or `memory.copy_rule.run` ([preview a rule](../features/namespaces-and-sharing.md#preview-a-rule), [every action](../features/namespaces-and-sharing.md#every-action-on-every-surface))               | `agent.client.memory.copy_rule_run(...)`; TypeScript `client.memory.copyRuleRun(...)`; `loom call memory.copy_rule.run rule_id=<id>`                     |
@@ -322,6 +322,8 @@ the reports they filed and adds evidence to them. A list answers at most `limit`
 $ loom call knowledge.reports.list states:='["open","taken","needs_evidence"]'
 $ loom call knowledge.reports.list assigned_to_me:=true
 $ loom call knowledge.reports.list filed_by_me:=true
+$ loom call knowledge.reports.list group_by:='["target"]'
+$ loom call knowledge.reports.list target_kind=memory target_key=<key> target_version=<revision>
 $ loom call knowledge.reports.get report_id=<id>
 $ loom call knowledge.reports.update report_id=<id> action=take
 $ loom call knowledge.reports.update report_id=<id> action=release
@@ -336,7 +338,10 @@ $ loom call memory.search query='…' --show-request-id
 $ loom call knowledge.reports.submit kind=missing problem='…' search:='{"request_id":"<id>","op":"memory.search","abstain_code":"<code>"}'
 ```
 
-In order: the open reports, the reports you took, the reports you filed, one report with
+In order: the open reports, the reports you took, the reports you filed, the revisions
+that reports are about with the reports, reporters and runs counted for each (at most
+`limit` rows, the one reported last first), the reports about one revision (the
+`target_version_text` of such a row, always beside its `target_key`), one report with
 its words, take it, release it, dismiss it, ask its reporter for evidence, reopen it, link
 a related report, add evidence as its reporter, resolve it with the published revision
 that corrected the target, and resolve a report with no target by naming the memory that
@@ -348,6 +353,24 @@ the `abstain_code` the answer carried
 ([the search a report names](../architecture/knowledge-reports.md#the-search-a-report-names)).
 The states, the actions and who reads what are in
 [knowledge reports](../architecture/knowledge-reports.md).
+
+## Accept a drafted answer to a report
+
+A person who administers the namespace accepts a [drafted answer](../architecture/curator.md#drafted-answers)
+by the hash `learnings.list` served for it. Accepting a draft that answers a
+missing-knowledge report leaves the report open; a second call resolves it with the
+accepted fact:
+
+```console
+$ loom call learnings.review candidate_id=<id> decision=promote approved_sha256=<hash>
+$ loom call knowledge.reports.update report_id=<report_id> action=resolve resolution_kind=memory resolution_key=<memory_key> resolution_agent=<agent>
+```
+
+`report_id` is in the first call's answer, and `memory_key` and `agent` are the ones
+`learnings.list` serves for the draft. The server reads the fact's revision, so the
+second call names none. It is refused with a `reason` when the fact is not served to the
+whole namespace as accepted, and the report then stays as it was
+([resolving a report with no target](../architecture/knowledge-reports.md#resolving-a-report-with-no-target)).
 
 ## What a namespace needs from a person
 
@@ -398,7 +421,8 @@ that is not met, with who can change it
 ([what the curator needs](../architecture/curator.md#what-the-curator-needs)). A
 namespace whose mode is `off` prints none, and what model opinions and a draftable
 question need is listed only in `assist` mode. There a questions line follows the last
-pass, with how many of the questions people keep asking a shared document could answer,
+pass, with how many of its questions (the questions people keep asking and the open
+missing-knowledge reports) a shared document could answer,
 how many the pass drafted an answer to and why not the others, and then a budget line:
 
 ```console
@@ -453,16 +477,19 @@ weekly reminder. It reads `off` when the namespace named none, and
 the namespace owns. Under it is the newest reminder, with its week and its status.
 
 A namespace in `assist` mode with drafted answers waiting for review also prints a
-`drafts` line and one line per draft: its key, whether its question is still kept and
-the quote check's verdict, with the reason of one that is not `found`:
+`drafts` line and one line per draft: its key, whether its question is still kept, or
+the id of the missing-knowledge report it answers, and the quote check's verdict, with
+the reason of one that is not `found`:
 
 ```console
-drafts: 2 of 20 waiting for review
+drafts: 3 of 20 waiting for review
   curator/gap/3f9a1c0b7d2e: question current, evidence found
   curator/gap/a81b22c94f10: question expired, evidence unchecked (superseded)
+  curator/report/7c1d0a9e44b2: report 0d4c6f0e5b7a4c1e9a3f2b8d6e1c7a90, evidence found
 ```
 
-No question, drafted answer or passage is printed. `--json` prints the
+No question, report text, drafted answer or passage is printed. `knowledge.reports.get`
+reads the report a draft answers. `--json` prints the
 [`drafts` section](../architecture/curator.md#drafts), with each draft's question and
 the passage around its quotes, and `learnings.list` serves the drafted answer and its
 hash. To decide a draft, pass that hash to `learnings.review` as `approved_sha256`,
@@ -525,9 +552,12 @@ request curq-1799999940: done, 2 of 2 answered, $0.0026
 `loom curator mode` sets whether the curator's scheduled pass reads a namespace you
 administer: `off`, `findings`, under which the pass reports what `loom curator status`
 reports and calls no model, or `assist`, under which it also asks a model whether each
-pending proposal fits the namespace's guide. In `assist` mode the curator sends content
-of this namespace to the deployment's model provider: the guide and the text of each
-pending proposal of its shared scope that is not marked `high`
+pending proposal fits the namespace's guide and drafts an answer to a question people
+keep asking, or to an open missing-knowledge report, from a shared document. In `assist`
+mode the curator sends content of this namespace to the deployment's model provider:
+the guide, the text of each pending proposal of its shared scope that is not marked
+`high`, the questions people keep asking, the text of open missing-knowledge reports,
+cut to 600 characters, and the passages of its shared documents that answer them
 ([a model's opinion on a proposal](../features/memory/writing.md#a-models-opinion-on-a-proposal)).
 The command reads the namespace, prints the row it would send and sends nothing until
 you add `--apply`:
@@ -585,7 +615,7 @@ review: 2 waiting, settled by writer (stewardship.review)
 proposal: 3 waiting, settled by writer (memory.proposal_decide)
   The row was written as a proposal and waits for a person to accept or reject it. An admin of the namespace decides it; in a namespace that is its writer's own, the writer keeps or drops a session memory it wrote. Its served count holds the reads of every live copy of its key; 0 means no read returned the key, and a read returns a proposal only when it asks for proposals.
 curator_draft: 2 waiting, settled by admin (learnings.review)
-  The curator drafted an answer to a repeated question from a shared document. It is a candidate, not a fact, and no reader is served it until an admin accepts or rejects it.
+  The curator drafted an answer to a repeated question or to a missing-knowledge report from a shared document. It is a candidate, not a fact, and no reader is served it until an admin accepts or rejects it.
 skill_draft: 1 waiting, settled by admin (skill.decide)
   A saved revision of one of the namespace's skills is a draft: no reader is served it until an admin publishes it or sends it back.
 correction: 1 waiting, settled by admin (knowledge.corrections.apply)

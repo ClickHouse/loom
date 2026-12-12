@@ -22,6 +22,7 @@ def _no_plugin_home(tmp_path_factory, monkeypatch: pytest.MonkeyPatch):
 
     home = tmp_path_factory.mktemp("home")
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     return home
 
 
@@ -1946,3 +1947,26 @@ def test_install_claude_code_with_the_flag_asks_nothing(
     assert '--config "record_sessions=true"' in capsys.readouterr().out
     off = p.parse_args(["--client", "codex", "--token", "T", "--no-record-sessions"])
     assert off.record_sessions is False
+
+
+def test_claude_config_dir_holds_the_capture_env_and_the_plugin_record(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """With CLAUDE_CONFIG_DIR set, Claude Code reads settings.json and the
+    plugin record there, not in ~/.claude."""
+    from pathlib import Path
+
+    home, config = tmp_path / "home", tmp_path / "config"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
+    assert cli._install_claude_code_capture("https://h", "T", dry_run=False)
+    assert json.loads((config / "settings.json").read_text())["env"]["LOOM_API_KEY"] == "T"
+    assert not (home / ".claude").exists()
+    assert not cli._plugin_mounts_the_server(force=False)
+    install = [{"scope": "user", "installPath": str(tmp_path / "p")}]
+    (config / "plugins").mkdir()
+    (config / "plugins" / "installed_plugins.json").write_text(
+        json.dumps({"version": 2, "plugins": {"clickhouse-loom@loom": install}})
+    )
+    assert cli._plugin_mounts_the_server(force=False)

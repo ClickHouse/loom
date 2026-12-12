@@ -519,6 +519,7 @@ _WORKERS: tuple[_Worker, ...] = (
         "entity_extract_enabled",
         "entity_extract_interval_seconds",
         idle_interval="entity_extract_idle_interval_seconds",
+        max_pass_setting="entity_extract_max_pass_seconds",
     ),
     _Worker(
         "memory_code_links",
