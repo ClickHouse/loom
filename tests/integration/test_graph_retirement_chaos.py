@@ -7,7 +7,8 @@ to the tombstone's insert while the case kills the server or stops waiting for i
 Every case states its facts about one subject in its own org and expects no read to
 serve a fact whose only row is deleted: `facts.list`, `facts.related`, a walk over pairs
 and a walk over relations. The last case is the load test: 100 rows set, revised and
-deleted by 20 writers while 20 readers list and walk."""
+deleted by 20 writers, with a list and a walk of the writer's subject begun after
+every write that answered."""
 
 from __future__ import annotations
 
@@ -45,7 +46,7 @@ NS, AGENT = "retire-chaos", "bot"
 MEMORY_INSERT = b"INSERT INTO loom.memory ("
 # How long the proxy holds an answer: longer than any case waits on it, seconds.
 HOLD_S = 120.0
-# The load test: each writer's rows are one subject's, and one reader reads that subject.
+# The load test: each writer's rows are one subject's, read after each of its writes answers.
 # A row is deleted by a call of its own, so the rows a writer has set the test's run time.
 WRITERS, ROWS_EACH = 20, 5
 # How long the load test sends an op again to a process that answers it is busy, seconds.
@@ -468,12 +469,19 @@ async def test_no_read_serves_a_deleted_rows_fact_while_twenty_writers_set_revis
     from server.memory.app import after_write
 
     retired: set[str] = set()  # the things whose row was revised away or deleted
-    writing = set(range(WRITERS))
-    # Set when a write of the writer answered: its reader reads once after each.
-    answered = [asyncio.Event() for _ in range(WRITERS)]
+    # One read for each write that answered, begun at the answer: its writer does not
+    # wait for it, so it runs beside that writer's next writes.
+    reads: list[asyncio.Task[set[str]]] = []
 
     def things(writer: int, kind: str) -> list[str]:
         return [f"{kind}{writer:02d}n{row:02d}" for row in range(ROWS_EACH)]
+
+    async def read(subject: str, gone: set[str]) -> set[str]:
+        """The things of `gone`, each retired before this read began, that a list or a
+        walk of `subject` serves."""
+        relations, _ = await _taken(lambda: listed(org, NS, subject=subject))
+        walk, _ = await _taken(lambda: walked(org, NS, subject, top_k_per_hop=100))
+        return gone & ({thing for _, _, thing in relations} | set(walk))
 
     async def write(writer: int) -> None:
         subject = f"writer{writer:02d}"
@@ -482,54 +490,30 @@ async def test_no_read_serves_a_deleted_rows_fact_while_twenty_writers_set_revis
         # Every other writer's batches go through the suite's server.
         send = server if writer % 2 else here
         batch = {**_scope(org), "agent": f"writer-{writer:02d}"}
-        try:
-            for verb, named in (("files", spokes), ("reads", digests)):
-                entries = [
-                    _entry(key, subject, verb, thing)
-                    for key, thing in zip(keys, named, strict=True)
-                ]
-                body = {**batch, "entries": entries}
-                await _taken(partial(send, "memory.bulk_set", body))
-                if named is digests:
-                    retired.update(spokes)  # the revision answered: no row states them
-                answered[writer].set()
-            for row, key in enumerate(keys):
-                # One delete of each writer goes through the suite's server.
-                delete = server if row == 0 else here
-                body = {**batch, "memory_key": key}
-                out, refused = await _taken(partial(delete, "memory.delete", body))
-                # A delete refused after its tombstone finds no row when it is sent again.
-                assert out["tombstoned"] or (refused and not out["found"]), key
-                retired.add(digests[row])
-                answered[writer].set()
-        finally:
-            writing.discard(writer)
-            answered[writer].set()
+        for verb, named in (("files", spokes), ("reads", digests)):
+            entries = [
+                _entry(key, subject, verb, thing) for key, thing in zip(keys, named, strict=True)
+            ]
+            body = {**batch, "entries": entries}
+            await _taken(partial(send, "memory.bulk_set", body))
+            if named is digests:
+                retired.update(spokes)  # the revision answered: no row states them
+            reads.append(asyncio.create_task(read(subject, set(retired))))
+        for row, key in enumerate(keys):
+            # One delete of each writer goes through the suite's server.
+            delete = server if row == 0 else here
+            body = {**batch, "memory_key": key}
+            out, refused = await _taken(partial(delete, "memory.delete", body))
+            # A delete refused after its tombstone finds no row when it is sent again.
+            assert out["tombstoned"] or (refused and not out["found"]), key
+            retired.add(digests[row])
+            reads.append(asyncio.create_task(read(subject, set(retired))))
 
-    async def read(reader: int) -> tuple[set[str], int]:
-        """The retired things this reader was served, each retired before the read
-        began, and its reads: one after each answered write of its writer."""
-        subject, stale, reads = f"writer{reader:02d}", set[str](), 0
-        while True:
-            await answered[reader].wait()
-            answered[reader].clear()
-            last = reader not in writing
-            gone = set(retired)
-            relations, _ = await _taken(lambda: listed(org, NS, subject=subject))
-            walk, _ = await _taken(lambda: walked(org, NS, subject, top_k_per_hop=100))
-            stale |= gone & ({thing for _, _, thing in relations} | set(walk))
-            reads += 1
-            if last:
-                return stale, reads
-
-    results = await asyncio.gather(
-        *(write(writer) for writer in range(WRITERS)),
-        *(read(reader) for reader in range(WRITERS)),
-    )
+    await asyncio.gather(*(write(writer) for writer in range(WRITERS)))
+    stale = await asyncio.gather(*reads)
     await after_write.drain()
-    read_by = [result for result in results if result is not None]
-    assert set().union(*(stale for stale, _ in read_by)) == set()
-    assert all(reads for _, reads in read_by)
+    assert set().union(*stale) == set()
+    assert len(stale) == WRITERS * (2 + ROWS_EACH)  # the writes that answered
     assert len(retired) == 2 * WRITERS * ROWS_EACH
 
     whole = await here("facts.list", {"org": org, "namespace": NS, "limit": 100})
