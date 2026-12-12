@@ -1,6 +1,6 @@
-"""bench/cost_per_million.py: the cost tables in docs/benchmarks/results.md are the ones
-the script prints for the committed runs and prices, and each price moves the lines it
-prices and the total."""
+"""bench/cost_per_million.py: the cost tables in docs/benchmarks/results.md, and the
+sentences that state their inputs, are the ones the script prints for the committed runs
+and prices, and each input moves the lines it prices and no other."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from bench.cost_per_million import MODELS, PRICES, SCALE, bill, render
+from bench.cost_per_million import MODELS, PRICES, SCALE, Line, _usd, bill, render
 from server.observability import cost_accumulator
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -41,28 +41,40 @@ def _tables(text: str) -> list[list[tuple[str, ...]]]:
     return tables
 
 
-def _by_name(lines: list[Any]) -> dict[str, Any]:
+def _by_name(lines: list[Line]) -> dict[str, Line]:
     return {line.name: line for line in lines}
 
 
-def test_the_page_holds_the_tables_the_script_prints() -> None:
-    printed = _tables(render(*_committed()))
-    assert len(printed) == 2
-    page = _tables(PAGE.read_text(encoding="utf-8"))
-    for table in printed:
-        assert table in page, f"{table[0]}: print it with bench/cost_per_million.py"
+def _flat(text: str) -> str:
+    return " ".join(text.split())
 
 
-def test_a_dearer_clickhouse_raises_its_compute_lines_and_the_total() -> None:
+def test_the_page_holds_what_the_script_prints() -> None:
+    printed = render(*_committed())
+    page = PAGE.read_text(encoding="utf-8")
+    tables = _tables(printed)
+    assert len(tables) == 2
+    for table in tables:
+        assert table in _tables(page), f"{table[0]}: print it with bench/cost_per_million.py"
+    sentences = [block for block in printed.split("\n\n") if not block.startswith("|")]
+    assert len(sentences) == 2
+    for sentence in sentences:
+        assert _flat(sentence) in _flat(page), f"{sentence}: print it with the script"
+
+
+def test_a_dearer_clickhouse_raises_each_compute_line_by_its_price_and_no_other_line() -> None:
     scale, costs, models = _committed()
     dearer = copy.deepcopy(costs)
     dearer["prices"]["clickhouse_unit_hour_usd"] *= 1.5
     before, after = _by_name(bill(scale, costs, models)), _by_name(bill(scale, dearer, models))
-    assert after["ClickHouse, searches"].low == pytest.approx(
-        1.5 * before["ClickHouse, searches"].low
-    )
-    assert after["Postgres"] == before["Postgres"]
-    assert sum(line.high for line in after.values()) > sum(line.high for line in before.values())
+    compute = [name for name in before if name.startswith("ClickHouse, ")]
+    assert len(compute) == 8
+    for name in compute:
+        assert after[name].low == pytest.approx(1.5 * before[name].low), name
+        assert after[name].high == pytest.approx(1.5 * before[name].high), name
+    assert [after[name] for name in before if name not in compute] == [
+        before[name] for name in before if name not in compute
+    ]
 
 
 def test_a_dearer_postgres_raises_only_the_postgres_line() -> None:
@@ -98,3 +110,37 @@ def test_a_dearer_search_needs_less_headroom_above_its_larger_peak() -> None:
     assert after["ClickHouse, searches"].low > before["ClickHouse, searches"].low
     headroom = "ClickHouse, headroom for scan slots"
     assert after[headroom].low < before[headroom].low
+
+
+def test_a_lower_fill_raises_only_the_lines_a_cell_pays_whatever_its_traffic() -> None:
+    scale, costs, models = _committed()
+    emptier = copy.deepcopy(costs)
+    low_fill, high_fill = costs["cell"]["fill"]
+    emptier["cell"]["fill"] = [low_fill, high_fill / 2]
+    before, after = _by_name(bill(scale, costs, models)), _by_name(bill(scale, emptier, models))
+    raised = {name for name in before if after[name].high > before[name].high}
+    assert raised == {
+        "ClickHouse, publication passes",
+        "ClickHouse, headroom for scan slots",
+        "Postgres",
+        "Loom workers",
+        "Loom volumes",
+    }
+    assert all(after[name].low == before[name].low for name in before)
+    assert all(after[name].high == before[name].high for name in before if name not in raised)
+
+
+@pytest.mark.parametrize(
+    ("dollars", "printed"),
+    [(0, "$0"), (0.224, "$0.22"), (0.996, "$1.0"), (9.96, "$10"), (73.4, "$73"), (1761, "$1,800")],
+)
+def test_a_unit_cost_prints_two_significant_figures(dollars: float, printed: str) -> None:
+    assert _usd(dollars) == printed
+
+
+def test_an_op_with_no_clickhouse_cpu_prints_a_zero_cost() -> None:
+    scale, costs, models = _committed()
+    free = copy.deepcopy(scale)
+    get = free["runs"]["cost_20k_postgres"]["ops"]["memory.get"]["clickhouse"]
+    get["clickhouse_cpu_ms_per_call"] = 0.0
+    assert "| `memory.get` | 0 to 16 | $0 to $0.68 | $0 to $4.1 |" in render(free, costs, models)
