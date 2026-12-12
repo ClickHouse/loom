@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 import httpx
 import pytest
 
+from server.memory.domain.entity_sentinels import PARSE_FAILED_SENTINEL
 from tests.integration._authority_reports import (
     ANSWER_WITHIN_S,
     REPORTS,
@@ -4453,6 +4454,62 @@ async def test_the_entity_pass_follows_the_text_it_read(
         assert head["lock_mode"] == "no_delete" and int(head["version"]) > int(read["version"])
     else:
         assert written["memory"] == 0 and "vault" not in (head.get("entities") or [])
+
+
+@pytest.mark.parametrize(
+    ("tagged", "kept"), [(["vault"], ["vault"]), ([PARSE_FAILED_SENTINEL], [])]
+)
+async def test_a_set_of_the_same_text_carries_the_heads_entities_but_not_a_parse_failure(
+    call: Any, pg_conn: Any, org: str, tagged: list[str], kept: list[str]
+) -> None:
+    """A set that repeats the head's text with no entities takes the head's, read from the
+    authority's head, so the entity pass does not send the same text to its model again. It
+    does not carry the parse-failure mark, which leaves the row to the entity pass to try
+    again, and a set of other text takes none."""
+    from server.core import pg
+    from server.core.ch import get_client
+    from server.memory.store import entities
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    assert (await call("memory.set", _set(ns, "k", "a fact to tag"))).status_code == 200
+    read = await _head_row(pg_conn, org, ns, "k")
+    ch = get_client()
+    await ch.connect()
+    try:
+        written = await entities.apply_entities_batch([_entity_item(org, ns, read, tagged)])
+    finally:
+        await ch.disconnect()
+        await pg.close_pool()
+    assert written["memory"] == 1
+    first = await _head_row(pg_conn, org, ns, "k")
+    assert first["entities"] == tagged
+
+    again = await call("memory.set", _set(ns, "k", "a fact to tag", tags=["kept"]))
+    assert again.status_code == 200, again.text
+    head = await _head_row(pg_conn, org, ns, "k")
+    assert int(head["version"]) > int(first["version"]) and "kept" in head["tags"]
+    assert head["content_sha256"] == first["content_sha256"]
+    assert head["entities"] == kept
+
+    assert (await call("memory.set", _set(ns, "k", "another fact"))).status_code == 200
+    assert (await _head_row(pg_conn, org, ns, "k"))["entities"] == []
+
+
+async def test_a_high_set_of_a_high_rows_text_keeps_its_entities(
+    call: Any, pg_conn: Any, org: str
+) -> None:
+    """A 'high' set of a 'high' row's text that sends no entities keeps them, read from the
+    authority's head."""
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    high = {"sensitivity": "high"}
+    first = await call("memory.set", _set(ns, "k", "the vault code", entities=["Vault"], **high))
+    assert first.status_code == 200, first.text
+
+    again = await call("memory.set", _set(ns, "k", "the vault code", tags=["kept"], **high))
+    assert again.status_code == 200, again.text
+    head = await _head_row(pg_conn, org, ns, "k")
+    assert int(head["version"]) == again.json()["version"] and "kept" in head["tags"]
+    assert (head["sensitivity"], head["entities"]) == ("high", ["vault"])
 
 
 async def test_the_entity_pass_lands_the_keys_that_did_not_move(

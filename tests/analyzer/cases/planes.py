@@ -1160,6 +1160,9 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
     await EQ.drop_expiring(ch=ch, org_filter=ORG if f else None, namespace_filter=NS if f else None)
     await EC.community_assignment(ch, org=ORG, namespaces=[NS, "n2"], entities=["nate", "sam"])
     await EC.fetch_communities(ch, org=ORG, namespace=NS)
+    # a tested namespace whose read found no pair: the probe, then the removal
+    await EC.has_pass(ch, ORG, NS)
+    await EC.retire_passes(ch, ORG, NS)
     await ER.lookup_canonical_entities(ch, org=ORG, namespaces=[NS], entity_texts=["Nate"])
     await ER.resolve_entities_for_write(ch, org=ORG, namespace=NS, entity_texts=["Nate"])
     await DC.neighbours(
@@ -1905,6 +1908,45 @@ async def _facts_relation_support(ch: RecordingCH, c: dict[str, Any]) -> None:
             await ch.query_all(walked, params={**at, **hop})
 
 
+async def _graph_readers_support(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The readers of the graph beside the `facts` operations in a namespace the relink
+    pass has gone past: the expansion hop of a search now and at the query's date, its
+    triple match, the entities a summary and an outline verify, the pairs of the
+    communities pass, the export and the memories a backlink lists."""
+    from server.memory.store import graph_reads
+
+    params = {"org": ORG, "ns": NS}
+    hop = {
+        "org": ORG,
+        "ns_scope": [NS],
+        "tested": [NS],
+        "seeds": ["alice"],
+        "exclude": ["alice"],
+        "min_co": 1,
+        "lim": 20,
+    }
+    for past in (False, True):
+        expansion = graph_reads.expansion_hop_sql("", supported=True, past=past)
+        await ch.query_all(expansion, params={**hop, "qd": "2026-01-01" if past else ""})
+    stated = ["relation IN {rels0:Array(String)}", "subject = {sub0:String}"]
+    match = graph_reads.triple_match_sql([stated], max_keys=50, supported=True)
+    await ch.query_all(match, params={**params, "rels0": ["works_at"], "sub0": "alice"})
+    walked = {"frontier": ["alice"], "visited": [], "top_k_per_hop": 1, "min_co": 1}
+    for named in graph_reads.named_statements():
+        await ch.query_all(named, params={**params, **walked})
+    pairs = graph_reads.community_pairs_sql(supported=True)
+    await ch.query_all(pairs, params={**params, "min_co": 1, "lim": 100})
+    # the count of the pairs that read held, asked when it returns no row
+    counted = graph_reads.community_pairs_sql(counted=True)
+    await ch.query_all(counted, params={**params, "min_co": 1, "lim": 100})
+    await ch.query_all(graph_reads.export_pairs_sql(live_only=True, supported=True), params=params)
+    await ch.query_all(
+        graph_reads.export_relations_sql(live_only=True, supported=True), params=params
+    )
+    sharing = graph_reads.sharing_memories_sql(supported=True)
+    await ch.query_all(sharing, params={**params, "k": "k1", "lim": 20})
+
+
 async def _live_triple_holders(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The row links of a triple joined to the live rows they name, each with the
     sort key a link carried to the row's current value is written with."""
@@ -2596,6 +2638,14 @@ def cases() -> list[Case]:
             "facts_relation_support",
             "server.memory.store.fact_relations",
             _facts_relation_support,
+            {},
+        )
+    )
+    out.append(
+        Case(
+            "graph_readers_support",
+            "server.memory.store.graph_reads",
+            _graph_readers_support,
             {},
         )
     )
