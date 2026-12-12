@@ -907,8 +907,8 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.org_model_calls": "whether an org's data may go to a model, and who said so; no memory.",
     "loom.org_retention": "an org's default retention in days, and who set it; no memory.",
     "loom.org_directory": (
-        "with no router, each org's row: display name, origin, version and its owner claim's "
-        "hash and times; no memory, no subject or email."
+        "with no router, each org's row: display name, origin, version, state, when it was "
+        "suspended, and its owner claim's hash and times; no memory, no subject or email."
     ),
     "loom.org_usage": (
         "with no router under the ClickHouse authority, each org's counts of live memories "

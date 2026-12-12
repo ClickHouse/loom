@@ -700,15 +700,20 @@ def _no_repo_job_sandbox() -> Iterator[None]:
 def org_registry_unread(monkeypatch: pytest.MonkeyPatch) -> None:
     """Unit tests start as a CLI does: the process holds no org registry map and reads the
     one row it needs, here an empty registry that is not required, as a cell has before
-    anything writes `loom.orgs`. The registry's own tests set its state themselves."""
+    anything writes `loom.orgs`; with no router, the deployment's own directory suspends
+    no org. The registry's own tests set its state themselves."""
     from server.core import cell, org_registry
 
     async def _no_row(org: str) -> org_registry.RegistryAnswer:
         return org_registry.RegistryAnswer(None, required=False)
 
+    async def _none_suspended() -> dict[str, str]:
+        return {}
+
     org_registry._reset_for_tests()
     cell._reset_for_tests()
     monkeypatch.setattr(org_registry, "_read_row", _no_row)
+    monkeypatch.setattr(org_registry._local, "_read", _none_suspended)
 
 
 @pytest.fixture(autouse=True)
@@ -738,6 +743,17 @@ def _tier_health_unheld() -> Iterator[None]:
     tier_health.reset_for_tests()
     yield
     tier_health.reset_for_tests()
+
+
+@pytest.fixture(autouse=True)
+def _no_coverage_gaps_read() -> Iterator[None]:
+    """Each test starts as a process that has not read the out-of-date coverage gaps, so
+    a refresh one test ran never adds problems to the next test's list."""
+    from server.memory.app import event_coverage_gaps
+
+    event_coverage_gaps.reset_for_tests()
+    yield
+    event_coverage_gaps.reset_for_tests()
 
 
 @pytest.fixture(autouse=True)
@@ -1004,11 +1020,12 @@ def _no_overtaken_check(request: pytest.FixtureRequest) -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 def _no_relink_cursor(request: pytest.FixtureRequest) -> Iterator[None]:
-    """A walk or a path over pairs reads the relink worker's cursor to learn whether
-    a sweep that keys links has gone past its namespace (`server/memory/app/graph_support.py`),
-    and fails when the read does. The unit fakes hold no status row, so here no sweep
-    has gone past any namespace and the read follows every open pair, unless a test is
-    marked `relink_cursor` and answers the read."""
+    """A graph read (`facts.list`, `facts.related`, a walk, a path over pairs) reads the
+    relink worker's cursor to learn whether a sweep that keys links has gone past its
+    namespace (`server/memory/app/graph_support.py`), and fails when the read does. The
+    unit fakes hold no status row, so here no sweep has gone past any namespace and the
+    read serves every open pair and relation, unless a test is marked `relink_cursor`
+    and answers the read."""
     from server.memory.app import graph_support
 
     if request.node.get_closest_marker("relink_cursor"):

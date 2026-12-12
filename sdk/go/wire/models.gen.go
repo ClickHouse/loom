@@ -1788,6 +1788,7 @@ type CodeIndexStatusOutput struct {
 	ChunksTotal        *int64                        `json:"chunks_total,omitempty"`
 	ChunksEmbedded     *int64                        `json:"chunks_embedded,omitempty"`
 	EmbeddingCoverage  *float64                      `json:"embedding_coverage,omitempty"`
+	EventCoverage      Optional[EventCoverage]       `json:"event_coverage,omitempty"`
 }
 
 // CodeLanguageCoverage is a model used by Loom operations.
@@ -5176,6 +5177,18 @@ type ErasureStepResult struct {
 	Step         string  `json:"step"`
 	RowsAffected int64   `json:"rows_affected"`
 	Notes        *string `json:"notes,omitempty"`
+}
+
+// EventCoverage is a model used by Loom operations.
+type EventCoverage struct {
+	Repo    string  `json:"repo"`
+	RepoTag string  `json:"repo_tag"`
+	State   string  `json:"state"`
+	Cause   *string `json:"cause,omitempty"`
+	Reason  *string `json:"reason,omitempty"`
+	Setting *string `json:"setting,omitempty"`
+	Action  *string `json:"action,omitempty"`
+	Line    *string `json:"line,omitempty"`
 }
 
 // EvidenceChunk is a model used by Loom operations.
@@ -13072,18 +13085,19 @@ type OpsProjectionFailuresRetryOutput = ProjectionFailureRetryOutput
 
 // Org is a model used by Loom operations.
 type Org struct {
-	Name                string  `json:"name"`
-	State               string  `json:"state"`
-	DisplayName         string  `json:"display_name"`
-	LegacyName          bool    `json:"legacy_name"`
-	Origin              string  `json:"origin"`
-	Cell                string  `json:"cell"`
-	Version             int64   `json:"version"`
-	CreatedAt           string  `json:"created_at"`
-	UpdatedAt           string  `json:"updated_at"`
-	OwnerClaimVersion   int64   `json:"owner_claim_version"`
-	OwnerClaimExpiresAt *string `json:"owner_claim_expires_at"`
-	ClaimedAt           *string `json:"claimed_at"`
+	Name                string           `json:"name"`
+	State               string           `json:"state"`
+	DisplayName         string           `json:"display_name"`
+	LegacyName          bool             `json:"legacy_name"`
+	Origin              string           `json:"origin"`
+	Cell                string           `json:"cell"`
+	Version             int64            `json:"version"`
+	CreatedAt           string           `json:"created_at"`
+	UpdatedAt           string           `json:"updated_at"`
+	OwnerClaimVersion   int64            `json:"owner_claim_version"`
+	OwnerClaimExpiresAt *string          `json:"owner_claim_expires_at"`
+	ClaimedAt           *string          `json:"claimed_at"`
+	SuspendedAt         Optional[string] `json:"suspended_at,omitempty"`
 }
 
 // OrgClaimed is a model used by Loom operations.
@@ -13104,6 +13118,7 @@ type OrgClaimed struct {
 	OwnerClaimVersion   int64              `json:"owner_claim_version"`
 	OwnerClaimExpiresAt *string            `json:"owner_claim_expires_at"`
 	ClaimedAt           *string            `json:"claimed_at"`
+	SuspendedAt         Optional[string]   `json:"suspended_at,omitempty"`
 	OwnerClaim          string             `json:"owner_claim"`
 	ClaimURL            string             `json:"claim_url"`
 }
@@ -13143,6 +13158,7 @@ type OrgHTTPResponse struct {
 	OwnerClaimVersion   int64              `json:"owner_claim_version"`
 	OwnerClaimExpiresAt *string            `json:"owner_claim_expires_at"`
 	ClaimedAt           *string            `json:"claimed_at"`
+	SuspendedAt         Optional[string]   `json:"suspended_at,omitempty"`
 }
 
 // OrgListInput is the request to org.list.
@@ -13229,6 +13245,7 @@ type OrgUpdateInput struct {
 	Version           int64            `json:"version"`
 	DisplayName       Optional[string] `json:"display_name,omitempty"`
 	ReissueOwnerClaim *bool            `json:"reissue_owner_claim,omitempty"`
+	State             Optional[string] `json:"state,omitempty"`
 	RemoveOrgAdmin    *string          `json:"remove_org_admin,omitempty"`
 }
 
