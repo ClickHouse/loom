@@ -93,8 +93,16 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
    snapshots. The storage commit checks the locked current head before activating it or
    clearing that bit. Only `memory.proposal_decide` can grant a permit for the exact
    source and destination revisions, after an independent authenticated human
-   administrator supplies the hash of the content reviewed. Linked subjects count as
+   administrator supplies the hash of the content reviewed, or, in a namespace that is
+   the caller's own, after the writer of a session memory (an `extracted` proposal of
+   one of its sessions) supplies the hash of its own text. Linked subjects count as
    the same reviewer. Unknown proposer identity and failed alias reads refuse approval.
+   The writer's keep attests nothing (no `verified_by`): it is the writer adopting what
+   its own session said, where no second person is served from the namespace, so a
+   second reviewer would add no check; a read that keeps only verified memories still
+   leaves the row out. A writer decides no other row, and in a namespace that is not
+   its own it decides nothing; an own read that fails is not own
+   ([who decides a proposal](security.md#who-decides-a-proposal)).
    Automatic grading can reject or mark a proposal ready, but never accepts one.
    The storage commit admits its rows through one function
    (`server/memory/domain/admission.py::admit`), in a fixed order: the pending-content

@@ -10569,6 +10569,7 @@ type MemoryProposal struct {
 	Source         Optional[ProposalSource]        `json:"source,omitempty"`
 	SameTextKeys   *[]string                       `json:"same_text_keys,omitempty"`
 	SameTextTotal  *int64                          `json:"same_text_total,omitempty"`
+	KeptTags       *[]string                       `json:"kept_tags,omitempty"`
 }
 
 // MemoryProposalDecideInput is the request to memory.proposal_decide.
@@ -10614,6 +10615,7 @@ type MemoryProposalsInput struct {
 	Order      *string   `json:"order,omitempty"`
 	Cursor     *string   `json:"cursor,omitempty"`
 	CountOnly  *bool     `json:"count_only,omitempty"`
+	Mine       *bool     `json:"mine,omitempty"`
 }
 
 // MemoryProposalsOutput is the response from memory.proposals.
