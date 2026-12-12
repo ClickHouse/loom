@@ -37,7 +37,7 @@ from collections.abc import Iterator
 
 from server.code.domain.contracts import HOLE, HTTP_CALL, METHODS, call_names
 from server.code.domain.extract.lang_sql_model import Facet
-from server.code.domain.extract.package_keys import TsImport
+from server.code.domain.extract.package_keys import TS_ASSIGNED, TS_ID, TsImport
 from server.code.domain.extract.text_lines import line_at
 
 _MAX_ARGS = 1000  # not a setting: how far a call's arguments are read
@@ -48,11 +48,10 @@ _METHOD_KW_RE = re.compile(r"""\bmethod\s*:\s*['"`]([A-Za-z]+)['"`]""")
 _URL_KW_RE = re.compile(r"\burl\s*:\s*")
 _STR_RE = re.compile(r"""^(['"`])(.*)\1$""", re.S)
 
-_TS_ID = r"[A-Za-z_$][\w$]*"
 _TS_OPENER_RE = re.compile(
     r"(?<![\w$.])(?:(?:window|globalThis)\.)?(fetch|\$fetch|ofetch|useFetch)\s*\("
     r"|(?<![\w$.])(axios)\s*\("
-    rf"|(?<![\w$.])((?:this\.)?{_TS_ID})\s*\.\s*"
+    rf"|(?<![\w$.])((?:this\.)?{TS_ID})\s*\.\s*"
     r"(get|post|put|patch|delete|head|options|request|GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)"
     r"\s*(?:<[^<>()\n]*>\s*)?\("
 )
@@ -73,11 +72,9 @@ _TS_NAMED_CLIENTS = frozenset({"api", "client", "apiClient", "request"})
 _TS_SERVERS = frozenset(
     {"app", "router", "routers", "server", "fastify", "instance", "route", "routes"}
 )
-# the type annotation is bounded so that a line of `a: a: a: …` costs linear time
 _TS_FACTORY_RE = re.compile(
-    rf"(?<![\w$.])((?:this\.)?{_TS_ID})(?:\s*:[^=;\n]{{1,120}})?\s*=\s*(?:await\s+)?"
-    r"(?:axios\.create|ky\.create|ky\.extend|got\.extend|createClient|new\s+HttpClient|wretch)"
-    r"\s*(?:<[^<>()\n]*>\s*)?\("
+    rf"{TS_ASSIGNED}(?:axios\.create|ky\.create|ky\.extend|got\.extend|createClient"
+    r"|new\s+HttpClient|wretch)\s*(?:<[^<>()\n]*>\s*)?\("
 )
 _TS_SERVER_RE = re.compile(
     r"\bexpress\s*\(|\bRouter\s*\(|\bfastify\s*\(|\bnew\s+Hono\s*\(|\bnew\s+Koa\s*\("

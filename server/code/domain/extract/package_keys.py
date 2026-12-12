@@ -10,10 +10,10 @@
   first use for a namespace or module alias. Relative imports, Node builtins, the Python
   standard library and the Go standard library are skipped.
 
-The import scanners (`ts_import_bindings`, `py_import_bindings`, `go_import_bindings`)
-and `member_uses` are shared with `idl_keys.py` and `http_calls.py`, which read the same
-imports; `contract_facets.py` runs each scanner once per file and finds the text's
-newlines once for all of them.
+The import scanners (`ts_import_bindings`, `py_import_bindings`, `go_import_bindings`),
+`member_uses` and the TypeScript patterns `TS_ID` and `TS_ASSIGNED` are shared with
+`idl_keys.py` and `http_calls.py`, which read the same imports; `contract_facets.py`
+runs each scanner once per file and finds the text's newlines once for all of them.
 
 Pure: regexes over the text.
 """
@@ -84,19 +84,22 @@ NODE_BUILTINS: frozenset[str] = frozenset(
     }
 )
 
-_TS_ID = r"[A-Za-z_$][\w$]*"
+TS_ID = r"[A-Za-z_$][\w$]*"
+# A variable or `this.` field assigned (group 1), its type annotation bounded so that a
+# line of `a: a: a: …` costs linear time
+TS_ASSIGNED = rf"(?<![\w$.])((?:this\.)?{TS_ID})(?:\s*:[^=;\n]{{1,120}})?\s*=\s*(?:await\s+)?"
 # One whitespace run between two tokens is matched by one quantifier, so a run of spaces
 # after `import` costs linear time.
 _TS_IMPORT_RE = re.compile(
-    rf"\bimport\s+(?:type\s+)?(?:(?P<default>{_TS_ID})"
-    rf"(?:\s*,\s*(?:\{{(?P<named>[^{{}}]*)\}}|\*\s*as\s+(?P<ns>{_TS_ID})))?"
-    rf"|\{{(?P<only_named>[^{{}}]*)\}}|\*\s*as\s+(?P<only_ns>{_TS_ID}))"
+    rf"\bimport\s+(?:type\s+)?(?:(?P<default>{TS_ID})"
+    rf"(?:\s*,\s*(?:\{{(?P<named>[^{{}}]*)\}}|\*\s*as\s+(?P<ns>{TS_ID})))?"
+    rf"|\{{(?P<only_named>[^{{}}]*)\}}|\*\s*as\s+(?P<only_ns>{TS_ID}))"
     r"""\s*from\s*['"](?P<spec>[^'"\n]+)['"]"""
-    rf"|\b(?:const|let|var)\s+(?:\{{(?P<req_named>[^{{}}]*)\}}|(?P<req_ns>{_TS_ID}))"
+    rf"|\b(?:const|let|var)\s+(?:\{{(?P<req_named>[^{{}}]*)\}}|(?P<req_ns>{TS_ID}))"
     r"""\s*=\s*require\(\s*['"](?P<req_spec>[^'"\n]+)['"]\s*\)"""
 )
 # `A`, `B as C`, `type D` in an import list; `A`, `B: C` in a destructured require
-_TS_NAMED_RE = re.compile(rf"(?:\btype\s+)?({_TS_ID})(?:\s*(?:\bas\b|:)\s*({_TS_ID}))?")
+_TS_NAMED_RE = re.compile(rf"(?:\btype\s+)?({TS_ID})(?:\s*(?:\bas\b|:)\s*({TS_ID}))?")
 # TypeScript's and Go's comments; an unclosed block comment runs to the end, so each `/*`
 # does not rescan the rest
 _SLASH_COMMENT_RE = re.compile(r"//[^\n]*|/\*.*?(?:\*/|\Z)", re.S)
@@ -127,7 +130,6 @@ class TsImport:
 
     spec: str
     line: int
-    span: tuple[int, int]  # the statement's offsets: a name there is not a use
     named: tuple[tuple[str, str, int], ...]  # (imported, local, line)
     default: str  # the default import's local name, ''
     namespace: str  # `* as ns`, ''
@@ -136,10 +138,10 @@ class TsImport:
 @dataclass(frozen=True)
 class PyImports:
     """A Python file's imports: `from m import n as l` as (m, n, l, line), and
-    `import m as l` as (m, l, line), `l` being `m` itself without an alias."""
+    `import m as l` as (m, l), `l` being `m` itself without an alias."""
 
     froms: tuple[tuple[str, str, str, int], ...]
-    modules: tuple[tuple[str, str, int], ...]
+    modules: tuple[tuple[str, str], ...]
 
 
 def _blank(rx: re.Pattern[str], body: str) -> str:
@@ -162,7 +164,6 @@ def ts_import_bindings(text: str, newlines: list[int]) -> list[TsImport]:
             TsImport(
                 spec=m.group("spec") or m.group("req_spec"),
                 line=line_at(newlines, m.start()),
-                span=(m.start(), m.end()),
                 named=named,
                 default=m.group("default") or "",
                 # a whole-module `require` is used as a namespace: `x.Name`
@@ -179,7 +180,7 @@ def py_import_bindings(text: str, newlines: list[int]) -> PyImports:
             line = line_at(newlines, m.start(2) + n.start())
             froms.append((m.group(1), n.group(1), n.group(2) or n.group(1), line))
     modules = [
-        (n.group(1), n.group(2) or n.group(1), line_at(newlines, m.start()))
+        (n.group(1), n.group(2) or n.group(1))
         for m in _PY_IMPORT_RE.finditer(text)
         for n in _PY_NAME_RE.finditer(m.group(1))
     ]
@@ -203,16 +204,16 @@ def _go_assumed(segment: str) -> str:
     return _NOT_GO_NAME_RE.split(segment.removeprefix("go-"), maxsplit=1)[0]
 
 
-def go_import_bindings(text: str, newlines: list[int]) -> list[tuple[str, str, int]]:
-    """(import path, a name it is used by, line) of each Go import; a blank or dot
-    import, and a commented-out one, is left out, since nothing names it."""
-    out: list[tuple[str, str, int]] = []
+def go_import_bindings(text: str) -> list[tuple[str, str]]:
+    """(import path, a name it is used by) of each Go import; a blank or dot import, and
+    a commented-out one, is left out, since nothing names it."""
+    out: list[tuple[str, str]] = []
     for m in _GO_IMPORT_RE.finditer(_blank(_SLASH_COMMENT_RE, text)):
         group = 1 if m.group(1) is not None else 2
         for s in _GO_SPEC_RE.finditer(m.group(group)):
-            path, line = s.group(2), line_at(newlines, m.start(group) + s.start())
+            path = s.group(2)
             names = [s.group(1)] if s.group(1) else _go_names(path)
-            out += [(path, name, line) for name in names if name not in ("", "_", ".")]
+            out += [(path, name) for name in names if name not in ("", "_", ".")]
     return out
 
 
@@ -294,16 +295,16 @@ def py_imports(text: str, newlines: list[int], imports: PyImports) -> list[Facet
     ]
     aliases = {
         local: module
-        for module, local, _ in imports.modules
+        for module, local in imports.modules
         if local != module and _py_package(module)
     }
     out += [_row(f"pypi:{p}#{m}", line) for p, m, line in _first_uses(text, newlines, aliases)]
     return out
 
 
-def go_imports(text: str, newlines: list[int], imports: list[tuple[str, str, int]]) -> list[Facet]:
+def go_imports(text: str, newlines: list[int], imports: list[tuple[str, str]]) -> list[Facet]:
     # the standard library's paths have no dot in their first segment
-    aliases = {alias: path for path, alias, _ in imports if "." in path.split("/", 1)[0]}
+    aliases = {alias: path for path, alias in imports if "." in path.split("/", 1)[0]}
     return [
         _row(f"go:{p}#{m}", line)
         for p, m, line in _first_uses(text, newlines, aliases, exported_only=True)

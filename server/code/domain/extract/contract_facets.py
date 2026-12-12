@@ -43,18 +43,8 @@ from server.code.domain.extract.text_lines import newline_offsets
 from server.code.domain.extract.treesitter import ParsedFile
 
 MAX_SOURCE_BYTES = 512 * 1024  # not a setting: a larger file states no contract fact
-_GENERATED = (
-    "_pb2.py",
-    "_pb2_grpc.py",
-    "_pb.ts",
-    "_pb.js",
-    "_pb.d.ts",
-    "_grpc_pb.js",
-    "_connect.ts",
-    ".pb.go",
-    "_grpc.pb.go",
-    "ttypes.py",
-)
+# also `_grpc_pb.js` and `_grpc.pb.go`, which end in `_pb.js` and `.pb.go`
+_GENERATED = ("_pb2.py", "_pb2_grpc.py", "_pb.ts", "_pb.js", "_pb.d.ts", "_connect.ts", ".pb.go")
 _VENDORED = frozenset({"node_modules", "vendor", "dist"})
 
 
@@ -62,6 +52,7 @@ def _skipped(path: str, size: int) -> bool:
     return (
         size > MAX_SOURCE_BYTES
         or path.endswith(_GENERATED)
+        or posixpath.basename(path) == "ttypes.py"  # Thrift's module, not `eventtypes.py`
         or not _VENDORED.isdisjoint(path.split("/")[:-1])
     )
 
@@ -89,7 +80,7 @@ def _found(pf: ParsedFile, path: str, text: str) -> list[Facet]:
         ]
     if pf.lang == "go":
         newlines = newline_offsets(text)
-        go = package_keys.go_import_bindings(text, newlines)
+        go = package_keys.go_import_bindings(text)
         return [
             *http_calls.go_calls(text, newlines),
             *idl_keys.go_refs(text, newlines, go),

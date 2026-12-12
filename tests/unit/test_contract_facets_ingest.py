@@ -486,7 +486,7 @@ async def test_a_failed_orphan_read_is_an_error_and_retires_nothing(capsys: Any)
     assert "! read the orphan contract paths: TimeoutError" in capsys.readouterr().err
 
 
-async def test_the_orphan_read_keeps_live_files_and_young_rows(monkeypatch: Any) -> None:
+async def test_the_orphan_read_binds_the_grace_and_the_live_file_set(monkeypatch: Any) -> None:
     from server.cli.code_backfill import _retire_orphan_contracts
     from server.code.store.index import CodeRepo
     from server.settings import settings

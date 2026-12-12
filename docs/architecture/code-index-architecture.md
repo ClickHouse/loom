@@ -483,8 +483,9 @@ regexes over the source with the import bindings read once per file:
   paths written as strings, and GraphQL operations in `.graphql` files and `gql`
   literals. `contracts.idl_names` adds the `~` suffix spellings at 0.7 that let a
   reference whose package is not fully known match.
-- `package_keys.py`: a `package.json`, `pyproject.toml` or `go.mod` gives one
-  `pkg_export` (`npm:<name>`, `pypi:<normalised name>`, `go:<module>`). An import from a
+- `package_keys.py`: a `package.json` with a `name` and no `"private": true`, a
+  `pyproject.toml` with a `[project] name`, or a `go.mod` gives one `pkg_export`
+  (`npm:<name>`, `pypi:<normalised name>`, `go:<module>`). An import from a
   module that is neither relative nor in the language's standard library (Node's
   builtins included), a first-party module included, gives one `pkg_import` per imported
   name (`<ecosystem>:<package>#<Name>`, 0.9): a named or default import at the import

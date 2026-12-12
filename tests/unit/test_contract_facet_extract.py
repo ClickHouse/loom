@@ -5,6 +5,8 @@ that keep a file from stating what it does not own."""
 
 from __future__ import annotations
 
+import pytest
+
 from server.code.app.index.ingest_parse import parse_for_ingest
 from server.code.domain.contracts import MAX_FACETS_PER_FILE, MAX_IMPORTS_PER_FILE
 from server.code.domain.extract.contract_facets import MAX_SOURCE_BYTES, contract_facets
@@ -310,6 +312,21 @@ def test_comments_in_a_go_import_block_name_nothing() -> None:
     ]
 
 
+@pytest.mark.parametrize(
+    "path",
+    [
+        "github.com/golang/protobuf/proto",
+        "github.com/gogo/protobuf/proto",
+        "github.com/gogo/protobuf/jsonpb",
+        "github.com/cosmos/gogoproto/proto",
+    ],
+)
+def test_a_protobuf_runtime_import_is_no_idl_reference(path: str) -> None:
+    name = path.rpartition("/")[2]
+    text = f'package main\n\nimport "{path}"\n\nfunc f() {{\n\t{name}.Marshal(m)\n}}\n'
+    assert _facts("main.go", text) == [("pkg_import", f"go:{path}#Marshal", 6, 0.9)]
+
+
 # ------------------------------------------------------------------ definitions
 
 
@@ -423,5 +440,10 @@ def test_generated_vendored_and_oversized_files_state_nothing() -> None:
         "dist/app.js",
     ):
         assert _facts(path, text) == [], path
-    assert _facts("gen/orders_pb2.py", 'requests.get("/v1/orders")\n') == []
+    for path in ("gen/orders_pb2.py", "gen/acme/ttypes.py"):
+        assert _facts(path, 'requests.get("/v1/orders")\n') == [], path
+    # a module whose name only ends in `ttypes` is no Thrift stub
+    assert _facts("app/eventtypes.py", 'requests.get("/v1/orders")\n') == [
+        ("http_call", "GET /v1/orders", 1, 1.0)
+    ]
     assert _facts("a.ts", text + " " * MAX_SOURCE_BYTES) == []

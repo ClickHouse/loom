@@ -42,7 +42,13 @@ from dataclasses import dataclass
 from server.code.domain.contracts import IDL_DEF, IDL_REF, idl_names
 from server.code.domain.extract import lang_graphql, lang_proto
 from server.code.domain.extract.lang_sql_model import Facet
-from server.code.domain.extract.package_keys import PyImports, TsImport, member_uses
+from server.code.domain.extract.package_keys import (
+    TS_ASSIGNED,
+    TS_ID,
+    PyImports,
+    TsImport,
+    member_uses,
+)
 from server.code.domain.extract.text_lines import line_at
 from server.code.domain.extract.treesitter import ParsedFile
 from server.code.domain.extract.ts_workspace import package_name_of
@@ -70,12 +76,8 @@ _GRPC_PATH_RE = re.compile(r"""['"`]/((?:[A-Za-z_]\w*\.)+)([A-Za-z_]\w*)/([A-Za-
 _TS_STUB_SUFFIXES = ("_pb", "_connect")  # also `_grpc_pb`, `_grpc_web_pb`
 _TS_EXT_RE = re.compile(r"\.(?:[cm]?js|tsx?)$")
 # A client bound from a generated service: group 1 the variable, group 2 the service or
-# module (`_clients` keeps those the file imports). The TypeScript annotation is bounded
-# so that a line of `a: a: a: …` costs linear time.
-_TS_CLIENT_RE = re.compile(
-    r"(?<![\w$.])((?:this\.)?[A-Za-z_$][\w$]*)(?:\s*:[^=;\n]{1,120})?\s*=\s*(?:await\s+)?"
-    r"(?:createPromiseClient|createClient)\s*\(\s*([A-Za-z_$][\w$]*)"
-)
+# module (`_clients` keeps those the file imports)
+_TS_CLIENT_RE = re.compile(rf"{TS_ASSIGNED}(?:createPromiseClient|createClient)\s*\(\s*({TS_ID})")
 _PY_STUB_RE = re.compile(
     r"(?<![\w.])((?:self\.)?[A-Za-z_]\w*)\s*=\s*([A-Za-z_][\w.]*)\.([A-Za-z_]\w*)Stub\s*\("
 )
@@ -95,6 +97,8 @@ _GO_RUNTIMES = (
     "google.golang.org/protobuf/",
     "google.golang.org/grpc",
     "github.com/golang/protobuf/",
+    "github.com/gogo/protobuf/",
+    "github.com/cosmos/gogoproto/",
 )
 _GO_CLIENT_CTOR_RE = re.compile(r"^New(\w+)Client$")
 _GO_SERVER_SIDE_RE = re.compile(r"^(?:Register|Unimplemented)\w+Server$")
@@ -442,7 +446,7 @@ def py_refs(text: str, newlines: list[int], imports: PyImports) -> list[Facet]:
         if m.group(2) == "Client":
             named[m.group(1)] = capitalised[m.group(1)]
             services[m.group(1)] = capitalised[m.group(1)][0]
-    for module, local, _line in imports.modules:
+    for module, local in imports.modules:
         comps = tuple(module.split("."))
         if comps[-1].endswith("_pb2"):
             messages[local] = (_Origin("proto", comps[:-1]), nested)
@@ -482,10 +486,10 @@ def _go_member(member: str, _end: int) -> str:
     return "" if _GO_SERVER_SIDE_RE.match(member) else _upper(member, _end)
 
 
-def go_refs(text: str, newlines: list[int], imports: list[tuple[str, str, int]]) -> list[Facet]:
+def go_refs(text: str, newlines: list[int], imports: list[tuple[str, str]]) -> list[Facet]:
     origins = {
         alias: _Origin("proto", tuple(path.split("/")), path)
-        for path, alias, _ in imports
+        for path, alias in imports
         if _go_generated(path)
     }
     clients = _clients(text, _GO_CLIENT_RE, origins, lambda m: m.group(3))
