@@ -245,8 +245,9 @@ class NamespaceRegisterInput(BaseModel):
             "none does under `off` (a fresh row), a pass under `findings` reports what "
             "`curator.status` reports and calls no model, and a pass under `assist` "
             "also asks a model whether each pending proposal fits the namespace's guide, "
-            "and to draft an answer to a question people keep asking from a shared "
-            "document that answers it, as a candidate an administrator reviews. "
+            "and to draft an answer to a question people keep asking, or to an open "
+            "missing-knowledge report, from a shared document that answers it, as a "
+            "candidate an administrator reviews. "
             "None keeps the stored mode."
         ),
     )

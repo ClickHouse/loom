@@ -1666,6 +1666,15 @@ full stop covers it.
     (rule 104). A rollback with drafts written follows rule 104.
     `tests/unit/test_curator_drafts.py` checks that no draft step runs before the fleet
     is ready.
+    A pass of N also takes the namespace's open missing-knowledge reports as questions
+    ([a report as a question](curator.md#a-report-as-a-question)), with no migration:
+    it sends the embedder and the model the first 600 characters of a report, from the
+    first pass a replica of N runs for a namespace in `assist`, and an operator who
+    wants none sent sets the namespace to `findings` before the first replica is
+    upgraded. N-1 drafts from no report. Its review shows a report's draft as a draft
+    whose question is no longer kept, with the same evidence and the same acceptance by
+    hash, and an erasure it runs leaves a draft whose report it deleted: N's residue
+    census counts that draft, and the next run of the erasure on N removes it.
     `tests/unit/test_curator_worker.py` and `tests/unit/test_namespace_curator_mode.py`
     check how a build treats a mode it does not know, and the mixed-version gate does
     not check this rule.

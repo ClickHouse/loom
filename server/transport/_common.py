@@ -16,7 +16,7 @@ from server.core.errors import (
     IdentityIncompleteError,
     loads_keeping_non_finite,
 )
-from server.core.ttl_cache import RECENT_USE_S, TtlCache
+from server.core.ttl_cache import TtlCache
 from server.identity.domain.read_scope import ReadFilters, request_read_filters
 
 if TYPE_CHECKING:
@@ -255,7 +255,7 @@ class _Window:
 
 # A key the cap drops loses only its own suppressed count.
 _BUDGET_WINDOWS: TtlCache[str, _Window] = TtlCache(
-    math.inf, name="transport.budget_windows", maxsize=10_000, fresh_s=RECENT_USE_S
+    math.inf, name="transport.budget_windows", maxsize=10_000
 )
 
 

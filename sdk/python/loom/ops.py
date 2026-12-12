@@ -11681,7 +11681,7 @@ class CuratorLastPass(TypedDict, total=False):
 
 
 class CuratorQuestionCount(TypedDict, total=False):
-    "How many of the questions people keep asking a pass decided one way."
+    "How many of its questions a pass decided one way: the questions people keep"
 
     code: Required[str]
     title: Required[str]
@@ -11884,6 +11884,7 @@ class CuratorDraft(TypedDict, total=False):
     content_sha256: Required[str]
     question: NotRequired[Optional[str]]
     question_state: Required[str]
+    report_id: NotRequired[str]
     source_uri: NotRequired[str]
     revision: NotRequired[int]
     source_actor: NotRequired[str]
@@ -21758,6 +21759,7 @@ class MemoryReindexInput(TypedDict, total=False):
     namespace: Required[str]
     limit: NotRequired[int]
     force: NotRequired[bool]
+    cursor: NotRequired[Optional[str]]
 
 
 class MemoryReindexBody(TypedDict, total=False):
@@ -21765,10 +21767,13 @@ class MemoryReindexBody(TypedDict, total=False):
     namespace: NotRequired[str]
     limit: NotRequired[int]
     force: NotRequired[bool]
+    cursor: NotRequired[Optional[str]]
 
 
 class MemoryReindexOutput(TypedDict, total=False):
     processed: Required[int]
+    left_out: NotRequired[int]
+    next_cursor: NotRequired[Optional[str]]
     skipped_already_current: Required[int]
     target_model: Required[str]
     target_dim: Required[int]

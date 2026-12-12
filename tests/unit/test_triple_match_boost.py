@@ -121,7 +121,7 @@ async def _triple_matching_over_three_namespaces(
 
     ch = _CH()
     counted: list[int] = []
-    monkeypatch.setattr(search_llm, "_VERB_SYNONYM_CACHE", {})
+    search_llm._VERB_SYNONYM_CACHE.clear()
     monkeypatch.setattr(search_llm, "extract_query_triples_llm", extracted)
     monkeypatch.setattr(llm_client, "get_llm_client", lambda: llm)
     monkeypatch.setattr(ch_mod, "get_client", lambda: ch)
