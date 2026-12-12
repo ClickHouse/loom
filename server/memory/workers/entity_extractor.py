@@ -21,12 +21,13 @@ from typing import Any
 
 from server.core import org_registry
 from server.llm import customer
+from server.llm.fallback import request_rejected
 from server.memory.app.drops import record_drop
+from server.memory.app.model_attribution import attribution_for
 from server.memory.domain.entity_sentinels import NONE_SENTINEL, PARSE_FAILED_SENTINEL
 from server.memory.domain.graph_quality import canonical_entity_text
 from server.memory.domain.repair_walk import Key, key_of
 from server.memory.domain.sensitivity import value_reads_high
-from server.memory.domain.trust import subject_of
 from server.memory.store.rows import IDENTITY_COLUMNS, IdentityKey, identity_key
 from server.memory.workers import repair_walk
 from server.observability.budget import namespaces_over_cap
@@ -56,10 +57,8 @@ def _heal_due(now: float | None = None) -> bool:
 log = logging.getLogger(__name__)
 
 
-_EXTRACT_PROMPT = """\
-Extract the named entities from this memory value as a JSON array of
-short lowercased strings.
-
+# What one value's entities are; the single and the batched prompt share it.
+_CRITERIA = """\
 Prioritize by salience:
   1. people (names), places (cities, regions), organizations / companies
   2. projects, products, tools, technologies
@@ -68,17 +67,40 @@ Prioritize by salience:
 Exclude generic English nouns, adjectives, verbs, pronouns, stopwords.
 Deduplicate. At most 8 entities — keeps downstream embedding cost
 bounded; if more than 8 candidates exist, keep the highest-salience ones.
+"""
 
+_EXTRACT_PROMPT = f"""\
+Extract the named entities from this memory value as a JSON array of
+short lowercased strings.
+
+{_CRITERIA}
 Return [] if the value has no entities meeting these criteria.
 
 Return EXACTLY a JSON array, no surrounding prose, no code fence:
   ["alice", "postgres", "web-01"]
 """
 
+_BATCH_PROMPT = f"""\
+The input is a JSON object that maps a value id to a memory value. Extract
+the named entities from each memory value as a JSON array of short
+lowercased strings. Read each value on its own: an entity of one value
+never goes in another value's array.
+
+{_CRITERIA}
+Give [] for a value that has no entities meeting these criteria.
+
+Return EXACTLY one JSON object that maps every value id to its array, no
+surrounding prose, no code fence:
+  {{"1": ["alice", "postgres", "web-01"], "2": []}}
+"""
+
 
 @dataclass(frozen=True)
 class EntityExtractorConfig:
-    batch_size: int = 25
+    # Rows a pass works on: two full calls.
+    batch_size: int = 40
+    # The most values one model call carries.
+    values_per_call: int = 20
     org_filter: str | None = None
     namespace_filter: str | None = None
 
@@ -97,6 +119,9 @@ class EntityExtractorResult:
     # stamped `_none_` ("genuinely no entities" forever), and retried as "The candidate
     # read is a queue" below describes.
     parse_failures: int = 0
+    # Values sent again alone: a batched answer left them out or gave them in another
+    # shape, or the provider rejected their batched call for what it carries.
+    fallback_calls: int = 0
     # Rows that exhausted `memory_entity_extract_parse_fail_max` and were stamped `_parse_failed_`.
     parse_poisoned: int = 0
     # Rows whose value reads as high, whatever their label: never sent to the model, stamped
@@ -151,19 +176,35 @@ def _parse_entities(text: str) -> list[str] | None:
         raw = json.loads(match.group(0))
     except (ValueError, TypeError):
         return None
+    return _entity_list(raw)
+
+
+def _entity_list(raw: Any) -> list[str] | None:
+    """A JSON array of names, canonical and deduped, at most 8; None for anything else."""
+    if not isinstance(raw, list) or not all(isinstance(v, str) for v in raw):
+        return None
     out: list[str] = []
-    seen: set[str] = set()
     for v in raw:
-        if not isinstance(v, str):
-            continue
         norm = canonical_entity_text(v)
-        if not norm or norm in seen:
-            continue
-        seen.add(norm)
-        out.append(norm)
+        if norm and norm not in out:
+            out.append(norm)
         if len(out) >= 8:
             break
     return out
+
+
+def _parse_batch(text: str, count: int) -> list[list[str] | None]:
+    """Each value's entities from a batched reply, in the order sent (ids "1" to `count`):
+    None for a value the reply left out or gave as something other than an array of
+    names, and for every value when the reply holds no JSON object."""
+    start, end = text.find("{"), text.rfind("}")
+    try:
+        answer = json.loads(text[start : end + 1]) if 0 <= start < end else None
+    except ValueError:
+        answer = None
+    if not isinstance(answer, dict):
+        return [None] * count
+    return [_entity_list(answer.get(str(i + 1))) for i in range(count)]
 
 
 @staged("entity_extract")
@@ -178,6 +219,24 @@ async def _extract(value_str: str) -> list[str] | None:
         max_tokens=llm_max_tokens("entity_extract"),
     )
     return _parse_entities(result.text)
+
+
+@staged("entity_extract")
+async def _extract_batch(values: list[str]) -> list[list[str] | None]:
+    """One call for several values, each cut as `_extract` cuts it and keyed by its place
+    ("1" for the first); `_parse_batch` reads the reply."""
+    from server.llm.client import get_llm_client
+    from server.memory.app.extract import with_strict_examples_preamble
+
+    keyed = {str(i + 1): v[:2000] for i, v in enumerate(values)}
+    client = get_llm_client()
+    result = await client.complete(
+        with_strict_examples_preamble(_BATCH_PROMPT),
+        json.dumps(keyed, ensure_ascii=False),
+        max_tokens=llm_max_tokens("entity_extract") * len(values),
+        response_format={"type": "json_object"},
+    )
+    return _parse_batch(result.text, len(values))
 
 
 # The candidate read is a queue. Every pass reads the keys of memories created in the
@@ -233,22 +292,21 @@ def _read_slice_again(row: dict[str, Any] | None = None) -> None:
         _queued.again = True
 
 
-def interleave_by_namespace(keys: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The backlog queue takes namespaces in turn, each one's keys in the order they came
-    (a slice's in key order), so one large namespace cannot hold the head of the queue."""
+def interleave_by_namespace(keys: list[dict[str, Any]], run: int) -> list[dict[str, Any]]:
+    """The backlog queue takes namespaces in turn, up to `run` keys of each at a time, each
+    one's keys in the order they came (a slice's in key order, so a run mostly holds one
+    user's and session's keys): one large namespace cannot hold the head of the queue, and
+    a run can fill a model call."""
     groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for k in keys:
         groups.setdefault((str(k.get("org")), str(k.get("namespace"))), []).append(k)
     out: list[dict[str, Any]] = []
     queues = list(groups.values())
-    i = 0
     while queues:
-        q = queues[i % len(queues)]
-        out.append(q.pop(0))
-        if not q:
-            queues.remove(q)
-        else:
-            i += 1
+        for q in queues:
+            out += q[:run]
+            del q[:run]
+        queues = [q for q in queues if q]
     return out
 
 
@@ -345,8 +403,170 @@ async def _fill_backlog(cfg: EntityExtractorConfig, off: frozenset[str]) -> None
     if not keys:
         await _walk.finish(step, stopped_at=stopped_at)
         return
-    _backlog_keys.extend(interleave_by_namespace(keys))
+    _backlog_keys.extend(interleave_by_namespace(keys, cfg.values_per_call))
     _swap_queued(_QueuedSlice(step, stopped_at, reads))
+
+
+def _call_key(r: dict[str, Any]) -> tuple[str, str, str, str]:
+    """The rows one call may carry together: one namespace's, since the cost cap and the
+    cost event count by namespace, and one user's and session's. An answer is stored on its
+    row and served to readers scoped to that user or session (`read_scope`), so a value
+    never shares a call with one those readers may not see."""
+    return (str(r["org"]), str(r["namespace"]), str(r["user_id"]), str(r["session_id"]))
+
+
+async def _call_groups(
+    rows: list[dict[str, Any]], size: int
+) -> list[tuple[customer.Attribution, list[dict[str, Any]]]]:
+    """`rows` cut into model calls of at most `size` values, each of one `_call_key` and
+    one identity (`customer.groups`)."""
+    by_key: dict[tuple[str, str, str, str], list[dict[str, Any]]] = {}
+    for r in rows:
+        by_key.setdefault(_call_key(r), []).append(r)
+    out = []
+    for same in by_key.values():
+        found = await customer.groups(attribution_for(r, {}) for r in same)
+        for who, positions in found.items():
+            group = [same[i] for i in positions]
+            out += [(who, group[i : i + size]) for i in range(0, len(group), size)]
+    return out
+
+
+def _fail(rows: list[dict[str, Any]], e: Exception, result: EntityExtractorResult) -> None:
+    """A failed call: its rows are left for another attempt, with no sentinel."""
+    for r in rows:
+        _read_slice_again(r)
+        result.failures.append(
+            f"{r['org']}/{r['namespace']}/{r['memory_key']}: {type(e).__name__}: {e}"
+        )
+
+
+async def _extract_one(
+    who: customer.Attribution,
+    r: dict[str, Any],
+    result: EntityExtractorResult,
+    updates: list[dict[str, Any]],
+) -> None:
+    """A call of its own for the value of `r`; the outcome goes on `result`, the entities
+    on `updates`."""
+    try:
+        with customer.attributed(who):
+            entities = await _extract(r["value"])
+    except customer.HOLDS:
+        # Switched off since the scan, or the switch unread: left for later, no sentinel.
+        result.skipped_switched_off += 1
+        return
+    except Exception as e:  # noqa: BLE001 — one call's failure must not stop the pass
+        _fail([r], e, result)
+        return
+    _settle(r, entities, result, updates)
+
+
+async def _extract_group(
+    who: customer.Attribution,
+    rows: list[dict[str, Any]],
+    result: EntityExtractorResult,
+    updates: list[dict[str, Any]],
+) -> None:
+    """One call for the values of `rows`, then a call of its own for each value the answer
+    left out or gave in another shape. A call the provider rejected for what it carries (a
+    value its filter refuses, a request too long for the model) sends each value alone, so
+    the rejection fails only its own row; any other failure fails every row."""
+    if len(rows) == 1:
+        await _extract_one(who, rows[0], result, updates)
+        return
+    try:
+        with customer.attributed(who):
+            answers = await _extract_batch([r["value"] for r in rows])
+    except customer.HOLDS:
+        result.skipped_switched_off += len(rows)
+        return
+    except Exception as e:  # noqa: BLE001 — one call's failure must not stop the pass
+        if not request_rejected(e):
+            _fail(rows, e, result)
+            return
+        log.info(
+            "entity_extractor: a call for %d values was rejected (%s); sending each alone",
+            len(rows),
+            e,
+        )
+        answers = [None] * len(rows)
+    for r, entities in zip(rows, answers, strict=True):
+        if entities is None:
+            result.fallback_calls += 1
+            await _extract_one(who, r, result, updates)
+        else:
+            _settle(r, entities, result, updates)
+
+
+def _settle(
+    r: dict[str, Any],
+    entities: list[str] | None,
+    result: EntityExtractorResult,
+    updates: list[dict[str, Any]],
+) -> None:
+    """What a call answered for one row: its entities, a sentinel, or a parse failure. A
+    parse failure is always a value's own call: a batched answer with no array for a value
+    sends it alone."""
+    if entities is None:
+        # Parse failure, NOT "no entities": leave the row for another attempt (see
+        # "The candidate read is a queue"); after `memory_entity_extract_parse_fail_max`
+        # consecutive failures stamp the distinct `_parse_failed_` sentinel so it
+        # stops costing an LLM call.
+        result.parse_failures += 1
+        row_key = identity_key(r)
+        streak = _note_parse_failure(row_key)
+        record_drop(
+            r["org"],
+            r["namespace"],
+            "entity.extract",
+            "parse_failed",
+            item=r["memory_key"],
+        )
+        if streak < settings.memory_entity_extract_parse_fail_max:
+            _read_slice_again(r)
+            log.warning(
+                "entity_extractor: unparseable LLM reply for %s/%s/%s "
+                "(attempt %d/%d); leaving row for another attempt",
+                r["org"],
+                r["namespace"],
+                r["memory_key"],
+                streak,
+                settings.memory_entity_extract_parse_fail_max,
+            )
+            return
+        record_drop(
+            r["org"],
+            r["namespace"],
+            "entity.extract",
+            "parse_poisoned",
+            item=r["memory_key"],
+        )
+        log.warning(
+            "entity_extractor: %d consecutive unparseable replies for "
+            "%s/%s/%s; writing %r sentinel",
+            streak,
+            r["org"],
+            r["namespace"],
+            r["memory_key"],
+            _PARSE_FAILED_SENTINEL,
+        )
+        _parse_fail_streaks.pop(row_key, None)
+        result.parse_poisoned += 1
+        entities = [_PARSE_FAILED_SENTINEL]
+    elif not entities:
+        # Sentinel so the empty() filter stops re-scanning a row
+        # that genuinely has no entities.
+        entities = [_NONE_SENTINEL]
+    updates.append(_entity_update(r, entities))
+    result.extracted.append(
+        {
+            "org": r["org"],
+            "namespace": r["namespace"],
+            "memory_key": r["memory_key"],
+            "entities": entities,
+        }
+    )
 
 
 async def run_pass(
@@ -381,121 +601,34 @@ async def run_pass(
             if with_value
             else {}
         )
-        # The rows this pass extracted; written once, after the loop, in
+        # The rows this pass extracted; written once, after the calls, in
         # five statements for the batch instead of five per row.
         updates: list[dict[str, Any]] = []
-
+        to_extract: list[dict[str, Any]] = []
         for r in with_value:
-            value_str = r.get("value") or ""
-            if value_reads_high(value_str):
+            if value_reads_high(r["value"]):
                 # A row whose value reads as high, whatever its label, never goes to the
                 # model; the sentinel keeps the next pass from picking it up.
                 updates.append(_entity_update(r, [_NONE_SENTINEL]))
                 result.skipped_sensitive += 1
-                continue
-            if over_cap.get((r["org"], r["namespace"]), False):
+            elif over_cap.get((r["org"], r["namespace"]), False):
                 result.skipped_over_budget += 1
+            else:
+                to_extract.append(r)
+
+        for who, group in await _call_groups(to_extract, cfg.values_per_call):
+            if await customer.switched_off(who.org):
+                # Backlog keys queued before the switch: left for later, no sentinel.
+                result.skipped_switched_off += len(group)
                 continue
-            if await customer.switched_off(str(r["org"])):
-                # A backlog key queued before the switch: left for later, no sentinel.
-                result.skipped_switched_off += 1
-                continue
-            row_started = time.monotonic()
+            started = time.monotonic()
             cost_accumulator.begin_op()
-            try:
-                with customer.for_org(
-                    str(r["org"]),
-                    namespace=str(r["namespace"]),
-                    subject=subject_of(str(r.get("actor") or "")),
-                    user_id=str(r["user_id"]),
-                ):
-                    entities = await _extract(value_str)
-            except customer.HOLDS:
-                # Switched off since the scan, or the switch unread: left for later, no sentinel.
-                result.skipped_switched_off += 1
-                continue
-            except Exception as e:  # noqa: BLE001 — one row's failure must not stop the pass
-                _read_slice_again(r)
-                result.failures.append(
-                    f"{r['org']}/{r['namespace']}/{r['memory_key']}: {type(e).__name__}: {e}"
-                )
-                emit_worker_cost_event_for(
-                    org=r["org"],
-                    namespace=r["namespace"],
-                    operation="worker.entity_extractor",
-                    started=row_started,
-                )
-                continue
-            if entities is None:
-                # Parse failure, NOT "no entities": leave the row for another attempt (see
-                # "The candidate read is a queue"); after `memory_entity_extract_parse_fail_max`
-                # consecutive failures stamp the distinct `_parse_failed_` sentinel so it
-                # stops costing an LLM call.
-                result.parse_failures += 1
-                row_key = identity_key(r)
-                streak = _note_parse_failure(row_key)
-                emit_worker_cost_event_for(
-                    org=r["org"],
-                    namespace=r["namespace"],
-                    operation="worker.entity_extractor",
-                    started=row_started,
-                )
-                record_drop(
-                    r["org"],
-                    r["namespace"],
-                    "entity.extract",
-                    "parse_failed",
-                    item=r["memory_key"],
-                )
-                if streak < settings.memory_entity_extract_parse_fail_max:
-                    _read_slice_again(r)
-                    log.warning(
-                        "entity_extractor: unparseable LLM reply for %s/%s/%s "
-                        "(attempt %d/%d); leaving row for another attempt",
-                        r["org"],
-                        r["namespace"],
-                        r["memory_key"],
-                        streak,
-                        settings.memory_entity_extract_parse_fail_max,
-                    )
-                    continue
-                record_drop(
-                    r["org"],
-                    r["namespace"],
-                    "entity.extract",
-                    "parse_poisoned",
-                    item=r["memory_key"],
-                )
-                log.warning(
-                    "entity_extractor: %d consecutive unparseable replies for "
-                    "%s/%s/%s; writing %r sentinel",
-                    streak,
-                    r["org"],
-                    r["namespace"],
-                    r["memory_key"],
-                    _PARSE_FAILED_SENTINEL,
-                )
-                _parse_fail_streaks.pop(row_key, None)
-                result.parse_poisoned += 1
-                entities = [_PARSE_FAILED_SENTINEL]
-            elif not entities:
-                # Sentinel so the empty() filter stops re-scanning a row
-                # that genuinely has no entities.
-                entities = [_NONE_SENTINEL]
-            updates.append(_entity_update(r, entities))
-            result.extracted.append(
-                {
-                    "org": r["org"],
-                    "namespace": r["namespace"],
-                    "memory_key": r["memory_key"],
-                    "entities": entities,
-                }
-            )
+            await _extract_group(who, group, result, updates)
             emit_worker_cost_event_for(
-                org=r["org"],
-                namespace=r["namespace"],
+                org=group[0]["org"],
+                namespace=group[0]["namespace"],
                 operation="worker.entity_extractor",
-                started=row_started,
+                started=started,
             )
         if updates:
             result.rows_written = await memory_repo.apply_entities_batch(updates)
@@ -519,6 +652,7 @@ async def run_pass(
             "skipped_no_value": result.skipped_no_value,
             "skipped_over_budget": result.skipped_over_budget,
             "parse_failures": result.parse_failures,
+            "fallback_calls": result.fallback_calls,
             "parse_poisoned": result.parse_poisoned,
             "skipped_sensitive": result.skipped_sensitive,
             "failed": len(result.failures),
@@ -528,13 +662,15 @@ async def run_pass(
             "idle": not rows,
         }
 
-    if result.extracted or result.failures or result.parse_failures:
+    if result.extracted or result.failures or result.parse_failures or result.fallback_calls:
         log.info(
-            "entity_extractor: extracted=%d skipped=%d parse_failed=%d parse_poisoned=%d failed=%d",
+            "entity_extractor: extracted=%d skipped=%d parse_failed=%d parse_poisoned=%d "
+            "fallback=%d failed=%d",
             len(result.extracted),
             result.skipped_no_value,
             result.parse_failures,
             result.parse_poisoned,
+            result.fallback_calls,
             len(result.failures),
         )
     return result

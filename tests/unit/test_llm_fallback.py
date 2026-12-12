@@ -10,7 +10,12 @@ import httpx
 import pytest
 
 from server.llm.client import LLMResult
-from server.llm.fallback import FallbackLLMClient, hands_over, is_provider_outage
+from server.llm.fallback import (
+    FallbackLLMClient,
+    hands_over,
+    is_provider_outage,
+    request_rejected,
+)
 from server.observability import degradations
 
 
@@ -190,6 +195,8 @@ def _http_error_with_body(status: int, body: dict) -> httpx.HTTPStatusError:
 )
 def test_hand_over_predicate_adds_the_rejected_request_class(exc, over) -> None:
     assert hands_over(exc) is over
+    # A rejected request is the part of the class that is not an outage.
+    assert request_rejected(exc) is (over and not is_provider_outage(exc))
     # The outage predicate itself is unchanged: 400 is not an outage.
     if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in (400, 413, 422):
         assert is_provider_outage(exc) is False

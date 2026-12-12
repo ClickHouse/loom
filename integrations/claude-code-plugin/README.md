@@ -29,6 +29,12 @@ repository, `X-Loom-Code-Scope: org/namespace`. The server applies that scope to
 calls that name no namespace. Context or lookup misses leave the scope header absent;
 pass org and namespace explicitly then. `LOOM_MCP_CODE_SCOPE=off` disables it.
 
+Outside code mode the helper also names the session's repository and the client,
+`X-Loom-Repo: repo:<id>` and `X-Loom-Client: claude-code`, as the hooks do on the
+primer's pack, the prompt recall and the file lookup. The server then leaves out the
+memories that the repository's instruction file (`CLAUDE.md`, `AGENTS.md`) already
+carries for that client. A server that does not read the two headers ignores them.
+
 For the plugin profile outside memory mode, the helper sends
 `X-Loom-Tool-Loading: on-demand`. The server then marks no tool schema to load up front.
 The agent finds the tools through tool search, whether or not the prompt carries code
@@ -226,12 +232,13 @@ file is sent nowhere and is removed when the session ends; a digest of at most
 cut, and what a slow whole run of one test file cost goes to memory, as listed
 above (**The test report**, below; `LOOM_TEST_REPORT=off` stops both).
 
-Where the code plane is on and `LOOM_MCP_CODE_SCOPE` is not off, Claude Code's
-SessionStart also writes `loom-mcp-project-<hash>.json` in the system temp directory
-(normally `/tmp/loom-mcp-project-<hash>.json` on Linux), mode 0600. It holds the
-checkout's absolute working directory, session ID, native client PID, parent PID,
-process name and OS process creation marker. It contains no credential or transcript.
-The MCP header helper uses it to find this client's checkout and code namespace. It
+Where the memory plane is on, or the code plane is on and `LOOM_MCP_CODE_SCOPE` is not
+off, Claude Code's SessionStart also writes `loom-mcp-project-<hash>.json` in the system
+temp directory (normally `/tmp/loom-mcp-project-<hash>.json` on Linux), mode 0600. It
+holds the checkout's absolute working directory, session ID, native client PID, parent
+PID, process name and OS process creation marker. It contains no credential or
+transcript. The MCP header helper uses it to find this client's checkout, its code
+namespace and its repository. It
 survives SessionEnd. A later Claude Code SessionStart checks a file that is over 12
 hours old, removes it once its client has exited and refreshes it while the client runs.
 This is best-effort cleanup, with no deletion deadline. Codex does not write or read
