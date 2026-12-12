@@ -267,7 +267,8 @@ class CodeLanguageCoverage(BaseModel):
     lang: str
     # How far the index reads this language: compiler (compiler-tier symbols present), fast
     # (a parser reads symbols and edges), text_search_only (chunked for search and grep, no
-    # symbols); '' for the row of chunks outside code_files.
+    # symbols; config stays here while host islands give symbols to its host files); '' for
+    # the row of chunks outside code_files.
     tier: str = ""
     files: int = 0
     files_errored: int = 0
@@ -307,8 +308,8 @@ class CodeCoverageGaps(BaseModel):
 
 
 class CodeTextLanguage(BaseModel):
-    """A source language the index has no parser for: its files are `lang='text'` line
-    windows, found by code.search and code.grep, with no symbols or edges."""
+    """A source language whose files the index holds as `lang='text'` line windows,
+    found by code.search and code.grep, with no symbols or edges."""
 
     # The display name, such as "Dart", or "C# (not re-read yet)" for the rows a language
     # this build parses still holds as text from before its lane.
@@ -334,7 +335,7 @@ class CodeCoverageOutput(BaseModel):
     as_of_commit: str = ""  # git_head
     # One row per language, the most files first.
     languages: list[CodeLanguageCoverage]
-    # Source languages present only as text (no parser): text search only, most files first.
+    # Source languages present only as text rows, most files first.
     text_languages: list[CodeTextLanguage] = []
     # Call-graph edge counts per tier.
     tiers: list[CodeTierCoverage]

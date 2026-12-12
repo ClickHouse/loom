@@ -178,8 +178,9 @@ language: [adding language support](../../development/adding-language-support.md
 
 **After upgrading** to a build with a new language lane, files indexed before the lane
 existed stay text until re-read. Run
-`loom code backfill --org <org> --namespace <ns> --languages <lane>` once per namespace
-(an operator command, [code index operations](../../operations/code-index-operations.md));
+`loom code backfill --org <org> --namespace <ns> --languages <lane> --embed` once per
+namespace (an operator command,
+[code index operations](../../operations/code-index-operations.md));
 `code.coverage` names each language not re-read yet.
 
 ## How an agent uses it

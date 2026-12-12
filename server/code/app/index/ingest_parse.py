@@ -490,8 +490,11 @@ _LANE_INCLUDE_LANGS: frozenset[str] = frozenset(
     {"tla", "tla_config", "flatbuffers", "cmake", "doc"}
 )
 # The languages this build reads with a parser, which `code.coverage` reports at the `fast`
-# tier; every other language is chunked for search and grep only. A lane joins it by
-# joining `_PARSERS`. SQL joins it while statement records are on (`fast_tier_langs`).
+# tier. A lane joins it by joining `_PARSERS`. `fast_tier_langs` adds SQL while statement
+# records are on, since `parse_sql` then reads every SQL file. It does not add `config` while
+# host islands are on: they read only the host files among the config files (Dockerfile,
+# Makefile, Jenkinsfile, CI YAML), so `config` reports `text_search_only` and its row counts
+# their symbols.
 FAST_TIER_LANGS: frozenset[str] = frozenset(_PARSERS)
 
 # The lanes cut on their symbol spans and bound by their reference sites (`lane_units`):

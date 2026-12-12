@@ -1133,14 +1133,14 @@ async def _coverage_cached(
 
 
 def _language_tier(row: CodeLanguageCoverage, fast_langs: frozenset[str]) -> str:
-    """How far the index reads the language of `row`: `compiler` once it holds compiler-tier
-    symbols, `fast` when this build parses it (`fast_langs`), `text_search_only` otherwise,
-    and '' for the row of chunks outside code_files."""
+    """How far the index reads the language of `row`: '' for the row of chunks outside
+    code_files, whatever symbols it holds, `compiler` once it holds compiler-tier symbols,
+    `fast` when this build parses it (`fast_langs`), `text_search_only` otherwise."""
+    if not row.lang:
+        return ""
     if row.symbols_scip:
         return "compiler"
-    if row.lang in fast_langs:
-        return "fast"
-    return "text_search_only" if row.lang else ""
+    return "fast" if row.lang in fast_langs else "text_search_only"
 
 
 def _text_languages(
@@ -1156,7 +1156,10 @@ def _text_languages(
         lane = LANE_EXTENSIONS.get(ext)
         if lane and lane[0] in fast_langs:
             name = f"{lane[1]} (not re-read yet)"
-            next_step = f"loom code backfill --org {org} --namespace {ns} --languages {lane[0]}"
+            # --embed: the re-read chunks are new, and a chunk written without it has no vector
+            next_step = (
+                f"loom code backfill --org {org} --namespace {ns} --languages {lane[0]} --embed"
+            )
         elif ext in TEXT_SOURCE_LANGUAGES:
             name, next_step = TEXT_SOURCE_LANGUAGES[ext], ""
         else:

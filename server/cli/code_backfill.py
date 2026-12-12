@@ -681,9 +681,13 @@ def lane_languages(text: str) -> tuple[str, ...]:
     langs = tuple(dict.fromkeys(s.strip().lower() for s in text.split(",") if s.strip()))
     if not langs:
         raise argparse.ArgumentTypeError("name at least one language, such as csharp")
-    lanes = {lane for lane, _name in LANE_EXTENSIONS.values()} & FAST_TIER_LANGS
+    lanes = tuple(dict.fromkeys(lane for lane, _name in LANE_EXTENSIONS.values()))
     for lang in langs:
         if lang not in lanes:
+            raise argparse.ArgumentTypeError(
+                f"{lang}: not a lane that replaced a text reading ({', '.join(lanes)})"
+            )
+        if lang not in FAST_TIER_LANGS:
             raise argparse.ArgumentTypeError(
                 f"{lang}: this build has no parser for it; nothing to re-read"
             )
@@ -731,11 +735,9 @@ def _edge_pass(
     the pass unless declined: a call between two of its files binds only once the name
     table holds both."""
     declined = bool(getattr(args, "no_edges_second_pass", False))
+    implied = bool(getattr(args, "languages", ())) and not declined
     return edge_pass_owed(
-        explicit=bool(
-            getattr(args, "edges_second_pass", False)
-            or (getattr(args, "languages", ()) and not declined)
-        ),
+        explicit=bool(getattr(args, "edges_second_pass", False) or implied),
         declined=declined,
         repair=_is_repair(args),
         done_upto=done_upto,
@@ -762,7 +764,8 @@ def edge_pass_owed(
     declines it. A cursor run records the reason before its first batch and
     clears it once the pass is done (`recorded`), so a resumed run, or a rerun
     after an interrupted pass, still runs it. A resumed run with nothing
-    recorded, and a repair (`--paths-file`, `--languages`), imply nothing.
+    recorded, and a `--paths-file` repair, imply nothing; `_edge_pass` asks for the
+    pass on a `--languages` run.
 
     A run whose workers wrote batches side by side (`side_by_side`) owes it
     whatever the flags say: a file there resolved against a name table the other

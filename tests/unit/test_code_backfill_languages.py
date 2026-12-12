@@ -2,7 +2,8 @@
 index read as text before this build parsed them: the run is a repair over every such
 file at the tip, which leaves the watermark, the cursor and the rest of the tree alone,
 and runs the edge second pass over its files, since a call between two of them binds
-only once the name table holds both. A language this build has no parser for refuses."""
+only once the name table holds both. A value that names no such lane, or a lane this
+build has no parser for, refuses."""
 
 from __future__ import annotations
 
@@ -51,9 +52,17 @@ def test_the_flag_takes_the_lanes_this_build_parses() -> None:
     assert _parser().parse_args(["code", "backfill"]).languages == ()
 
 
+_NO_LANE = "not a lane that replaced a text reading (csharp, php, kotlin, swift)"
+
+
 @pytest.mark.parametrize(
     ("value", "refused"),
-    [("php", "php"), ("csharp,dart", "dart"), ("python", "python"), (",", "")],
+    [
+        ("php", "php: this build has no parser for it; nothing to re-read"),
+        ("csharp,dart", f"dart: {_NO_LANE}"),
+        ("python", f"python: {_NO_LANE}"),
+        (",", "name at least one language"),
+    ],
     ids=["lane-not-parsed", "no-lane", "parsed-but-never-text", "empty"],
 )
 @pytest.mark.usefixtures("csharp_and_kotlin")
@@ -63,11 +72,7 @@ def test_a_language_this_build_has_no_lane_for_exits_2(
     with pytest.raises(SystemExit) as exit_:
         _parser().parse_args(["code", "backfill", "--languages", value])
     assert exit_.value.code == 2
-    err = capsys.readouterr().err
-    if refused:
-        assert f"{refused}: this build has no parser for it; nothing to re-read" in err
-    else:
-        assert "name at least one language" in err
+    assert refused in capsys.readouterr().err
 
 
 @pytest.mark.asyncio

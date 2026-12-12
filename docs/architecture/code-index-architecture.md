@@ -360,8 +360,10 @@ the extractor stamp:
 7. Any other text, chunked without symbols (`lang_text`).
 
 `code.coverage` reports each language at a `tier`: `compiler` once compiler-tier symbols
-are present, `fast` for a language in `ingest_parse.FAST_TIER_LANGS` (the `_PARSERS`
-languages, and SQL while statement records are on), and `text_search_only` otherwise. Its
+are present, `fast` for a language `ingest_parse.fast_tier_langs()` returns
+(`FAST_TIER_LANGS`, the `_PARSERS` languages, plus SQL while statement records are on), and
+`text_search_only` otherwise. `config` stays `text_search_only` while host islands are on:
+they give symbols only to the host files among the config files, and its row counts them.
 `text_languages` names the source languages step 7 reads as text, by extension
 (`lang_text.TEXT_SOURCE_LANGUAGES`), from a `text_exts` count published with the coverage
 row. An extension of `lang_text.LANE_EXTENSIONS` whose lane this build parses still has

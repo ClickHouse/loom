@@ -637,6 +637,8 @@ async def test_coverage_names_each_language_tier(monkeypatch: pytest.MonkeyPatch
         "symbols": [
             {"lang": "cpp", "tier": "scip", "symbols": 9, "last_at": ""},
             {"lang": "python", "tier": "treesitter", "symbols": 5, "last_at": ""},
+            # compiler-tier symbols of a generated header outside the prefixes
+            {"lang": "", "tier": "scip", "symbols": 3, "last_at": ""},
         ],
     }
     monkeypatch.setattr(settings, "code_sql_statement_records", False)
@@ -647,12 +649,16 @@ async def test_coverage_names_each_language_tier(monkeypatch: pytest.MonkeyPatch
         "sql": "text_search_only",  # line windows while statement records are off
         "config": "text_search_only",  # chunked for search and grep only
         "text": "text_search_only",
-        "": "",  # chunks outside code_files
+        "": "",  # chunks and symbols outside code_files
     }
-    # statement records on: `parse_sql` reads each statement as a symbol
+    # statement records on: `parse_sql` reads every SQL file. Host islands on: they read
+    # only the host files among the config files, so config stays text search only
     monkeypatch.setattr(settings, "code_sql_statement_records", True)
-    out = await _coverage_with(monkeypatch, **lists)
-    assert {row.lang: row.tier for row in out.languages}["sql"] == "fast"
+    monkeypatch.setattr(settings, "code_host_islands", True)
+    host_jobs = {"lang": "config", "tier": "treesitter", "symbols": 4, "last_at": ""}
+    out = await _coverage_with(monkeypatch, **{**lists, "symbols": [*lists["symbols"], host_jobs]})
+    tiers = {row.lang: row.tier for row in out.languages}
+    assert (tiers["sql"], tiers["config"]) == ("fast", "text_search_only")
 
 
 @pytest.mark.asyncio
@@ -705,7 +711,7 @@ async def test_a_lane_language_s_text_rows_are_named_not_re_read_yet_once_it_par
     csharp, scala = out.text_languages
     assert (csharp.name, csharp.extensions, csharp.files) == ("C# (not re-read yet)", [".cs"], 7)
     assert csharp.next_step == (
-        "loom code backfill --org clickhouse --namespace code-clickhouse --languages csharp"
+        "loom code backfill --org clickhouse --namespace code-clickhouse --languages csharp --embed"
     )
     assert (scala.name, scala.next_step) == ("Scala", "")
 

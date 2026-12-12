@@ -7870,7 +7870,7 @@ class CodeLanguageCoverage(TypedDict, total=False):
 
 
 class CodeTextLanguage(TypedDict, total=False):
-    "A source language the index has no parser for: its files are `lang='text'` line"
+    "A source language whose files the index holds as `lang='text'` line windows,"
 
     name: Required[str]
     extensions: Required[list[str]]

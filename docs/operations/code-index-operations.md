@@ -1526,15 +1526,16 @@ symbols at once.
 indexed before it are still text rows. `--languages LANG[,LANG]` (`csharp`, `php`,
 `kotlin`, `swift`) is repair mode over every file of those languages at the tip, listed
 from the commit, with the edge second pass over them (`--no-edges-second-pass` declines
-it). Run it once per namespace:
+it). Every re-read chunk is new, so pass `--embed`: without it the chunks are stubs until
+`--phase embed` runs. Run it once per namespace:
 
 ```bash
-docker exec loom-workers loom code backfill --namespace "$NS" --languages csharp
+docker exec loom-workers loom code backfill --namespace "$NS" --languages csharp --embed
 ```
 
 `code.coverage` lists such a language as "(not re-read yet)" in `text_languages` until
-then. A language this build has no lane for exits 2, and the flag is not taken with
-`--paths-file` or `--limit`.
+then. Any other value, or a lane this build has no parser for, exits 2, and the flag is
+not taken with `--paths-file` or `--limit`.
 
 The optional lanes are switched by settings; after turning one on, run the repair over
 the matching paths:

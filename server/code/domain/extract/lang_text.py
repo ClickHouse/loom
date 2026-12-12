@@ -22,7 +22,9 @@ TEXT_MAX_BYTES = 512 * 1024
 
 # Source languages without a symbol parser, by extension: read as text so their functions
 # are at least findable by name and by sentence, and named "text search only" by
-# `code.coverage`. A lane that starts parsing one takes its extension out of this table.
+# `code.coverage`. A lane that starts parsing one takes its extension out of this table and
+# has it in `LANE_EXTENSIONS`, so `code.coverage` names its old text rows and
+# `loom code backfill --languages` re-reads them.
 TEXT_SOURCE_LANGUAGES: dict[str, str] = {
     ".kt": "Kotlin",
     ".kts": "Kotlin",
