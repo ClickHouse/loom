@@ -21,6 +21,8 @@ const sources = vi.hoisted(() => ({
   syncKnowledgeSourceNow: vi.fn(),
   pauseSource: vi.fn(),
   removeKnowledgeSource: vi.fn(),
+  // Unanswered, as on a deployment with no source worker: the Worker accounts entry is hidden.
+  listWorkerAccounts: vi.fn(),
 }));
 vi.mock("../api/knowledgeSources", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api/knowledgeSources")>()),
@@ -977,6 +979,278 @@ describe("SourcesList", () => {
     expect(window.location.search).toBe("?collection=c1");
     expect(panel).toBeEmptyDOMElement();
     panel.remove();
+  });
+
+  describe("a person's own worker accounts", () => {
+    afterEach(() => sources.listWorkerAccounts.mockReset());
+
+    // Fails when a deployment with no source worker, a caller the server refuses or a
+    // server without the op shows an entry that opens on nothing, or an error for it.
+    it.each([
+      ["denied", () => Promise.resolve({ status: "denied" })],
+      ["unavailable", () => Promise.resolve({ status: "unavailable" })],
+      ["absent", () => Promise.reject(new ApiError({ status: 404 }))],
+      ["failing", () => Promise.reject(failure())],
+    ])(
+      "the worker accounts entry is hidden when the probe is denied, unavailable or absent: %s",
+      async (_name, answer) => {
+        sources.listKnowledgeSources.mockResolvedValue(LISTED);
+        sources.listWorkerAccounts.mockImplementation(answer);
+        history.replaceState(null, "", "/library?namespace=docs&sources=open");
+        const panel = section(true);
+        await within(panel).findByRole("button", { name: "design-docs" });
+        await waitFor(() => expect(sources.listWorkerAccounts).toHaveBeenCalledTimes(1));
+        await act(async () => {
+          await sources.listWorkerAccounts.mock.results[0]?.value.catch(() => {});
+        });
+        // One row is asked for: the answer's status is all the entry reads.
+        expect(sources.listWorkerAccounts).toHaveBeenCalledWith("acme", "docs", { limit: 1 }, expect.anything());
+        expect(screen.queryByRole("button", { name: "Worker accounts" })).toBeNull();
+        expect(screen.queryByRole("alert")).toBeNull();
+        panel.remove();
+      },
+    );
+
+    // Fails when the entry waits on the right to add a source (the server decides who may
+    // hold an account), is probed again by a refresh, or opens nothing.
+    it("the entry is shown to a reader when the probe answers ok, and opens the dialog", async () => {
+      sources.listKnowledgeSources.mockResolvedValue(LISTED);
+      sources.listWorkerAccounts.mockResolvedValue({ status: "ok", profiles: [] });
+      history.replaceState(null, "", "/library?namespace=docs&sources=open");
+      const panel = section();
+      const entry = await within(panel).findByRole("button", { name: "Worker accounts" });
+      expect(screen.queryByRole("button", { name: "Add a source" })).toBeNull();
+      await userEvent.click(within(panel).getByRole("button", { name: "Refresh sources" }));
+      await waitFor(() => expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(2));
+      expect(sources.listWorkerAccounts).toHaveBeenCalledTimes(1);
+      await userEvent.click(entry);
+      expect(await screen.findByRole("dialog", { name: "Worker accounts" })).toBeInTheDocument();
+      // The dialog reads its own page.
+      await waitFor(() =>
+        expect(sources.listWorkerAccounts).toHaveBeenLastCalledWith(
+          "acme",
+          "docs",
+          { limit: 20, after: null },
+          expect.anything(),
+        ),
+      );
+      panel.remove();
+    });
+
+    // Fails when a repository card's list, which is no collection's Sources section, pays
+    // for the read: an opened card reads its sources once and nothing else.
+    it("a list outside the Library asks for no worker account", async () => {
+      sources.listKnowledgeSources.mockResolvedValue(LISTED);
+      sources.listWorkerAccounts.mockResolvedValue({ status: "ok", profiles: [] });
+      render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+      await screen.findByRole("button", { name: "design-docs" });
+      await act(async () => {
+        await sources.listKnowledgeSources.mock.results[0]?.value;
+      });
+      expect(sources.listWorkerAccounts).not.toHaveBeenCalled();
+      expect(screen.queryByRole("button", { name: "Worker accounts" })).toBeNull();
+    });
+
+    // Fails when a Library load pays for the probe: its closed section draws no entry.
+    it("the Library's closed section asks for no worker account until it is opened", async () => {
+      sources.listKnowledgeSources.mockResolvedValue(LISTED);
+      sources.listWorkerAccounts.mockResolvedValue({ status: "ok", profiles: [] });
+      history.replaceState(null, "", "/library");
+      const panel = section();
+      const toggle = await screen.findByRole("button", { name: "Sources (1)" });
+      expect(sources.listWorkerAccounts).not.toHaveBeenCalled();
+      await userEvent.click(toggle);
+      expect(await within(panel).findByRole("button", { name: "Worker accounts" })).toBeInTheDocument();
+      expect(sources.listWorkerAccounts).toHaveBeenCalledTimes(1);
+      panel.remove();
+    });
+
+    // Fails when a section opened while the session has ended asks for the accounts, which
+    // the server refuses, or keeps the entry hidden once the person has signed in again.
+    it("a section opened after the session ended asks for the accounts once signed in again", async () => {
+      sources.listKnowledgeSources.mockResolvedValue(LISTED);
+      sources.listWorkerAccounts.mockImplementation(() =>
+        useStore.getState().sessionExpired
+          ? Promise.reject(new ApiError({ status: 401, code: "UNAUTHENTICATED", message: "session ended" }))
+          : Promise.resolve({ status: "ok", profiles: [] }),
+      );
+      history.replaceState(null, "", "/library");
+      const panel = section();
+      const toggle = await screen.findByRole("button", { name: "Sources (1)" });
+      act(() => useStore.setState({ sessionExpired: true }));
+      await userEvent.click(toggle);
+      await within(panel).findByRole("button", { name: "design-docs" });
+      expect(sources.listWorkerAccounts).not.toHaveBeenCalled();
+      act(() => useStore.setState({ sessionExpired: false }));
+      expect(await within(panel).findByRole("button", { name: "Worker accounts" })).toBeInTheDocument();
+      expect(sources.listWorkerAccounts).toHaveBeenCalledTimes(1);
+      panel.remove();
+    });
+
+    // Fails when a person who opens the address the accounts list answers finds no section
+    // on a place with no source yet: an account is connected before the place's first
+    // worker source exists.
+    it("an empty place opened by its address shows the section once the accounts answer", async () => {
+      useStore.setState({ whoami: { authenticated: true, subject: "rae", org: "acme", roles: ["viewer"] } });
+      sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [] });
+      sources.listWorkerAccounts.mockResolvedValue({ status: "ok", profiles: [] });
+      history.replaceState(null, "", "/library?namespace=docs&sources=open");
+      const panel = section();
+      expect(await within(panel).findByRole("button", { name: "Worker accounts" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Sources" })).toHaveAttribute("aria-expanded", "true");
+      panel.remove();
+    });
+
+    // Fails when an empty place a reader cannot add to shows a section that holds nothing,
+    // or asks for the accounts while its section is closed.
+    it.each([
+      ["/library?namespace=docs&sources=open", 1],
+      ["/library?namespace=docs", 0],
+    ])(
+      "an empty place stays hidden when the accounts are refused or its section is closed: %s",
+      async (address, asked) => {
+        useStore.setState({ whoami: { authenticated: true, subject: "rae", org: "acme", roles: ["viewer"] } });
+        sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [] });
+        sources.listWorkerAccounts.mockResolvedValue({ status: "unavailable" });
+        history.replaceState(null, "", address);
+        const panel = section();
+        await waitFor(() => expect(sources.listKnowledgeSources).toHaveBeenCalled());
+        await act(async () => {
+          await sources.listKnowledgeSources.mock.results[0]?.value;
+        });
+        await waitFor(() => expect(sources.listWorkerAccounts).toHaveBeenCalledTimes(asked));
+        await act(async () => {
+          await sources.listWorkerAccounts.mock.results[0]?.value;
+        });
+        expect(screen.queryByRole("button", { name: /^Sources/ })).toBeNull();
+        expect(panel).toBeEmptyDOMElement();
+        panel.remove();
+      },
+    );
+
+    // Fails when a person who returns from a connection to a place with no source yet is
+    // told nothing of how it ended, because the accounts were refused or unavailable or
+    // their read failed; or when saying it costs a second read of the accounts.
+    it.each([
+      ["denied", "connected", "Your account is connected.", () => Promise.resolve({ status: "denied" }), {}, false],
+      [
+        "unavailable",
+        "declined",
+        "You declined; nothing was connected.",
+        () => Promise.resolve({ status: "unavailable" }),
+        {},
+        false,
+      ],
+      ["failing", "unavailable", "The account could not be connected.", () => Promise.reject(failure()), {}, false],
+      // A place that takes no new source, opened by its admin.
+      [
+        "absent, on a place that takes no source",
+        "connected",
+        "Your account is connected.",
+        () => Promise.reject(new ApiError({ status: 404 })),
+        { accepts_sources: false },
+        true,
+      ],
+    ])(
+      "an empty place says how a connection ended whatever the accounts answer: %s",
+      async (_name, word, sentence, answer, listed, manageable) => {
+        useStore.setState({ whoami: { authenticated: true, subject: "rae", org: "acme", roles: ["viewer"] } });
+        sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [], ...listed });
+        sources.listWorkerAccounts.mockImplementation(answer);
+        history.replaceState(null, "", `/library?namespace=docs&sources=open&worker_account=${word}`);
+        const panel = section(manageable);
+        const said = await within(panel).findByText(sentence);
+        expect(said.closest('[role="status"]')).not.toBeNull();
+        await waitFor(() => expect(sources.listWorkerAccounts).toHaveBeenCalledTimes(1));
+        await act(async () => {
+          await sources.listWorkerAccounts.mock.results[0]?.value.catch(() => {});
+        });
+        expect(within(panel).getByText(sentence)).toBeInTheDocument();
+        expect(screen.getByRole("button", { name: "Sources" })).toHaveAttribute("aria-expanded", "true");
+        expect(screen.queryByRole("button", { name: "Worker accounts" })).toBeNull();
+        expect(sources.listWorkerAccounts).toHaveBeenCalledTimes(1);
+        expect(window.location.search).toBe("?namespace=docs&sources=open");
+        panel.remove();
+      },
+    );
+
+    // Fails when the key leaves the address before its sentence is on the page: a reader
+    // whose list read failed is shown no section, and the reload would say nothing.
+    it("the returned answer stays in the address until its sentence is on the page", async () => {
+      sources.listKnowledgeSources.mockRejectedValue(failure());
+      history.replaceState(null, "", "/library?namespace=docs&sources=open&worker_account=connected");
+      let panel = section();
+      await waitFor(() => expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(1));
+      await act(async () => {
+        await sources.listKnowledgeSources.mock.results[0]?.value.catch(() => {});
+      });
+      expect(panel).toBeEmptyDOMElement();
+      expect(window.location.search).toBe("?namespace=docs&sources=open&worker_account=connected");
+      panel.remove();
+      cleanup();
+
+      sources.listKnowledgeSources.mockResolvedValue(LISTED);
+      panel = section();
+      expect(await within(panel).findByText("Your account is connected.")).toBeInTheDocument();
+      expect(window.location.search).toBe("?namespace=docs&sources=open");
+      panel.remove();
+    });
+
+    // Fails when the answer a connection returned with is not said, is said again on the
+    // next mount or after a reload, or its key stays in the address.
+    it.each([
+      ["connected", "Your account is connected."],
+      ["declined", "You declined; nothing was connected."],
+      ["unavailable", "The account could not be connected."],
+    ])("the section words a returned answer once and removes it from the address: %s", async (word, sentence) => {
+      sources.listKnowledgeSources.mockResolvedValue(LISTED);
+      history.replaceState(null, "", `/library?namespace=docs&sources=open&worker_account=${word}`);
+      let panel = section();
+      const said = await within(panel).findByText(sentence);
+      expect(said.closest('[role="status"]')).not.toBeNull();
+      expect(window.location.search).toBe("?namespace=docs&sources=open");
+      panel.remove();
+      cleanup();
+
+      panel = section();
+      expect(await within(panel).findByRole("button", { name: "design-docs" })).toBeInTheDocument();
+      expect(within(panel).queryByText(sentence)).toBeNull();
+      panel.remove();
+    });
+
+    it("another value of the returned answer says nothing and leaves the address", async () => {
+      sources.listKnowledgeSources.mockResolvedValue(LISTED);
+      history.replaceState(null, "", "/library?namespace=docs&sources=open&worker_account=expired");
+      const panel = section();
+      expect(await within(panel).findByRole("button", { name: "design-docs" })).toBeInTheDocument();
+      expect(within(panel).queryByRole("status")).toBeNull();
+      expect(window.location.search).toBe("?namespace=docs&sources=open");
+      panel.remove();
+    });
+
+    // Fails when the sentence goes with the list that first read it: the list starts again
+    // when the caller's role arrives, after the key left the address.
+    it("the returned answer outlives the caller's role arriving", async () => {
+      sources.listKnowledgeSources.mockResolvedValue(LISTED);
+      history.replaceState(null, "", "/library?namespace=docs&sources=open&worker_account=connected");
+      const panel = document.createElement("div");
+      document.body.append(panel);
+      const list = (manageable: boolean) => (
+        <SourcesList
+          org="acme"
+          namespace="docs"
+          place={place}
+          manageable={manageable}
+          section="Sources"
+          panel={panel}
+        />
+      );
+      const view = render(list(false));
+      view.rerender(list(true));
+      expect(await within(panel).findByText("Your account is connected.")).toBeInTheDocument();
+      expect(window.location.search).toBe("?namespace=docs&sources=open");
+      panel.remove();
+    });
   });
 
   it("a server that sends no withheld field shows no mark and no line", async () => {

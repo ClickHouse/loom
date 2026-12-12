@@ -6794,6 +6794,96 @@ def test_a_viewer_lists_no_other_caller_s_report(control_plane_url, mint_test_to
             assert not any(s in r.text for s in (key_nonce, problem_nonce, *ids)), (who, op)
 
 
+def test_a_report_s_search_serves_an_administrator_no_key_of_another_namespace(
+    control_plane_url, mint_test_token
+) -> None:
+    """A caller of two namespaces searches both and files a report in the first that
+    names the hits of both. Fails when an administrator of the first, who holds no grant
+    on the second, reads a key of the second in the report's search, or anything that
+    says a hit was left out."""
+    org = unique_org("report-search-leak")
+    tag = uuid.uuid4().hex[:6]
+    first, second = f"desk-{tag}", f"vault-{tag}"
+
+    def person(subject: str, namespaces: list[str], role: str) -> str:
+        return mint_test_token(
+            org=org, namespaces=namespaces, roles=[role], subject=subject, is_service_account=False
+        )
+
+    reporter = person(f"rita-{tag}", [first, second], "writer")
+    admin = person(f"adam-{tag}", [first], "admin")
+    own_nonce, other_nonce = _canary(), _canary()
+    own_key, other_key = f"refunds/{own_nonce}", f"refunds/{other_nonce}"
+
+    def ask(token: str, op: str, namespace: str = first, **body: Any) -> httpx.Response:
+        """A 429 is the test's own pace on the namespace's bucket: wait and send again."""
+        for _ in range(30):
+            r = _post(control_plane_url, token, op, {"org": org, "namespace": namespace, **body})
+            if r.status_code != 429:
+                break
+            time.sleep(float(r.json()["detail"].get("retry_after_s") or 1))
+        return r
+
+    def ok(token: str, op: str, namespace: str = first, **body: Any) -> dict[str, Any]:
+        r = ask(token, op, namespace, **body)
+        assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:300]}"
+        return dict(r.json())
+
+    for namespace, key, days in ((first, own_key, 14), (second, other_key, 30)):
+        value = f"Refunds of the {namespace} plan are paid within {days} days."
+        ok(reporter, "memory.set", namespace, agent="a", memory_key=key, value=value)
+
+    def both_served() -> httpx.Response | None:
+        r = ask(
+            reporter,
+            "memory.search",
+            agent="a",
+            query="when are refunds of the plan paid",
+            namespace_scope="all_mine",
+            top_k=10,
+        )
+        assert r.status_code == 200, r.text[:300]
+        served = {hit["memory_key"] for hit in r.json()["results"]}
+        return r if {own_key, other_key} <= served else None
+
+    found = wait_until(both_served, interval=0.5, description="one search to serve both rows")
+    hits = [
+        {"kind": "memory", "key": hit["memory_key"], "version": str(hit["version"])}
+        for hit in found.json()["results"]
+        if hit["memory_key"] in (own_key, other_key)
+    ]
+    search = {"request_id": found.headers["X-Request-Id"], "op": "memory.search", "hits": hits}
+    problem = "No refund policy for the annual plan."
+    filed = ok(
+        reporter,
+        "knowledge.reports.submit",
+        agent="a",
+        kind="missing",
+        problem=problem,
+        search=search,
+    )
+    report_id = filed["report_id"]
+
+    # Positive control: the reporter reads back both hits they sent.
+    mine = ok(reporter, "knowledge.reports.get", report_id=report_id)["report"]["search"]
+    assert {hit["key"] for hit in mine["hits"]} == {own_key, other_key}
+
+    # The administrator reads the report, its request id and the first namespace's hit.
+    r = ask(admin, "knowledge.reports.get", report_id=report_id)
+    assert r.status_code == 200 and r.json()["found"] is True, r.text[:300]
+    served = r.json()["report"]["search"]
+    assert (served["client_reported"], served["request_id"]) == (True, search["request_id"])
+    assert [hit["key"] for hit in served["hits"]] == [own_key]
+    assert other_nonce not in r.text
+    # Nothing counts the hit left out: the answer has the fields of a report with one hit.
+    assert set(served) == set(mine) and set(served["hits"][0]) == set(mine["hits"][0])
+    # The queue serves no search at all.
+    listed = ask(admin, "knowledge.reports.list")
+    assert listed.status_code == 200 and other_nonce not in listed.text
+    assert [row["report_id"] for row in listed.json()["reports"]] == [report_id]
+    assert "search" not in listed.json()["reports"][0]
+
+
 def test_a_viewer_who_is_neither_reporter_nor_maintainer_is_served_no_report_on_a_claim(
     control_plane_url, mint_test_token
 ) -> None:

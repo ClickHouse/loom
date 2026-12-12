@@ -85,7 +85,9 @@ of one name that say different things, which `knowledge_factory_dispute.py` load
 checks. `run --case dispute` reads the name as a suspected dispute of both definitions,
 has an administrator record that both apply, and edits one of them: the name reads
 `suspected`, `allowed` and `suspected` again, and a run is served the same revision of
-the published definition before and after the allow.
+the published definition before and after the allow. In each state the reader's search
+hit of the published definition says the same: disputed with the other definition, no
+dispute, and disputed again.
 
 `run --stage NAME` adds an opt-in stage after the stages of the default loop, each in a
 module of its own. `run --stage stewardship` runs `knowledge_factory_stage_stewardship.py`:

@@ -31,6 +31,31 @@ export interface ReportRow {
   updated_at: string;
 }
 
+/** One hit of the search a report names. */
+export interface SearchReferenceHit {
+  kind: string;
+  /** A memory's key or a document's address. */
+  key: string;
+  /** The version or revision the caller named, as decimal text; "0" for none. */
+  version_text?: string;
+  /** The read record held this item under the report's request id, for the reporter's
+   *  token, when the report was filed. */
+  recorded?: boolean;
+}
+
+/** The search behind a report with no target, as the report's caller stated it: the server
+ *  confirms none of it. `hits` are the ones the caller may know of; the rest are left out,
+ *  uncounted. */
+export interface SearchReference {
+  request_id: string;
+  op: string;
+  abstain_code?: string;
+  term_leg?: string;
+  retrieval_risk?: string;
+  degraded?: string[];
+  hits?: SearchReferenceHit[];
+}
+
 /** One report as its reporter or an administrator reads it. The server leaves out the
  *  words written about a target the caller cannot read now. */
 export interface ReportDetail extends ReportRow {
@@ -60,6 +85,9 @@ export interface ReportDetail extends ReportRow {
   target_agent?: string;
   target_user_id?: string;
   target_session_id?: string;
+  /** The search a report with no target names; none when its reporter named none, and
+   *  from a server one release behind. */
+  search?: SearchReference | null;
 }
 
 export interface ReportList {

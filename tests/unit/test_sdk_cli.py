@@ -57,12 +57,15 @@ class _Wire:
         self.status, self.body = status, body if body is not None else {"ok": True}
         self.seen: list[tuple[str, str, Any]] = []
         self.headers: list[httpx.Headers] = []
+        # The `X-Request-Id` each response carries; None sends none.
+        self.request_id: str | None = None
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         sent = json.loads(request.content) if request.content else None
         self.seen.append((request.method, request.url.path, sent))
         self.headers.append(request.headers)
-        return httpx.Response(self.status, json=self.body)
+        answered = {"X-Request-Id": self.request_id} if self.request_id else {}
+        return httpx.Response(self.status, json=self.body, headers=answered)
 
 
 @pytest.fixture
@@ -111,6 +114,44 @@ def test_run_id_labels_an_op_call_with_the_header_and_changes_no_body_field(wire
             cli.main(bad)
         assert e.value.code == 2 and why in capsys.readouterr().err
     assert len(wire.seen) == 2
+
+
+def test_call_prints_the_request_id_on_stderr_when_asked(wire, capsys) -> None:
+    """Fails when the option changes standard output, when the id is printed without
+    the option, when the printed id is not the response's, when a /path whose response
+    carries none prints one, or when a failed call or `--list` prints one."""
+    wire.request_id = "srv-7f3a"
+    search = ["call", "memory.search", "query=deploy window", "--org", "acme"]
+    path = ["call", "/v1/me/service_accounts"]
+    for call in (search, path):
+        assert cli.main(call) == 0
+        plain = capsys.readouterr()
+        assert cli.main([*call, "--show-request-id"]) == 0
+        shown = capsys.readouterr()
+        assert shown.out == plain.out and json.loads(shown.out) == {"ok": True}
+        assert "request-id" not in plain.err
+        assert shown.err == plain.err + "request-id: srv-7f3a\n"
+    # The option adds no body field and no header of its own.
+    assert wire.seen[0] == wire.seen[1] and wire.seen[2] == wire.seen[3]
+    # A response that carries no id: a /path prints none, and an op prints the id the
+    # call was sent with, which a server keeps as the request's.
+    wire.request_id = None
+    assert cli.main([*path, "--show-request-id"]) == 0
+    assert capsys.readouterr().err == ""
+    assert cli.main([*search, "--show-request-id"]) == 0
+    assert capsys.readouterr().err == f"request-id: {wire.headers[-1]['x-request-id']}\n"
+    # A refused call prints what it prints without the option.
+    wire.request_id = "srv-7f3a"
+    wire.status, wire.body = 403, {"detail": {"code": "AUTH_INSUFFICIENT", "message": "nope"}}
+    for call in (search, path):
+        assert cli.main(call) == 1
+        plain = capsys.readouterr()
+        assert cli.main([*call, "--show-request-id"]) == 1
+        assert capsys.readouterr() == plain and "request-id:" not in plain.err
+    sent = len(wire.seen)
+    assert cli.main(["call", "--list", "--show-request-id"]) == 0
+    listed = capsys.readouterr()
+    assert listed.err == "" and "memory.search" in listed.out and len(wire.seen) == sent
 
 
 def test_a_path_is_sent_as_given(wire) -> None:

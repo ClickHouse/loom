@@ -644,6 +644,18 @@ describe("a navigation leaves a place for Back to restore", () => {
     expect(window.location.search).toBe("?namespace=other");
   });
 
+  // Fails when the Sources section of another namespace says how a connection in the
+  // namespace left ended: the word stays in the address while no Sources list is drawn
+  // (All documents, a namespace the link's reader cannot open) and the next list reads it.
+  it("a namespace switch drops how a worker account's connection ended", () => {
+    useStore.setState({ view: "knowledge", identity: { org: "dev", namespace: "team", agent: "loom-ui" } });
+    history.replaceState(null, "", "/library?place=all&worker_account=connected");
+    useStore.getState().setIdentity({ org: "dev", namespace: "other", agent: "loom-ui" });
+    const left = new URLSearchParams(window.location.search);
+    expect(left.get("worker_account")).toBeNull();
+    expect(left.get("namespace")).toBe("other");
+  });
+
   it("a switch takes a run out of the URL, and Back to another namespace's entry does too", () => {
     useStore.setState({ view: "runs", identity: { org: "dev", namespace: "team", agent: "loom-ui" } });
     history.replaceState(null, "", "/runs?run=run-7");
