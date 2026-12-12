@@ -989,6 +989,35 @@ an expiry pass and an accepted proposal record one where they write
 changes no value records none. Under the Postgres memory authority the test reads the
 published copy of the row.
 
+A read decides which relations are served by the same fragment
+(`graph_support.RELATIONS`), and waits for no close either. `facts.list`,
+`facts.related` and a hop of a labeled `facts.traverse` keep a triple only while a row
+links it (`loom.entity_triple_rows`) at the value the row holds now and that row holds
+facts (`GRAPH_HOLDER_SQL`: an edge holder that is not `high`). So a triple a retirement
+left open is not served once its row is gone, whether the follow closed it or not, and a
+triple a close ended stays ended: the triple's own interval is tested beside the row,
+half-open at its end. A triple stored only as facet edges has no row link and is served
+on its interval. `facts.list` and `facts.related` test before they rank
+(`store/fact_relations.py`). A list reads the strongest `WINDOW` pages of candidates
+first; when those are short, a list filtered by a subject, an object, an entity or a
+relation is read again with every triple the filter keeps tested, and a list of the
+whole namespace with the strongest `SCAN` (50) pages tested, which it answers from with
+`truncated` set when they hold fewer than a page. `facts.related` ranks an entity's
+neighbours by every triple in the interval and tests the triples of the strongest
+`WINDOW` pages of them (`related_window_sql`). A neighbour past those has at most the
+sum it is ranked by, so the answer stands while a page of the tested neighbours have
+every triple supported or more supported weight than the first neighbour past them;
+otherwise the read is made again with every triple of the entity tested. A labeled hop
+tests each parent's window as a hop over pairs does. The test's read of the rows also gathers the keys of
+the rows behind each triple, which are the `source_keys` a list returns: the holders
+now, or with `as_of` the rows that stated it. With `as_of` an observation with a
+recorded end needs a row that stated the triple, at any value, that is not deleted,
+rejected, an unaccepted proposal or `high`, and a link of a version
+`loom.memory_versions` holds as redacted counts for nothing: the redacted versions are
+read there by the links' sort keys, at a past time only. Both reads are sequential
+inside the replication window after the namespace's last graph write, as a walk is. A
+labeled `facts.path` reads every open triple.
+
 A delete of row links is the mutation `ALTER TABLE … DELETE` on both link tables: the
 drop of the pairs a row stopped naming (`server/memory/store/edge_row_links.py`) and an
 erasure (`server/erasure/store/steps_graph.py`). The mutation writes each part that
