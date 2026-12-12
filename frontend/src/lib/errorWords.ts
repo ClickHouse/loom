@@ -1,6 +1,6 @@
 // How the dashboard words a failure: one line that says what happened and what to do
-// (docs/development/dashboard-design.md, errors). Kept out of lib/format.ts so the boot
-// chunk does not carry it: the toast viewport loads it soon after the shell paints, and
+// (docs/development/dashboard-design.md, errors). Kept out of the modules the shell imports,
+// so the boot chunk does not carry it: the toast viewport loads it soon after the shell paints, and
 // toastError falls back to its context alone if it cannot. lib/staleChunk.ts does not reload
 // when this chunk fails to load, where the browser names the file (Chrome, Firefox).
 // The order a line is built in:
@@ -18,8 +18,8 @@ import {
   mayHaveSaved,
   PUBLICATION_PENDING,
   TIMED_OUT,
+  errorRequestId,
 } from "./errors";
-import { errorRequestId } from "./format";
 import { toastError, toastWithId, type ToastOpts } from "../components/Toast";
 
 /** Sentences for the server's error codes (`server/core/errors.py` and the

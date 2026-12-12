@@ -6,7 +6,7 @@ import { listTokens, type TokenEntry } from "../api";
 import { getModelStatus } from "../api/models";
 import { useStore } from "../lib/state";
 import { FIRST_CALL_POLL_MS, FIRST_CALL_WAIT_MS } from "../lib/clients";
-import { parseChTime } from "../lib/format";
+import { parseChTime } from "../lib/chTime";
 import { useVisiblePoll } from "../lib/hooks";
 import { hasPlatformAdminClaim } from "../lib/role";
 import {

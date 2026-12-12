@@ -15,7 +15,8 @@ import {
 } from "../api";
 import { Alert, Chip, ListTime, Loading, Panel, SectionHeading } from "../components/ui";
 import { errorLine } from "../lib/errorWords";
-import { fmtInt, listTimeTitle, parseChTime } from "../lib/format";
+import { fmtInt, listTimeTitle } from "../lib/format";
+import { parseChTime } from "../lib/chTime";
 import { useStore } from "../lib/state";
 import { isOpAbsent } from "../lib/opAbsent";
 import { NOT_ANSWERED, SINCE, WITHHELD_WORDS } from "../lib/pastTimeWords";

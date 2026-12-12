@@ -5,7 +5,8 @@
  */
 
 import { PROVIDER_LABELS } from "./connections";
-import { listTimeTitle, parseChTime } from "./format";
+import { listTimeTitle } from "./format";
+import { parseChTime } from "./chTime";
 import { wieldedRoles } from "./role";
 import type { AppState } from "./state";
 

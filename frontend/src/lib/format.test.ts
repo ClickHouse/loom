@@ -4,9 +4,7 @@ import {
   absoluteTime,
   dayLabel,
   daysLeftToRestore,
-  displaySubject,
   formatBytesShort,
-  isServiceSubject,
   relativeTime,
   restoreText,
   timeOfDay,
@@ -15,31 +13,6 @@ import {
   andList,
   utcDay,
 } from "./format";
-
-describe("displaySubject", () => {
-  it("shows a dash for nothing", () => {
-    expect(displaySubject(null)).toBe("—");
-    expect(displaySubject(undefined)).toBe("—");
-    expect(displaySubject("")).toBe("—");
-  });
-
-  it("leaves human subjects alone", () => {
-    expect(displaySubject("alice@example.com")).toBe("alice@example.com");
-    expect(displaySubject("personal-alice")).toBe("personal-alice");
-    expect(isServiceSubject("alice@example.com")).toBe(false);
-  });
-
-  it("turns a service-account subject into `<Client> bot`", () => {
-    expect(isServiceSubject("sa:reporter-a1b2c3")).toBe(true);
-    expect(displaySubject("sa:reporter-a1b2c3")).toBe("Reporter bot");
-    expect(displaySubject("sa:data_sync-bot-0123456789ab")).toBe("Data Sync Bot bot");
-  });
-
-  it("falls back to `Service account` when no client name is left", () => {
-    expect(displaySubject("sa:")).toBe("Service account");
-    expect(displaySubject("sa:-abcdef")).toBe("Service account");
-  });
-});
 
 describe("truncate", () => {
   it("returns short and exact-length strings unchanged", () => {

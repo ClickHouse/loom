@@ -1,5 +1,5 @@
 import type { JoinResponse } from "../api";
-import { joinMembership, leaveMembership, withdrawRequest } from "./waitingRequests";
+import { joinMembership, leaveMembership, withdrawRequest } from "./membership";
 import { toast, toastError } from "../components/Toast";
 import { confirmAction } from "../components/ConfirmDialog";
 import { invalidateShared } from "./sharedReads";

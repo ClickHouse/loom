@@ -1,5 +1,6 @@
 import type { Coverage, TaxonomyResponse } from "../../api";
-import { parseChTime, relativeTime } from "../../lib/format";
+import { relativeTime } from "../../lib/format";
+import { parseChTime } from "../../lib/chTime";
 import { NODE_CAP, shorten } from "./model";
 
 /**

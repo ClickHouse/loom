@@ -18,7 +18,8 @@ import {
 } from "../api";
 import { useStore, useIdentity } from "../lib/state";
 import { RowSkeleton } from "../components/Skeleton";
-import { fmtInt, parseChTime, relativeTime } from "../lib/format";
+import { fmtInt, relativeTime } from "../lib/format";
+import { parseChTime } from "../lib/chTime";
 import { useVisiblePoll } from "../lib/hooks";
 import { toast, toastError } from "../components/Toast";
 import { committedAnyway } from "../lib/errorWords";

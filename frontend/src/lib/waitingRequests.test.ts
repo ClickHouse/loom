@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useStore } from "./state";
 import type { MyNamespaceEntry } from "../api";
-import { joinMembership, leaveMembership, pendingKey, settleWaiting, withdrawRequest } from "./waitingRequests";
+import { joinMembership, leaveMembership, withdrawRequest } from "./membership";
+import { pendingKey, settleWaiting } from "./waitingRequests";
 
 // A request that waits; a member's keeps the role they hold beside the role it asks.
 const joinNamespace = vi.fn<typeof import("../api").joinNamespace>(async (_org, ns, opts) => ({

@@ -1,7 +1,7 @@
 import { Button } from "@clickhouse/click-ui/Button";
 import type { IconName } from "@clickhouse/click-ui/Icon";
 import { useEffect, useState, type ReactNode } from "react";
-import { errorRequestId } from "../../lib/format";
+import { errorRequestId } from "../../lib/errors";
 import { humanizeError } from "../../lib/errorWords";
 import { EmptyState } from "../EmptyState";
 import { ConnectAgentButton } from "../ConnectAgentButton";

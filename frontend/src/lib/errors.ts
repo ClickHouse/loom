@@ -53,6 +53,12 @@ export class ApiError extends Error {
   }
 }
 
+/** The request id to print under an error for support, or "" when the
+ *  failure carried none (a network error, a non-ApiError throw). */
+export function errorRequestId(err: unknown): string {
+  return err instanceof ApiError ? err.requestId : "";
+}
+
 export interface ParsedErrorBody {
   code: string;
   message: string;

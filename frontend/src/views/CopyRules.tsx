@@ -45,7 +45,8 @@ import {
   scheduled,
   undecidedWords,
 } from "../lib/copyRules";
-import { fmtInt, parseChTime } from "../lib/format";
+import { fmtInt } from "../lib/format";
+import { parseChTime } from "../lib/chTime";
 import { useAbortableEffect } from "../lib/hooks";
 import { useNamespaceRole } from "../lib/namespaceRole";
 import { isOpAbsent } from "../lib/opAbsent";
