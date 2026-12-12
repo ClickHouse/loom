@@ -152,6 +152,13 @@ class DiffChecks(ConventionsFile):
             },
         )
 
+    def test_added_lines_keep_form_feed_and_lone_carriage_return(self):
+        # A page break or a lone \r inside an added line is part of the line: the
+        # hunk keeps its count, and its later lines are still read.
+        lines = ["\x0c", 'x = "a\rb"', '    print("debug")', "++ b/src/flask/other.py"]
+        diff = new_file_diff("src/flask/extra.py", lines)
+        self.assertEqual(conv.added_lines(diff), {"src/flask/extra.py": lines})
+
     def test_forbid_and_require_checks(self):
         log, err1, _ = self.standard()
         self.assertTrue(conv.violated(log, added("src/flask/app.py", '    print("x")')))

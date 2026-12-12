@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Literal
 
 SCHEMA = 1
-# The agent-facing correction turn (the design's §5.4 string).
+# The correction turn the agent receives, one bullet per violated convention.
 CORRECTION_HEADER = "Before this is done, please fix these in your change:"
 # Qualification attempts on each convention's first applicable task.
 NO_LOOM_QUALIFY_ATTEMPTS = 5
@@ -221,11 +221,12 @@ def _check_pair_shape(old: Convention, new: Convention) -> None:
 def added_lines(diff: str) -> dict[str, list[str]]:
     """A unified diff (`git diff`) as {path: [added lines]}, read hunk by hunk so an
     added line that starts with `++` is never taken for a file header. A deleted
-    file adds nothing."""
+    file adds nothing. Lines split on newlines only: `str.splitlines` would also
+    split an added line at a form feed or a lone carriage return."""
     added: dict[str, list[str]] = {}
     path: str | None = None
     old_left = new_left = 0
-    for line in diff.splitlines():
+    for line in diff.split("\n"):
         if old_left > 0 or new_left > 0:
             tag = line[:1]
             if tag == "+":
@@ -292,7 +293,7 @@ def correction_message(violations: Sequence[Convention]) -> str:
     return CORRECTION_HEADER + bullets
 
 
-# Replacement pairs and the stale rule (design §6.12.2, "The stale rule, stated once")
+# Replacement pairs and the stale rule
 
 
 def replacement_pairs(cs: Sequence[Convention]) -> tuple[tuple[str, str], ...]:

@@ -45,6 +45,9 @@ FIRST_STREAM = "claude-code.txt"
 # Carries a correction's text into the container, as Harbor passes the task
 # instruction: in the environment, never on the command line.
 CORRECTION_VARIABLE = "LOOM_SERIES_CORRECTION"
+# The Loom arms' image copies the project guidance to the workspace root after the
+# repository. It is the harness's file, so the diff the conventions read leaves it out.
+DIFF_PATHSPEC = "-- . ':(exclude)CLAUDE.md'"
 # The plugin's detached senders hold one of these job files until their last send.
 DRAIN_COMMAND = (
     'find "${TMPDIR:-/tmp}" -maxdepth 1 '
@@ -120,6 +123,7 @@ class SeriesClaudeCode(ClaudeCode):
         await super().run(instruction, environment, context)
         session_id = await self._session_id(environment, FIRST_STREAM)
         self.receipt["session_ids"].append(session_id)
+        await self._check_result(environment, FIRST_STREAM)
         diff = await self._diff(environment, base_commit)
         for round_ in range(1, CORRECTION_ROUNDS + 1):
             violations = self._violations(diff)
@@ -131,7 +135,11 @@ class SeriesClaudeCode(ClaudeCode):
             self.receipt["streams"].append(stream)
             self.record_step(f"round-{round_}")
             await self._resume(environment, session_id, correction_message(violations), stream)
-            self.receipt["session_ids"].append(await self._session_id(environment, stream))
+            resumed = await self._session_id(environment, stream)
+            self.receipt["session_ids"].append(resumed)
+            if resumed != session_id:
+                raise RuntimeError(f"{stream} continued session {resumed}, not {session_id}")
+            await self._check_result(environment, stream)
             diff = await self._diff(environment, base_commit)
         self.record_final(self._violations(diff), diff)
         if self.options.plugin:
@@ -152,8 +160,9 @@ class SeriesClaudeCode(ClaudeCode):
         """Every change since the base commit; intent-to-add puts new files in it."""
         result = await self.exec_as_agent(
             environment,
-            "git add -A -N && git -c core.quotePath=false diff --no-color --no-ext-diff "
-            + shlex.quote(base_commit),
+            f"git add -A -N {DIFF_PATHSPEC} && "
+            "git -c core.quotePath=false diff --no-color --no-ext-diff "
+            f"{shlex.quote(base_commit)} {DIFF_PATHSPEC}",
         )
         return result.stdout
 
@@ -169,6 +178,26 @@ class SeriesClaudeCode(ClaudeCode):
         if row.get("type") != "system" or not row.get("session_id"):
             raise RuntimeError(f"{stream} holds no system/init row: the process started no session")
         return str(row["session_id"])
+
+    async def _check_result(self, environment: BaseEnvironment, stream: str) -> None:
+        """Raise unless the process's last `result` row shows its turn ran. The command's
+        exit status is `tee`'s, and Claude Code writes `system/init` before its first
+        request, so an upstream failure shows only here. A turn limit
+        (`error_max_turns`) is the agent's own outcome and passes."""
+        path = shlex.quote((self.environment_logs_dir / stream).as_posix())
+        result = await self.exec_as_agent(
+            environment, f'grep -F \'"type":"result"\' {path} || true'
+        )
+        rows = [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
+        results = [row for row in rows if row.get("type") == "result"]
+        if not results:
+            raise RuntimeError(f"{stream} holds no result row: the process ended mid-turn")
+        row = results[-1]
+        status = row.get("api_error_status")
+        if (row.get("is_error") and status is not None) or (
+            row.get("subtype") == "error_during_execution"
+        ):
+            raise RuntimeError(f"{stream} ended in an error: {row.get('subtype')}, status {status}")
 
     async def _resume(
         self, environment: BaseEnvironment, session_id: str, text: str, stream: str

@@ -240,9 +240,12 @@ def test_no_verdict_for_stale_and_initiated_turns(capsys) -> None:
         for repeat in range(6):
             rows += _series("flask", repeat, "no-loom", total=1, metric=metric)
             rows += _series("flask", repeat, "session-memory", total=2, metric=metric)
+        # A lost session-memory series: no attrition check runs without a verdict.
+        rows += _series("flask", 6, "no-loom", total=1, metric=metric)
         assert session_ab.metric_report(rows, metric=metric, baseline="no-loom") == 0
         out = capsys.readouterr().out
         assert "normalized gain" in out and "verdict" not in out
+        assert "withheld: session-memory 1 (left out) | no-loom 0 (left out)" in out
         with pytest.raises(ValueError, match=metric):
             session_ab.metric_verdicts(rows, metric=metric, baseline="no-loom")
 
@@ -255,6 +258,38 @@ def test_no_metric_keeps_cost_report(capsys, monkeypatch, tmp_path) -> None:
     assert session_ab.main() == 0
     out = capsys.readouterr().out
     assert "paired cost delta" in out and "NEUTRAL" in out
+
+
+def test_metric_cli_prints_verdict_and_refuses_duplicates(capsys, monkeypatch, tmp_path) -> None:
+    ledger = tmp_path / "ledger.jsonl"
+    rows = _pairs([2] * 9 + [0], repositories=("flask", "django"))
+    ledger.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    argv = ["session_ab.py", str(ledger), "--metric", "repeat_corrections", "--baseline", "no-loom"]
+    monkeypatch.setattr(sys, "argv", argv)
+    assert session_ab.main() == 0
+    out = capsys.readouterr().out
+    assert "session-memory vs no-loom: 10 pairs" in out and "verdict: reduces" in out
+    monkeypatch.setattr(sys, "argv", [*argv, "--min-pairs", "11"])
+    assert session_ab.main() == 0
+    assert "verdict: not measured: G=10 < min_pairs" in capsys.readouterr().out
+    # The cost report's filters do not apply to a series ledger.
+    monkeypatch.setattr(sys, "argv", [*argv, "--agent", "pr-analyst"])
+    with pytest.raises(SystemExit) as refused:
+        session_ab.main()
+    assert refused.value.code == 2
+    capsys.readouterr()
+    ledger.write_text("".join(json.dumps(r) + "\n" for r in [*rows, rows[-1]]))
+    monkeypatch.setattr(sys, "argv", argv)
+    assert session_ab.main() == 2
+    assert "duplicate rows for series" in capsys.readouterr().err
+
+
+def test_metric_refuses_unknown_metric_and_baseline(capsys) -> None:
+    rows = _pairs([2] * 4)
+    assert session_ab.metric_report(rows, metric="repeat_correction", baseline="no-loom") == 2
+    assert capsys.readouterr().err == "repeat_correction: no row holds this field\n"
+    assert session_ab.metric_report(rows, metric="repeat_corrections", baseline="no_loom") == 2
+    assert capsys.readouterr().err == "baseline no_loom: no rows\n"
 
 
 def test_metric_refuses_duplicate_series_rows(capsys) -> None:

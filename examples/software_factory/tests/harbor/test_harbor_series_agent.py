@@ -28,6 +28,13 @@ from examples.software_factory.tests.harbor.test_harbor_conventions import (
 FIXTURE = Path(__file__).parent / "fixtures" / "claude-code-two-process"
 SESSION = "e76c3d55-edd1-4dbf-aece-9dda90c53089"
 INIT_ROW = json.dumps({"type": "system", "subtype": "init", "session_id": SESSION}) + "\n"
+OK_RESULT = json.dumps({"type": "result", "subtype": "success", "is_error": False}) + "\n"
+# Claude Code's last row after an upstream failure: the process started, then its
+# request failed after retries.
+OVERLOADED = (
+    json.dumps({"type": "result", "subtype": "success", "is_error": True, "api_error_status": 529})
+    + "\n"
+)
 RUN_ENV = {"CLAUDE_CONFIG_DIR": "/logs/agent/sessions", "ANTHROPIC_API_KEY": "sk-test"}
 BAD = new_file_diff("src/flask/extra.py", ['    print("debug")'])
 CLEAN = new_file_diff("src/flask/extra.py", ["    logger.debug('debug')"])
@@ -43,13 +50,20 @@ async def harbor_run(self, instruction, environment, context):
     await self.exec_as_agent(environment, command, env={**RUN_ENV, "INSTRUCTION": instruction})
 
 
+def stream_of(command):
+    """The stream file a `grep ... <path> || true` command reads."""
+    return command.split(" || ")[0].rsplit("/", 1)[1]
+
+
 class FakeEnvironment:
     """Answers the commands the agent runs and records each with its environment."""
 
-    def __init__(self, diffs, *, job_files=(0,), init_row=INIT_ROW, fail_on=None):
+    def __init__(self, diffs, *, job_files=(0,), init_rows=None, results=None, fail_on=None):
         self.diffs = list(diffs)
         self.job_files = list(job_files)
-        self.init_row = init_row
+        # The `grep` output for a stream file, by its name; INIT_ROW and OK_RESULT else.
+        self.init_rows = init_rows or {}
+        self.results = results or {}
         self.fail_on = fail_on
         self.calls = []
 
@@ -62,7 +76,9 @@ class FakeEnvironment:
         elif "--no-ext-diff" in command:
             out = self.diffs.pop(0)
         elif '"subtype":"init"' in command:
-            out = self.init_row
+            out = self.init_rows.get(stream_of(command), INIT_ROW)
+        elif '"type":"result"' in command:
+            out = self.results.get(stream_of(command), OK_RESULT)
         elif "loom-flush" in command:
             out = f"{self.job_files.pop(0) if len(self.job_files) > 1 else self.job_files[0]}\n"
         else:
@@ -114,10 +130,12 @@ class SeriesAgent(TestCase):
         self.assertEqual(len(environment.commands("--resume")), 1)
         self.assertEqual(environment.commands("loom-flush"), [])
         self.assertFalse((self.logs / "series-agent.json.partial").exists())
-        # The diff is taken against the base commit read before the first turn.
-        self.assertIn(
-            "diff --no-color --no-ext-diff 0123abc", environment.commands("--no-ext-diff")[0][0]
-        )
+        # The diff is taken against the base commit read before the first turn, and
+        # leaves out the guidance file the Loom arms' image adds.
+        [diff_command, _] = environment.commands("--no-ext-diff")[0]
+        self.assertIn("diff --no-color --no-ext-diff 0123abc", diff_command)
+        self.assertEqual(diff_command.count(series_agent.DIFF_PATHSPEC), 2)
+        self.assertIn("':(exclude)CLAUDE.md'", series_agent.DIFF_PATHSPEC)
 
     def test_residual_violations_after_two_rounds(self):
         environment = FakeEnvironment([BAD, BAD, BAD])
@@ -171,10 +189,59 @@ class SeriesAgent(TestCase):
         self.assertNotIn("run_completed", self.receipt())
 
     def test_session_id_needs_init_row(self):
-        environment = FakeEnvironment([BAD], init_row="")
+        environment = FakeEnvironment([BAD], init_rows={"claude-code.txt": ""})
         with self.assertRaisesRegex(RuntimeError, "claude-code.txt holds no system/init row"):
             self.run_agent(self.agent(), environment)
         self.assertEqual(self.receipt()["step"], "task")
+
+    def test_failed_resume_stops_at_its_round(self):
+        # The resumed process wrote its init row, then its request failed: the
+        # correction never reached the model, so no round 2 and no final.
+        environment = FakeEnvironment([BAD, BAD], results={"claude-code-r1.txt": OVERLOADED})
+        with self.assertRaisesRegex(
+            RuntimeError, "claude-code-r1.txt ended in an error: success, status 529"
+        ):
+            self.run_agent(self.agent(), environment)
+        receipt = self.receipt()
+        self.assertEqual(receipt["step"], "round-1")
+        self.assertNotIn("run_completed", receipt)
+        self.assertIsNone(receipt["final"])
+        self.assertEqual(len(environment.commands("--resume")), 1)
+        # A stream that stops before its result row fails the same way.
+        environment = FakeEnvironment([BAD, BAD], results={"claude-code-r1.txt": ""})
+        with self.assertRaisesRegex(RuntimeError, "claude-code-r1.txt holds no result row"):
+            self.run_agent(self.agent(), environment)
+        self.assertEqual(self.receipt()["step"], "round-1")
+        # Process 1's failure stops the run at its task step.
+        environment = FakeEnvironment([BAD], results={"claude-code.txt": OVERLOADED})
+        with self.assertRaisesRegex(RuntimeError, "claude-code.txt ended in an error"):
+            self.run_agent(self.agent(), environment)
+        self.assertEqual(self.receipt()["step"], "task")
+        self.assertEqual(environment.commands("--no-ext-diff"), [])
+
+    def test_turn_limit_is_the_agents_outcome(self):
+        max_turns = json.dumps({"type": "result", "subtype": "error_max_turns", "is_error": True})
+        environment = FakeEnvironment([BAD, CLEAN], results={"claude-code-r1.txt": max_turns})
+        self.run_agent(self.agent(), environment)
+        self.assertTrue(self.receipt()["run_completed"])
+
+    def test_recorded_result_rows_pass_the_check(self):
+        agent = self.agent()
+        for name in ("claude-code.txt", "claude-code-r1.txt"):
+            lines = (FIXTURE / name).read_text().splitlines(keepends=True)
+            grep = "".join(line for line in lines if '"type":"result"' in line)
+            asyncio.run(agent._check_result(FakeEnvironment([], results={name: grep}), name))
+
+    def test_resume_must_continue_the_session(self):
+        forked = json.dumps({"type": "system", "subtype": "init", "session_id": "other"})
+        environment = FakeEnvironment([BAD, BAD], init_rows={"claude-code-r1.txt": forked})
+        with self.assertRaisesRegex(
+            RuntimeError, f"claude-code-r1.txt continued session other, not {SESSION}"
+        ):
+            self.run_agent(self.agent(), environment)
+        receipt = self.receipt()
+        self.assertEqual(receipt["step"], "round-1")
+        self.assertNotIn("run_completed", receipt)
 
     def test_drain_waits_for_job_files_and_times_out(self):
         agent = self.agent(plugin=True)

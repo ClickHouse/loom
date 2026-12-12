@@ -38,7 +38,8 @@ verdict per arm: `reduces`, `unresolved: <condition>` or
 
   bench/session_ab.py ledger.jsonl --metric repeat_corrections [--baseline no-loom]
 
-Exit 2 when two rows hold the same (series_id, session_index), else 0.
+Exit 2 when two rows hold the same (series_id, session_index), when no row
+holds the metric or when no row is the baseline's, else 0.
 """
 
 from __future__ import annotations
@@ -328,6 +329,13 @@ def metric_report(
                 file=sys.stderr,
             )
         return 2
+    # A null value still holds the field: the replacement metrics' null report reads it.
+    if all(metric not in r for r in rows):
+        print(f"{metric}: no row holds this field", file=sys.stderr)
+        return 2
+    if baseline not in _arms(rows):
+        print(f"baseline {baseline}: no rows", file=sys.stderr)
+        return 2
     scoped = [r for r in rows if _in_scope(r, min_session_index)]
     null_line = ""
     if metric in COUNT_METRICS:
@@ -580,9 +588,13 @@ def _print_comparison(
                 f"95% CI [{gain.lb:.2f}, {gain.ub:.2f}]"
             )
     if withheld or baseline_withheld:
+        how = (
+            "counted at zero reduction in the attrition check"
+            if metric in REDUCTION_METRICS
+            else "left out"
+        )
         print(
-            f"  withheld: {arm} {len(withheld)} (counted at zero reduction in the "
-            f"attrition check) | {baseline} {baseline_withheld} (left out)"
+            f"  withheld: {arm} {len(withheld)} ({how}) | {baseline} {baseline_withheld} (left out)"
         )
 
 
@@ -613,6 +625,8 @@ def main() -> int:
     )
     ap.add_argument("--baseline", default="no-loom", help="the arm every other arm is read against")
     args = ap.parse_args()
+    if args.metric and (args.agent or args.max_cost_delta is not None):
+        ap.error("--agent and --max-cost-delta apply to the cost report, not to --metric")
     if args.metric:
         return metric_report(
             load(args.ledger),
