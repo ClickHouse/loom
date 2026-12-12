@@ -20,11 +20,22 @@ import server.memory.app.conflicts_ops as conflicts_mod
 class _FakeConflictsRepo:
     def __init__(self) -> None:
         self.counts = 0
+        self.backlog_reads = 0
         self.lists = 0
 
     async def count_review(self, org: str, namespace: str, scope: Any = None) -> tuple[int, int]:
         self.counts += 1
         return 4, 2
+
+    async def count_conflict_backlog(
+        self, org: str, namespace: str, scope: Any = None
+    ) -> dict[str, dict[str, int]]:
+        self.backlog_reads += 1
+        return {
+            "pending_judgement": {"plugin_captured": 1, "caller_written": 0, "unknown": 0},
+            "resolver_judged": {"plugin_captured": 0, "caller_written": 1, "unknown": 0},
+            "cosine_only": {"plugin_captured": 0, "caller_written": 0, "unknown": 1},
+        }
 
     async def list_conflicted(self, org: str, namespace: str, **_: Any) -> list[dict[str, Any]]:
         self.lists += 1
@@ -49,6 +60,7 @@ async def test_count_only_answers_the_number_from_one_cached_count(
 
     fake = _FakeConflictsRepo()
     monkeypatch.setattr(conflicts_repo, "count_review", fake.count_review)
+    monkeypatch.setattr(conflicts_repo, "count_conflict_backlog", fake.count_conflict_backlog)
     monkeypatch.setattr(conflicts_repo, "list_conflicted", fake.list_conflicted)
 
     out1 = await conflicts_mod.handle_conflicts_list(
@@ -58,8 +70,12 @@ async def test_count_only_answers_the_number_from_one_cached_count(
         ConflictsListInput(org="acme", namespace="team", count_only=True)
     )
     assert (out1.total, out1.proposals) == (out2.total, out2.proposals) == (4, 2)
+    assert out1.backlog.pending_judgement.plugin_captured == 1
+    assert out1.backlog.resolver_judged.caller_written == 1
+    assert out1.backlog.cosine_only.unknown == 1
     assert out1.rows == [] and out1.next_before_version is None
     assert fake.counts == 1, "one count per namespace per minute serves every badge tick"
+    assert fake.backlog_reads == 1
     assert fake.lists == 0, "no row (and no value column) is read for a number"
 
     # another namespace is its own count; a decision drops the cached one
@@ -83,12 +99,14 @@ async def test_a_fresh_count_skips_the_cache_and_refills_it(
 
     fake = _FakeConflictsRepo()
     monkeypatch.setattr(conflicts_repo, "count_review", fake.count_review)
+    monkeypatch.setattr(conflicts_repo, "count_conflict_backlog", fake.count_conflict_backlog)
     cached = ConflictsListInput(org="acme", namespace="team", count_only=True)
     fresh = ConflictsListInput(org="acme", namespace="team", count_only=True, fresh=True)
     await conflicts_mod.handle_conflicts_list(cached)
     # The review queue asks fresh: another replica's resolve may have made the cache stale.
     await conflicts_mod.handle_conflicts_list(fresh)
     assert fake.counts == 2
+    assert fake.backlog_reads == 2
     # The badge's next tick takes the count the fresh read stored.
     await conflicts_mod.handle_conflicts_list(cached)
     assert fake.counts == 2
@@ -116,6 +134,13 @@ async def test_an_overtaken_count_does_not_put_its_old_number_back(
         return 0, seen
 
     monkeypatch.setattr(conflicts_repo, "count_review", count_review)
+
+    async def count_conflict_backlog(
+        org: str, namespace: str, scope: Any = None
+    ) -> dict[str, dict[str, int]]:
+        return {}
+
+    monkeypatch.setattr(conflicts_repo, "count_conflict_backlog", count_conflict_backlog)
     badge = ConflictsListInput(org="acme", namespace="team", count_only=True)
     held = asyncio.create_task(conflicts_mod.handle_conflicts_list(badge))
     await held_read.wait()
@@ -151,6 +176,13 @@ async def test_a_decision_elsewhere_lets_a_fresh_count_replace_the_cached_one(
         return 0, seen
 
     monkeypatch.setattr(conflicts_repo, "count_review", count_review)
+
+    async def count_conflict_backlog(
+        org: str, namespace: str, scope: Any = None
+    ) -> dict[str, dict[str, int]]:
+        return {}
+
+    monkeypatch.setattr(conflicts_repo, "count_conflict_backlog", count_conflict_backlog)
     badge = ConflictsListInput(org="acme", namespace="b", count_only=True)
     assert (await conflicts_mod.handle_conflicts_list(badge)).proposals == 1
     pending = 0  # another replica rejects the proposal
@@ -186,6 +218,11 @@ async def test_a_fresh_count_reads_with_sequential_consistency(
         return 0, 0
 
     monkeypatch.setattr(conflicts_repo, "count_review", count_review)
+
+    async def count_conflict_backlog(*_: Any, **__: Any) -> dict[str, dict[str, int]]:
+        return {}
+
+    monkeypatch.setattr(conflicts_repo, "count_conflict_backlog", count_conflict_backlog)
     badge = ConflictsListInput(org="acme", namespace="team", count_only=True)
     # A replica that has yet to apply a decision must not serve the count the queue asks for.
     await conflicts_mod.handle_conflicts_list(badge.model_copy(update={"fresh": True}))
@@ -203,6 +240,7 @@ async def test_the_listing_path_is_unchanged_without_count_only(
 
     fake = _FakeConflictsRepo()
     monkeypatch.setattr(conflicts_repo, "count_review", fake.count_review)
+    monkeypatch.setattr(conflicts_repo, "count_conflict_backlog", fake.count_conflict_backlog)
     monkeypatch.setattr(conflicts_repo, "list_conflicted", fake.list_conflicted)
     out = await conflicts_mod.handle_conflicts_list(
         ConflictsListInput(org="acme", namespace="team")
@@ -223,6 +261,7 @@ async def test_a_proposal_decision_drops_the_namespaces_cached_counts(
 
     fake = _FakeConflictsRepo()
     monkeypatch.setattr(conflicts_repo, "count_review", fake.count_review)
+    monkeypatch.setattr(conflicts_repo, "count_conflict_backlog", fake.count_conflict_backlog)
 
     async def _decide(*_: Any, **__: Any) -> list[Any]:
         return []
@@ -283,3 +322,33 @@ async def test_agents_connected_bounds_first_seen_to_the_lookback(
     assert seen["sql"].index("toIntervalDay({lb:UInt16})") < seen["sql"].index(
         "max(ts) AS last_seen"
     ), cte
+
+
+@pytest.mark.asyncio
+async def test_a_failed_backlog_read_still_answers_the_counts_and_a_decision_reads_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.memory.api.models_conflicts import ConflictsListInput
+    from server.memory.store import conflicts as conflicts_repo
+
+    backlog_reads = 0
+
+    async def count_review(org: str, namespace: str, scope: Any = None) -> tuple[int, int]:
+        return 3, 1
+
+    async def count_conflict_backlog(*_: Any, **__: Any) -> dict[str, dict[str, int]]:
+        nonlocal backlog_reads
+        backlog_reads += 1
+        raise OSError("backlog read failed")
+
+    monkeypatch.setattr(conflicts_repo, "count_review", count_review)
+    monkeypatch.setattr(conflicts_repo, "count_conflict_backlog", count_conflict_backlog)
+    out = await conflicts_mod.handle_conflicts_list(
+        ConflictsListInput(org="acme", namespace="team", count_only=True, fresh=True)
+    )
+    assert (out.total, out.proposals, out.backlog) == (3, 1, None)
+    assert backlog_reads == 1
+    total, _, split = await conflicts_mod._review_counts_cached(
+        conflicts_repo, "acme", "team", conflicts_mod.WHOLE_NAMESPACE, fresh=True
+    )
+    assert (total, split, backlog_reads) == (3, None, 1)

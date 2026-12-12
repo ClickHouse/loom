@@ -6,8 +6,44 @@ import type { Coverage, Identity, RequestOpts, SearchScope } from "../api";
 
 // ===== memory.search =====
 
+/** Another live definition that holds a name of a served definition. Its `version` is
+ *  not read here: a number above 2^53 would be rounded. */
+export interface OtherClaim {
+  memory_key: string;
+  memory_id: string;
+  content_sha256: string;
+  /** The writer of the definition's current text. */
+  actor: string;
+  /** As the definition writes it. */
+  term: string;
+  /** What the definition declares it applies to. */
+  applies_to?: Record<string, string>;
+  /** The definition's text; null when the server did not serve it. */
+  body: string | null;
+}
+
+/** The other live definitions of a served definition's names, as `memory.search` serves them. */
+export interface DefinitionDisputeDetail {
+  /** `suspected`, `confirmed`, `alternatives` or `allowed`; a string, so a state a newer
+   *  server adds still reads. */
+  state: string;
+  /** The names both hold, folded. */
+  names: string[];
+  /** What the served definition declares it applies to. */
+  applies_to?: Record<string, string>;
+  others: OtherClaim[];
+  /** More definitions hold the name than `others` lists, or a text was cut or left out. */
+  incomplete?: boolean;
+}
+
 export interface SearchHit {
-  use_guidance?: { next_step: string; reasons: string[] } | null;
+  use_guidance?: {
+    next_step: string;
+    reasons: string[];
+    /** `unresolved`, `none` or `unknown` (the dispute was not read). */
+    dispute?: string;
+    definition_dispute?: DefinitionDisputeDetail | null;
+  } | null;
   memory_key: string;
   memory_type: string;
   content_excerpt: string;
@@ -88,9 +124,15 @@ export async function searchMemory(
     known_as_of?: string;
     as_of?: string;
     stated_dates_only?: boolean;
+    // Only rows a person other than their writer attested at their current content. Sent
+    // only when true; a server that does not know the field answers unfiltered hits and
+    // names it in `ignored_args`.
+    reviewed_only?: boolean;
   } & RequestOpts = {},
 ): Promise<{
   results: SearchHit[];
+  /** The request fields the server did not know and left out of the search. */
+  ignored_args?: string[];
   /** `namespace_scope: "taken_up"` only: up to three hits of the namespaces the caller
    *  took up, each with its `namespace` and `author`. A server one release behind refuses
    *  the scope, so it sends none. */
@@ -145,6 +187,7 @@ export async function searchMemory(
   if (opts.known_as_of) body["known_as_of"] = opts.known_as_of;
   if (opts.as_of) body["as_of"] = opts.as_of;
   if (opts.stated_dates_only) body["stated_dates_only"] = true;
+  if (opts.reviewed_only) body["reviewed_only"] = true;
   return post("/v1/memory.search", body, opts.signal);
 }
 

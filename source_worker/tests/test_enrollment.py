@@ -167,7 +167,13 @@ def test_enrollment_is_off_unless_configured(deployment: dict[str, Any]) -> None
     settings = _parse_settings(json.dumps(deployment["config"]).encode())
     assert settings.enrollment is False
     # No key file is read while enrollment is off.
-    assert _paths(_application(settings)) == {"/v1/live", "/v1/check-access", "/v1/list"}
+    assert _paths(_application(settings)) == {
+        "/v1/live",
+        "/v1/check-access",
+        "/v1/list",
+        "/v1/capabilities",
+        "/v1/watch",
+    }
 
 
 def test_configured_enrollment_serves_the_route_with_its_own_key(
@@ -182,6 +188,8 @@ def test_configured_enrollment_serves_the_route_with_its_own_key(
         "/v1/live",
         "/v1/check-access",
         "/v1/list",
+        "/v1/capabilities",
+        "/v1/watch",
         "/v1/enroll",
     }
 

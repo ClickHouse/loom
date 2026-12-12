@@ -230,6 +230,19 @@ def test_the_journal_files() -> None:
         "181_oauth_signin_state_key_limit.sql",
         "182_org_usage_counts_gate.sql",
         "183_sql_runs_view.sql",
+        "184_usage_totals_by_bumped.sql",
+        "185_memory_spelling_word_indexes.sql",
+        "186_captured_conflict_provenance.sql",
+        "187_name_lookup_projections.sql",
+        "188_namespace_review_policy.sql",
+        "189_knowledge_suite_documents.sql",
+        "190_stewardship_target_revision.sql",
+        "191_graph_link_row_key.sql",
+        "192_knowledge_report_search.sql",
+        "193_memory_instruction_refs.sql",
+        "194_session_writers.sql",
+        "195_entity_type_rows.sql",
+        "196_memory_event_refs.sql",
     ]
 
 

@@ -34,6 +34,7 @@ from server.code.api.models_status import (
 from server.code.app.common import require_code_intel, resolve_code_identity
 from server.code.app.index.ingest_stats import shown_index_error
 from server.code.app.spans import set_code_span_attributes
+from server.code.domain.index import repo_documents
 from server.code.domain.index.compiler_tiers import state_value
 from server.code.domain.index.state import IndexState, shown_detail
 from server.code.store.index import CodeRepo
@@ -130,10 +131,13 @@ _SNAPSHOT_EXCLUDE = frozenset(
     {"ops", "request_fields", "op_maturity", "op_reach", "op_toolsets", "files", "lang", "workers"}
 )
 _SNAPSHOT_STATE_VALUE_MAX = 1024
-# The state keys a listing row reads (`indexed_at` from git_head, the bootstrap stage); the
-# rest of the map is code.index_status's, which never reads a published row. Slim rows that
-# kept the whole map were still ~10 KiB each.
-_SNAPSHOT_STATE_KEYS = frozenset({"git_head", "bootstrap_stage", "clone_head"})
+# The state keys a listing row reads (`indexed_at` from git_head, the bootstrap stage, the
+# repository's file documents option and what its last pass left); the rest of the map is
+# code.index_status's, which never reads a published row. Slim rows that kept the whole
+# map were still ~10 KiB each.
+_SNAPSHOT_STATE_KEYS = frozenset(
+    {"git_head", "bootstrap_stage", "clone_head", repo_documents.STATE_KEY, repo_documents.HEAD_KEY}
+)
 
 
 def slim_status_snapshot_json(st: CodeIndexStatusOutput) -> str:
@@ -236,7 +240,7 @@ async def _commit_missing(gitrepo: Any, git_dir: str, shas: tuple[str, ...]) -> 
     return False
 
 
-async def _lag_between(gitrepo: Any, git_dir: str, since: str, until: str) -> int:
+async def lag_between(gitrepo: Any, git_dir: str, since: str, until: str) -> int:
     """`commit_count_between`, remembered: the pair is immutable history."""
     key = (git_dir, since, until)
     hit = _lag_cache.get(key)
@@ -274,7 +278,7 @@ async def _clone_lags(
         # remembered per sha pair — a warm status costs one git call.
         marks = [(k, val(k)) for k in lags if val(k)]
         lag_counts = await asyncio.gather(
-            *(_lag_between(gitrepo, cfg.git_dir, wm, clone_head) for _, wm in marks)
+            *(lag_between(gitrepo, cfg.git_dir, wm, clone_head) for _, wm in marks)
         )
         for (name, _), n in zip(marks, lag_counts, strict=True):
             lags[name] = n
@@ -287,16 +291,20 @@ async def _clone_lags(
 
 def tier_health_rows(state: IndexState, lags: dict[str, int]) -> list[CodeTierHealth]:
     """Each recorded tier's health, with the lag of the watermark the tier advances
-    (`lags` is keyed by state key: `git_head` for ingest, each compiler tier's own)."""
+    (`lags` is keyed by state key: `git_head` for ingest, each compiler tier's own),
+    leaving out a tier switched off on Lite (`switched_off_tiers`)."""
     from dataclasses import asdict
 
+    from server.code.app.index.tier_health import switched_off_tiers
     from server.code.domain.index import tier_health
 
+    off = switched_off_tiers()
     return [
         CodeTierHealth(
             **asdict(h), lag_commits=lags.get(tier_health.WATERMARK_FOR_TIER.get(tier, ""), -1)
         )
         for tier, h in tier_health.from_state(state).items()
+        if tier not in off
     ]
 
 
@@ -502,6 +510,7 @@ async def _index_quality(
     from server.code.app.index.producer_inference import tree_producers, worker_owns
     from server.code.domain.index.compiler_tiers import TIERS
     from server.code.domain.index.repos import externally_indexed
+    from server.workers.registry import enabled_worker_names
 
     try:
         candidates = await tree_producers(repo, cfg.org, cfg.namespace)
@@ -524,16 +533,59 @@ async def _index_quality(
         warnings.append("Fast index has not completed its first pass.")
     if fetch_overdue:
         warnings.append("The repository mirror is overdue for a fetch.")
+    # code_scip_apply moves a tier's watermark when it applies an upload for it
+    applies_uploads = "code_scip_apply" in enabled_worker_names()
+    switched_off = _switched_off_notes(applies_uploads=applies_uploads)
     for producer in candidates:
         spec = next((tier for tier in TIERS if tier.producer == producer), None)
-        if spec is None or value(spec.watermark_key):
+        if spec is None:
+            continue
+        if value(spec.watermark_key):
+            # while uploads are applied, a watermark counts as fed
+            if producer in switched_off and not applies_uploads:
+                warnings.append(switched_off[producer])
             continue
         if cfg.scip_producer and not await worker_owns(repo, cfg, producer):
             warnings.append(_unselected_tier_note(spec.tool, producer, cfg))
+        elif producer in switched_off:
+            # with uploads applied, no watermark means no upload has been applied yet
+            warnings.append(switched_off[producer])
         else:
             names = ", ".join(spec.workers)
             warnings.append(f"{spec.tool} is available for this tree but has not run ({names}).")
     return candidates, warnings
+
+
+def _switched_off_notes(*, applies_uploads: bool) -> dict[str, str]:
+    """A note per compiler tier none of whose workers runs anywhere (`switched_off_tiers`).
+    With `applies_uploads` (code_scip_apply runs), the text is for a tier with no watermark:
+    it names code.scip_ingest and code.scip_status beside the switch."""
+    from server.code.app.index.tier_health import RECORDED_BY, switched_off_tiers
+    from server.code.domain.index.compiler_tiers import TIERS
+
+    off = switched_off_tiers()
+    if not off:
+        return {}
+    notes = {}
+    for spec in TIERS:
+        tiers = [tier for tier, worker in RECORDED_BY.items() if worker in spec.workers]
+        if off.issuperset(tiers):
+            names = " and ".join(f"LOOM_{RECORDED_BY[tier].upper()}_ENABLED" for tier in tiers)
+            them = "them" if len(tiers) > 1 else "it"
+            if applies_uploads:
+                switch = "the switches" if len(tiers) > 1 else "the switch"
+                notes[spec.producer] = (
+                    f"{spec.tool} is switched off here ({names}) and no {spec.tool} index "
+                    "uploaded through code.scip_ingest has been applied yet; upload one "
+                    "(code.scip_status shows a batch already sent) "
+                    f"or set {switch} to true where {spec.tool} is installed."
+                )
+            else:
+                notes[spec.producer] = (
+                    f"{spec.tool} is switched off here ({names}); "
+                    f"set {them} to true where {spec.tool} is installed."
+                )
+    return notes
 
 
 def published_clone_head(state: IndexState, branch: str) -> str:

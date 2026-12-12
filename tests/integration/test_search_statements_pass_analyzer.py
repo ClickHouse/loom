@@ -487,41 +487,58 @@ async def test_erasure_census_and_orphan_statements_pass_the_analyzer(ch_client)
 
 
 def test_state_probe_invariants_statement_passes_the_analyzer(ch_client, monkeypatch) -> None:
-    """The slow-clock probe's slice-end read and its census statement over a bounded
-    slice, with the parameters the shared probe client binds."""
-    from server.observability import otel_exporters, otel_probes
-    from server.observability.otel_probe_client import _probe_client_reset
+    """Every statement of the integrity census's walk (its state, next org, slice end,
+    slice, edges, keys passed) and the census levels, with the parameters the shared
+    probe client binds."""
+    from server.observability import integrity_census, otel_probes
+    from server.observability.otel_probe_client import database_parameters
+    from server.observability.state_inputs import state_inputs
+    from server.settings import settings
 
-    captured: list[tuple[str, dict[str, Any]]] = []
+    captured: list[tuple[str, dict[str, Any]]] = [(otel_probes._LEVELS_SQL, {})]
 
     class _Rows:
         def __init__(self, rows: list[Any]) -> None:
             self.result_rows = rows
 
     class _Sync:
-        def query(self, sql: str, **kwargs: Any) -> _Rows:
-            captured.append((sql, dict(kwargs.get("parameters") or {})))
-            if sql is otel_probes._SLICE_END_SQL:
-                return _Rows([("m",)])
-            return _Rows([(0, {}, *[0] * 11)])
+        """Answers each statement as one org's walk would see it, recording them."""
 
-        def close(self) -> None:
-            pass
+        def __init__(self) -> None:
+            self.state = ""
 
-    monkeypatch.setattr(otel_exporters, "_make_ch_client_for_otel", lambda: _Sync())
-    monkeypatch.setattr(otel_probes, "_ROTATION", otel_probes._Rotation())
-    try:
-        assert otel_probes._probe_invariants() == {
-            "mutations_pending": 0,
-            "graph_facts_unlinked": 0,
-        }
-    finally:
-        _probe_client_reset()
-    assert len(captured) == 2 and "AS orphan_graph_namespaces" in captured[1][0]
-    assert captured[1][1]["end"] == "m"
+        def query(self, sql: str, parameters: dict[str, Any]) -> _Rows:
+            captured.append((sql, dict(parameters)))
+            if sql is integrity_census.STATE_SQL:
+                return _Rows([(self.state,)])
+            if sql is integrity_census.NEXT_ORG_SQL:
+                return _Rows([("o",)] if parameters["after"] == "" else [])
+            if "LIMIT 1 OFFSET {skip:UInt64}" in sql:
+                return _Rows([("n", "a", "u", "s", "k")])
+            if "uniqExact" in sql:
+                return _Rows([(1,)])
+            if "AS embed_pending" in sql:  # a namespace emptied: the edges are read
+                return _Rows([(*[0] * len(integrity_census.SLICE_COUNTS), ["n0"], 0)])
+            return _Rows([(0,)])
+
+        def command(self, sql: str, parameters: dict[str, Any]) -> None:
+            self.state = parameters["detail"]
+
+    sync = _Sync()
+    monkeypatch.setattr(settings, "otel_invariants_probe_s", 0)
+    integrity_census.forget()
+    integrity_census.step(sync)  # the first slice of org o, up to a key
+    integrity_census.forget()  # a restart: the agent's key is found again
+    integrity_census.step(sync)  # a slice inside one namespace, carrying its live rows
+    shapes = {sql for sql, _ in captured}
+    assert state_inputs().memory_key_slices.AGENT_KEY_AT_SQL in shapes
+    assert any("{open_live:UInt64}" in sql for sql in shapes)
+    assert any("FROM loom.entity_edges" in sql and "(0 AND" in sql for sql in shapes)
     for sql, params in captured:
         try:
-            ch_client.query(f"EXPLAIN QUERY TREE {sql}", parameters=params)
+            ch_client.query(
+                f"EXPLAIN QUERY TREE {sql}", parameters={**database_parameters(), **params}
+            )
         except Exception as exc:  # pragma: no cover - the assertion message is the point
             raise AssertionError(
                 f"probe statement rejected by the analyzer: {str(exc)[:300]}"
@@ -1069,12 +1086,18 @@ async def test_budget_violation_reader_and_graph_reader_statements_pass_the_anal
 
     from server.memory.api.models_facts import FactsTraverseInput
     from server.memory.app import facts as facts_handlers
+    from server.memory.app import graph_support
+
+    async def before_the_sweep(org: str, namespace: str) -> bool:
+        # The stub holds no status row of the relink worker: no sweep has gone past.
+        return False
 
     stub = StubCH()
     import pytest as _pytest
 
     mp = _pytest.MonkeyPatch()
     mp.setattr(facts_handlers, "get_client", lambda: stub)
+    mp.setattr(graph_support, "applies", before_the_sweep)
     try:
         await facts_handlers.handle_facts_traverse(
             FactsTraverseInput(org="clickhouse", namespace=ns, seed_entity="user")
@@ -1091,6 +1114,7 @@ async def test_budget_violation_reader_and_graph_reader_statements_pass_the_anal
     stub = StubCH()
     mp = _pytest.MonkeyPatch()
     mp.setattr(facts_handlers, "get_client", lambda: stub)
+    mp.setattr(graph_support, "applies", before_the_sweep)
     try:
         await facts_handlers.handle_facts_path(
             FactsPathInput(org="clickhouse", namespace=ns, entity_a="user", entity_b="clickhouse")
@@ -1153,13 +1177,9 @@ async def test_facts_source_fanout_statements_pass_the_analyzer(ch_client) -> No
 
 
 def test_grep_wrong_abstain_statements_pass_the_analyzer(ch_client) -> None:
-    """The ledger read (scoped, and the behind-schema fallback),
-    the one-scan recount with aligned prefixes the gauge and
-    bench/code_grep_replay.py share, and the bench's per-call ledger read with
-    and without the newer columns, analyzer-checked with the real
-    parameter types."""
+    """bench/code_grep_replay.py's one-scan recount with aligned prefixes and its
+    per-call ledger read, analyzer-checked with the real parameter types."""
     from bench import code_grep_replay as bench
-    from server.observability import grep_replay_probe as gp
 
     captured: list[tuple[str, dict[str, Any]]] = []
 
@@ -1172,12 +1192,11 @@ def test_grep_wrong_abstain_statements_pass_the_analyzer(ch_client) -> None:
             captured.append((sql, dict(parameters or {})))
             return _Rows()
 
-    assert gp.wrong_abstains(_Sync(), hours=24) == []
-    assert gp.recount(_Sync(), "o", "n", [("Alias", ""), ("Alias", "src/")]) == {
+    assert bench.recount(_Sync(), "o", "n", [("Alias", ""), ("Alias", "src/")]) == {
         ("Alias", ""): 0,
         ("Alias", "src/"): 0,
     }
-    assert len(captured) == 2 and "multiSearchAllPositions" in captured[1][0]
+    assert len(captured) == 1 and "multiSearchAllPositions" in captured[0][0]
     captured.append(
         (
             bench.LEDGER_ROWS_SQL,
@@ -1295,26 +1314,17 @@ async def test_threads_and_category_read_statements_pass_the_analyzer(
 @pytest.mark.asyncio
 async def test_reliance_split_statements_pass_the_analyzer(ch_client) -> None:
     """The fold's identity read with the `used_cited`
-    sum joined beside it, the two `include_usage` point-reads, the agent-label
-    and retention gauge probes and the consumer tagging aggregate — each through
-    `EXPLAIN QUERY TREE` with its real parameter types."""
+    sum joined beside it, the two `include_usage` point-reads and the consumer
+    tagging aggregate — each through `EXPLAIN QUERY TREE` with its real parameter
+    types."""
     from server.insights.store import admin as admin_repo
     from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
     from server.memory.app.search import payload as mod
-    from server.memory.store.usage import AGENT_LABEL_EVENT_TYPES
     from server.memory.workers.usage_fold import IDENTITY_STATEMENT, _scope_params
-    from server.observability.otel_probes import (
-        _AGENT_LABELS_SQL,
-        _RETENTION_SQL,
-        RETENTION_STALE_DAYS,
-    )
 
     ids = ["6b47c9b7-0000-0000-0000-000000000001"]
     statements: list[tuple[str, dict[str, Any]]] = [
         (IDENTITY_STATEMENT, _scope_params([("o", "n", ids[0])])),
-        (_AGENT_LABELS_SQL, {"kinds": list(AGENT_LABEL_EVENT_TYPES)}),
-        # One org a statement, as the census sends it.
-        (_RETENTION_SQL, {"org": "o", "stale": RETENTION_STALE_DAYS}),
     ]
     ch = StubCH()
     ch.query_all_returns.append(
@@ -1349,7 +1359,7 @@ async def test_reliance_split_statements_pass_the_analyzer(ch_client) -> None:
     tagging = StubCH()
     await admin_repo.consumer_tagging(3600, 10, orgs=["o"], ch=tagging)  # type: ignore[arg-type]
     statements += tagging.query_all_calls
-    assert len(statements) == 7
+    assert len(statements) == 5
     for sql, params in statements:
         try:
             ch_client.query(f"EXPLAIN QUERY TREE {sql}", parameters=params)

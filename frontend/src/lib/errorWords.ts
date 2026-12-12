@@ -74,6 +74,8 @@ export const ERROR_CODE_PREFIXES: Record<string, string> = {
   SANDBOX_UNAVAILABLE: "Adding repositories is turned off on this deployment:",
   // Shared by repositories, tracker sources and document sources: the server's words name the action.
   SELF_SERVICE_OFF: "The operator turned this off:",
+  // A refresh of a worker source that was paused after the list was read.
+  SOURCE_PAUSED: "Paused: resume it first.",
   REPO_EXISTS: "This repository is already indexed:",
   REPO_QUOTA: "The repository limit is reached:",
   QUOTA_EXCEEDED: "This org holds as much as its limit allows:",
@@ -295,6 +297,27 @@ export function errorLine(err: unknown, opts: { read?: boolean } = {}): string {
   const rid = errorRequestId(err);
   const text = humanizeError(err, { bare: true, read: opts.read === true });
   return rid && !text.includes(rid) ? withTail(text, `Request id ${rid}.`) : text;
+}
+
+/** The control of the Library's passage search a refusal is shown under, by the server's
+ *  code (`server/core/errors.py`): the order, the date range or the query. */
+export type RefusedSearchControl = "order" | "range" | "query";
+const SEARCH_REFUSALS: Record<string, RefusedSearchControl> = {
+  ORDER_RECENT_NEEDS_LEXICAL: "order",
+  ORDER_RECENT_NEEDS_A_WORD: "order",
+  DATE_RANGE_EMPTY: "range",
+  TOO_MANY_TOKENS: "query",
+};
+
+/** The control a refused passage search names, or null for any other failure. */
+export function refusedSearchControl(err: unknown): RefusedSearchControl | null {
+  return err instanceof ApiError ? (SEARCH_REFUSALS[err.code] ?? null) : null;
+}
+
+/** A refusal of a `cursor` made for another query or other filters: the list is read
+ *  again from its first page. */
+export function cursorFiltersChanged(err: unknown): boolean {
+  return err instanceof ApiError && err.code === "CURSOR_FILTERS_CHANGED";
 }
 
 // Here, not in Toast.tsx: the boot chunk is at its budget, and the pages that write load this.

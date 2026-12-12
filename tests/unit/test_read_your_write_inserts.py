@@ -164,6 +164,7 @@ BATCHED_TABLES = [
     ("server/memory/app/projection_failures.py", "loom.memory_projection_failures", "request"),
     ("server/memory/app/projections.py", "loom.entity_edge_rows", "request"),
     ("server/memory/app/projections.py", "loom.entity_triple_rows", "request"),
+    ("server/memory/store/entity_type_rows.py", "loom.entity_type_rows", "request"),
     ("server/memory/store/read_receipts.py", "loom.read_receipts", "background"),
     ("server/memory/store/served.py", "loom.memory_served_daily", "background"),
     ("server/memory/store/usage.py", "loom.memory_usage_events", "either"),
@@ -368,9 +369,7 @@ def test_judged_relevance_carries_its_scoring_scheme() -> None:
     prev_h, prev_c = m._search_judged_relevance, m._search_judge_verdict
     m._search_judged_relevance, m._search_judge_verdict = _H(), _C()
     try:
-        m.record_judged_relevance(
-            relevance=0.76, verdict="answers", namespace="ns", scheme=JUDGE_SCHEME
-        )
+        m.record_judged_relevance(relevance=0.76, verdict="answers", scheme=JUDGE_SCHEME)
     finally:
         m._search_judged_relevance, m._search_judge_verdict = prev_h, prev_c
 

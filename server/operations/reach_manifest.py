@@ -147,6 +147,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "code.repo.set_documents": (
+        "sdk_method",
+        "dashboard",
+    ),
     "code.repo.set_source": (
         "sdk_method",
         "dashboard",
@@ -216,8 +220,13 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "conflicts.bulk_accept": (
+        "sdk_method",
+        "dashboard",
+    ),
     "conflicts.list": (
         "sdk_method",
+        "plugin_hook",
         "dashboard",
     ),
     "conflicts.propose_revision": (
@@ -548,6 +557,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "knowledge.ingest_status": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "knowledge.inspect": (
@@ -643,6 +653,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "knowledge.source.exclude": ("sdk_method",),
     "knowledge.source.inspect": (
         "sdk_method",
         "dashboard",
@@ -688,15 +699,29 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "knowledge.source.worker.commit": ("sdk_method",),
     "knowledge.source.worker.put": ("sdk_method",),
     "knowledge.source.worker.stored": ("sdk_method",),
-    "knowledge.source.worker_accounts": ("sdk_method",),
+    "knowledge.source.worker_accounts": (
+        "sdk_method",
+        "dashboard",
+    ),
     "knowledge.source.worker_approve": ("sdk_method",),
     "knowledge.source.worker_assign": ("sdk_method",),
-    "knowledge.source.worker_disconnect": ("sdk_method",),
+    "knowledge.source.worker_capabilities": ("sdk_method",),
+    "knowledge.source.worker_disconnect": (
+        "sdk_method",
+        "dashboard",
+    ),
     "knowledge.source.worker_enroll": ("sdk_method",),
     "knowledge.source.worker_link": ("sdk_method",),
-    "knowledge.source.worker_preview": ("sdk_method",),
+    "knowledge.source.worker_preview": (
+        "sdk_method",
+        "dashboard",
+    ),
     "knowledge.source.worker_profiles": ("sdk_method",),
-    "knowledge.source.worker_register": ("sdk_method",),
+    "knowledge.source.worker_register": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "knowledge.source.worker_resources": ("sdk_method",),
     "knowledge.source.worker_unlink": ("sdk_method",),
     "knowledge.suites.add_draft": ("sdk_method",),
     "knowledge.suites.dismiss_drafts": (
@@ -907,6 +932,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "memory.instructions_sync": ("sdk_method",),
     "memory.keys": ("sdk_method",),
     "memory.lineage": (
         "sdk_method",
@@ -1286,6 +1312,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_example",
         "plugin_hook",
     ),
+    "run.compare_revisions": (
+        "sdk_method",
+        "dashboard",
+    ),
     "run.complete": (
         "sdk_method",
         "sdk_example",
@@ -1310,7 +1340,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "run.retract_credit": ("sdk_method",),
-    "run.revision_runs": ("sdk_method",),
+    "run.revision_runs": (
+        "sdk_method",
+        "dashboard",
+    ),
     "search.query": (
         "sdk_method",
         "sdk_example",
@@ -1368,10 +1401,12 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "stewardship.assign": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "stewardship.get": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "stewardship.list": (

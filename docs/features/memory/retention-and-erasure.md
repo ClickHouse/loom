@@ -15,10 +15,10 @@ it.
 
 No memory, embedding, version-history, conversation, entity, summary, working-memory or
 knowledge table has a TTL in `schemas/schema.sql`, and no worker retires rows by age.
-The link tables `entity_triple_rows` and `entity_edge_rows` follow `entity_triples` and
-`entity_edges`: no TTL. An erasure deletes the links of the memories it erases, and
-`loom erasure-re-verify --completed-since … --resume` the orphan links an older build's
-erasure left behind.
+The link tables `entity_triple_rows`, `entity_edge_rows` and `entity_type_rows` follow
+`entity_triples` and `entity_edges`: no TTL. An erasure deletes the links of the memories
+it erases, and `loom erasure-re-verify --completed-since … --resume` the orphan links an
+older build's erasure left behind.
 A row leaves the served set only when:
 
 - **its writer removes it**: `memory.delete`, a same-key rewrite that supersedes it,
@@ -207,6 +207,13 @@ Namespace `retention_days` never expires `audit_log` rows. Only
 indefinitely. Namespace `warm_days` can still move audit rows to warm storage. Removing a
 namespace retention window does not change the deployment's explicit audit retention.
 
+`namespace.get` answers `logging_never_set` from the namespace's
+`conversation_logging_set_at` and its audit rows. A Record conversations switch last set
+before that change time was stored, or by the previous build, is known only by its
+`conversation.set_logging` or `namespace.register` audit row. Once
+`LOOM_RETENTION_AUDIT_LOG_DAYS` removes that row, such a namespace with recording off
+reads as never set again.
+
 The `retention_reconcile` worker applies the last two rows as one idempotent
 `ALTER TABLE … MODIFY TTL` per table, per `(org, namespace)` when overrides exist, and
 removes a table's TTL once no namespace and no deployment window is left on it. On
@@ -326,6 +333,12 @@ Category links (`loom.memory_categories`) carry no user, so a `user_id` erasure 
 and the `memory.import` audit rows that list them. For an imported item the link's key is
 `import:` and a digest of its text, which confirms a guessed text; a `namespace` erasure
 removes the links.
+
+A regression suite's result set about a document carries no user either, so a `user_id`
+erasure leaves it, and so does deleting the document. The set holds the document's
+address and the unkeyed SHA-256 of one revision's title and text, and no title or text;
+a `namespace` erasure removes it
+([regression suites](../../architecture/regression-suites.md#erasure)).
 
 A `user_id` erasure removes the verbatim chunks stamped with the user, and the chunks
 stamped with no user (`-`) under one of the user's `(namespace, key)` pairs, whoever's
@@ -770,6 +783,36 @@ A new table that can hold memory content needs a saga step and a census entry (o
 `STEP_ONLY_TABLES` with its reason; a unit test fails otherwise. The saga is
 `server/erasure/app/saga.py` (`run_saga`), the backends `server/erasure/app/backends.py`,
 the worker `server/erasure/workers/recovery.py`.
+
+## Prune what is never read
+
+`memory.health` (viewer) reports how many live rows nobody has read. A row is
+`silent` when it has no recall credit and no served read in the last
+`silent_after_days` (default 30, from 1 to 3650). `silent_share` is `silent` divided
+by `live`. `silent_older` counts the silent rows older than that window.
+`recalled_ever` and `used_ever` are separate: a reported use does not clear `silent`.
+`top_recalled` lists up to `top_k` keys (default 10) with the most recall credit. It
+does not list the silent keys.
+
+A namespace whose rows had never been recalled or served answered `live` 9,
+`recalled_ever` 0, `used_ever` 0, `silent` 9, `silent_older` 0, `silent_share` 1.0
+and `top_recalled` `[]`.
+
+Name the candidates with `memory.list`. Each entry has `recall_count`. A row at 0
+has no recall credit. A served read that did not grant recall credit is not on that
+field; the health count is the one that includes it. Which reads count is in
+[cost and usage](../observability/cost-and-usage.md).
+
+Remove a row with `memory.delete`. To keep the text but lower its rank after a
+deadline, set `ttl_seconds` and `on_expire` `demote` on `memory.set`, or change only
+the expiry with `memory.touch`. The sweep and the three endings are in
+[writer-set expiry](#writer-set-expiry). A fact that should leave search on a date,
+while a key read still returns it, uses `valid_to`. See
+[short-lived facts](./writing.md#short-lived-facts).
+
+`memory.outcome` (`outcome` `used`, `positive` or `negative`) and `run.complete`
+`memories_used` record that a run relied on a row. That updates `used_ever` once the
+totals catch up. It does not take the row out of `silent`.
 
 ## Limits
 

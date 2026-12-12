@@ -32,6 +32,16 @@ def test_pack_evidence_enforces_budget() -> None:
     assert len(packed.rendered) <= 90
 
 
+def test_pack_evidence_measures_a_line_as_its_section_stores_it() -> None:
+    # The section escapes `<` and `>` when it stores the list, in a label as in a text.
+    item = EvidenceItem("memory:ns/map<k>", "a<b", score=1.0)
+    line = "- [memory:ns/map<k>] a<b"
+    stored = len(line) + 3 * 3
+    assert pack_evidence([item], char_budget=stored - 1).rendered == ""
+    packed = pack_evidence([item, EvidenceItem("b", "y", score=0.9)], char_budget=stored)
+    assert (packed.rendered, packed.truncated) == (line, True)
+
+
 def test_pack_evidence_limits_each_group_before_overflow() -> None:
     packed = pack_evidence(
         [
@@ -154,6 +164,23 @@ def test_cut_to_fit_gives_every_item_a_line_inside_the_budget() -> None:
     assert pack_evidence(none, char_budget=160).rendered == ""
 
 
+def test_cut_to_fit_shares_the_budget_by_the_stored_line() -> None:
+    """Fails when a label or a text that holds `<` or `>` is shared its room as written:
+    its stored line passes its share, and the line after it is left out whole."""
+    for first in (
+        EvidenceItem("memory:ns/map<k>", "x" * 900, score=0.9, author=" by=a<b>"),
+        EvidenceItem("memory:ns/long", "<" * 900, score=0.9),
+    ):
+        second = EvidenceItem("memory:ns/other", "y" * 900, score=0.8)
+        fitted = cut_to_fit([first, second], ["", ""], char_budget=1200)
+        packed = pack_evidence(fitted, char_budget=1200)
+        assert packed.citations == [first.citation, "memory:ns/other"]
+        assert packed.truncated is False
+        stored = packed.rendered.replace("<", "&lt;").replace(">", "&gt;")
+        assert 1200 - 4 < len(stored) <= 1200
+        assert all(line.endswith(" [cut here]") for line in packed.rendered.splitlines())
+
+
 def test_cut_to_fit_measures_a_text_as_its_line_prints_it() -> None:
     """Fails when the space a text ends with is counted as cut from its line: a final
     line break prints nothing, so the line stays longer than its share and the item
@@ -200,3 +227,48 @@ def test_cut_to_fit_measures_a_text_as_its_line_prints_it() -> None:
         f"- [memory:ns/other] {'b' * 299} [cut here]",
     ]
     assert len(packed.rendered) == 600
+
+
+_SAID = "(undecided, said=assistant)"
+
+
+def _labelled(
+    citation: str, text: str, score: float = 1.0, author: str = "", **kw: str
+) -> EvidenceItem:
+    return EvidenceItem(
+        citation=citation, text=text, served_label=_SAID, score=score, author=author, **kw
+    )
+
+
+def test_label_prints_before_the_text_under_one_legend() -> None:
+    from server.memory.domain import served_label
+
+    items = [
+        _labelled("memory:app/a", "Run pytest", temporal_anchor="2026-12-09"),
+        _labelled("memory:app/b", "Pin versions", score=0.5),
+        EvidenceItem(citation="memory:app/c", text="plain", score=0.1),
+    ]
+    out = pack_evidence(items, char_budget=4000)
+    lines = out.rendered.splitlines()
+    assert lines[0] == served_label.legend([_SAID])
+    assert lines[1] == f"- [memory:app/a date=2026-12-09] {_SAID} Run pytest"
+    assert lines[3] == "- [memory:app/c] plain"
+    assert sum(served_label.SAID_PART in line for line in lines) == 1
+    # a line that names its writer adds the writer clause
+    by = pack_evidence([_labelled("memory:app/a", "x", author=" by=dana")], char_budget=4000)
+    assert served_label.WRITER_CLAUSE in by.rendered.splitlines()[0]
+    assert served_label.WRITER_CLAUSE not in out.rendered
+
+
+def test_legend_counted_in_the_budget() -> None:
+    item = _labelled("memory:app/a", "Run pytest")
+    whole = pack_evidence([item], char_budget=4000).rendered
+    assert pack_evidence([item], char_budget=len(whole)).rendered == whole
+    assert pack_evidence([item], char_budget=len(whole) - 1).rendered == ""
+
+
+def test_label_survives_cut() -> None:
+    long = _labelled("memory:app/a", "word " * 300)
+    fitted = cut_to_fit([long], [""], char_budget=400)
+    out = pack_evidence(fitted, char_budget=400).rendered
+    assert f"] {_SAID} word" in out and len(out) <= 400

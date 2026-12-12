@@ -1,16 +1,26 @@
-"""`loom knowledge source list|add|update|sync-now|assign|remove|worker-*`: a namespace's
-document sources over a running server's `knowledge.source.*` ops, as the token's
+"""`loom knowledge source list|add|update|sync-now|assign|exclude|remove|worker-*`: a
+namespace's document sources over a running server's `knowledge.source.*` ops, as the token's
 principal. Items are given as pasted links (`--link`) or as JSON objects (`--item-json`);
 a credential is read from a file, never from the command line. `update --pause` and
 `--resume` pause and resume a worker source. `sync-now` records a sync request and
-prints when its turn starts. `assign` names the worker subject that syncs a source and
-takes no credential. `remove` retires a source of any kind and sends nothing unless the
-name is typed again. A pause, a resume, a refresh and a removal of a worker source say
-what becomes of its stored copies (`_copies_sentence`). The `worker-*` commands call the
-source worker setup ops: a selection is given as `--resource` flags or a JSON file, and
-`worker-preview --save` writes the answer `worker-register --preview-file` reads. `live`
-reads one resource of a worker source and stores nothing. Those ops answer only a call
-that declares session protection (`server.cli._client.declares`)."""
+prints when its turn starts; `list` names on stderr each source whose turn held a
+retirement, which `sync-now --accept-absent` accepts. `assign` names the worker subject
+that syncs a source and takes no credential. `exclude` keeps documents out of a source
+by their addresses, and
+with `--remove` lets them back in. `remove` retires a source of any kind and sends
+nothing unless the name is typed again. A pause, a resume, a refresh and a removal of a
+worker source say what becomes of its stored copies (`_copies_sentence`). The `worker-*`
+commands call the source worker setup ops: a selection is given as `--resource` flags or
+a JSON file, and `worker-preview --save` writes the answer `worker-register
+--preview-file` reads. `worker-resources` prints one page of the ids and titles of the
+caller's own worker account, which `--resource` takes, and `worker-capabilities` what
+the server behind that account supports. `worker-connect` prints where a person connects
+their own account and starts nothing: the browser that finishes a connection holds its
+cookie. `live` reads one resource of a
+worker source and stores nothing. Those ops answer only a call that declares session
+protection (`server.cli._client.declares`). `search` names up to three connected sources
+in one `knowledge.search` and prints each source's hits and outcome, never the stored
+passages."""
 
 from __future__ import annotations
 
@@ -18,11 +28,13 @@ import argparse
 import json
 import shlex
 import sys
+import unicodedata
 from collections.abc import Callable
 from datetime import UTC, datetime
 from http import HTTPStatus
 from pathlib import Path
 from typing import Any
+from urllib.parse import urljoin
 
 from server.cli._client import (
     DEFAULT_BASE_URL,
@@ -36,6 +48,7 @@ from server.cli._client import (
     resolve_token,
 )
 from server.cli._paths import create_private
+from server.cli._transcript_exports import sanitize_display_title
 from server.operations.base import PUBLISHER_WAIT_TIMEOUT_S
 
 _NO_MINING = "Do not mine decisions from this source's documents."
@@ -78,6 +91,12 @@ def register_knowledge_source_cli(ksub: Any) -> None:
         "--full",
         action="store_true",
         help="List every document, not only those changed since the last sync",
+    )
+    p_sync.add_argument(
+        "--accept-absent",
+        action="store_true",
+        help="Run a full turn that may retire every document the source no longer lists. "
+        "Use after `loom knowledge source list` shows a held retirement you have checked.",
     )
     p_sync.set_defaults(func=_cmd_sync_now)
     p_assign = ssub.add_parser(
@@ -147,9 +166,37 @@ def register_knowledge_source_cli(ksub: Any) -> None:
         help="Also retire the documents a namespace source wrote; they stay by default",
     )
     p_remove.set_defaults(func=_cmd_remove)
+    _register_exclude(ssub)
     _register_worker_setup(ssub)
+    _register_worker_resources(ssub)
+    _register_worker_capabilities(ssub)
     _register_worker_links(ssub)
     _register_live(ssub)
+    _register_search(ssub)
+
+
+def _register_exclude(ssub: Any) -> None:
+    text = (
+        "Keep documents of this source out of search: each copy is retired, and the source's "
+        "turns store the document no more. --id is a "
+        "document's address, its source_uri as knowledge.source.inspect and a search hit "
+        "show it. With --remove the documents return at the next full turn "
+        "(knowledge.source.exclude)."
+    )
+    p_exclude = ssub.add_parser("exclude", help=text, description=text)
+    _common(p_exclude)
+    p_exclude.add_argument("--name", required=True, help="The source's name in the namespace")
+    p_exclude.add_argument(
+        "--id",
+        action="append",
+        required=True,
+        metavar="ADDRESS",
+        help="A document's address; repeat for more, 100 at most",
+    )
+    p_exclude.add_argument(
+        "--remove", action="store_true", help="Let the named documents back into the source"
+    )
+    p_exclude.set_defaults(func=_cmd_exclude)
 
 
 def _register_update(ssub: Any) -> None:
@@ -176,8 +223,12 @@ PREVIEW_TIMEOUT_S = PUBLISHER_WAIT_TIMEOUT_S
 _COLLECTION = "The collection (namespace)"
 
 
-def _worker_parser(ssub: Any, name: str, summary: str) -> argparse.ArgumentParser:
-    op = "knowledge.source." + name.replace("-", "_")
+def _worker_parser(
+    ssub: Any, name: str, summary: str, op: str | None = None
+) -> argparse.ArgumentParser:
+    """A worker command's parser, its help naming the op it calls: `op`, else the one
+    named as the command is."""
+    op = op or "knowledge.source." + name.replace("-", "_")
     answered = "experimental; answered only to a call that declares session protection"
     # How a call declares is a second sentence: the CLI reference prints the first.
     text = (
@@ -270,6 +321,38 @@ def _register_worker_setup(ssub: Any) -> None:
     p_register.set_defaults(func=_cmd_worker_register)
 
 
+def _register_worker_resources(ssub: Any) -> None:
+    p_resources = _worker_parser(
+        ssub,
+        "worker-resources",
+        "List or search the resources of your own worker account; nothing is imported",
+    )
+    _common(p_resources, _COLLECTION)
+    _profile(p_resources)
+    p_resources.add_argument("--connection-id", required=True, help="Your worker account's ID")
+    p_resources.add_argument(
+        "--query", default=None, help="Search the account for this text; default: list it"
+    )
+    p_resources.add_argument(
+        "--cursor", default=None, help="The previous page's cursor, with the same --query"
+    )
+    p_resources.add_argument("--json", action="store_true", help="Print the answer as JSON")
+    p_resources.set_defaults(func=_cmd_worker_resources)
+
+
+def _register_worker_capabilities(ssub: Any) -> None:
+    p_capabilities = _worker_parser(
+        ssub,
+        "worker-capabilities",
+        "Show what the server behind your own worker account supports",
+    )
+    _common(p_capabilities, _COLLECTION)
+    _profile(p_capabilities)
+    p_capabilities.add_argument("--connection-id", required=True, help="Your worker account's ID")
+    p_capabilities.add_argument("--json", action="store_true", help="Print the answer as JSON")
+    p_capabilities.set_defaults(func=_cmd_worker_capabilities)
+
+
 def _register_worker_links(ssub: Any) -> None:
     p_link = _worker_parser(
         ssub,
@@ -299,6 +382,14 @@ def _register_worker_links(ssub: Any) -> None:
     _common(p_disconnect, _COLLECTION)
     _profile(p_disconnect)
     p_disconnect.set_defaults(func=_cmd_worker_disconnect)
+    p_connect = _worker_parser(
+        ssub,
+        "worker-connect",
+        "Print where to connect your own account, for each profile a person authorizes",
+        op="knowledge.source.worker_accounts",
+    )
+    _page_arguments(p_connect)
+    p_connect.set_defaults(func=_cmd_worker_connect)
 
 
 def _register_live(ssub: Any) -> None:
@@ -313,6 +404,30 @@ def _register_live(ssub: Any) -> None:
     p_live.add_argument("--resource", required=True, metavar="ID", help="The resource's ID")
     p_live.add_argument("--json", action="store_true", help="Print the answer as JSON")
     p_live.set_defaults(func=_cmd_live)
+
+
+def _register_search(ssub: Any) -> None:
+    text = (
+        "Search up to three connected sources now, beside the namespace's documents, and "
+        "print each source's hits and what happened to it; nothing is stored "
+        "(knowledge.search). A source answers only a call that declares session protection: "
+        "at a terminal, or with LOOM_SESSION_PROTECTION=v1."
+    )
+    p_search = ssub.add_parser("search", help=text, description=text)
+    p_search.add_argument("query", help="What to search for")
+    _common(p_search, "The namespace searched; a --source with no namespace is one of its sources")
+    p_search.add_argument(
+        "--source",
+        action="append",
+        required=True,
+        metavar="[NAMESPACE/]NAME",
+        help="A connected source to search, split at its last /; repeatable, at most three",
+    )
+    p_search.add_argument(
+        "--top-k", type=int, default=10, help="The hits returned, at most; default 10"
+    )
+    p_search.add_argument("--json", action="store_true", help="Print the live section as JSON")
+    p_search.set_defaults(func=_cmd_search)
 
 
 def _common(
@@ -495,12 +610,15 @@ def _call(
     has_status: bool = False,
     show: Callable[[dict[str, Any]], None] | None = None,
     refused: Callable[[argparse.Namespace, str, str], list[str]] | None = None,
+    notes: Callable[[dict[str, Any]], list[str]] | None = None,
 ) -> int:
-    """Call `op` and print its answer: as JSON, or through `show` for a command that
-    words it, with one line on stderr when the answer shown carries the server's mark of
-    private source text. A refusal prints one line, or what `refused` makes of that line
+    """Call `op` and print its answer: as JSON, followed on stderr by the lines `notes`
+    makes of it, or through `show` for a command that words it, with one line on stderr
+    when the answer shown carries the server's mark of private source text (the JSON
+    holds the mark itself). A refusal prints one line, or what `refused` makes of that line
     and the refusal's code. A `denied` or `unavailable` status of a call that declared
-    no session protection is followed by `UNDECLARED_HINT`."""
+    no session protection is followed by `UNDECLARED_HINT`, and so is its refusal with
+    `SESSION_PROTECTION_REQUIRED`."""
     principal = _principal(args)
     if principal is None:
         return 2
@@ -521,10 +639,14 @@ def _call(
         line = detail_line(status, phrase, None if isinstance(detail, str) else detail)
         code = str(detail.get("code") or "") if isinstance(detail, dict) else ""
         lines = [f"{op} → {line}"] if refused is None else refused(args, f"{op} → {line}", code)
+        if code == "SESSION_PROTECTION_REQUIRED" and not declares():
+            lines.append(UNDECLARED_HINT)
         print("\n".join(lines), file=sys.stderr)
         return 1
     if show is None:
         print(json.dumps(out, indent=2, sort_keys=True))
+        for line in notes(out) if notes is not None else []:
+            print(line, file=sys.stderr)
     else:
         show(out)
         if out.get("mirrored") is True:
@@ -538,8 +660,32 @@ def _call(
     return 0
 
 
+def _held_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:
+    """One line for each listed source whose last full turn held a retirement: how many
+    of its copies the listing no longer named, and the command that accepts the loss.
+    An answer without the fields, an older server's, names none."""
+    lines = []
+    for source in out.get("sources") or []:
+        sync = source.get("sync") if isinstance(source, dict) else None
+        if not isinstance(sync, dict):
+            continue
+        held = sync.get("absent_held")
+        if type(held) is not int or held <= 0:
+            continue
+        name = str(source.get("name") or "")
+        accept = (
+            f"loom knowledge source sync-now --namespace {shlex.quote(args.namespace)} "
+            f"--name {shlex.quote(name)} --accept-absent"
+        )
+        lines.append(
+            f"HELD {name}: {held} of {sync.get('copies', 0)} documents are no longer listed "
+            f"and were not retired. Check the source, then accept the loss: {accept}"
+        )
+    return lines
+
+
 def _cmd_list(args: argparse.Namespace) -> int:
-    return _call(args, "knowledge.source.list", {})
+    return _call(args, "knowledge.source.list", {}, notes=lambda out: _held_lines(args, out))
 
 
 def _cmd_add(args: argparse.Namespace) -> int:
@@ -614,12 +760,15 @@ def _control_refusal(args: argparse.Namespace, line: str, code: str) -> list[str
     return [line]
 
 
-def _show_sync_request(out: dict[str, Any]) -> None:
+def _show_sync_request(out: dict[str, Any], *, accepts: bool = False) -> None:
     """A recorded sync request: the source, whether the server runs the sync worker, and
     when the turn starts. `starts_after` is the earliest time the request worker starts
     the turn; an empty one, and an older server's answer without the field, is a request
     that waits for a pass. A deployment with sync off starts nothing, whatever time it
-    answered. A worker source's answer also says what becomes of its stored copies."""
+    answered. A worker source's answer also says what becomes of its stored copies;
+    with `accepts`, a request that accepts a held retirement, it says what the accepted
+    turn of an assigned source retires, and that a registration keeps its copies, in
+    place of the sentence that the copies are kept."""
     enabled = out.get("enabled") is True
     if not enabled:
         starts = (
@@ -637,14 +786,39 @@ def _show_sync_request(out: dict[str, Any]) -> None:
     print(f"source: {out.get('name', '')}")
     print(f"sync enabled on the server: {'yes' if enabled else 'no'}")
     print(f"starts: {starts}")
-    if sentence := _copies_sentence(out):
+    ignored = "accept_absent" in (out.get("ignored_args") or [])
+    sentence = _copies_sentence(out)
+    # `kept` is the answer of both worker sources and does not say which: an assigned
+    # source, which holds a retirement, or a source worker's registration, which holds
+    # none. A source the sync worker lists itself answers no word.
+    if accepts and not ignored and out.get("copies") == "kept":
+        sentence = (
+            "An assigned source's next full turn retires every copy its listing no longer "
+            "names; a source worker's registration keeps its copies."
+        )
+    if sentence:
         print(sentence)
+    if ignored:
+        # A server that does not read the field holds no retirement either.
+        print(
+            "The server that answered holds no retirement: --accept-absent was not read, "
+            "and the request is a full sync.",
+            file=sys.stderr,
+        )
 
 
 def _cmd_sync_now(args: argparse.Namespace) -> int:
     body = {"name": args.name, "full": args.full}
+    if args.accept_absent:
+        # Sent as a full request too: a server that does not read the field lists
+        # every document all the same.
+        body |= {"full": True, "accept_absent": True}
     return _call(
-        args, "knowledge.source.sync_now", body, show=_show_sync_request, refused=_control_refusal
+        args,
+        "knowledge.source.sync_now",
+        body,
+        show=lambda out: _show_sync_request(out, accepts=args.accept_absent),
+        refused=_control_refusal,
     )
 
 
@@ -671,6 +845,13 @@ def _cmd_remove(args: argparse.Namespace) -> int:
     # carries `documents_pending` and, for a worker source, `copies`.
     body = {"name": args.name, "confirm": args.confirm, "delete_documents": args.delete_documents}
     return _call(args, "knowledge.source.remove", body, show=_show_removed)
+
+
+def _cmd_exclude(args: argparse.Namespace) -> int:
+    # The answer printed carries `excluded`, the list's size, and `retired`, the
+    # addresses of the copies the call retired.
+    body = {"name": args.name, "remove" if args.remove else "add": args.id}
+    return _call(args, "knowledge.source.exclude", body)
 
 
 def _show_removed(out: dict[str, Any]) -> None:
@@ -770,6 +951,75 @@ def _cmd_worker_enroll(args: argparse.Namespace) -> int:
     return _call(args, "knowledge.source.worker_enroll", body, has_status=True)
 
 
+def _one_line(text: str) -> str:
+    """`text` with each control character and each Unicode line or paragraph separator a
+    space, so it cannot break its line or move the cursor."""
+    return "".join(
+        " " if unicodedata.category(char) in ("Cc", "Zl", "Zp") else char for char in text
+    )
+
+
+def _show_resources(out: dict[str, Any]) -> None:
+    """One page of an account's resources in words: on standard output a line a resource,
+    its id, a tab and its title, each kept on its line (`_one_line`); then, on standard
+    error, how to read on. `--json` prints an id exactly as sent."""
+    if out.get("status") != "ok":
+        return
+    items = [item for item in out.get("items") or [] if isinstance(item, dict)]
+    for item in items:
+        print(f"{_one_line(str(item.get('id')))}\t{_one_line(str(item.get('title')))}")
+    if not items:
+        print("No resource matches.", file=sys.stderr)
+    if out.get("next_cursor"):
+        print(f"more: --cursor {shlex.quote(str(out['next_cursor']))}", file=sys.stderr)
+    elif not out.get("complete"):
+        print("This list may not be everything.", file=sys.stderr)
+
+
+def _cmd_worker_resources(args: argparse.Namespace) -> int:
+    body = {
+        "worker_id": args.worker_id,
+        "profile_digest": args.profile_digest,
+        "connection_id": args.connection_id,
+        **({} if args.query is None else {"query": args.query}),
+        **({} if args.cursor is None else {"cursor": args.cursor}),
+    }
+    show = None if args.json else _show_resources
+    return _call(args, "knowledge.source.worker_resources", body, has_status=True, show=show)
+
+
+# The keys of a capabilities answer, in the order the command prints them.
+_CAPABILITY_KEYS = (
+    "listing",
+    "search",
+    "revisions",
+    "removal_evidence",
+    "subscriptions",
+    "list_changes",
+    "complete_enumeration",
+    "document_permissions",
+)
+
+
+def _show_capabilities(out: dict[str, Any]) -> None:
+    """What a server supports in words: on standard output a line a key, the key and its
+    word, each kept on its line (`_one_line`). A status other than `ok` prints none."""
+    if out.get("status") != "ok":
+        return
+    for key in _CAPABILITY_KEYS:
+        print(f"{key}: {_one_line(str(out.get(key)))}")
+
+
+def _cmd_worker_capabilities(args: argparse.Namespace) -> int:
+    body = {
+        "worker_id": args.worker_id,
+        "profile_digest": args.profile_digest,
+        "connection_id": args.connection_id,
+    }
+    show = None if args.json else _show_capabilities
+    return _call(args, "knowledge.source.worker_capabilities", body, has_status=True, show=show)
+
+
 def _cmd_worker_link(args: argparse.Namespace) -> int:
     body = {"name": args.name, "connection_id": args.connection_id}
     return _call(args, "knowledge.source.worker_link", body, has_status=True)
@@ -812,6 +1062,42 @@ def _cmd_worker_disconnect(args: argparse.Namespace) -> int:
     code = _call(args, "knowledge.source.worker_disconnect", body, has_status=True, show=show)
     # The worker's half is not done: a script must not read that as success.
     return 1 if code == 0 and answered.get("credential") == "pending" else code
+
+
+def _show_connect(args: argparse.Namespace, out: dict[str, Any]) -> None:
+    """One line on standard output for each profile of the page a person authorizes: the
+    worker id, the profile digest, `connected` or `not connected`, and where to connect,
+    a relative address joined to the server URL, each kept on its line (`_one_line`);
+    then, on standard error, how to read on."""
+    if out.get("status") != "ok":
+        return
+    profiles = [
+        profile
+        for profile in out.get("profiles") or []
+        if isinstance(profile, dict) and profile.get("authorization") == "person"
+    ]
+    for profile in profiles:
+        fields = (
+            profile.get("worker_id"),
+            profile.get("profile_digest"),
+            "connected" if profile.get("account_linked") is True else "not connected",
+            urljoin(args.server_url.rstrip("/") + "/", str(profile.get("connect_url") or "")),
+        )
+        print("\t".join(_one_line(str(field)) for field in fields))
+    if not profiles:
+        print("No profile on this page lets a person connect their own account.", file=sys.stderr)
+    if out.get("next_page"):
+        print(f"more: --after-json {shlex.quote(json.dumps(out['next_page']))}", file=sys.stderr)
+
+
+def _cmd_worker_connect(args: argparse.Namespace) -> int:
+    """Reads the accounts list and calls nothing else: a connection is started in the
+    browser that will finish it, which holds the cookie the start sets."""
+    body = _page_body(args)
+    if body is None:
+        return 2
+    op = "knowledge.source.worker_accounts"
+    return _call(args, op, body, has_status=True, show=lambda out: _show_connect(args, out))
 
 
 def _worker_source_body(args: argparse.Namespace) -> dict[str, Any] | None:
@@ -994,6 +1280,114 @@ def _cmd_live(args: argparse.Namespace) -> int:
     body = {"name": args.name, "resource_id": args.resource}
     show = None if args.json else _show_live
     return _call(args, "knowledge.source.live", body, has_status=True, show=show)
+
+
+# not a setting: the most entries `live_sources` of `knowledge.search` takes.
+_MAX_LIVE_SOURCES = 3
+# An outcome's status and reason in words; a word not listed is printed as sent.
+_LIVE_STATUS = {"cut_off": "cut off", "not_found": "not found"}
+_LIVE_REASON = {
+    ("skipped", "kind"): "not a connected source with its own search",
+    ("skipped", "owner"): "another person's connected source",
+    ("skipped", "inactive"): "not active",
+    ("skipped", "limit"): "over the number of sources one search asks",
+    ("cut_off", "hits"): "the hit budget was spent before it",
+    ("cut_off", "time"): "the search ran out of time",
+}
+_NOT_SERVED = "This deployment or this token serves no live search."
+_NO_LIVE_SECTION = "This server does not search live sources by name."
+
+
+def _live_selection(args: argparse.Namespace) -> list[dict[str, str]] | None:
+    """The sources `--source` names, in order, each `{namespace, name}`: a value is split
+    at its last `/` and a bare name is a source of `--namespace`. None, with the reason
+    printed, for more than three, an empty part or one source named twice."""
+    if len(args.source) > _MAX_LIVE_SOURCES:
+        print(f"--source: at most {_MAX_LIVE_SOURCES} sources", file=sys.stderr)
+        return None
+    chosen: list[dict[str, str]] = []
+    for value in args.source:
+        namespace, slash, name = value.rpartition("/")
+        ref = {"namespace": namespace if slash else args.namespace, "name": name}
+        if not ref["namespace"] or not name:
+            print(f"--source: not [<namespace>/]<name>: {value[:80]}", file=sys.stderr)
+            return None
+        if ref in chosen:
+            print(f"--source: {ref['namespace']}/{name} is named twice", file=sys.stderr)
+            return None
+        chosen.append(ref)
+    return chosen
+
+
+def _source_name(ref: Any) -> str:
+    """`<namespace>/<name>` of a hit's source or an outcome, on one line."""
+    named = ref if isinstance(ref, dict) else {}
+    return sanitize_display_title(f"{named.get('namespace', '')}/{named.get('name', '')}")
+
+
+def _outcome_line(outcome: dict[str, Any]) -> str:
+    """One source's outcome: its status in words, the hits the server counted and its
+    reason in words. `not_found` says nothing else."""
+    status = str(outcome.get("status") or "")
+    line = f"{_source_name(outcome)}: {_LIVE_STATUS.get(status, sanitize_display_title(status))}"
+    if status == "not_found":
+        return line
+    hits = outcome.get("hits", 0)
+    line = f"{line}, {hits} hit{'' if hits == 1 else 's'}"
+    reason = str(outcome.get("reason") or "")
+    why = _LIVE_REASON.get((status, reason), sanitize_display_title(reason))
+    return f"{line} ({why})" if why else line
+
+
+def _show_live_search(live: dict[str, Any]) -> None:
+    """A `live` section in words: each hit on one line with its excerpt under it, one
+    line per named source, and why no source was searched. Text a source sent is kept on
+    its line with its control characters escaped."""
+    for hit in live.get("results") or []:
+        title = sanitize_display_title(str(hit.get("title") or "")) or "(no title)"
+        url = sanitize_display_title(str(hit.get("url") or ""))
+        print(f"{title} ({_source_name(hit.get('source'))}) {url}")
+        if hit.get("content"):
+            print(f"  {sanitize_display_title(str(hit['content']))}")
+    for outcome in live.get("sources") or []:
+        print(_outcome_line(outcome))
+    reason = str(live.get("reason") or "")
+    # `not_declared` is said by the command, with or without `--json`.
+    if reason and reason != "not_declared":
+        print(_NOT_SERVED if reason == "not_served" else sanitize_display_title(reason))
+
+
+def _cmd_search(args: argparse.Namespace) -> int:
+    selection = _live_selection(args)
+    if selection is None:
+        return 2
+    body: dict[str, Any] = {
+        "query": args.query,
+        "top_k": args.top_k,
+        "namespace_scope": "this",
+        "live_sources": selection,
+    }
+    # Each selection's namespace is one the request reads.
+    others = dict.fromkeys(r["namespace"] for r in selection if r["namespace"] != args.namespace)
+    if others:
+        body["namespaces"] = list(others)
+    unanswered: list[bool] = []
+
+    def show(out: dict[str, Any]) -> None:
+        live = out.get("live")
+        if not isinstance(live, dict):
+            # The server ignored the selection: said, never shown as a search with no hit.
+            unanswered.append(True)
+            print(_NO_LIVE_SECTION, file=sys.stderr)
+        elif args.json:
+            print(json.dumps(live, indent=2, sort_keys=True))
+        else:
+            _show_live_search(live)
+        if isinstance(live, dict) and live.get("reason") == "not_declared" and not declares():
+            print(UNDECLARED_HINT, file=sys.stderr)
+
+    code = _call(args, "knowledge.search", body, show=show)
+    return 1 if unanswered else code
 
 
 __all__ = ["register_knowledge_source_cli"]

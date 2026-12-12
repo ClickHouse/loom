@@ -23,7 +23,7 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 from server.auth.context import current_caller
-from server.code.app.index import erasing, history_bound
+from server.code.app.index import erasing, history_bound, tier_lags
 from server.code.app.index.pass_budget import (
     CodeIngestResult,
     PassBudget,
@@ -36,6 +36,7 @@ from server.code.app.index.pass_budget import (
 )
 from server.code.app.index.pass_fetch import _publish_clone_head, fetch_entry, prefetch_mirrors
 from server.code.app.index.pass_stream import ingest_round_robin
+from server.code.domain.index.repo_documents import STATE_KEY as REPO_DOCUMENTS_KEY
 from server.core import org_registry
 from server.core.errors import caller_text
 from server.llm import customer
@@ -140,9 +141,10 @@ async def _run(result: CodeIngestResult, org: str = "", namespace: str = "") -> 
     """One pass over the selected entries, in this order: every entry's new commits (the
     watermark is the cursor, written per commit) → the bootstrap slices owed → the walk (the
     reconcile heal and the extractor re-chunk; their cursors are written per leg) → the
-    cheap post-steps (the `embedding` → `ready` flip and the table counts). Each loop checks
-    the pass budget before starting a unit; past it the pass records where it stopped and
-    returns a success with `partial: true`."""
+    repositories' Markdown files as documents (`repo_documents`) → the cheap post-steps
+    (the `embedding` → `ready` flip and the table counts). Each loop checks the pass
+    budget before starting a unit; past it the pass records where it stopped and returns
+    a success with `partial: true`."""
     # A repository a person added since the last pass is
     # picked up here — the registry snapshot is what configured_repos() reads.
     from server.code.app.index.maintainers import sync_restricted_page_branches
@@ -209,26 +211,18 @@ async def _run(result: CodeIngestResult, org: str = "", namespace: str = "") -> 
         if plan is not None:
             plans.append(plan)
     await ingest_round_robin(plans, result, commit_budget)
-    await _run_leg(
-        result,
-        budget,
-        rotate_to(
-            [p for p in plans if p.bootstrap],
-            starts.get("bootstrap", ""),
-            key=lambda p: cut_key(p.cfg),
-        ),
-        "bootstrap",
-        _bootstrap_leg,
-    )
-    await _run_leg(
-        result,
-        budget,
-        rotate_to(
-            [p for p in plans if p.walk], starts.get("walk", ""), key=lambda p: cut_key(p.cfg)
-        ),
-        "walk",
-        _walk_leg,
-    )
+    for leg, run, owing in (
+        ("bootstrap", _bootstrap_leg, [p for p in plans if p.bootstrap]),
+        ("walk", _walk_leg, [p for p in plans if p.walk]),
+        ("documents", _documents_leg, [p for p in plans if p.documents]),
+    ):
+        await _run_leg(
+            result,
+            budget,
+            rotate_to(owing, starts.get(leg, ""), key=lambda p: cut_key(p.cfg)),
+            leg,
+            run,
+        )
     for plan in plans:
         pass_context.set_namespace(plan.cfg.namespace)
         await _post_steps(plan, result)
@@ -304,12 +298,20 @@ async def _walk_leg(plan: RepoPass, result: CodeIngestResult, budget: PassBudget
         await _steady_state(plan.repo, plan.cfg, plan.head, result, budget=budget)
 
 
+async def _documents_leg(plan: RepoPass, result: CodeIngestResult, budget: PassBudget) -> None:
+    """The repository's Markdown files as documents, for an entry that holds the option."""
+    from server.code.app.index import repo_documents
+
+    await repo_documents.run(plan.cfg, plan.repo, plan.head, budget, result)
+
+
 async def _post_steps(plan: RepoPass, result: CodeIngestResult) -> None:
     """Seconds per entry, after every cursor of the pass is written so a cut
-    pass never loses them: the change-driven table counts for an entry whose
-    commits moved rows this pass, where the head now sits in the merged-PR ledger
-    (`history_bound`), and the `embedding` → `ready` flip for a self-service entry
-    whose first index exists."""
+    pass never loses them: the lags the pass left behind (`tier_lags`), the
+    change-driven table counts for an entry whose commits moved rows this pass,
+    where the head now sits in the merged-PR ledger (`history_bound`), and the
+    `embedding` → `ready` flip for a self-service entry whose first index exists."""
+    await tier_lags.publish(plan.repo, plan.cfg, plan.head)
     if plan.commits:
         # The pass that moved the rows publishes their counts,
         # so the Repositories page reads a point instead of seven FINAL scans.
@@ -454,9 +456,20 @@ async def _run_repo(
     # running `git rev-parse` per repository on every cold open. Soft: a pass
     # never fails on this row.
     await _publish_clone_head(repo, org, ns, head, cfg.git_branch)
-    watermark = await repo.get_state(org, ns, "git_head")
+    # Each watermark is counted against the tip just fetched, and again in `_post_steps`.
+    await tier_lags.publish(repo, cfg, head)
+    state = await repo.get_states(org, ns, ["git_head", REPO_DOCUMENTS_KEY])
+    watermark = state.get("git_head", "")
     result.head = head
-    plan = RepoPass(cfg, repo, head, watermark, self_service, walk=bool(watermark))
+    plan = RepoPass(
+        cfg,
+        repo,
+        head,
+        watermark,
+        self_service,
+        walk=bool(watermark),
+        documents=bool(state.get(REPO_DOCUMENTS_KEY)),
+    )
     if not watermark:
         if self_service:
             # The first index is built a slice per pass, with a
@@ -658,8 +671,9 @@ async def _maybe_reconcile(
     """Once per `code_reconcile_interval_seconds` per namespace: measure the
     paths whose chunks predate their last change and heal a bounded batch.
     The count lands in code_index_state (key `reconcile`, value = stale
-    count, detail = JSON) so the `loom.code.stale_files` gauge reads it
-    without re-running git. Failures are logged, never fatal to the pass."""
+    count, detail = JSON) so the `loom.code.entries_with_stale_files` gauge
+    reads it without re-running git. Failures are logged, never fatal to the
+    pass."""
     import json
 
     if not settings.code_reconcile_enabled:

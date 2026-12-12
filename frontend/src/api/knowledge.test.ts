@@ -11,6 +11,7 @@ import {
   PREVIEW_TEXT_BYTES,
   previewKind,
   searchKnowledge,
+  searchKnowledgeLive,
   uploadKnowledgeFile,
   vectorSearchSet,
   vectorSearchStatus,
@@ -232,6 +233,17 @@ describe("listKnowledge", () => {
     expect(bodies[0].uri_prefix).toEqual(["docs/late.md"]);
     expect(bodies[1]).not.toHaveProperty("uri_prefix");
   });
+
+  it("sends the tags to leave out as tags_none, and no key when there are none", async () => {
+    const fetchMock = stubFetch(200, '{"rows":[],"next_cursor":null}', { "Content-Type": "application/json" });
+    await listKnowledge(id, { tagsNone: ["source-kind:repo_file"] });
+    await listKnowledge(id, { tagsNone: [] });
+    await listKnowledge(id);
+    const bodies = fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)));
+    expect(bodies[0].tags_none).toEqual(["source-kind:repo_file"]);
+    expect(bodies[1]).not.toHaveProperty("tags_none");
+    expect(bodies[2]).not.toHaveProperty("tags_none");
+  });
 });
 
 describe("uploading a file", () => {
@@ -297,6 +309,100 @@ describe("searchKnowledge", () => {
     const found = await searchKnowledge({ org: "acme", namespace: "team" }, "retention", 10);
     expect(found.vector_methods).toEqual(["brute_force"]);
     expect(found.vector_index_skipped).toEqual(skipped);
+  });
+
+  // Fails when a search that names no source sends a selection: the server would run a
+  // live search nobody asked for.
+  it("sends no live selection", async () => {
+    const fetchMock = stubFetch(200, JSON.stringify({ results: [] }));
+    await searchKnowledge({ org: "acme", namespace: "team" }, "retention", 10, { namespaces: ["ops"] });
+    const body = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
+    expect(body).toMatchObject({ namespace: "team", namespaces: ["ops"] });
+    expect(body).not.toHaveProperty("live_sources");
+  });
+
+  // Fails when a filter goes under another name than the op's, or when a search with no
+  // filter sends one: a server a release behind would name it among the fields it ignored.
+  it("sends each filter set by the op's field name, and none when none is set", async () => {
+    const fetchMock = stubFetch(200, JSON.stringify({ results: [], next_cursor: "c-2" }));
+    const found = await searchKnowledge({ org: "acme", namespace: "team" }, "retention", 10, {
+      filters: {
+        since: "2026-03-01T00:00:00.000Z",
+        until: "2026-03-31T23:59:59.999Z",
+        tagsEvery: ["billing", "specs"],
+        words: true,
+        recent: true,
+        allWords: true,
+        contains: "ERR-4012",
+        cursor: "c-1",
+      },
+    });
+    expect(found.next_cursor).toBe("c-2");
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toMatchObject({
+      since: "2026-03-01T00:00:00.000Z",
+      until: "2026-03-31T23:59:59.999Z",
+      tags: ["billing", "specs"],
+      tags_every: true,
+      search_mode: "lexical",
+      order: "recent",
+      match: "all",
+      contains: "ERR-4012",
+      cursor: "c-1",
+    });
+    await searchKnowledge({ org: "acme", namespace: "team" }, "retention", 10, {
+      filters: { since: "", until: "", tagsEvery: [], words: false, recent: false, allWords: false, contains: "" },
+    });
+    expect(Object.keys(JSON.parse(String(fetchMock.mock.calls[1][1]?.body))).sort()).toEqual([
+      "consumer",
+      "namespace",
+      "namespace_scope",
+      "org",
+      "query",
+      "top_k",
+    ]);
+  });
+});
+
+describe("searchKnowledgeLive", () => {
+  const picked = [
+    { namespace: "ops", name: "drive" },
+    { namespace: "team", name: "wiki" },
+  ];
+
+  // Fails when the selection changes order or is sent in a second call, or when the
+  // search stops reading exactly the places named.
+  it("posts what searchKnowledge posts plus the sources in the order given, and answers the live section", async () => {
+    const live = { results: [], sources: [{ ...picked[0], status: "searched", hits: 0, reason: "" }], reason: "" };
+    const fetchMock = stubFetch(200, JSON.stringify({ results: [], live }));
+    const found = await searchKnowledgeLive({ org: "acme", namespace: "team" }, "retention", 10, {
+      namespaces: ["ops"],
+      liveSources: picked,
+    });
+    expect(found).toEqual({ results: [], live });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(String(url)).toMatch(/\/v1\/knowledge\.search$/);
+    // Every request names the dashboard as its consumer.
+    const { consumer: _every, ...body } = JSON.parse(String(init?.body));
+    expect(body).toEqual({
+      org: "acme",
+      namespace: "team",
+      query: "retention",
+      top_k: 10,
+      namespace_scope: "this",
+      namespaces: ["ops"],
+      live_sources: picked,
+    });
+  });
+
+  // Fails when an answer of a server that ignored the selection reads as a live search
+  // that found nothing.
+  it("answers a null live section for an answer that holds none", async () => {
+    stubFetch(200, JSON.stringify({ results: [], ignored_args: ["live_sources"] }));
+    const found = await searchKnowledgeLive({ org: "acme", namespace: "team" }, "retention", 10, {
+      liveSources: picked.slice(0, 1),
+    });
+    expect(found.live).toBeNull();
   });
 });
 

@@ -39,6 +39,7 @@ from server.observability import cost_accumulator, degradations
 from server.observability.budget import budget_snapshot
 from server.workers.status import get_registry
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
+from tests.unit.principals import principal
 
 
 class StubCH:
@@ -274,6 +275,36 @@ async def test_replay_runs_under_the_stored_scope_and_unbinds_after(
     assert customer.attribution() == before
 
 
+@pytest.mark.asyncio
+async def test_a_deferred_write_replays_under_its_tokens_capture_origin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import server.memory.app.extract.handler as mx
+    from server.auth.context import current_auth_var
+    from server.memory.api.models_bulk import MemorySetFromMessagesOutput
+    from server.memory.app.provenance import capture_origin
+
+    token = current_auth_var.set(principal(subject="sa:cc", capture_origin="claude-code"))
+    try:
+        payload, _, _ = q.payload_for(_input(), scope=WHOLE_NAMESPACE)
+    finally:
+        current_auth_var.reset(token)
+    assert json.loads(payload)[q.CAPTURE_ORIGIN_KEY] == "claude-code"
+    assert q.CAPTURE_ORIGIN_KEY not in queue.rebuild_input({"payload": payload}).model_dump()
+    seen: list[str] = []
+
+    async def _handler(input, *, rule_agent):
+        seen.append(capture_origin())
+        return MemorySetFromMessagesOutput()
+
+    monkeypatch.setattr(mx, "handle_memory_set_from_messages", _handler)
+    await queue.replay_row({"org": "o", "namespace": "n", "user_id": "-", "payload": payload})
+    plain, _, _ = q.payload_for(_input(), scope=WHOLE_NAMESPACE)
+    await queue.replay_row({"org": "o", "namespace": "n", "user_id": "-", "payload": plain})
+    assert seen == ["claude-code", ""]
+    assert capture_origin() == "", "the next write outside the replay carries none"
+
+
 def test_a_payload_queued_before_scopes_were_stored_replays_namespace_wide() -> None:
     payload, _, _ = q.payload_for(_input(), scope=WHOLE_NAMESPACE)
     data = json.loads(payload)
@@ -490,7 +521,7 @@ async def test_a_replay_with_a_fact_its_writer_deleted_ends_done_with_no_attempt
 
     wrote: list[str] = []
 
-    async def _fenced_write(bulk_input: Any) -> MemoryBulkSetOutput:
+    async def _fenced_write(bulk_input: Any, **_kw: Any) -> MemoryBulkSetOutput:
         scope = bulk_input.model_dump(exclude={"entries"})
         await refusals.check_clickhouse(
             ch, [refusals.content_policy_row(scope, e.value) for e in bulk_input.entries]

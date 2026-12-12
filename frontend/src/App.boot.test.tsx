@@ -13,7 +13,11 @@ import { act, cleanup, fireEvent, render, screen } from "./test/rtl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { preloadView } = vi.hoisted(() => ({ preloadView: vi.fn() }));
-vi.mock("./views/registry", () => ({ preloadView, VIEW_LOADERS: {} }));
+// The views load through the registry's loaders (App.tsx), so the mock keeps them.
+vi.mock("./views/registry", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./views/registry")>()),
+  preloadView,
+}));
 vi.mock("./lib/navigation", () => ({ goToSso: vi.fn(), reloadPage: vi.fn() }));
 
 import App from "./App";
@@ -1640,7 +1644,7 @@ describe("login link", () => {
     try {
       window.history.replaceState(null, "", "/me?sign_in=sso");
       render(<App />);
-      await screen.findByRole("link", { name: "Sign in with SSO" }, { timeout: 10_000 });
+      await screen.findByRole("link", { name: "Sign in with SSO" });
       await settle();
       expect(goToSso).not.toHaveBeenCalled();
       expect(sessionStorage.getItem("loom_sign_in_pending_v1")).toBeNull();
@@ -1751,7 +1755,7 @@ describe("login link", () => {
     window.history.replaceState(null, "", `/me#token=${link}`);
     render(<App />);
     // Nothing is held now, so the account the server named is asked about, not refused.
-    await screen.findByRole("button", { name: "Sign in as alice" }, { timeout: 10_000 });
+    await screen.findByRole("button", { name: "Sign in as alice" });
     expect(asked).toBe(2);
     expect(useStore.getState().gateReason).toBeNull();
     expect(stored).toEqual([]);

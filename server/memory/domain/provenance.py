@@ -177,6 +177,13 @@ def settled_state(source: TraceSource) -> Literal["not_recorded", "none"] | None
 # the token at enqueue time, never by the body) and is read only when `current_auth()` is
 # None: a live request's own principal always wins.
 pipeline_actor_var: ContextVar[str] = ContextVar("loom_pipeline_actor", default="")
+# The verified capture origin of the token a pipeline acts for (a replayed deferred write).
+pipeline_capture_origin_var: ContextVar[str] = ContextVar(
+    "loom_pipeline_capture_origin", default=""
+)
+# Whom the raw turns a pipeline writes belong to (`session_owner()`): the owner a deferred
+# extraction stored at enqueue, so a replay stamps the person, not the worker.
+pipeline_session_owner_var: ContextVar[str] = ContextVar("loom_pipeline_session_owner", default="")
 
 # The worker's own principal when the queue row names nobody (a payload with
 # no `enqueued_by`, or a row a dev-mode server enqueued).
@@ -184,14 +191,22 @@ EXTRACTION_WORKER_ACTOR: Final = "process:extraction-worker"
 
 
 @contextmanager
-def pipeline_actor(actor: str) -> Iterator[None]:
+def pipeline_actor(
+    actor: str, *, capture_origin: str = "", session_owner: str = ""
+) -> Iterator[None]:
     """Run a block as `actor` (`kind:subject`) for every write that has no
     auth context of its own. Empty `actor` leaves the fallback chain as it
-    was."""
+    was. `capture_origin` is the verified origin of the token the block acts
+    for, and `session_owner` whom the raw turns it writes belong to; a nested
+    stage acts for no token, so both start again from ''."""
     token = pipeline_actor_var.set(str(actor or ""))
+    origin = pipeline_capture_origin_var.set(str(capture_origin or ""))
+    owner = pipeline_session_owner_var.set(str(session_owner or ""))
     try:
         yield
     finally:
+        pipeline_session_owner_var.reset(owner)
+        pipeline_capture_origin_var.reset(origin)
         pipeline_actor_var.reset(token)
 
 

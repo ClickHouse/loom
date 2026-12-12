@@ -36,6 +36,11 @@ MIN_TERM_LEN = 3
 _SEPARATORS = frozenset(string.whitespace + string.punctuation.replace("~", ""))
 
 
+def is_separator(ch: str) -> bool:
+    """Whether `splitByNonAlpha` ends a token at the character `ch`."""
+    return ch in _SEPARATORS
+
+
 def idf(df: int, n: int) -> float:
     """+0.5-smoothed IDF; positive for every term, an unseen one included. A frequency
     above `n` counts as `n`: a plane reads the two at different moments, or from a

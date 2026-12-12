@@ -32,6 +32,7 @@ CLIENT_CALL = (
     "called by a client program (a plugin hook, a bot, a CI job, an import or sync script), "
     "not by a person"
 )
+NEEDS_CHECKOUT = "needs a working tree and the repository's git history"
 
 
 def _named_once(*groups: dict[str, str]) -> dict[str, str]:
@@ -215,6 +216,8 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "a chat client calls it for the message its user picks, and the user finds saved "
         "messages there",
     ),
+    # ---- a repository's instruction files, read from a checkout
+    dict.fromkeys(("memory.instructions_sync",), NEEDS_CHECKOUT),
     # ---- the dashboard does this through another op
     {
         "grants.share_agent": (
@@ -272,9 +275,9 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "the assistant agent's SQL tool; no dashboard page calls it until the Assistant "
             "page's chat"
         ),
-        "run.revision_runs": (
-            "read through the API, the command line and the SDKs; no dashboard page calls "
-            "it until the Served revisions section"
+        "knowledge.source.exclude": (
+            "read and changed through the API, the command line and the SDKs; the Sources "
+            "page lists each source and its documents and has no exclusion control"
         ),
         "knowledge.source.live": (
             "Requires a protected live result view; the dashboard reads stored copies"
@@ -295,9 +298,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "a worker subject's protocol with the server: it answers ids and hashes for "
             "the worker to compare; the Library shows the copies as documents"
         ),
-        "knowledge.source.worker_accounts": (
-            "Experimental source worker setup; the dashboard has no account enrollment view yet"
-        ),
         "knowledge.source.worker_approve": (
             "Experimental source worker setup; the dashboard has no worker approval view yet"
         ),
@@ -305,8 +305,8 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "an account host's control plane assigns a source and is the only place it is "
             "changed; the Sources page lists the source and who manages it"
         ),
-        "knowledge.source.worker_disconnect": (
-            "Experimental source worker setup; the dashboard has no account disconnect control yet"
+        "knowledge.source.worker_capabilities": (
+            "Experimental source worker setup; the dashboard has no capabilities panel yet"
         ),
         "knowledge.source.worker_enroll": (
             "Experimental source worker setup; the dashboard has no account enrollment view yet"
@@ -314,14 +314,11 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "knowledge.source.worker_link": (
             "Experimental source worker setup; the dashboard has no team source view yet"
         ),
-        "knowledge.source.worker_preview": (
-            "Experimental source worker setup; the dashboard has no worker source setup view yet"
-        ),
         "knowledge.source.worker_profiles": (
             "Experimental source worker setup; the dashboard has no worker approval view yet"
         ),
-        "knowledge.source.worker_register": (
-            "Experimental source worker setup; the dashboard has no worker source setup view yet"
+        "knowledge.source.worker_resources": (
+            "Experimental source worker setup; the dashboard has no resource picker yet"
         ),
         "knowledge.source.worker_unlink": (
             "Experimental source worker setup; the dashboard has no team source view yet"

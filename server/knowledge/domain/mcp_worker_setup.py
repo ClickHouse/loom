@@ -1,6 +1,7 @@
 """Plan external worker setup from current core authority, without I/O."""
 
 import math
+import unicodedata
 from dataclasses import dataclass
 from hashlib import sha256
 from hmac import compare_digest
@@ -8,7 +9,7 @@ from json import dumps
 from typing import Literal
 from uuid import UUID
 
-from server.knowledge.domain.mcp_identity import ResourceIdentity, selection_sha256
+from server.knowledge.domain.mcp_identity import ResourceIdentity, has_control, selection_sha256
 from server.knowledge.domain.mcp_worker_source import (
     WORKER_SOURCE_VERSION,
     ReaderConnection,
@@ -31,6 +32,10 @@ MAX_SETUP_RESOURCES = 240  # not a setting: the proof's deadline derives from it
 _MAX_SETUP_ID_BYTES = 1024  # not a setting: bounds the encoded identity in a selection
 MAX_SETUP_SELECTION_BYTES = 128 * 1024  # not a setting: bounds the stored selection payload
 MAX_WORKER_PROFILE_PAGE = 50  # not a setting: bounds one approval read of a profile page
+# An account listing's query and cursor travel in the signed grant, whose size the source
+# worker bounds: its query takes 4,000 bytes at most and its cursor 2,048.
+MAX_LISTING_QUERY_CHARS = 1000  # not a setting: 4,000 bytes at four a character
+MAX_LISTING_CURSOR_BYTES = 2048  # not a setting: the source worker's cursor bound
 
 type ReaderPolicy = Literal["owner_only", "current_team_access"]
 
@@ -39,6 +44,26 @@ def proof_seconds(selected: int) -> int:
     """The selection proof's deadline for `selected` identities: one check slot per round
     and one for the final authority check."""
     return (math.ceil(selected / SELECTION_PARALLELISM) + 1) * SELECTION_CHECK_SECONDS
+
+
+def listing_query(value: str) -> str:
+    """An account listing's query, already stripped: no control character."""
+    if has_control(value):
+        raise ValueError("a query holds no control character")
+    return value
+
+
+def listing_cursor(value: str) -> str:
+    """An account listing's cursor, sent or returned: 1 to 2,048 UTF-8 bytes on one line,
+    so with no control character and no Unicode line or paragraph separator. The CLI
+    prints it for a person to copy, and a cursor that broke its line would be copied in
+    part."""
+    # The bound first: the characters of a value within it are the only ones scanned.
+    if not 1 <= len(value.encode("utf-8")) <= MAX_LISTING_CURSOR_BYTES or any(
+        unicodedata.category(char) in ("Cc", "Zl", "Zp") for char in value
+    ):
+        raise ValueError("a cursor is 1 to 2048 bytes on one line with no control character")
+    return value
 
 
 type SetupRejection = Literal[

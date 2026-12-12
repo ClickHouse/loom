@@ -162,6 +162,19 @@ exception holds while the owner grant is live. It reaches no namespace the agent
 lent or granted, no restricted namespace and no other admin operation
 ([bots and CI](../../operations/sso.md#bots-and-ci)).
 
+Where the namespace requires independent review
+([the review rule](./writing.md#the-review-rule)), a person settles a conflict between
+shared rows. A service account's or a pipeline's `conflicts.resolve` answers 403
+`AUTH_INSUFFICIENT` with `reason: "review_required"` for every decision, `confirm` and
+a decision over two definitions included, when the row or a peer it settles has no
+`user_id` and no `session_id`; no row, exception or dispute changes.
+`conflicts.bulk_accept` answers such a pair `failed` with the same message. When the rule
+cannot be read, `conflicts.resolve` answers 503 `OVERLOADED`, and `conflicts.bulk_accept`
+answers the pair `failed` with a reason that says so, writes nothing for it and settles the
+other pairs of the call. Send the pair again in a new call: one repeated with the same
+`Idempotency-Key` and body replays the stored answer. A conflict between one user's own
+rows is settled as before.
+
 `conflicts.resolve(memory_id, decision)`:
 
 | Decision   | Effect                                                                                                                                                                    |
@@ -210,7 +223,9 @@ or it refuses by name: 422 `VALIDATION_FAILED` when the two are not live definit
 the whole namespace that share a name and differ, or when no `reason` is given, and 409
 `PRECONDITION_FAILED` when a hash is not the definition's current one. A pair allowed
 while settling a conflict whose keys both start with `definition/` holds no hash and
-allows no definition dispute.
+allows no definition dispute. Declaring a period or a reason in a definition's
+`applies_to` edits the definition, so the decision ends and is taken again on the new
+text.
 
 ### A confirmed disagreement
 
@@ -226,8 +241,9 @@ from the token itself) and refuses on the same terms, in this order:
 - `resolved: false` when the token holds no `admin` role on the namespace, or either id
   names no live memory of it;
 - 422 when either row is no live definition of the whole namespace, when the two share
-  no name or say the same, when both declare one `applies_to` key with different values
-  (two alternatives are not a disagreement), and when no `reason` is given;
+  no name or say the same, when their `applies_to` tells them apart (different teams
+  or products, or periods that share no day: two alternatives are not a disagreement),
+  and when no `reason` is given;
 - 409 `PRECONDITION_FAILED` with `current_sha256` and `peer_current_sha256` when a hash
   is not the definition's current one;
 - 503 `OVERLOADED` with `retry_after_s: 30` while a live replica predates the record
@@ -290,6 +306,29 @@ Recency decides nothing between two definitions: neither replaces the other beca
 was written later. A dispute is compared inside one namespace, so definitions of one
 name in two namespaces are not compared.
 
+A dispute is identified by the names its claims share and is derived at each read, so
+writing a definition again or filing a report about one changes the dispute that is
+already listed and makes no second one. Each claim carries what its head row holds about
+its origin: `actor` (who wrote the current version), `source_class` (how its content
+entered memory) and `source_resource_id` (the resource it was lifted from, empty when
+none). It also carries `reports`: the open reports that ask for a correction of the text
+the claim holds now, each as `report_id`, `kind`, `state` and `updated_at`, the latest
+change first and at most twenty, with `reports_incomplete` true when more exist. A
+report is listed on a claim when it is about the claim's key in the row saved for the
+whole namespace, names the claim's current `content_sha256` and is neither `resolved`
+nor `dismissed`; a report about an earlier text of the definition is not listed. An
+administrator of the namespace reads every such report and anyone else reads the ones
+they filed, as [`knowledge.reports.get`](../../architecture/knowledge-reports.md#reading-reports)
+decides it, so a caller who filed none and administers nothing reads the answer of a
+namespace that holds no report. A report decides nothing about a dispute: its state,
+its order and its counts are the same with and without one. When the reports cannot be
+read, the disputes are served with every `reports` empty and `reports_unread: true`.
+
+A correction is requested with `knowledge.reports.submit`, naming the claim as it was
+read: `kind: incorrect`, `target_kind: memory`, the claim's key as `target_key`, agent,
+user and session `-`, its `version` as `target_version` and its `content_sha256` as
+`target_sha256`.
+
 ```python
 from loom import Agent
 
@@ -325,6 +364,19 @@ one call to `LOOM_CONFLICT_RESOLVER_MODEL` (`gpt-6.1-sol`). Per pair:
 
 The judge sees when each note's statement holds and which session it comes from.
 
+A write made with a captured credential (a service-account token issued with
+`capture_origin` `claude-code` or `codex`) is stamped with that origin and the content hash
+it holds for; no request field sets it, a deferred `memory.set_from_messages` keeps the
+origin of the token that queued it, and a later revision by another writer, a restore, an
+import or a copy into another namespace reads as caller-written. The namespace's `captured_conflict_policy` adds to
+the policy above and never holds back what it does. Under `manual_review` (the default) it
+adds nothing. Under `resolver_update` the resolver also retires the older of two captured
+rows of the same agent and user when it judged an update of the same entity and attribute
+at `captured_conflict_confidence` (0.98 by default) or more, where the general policy would
+flag the pair or leave it; the order and [standing](#standing) checks above still apply,
+and an update between two sessions of the anonymous user still changes nothing. Its record
+carries `applied_policy` and both rows' origins.
+
 It also re-checks pairs flagged before it judged them, so a false flag is cleared once (a
 definition's flags excepted: it is never judged, only its dead flags released).
 A pinned row is never touched, a row that changed since it was judged is left to its
@@ -340,6 +392,23 @@ The dashboard's Review queue (`<server>/admin/review_queue`, `g r`) lists confli
 applies `conflicts.resolve`. Three more tabs appear when they have content: **Learnings**
 ([learnings](./procedures-and-learnings.md#learnings-review-queue)), **Auto-resolved**
 (below) and **Exceptions** (the allowlist). See [the dashboard](../dashboard.md).
+
+The queue summary and `mentor.brief` report **conflicted rows**, grouped by whether a resolver
+judgement is owed, the resolver judged but left the conflict open, or only cosine similarity
+flagged the row. A row count is not a count of distinct pairs: a conflict can be linked in both
+directions or belong to a larger cluster. The summary separates authenticated plugin captures,
+caller-written rows, and rows with unknown provenance. The plugin's SessionStart notice uses the
+scoped `conflicts.list` count and links to that namespace's queue.
+
+**Show resolver suggestions** on the Conflicts tab reads the resolver's recent judgements and
+lists the flagged pairs it judged an update of one entity and attribute whose rows still hold
+the judged values. An admin accepts a page of them with `conflicts.bulk_accept` (up to 100
+pairs). Each pair is settled on its own, as `conflicts.resolve decision=revise` settles it,
+and only while both rows hold the revisions the person reviewed and are still flagged against
+each other. A pair the resolver would not retire itself (the peer's statement is the newer,
+both are dated to one day, the peer's [standing](#standing) is higher, or a person undid a
+retirement between them) answers `failed`, as a pinned, high-sensitivity or locked pair does;
+a pair that changed or was settled meanwhile answers `stale`.
 
 ### Automatic retirements
 

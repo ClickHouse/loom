@@ -63,6 +63,15 @@ def test_a_reserved_name_is_refused_unless_a_platform_admin_creates_it(
     assert not org_names.legacy("acme", taken)
 
 
+def test_the_reserved_names_hold_the_shared_hosts_label(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "org_reserved_names", "")
+    monkeypatch.setattr(settings, "router_shared_host", "loom.example")
+    assert {"eu-1", "loom", "www"} <= directory.reserved_for(["eu-1.loom.example"])
+    monkeypatch.setattr(settings, "router_shared_host", "")
+    taken = directory.reserved_for(["eu-1.loom.example"])
+    assert "eu-1" in taken and "loom" not in taken and "" not in taken
+
+
 @pytest.mark.parametrize(
     ("pattern", "refused"),
     [("acme-*", False), ("*", False), ("Acme_*", True), ("a.b*", True), ("xn--*", True)],

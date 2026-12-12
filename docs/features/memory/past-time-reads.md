@@ -249,6 +249,21 @@ of the keys the page still needs, and of four times the keys the last read left
 unlisted, up to the keys the page may still judge. A request that cannot find its page
 in time fails as any request does.
 
+A key whose row is stored while the history holds no version of it, as a write cut off
+between the two leaves it, is named by no page: the keys are named from the history. One
+more statement reads the rows of the keys the page covers that the history holds no
+version of, at most 1,000 of them, and the page lists `pending` with their number, so
+`complete` is false. A read of such a key by its key answers `pending`. The statement
+reads the rows and the version rows between the page's cursor and its last key, and from
+the cursor to the end of the scope on the page that ends the list. Its rows and its
+version rows count together against the limit on a caller-shaped read, so the page that
+ends a list is refused with the same 422 when the two together pass the limit. Its cost
+is measured below.
+
+Under the Postgres memory authority that statement reads ClickHouse's copy of the rows.
+A key whose first write is a parked delivery has no row there, so no page lists the key
+or counts it as `pending`; a read of that key by its key answers `pending`.
+
 A page answers under one reading of the erasure ledger. A page that reads its keys in
 several runs reads the ledger after each run, and when a later run finds an erasure the
 runs before it did not, the page is read again from its position. No entry judged
@@ -275,6 +290,24 @@ the rows and about half the statement time from the middle of the namespace. A p
 that names 100 keys of 100 users answered in 0.63 s at the median and 0.81 s at p95 on
 the namespace of 150,000 keys, and in 0.60 s and 0.81 s once each of those users had
 deleted a memory.
+
+The statement that reads the rows the history holds no version of is not in the request
+times above. On the same namespaces, at the median of five runs:
+
+| Keys    | Range                 | Rows read | Bytes read | Memory  | Statement time |
+| ------- | --------------------- | --------- | ---------- | ------- | -------------- |
+| 150,000 | The first page of 100 | 1,280     | 35 kB      | 6.5 MB  | 74 ms          |
+| 150,000 | The last page of 100  | 1,232     | 33 kB      | 5.8 MB  | 87 ms          |
+| 150,000 | The whole scope       | 1,650,896 | 48.7 MB    | 40.1 MB | 456 ms         |
+| 250,000 | The first page of 100 | 1,408     | 38 kB      | 6.3 MB  | 99 ms          |
+| 250,000 | The last page of 100  | 1,344     | 37 kB      | 5.9 MB  | 101 ms         |
+| 250,000 | The whole scope       | 2,750,896 | 82.0 MB    | 42.8 MB | 625 ms         |
+
+A page of 100 reads the rows and the version rows of its own keys. The whole scope is
+what a search reads, and a list whose first page holds every key. The statement keeps
+the set of the history's keys out of the key condition
+(`use_index_for_in_with_subqueries = 0`): built as a key condition, the set makes the
+whole scope take 14.0 s at 150,000 keys and 41.7 s at 250,000.
 
 A page behind a run of dropped keys costs more. On the namespace of 5,000 keys, with
 the rows of its first 1,000 keys removed, the first page named the scope twice and read
@@ -374,6 +407,11 @@ The search reads the version history of the addressed namespace and nothing else
    turn down once its text is read (the erasure fence hides it, or its version has left
    the history) takes none of the `top_k` places: the next kept candidates are served
    in its place, from one further read of at most `top_k` of them.
+5. **A key whose history is behind its row** is no candidate, since the legs rank
+   versions of the history. One statement reads the rows in the request's scope that the
+   history holds no version of, at most 1,000 of them, and the coverage lists `pending`
+   with their number. Under the Postgres memory authority it reads ClickHouse's copy of
+   the rows, so a key whose first write is a parked delivery is not counted.
 
 Each hit carries, beside the fields of a hit of today's search:
 
@@ -497,7 +535,12 @@ same rows plus 1.5 s.
 A search at another time costs about twice a search of today. Each of the two legs
 computes the set searched, an aggregation over every version row of the namespace at or
 before the time asked: ClickHouse builds the set of an `IN` once for each statement, so
-the legs, which run at once, do not share it.
+the legs, which run at once, do not share it. The statement that reads the rows the
+history holds no version of runs after the hits are judged and reads the rows and the
+version rows of the request's scope once: 1,650,896 rows, 48.7 MB and 40.1 MB of memory
+in 456 ms on a scope of 150,000 keys with ten versions each, and 2,750,896 rows, 82.0 MB
+and 42.8 MB of memory in 625 ms on 250,000 keys, measured with the list's figures above.
+Its rows and its version rows count together against the limit on a caller-shaped read.
 
 A burst of searches at another time is admitted like any other requests and takes in
 proportion to that cost. The bound is three times: the burst takes at most three times
@@ -609,8 +652,11 @@ ingestion by its number and is not combined with a time
   with the model, the statistics and the reranker in use now.
 - **Gaps.** `todays` counts the answers whose text is an earlier ingestion's.
   `before_retained_history`: the time is before the namespace's oldest stored
-  ingestion. `retention_window`: the time is older than the chunk retention window or
-  the audit log's, so a chunk or a restore's record of then may be gone.
+  ingestion. `retention_window`: the time is older than the chunk retention window,
+  the audit log's, or, in a namespace that holds a document of class `imported`,
+  the time a replaced version of such a document is kept
+  (`LOOM_KNOWLEDGE_RETIRED_VERSION_PURGE_SECONDS`, seven days by default), so a chunk
+  or a restore's record of then may be gone.
   `below_precision`: a retirement is stamped in the second asked, the precision a
   retirement is recorded to; a delete a restore undid since counts by the restore's
   record. `knowledge.get` lists it only when a retirement decides the answer: a

@@ -158,7 +158,7 @@ The bundled ClickHouse starts with the files in `deploy/clickhouse-config/`:
 
 - **Read-only user.** Loom runs the reads a caller shapes (`code.grep`, a patterned
   `code.search`, `memory.aggregate`, `memory.record.query`, `run.reliance`,
-  `run.revision_runs`) as
+  `run.revision_runs`, `run.compare_revisions`) as
   `LOOM_CH_READER_USER`, which `compose.yaml` and the local stack set to `loom_reader`
   (set it in `.env` for `dev/docker-compose.cloud.yml`), so none of them can write,
   change schema or grant. It has SELECT on `loom.*` only (it cannot read
@@ -337,7 +337,9 @@ back.
   (the dry run checks the previous root while the old one is still recorded); recreate
   the containers; run `loom secrets reseal`; and remove `LOOM_JWT_SECRET_PREVIOUS` once
   `loom secrets reseal --check` exits 0, since a value still sealed under the old root
-  stops opening without it. The keyring commands and `loom mint-token` refuse to run
+  stops opening without it. Each `loom secrets reseal` refuses while a model change is
+  pending: let a rebuild finish, and retry or discard a failed one in Admin › Models
+  first. The keyring commands and `loom mint-token` refuse to run
   with any other root secret than the one recorded; `/v1/health` (`keyring_root_mismatch`,
   `signing_keys_unsealable`) and `loom doctor` (`signing_keyring`) flag a process that
   holds another.
@@ -467,7 +469,7 @@ tables there and `vector_codec_rebuild.py` refuses to run.
 
 With `LOOM_VECTOR_CODEC_REQUIRED` on, `loom migrate` and the boot migration refuse while
 new vector tables would be created plain, so a deployment can require the coded layout
-([vector codes on a cell](clickhouse-cloud.md#vector-codes-on-a-cell)).
+([vector codes on a multi-org deployment](clickhouse-cloud.md#vector-codes-on-a-multi-org-deployment)).
 
 If Loom was installed before the settings were on, or before the server ran 26.8, its
 vector tables are plain (or `entity_vectors` lacks its chain). Turning the settings on or

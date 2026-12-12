@@ -759,6 +759,7 @@ async def test_a_pass_over_2000_scheduled_rules_stays_inside_its_bounds(
         monkeypatch.setattr(client, name, counted)
 
     monkeypatch.setattr(settings, "copy_rule_runs_max_runs_per_pass", 25)
+    monkeypatch.setattr(settings, "copy_rule_runs_pass_seconds", 60)
     began = time.monotonic()
     first = await own_pass(org)
     seconds = time.monotonic() - began

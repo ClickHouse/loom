@@ -88,9 +88,12 @@ participant counts as stopped; an elapsed TTL alone is no proof. `loom
 provider-lock clear --holder <holder>` frees a key whose holder has no
 participant row, and refuses while the holder renews, heartbeats or has a query
 running. Boot migrations never run under this key: a boot holds it only to check
-that no rebuild is unfinished, after enrolling, so a reconfiguration started while
-it migrates waits for it. A participant frozen for over 60 s may count as stopped;
-it re-enrolls with its next heartbeat and closes its gate on its next refresh.
+that no rebuild is unfinished, after enrolling, so a reconfiguration started while it
+migrates waits for it. A boot checks once before it enrolls too, so a refused boot leaves
+no participant behind. `loom migrate` makes the same check and holds the key until its
+files end instead of enrolling. A boot or `loom migrate` waiting on the key names its
+holder. A participant frozen for over 60 s may count as stopped; it re-enrolls with its
+next heartbeat and closes its gate on its next refresh.
 
 The first coordinator checkpoint freezes endpoint/model identity and valid
 configured prefix widths. Restarting does not adopt changed prefix settings.
@@ -261,6 +264,15 @@ views are preserved, and view rebinding completes before backup cleanup.
 Discovery follows the source tables' `dependencies_database` and
 `dependencies_table` arrays, not their asynchronous loading dependencies.
 Missing view metadata and cross-database dependencies fail closed.
+Before the first rename, publication reads each live table's schema and the live
+views again, and refuses when a schema differs from the one verification checked
+or the views' names, UUIDs or DDL differ from the frozen recipe, as after DDL that
+bypassed the migration fence (a build without it, or by hand): the altered table would
+be dropped with its backup at cleanup, and rebinding the recipe would undo the
+view change, or refuse only once every table was renamed. The refusal renames
+nothing, so the transition can still be discarded. A publication already under
+way is not compared: its views follow the renamed backups, and the rebind's
+identity check guards the resume.
 
 After the last replacement table is live and before the views are re-created,
 publication resets the `derive_index` surface
@@ -300,12 +312,16 @@ verification, replacement preparation, publication and cleanup to the durable
 step runner. It receives an explicit embedder, frozen policy and barrier callback;
 it does not create the coordinator lease or prove distributed quiescence itself.
 
-Boot migrations share the provider configuration fence once its table exists.
-Same-schema restarts skip migration DDL while a transition is pending; upgrades
-with pending migrations must wait for that transition to finish, a failed one
-included: its frozen view recipe is not compared with the live views again, so a
-retry after a migration could publish against a stale recipe. Retention DDL is
-admitted through the model-work gate and is skipped on a maintenance restart.
+Boot migrations and `loom migrate` share the provider configuration fence once its
+table exists (`server.boot.migrations_fence`), and every way of running the files goes
+through one of them. Same-schema restarts skip migration DDL while a transition is
+pending; upgrades with pending migrations must wait for that transition to finish, a
+failed one included, so no migration writes rows into a table after its snapshot.
+`loom migrate --discard-failed-model-change` lets a transition that failed before
+publication through and discards it once the files applied, under the same lock: its
+copies, which predate the files, are dropped and never published. It runs the CLI write
+gate ([cells](cells.md)) before it takes the lock. Retention DDL is admitted through the
+model-work gate and is skipped on a maintenance restart.
 Apply a changed retention environment after the rebuild by restarting again.
 MCP idle-run sweeps do not start new summarization work during maintenance.
 

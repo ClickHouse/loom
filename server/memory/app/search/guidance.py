@@ -22,6 +22,7 @@ from server.memory.app.search.dispute_mark import (
 )
 from server.memory.app.search.pg_validation import doc_key, doc_version
 from server.memory.app.use_guidance import guidance_source_states, procedure_status_for_row
+from server.memory.domain import memory_stage
 from server.memory.domain.code_change import UNLINKED, worst
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.search_types import SHARED_AGENT, is_shared_row
@@ -222,6 +223,17 @@ async def _no_marks() -> dict[int, Mark]:
     return {}
 
 
+def attach_stage(hit: _MemorySearchHit, row: dict[str, Any]) -> None:
+    """Set the hit's `said_by` and `stage` from the head read (`row`), or, when no head was
+    read, from the tags the hit's leg read. Without a head the pin and the attestation are
+    unknown, so an attested or pinned assistant-only row reads undecided for that read."""
+    tags = row["tags"] if "tags" in row else hit._row_tags
+    if tags is None:
+        return
+    hit.said_by = memory_stage.said_by_of(tags)
+    hit.stage = memory_stage.row_stage(row | {"tags": tags, "memory_type": hit.memory_type})
+
+
 async def attach_search_guidance(
     input: MemorySearchInput,
     hits: list[_MemorySearchHit],
@@ -230,11 +242,14 @@ async def attach_search_guidance(
     timeout_s: float = MARK_TIMEOUT_S,
     snapshot_only: bool = False,
     same_parked_scope: bool = False,
+    reviewed_only: bool = False,
 ) -> list[_MemorySearchHit]:
     """Project authorization-scoped evidence for the served window.
 
     Parked fact bodies are retained only when the current head still serves that revision.
     The caller has already checked namespace membership and governed definitions.
+    `reviewed_only` is set for a parked page of a search that kept reviewed rows only:
+    its dispute marks carry no unreviewed claim's body (`read_marks`).
     """
     denied = {
         i
@@ -293,7 +308,7 @@ async def attach_search_guidance(
     # dispute mark compares with the claim it read.
     served_versions = {i: int(row["version"]) for i, row in usable.items() if "version" in row}
     marking = (
-        read_marks(input, hits, served_versions, timeout_s=timeout_s)
+        read_marks(input, hits, served_versions, timeout_s=timeout_s, reviewed_only=reviewed_only)
         if input._dispute_mark
         else _no_marks()
     )
@@ -316,11 +331,13 @@ async def attach_search_guidance(
             continue
         if _fact_row(hit):
             row = usable.get(i, {"status": hit.status, "source_class": hit.source_class})
+            attach_stage(hit, row)
             hit.use_guidance = guidance_for_row(
                 row,
                 code_state=code_states.get(i, "unknown"),
                 source_state=source_states.get(i, "unknown"),
                 procedure_status=procedure_status_for_row(row | {"memory_type": hit.memory_type}),
+                stage=hit.stage,
             )
             if parked:
                 # Link state can change while the served memory revision stays the same.

@@ -125,6 +125,7 @@ such an override with `bearer_token_env_var` and `?toolset=coding`, and writes `
 | the mentor-hint hook matches every tool                          | it ignores results without a Loom `hint` and makes no request of its own                                                                                                                                                                                                                                                                                                   |
 | hooks run through `$SHELL -lc`, and through `cmd.exe` on Windows | each command starts its script through `bin/loom-node`, which finds Node 18+ on `PATH`, under a version manager or in the usual install directories; on Windows `commandWindows` runs `node` from the system `PATH`. Codex reads it from 0.131; an earlier build on Windows runs the `sh` command through `cmd.exe`, where it fails, so Windows needs Codex 0.131 or later |
 | no install-time option                                           | `LOOM_MODE=memory` or `LOOM_MODE=code` runs one plane's hooks ([modes](claude-code.md#modes)); the bundled MCP entry lists the same tools in every mode; `LOOM_TEST_GATE=stop` turns on the [test gate](claude-code.md#the-test-gate)'s hold of a stop, which is off by default                                                                                            |
+| a hook's `systemMessage` is not shown                            | the session-start notice is the first line of the primer's needs-attention section, `Tell the user once: …`, for the agent to pass on ([needs attention at session start](claude-code.md#needs-attention-at-session-start))                                                                                                                                                |
 | identity                                                         | run ids are `cx-<session_id>`, the default agent is `codex`, session memories carry `source:codex`                                                                                                                                                                                                                                                                         |
 
 SessionStart fires on `startup`, `resume`, `clear` and `compact`; the primer is printed
@@ -212,6 +213,20 @@ The [headless bots guide](../../guides/headless-bots.md) covers scheduled and CI
 | a hook prints a `loom:` line about Node.js 18+ | the launcher found no Node 18+, or only an old one     | `LOOM_NODE=/path/to/node` where Codex starts (macOS, Linux), or `$loom-status`                           |
 | hooks write nothing                            | viewer token, or the hooks read a different `url`      | writer token; check `~/.loom/config.json` and `LOOM_BASE_URL`                                            |
 | Conversations page empty                       | conversation logging is off for the namespace          | the **Record conversations** switch on the dashboard's Conversations page, or `conversation.set_logging` |
+
+## Search your past sessions
+
+Codex uses the same hook scripts as Claude Code. Chat turns go to `conversation.append`
+and are stored only when conversation logging is on. Ask the agent about an earlier
+decision and read the `conversations` section of `loom_search`, then the thread with
+`conversation.get` through `loom_op`. A session that was never recorded is imported
+first ([import chat history](../../guides/import-chat-history.md)).
+
+The logging switch, the `agent` `*` read, the excerpt, and what a token narrowed
+below the namespace receives are the same as
+[search your past sessions](claude-code.md#search-your-past-sessions) on the Claude
+Code plugin. Ranking lives in
+[reading and searching](../conversations-and-sessions.md#reading-and-searching).
 
 ## Related
 

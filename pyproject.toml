@@ -1,7 +1,7 @@
 [project]
 name = "clickhouse-loom-server"
 version = "1.4.1"
-description = "The Loom server: shared long-term memory, document search and a code index for AI agents, on ClickHouse. A team runs the image (ghcr.io/clickhouse/loom); one user runs this wheel as Loom Lite (clickhouse-loom-lite)."
+description = "ClickHouse Loom: memory for coding agents, linked to your code. The server stores shared long-term memory, documents and a code index in ClickHouse. A team runs the image (ghcr.io/clickhouse/loom); one user runs this wheel as Loom Lite (clickhouse-loom-lite)."
 requires-python = ">=3.12"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE", "THIRD_PARTY_NOTICES"]
@@ -231,12 +231,14 @@ markers = [
   "registry_rows: a unit test that runs the gate's repository registry read (off by default in unit)",
   "deleted_value_check: a unit test that runs a write's read of the refusal policy for the values it is about to write (off by default in unit)",
   "suite_gate: a unit test that runs a write's read of the required regression suites (off by default in unit)",
+  "review_gate: a unit test that runs a write's read of the namespace review rule (off by default in unit)",
   "code_lead: a unit test that runs the lead block of code.symbol and code.grep (off by default in unit)",
   "page_documents: a unit test that runs a search page's read of its hits' documents (off by default in unit)",
   "authority_copy: a unit test of an erasure or a redaction reaching a `loom authority migrate` pre-copy (off by default in unit)",
   "overtaken_check: a unit test that runs a document write's check for a delete that overtook it, and a delete's second look for that write's chunks (both off by default in unit)",
   "copy_stamps: a unit test that runs the withhold check's stamp read (off by default in unit)",
   "stamp_clauses: a unit test that runs the read of which retention TTL clauses read their stamps, and the record of the table defaults (off by default in unit)",
+  "relink_cursor: a unit test that runs a graph read's read of the relink worker's cursor (off by default in unit)",
 ]
 
 [tool.mypy]

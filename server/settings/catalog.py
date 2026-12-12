@@ -423,9 +423,12 @@ class AuthSettings(BaseModel):
     # the router's org directory holds every org placed here, an org with no registry row
     # answers 404 ORG_NOT_FOUND. Needs LOOM_CELL; never undone once set on the cell.
     org_registry_required: Annotated[bool, LIVE] = False
-    # Comma-separated org names, beside the built-in list (www, api, admin, ...) and the
-    # cells' own host labels, that only a platform admin's org.create may take; read by
-    # the router. "" = the built-in list alone.
+    # Comma-separated org names reserved beside the built-in list (www, api, admin, ...),
+    # with a router or without one. Sign-up and a cell's newly configured orgs refuse one; a
+    # platform admin's org.create may take one, and an org that comes any other way, such as
+    # a first sign-in, `loom cell place` or a token's claim, keeps its name. A reserved name
+    # has no org host under LOOM_ORG_HOST_SUFFIX, so adding one takes that org's host away
+    # (docs/architecture/cells.md, "The name rule"). "" = the built-in list alone.
     org_reserved_names: Annotated[str, LIVE] = ""
     # The parent host of org hosts (`orgs.example.com`): a request to `<org>.orgs.example.com`
     # acts in that org alone. The router sends it to the cell the org is placed on, once that
@@ -910,8 +913,8 @@ class ClickHouseSettings(BaseModel):
     ch_replica_bound_retries: int = Field(default=2, ge=1, le=5)
     # Ceilings for the reads a caller shapes (code.grep, code.search with a
     # pattern or globs, memory.aggregate, memory.record.query, run.reliance,
-    # run.revision_runs). A ceiling only lowers the statement's own value, so no
-    # request can widen it; 0 = none.
+    # run.revision_runs, run.compare_revisions). A ceiling only lowers the statement's
+    # own value, so no request can widen it; 0 = none.
     # The shipped loom_reader profile (nlp_user_settings.xml) caps these three at
     # their defaults, with a floor no statement can go under (time: 0.05 s,
     # code.grep's statement floor), so none can be set to 0 even in the SQL.
@@ -980,8 +983,8 @@ class ClickHouseSettings(BaseModel):
     # is replaced.
     boot_migrate_lease_ttl_s: int = 300
     # Seconds a contender waits for the holder before boot fails (exit 1, the
-    # container restarts); also how long a booting process waits for the
-    # provider configuration lock (a sibling's rebuild step may hold it).
+    # container restarts); also how long a booting process or `loom migrate`
+    # waits for the provider configuration lock (a rebuild step may hold it).
     boot_migrate_lease_wait_s: float = 900.0
     # Seconds a migration file waits for the mutations it started (MATERIALIZE,
     # UPDATE, a column type change) to finish on every replica; past it the
@@ -1521,7 +1524,8 @@ class CodeSettings(BaseModel):
     # memory bound; one value over it fails the pass (code-index-operations.md).
     code_scip_delta_round_max_nodes: Annotated[int, LIVE] = Field(default=3_000_000, ge=1)
     # True fails the compiler-tier pass on a document that fails to parse or convert;
-    # false skips and logs it, and its file's compiler rows stay, marked stale.
+    # false skips and logs it, and its file's compiler rows stay, marked stale. Either
+    # way a document whose path is not UTF-8 is dropped with a warning.
     code_scip_stop_on_failed_document: bool = False
     # C++ full re-index: seeds an entry the delta has no watermark for, and
     # re-indexes each entry every `code_scip_full_every_hours` (heals deltas
@@ -1692,6 +1696,8 @@ class CodeSettings(BaseModel):
     code_embed_recovery_idle_interval_seconds: int = 120
     # The pending scan reads above a version watermark; once per this many
     # seconds it scans from version 0 to catch late rows. 0 = always from 0.
+    # Also the longest an org whose key the provider refused (401, Gemini's 400
+    # API_KEY_INVALID) waits before it is asked again (its default when this is 0).
     code_embed_recovery_full_scan_seconds: int = 1800
     # Embed attempts per stub before it is poisoned (`embed_failed_at` set) and skipped.
     code_embed_max_attempts: int = 8
@@ -2549,6 +2555,17 @@ class ExtractionSettings(BaseModel):
 
 # ===== Knowledge ==============================================================
 
+# The shortest window a retired chunk version is kept for, when one is set.
+_RETIRED_PURGE_MIN_SECONDS = 3600  # not a setting: the purge worker's cadence
+
+
+def _retired_purge_window(seconds: int) -> int:
+    if 0 < seconds < _RETIRED_PURGE_MIN_SECONDS:
+        raise ValueError(
+            f"must be 0 (keep forever) or at least {_RETIRED_PURGE_MIN_SECONDS} seconds"
+        )
+    return seconds
+
 
 class KnowledgeSettings(BaseModel):
     """Knowledge documents and conversations: chunking, search floor, thread titles."""
@@ -2610,6 +2627,15 @@ class KnowledgeSettings(BaseModel):
     # Live chunks a namespace must hold before knowledge.vector_search_set accepts
     # `hnsw`: below it brute force is as fast.
     knowledge_vector_index_min_chunks: Annotated[int, LIVE] = Field(default=200_000, ge=0)
+    # Seconds a replaced chunk version of a document of class `imported` is kept before
+    # knowledge_retired_purge deletes it (a deleted one's, at least 90 days after the
+    # delete); 0 keeps every version, 1 to 3599 is refused. Other classes keep every version.
+    knowledge_retired_version_purge_seconds: Annotated[
+        int, LIVE, AfterValidator(_retired_purge_window)
+    ] = Field(default=604_800, ge=0)
+    # Seconds knowledge_retired_purge waits, instead of its 3600, after a pass that
+    # stopped at its 16 delete statements a table or at its time budget (1 to 3600).
+    knowledge_retired_purge_behind_interval_seconds: int = Field(default=300, ge=1, le=3600)
     # Namespaces of one org whose memory search vectors get an HNSW index in
     # loom.memory_vectors, the largest first. 0 turns the memory index off: no write
     # copies a vector into it and the index worker drops every partition. Set 0 and
@@ -2900,6 +2926,11 @@ class KnowledgeSettings(BaseModel):
     # the content-sync budget. Cleanup continues while syncing is switched off. Also the
     # documents one commit of a worker's turn may report as removed, 500 at most.
     knowledge_source_retire_documents_per_pass: Annotated[int, LIVE] = Field(default=40, ge=1)
+    # The share of the copies of a source assigned to a worker subject that one full turn may
+    # retire because its listing no longer names them. A turn that finds more absent retires none
+    # of them until `knowledge.source.sync_now` with `accept_absent` accepts the loss. A source
+    # of fewer than 20 copies is not held; 1 never holds.
+    knowledge_source_absent_share_max: Annotated[float, LIVE] = Field(default=0.10, ge=0.0, le=1.0)
     # Seconds a source assigned to a worker subject keeps its copies after its last turn with no
     # error (`sync.verified_at`). Keep it above `knowledge_source_sync_full_interval_seconds` plus a
     # turn's bound and one sweep. Lowering it retires the copies of sources not verified within it.
@@ -3154,6 +3185,9 @@ class MemorySettings(BaseModel):
     # ---- scratchpad ----
     # Characters each injected working-memory block renders before it is cut with "(truncated)".
     memory_scratchpad_max_chars: int = Field(default=2000, ge=1)
+    # Seconds a working_memory.set, append, replace or delete waits for another write to the
+    # same block to finish; past it the write answers 503 and writes nothing.
+    working_memory_lease_wait_s: Annotated[float, LIVE] = Field(default=1.0, gt=0)
 
     # ---- pre-edit block ----
     # Tokens (4 characters each) memory.for_file gives its decision and constraint rows, which
@@ -3322,8 +3356,8 @@ class MemorySettings(BaseModel):
     code_calibration_interval_seconds: int = 3600
 
     # Rows of loom.memory one step of a repair walk reads: the embedding worker's orphan
-    # scan and the entity extractor's backlog read walk every org's memories in slices of
-    # this many rows of the sort key, one slice a pass.
+    # scan, the entity extractor's backlog read and the integrity census walk every org's
+    # memories in slices of this many rows of the sort key, one slice a pass or step.
     repair_slice_rows: Annotated[int, LIVE] = Field(default=50_000, ge=1)
     # Seconds from the start of one repair walk to the start of the next. A walk over a
     # small table ends within a few passes and the next waits out the rest; a longer walk
@@ -3352,9 +3386,24 @@ class MemorySettings(BaseModel):
     # Seconds between usage-fold passes; under the Postgres authority, how far
     # memory.get's and memory.bulk_get's usage counters can lag the totals.
     usage_fold_interval_seconds: int = Field(default=300, ge=1)
+    # Seconds between usage-fold passes while the last one stopped at its time budget
+    # with rows left, instead of `usage_fold_interval_seconds`.
+    usage_fold_behind_interval_seconds: int = Field(default=10, ge=1)
+    # Seconds the usage fold keeps re-reading behind the earliest read of its last pass:
+    # a usage event a replica shows later than this after it was stamped is folded only
+    # by its memory's next event (under the Postgres authority, by the reconcile walk).
+    # 1 re-reads the boundary second alone.
+    usage_fold_visibility_lag_seconds: Annotated[int, LIVE] = Field(default=120, ge=1)
+    # Seconds from the start of one usage reconcile walk to the start of the next, under
+    # the Postgres authority.
+    usage_reconcile_interval_seconds: Annotated[int, LIVE] = Field(default=86400, ge=3600)
+    # Rows of loom.memory_usage_totals' sort key one step of the usage reconcile walk
+    # reads.
+    usage_reconcile_slice_rows: Annotated[int, LIVE] = Field(default=100_000, ge=1)
 
     # Seconds between sweeps of the graph relink worker, which links each fact a memory
-    # holds by its key's link alone to the memory's row (at least 60).
+    # holds by its key's link alone to the memory's row, and gives a row link written
+    # without its row's sort key that key (at least 60).
     graph_relink_interval_s: int = Field(default=3600, ge=60)
 
     # Re-emit, with a tombstone, vector rows still live after their loom.memory
@@ -4311,8 +4360,8 @@ class MemorySearchSettings(BaseModel):
     # A query of at most this many words embeds each all-lowercase word of 4+
     # letters in the identifier spelling the caller's rows in the addressed
     # namespace use most ("datalakecatalog" -> "DataLakeCatalog"; never
-    # "what" -> "What"). One read of the namespace beside the embed (100-300 ms
-    # for 40k rows), reused for a minute; fail-open. 0 = off.
+    # "what" -> "What"). A bounded read of each word's rows through two text
+    # indexes, beside the embed, reused for a minute; fail-open. 0 = off.
     memory_search_query_spelling_max_words: Annotated[int, LIVE] = Field(default=6, ge=0)
     # Body length (chars) for bodies="excerpt" (the MCP search default); a decision or
     # constraint row keeps its stored excerpt.
@@ -4451,9 +4500,9 @@ class MemorySearchSettings(BaseModel):
     memory_search_fact_leg_max_threads: Annotated[int, LIVE] = 0
 
     # ---- timeouts, budgets and caches ----
-    # Seconds the query-spelling lookup may take; it reads every row of the namespace it
-    # may read (100-300 ms server-side for 40k rows) and overlaps the embed on a cache
-    # miss.
+    # Seconds the query-spelling lookup may take; it overlaps the embed on a cache miss.
+    # Its reads are bounded in rows and time whatever the namespace's size, and its
+    # identifier read stops at three eighths of this bound.
     memory_search_spelling_lookup_timeout_s: Annotated[float, LIVE] = Field(default=0.4, gt=0)
 
 
@@ -4768,8 +4817,12 @@ class NamespaceSettings(BaseModel):
     # Most live documents namespace.tune re-chunks in process to judge the chunk size and
     # stride, picked by a hash of their source_uri; the report states the cap.
     namespace_tune_document_sample: Annotated[int, LIVE] = Field(default=50, ge=1, le=1000)
-    # Seconds a namespace's relation cardinalities (one or many) are cached for the
-    # triple writer.
+    # Seconds namespace.tune waits for the model that drafts entity types
+    # (`draft_entity_types`); past it namespace.tune drafts no entity type and lists the
+    # timeout in `skipped`.
+    namespace_tune_types_timeout_s: Annotated[float, LIVE] = Field(default=20.0, gt=0, le=120)
+    # Seconds a namespace's accepted ontology (entity types, verbs and their cardinality)
+    # is cached for the extractor, the triple writer and the facts reads' entity types.
     namespace_ontology_cardinality_ttl_s: Annotated[float, LIVE] = Field(default=60.0, gt=0)
     # Seconds a namespace's taxonomy is reused: one is four FINAL scans of the namespace
     # (about 20 MB per open on a large namespace) and changes only when the namespace
@@ -4883,36 +4936,23 @@ class ObservabilitySettings(BaseModel):
     # service, "otlp" ships to otel_exporter_otlp_endpoint (headers: comma-separated
     # K=V), "" = auto (otlp when the endpoint is set, else ch).
     otel_exporter: Annotated[Literal["", "ch", "otlp"], CaseFolded] = ""
-    # Seconds between refreshes of the per-namespace code-plane COUNT gauges
-    # (one FINAL scan each of code_files, code_chunks, code_symbols, code_edges
-    # and memory_code_links, on the lease holder). The counts move once an index
-    # run, so an hour is enough; each refresh reads every live code row. 0 = every
-    # export.
-    otel_code_counts_cache_s: int = 3600
-    # Seconds between recounts of the code.grep wrong-abstain gauge (a
-    # `content` scan per namespace with abstains). 0 = gauge off.
-    otel_code_grep_replay_cache_s: int = 3600
-    # Max namespaces `loom.memory.agent_labels_24h` names per probe (top N by
-    # label total); the rest sum under `loom.namespace = "other"`. 0 = no cap.
-    otel_agent_labels_max_namespaces: int = 20
-    # Seconds between passes of the state probe's census (embed backlog,
-    # integrity invariants), taken on the lease holder only. The invariants
-    # read 0 and exist to catch drift, so an hour is enough; each pass is one
-    # FINAL pass over memory, memory_embeddings and entity_vectors for one
-    # slice of orgs. The invariant gauges read the sums of the last full
-    # rotation and the embed backlog each org's last reading. A process's
-    # first rotation runs a pass at every state-probe refresh (30 s).
+    # An active agent trust that made this many agents or more in the last
+    # `otel_trust_surge_window_s` seconds counts in loom.auth.trusts_surging.
+    otel_trust_surge_agents: Annotated[int, LIVE] = Field(default=50, ge=1)
+    # Seconds of agent provisioning loom.auth.trusts_surging looks back over.
+    otel_trust_surge_window_s: Annotated[int, LIVE] = Field(default=600, ge=1)
+    # Seconds between readings of the census's two levels (pending mutations, the last
+    # relink pass's unlinked facts), and the least time between the starts of two walks
+    # of the integrity census over every org (embed backlog, integrity invariants), taken
+    # on the lease holder only.
     otel_invariants_probe_s: int = 3600
-    # Registered orgs one census pass reads; an org with no registry row is read
-    # in the slice its name sorts into. 0 = every org in each pass.
-    otel_invariants_orgs_per_pass: Annotated[int, LIVE] = Field(default=200, ge=0)
-    # Seconds between retention censuses (`loom.retention.*`: per-org counts
-    # over 7- and 45-day windows; one FINAL pass over loom.memory on the lease
-    # holder). 0 = every export.
-    otel_retention_census_s: int = 3600
-    # Who takes the whole-table censuses (invariants, code-plane counts,
-    # retention, agent labels, storage): "leader" = only the supervisor-lease
-    # holder, "process" = every process (costly).
+    # Seconds between two steps of the integrity census's walk; a step reads one slice of
+    # `repair_slice_rows` memory keys of one org. The state probe refreshes every 30 s, so
+    # a shorter value steps at that.
+    otel_invariants_step_s: Annotated[int, LIVE] = Field(default=30, ge=1)
+    # Who takes the whole-table censuses (invariants, code-tier lags, agent
+    # trusts, storage): "leader" = only the supervisor-lease holder, "process" =
+    # every process (costly).
     otel_census_scope: Literal["leader", "process"] = "leader"
     # Seconds between a process's usage-meter flushes (`loom.usage_meter`, the billing
     # record): a crash loses at most this much metering; read at each pass.
@@ -5417,6 +5457,9 @@ class ProviderSettings(ModelSettings):
     )
     # Seconds a background job leaves the work of an identity the gateway refused (an
     # answer listed under "refused") before it calls for it again; 0 calls again at once.
+    # The memory embedding worker leaves an identity's memories as long when the
+    # embedding provider refuses the key (a 401 outside the bearer mode, or Gemini's
+    # 400 API_KEY_INVALID), with no embedding attempt spent.
     inference_refusal_cooldown_seconds: float = Field(600.0, ge=0)
     # Seconds between each process's reads of the orgs whose model calls are
     # switched off (loom.org_model_calls) and of the operators' extraction
@@ -5915,10 +5958,10 @@ class RateLimitSettings(BaseModel):
     # token that earns only refusals empties its own bucket, not its org's. 1.0 = the
     # org bucket's size; a trusted caller draws none.
     ratelimit_subject_fraction: Annotated[float, LIVE] = Field(default=1.0, gt=0, le=1)
-    # Share rate buckets across one server's web workers via a memory-mapped
-    # file, so a keep-alive client pinned to one worker sees the full cap.
-    # auto = when web_workers > 1; on = always; off = per-process buckets
-    # divided by replicas × workers.
+    # Share rate buckets across one server's web workers via a memory-mapped file, so a
+    # keep-alive client pinned to one worker sees the full rate. auto = when
+    # web_workers > 1; on = always; off = per-process buckets whose rate is divided by
+    # replicas × workers.
     ratelimit_shared: Literal["auto", "on", "off"] = "auto"
     # Bucket file; "" = one per server in the runtime dir (server/core/runtime_files.py).
     # The file is 0600 and never opened through a symlink. Set it for two servers
@@ -5991,10 +6034,11 @@ class RuntimeSettings(BaseModel):
     # embeddings, and rerank only as named, since a reranker is a model call.
     reads_llm_free: bool = False
 
-    # The rate limiter divides every cap by the deployment's replica count so
-    # the replicas' sum matches the target (approximate, not cluster-strict).
-    # The count is the hosts with a live serving loom.instances row; this is
-    # its floor, and the count while those rows cannot be read.
+    # The rate limiter divides every bucket's rate by the deployment's replica count so
+    # the replicas' sum matches the target (approximate, not cluster-strict); each
+    # replica keeps the whole capacity, except skill.delete's, which is divided too. The
+    # count is the hosts with a live serving loom.instances row; this is its floor, and
+    # the count while those rows cannot be read.
     replica_count: int = Field(default=1, ge=1)
     # False for a process no load balancer routes to (a workers-only
     # container): its instance row does not count as a replica.
@@ -6957,6 +7001,7 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "code.repo.remote_branches": 30000,
     "code.repo.remove": 30000,
     "code.repo.set_access": 5000,
+    "code.repo.set_documents": 3000,
     "code.repo.set_source": 3000,
     "code.repos": 800,
     # one FINAL point read on the brief's sort-key prefix; a miss builds
@@ -7010,6 +7055,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "conflicts.propose_revision": 120,
     # Fans ALTER UPDATE across all peers.
     "conflicts.resolve": 500,
+    # Per-item current-revision and audit checks, bounded to 100 suggestions.
+    "conflicts.bulk_accept": 5000,
     "consolidations.list": 200,
     "context.fetch": 150,
     "context.offload": 300,
@@ -7246,6 +7293,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # only the links it is sent.
     "knowledge.source.add": 60000,
     "knowledge.source.check": 30000,
+    # One read of the named copies, the list's row and one knowledge.bulk_delete of
+    # at most 100 documents. Not measured.
+    "knowledge.source.exclude": 5000,
     "knowledge.source.inspect": 400,
     "knowledge.source.list": 300,
     "knowledge.source.live": 8000,
@@ -7268,6 +7318,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # A few reads, then up to 5 s once for the namespace's lease and one insert.
     "knowledge.source.worker_assign": 1000,
     "knowledge.source.worker_approve": 400,
+    # One worker call under the live deadline.
+    "knowledge.source.worker_capabilities": 8000,
     # One transaction of up to 32 locked revocations, then the worker loop, which ends
     # after 10 s at most and far sooner on a worker that answers.
     "knowledge.source.worker_disconnect": 5000,
@@ -7278,6 +7330,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "knowledge.source.worker_preview": 60000,
     "knowledge.source.worker_profiles": 400,
     "knowledge.source.worker_register": 1000,
+    # One worker call under the live read's deadline.
+    "knowledge.source.worker_resources": 8000,
     "knowledge.source.worker_unlink": 400,
     "knowledge.source.parse_links": 50,
     "knowledge.source.remove": 400,
@@ -7391,6 +7445,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # the namespace's retention, plus the guide, the categories, the access check and,
     # for a caller who reads it, the extraction policy: about 27 statements.
     "memory.inspect": 3000,
+    # The refs of one repository (a key-prefix read under FINAL), at most one locate of
+    # the markers no ref knows and one head read, then one insert.
+    "memory.instructions_sync": 500,
     # Bounded by namespace size.
     "memory.keys": 2000,
     # Bounded queries: shared point-lookup, audit by request_id, learnings_queue
@@ -7472,12 +7529,15 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # prefixes), the categories, guide and policy, two reads for the extraction draft
     # (its writers, and which cited rows it wrote), one of the drafted tags' spellings,
     # and three per category draft (`max_category_proposals`, default 5). Then the
-    # document drafts: four document reads (counts, writers, the sample, the per-format
-    # coverage) and the per-source job read, one artifact read per sampled ingested
-    # document (`namespace_tune_document_sample`, default 50), the sample (at most 8 Mi
-    # characters of text and artifact in all) cut in process up to six times, and, when a
-    # format fails, every extractor's capabilities read at once (5 s in all, cached for a
-    # minute).
+    # ontology list, the relation-verb aggregate and its sampled rows' identities, one
+    # read of cited rows per verb draft (`max_ontology_proposals`, default 5) and, when
+    # there is a draft, one of extraction's writers; the `model` shape adds the
+    # entity-type call. Then the document drafts: four document reads (counts, writers,
+    # the sample, the per-format coverage) and the per-source job read, one artifact
+    # read per sampled ingested document (`namespace_tune_document_sample`, default 50),
+    # the sample (at most 8 Mi characters of text and artifact in all) cut in process up
+    # to six times, and, when a format fails, every extractor's capabilities read at once
+    # (5 s in all, cached for a minute).
     "namespace.tune": 8000,
     # Four reads (plain tags, categories, guide, key prefixes), then at most 20 writes,
     # a category write with its embedding call.
@@ -7520,7 +7580,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # not cluster-sized.
     "namespace.validate": 1500,
     # Two FINAL reads of the namespace's rows without their values (the waiting rows,
-    # the served copies) joined to the window's served rows, and the stewardship
+    # the served copies) joined to the window's served rows, the read receipts of the
+    # listed keys in the window with at most 50 run rows a key, and the stewardship
     # derivation over at most 500 items (their heads and their stewards' grants);
     # namespace-sized.
     "namespace.worklist": 3000,
@@ -7576,6 +7637,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # One synchronous insert.
     "profile_schema.set": 100,
     "run.begin": 150,
+    # Two grouped reads of one item's range of the receipts, pruned by the window, then
+    # one join of the two revisions' run labels to the run rows of the namespaces read.
+    "run.compare_revisions": 800,
     "run.complete": 800,
     "run.get": 300,
     "run.grade": 800,
@@ -7701,12 +7765,15 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "webhook.register": 800,
     # A registry read of the namespace and one insert.
     "webhook.remove": 400,
-    "working_memory.append": 80,
-    "working_memory.delete": 40,
+    # A working-memory write (set, append, replace, delete): the block's lease (three Keeper
+    # statements), a sequential head read, a clock read and one guarded insert; uncontended
+    # p99 115-125 ms on a local server.
+    "working_memory.append": 160,
+    "working_memory.delete": 160,
     "working_memory.get": 40,
     "working_memory.render": 60,
-    "working_memory.replace": 80,
-    "working_memory.set": 40,
+    "working_memory.replace": 160,
+    "working_memory.set": 160,
 }
 
 # Budgets for the request shapes an op prices separately: a handler that notes a
@@ -7808,6 +7875,12 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # "mail": the request read its admins' mail limits and sent any email they allowed, a
     # mail server's round trip. grants.invite's figure, not a measured p99.
     "namespace.join": {"mail": 3000},
+    # "review_policy": a call that changes the namespace's review rule, which reads the
+    # fleet's schema versions and waits for its insert to be committed. Not measured.
+    "namespace.register": {"review_policy": 150},
+    # "model": `draft_entity_types` waited for the model, up to
+    # `namespace_tune_types_timeout_s` (default 20 s), on top of the op's 8 s.
+    "namespace.tune": {"model": 28000},
     "session.brief_save": {
         "model": 90000,
     },
@@ -7829,6 +7902,9 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
 LLM_MAX_TOKENS: dict[str, int] = {
     # The private metric definition drafted from eligible gap or query-history evidence.
     "definition_draft": 1600,
+    # namespace.tune's entity types: at most 8, each a name, a sentence and up to 12
+    # members.
+    "namespace_tune_types": 1500,
     # code.ask: the synthesized answer; part of its cached answers' version, so a change
     # marks them stale.
     "code_answer_synth": 900,

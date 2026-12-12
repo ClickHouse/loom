@@ -34,6 +34,7 @@ from .enrollment import (
 from .mcp_client import _endpoint_url
 from .protocol import MAX_GRANT_SECONDS, ConnectionBinding, ReadGrantRefused
 from .read_service import FailureCode, ReadFailure
+from .watch import WatchRegistry
 
 _PKCE_DOMAIN = b"loom-source-worker-pkce-v1\0"
 # Browsers and proxies cut a longer address.
@@ -137,6 +138,7 @@ class AuthorizationService:
         key_id: str,
         client_secrets: Mapping[str, SecretStr],
         slot: Callable[[], AbstractContextManager[None]],
+        watches: WatchRegistry | None = None,
         _transport: httpx.AsyncBaseTransport | None = None,
         _resolve: _Resolver = resolve_public_address,
     ) -> None:
@@ -151,6 +153,7 @@ class AuthorizationService:
         self._key_id = key_id
         self._client_secrets = client_secrets
         self._slot = slot
+        self._watches = watches
         self._resolve = _resolve
         # The refresh in flight for each connection. Only this process reads it: a
         # restart loses it and the next load of the token starts another.
@@ -291,9 +294,12 @@ class AuthorizationService:
         """End the grant's connection on this worker: mark its binding record revoked,
         then delete every version of its token record. `kept` for a record an operator
         wrote and for one of another binding, which are left as they are. It needs no
-        state key and no client secret, and calls no endpoint."""
+        state key and no client secret, and calls no endpoint. The connection's watching
+        session is closed first, whatever kind the record is."""
         try:
             async with asyncio.timeout(grant.expires_at - time.time()):
+                if self._watches is not None:
+                    await self._watches.close(grant.binding.connection_id)
                 return {"status": "ok", "credential": await self._revoked(grant.binding)}
         except TimeoutError:
             raise ReadFailure("timeout") from None

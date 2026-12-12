@@ -153,7 +153,9 @@ at most once a minute (`gates._fail_open`). Authentication and authorization fai
 names them: the response carries `ignored_args` (and `did_you_mean` for a close field
 name), and HTTP sets `X-Loom-Ignored-Args`. Both list first any field the op read but
 declined to apply, then the unread keys. HTTP percent-encodes each UTF-8 name before
-joining the header components with commas; the JSON names stay unchanged.
+joining the header components with commas; the JSON names stay unchanged. The names
+an operation takes are defined in `server/operations/arguments.py`, below the
+transports, so `skill.check` reports an example call by the same definition.
 A write op refuses a close match with 422
 `UNKNOWN_ARGUMENT`. Identity keys and keys the transport reads itself (`consumer`,
 `traffic_class`, `explain`, the idempotency key) are never reported. The nested objects
@@ -464,7 +466,15 @@ not atomic ([failure and recovery](failure-and-recovery.md)).
 ### The identity tuple
 
 Every memory row carries `(org, namespace, agent, user_id, session_id)`: the first three
-required, the rest default `'-'`. Every other tenant table carries at least
+required, the rest default `'-'`. An op that addresses a memory by its whole identity
+reads an empty `user_id` or `session_id` as `'-'`, so a write and the reads of its key
+address one row: the ops built on the shared identity model (`memory.set`, `memory.get`,
+`memory.list`, `memory.history` among them), `memory.promote`, and `memory.copy_to` for
+the source row's `from_user_id` and `from_session_id`. `memory.update` and
+`memory.amend` read an empty value as any user or session, and `memory.search` and
+`memory.changes` take the two as optional filters, so none of those four turns an empty
+value into `'-'`.
+Every other tenant table carries at least
 `(org, namespace)`. On memory writes the server stamps `actor` (`human:<subject>` /
 `process:<subject>`, `server.memory.app.provenance.writer_actor`) and `source_class`
 (`server.memory.domain.provenance.source_class_for`), never taken from the body except a declared downgrade to `derived`,
@@ -523,7 +533,7 @@ combinations of these. See [memory](../concepts/memory.md).
 | Operation declaration     | `server/operations/base.py` (`Operation`, `Role`); registry in `server/operations/registry.py`                       |
 | HTTP route and phases     | `server/transport/http.py` (`build_router`, `_make_endpoint`); `server/transport/post_rows.py` (`post_handler_rows`) |
 | Shared admission          | `server/transport/gates.py`                                                                                          |
-| Unknown arguments         | `server/transport/arg_check.py`, `server/transport/arg_feedback.py`                                                  |
+| Unknown arguments         | `server/operations/arguments.py`, `server/transport/arg_check.py`, `server/transport/arg_feedback.py`                |
 | Idempotency cache         | `server/core/idempotency.py`                                                                                         |
 | MCP dispatch and refusals | `server/transport/mcp.py`, `mcp_call.py` (`_call_tool`), `mcp_op.py`, `mcp_refusals.py`                              |
 | ClickHouse client         | `server/core/ch.py` (`get_client`, `set_query_tag`)                                                                  |

@@ -23,7 +23,9 @@ clickhouse-loom-lite
 
 It runs on Python 3.12 or 3.13, which `--python` names whatever Python the machine
 runs by default. Loom answers on `http://127.0.0.1:7777`: the dashboard at `/`, the API
-at `/v1/<op>` and MCP at `/mcp`. Its data stays in `~/.loom/lite` (or `LOOM_CHDB_PATH`).
+at `/v1/<op>` and MCP at `/mcp`. Its data stays in `~/.loom/lite` (or `LOOM_CHDB_PATH`);
+to back it up, stop Lite and copy the directory and the settings it starts with
+([backup and recovery](https://github.com/ClickHouse/loom/blob/main/docs/operations/backup-and-recovery.md#loom-lite)).
 `--path` names another directory, `--port` another port, and `--open` opens the
 dashboard once Loom is up. A second start on the same directory prints the running
 one's URL; a port where another Loom answers is refused.

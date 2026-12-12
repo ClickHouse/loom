@@ -11,7 +11,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, PrivateAttr
 
 from server.core.past_time import Coverage
-from server.memory.api.models_common import _Identity
+from server.memory.api.models_common import IdentityName, _Identity
 from server.memory.domain.definition_check import LapseReason
 from server.memory.domain.use_guidance import UseGuidance
 
@@ -29,8 +29,8 @@ class MemoryPromoteInput(BaseModel):
     org: str
     namespace: str
     agent: str
-    user_id: str = Field(default="-")
-    session_id: str = Field(default="-")
+    user_id: IdentityName = Field(default="-")
+    session_id: IdentityName = Field(default="-")
     memory_key: str  # source key in loom.memory
     target_key: str | None = None  # default = memory_key
     # Why it was promoted; stored on the shared row and returned by memory.lineage.
@@ -139,16 +139,28 @@ class MemoryDefinitionsDisputesInput(BaseModel):
     Each name comes with the definitions that disagree. Only live definitions saved for
     the whole namespace (agent, user and session `-`) under a `definition/` key are
     compared. A dispute whose `state` is `alternatives` holds definitions that declare
-    different teams or products in `applies_to`; one whose `state` is `allowed` holds
-    definitions an administrator recorded as both applying; one whose `state` is
-    `confirmed` holds definitions an administrator recorded as disagreeing, with nothing
-    settled. The read writes nothing."""
+    teams, products or periods that do not overlap in `applies_to`; one whose `state` is
+    `allowed` holds definitions an administrator recorded as both applying; one whose
+    `state` is `confirmed` holds definitions an administrator recorded as disagreeing,
+    with nothing settled. The read writes nothing."""
 
     org: str
     namespace: str
     # A definition's term or one of its aliases, compared as names are (case and spacing
     # folded): only the dispute that holds it is returned. None returns every dispute.
     term: str | None = None
+
+
+class DefinitionClaimReport(BaseModel):
+    """An open correction request on a claim: a report (`knowledge.reports.submit`) about
+    the claim's key at its current `content_sha256`. Its words and its reporter are read
+    with `knowledge.reports.get`."""
+
+    report_id: str
+    # The report's kind and state, as the report operations name them.
+    kind: str
+    state: str
+    updated_at: datetime
 
 
 class DefinitionClaim(BaseModel):
@@ -164,11 +176,28 @@ class DefinitionClaim(BaseModel):
     # The definition's `body`; None when it is not a string, and the definition is then
     # compared by its whole value.
     body: str | None = None
-    # The team or product the definition says it applies to: the `team` and `product` of
-    # its value's `applies_to`, as written, trimmed; a blank one is left out. Empty when it
-    # declares none, and when `applies_to` is not an object of those two keys with string
-    # values of at most 64 characters.
+    # What the definition says it applies to, from its value's `applies_to`: the `team`,
+    # the `product`, the period from `effective_from` to `effective_to` (days as
+    # `YYYY-MM-DD`, both inclusive, either end open) and the `note` that gives the reason,
+    # as written, trimmed; a blank one is left out. Two definitions are told apart by
+    # teams, products or periods that do not overlap, never by the note. Empty when it
+    # declares none, and when `applies_to_invalid` is true.
     applies_to: dict[str, str] = Field(default_factory=dict)
+    # True when the definition's `applies_to` is not one the read accepts: it then
+    # declares nothing and separates the definition from no other.
+    applies_to_invalid: bool = False
+    # Who wrote the current version: `human:<subject>` or `process:<subject>`.
+    actor: str = ""
+    # How the current version's content entered memory, as the row stores it.
+    source_class: str = ""
+    # The resource the current version was lifted from; '' when none.
+    source_resource_id: str = ""
+    # The open correction requests on this text the caller may read, newest change
+    # first, at most twenty: every one for an administrator of the namespace, and for
+    # anyone else the ones they filed. A request decides nothing about the dispute.
+    reports: list[DefinitionClaimReport] = Field(default_factory=list)
+    # True when the caller may read more requests on this text than `reports` lists.
+    reports_incomplete: bool = False
 
 
 class DefinitionException(BaseModel):
@@ -211,9 +240,10 @@ class DefinitionDispute(BaseModel):
     names: list[str]
     # Two or more, by key; the order prefers none.
     claims: list[DefinitionClaim]
-    # `alternatives` when every two claims whose texts differ both declare one `applies_to`
-    # key with different values (case and spacing folded): definitions for different teams
-    # or products, so ask which applies. `allowed` when every two claims whose texts differ
+    # `alternatives` when every two claims whose texts differ both declare a `team` or a
+    # `product` with different values (case and spacing folded), or both declare periods
+    # that share no day: definitions for teams, products or periods that do not overlap,
+    # so ask which applies. `allowed` when every two claims whose texts differ
     # are so separated or hold a current exception, and at least one pair holds one: an
     # administrator recorded that both apply, so show both. `confirmed` when every two
     # claims whose texts differ are so separated, hold a current exception or hold a
@@ -247,6 +277,9 @@ class MemoryDefinitionsDisputesOutput(BaseModel):
     # request's text bound); a call with `term` set to one reads it when its definitions
     # fit the bound.
     unread_names: list[str] = Field(default_factory=list)
+    # True when the correction requests could not be read: every claim's `reports` is
+    # then empty whatever is filed, and the disputes are served as they are.
+    reports_unread: bool = False
 
 
 # ============================================================
@@ -345,9 +378,9 @@ class MemoryCopyToInput(BaseModel):
         "most-recently-written row for the key (namespace-wide).",
     )
     # The source row's user id, part of the identity the key is looked up under.
-    from_user_id: str = Field(default="-")
+    from_user_id: IdentityName = Field(default="-")
     # The source row's session id, part of the identity the key is looked up under.
-    from_session_id: str = Field(default="-")
+    from_session_id: IdentityName = Field(default="-")
     to_namespace: str = Field(..., description="Target namespace. Caller must hold WRITER on it.")
     target_key: str | None = Field(
         default=None,

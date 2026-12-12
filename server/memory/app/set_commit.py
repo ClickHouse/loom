@@ -67,18 +67,18 @@ from server.observability import degradations
 log = logging.getLogger(__name__)
 
 
-def count_attribute_tags(namespace: str, tags: list[str]) -> None:
+def count_attribute_tags(tags: list[str]) -> None:
     """Record one attribute-tag tick per `attribute:<class>` label a write added."""
     try:
         from server.observability.metrics import record_attribute_tagged
 
         for tag in tags:
-            record_attribute_tagged(namespace=namespace, attribute=tag.split(":", 1)[1])
+            record_attribute_tagged(attribute=tag.split(":", 1)[1])
     except Exception:  # noqa: BLE001 — metrics never fail a write
         pass
 
 
-def count_write(namespace: str, outcome: str) -> None:
+def count_write(outcome: str) -> None:
     """Record one `loom.memory.writes` tick for a terminal write outcome.
 
     `memory.set` has four terminal shapes and they are not interchangeable:
@@ -106,7 +106,7 @@ def count_write(namespace: str, outcome: str) -> None:
     try:
         from server.observability import metrics as _metrics
 
-        _metrics.record_memory_write(namespace=namespace, outcome=outcome)
+        _metrics.record_memory_write(outcome=outcome)
     except Exception:  # noqa: BLE001  — telemetry must never fail a write
         pass
 
@@ -632,7 +632,7 @@ async def _set_plain_insert(w: _SetWrite, ch: Any) -> MemorySetOutput:
             await finish_followups(_plain_graph_followups(w, ch), name="memory.set.graph")
     # Non-searchable types skip the conflict check entirely, so there is no
     # verdict to map: the insert always happened.
-    count_write(input.namespace, "updated" if had_existing_row else "created")
+    count_write("updated" if had_existing_row else "created")
     return MemorySetOutput(
         retyped_from=retyped_from,
         version=version,
@@ -656,6 +656,7 @@ async def _plain_graph_followups(w: _SetWrite, ch: Any) -> None:
     # still project. Fenced on its value as `_set_post_insert` projects it: a revision
     # awaits it, a first write leaves it running beside the response.
     declared = declared_entities(input.entities) if high else None
+    _note_revised_value(w)
     if not high or declared:
         await asyncio.gather(
             *_entity_projection_tail(
@@ -956,7 +957,7 @@ async def _set_merge(
     # Canonical-form match: the caller restated a memory Loom already had.
     # No row was inserted, so this is the outcome that separates "still
     # ingesting" from "only ever hearing the same things again".
-    count_write(input.namespace, "merged")
+    count_write("merged")
     return MemorySetOutput(
         retyped_from=retyped_from,
         version=version,
@@ -1197,10 +1198,7 @@ async def _set_after_write(
 
     _, chunks_written = await _await_point_followups([_projections(), _chunks()])
     # The insert happened either way; the verdict says what kind of row it is.
-    count_write(
-        input.namespace,
-        _set_write_outcome(duplicate_of_id, conflict_result.verdict, had_existing_row),
-    )
+    count_write(_set_write_outcome(duplicate_of_id, conflict_result.verdict, had_existing_row))
     return MemorySetOutput(
         retyped_from=retyped_from,
         version=version,
@@ -1267,6 +1265,7 @@ async def _set_post_insert(
             agent=input.agent,
         )
 
+    _note_revised_value(w)
     tail = [
         _supersession(),
         _receipt_for_set(w, ch, verdict),
@@ -1280,6 +1279,15 @@ async def _set_post_insert(
     ]
     with traced("memory.set.post_insert", concurrent=len(tail)):
         await finish_followups(_await_point_followups(tail), name="memory.set.post_insert")
+
+
+def _note_revised_value(w: _SetWrite) -> None:
+    """A write over a row that held another value, or held no edge, retires the walks
+    remembered before it."""
+    from server.memory.app import graph_write_marks
+
+    if w.had_existing_row:
+        graph_write_marks.note_revision(w.existing, w.memory_row, w.new_sha)
 
 
 def _entity_projection_tail(

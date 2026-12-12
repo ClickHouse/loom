@@ -25,7 +25,12 @@ from urllib.parse import urlsplit
 from server.core import request_tail
 from server.core.ch import set_query_tag
 from server.core.diagnostics import private_work
-from server.core.errors import LoomServerError, VectorInputTooLargeError, caller_text
+from server.core.errors import (
+    LoomServerError,
+    ValidationError,
+    VectorInputTooLargeError,
+    caller_text,
+)
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import ReadFilters
 from server.knowledge.app import repo_docs, source_publication
@@ -377,6 +382,28 @@ async def _published_knowledge(
         return section
 
 
+async def _knowledge_or_error(know_result: Any, plan: ReadPlan, agent: str) -> dict[str, Any]:
+    """The knowledge section of the leg's result, or the error of a leg or a renewal
+    that failed."""
+    if isinstance(know_result, Exception):
+        return {"error": _leg_error("knowledge", know_result), "results": []}
+    try:
+        return await _published_knowledge(know_result, plan, agent)
+    except Exception as error:  # noqa: BLE001 — a failed knowledge renewal leaves other sections available
+        return {"error": _leg_error("knowledge", error), "results": []}
+
+
+# The section of a leg `reviewed_only` did not run. Its plane records no review by another
+# person, so the leg is not started: the answer names the section instead of serving it
+# unfiltered.
+NOT_SEARCHED: dict[str, Any] = {"results": [], "skipped": "reviewed_only"}
+
+
+async def _not_run() -> None:
+    """The result of a leg that is not started."""
+    return None
+
+
 def _conversations_section(conv_result: Any) -> dict[str, Any]:
     """The thread-history section, bundled so "have we discussed X" lands in the same
     call: the search's dump with its hits under `results` alone, or the leg's error."""
@@ -405,13 +432,20 @@ async def search_sections(
     explain: bool,
     repo_namespace: str,
     tracker_plan: TrackerSearchPlan | None,
+    reviewed_only: bool = False,
 ) -> dict[str, Any]:
     """The assembled loom_search payload for `query` addressed to
     (`org`, `namespace`); every leg reads the namespaces `namespaces_to_search`
     gives for `namespace_scope`, and the knowledge leg leaves out the rules
     promoted for a bot other than the one `request_rule_agent(agent)` names. The
     caller has already authorized `namespace`; `repo_namespace` passed the
-    repository gate (`repo_namespace_in_scope`; "" for none)."""
+    repository gate (`repo_namespace_in_scope`; "" for none).
+
+    Under `reviewed_only` the memory leg alone runs, with the field, so its check
+    filters the rows before the cut. The knowledge, profile, conversations and tracker
+    legs are not started: their planes record no review by another person. The first
+    three answer `NOT_SEARCHED`; a refusal of the memory leg is raised, since a
+    section error would read as an empty filtered answer."""
     from server.auth.fanout import namespaces_to_search
     from server.knowledge.api.models_conversations import ConversationSearchInput
     from server.knowledge.api.models_knowledge import KnowledgeSearchInput
@@ -442,6 +476,7 @@ async def search_sections(
         # order, whole excerpts). It is rebuilt below from the rows kept; this
         # search's render supplies the reader_instructions.
         render="reader",
+        reviewed_only=reviewed_only,
     )
     know_input = KnowledgeSearchInput(
         org=org,
@@ -459,19 +494,27 @@ async def search_sections(
         top_k=top_k,
         namespace_scope=namespace_scope,
     )
-    prepared, plan = await _prepare_knowledge(know_input, repo_namespace)
+    # No knowledge scope is resolved and no source access prepared for a leg that does not
+    # run: `prepared` is None exactly under `reviewed_only`.
+    prepared, plan = (
+        (None, ReadPlan(org))
+        if reviewed_only
+        else await _prepare_knowledge(know_input, repo_namespace)
+    )
 
     with private_work() if plan.marked else nullcontext():
         mem_result, know_result, profile_rows, conv_result, t_section = await asyncio.gather(
             # A later page continues the home search alone; the knowledge leg re-runs on
             # every page and keeps the repository's documents.
             memory_with_repo_decisions(mem_input, repo_namespace="" if page else repo_namespace),
-            _run_knowledge(prepared, plan),
-            search_profile(  # By words, then by meaning
+            _not_run() if prepared is None else _run_knowledge(prepared, plan),
+            _not_run()
+            if reviewed_only
+            else search_profile(  # By words, then by meaning
                 org, namespaces, query, top_k=top_k, lexical=profile_hit_matches, scope=scope
             ),
-            _conversation_leg(conv_input, scope),
-            tracker_leg(query, plan=tracker_plan, top_k=top_k),
+            _not_run() if reviewed_only else _conversation_leg(conv_input, scope),
+            _not_run() if reviewed_only else tracker_leg(query, plan=tracker_plan, top_k=top_k),
             return_exceptions=True,
         )
 
@@ -480,6 +523,7 @@ async def search_sections(
                 result
                 for result in (mem_result, know_result, profile_rows, conv_result, t_section)
                 if isinstance(result, VectorInputTooLargeError)
+                or (reviewed_only and isinstance(result, ValidationError))
                 or (isinstance(result, BaseException) and not isinstance(result, Exception))
             ),
             None,
@@ -511,20 +555,17 @@ async def search_sections(
                 i for i, (_, m) in models.items() if code_change.moved_for_stale_code(m)
             )
             payload["memory"] = drop_flagged_hits(memory)
-        if isinstance(know_result, Exception):
-            payload["knowledge"] = {"error": _leg_error("knowledge", know_result), "results": []}
+        if reviewed_only:
+            for leg in ("knowledge", "profile", "conversations"):
+                payload[leg] = dict(NOT_SEARCHED)
         else:
-            try:
-                payload["knowledge"] = await _published_knowledge(know_result, plan, agent)
-            except Exception as error:  # noqa: BLE001 — a failed knowledge renewal leaves other sections available
-                payload["knowledge"] = {"error": _leg_error("knowledge", error), "results": []}
-        payload["profile"] = (
-            {"error": _leg_error("profile", profile_rows), "results": []}
-            if isinstance(profile_rows, Exception)
-            else {"results": list(profile_rows)}
-        )
-
-        payload["conversations"] = _conversations_section(conv_result)
+            payload["knowledge"] = await _knowledge_or_error(know_result, plan, agent)
+            payload["profile"] = (
+                {"error": _leg_error("profile", profile_rows), "results": []}
+                if isinstance(profile_rows, Exception)
+                else {"results": list(profile_rows)}
+            )
+            payload["conversations"] = _conversations_section(conv_result)
 
         lead = answer_first(payload, namespace, explain=explain, moved=moved)
         if "tracker" in payload:
@@ -543,6 +584,7 @@ async def search_sections(
                 [marked(m, READER_EXCERPT_CHARS) for m in read_in],
                 settled.query,
                 label_namespace=label,
+                namespace=namespace,
             )
         payload[SERVED_MEMORY_HITS] = _served_models(payload, models)
         return payload

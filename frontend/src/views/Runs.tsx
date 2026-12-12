@@ -21,6 +21,7 @@ import {
   type RunStatus,
 } from "../api";
 import { setViewParam, urlParam, useStore, useIdentity } from "../lib/state";
+import { useUrlParam } from "../lib/useUrlParam";
 import { NOT_ANSWERED } from "../lib/pastTimeWords";
 import {
   Chip,
@@ -43,6 +44,8 @@ import { MenuTrigger } from "../components/ui/Menu";
 import { RowSkeleton, TableSkeleton } from "../components/Skeleton";
 import { ScopeBadge } from "../components/ScopeBadge";
 import { displayAgent, listTime, parseChTime, relativeTime, truncate } from "../lib/format";
+import { fmtDuration } from "../lib/duration";
+import { usd } from "../lib/usd";
 import { errorLine } from "../lib/errorWords";
 import { useRowNav } from "../lib/useRowNav";
 import { PageContainer } from "../layout/PageContainer";
@@ -189,16 +192,6 @@ function ReplayFigure({ label, help, children }: { label: string; help?: string;
   );
 }
 
-function fmtDuration(ms: number): string {
-  if (!ms || ms <= 0) return "—";
-  if (ms < 1000) return `${ms} ms`;
-  const s = Math.round(ms / 1000);
-  if (s < 90) return `${s}s`;
-  const m = Math.floor(s / 60);
-  if (m < 90) return `${m}m ${s % 60}s`;
-  return `${Math.floor(m / 60)}h ${m % 60}m`;
-}
-
 function metaBool(m: Record<string, unknown> | undefined, k: string): boolean {
   return Boolean(m && m[k] === true);
 }
@@ -239,13 +232,6 @@ export const EMPTY_WHY = {
   budget: "the budget the agent set when it started the run; a signal for the agent, never a stop",
   unpriced: "turns from a model the price table does not know: they cost 0, so they never count toward the budget",
 } as const;
-
-/** Dollars to the 6 places cost and budgets are kept to, so a spend just past its budget
- * never reads as at it: "$2.50", "$1.000004". */
-function usd(amount: number): string {
-  const text = amount.toLocaleString("en-US", { minimumFractionDigits: 6, maximumFractionDigits: 6 });
-  return `$${text.replace(/0{1,4}$/, "")}`;
-}
 
 /** The budget run.begin set and the time used against it, e.g. "$1.00 · 30m 0s · 42s
  * elapsed"; "—" when it set none. Read off run.get: run.list rows are projected and do
@@ -659,14 +645,12 @@ export function Runs() {
     setDetail(null);
     setViewParam("run", null);
   };
-  // Back or Forward to an entry of this page: the run it names, or none, and the page
-  // drawn again, so the list is the one the entry's `served_key` names.
-  const [, setMoves] = useState(0);
+  // Back or Forward to an entry of this page: the run it names, or none (`useUrlParam` below
+  // draws the page again, so the list is the one the entry's `served_key` names).
   useEffect(() => {
     const sync = () => {
       openerRef.current = null;
       setOpened(linkedRun);
-      setMoves((n) => n + 1);
     };
     window.addEventListener("popstate", sync);
     return () => window.removeEventListener("popstate", sync);
@@ -705,11 +689,7 @@ export function Runs() {
   // the one a link to the address opens: its key and its agent, from the first page, folded
   // only when the address names neither, and the open run is the one the address names, or
   // none. A move that changes the agent alone keeps the list.
-  //
-  // `useUrlParam` inlined: its import moves two shared modules into the entry chunk, past
-  // the budget.
-  useStore((s) => s.navSeq); // a navigation to this page while it is open draws it again
-  const linkedKey = urlParam("served_key") ?? "";
+  const linkedKey = useUrlParam("served_key") ?? "";
   if (linkedKey !== servedKey) {
     const linkedAgent = urlParam("agent") ?? "";
     setServedKey(linkedKey);

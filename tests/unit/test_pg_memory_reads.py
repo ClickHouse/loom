@@ -28,6 +28,7 @@ class _PG:
     def __init__(self, rows: list[dict[str, Any]] | None = None) -> None:
         self.rows = rows or []
         self.calls: list[tuple[str, tuple[Any, ...]]] = []
+        self.status = "INSERT 0 0"
 
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
         self.calls.append((sql, args))
@@ -37,8 +38,9 @@ class _PG:
         self.calls.append((sql, args))
         return self.rows[0] if self.rows else None
 
-    async def execute(self, sql: str, *args: Any) -> None:
+    async def execute(self, sql: str, *args: Any) -> str:
         self.calls.append((sql, args))
+        return self.status
 
     def only(self) -> tuple[str, tuple[Any, ...]]:
         (call,) = self.calls
@@ -495,7 +497,10 @@ async def test_the_usage_fold_skips_an_org_or_namespace_postgres_cannot_store(fa
         [(NUL, "n", mid, 1, 1, None), ("o", NUL, mid, 1, 1, None), ("o", lone, mid, 1, 1, None)]
     )
     assert fake.calls == []
-    await pg_memory.fold_usage([(NUL, "n", mid, 1, 1, None), ("o", "n", mid, 2, 3, None)])
+    fake.status = "INSERT 0 1"
+    assert (
+        await pg_memory.fold_usage([(NUL, "n", mid, 1, 1, None), ("o", "n", mid, 2, 3, None)]) == 1
+    )
     _, args = fake.only()
     assert args[:3] == (["o"], ["n"], [uuid.UUID(mid)])
 

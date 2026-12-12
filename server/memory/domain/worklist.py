@@ -3,8 +3,12 @@ them, and what one worklist read found."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import asdict, dataclass
 from datetime import datetime
+from typing import Any, Literal
+
+from server.memory.domain.definitions import CURATOR_DRAFT_KIND
 
 # The roles a kind may be listed at, lowest first; a caller lists a kind whose role is
 # not above its own.
@@ -28,13 +32,19 @@ class Kind:
     rule_version: int = 1
 
 
+# The kind of the served facts whose cited document changed or is gone. Its rows are not
+# found by a predicate over the row: the citing rule names them
+# (`server.memory.app.curator_citing.stale_citing`), and the ranking statement lists
+# those ids.
+EVIDENCE_CHANGED = "evidence_changed"
+
 # Who else settles a kind whose settling op the owner rule lists (`agents.OWNER_OPS`):
 # the agent is admitted by that rule, not by a role, so `settle_role` does not name it.
 OWNER_SETTLES = "in an agent's own namespace that agent settles it too"
 
 # One entry per kind, in the order every answer keeps: what is served wrong first, then
 # what waits unserved. `server.memory.store.worklist.KIND_SQL` holds the predicate of
-# each `row` kind under the same name, in the same order.
+# each `row` kind but `EVIDENCE_CHANGED` under the same name, in the same order.
 KINDS: tuple[Kind, ...] = (
     Kind(
         kind="conflict",
@@ -57,6 +67,16 @@ KINDS: tuple[Kind, ...] = (
         settle_op="memory.update_by_id",
         settle_role="writer",
         row=False,
+    ),
+    Kind(
+        kind=EVIDENCE_CHANGED,
+        reason=(
+            "The fact cites a document whose title or text has changed since it was "
+            "cited, or that was deleted. Read the document and save the fact's text, "
+            "changed or not: the save stands behind the text as it is now."
+        ),
+        settle_op="memory.update_by_id",
+        settle_role="writer",
     ),
     Kind(
         kind="report",
@@ -108,6 +128,18 @@ KINDS: tuple[Kind, ...] = (
         settle_role="admin",
     ),
     Kind(
+        kind=CURATOR_DRAFT_KIND,
+        reason=(
+            "The curator drafted an answer to a repeated question from a shared document. "
+            "It is a candidate, not a fact, and no reader is served it until an admin "
+            "accepts or rejects it."
+        ),
+        settle_op="learnings.review",
+        settle_role="admin",
+        row=False,
+        listing_role="admin",
+    ),
+    Kind(
         kind="skill_draft",
         reason=(
             "A saved revision of one of the namespace's skills is a draft: no reader is "
@@ -118,7 +150,24 @@ KINDS: tuple[Kind, ...] = (
         row=False,
         listing_role="writer",
     ),
+    Kind(
+        kind="correction",
+        reason=(
+            "The correction stopped before it ended, or ended with a change plan that waits "
+            "for review. A signed-in admin of the namespace who did not prepare the plan "
+            "accepts it; the correction's opener or an admin rejects it, or cancels a "
+            "correction that stopped."
+        ),
+        settle_op="knowledge.corrections.apply",
+        settle_role="admin",
+        row=False,
+        listing_role="writer",
+    ),
 )
+
+# The kinds that count a caller below admin only its own. A stored count is an admin's
+# read, so `finding_history.shown_worklist` shows it to an admin alone.
+OWN_BELOW_ADMIN: frozenset[str] = frozenset({"correction"})
 
 # What the served count holds, said once on every answer.
 SERVED_COVERS = (
@@ -127,11 +176,103 @@ SERVED_COVERS = (
     "reads that name neither an agent nor a consumer."
 )
 
+# The newest runs of a key whose run rows one read looks for.
+# not a setting: it bounds the run rows one call reads to 50 a listed key, and two
+# deployments' numbers stay comparable
+RUNS_EXAMINED = 50
+
+# What a grade on an item says and which runs were graded, said once on every answer.
+GRADED_COVERS = (
+    "A grade is its run's: a failed run that was served this key does not show the key "
+    f"caused the failure. Grades are read for the newest {RUNS_EXAMINED} runs of a key, "
+    "and only for runs stored in this namespace."
+)
+
+# Whether the run numbers could be read. `recorded`: the deployment records read
+# receipts and the read answered. `not_recorded`: it records none, and no read was
+# made. `unavailable`: the read failed.
+RunsEvidence = Literal["recorded", "not_recorded", "unavailable"]
+
+# The target kinds stewardship addresses: an entry of another kind names no steward.
+STEWARDED_KINDS = ("memory", "document")
+
+
+def run_numbers(row: Mapping[str, Any] | None) -> dict[str, Any]:
+    """The five run fields of an item, from its key's row of the run read. A key with no
+    row was served to no run in the window. A readable run whose stored grade is neither
+    `pass` nor `fail` is `ungraded`, so the grades sum to the readable runs; a run with
+    no run row in the namespace takes no grade."""
+    runs, examined, readable, passed, failed = (
+        int((row or {}).get(name) or 0)
+        for name in ("runs", "runs_examined", "runs_readable", "passed", "failed")
+    )
+    return {
+        "runs": runs,
+        "runs_examined": examined,
+        "runs_readable": readable,
+        "grades": {"pass": passed, "fail": failed, "ungraded": readable - passed - failed},
+        "runs_sampled": examined < runs,
+    }
+
+
+@dataclass(frozen=True)
+class Steward:
+    """Who looks after one target: the named steward ('' for none), the account that
+    should act ('' when nobody can) and the word for what keeps the steward from acting
+    ('' when nothing does)."""
+
+    steward: str = ""
+    responsible: str = ""
+    steward_problem: str = ""
+
+
+@dataclass(frozen=True)
+class Stewards:
+    """What one stewardship derivation names: the steward of each target under
+    stewardship, by `(target_kind, target_key, agent)` with a document's agent `-`, and
+    the namespace's fallback steward with what keeps it from acting ('' for none)."""
+
+    by_target: Mapping[tuple[str, str, str], Steward]
+    fallback: str = ""
+    fallback_problem: str = ""
+
+
+def steward_fields(
+    stewards: Stewards | None,
+    target_kind: str,
+    target_key: str,
+    agent: str,
+    *,
+    shared: bool = True,
+    any_agent: bool = False,
+) -> dict[str, Any]:
+    """The three steward fields of an item or an entry, by name. `None`: no one steward
+    is known of a memory or a document, because no derivation was read, or because the
+    target is a memory named by its key alone (`any_agent`) whose rows under different
+    agents have different stewards. `''`: nobody is named, which is also the answer for a
+    target stewardship does not address: another target kind, a memory row that is a
+    user's or a session's (`shared` is False), or a target the derivation holds no
+    steward for. A document is one target whatever agent names it."""
+    unknown = {"steward": None, "responsible": None, "steward_problem": None}
+    if target_kind not in STEWARDED_KINDS or not shared:
+        return asdict(Steward())
+    if stewards is None:
+        return unknown
+    if any_agent and target_kind == "memory":
+        named = {
+            steward
+            for (kind, key, _), steward in stewards.by_target.items()
+            if (kind, key) == (target_kind, target_key)
+        }
+        return unknown if len(named) > 1 else asdict(next(iter(named), Steward()))
+    target = (target_kind, target_key, "-" if target_kind == "document" else agent)
+    return asdict(stewards.by_target.get(target, Steward()))
+
 
 @dataclass(frozen=True)
 class Listed:
-    """One waiting row under one kind, with its key's served reads over the window and
-    the row's own all-time usage totals."""
+    """One waiting row under one kind, with its key's served reads over the window, the
+    row's own all-time usage totals, its steward and the runs its key was served to."""
 
     kind: str
     memory_key: str
@@ -151,6 +292,20 @@ class Listed:
     last_served_at: datetime | None
     used_count: int
     harm_count: int
+    # Under `EVIDENCE_CHANGED`, the citing rule's code for the row's cited document:
+    # `source_changed` or `source_gone`. '' under every other kind.
+    state: str = ""
+    # Who looks after the row (`steward_fields`).
+    steward: str | None = ""
+    responsible: str | None = ""
+    steward_problem: str | None = ""
+    # The runs the row's key was served to (`run_numbers`): all None unless the answer's
+    # run evidence is `recorded`.
+    runs: int | None = None
+    runs_examined: int | None = None
+    runs_readable: int | None = None
+    grades: dict[str, int] | None = None
+    runs_sampled: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -174,6 +329,10 @@ class Entry:
     # The short name a list shows.
     label: str
     waiting_since: datetime
+    # Who looks after the target (`steward_fields`).
+    steward: str | None = ""
+    responsible: str | None = ""
+    steward_problem: str | None = ""
 
 
 @dataclass(frozen=True)
@@ -217,12 +376,17 @@ class Counted:
 class Waiting:
     """One worklist read: the kinds read for the caller in table order, the memory rows
     and the other entries listed under the limit in that order, the kinds that were not
-    read, the kind names the call gave that the table does not hold, and whether the
-    namespace recorded a served read in the window."""
+    read, the kind names the call gave that the table does not hold, the served reads
+    the namespace recorded in the window, whether the run numbers could be read, and the
+    namespace's fallback steward with what keeps it from acting ('' for none, None when
+    no stewardship derivation was read)."""
 
     kinds: list[Counted]
     items: list[Listed]
     entries: list[Entry]
     not_listed: list[NotListed]
     unknown_kinds: list[str]
-    served_recorded: bool
+    served_total: int
+    runs_evidence: RunsEvidence
+    fallback_steward: str | None
+    fallback_problem: str | None

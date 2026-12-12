@@ -23,6 +23,7 @@ from server.memory.api.models_bulk import (
     CHECKS_REQUIRED,
     LOCKED,
     PINNED,
+    REVIEW_REQUIRED,
     UNCHECKED,
     MemoryBulkSetInput,
     _BulkSetResult,
@@ -32,7 +33,7 @@ from server.memory.app.bulk_verdicts import NOT_LANDING, BulkVerdictPlan, verdic
 from server.memory.app.projections import (
     resolved_entity_list,
 )
-from server.memory.app.provenance import writer_actor
+from server.memory.app.provenance import capture_origin, revision_capture_origin, writer_actor
 from server.memory.app.sensitivity_level import decoded_text, resolve_level
 from server.memory.app.set_commit import count_attribute_tags, set_next
 from server.memory.domain import lock as _lock
@@ -63,7 +64,7 @@ def _with_sensitivity_tag(tags: list[str], level: str) -> list[str]:
         return list(tags)
 
 
-def _with_attribute_tags(tags: Any, value: str, namespace: str) -> list[str]:
+def _with_attribute_tags(tags: Any, value: str) -> list[str]:
     """Append `attribute:<class>` labels to a batch row's tags; counts each label. Never
     raises: a label must not fail a write."""
     base = [str(t) for t in (tags or [])]
@@ -71,7 +72,7 @@ def _with_attribute_tags(tags: Any, value: str, namespace: str) -> list[str]:
         from server.memory.domain.sensitivity import attribute_tags
 
         extra = attribute_tags(value, base)
-        count_attribute_tags(namespace, extra)
+        count_attribute_tags(extra)
         return [*base, *extra]
     except Exception:  # noqa: BLE001 — tagging is optional; base tags
         return base
@@ -149,6 +150,8 @@ class _BulkWriteState:
     reinforce: bool = True
     # Entries the conflict check reaches; None reads bulk_conflict_check_max_entries.
     conflict_check_cap: int | None = None
+    # Memory key -> {entity: accepted type}, the types an extraction gave each entry.
+    entity_types: dict[str, dict[str, str]] = field(default_factory=dict)
     existing_ids: dict[str, str] = field(default_factory=dict)
     # Ids minted for keys with no row yet: a key written twice in one batch is one row.
     new_ids: dict[str, str] = field(default_factory=dict)
@@ -228,6 +231,13 @@ class _BulkWriteState:
     vectorless_keys: set[str] = field(default_factory=set)
     # A distinct occurrence batch may neither skip an entry nor revise an existing key.
     strict_append: bool = False
+    # The namespace's review rule decides this batch (a writer who is not a person, the
+    # namespace-wide scope, the rule on): each entry lands as a proposal, but for one
+    # over a key of `fact_keys`, the batch's keys that hold an accepted fact under any
+    # identity of the namespace, which is skipped and listed, in order.
+    review: bool = False
+    fact_keys: set[str] = field(default_factory=set)
+    skipped_review_required: list[str] = field(default_factory=list)
 
 
 # Columns a bulk version row sets from the live row under its key before the rest of
@@ -305,8 +315,14 @@ def _full_version_row(
 
     live = state.existing_rows.get(str(memory_row["memory_key"]))
     if live is not None:
-        return memory_repo.build_revision_row(live, memory_row)
-    return memory_repo.build_first_version_row(memory_row, now=now)
+        return memory_repo.build_revision_row(
+            live,
+            memory_row,
+            capture_origin=revision_capture_origin(
+                str(live.content_sha256 or ""), str(memory_row.get("content_sha256") or "")
+            ),
+        )
+    return memory_repo.build_first_version_row(memory_row, now=now, capture_origin=capture_origin())
 
 
 def _bulk_locked(state: _BulkWriteState, memory_key: str, action: _lock.LockAction) -> bool:
@@ -354,6 +370,18 @@ def _refuse_checks_required(state: _BulkWriteState, memory_key: str, entry_sha: 
     state.skipped_checks_required.append(held)
     state.results.append(
         _BulkSetResult(memory_key=memory_key, version=0, conflict_verdict=CHECKS_REQUIRED)
+    )
+    return True
+
+
+def _refuse_review_required(state: _BulkWriteState, memory_key: str) -> bool:
+    """Whether the namespace's review rule leaves the entry's key as it is: the key holds
+    an accepted fact, which the entry does not change, as memory.set's 409 does not."""
+    if memory_key not in state.fact_keys:
+        return False
+    state.skipped_review_required.append(memory_key)
+    state.results.append(
+        _BulkSetResult(memory_key=memory_key, version=0, conflict_verdict=REVIEW_REQUIRED)
     )
     return True
 
@@ -827,6 +855,9 @@ async def _bulk_build_rows(
         # the offending entry + logs, rather than failing the whole batch.
         if await _blacklisted(input, state, entry.memory_key, serialized_value):
             continue
+        # After the refusals a direct write meets first: no row is built for the entry.
+        if _refuse_review_required(state, entry.memory_key):
+            continue
         original_entry = entry  # what a later restatement is compared with
         entry = _retyped(state, entry)
         entry_tags = list(entry.tags or [])
@@ -834,7 +865,7 @@ async def _bulk_build_rows(
         entry_entities = resolved_entity_list(entry.entities or [], entity_resolution)
         # The protected-attribute and sensitivity labels ride the row's tags, and the
         # embedding row's: the ranking reads them there.
-        base_tags = _with_attribute_tags(entry_tags, decoded_value, input.namespace)
+        base_tags = _with_attribute_tags(entry_tags, decoded_value)
         row_tags = _with_sensitivity_tag(base_tags, entry_sensitivity)
         state.entry_metas.append((entry, serialized_value, row_tags, entry_entities, expires_at))
         memory_row = {

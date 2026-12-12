@@ -2,8 +2,9 @@
 claim columns of an org's Postgres `loom.orgs` row, which the org_directory_sync worker
 copies from the router's org directory, and Postgres `loom.org_admins`, the subjects a
 redeemed claim made org admins. With no router under the ClickHouse authority (`local`):
-ClickHouse's `loom.org_directory` (`server.auth.local_orgs`) and `loom.org_admins`. Sign-in
-reads one org admin row per token (`is_admin`).
+ClickHouse's `loom.org_directory` (`server.auth.local_orgs`) and `loom.org_admins`, each row
+written at its next version under the org's lease (`lease_name`). Sign-in reads one org admin
+row per token (`is_admin`).
 
 The claim itself, S, is an HMAC under a key derived from the first cell's root secret, over
 the org, its create request's hash and its claim version, so the first cell recomputes it
@@ -17,16 +18,20 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import hmac
-import time
+from collections.abc import AsyncIterator
+from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
 
-from server.core import pg
+from server.core import leases, pg
 from server.core.ch import get_client, sequential_reads
 from server.core.datetimes import as_aware_utc
+from server.core.errors import OverloadedError
 from server.settings import settings
 
 _KEY_LABEL = b"loom.org_owner_claim"
+LEASE_TTL_S = 30.0  # not a setting: one change's bound, not a capacity
+LEASE_WAIT_S = 5.0  # not a setting: how long a second writer waits its turn
 
 _CLAIM = (
     "SELECT org, display_name, origin, owner_claim_sha256, owner_claim_expires_at, "
@@ -48,7 +53,7 @@ _LIVE = (
 # Every column of ClickHouse's loom.org_admins: each write inserts the whole row.
 CH_COLUMNS = ("org", "subject", "granted_at", "revoked_at", "version")
 _CH_ADMIN = (
-    "SELECT granted_at, revoked_at FROM loom.org_admins FINAL "
+    "SELECT granted_at, revoked_at, version FROM loom.org_admins FINAL "
     "WHERE org = {org:String} AND subject = {subject:String}"
 )
 
@@ -58,6 +63,16 @@ def local() -> bool:
     router (LOOM_CELL unset) under the ClickHouse authority. A cell keeps them in Postgres,
     and a Postgres deployment with no router has none."""
     return not settings.cell and not pg.enabled()
+
+
+def lease_name(org: str) -> str:
+    """The lease every write of `org`'s directory row and admin rows takes with no router."""
+    return f"org-directory:{org}"
+
+
+class LeaseRefused(OverloadedError):
+    """The org's lease stayed busy, or its store did not answer the take: the admin row was
+    neither read nor written."""
 
 
 def _fields(*parts: bytes) -> bytes:
@@ -125,37 +140,75 @@ async def claimable(org: str) -> Claimable | None:
 
 
 async def grant(org: str, subject: str) -> None:
-    """Make `subject` an org admin of `org`, again if it was revoked."""
+    """Make `subject` an org admin of `org`, again if it was revoked. With no router,
+    LeaseRefused when the org's lease was not taken: nothing was written."""
     if not local():
         await pg.execute(_GRANT, org, subject)
         return
-    now = datetime.now(UTC).replace(tzinfo=None)
-    await _insert_admin(org, subject, now, None)
+    async with _admin_lease(org):
+        row = await _admin_row(org, subject)
+        now = datetime.now(UTC).replace(tzinfo=None)
+        await _insert_admin(org, subject, now, None, _next_version(row))
 
 
 async def revoke(org: str, subject: str) -> datetime | None:
     """Revoke `subject`'s org admin row of `org`. When it was revoked (now, or by an earlier
-    call), or None when the subject never held one."""
+    call), or None when the subject never held one. With no router, LeaseRefused when the
+    org's lease was not taken."""
     if not local():
         revoked_at: datetime | None = await pg.fetchval(_REVOKE, org, subject)
         return revoked_at
-    params = {"org": org, "subject": subject}
+    async with _admin_lease(org):
+        row = await _admin_row(org, subject)
+        if row is None:
+            return None
+        earlier: datetime | None = as_aware_utc(row["revoked_at"])
+        if earlier is not None:
+            return earlier
+        now = datetime.now(UTC)
+        revoked = now.replace(tzinfo=None)
+        await _insert_admin(org, subject, row["granted_at"], revoked, _next_version(row))
+        return now
+
+
+@asynccontextmanager
+async def _admin_lease(org: str) -> AsyncIterator[None]:
+    """Hold `org`'s lease for one read and write of an admin row. The fenced insert has
+    landed or can no longer land once the lease is free, so the next holder reads it."""
+    async with AsyncExitStack() as stack:
+        try:
+            held = await stack.enter_async_context(
+                leases.holding(
+                    lease_name(org), ttl_s=LEASE_TTL_S, wait_s=LEASE_WAIT_S, settle_writes=True
+                )
+            )
+        except leases.LeaseUnavailable as e:
+            raise LeaseRefused(f"the lease of org {org!r} was not taken; retry") from e
+        if not held:
+            raise LeaseRefused(f"another change of org {org!r} is running; retry")
+        # Raised inside the block, a LeaseUnavailable may follow a sent insert that can
+        # still land, so it is not a refusal.
+        yield
+
+
+async def _admin_row(org: str, subject: str) -> dict[str, Any] | None:
+    # A write made on another replica a moment ago is read here.
     with sequential_reads():
-        row = await get_client().query_one(_CH_ADMIN, params=params)
-    if row is None:
-        return None
-    earlier: datetime | None = as_aware_utc(row["revoked_at"])
-    if earlier is not None:
-        return earlier
-    now = datetime.now(UTC)
-    await _insert_admin(org, subject, row["granted_at"], now.replace(tzinfo=None))
-    return now
+        row: dict[str, Any] | None = await get_client().query_one(
+            _CH_ADMIN, params={"org": org, "subject": subject}
+        )
+    return row
+
+
+def _next_version(row: dict[str, Any] | None) -> int:
+    """Above the row read under the lease, whatever the clock did."""
+    return int(row["version"]) + 1 if row is not None else 1
 
 
 async def _insert_admin(
-    org: str, subject: str, granted_at: datetime, revoked_at: datetime | None
+    org: str, subject: str, granted_at: datetime, revoked_at: datetime | None, version: int
 ) -> None:
-    row = (org, subject, granted_at, revoked_at, time.time_ns())
+    row = (org, subject, granted_at, revoked_at, version)
     await get_client().insert("loom.org_admins", [dict(zip(CH_COLUMNS, row, strict=True))])
 
 

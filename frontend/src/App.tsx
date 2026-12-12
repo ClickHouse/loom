@@ -50,7 +50,7 @@ import { mySpellings, namesMe } from "./lib/grantSubject";
 import { RANK, type MinRole } from "./lib/canCall";
 import { optionalLazy } from "./lib/optionalLazy";
 import { helpAddressDocs } from "./lib/docsLinks";
-import { preloadView } from "./views/registry";
+import { VIEW_LOADERS, preloadView } from "./views/registry";
 import {
   useStore,
   pathnameView,
@@ -80,6 +80,7 @@ import {
 
 import { reloadPage } from "./lib/navigation";
 import { endSession, lostReason, sessionEndedNote, whoamiWhenReady } from "./lib/session";
+import { takeWorkerConnectReturn } from "./lib/workerConnect";
 
 onSignInRejected(endSession);
 // A call carries only the token of the person whose page this is.
@@ -96,37 +97,41 @@ onTokenStored((token, before) => {
 
 // One view per chunk, so a person opening Memories does not pay for the code index
 // explorer, the graph and every admin page. React.lazy loads a view the first time it is
-// shown; the shell (header, sidebar, store) is what every page pays for.
-const Recent = lazy(() => import("./views/Recent").then((m) => ({ default: m.Recent })));
-const RecallLab = lazy(() => import("./views/RecallLab").then((m) => ({ default: m.RecallLab })));
-const CopyRules = lazy(() => import("./views/CopyRules").then((m) => ({ default: m.CopyRules })));
-const Profile = lazy(() => import("./views/Profile").then((m) => ({ default: m.Profile })));
-const Documents = lazy(() => import("./views/Documents").then((m) => ({ default: m.Documents })));
-const Skills = lazy(() => import("./views/Skills").then((m) => ({ default: m.Skills })));
-const Conversations = lazy(() => import("./views/Conversations").then((m) => ({ default: m.Conversations })));
-const Runs = lazy(() => import("./views/Runs").then((m) => ({ default: m.Runs })));
-const GraphExplorer = lazy(() => import("./views/Graph").then((m) => ({ default: m.GraphExplorer })));
-const Sharing = lazy(() => import("./views/Sharing").then((m) => ({ default: m.Sharing })));
-const Browse = lazy(() => import("./views/Browse").then((m) => ({ default: m.Browse })));
-const CodeView = lazy(() => import("./views/Code").then((m) => ({ default: m.CodeView })));
-const Setup = lazy(() => import("./views/Setup").then((m) => ({ default: m.Setup })));
+// shown, through the loader boot preloads it with (views/registry.ts); the shell (header,
+// sidebar, store) is what every page pays for.
+const Recent = lazy(() => VIEW_LOADERS.memories().then((m) => ({ default: m.Recent })));
+const RecallLab = lazy(() => VIEW_LOADERS.recall().then((m) => ({ default: m.RecallLab })));
+const CopyRules = lazy(() => VIEW_LOADERS["copy-rules"]().then((m) => ({ default: m.CopyRules })));
+const Profile = lazy(() => VIEW_LOADERS.profile().then((m) => ({ default: m.Profile })));
+const Documents = lazy(() => VIEW_LOADERS.knowledge().then((m) => ({ default: m.Documents })));
+const Skills = lazy(() => VIEW_LOADERS.skills().then((m) => ({ default: m.Skills })));
+const Conversations = lazy(() => VIEW_LOADERS.sessions().then((m) => ({ default: m.Conversations })));
+const Runs = lazy(() => VIEW_LOADERS.runs().then((m) => ({ default: m.Runs })));
+const GraphExplorer = lazy(() => VIEW_LOADERS.graph().then((m) => ({ default: m.GraphExplorer })));
+const Sharing = lazy(() => VIEW_LOADERS.sharing().then((m) => ({ default: m.Sharing })));
+const Browse = lazy(() => VIEW_LOADERS.browse().then((m) => ({ default: m.Browse })));
+const CodeView = lazy(() => VIEW_LOADERS.code().then((m) => ({ default: m.CodeView })));
+const Setup = lazy(() => VIEW_LOADERS.setup().then((m) => ({ default: m.Setup })));
 const ConnectedAccounts = lazy(() =>
-  import("./views/ConnectedAccounts").then((m) => ({ default: m.ConnectedAccounts })),
+  VIEW_LOADERS["connected-accounts"]().then((m) => ({ default: m.ConnectedAccounts })),
 );
-const Tasks = lazy(() => import("./views/Tasks").then((m) => ({ default: m.Tasks })));
-const ReviewQueue = lazy(() => import("./views/admin/ReviewQueue").then((m) => ({ default: m.ReviewQueue })));
-const Health = lazy(() => import("./views/admin/Health").then((m) => ({ default: m.Health })));
-const Blacklist = lazy(() => import("./views/admin/Blacklist").then((m) => ({ default: m.Blacklist })));
-const Policies = lazy(() => import("./views/admin/Policies").then((m) => ({ default: m.Policies })));
-const Suites = lazy(() => import("./views/admin/Suites").then((m) => ({ default: m.Suites })));
-const Audit = lazy(() => import("./views/admin/Audit").then((m) => ({ default: m.Audit })));
-const Spending = lazy(() => import("./views/admin/Spending").then((m) => ({ default: m.Spending })));
-const Agents = lazy(() => import("./views/admin/Agents").then((m) => ({ default: m.Agents })));
-const AdminUsersView = lazy(() => import("./views/admin/Users").then((m) => ({ default: m.Users })));
+const WorkerConnectCallback = lazy(() =>
+  VIEW_LOADERS["worker-connect"]().then((m) => ({ default: m.WorkerConnectCallback })),
+);
+const Tasks = lazy(() => VIEW_LOADERS.tasks().then((m) => ({ default: m.Tasks })));
+const ReviewQueue = lazy(() => VIEW_LOADERS["admin:review_queue"]().then((m) => ({ default: m.ReviewQueue })));
+const Health = lazy(() => VIEW_LOADERS["admin:health"]().then((m) => ({ default: m.Health })));
+const Blacklist = lazy(() => VIEW_LOADERS["admin:guardrails"]().then((m) => ({ default: m.Blacklist })));
+const Policies = lazy(() => VIEW_LOADERS["admin:policies"]().then((m) => ({ default: m.Policies })));
+const Suites = lazy(() => VIEW_LOADERS["admin:suites"]().then((m) => ({ default: m.Suites })));
+const Audit = lazy(() => VIEW_LOADERS["admin:activity"]().then((m) => ({ default: m.Audit })));
+const Spending = lazy(() => VIEW_LOADERS["admin:usage"]().then((m) => ({ default: m.Spending })));
+const Agents = lazy(() => VIEW_LOADERS["admin:agents"]().then((m) => ({ default: m.Agents })));
+const AdminUsersView = lazy(() => VIEW_LOADERS["admin:users"]().then((m) => ({ default: m.Users })));
 const DeploymentSettings = lazy(() =>
-  import("./views/admin/DeploymentSettings").then((m) => ({ default: m.DeploymentSettings })),
+  VIEW_LOADERS["admin:settings"]().then((m) => ({ default: m.DeploymentSettings })),
 );
-const Transfers = lazy(() => import("./views/admin/Transfers").then((m) => ({ default: m.Transfers })));
+const Transfers = lazy(() => VIEW_LOADERS["admin:transfers"]().then((m) => ({ default: m.Transfers })));
 // The shell's own optional surfaces load when first needed, not with every page. The
 // memory inspector (47 kB of source) opens on a card click; the token gate shows only
 // when signed out; the profile dialog opens on a click.
@@ -188,6 +193,9 @@ export default function App() {
   // Back and Forward do not count: they restore the place the entry remembers (below).
   // A navigation also moves the focus to the new page's h1 and says where it went.
   const navSeq = useStore((s) => s.navSeq);
+  // What a source worker profile's authorization server returned leaves the address in
+  // the first effect, before any effect below sends a request that would carry it.
+  useEffect(takeWorkerConnectReturn, []);
   useEffect(() => {
     if (navSeq === 0) return;
     mainRef.current?.scrollTo({ top: 0, behavior: "auto" });
@@ -767,7 +775,8 @@ export function ViewSwitch({ view }: { view: ReturnType<typeof useStore.getState
   const denied = useStore((s) => s.deniedNamespace);
   // A link to a namespace the account cannot read shows that, never the view: on the
   // namespace under it the view would read data the link did not ask for.
-  if (denied && view !== "connected-accounts") return <NamespaceNoAccess namespace={denied} />;
+  if (denied && view !== "connected-accounts" && view !== "worker-connect")
+    return <NamespaceNoAccess namespace={denied} />;
   // A view that reads the memory plane never mounts on a code or tracker namespace, or on
   // no namespace — it would fire memory.* reads the token cannot make against a namespace
   // that holds no memories. One empty state, one place, says what the namespace is and
@@ -808,6 +817,8 @@ export function ViewSwitch({ view }: { view: ReturnType<typeof useStore.getState
       return <Setup />;
     case "connected-accounts":
       return <ConnectedAccounts />;
+    case "worker-connect":
+      return <WorkerConnectCallback />;
     case "tasks":
       return <Tasks />; // task inbox board
     case "admin:review_queue":

@@ -269,15 +269,19 @@ retention census) takes each as the greater of the row's and its totals': eviden
 for the first write plus each evidence event, recall the recall credits, and the last
 recall the later time (`server/core/usage_counters.py`). Nothing rewrites the row for them.
 Under the Postgres authority, `memory.get` and `memory.bulk_get` serve the counter row the
-usage fold last wrote, up to one fold pass behind the totals; with `LOOM_USAGE_FOLD_ENABLED`
-off they stay at the last fold
+usage fold last wrote, up to one fold pass behind the totals; a row a replica showed later
+than the fold's visibility lag is raised by the daily `usage_reconcile` walk. With
+`LOOM_USAGE_FOLD_ENABLED` off both stop and the rows stay at the last fold
 ([usage counters](../../architecture/storage-authority.md#usage-counters)).
 
 The `usage_fold` worker (every 300 s, `LOOM_USAGE_FOLD_ENABLED`, on) folds the totals onto
 `loom.memory_reinforcement.reinforcement_count` and `last_reinforced_at`, which the search
 leg's reinforcement boost reads, and under the Postgres authority onto the same three
 counters in `loom.memory_usage_counters`, beside the heads
-([usage counters](../../architecture/storage-authority.md#usage-counters)).
+([usage counters](../../architecture/storage-authority.md#usage-counters)). Each pass
+re-reads the totals stamped up to `LOOM_USAGE_FOLD_VISIBILITY_LAG_SECONDS` (120) before its
+first read, so an event a replica shows late is still folded
+([how the fold reads](../../architecture/clickhouse.md)).
 
 Each target is an **absolute** value recomputed from the totals, never an increment, so
 re-runs, overlapping passes and restarts do not double-count. Reliance counts more than
@@ -325,7 +329,12 @@ bulk import can seed with no reads behind it); the inspector's **Last recalled**
 them. `memory.health` counts a row as recalled, not silent, on its own recall credit or a
 served row on any live copy of its key within `silent_after_days`. `namespace.worklist`
 orders the memories that wait for a decision by their key's served reads ([the
-worklist](../namespaces-and-sharing.md#the-worklist)).
+worklist](../namespaces-and-sharing.md#the-worklist)). Two records are behind an item
+there: the served rows answer its `served_count` and the answer's `served_total`, and the
+[read receipts](../../architecture/read-receipts.md#reading-the-table) answer the runs
+its key was served to. They can differ: a served row is written for a retrieval read by
+a named agent or consumer, a receipt for every read of a receipted operation, a key
+lookup included, and only a receipt under a run label counts as a run.
 
 **A team on the coding plugins** sees `recall_count` stay at 0 unless its tokens name a
 consumer. The session primer and prompt recall are `context.pack` calls, whose memory
@@ -353,11 +362,13 @@ What does move:
 
 ## Settings
 
-| Setting                           | Default | Effect                                                             |
-| --------------------------------- | ------- | ------------------------------------------------------------------ |
-| `LOOM_DEFAULT_DAILY_COST_CAP_USD` | `1.0`   | per-namespace daily cap when the namespace sets none; 0 = uncapped |
-| `LOOM_WORKER_LEDGER_ROWS`         | `true`  | a `worker.<name>.pass` ledger row per pass that spent or failed    |
-| `LOOM_USAGE_FOLD_ENABLED`         | `true`  | runs `usage_fold`                                                  |
+| Setting                                  | Default | Effect                                                                         |
+| ---------------------------------------- | ------- | ------------------------------------------------------------------------------ |
+| `LOOM_DEFAULT_DAILY_COST_CAP_USD`        | `1.0`   | per-namespace daily cap when the namespace sets none; 0 = uncapped             |
+| `LOOM_WORKER_LEDGER_ROWS`                | `true`  | a `worker.<name>.pass` ledger row per pass that spent or failed                |
+| `LOOM_USAGE_FOLD_ENABLED`                | `true`  | runs `usage_fold`, and `usage_reconcile` under Postgres                        |
+| `LOOM_USAGE_FOLD_VISIBILITY_LAG_SECONDS` | `120`   | how far behind its first read each fold pass re-reads; 1 = the boundary second |
+| `LOOM_USAGE_RECONCILE_INTERVAL_SECONDS`  | `86400` | seconds between starts of the usage reconcile walk                             |
 
 See the [configuration reference](../../reference/configuration.md#runtime) for the full list.
 

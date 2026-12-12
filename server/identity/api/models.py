@@ -203,6 +203,20 @@ class NamespaceRegisterInput(BaseModel):
     # Empty ⇒ namespace-level defaults apply uniformly.
     tag_registry: list[NamespaceTypeConfig] = Field(default_factory=list)
     default_conflict_policy: ConflictPolicyStr | None = None  # fresh: auto_reinforce
+    # What settles a conflict between two captured rows beyond `default_conflict_policy`:
+    # `manual_review` adds nothing; `resolver_update` lets the resolver retire the older
+    # row of an update it judged at `captured_conflict_confidence` or above.
+    captured_conflict_policy: Literal["manual_review", "resolver_update"] = "manual_review"
+    # The least resolver confidence `resolver_update` retires at.
+    captured_conflict_confidence: float = Field(default=0.98, ge=0.5, le=1.0)
+
+    @field_validator("captured_conflict_policy", "captured_conflict_confidence", mode="before")
+    @classmethod
+    def captured_conflict_settings_are_not_null(cls, value: Any) -> Any:
+        if value is None:
+            raise ValueError("captured conflict settings may be omitted but cannot be null")
+        return value
+
     # The owner's rule for proposals (facts written with memory.set
     # proposed=true): under mode `auto`, `run.grade` rejects one once its failed
     # graded runs reach `reject_after_fails` (0 = never), and no policy accepts
@@ -236,6 +250,18 @@ class NamespaceRegisterInput(BaseModel):
             "None keeps the stored mode."
         ),
     )
+    review_policy: Literal["off", "independent"] | None = Field(
+        default=None,
+        description=(
+            "Whether new shared memory (no `user_id` and no `session_id`) from a service "
+            "account or a pipeline is refused with 403 `AUTH_INSUFFICIENT`, reason "
+            "`review_required`: `off` (the default) or `independent`. A person's write "
+            "and a write that keeps the served content are stored either way. Only a "
+            "signed-in person who administers the namespace changes it, and it turns on "
+            "only on a server that requires sign-in, once every replica enforces it (503 "
+            "`OVERLOADED` until then). None keeps the stored rule."
+        ),
+    )
 
 
 class NamespaceRegisterOutput(BaseModel):
@@ -250,6 +276,8 @@ class NamespaceRegisterOutput(BaseModel):
     # deletes them after their restamp and the TTL merge it schedules. Null when the
     # call changes no retention or the estimate could not be read.
     retention_applies_by: datetime | None = None
+    # The review rule stored by this write: `off`, or the stored word.
+    review_policy: str = "off"
 
 
 class NamespaceListInput(BaseModel):
@@ -283,6 +311,9 @@ class _NamespaceEntry(BaseModel):
     # Whether the curator's scheduled pass reads the namespace: the stored word, `off`
     # for a row that never set one.
     curator_mode: str = "off"
+    # Whether new shared memory from a writer who is not a person is refused: `off` for
+    # a row that never set the rule, else the stored word (`independent`).
+    review_policy: str = "off"
     created_at: datetime
     updated_at: datetime
 
@@ -302,7 +333,8 @@ class NamespaceGetInput(BaseModel):
 
 
 class NamespaceGetOutput(BaseModel):
-    # False when the namespace has no registry row; every other field is then None.
+    # False when the namespace has no registry row; every other field is then None, or
+    # 0 and false for the recording change time and the ownership fields.
     found: bool
     namespace: str
     # `memory`, `code` (an indexed repository branch) or `bench` (a throwaway harness).
@@ -317,6 +349,20 @@ class NamespaceGetOutput(BaseModel):
     active: bool | None = None
     # True when conversation transcripts are captured; false when off or never set.
     conversation_logging_enabled: bool | None = None
+    # When a build that records it last changed `conversation_logging_enabled`, in epoch
+    # milliseconds; 0 when no such build changed it.
+    conversation_logging_set_at: int = 0
+    # True only when the namespace is `own`, its recording is off and nobody ever set the
+    # switch: the one case a coding-agent plugin may turn recording on by itself.
+    logging_never_set: bool = False
+    # True when this namespace is the caller's own: a personal or sign-up namespace this
+    # credential's person owns, an agent sign-up's namespace to its agent, or any namespace
+    # of a server without sign-in. Every session is readable in an own namespace.
+    own: bool = False
+    # True when `own` is false but the person who made this token (or whom a default
+    # `loom mint-token` token names) owns the namespace: a "My coding agent" token would be
+    # own here. Grants nothing.
+    own_with_personal_token: bool = False
     # Whether prompt/completion text goes to Langfuse; None inherits the server default.
     capture_generation_io: bool | None = None
     # Forces the extraction coverage sweep on or off; None lets the density gates decide.
@@ -361,6 +407,11 @@ class NamespaceGetOutput(BaseModel):
     # How close writes are settled: `auto_reinforce` (the default when unset),
     # `manual_review`, `newest_wins` or `append_only`.
     default_conflict_policy: str | None = None
+    # What settles a conflict between two captured rows beyond the general policy:
+    # `manual_review` (the default) or `resolver_update`.
+    captured_conflict_policy: str | None = None
+    # The least resolver confidence `resolver_update` retires at (0.98 when unset).
+    captured_conflict_confidence: float | None = None
     # The owner's rule for proposals (`memory.set proposed=true`): under mode `auto`,
     # `run.grade` rejects one once its failed graded runs reach `reject_after_fails`
     # (0 = never), and no policy accepts one; the manual default when unset.
@@ -372,6 +423,9 @@ class NamespaceGetOutput(BaseModel):
     # never set a mode, else the stored word (`findings`, `assist`, or a mode a newer
     # build stored, served as it is).
     curator_mode: str | None = None
+    # Whether new shared memory from a writer who is not a person is refused: `off` for
+    # a row that never set the rule, else the stored word (`independent`).
+    review_policy: str | None = None
     # Per-tag configuration rows (retention, dedup threshold, hot quota, conflict policy);
     # empty when none are registered.
     tag_registry: list[dict[str, Any]] | None = None

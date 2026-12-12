@@ -13,11 +13,13 @@ dashboard.
 Two design rules, both load-bearing:
 
 1. **Cardinality discipline.** Attributes are drawn only from a closed set:
-   operation, namespace, and bounded enums (plane names, abstain reasons,
-   outcomes). Never `memory_key`, `user_id`, `session_id`, query text, or any
-   id — those are unbounded and would turn `otel_metrics_*` into a
-   write-amplification engine. A value a caller can choose goes through a
-   bounding helper (`_clamp_ns`, `messages_bucket`) first.
+   operation and bounded enums (plane names, abstain reasons, outcomes). Never
+   a namespace, org, trust, consumer, process id, `memory_key`, `user_id`,
+   `session_id`, query text or any other id: a deployment holds millions of
+   namespaces, and each would mint series until the per-instrument limit folds
+   every later tenant into the overflow series. Per-tenant figures are read
+   from the ledger with org and namespace fixed. A value a caller can choose
+   goes through a bounding helper (`_short_label`, `messages_bucket`) first.
 
 2. **State goes in observable gauges, not counters.** Backlogs, breaker state
    and row counts are *levels*, not events. OTel observable gauges invoke a
@@ -64,6 +66,7 @@ _extract_cost_per_row: Any = None
 _memory_drops: Any = None
 _enumeration_shaped: Any = None
 _attribute_tagged: Any = None
+_graph_support_rereads: Any = None
 _policy_decisions: Any = None
 _procedure_runs: Any = None
 _procedure_evolve: Any = None
@@ -107,13 +110,13 @@ _COSINE_PLANES: frozenset[str] = frozenset(
 )
 
 
-def _clamp_ns(namespace: str | None) -> str:
-    """Namespace is a bounded label in practice (one per tenant), but guard
-    against an unbounded value arriving from a malformed request."""
-    if not namespace:
+def _short_label(value: str | None) -> str:
+    """A worker name, or a namespace handed to a trace score: '-' when empty, cut at
+    64 characters."""
+    if not value:
         return "-"
-    ns = str(namespace)
-    return ns if len(ns) <= 64 else ns[:64]
+    text = str(value)
+    return text if len(text) <= 64 else text[:64]
 
 
 def init_domain_metrics(meter: Any) -> None:
@@ -215,7 +218,7 @@ def _init_search_instruments(meter: Any) -> None:
 def _init_memory_instruments(meter: Any) -> None:
     """The memory lifecycle instruments."""
     global _paid_errors, _memory_writes, _policy_decisions, _memory_drops
-    global _enumeration_shaped, _attribute_tagged
+    global _enumeration_shaped, _attribute_tagged, _graph_support_rereads
     # --- Memory lifecycle --------------------------------------------
     # Belief revision outcomes. `outcome` is a closed enum, so this stays
     # low-cardinality while answering "are writes being merged, flagged as
@@ -273,6 +276,17 @@ def _init_memory_instruments(meter: Any) -> None:
         description=(
             "Memory rows labelled attribute:<class> at write time — the value "
             "mentions a protected attribute or a proxy"
+        ),
+        unit="1",
+    )
+
+    # A walk or a path tests live support for the pairs a parent can keep; a parent
+    # whose strongest pairs lost their rows makes the read test every pair instead.
+    _graph_support_rereads = meter.create_counter(
+        name="loom.memory.graph.support_rereads",
+        description=(
+            "Hops of facts.traverse and frontiers of facts.path read a second time "
+            "with every pair tested for a live row, by operation"
         ),
         unit="1",
     )
@@ -407,14 +421,13 @@ def _init_auth_instruments(meter: Any) -> None:
         attrs = {"loom.error_code": code, "loom.transport": transport, "loom.surface": surface}
         _process_refusals.add(0, attributes=attrs)
     # A leaked issuer key or a runaway control plane names new agents without
-    # end: each one costs a namespace, and the trust stops at --max-agents.
-    # Trusts are registered by an operator, so `loom.trust` stays bounded.
+    # end: each one costs a namespace, and the trust stops at --max-agents. The
+    # trust that surges is loom.auth.trusts_surging's to count, not a label here.
     _agents_provisioned = meter.create_counter(
         name="loom.auth.agents_provisioned",
         description=(
-            "First exchanges of an agent of a workload trust, by loom.org, loom.trust and"
-            " outcome: made (its namespace was made) or at_cap (refused, the trust had"
-            " made --max-agents)"
+            "First exchanges of an agent of a workload trust, by outcome: made (its"
+            " namespace was made) or at_cap (refused, the trust had made --max-agents)"
         ),
         unit="1",
     )
@@ -491,15 +504,13 @@ def record_process_refusal(code: str, *, transport: str, surface: str) -> None:
 
 
 @public_only
-def record_agent_provisioned(org: str, trust: str, *, outcome: str) -> None:
+def record_agent_provisioned(*, outcome: str) -> None:
     """One tick of `loom.auth.agents_provisioned`; `outcome` is made or at_cap.
     Never raises."""
     if _agents_provisioned is None:
         return
     try:
-        _agents_provisioned.add(
-            1, attributes={"loom.org": org, "loom.trust": trust, "outcome": outcome}
-        )
+        _agents_provisioned.add(1, attributes={"outcome": outcome})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -548,7 +559,6 @@ def record_search_quality(
 
         attrs = {
             "loom.operation": op_name,
-            "loom.namespace": _clamp_ns(namespace),
             "loom.transport": transport if transport in ("http", "mcp") else "other",
         }
 
@@ -668,7 +678,7 @@ def record_search_quality(
                 top_similarity=top_sim,
                 abstained=abstained,
                 abstain_code=code,
-                namespace=_clamp_ns(namespace),
+                namespace=_short_label(namespace),
             )
         except Exception:  # noqa: BLE001 — scores are additive; never fail a search
             pass
@@ -691,7 +701,7 @@ def record_search_quality(
                         query=query,
                         hits=hits,
                         org=org,
-                        namespace=_clamp_ns(namespace),
+                        namespace=_short_label(namespace),
                     )
         except Exception:  # noqa: BLE001 — judging is additive
             pass
@@ -717,9 +727,7 @@ def record_search_quality(
 
 
 @public_only
-def record_judged_relevance(
-    *, relevance: float, verdict: str, namespace: str, scheme: str = ""
-) -> None:
+def record_judged_relevance(*, relevance: float, verdict: str, scheme: str = "") -> None:
     """Record the independent judge's verdict for one sampled search.
 
     Called from the judge's background worker, not the request path. The verdict
@@ -734,11 +742,7 @@ def record_judged_relevance(
     reopen the cardinality hole the verdict label is careful about.
     """
     try:
-        # Namespace only, matching every other domain metric. `loom.org` would be
-        # a new label vector nobody else carries, and namespace is already the more
-        # specific of the two — the cardinality discipline in this module is worth
-        # more than the convenience.
-        attrs = {"loom.namespace": _clamp_ns(namespace)}
+        attrs: dict[str, str] = {}
         if scheme:
             attrs["scheme"] = scheme[:40]
         if _search_judged_relevance is not None:
@@ -929,7 +933,7 @@ def record_worker_pass(name: str, *, success: bool, duration_ms: float) -> None:
     exists (OTel off, CLI process without metrics). Never raises.
     """
     try:
-        attrs = {"worker": _clamp_ns(name)}
+        attrs = {"worker": _short_label(name)}
         if _worker_passes is not None:
             _worker_passes.add(
                 1, attributes={**attrs, "outcome": "success" if success else "failure"}
@@ -941,49 +945,55 @@ def record_worker_pass(name: str, *, success: bool, duration_ms: float) -> None:
 
 
 @public_only
-def record_memory_drop(*, namespace: str, stage: str, reason: str, n: int = 1) -> None:
+def record_memory_drop(*, stage: str, reason: str, n: int = 1) -> None:
     """Count `n` dropped items at `stage` for `reason` (both bounded enums)."""
     if _memory_drops is None:
         return
     try:
         _memory_drops.add(
             int(n),
-            attributes={
-                "loom.namespace": _clamp_ns(namespace),
-                "stage": str(stage)[:32],
-                "reason": str(reason)[:32],
-            },
+            attributes={"stage": str(stage)[:32], "reason": str(reason)[:32]},
         )
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
 
 @public_only
-def record_attribute_tagged(*, namespace: str, attribute: str) -> None:
+def record_attribute_tagged(*, attribute: str) -> None:
     """Count one attribute:<class> label written."""
     if _attribute_tagged is None:
         return
     try:
-        _attribute_tagged.add(
-            1, attributes={"loom.namespace": _clamp_ns(namespace), "attribute": str(attribute)[:32]}
-        )
+        _attribute_tagged.add(1, attributes={"attribute": str(attribute)[:32]})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
 
 @public_only
-def record_enumeration_shaped(*, namespace: str) -> None:
+def record_graph_support_reread(*, op: str) -> None:
+    """Count one hop or path frontier of `op` read a second time with every pair tested
+    for a live row (`server.memory.app.facts._supported_rows`)."""
+    if _graph_support_rereads is None:
+        return
+    try:
+        _graph_support_rereads.add(1, attributes={"loom.operation": str(op)[:64]})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_enumeration_shaped() -> None:
     """Count one enumeration-shaped memory.search query."""
     if _enumeration_shaped is None:
         return
     try:
-        _enumeration_shaped.add(1, attributes={"loom.namespace": _clamp_ns(namespace)})
+        _enumeration_shaped.add(1)
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
 
 @public_only
-def record_policy_decision(*, namespace: str, mode: str, decision: str, errored: bool) -> None:
+def record_policy_decision(*, mode: str, decision: str, errored: bool) -> None:
     """Count one history-policy gate decision (bounded labels)."""
     if _policy_decisions is None:
         return
@@ -991,7 +1001,6 @@ def record_policy_decision(*, namespace: str, mode: str, decision: str, errored:
         _policy_decisions.add(
             1,
             attributes={
-                "loom.namespace": _clamp_ns(namespace),
                 "mode": str(mode)[:16],
                 "decision": str(decision)[:16],
                 "errored": bool(errored),
@@ -1002,41 +1011,29 @@ def record_policy_decision(*, namespace: str, mode: str, decision: str, errored:
 
 
 @public_only
-def record_procedure_run(*, namespace: str, ok: bool) -> None:
+def record_procedure_run(*, ok: bool) -> None:
     """Count one reported procedure execution by outcome."""
     if _procedure_runs is None:
         return
     try:
-        _procedure_runs.add(
-            1,
-            attributes={
-                "loom.namespace": _clamp_ns(namespace),
-                "outcome": "ok" if ok else "fail",
-            },
-        )
+        _procedure_runs.add(1, attributes={"outcome": "ok" if ok else "fail"})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
 
 @public_only
-def record_procedure_evolve(*, namespace: str, result: str) -> None:
+def record_procedure_evolve(*, result: str) -> None:
     """Count one evolve call by result (changed / stable / template)."""
     if _procedure_evolve is None:
         return
     try:
-        _procedure_evolve.add(
-            1,
-            attributes={
-                "loom.namespace": _clamp_ns(namespace),
-                "result": str(result)[:16],
-            },
-        )
+        _procedure_evolve.add(1, attributes={"result": str(result)[:16]})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
 
 # `messages` on loom.memory.extraction_yield is the caller's batch size. As a
-# raw number it would multiply namespace x stage x histogram buckets by up to
+# raw number it would multiply stage x histogram buckets by up to
 # 1000 values; these ranges hold the label to six.
 MESSAGES_BUCKETS: tuple[tuple[int, str], ...] = (
     (0, "0"),
@@ -1058,7 +1055,6 @@ def messages_bucket(messages: int) -> str:
 @public_only
 def record_extraction_build(
     *,
-    namespace: str,
     tokens_in: int,
     tokens_out: int,
     written: int,
@@ -1073,7 +1069,7 @@ def record_extraction_build(
     if _memory_build_tokens is None and _memory_extraction_yield is None:
         return
     try:
-        attrs = {"loom.namespace": _clamp_ns(namespace), "stage": str(stage)[:32]}
+        attrs = {"stage": str(stage)[:32]}
         if _memory_build_tokens is not None:
             if tokens_in:
                 _memory_build_tokens.add(int(tokens_in), attributes={**attrs, "direction": "in"})
@@ -1182,17 +1178,11 @@ def record_paid_error(op_name: str) -> None:
 
 
 @public_only
-def record_memory_write(*, namespace: str, outcome: str) -> None:
+def record_memory_write(*, outcome: str) -> None:
     """Count a belief-revision outcome. `outcome` must be a bounded enum."""
     if _memory_writes is None:
         return
     try:
-        _memory_writes.add(
-            1,
-            attributes={
-                "loom.namespace": _clamp_ns(namespace),
-                "outcome": str(outcome)[:24],
-            },
-        )
+        _memory_writes.add(1, attributes={"outcome": str(outcome)[:24]})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass

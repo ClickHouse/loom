@@ -20,6 +20,7 @@ import time
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
@@ -263,13 +264,38 @@ async def test_a_batch_from_the_cursor_walks_no_dead_head_under_a_held_horizon(
         assert from_head[0] > batch.buffers + 100, (from_head, batch)
 
 
+# The worker's warning for a rescan the statement timeout (SQLSTATE 57014) cut.
+_RESCAN_CUT = "rescan of idempotency failed: PostgresUnavailableError status 503 sqlstate 57014"
+
+
+def _cut_walks_from_the_head(monkeypatch: pytest.MonkeyPatch, admin: Any, holder: Any) -> None:
+    """While `holder` holds the horizon, each `idempotency.sweep_expired` batch from the
+    head waits on a lock `admin` takes on the table until the statement timeout cuts it,
+    as it cuts a walk across a long dead head. How long that walk takes depends on the
+    machine, so the cut does not rest on one."""
+    from server.core import idempotency
+
+    real = idempotency.sweep_expired
+
+    async def sweep_expired(
+        limit: int, after: datetime | None = None
+    ) -> tuple[int, datetime | None]:
+        if after is not None or holder.is_closed():
+            return await real(limit, after)
+        async with admin.transaction():
+            await admin.execute("LOCK TABLE loom.idempotency IN SHARE MODE")
+            return await real(limit, after)
+
+    monkeypatch.setattr(idempotency, "sweep_expired", sweep_expired)
+
+
 async def test_a_rescan_cut_by_the_statement_timeout_is_noted_and_the_sweep_goes_on(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     async with _authority(monkeypatch, pg_statement_timeout_ms=100) as (dsn, admin):
-        await admin.execute(_KEYS, "x", "3 days", 1_000_000)
-        await admin.execute("VACUUM ANALYZE loom.idempotency")
+        await admin.execute(_KEYS, "x", "3 days", 1_000)
         holder = await _hold_horizon(dsn)
+        _cut_walks_from_the_head(monkeypatch, admin, holder)
         try:
             xid_at_hold = int(await admin.fetchval("SELECT txid_current()"))
             # As passes leave it: every row deleted behind the hold, the cursor at the
@@ -287,7 +313,8 @@ async def test_a_rescan_cut_by_the_statement_timeout_is_noted_and_the_sweep_goes
             stale["expired_keys"][2] = now - 3600  # a rescan is due
             run, ctx = await _pass(memory_worker, json.dumps(stale))
             assert run.rescans_failed == 1 and run.deleted["expired_keys"] == 10
-            assert ctx.failures[0][0] == "expired_keys rescan"
+            assert ctx.failures[0][:2] == ("expired_keys rescan", "PostgresUnavailableError")
+            assert caplog.text.count(_RESCAN_CUT) == 1
             rescan_age = time.time() - pg_pipeline._sweep_rescans["idempotency"][0]
             assert rescan_age >= 60
             # Within the interval the next pass does not rescan, and the rescan age grows.
@@ -303,12 +330,12 @@ async def test_a_rescan_cut_by_the_statement_timeout_is_noted_and_the_sweep_goes
             # interval passes.
             run, lost = await _pass(memory_worker, "")
             assert run.rescans_failed == 1 and json.loads(lost.cursor)["expired_keys"][0] is None
+            assert caplog.text.count(_RESCAN_CUT) == 2
             run, after = await _pass(memory_worker, lost.cursor)
             assert run.rescans_failed == 0 and run.deleted["expired_keys"] == 0
         finally:
             await holder.close()
-        # The hold ends: the next rescan completes (VACUUM clears the dead head).
-        await admin.execute("VACUUM loom.idempotency")
+        # The hold ends: the next rescan completes.
         recovered = json.loads(after.cursor)
         recovered["expired_keys"][2] = int(time.time()) - 3600
         run, done = await _pass(memory_worker, json.dumps(recovered))
@@ -322,7 +349,9 @@ async def test_concurrent_sweepers_delete_no_live_row_and_a_skipped_row_goes_at_
 ) -> None:
     import asyncpg
 
-    async with _authority(monkeypatch) as (dsn, admin):
+    # A connection per gathered pass: under a smaller pool cap the passes would queue and
+    # one could find the table already swept by the others.
+    async with _authority(monkeypatch, pg_pool_max_size=4) as (dsn, admin):
         await admin.execute(_KEYS, "x", "3 days", 20_000)
         await admin.execute(_KEYS, "live", "-1 day", 100)
         await admin.execute(

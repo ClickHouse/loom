@@ -200,15 +200,50 @@ def test_a_turn_answers_only_the_request_it_started_with() -> None:
         assert _ended(later, **outcome)["requested_at"] == later["requested_at"]
 
 
+def test_a_full_request_made_during_the_turn_waits_once_its_own_is_answered() -> None:
+    """Fails when a full request kept beside the one the turn started with (`full_again`)
+    is dropped at the turn's end, is stamped at or before the claim so the next turn
+    would not start with it, replaces the turn's own request while its listing goes on,
+    or outlives the turn as a key."""
+    claimed = NOW - timedelta(seconds=30)
+    own = {"requested_at": (claimed - timedelta(seconds=1)).isoformat(), "full": False}
+    for outcome in ({}, {"listing": "partial", "error": "timeout"}):
+        after = _ended({**own, "full_again": True}, **outcome)
+        assert (after["requested_at"], after["full"]) == (
+            NOW.isoformat(timespec="microseconds"),
+            True,
+        )
+        assert "full_again" not in after
+        assert not schedule.own_request(schedule.turn_state(after), claimed)
+    # Its listing goes on: both stay for the turn that completes it.
+    going_on = _ended({**own, "full_again": True}, listing="partial")
+    assert (going_on["requested_at"], going_on["full_again"]) == (own["requested_at"], True)
+    # A value that is not `true` is no request, and goes with the turn's own.
+    assert not {"requested_at", "full", "full_again"} & set(_ended({**own, "full_again": "yes"}))
+
+
+def test_a_count_of_absent_observations_is_read_for_its_own_turn_alone() -> None:
+    """Fails when the `absent` observations counted for one turn are read as carried by
+    another: a build without the share rule records a later turn's commit and leaves
+    the count and the turn it is of."""
+    counted = {"turn": "7.ws:abc", "absent_turn": "7.ws:abc", "absent_seen": 80}
+    assert schedule.turn_state(counted).absent_seen == 80
+    assert schedule.turn_state(counted | {"turn": "7.ws:def"}).absent_seen == 0
+
+
 def test_the_sync_block_shows_the_turn_without_its_cursor() -> None:
-    """Fails when a reader is shown the checkpoint or the turn's id, or the counts and
-    the copies the turn retired land under another name than the sync block's."""
+    """Fails when a reader is shown the checkpoint or the turn's id, the counts, the
+    copies the turn retired or the retirement it holds land under another name than the
+    sync block's, or the copies a held count was measured against are shown when
+    nothing is held."""
     detail = _ended(
         {
             "checkpoint": "cursor-1",
             "turn": "7.ws:abc",
             "counts": {"listed": 9, "uploaded": 4, "too_large": 1, "over_cap": 2, "failed": 0},
             "retired": 5,
+            "absent_held": 6,
+            "copies": 40,
         },
         listing="partial",
         error="rate_limited",
@@ -221,7 +256,11 @@ def test_the_sync_block_shows_the_turn_without_its_cursor() -> None:
         "reason": "rate_limited",
         "cut_reason": "rate_limited",
         "verified_at": "",
+        "verified_gap_seconds": INTERVAL,
         "copies_expired_at": "",
+        "last_full_at": "",
+        "absent_held": 6,
+        "copies": 40,
         "next_due_at": detail["not_before"],
         "documents_seen": 9,
         "changed": 4,
@@ -229,9 +268,13 @@ def test_the_sync_block_shows_the_turn_without_its_cursor() -> None:
         "unconverted": 3,
         "unconverted_reasons": {"too_large": 1, "over_cap": 2},
     }
-    waiting = _ended({}, listing="partial", error="access_revoked")
+    waiting = _ended({"copies": 40}, listing="partial", error="access_revoked")
     shown = schedule.shown(waiting, version=VERSION, interval=INTERVAL, now=NOW)
     assert (shown["next_due_at"], shown["removed"]) == ("", 0)
+    assert (shown["absent_held"], shown["copies"]) == (0, 0)
+    listed = _ended({}, listing="complete")
+    shown = schedule.shown(listed, version=VERSION, interval=INTERVAL, now=NOW)
+    assert shown["last_full_at"] == listed["last_full_at"] != ""
 
 
 @pytest.mark.parametrize(
@@ -319,3 +362,72 @@ def test_the_stamp_is_the_verified_time_or_the_creation() -> None:
     for never in (_state(), _state(verified_at="not a time"), _state(turn_ended_at=_iso(NOW))):
         assert schedule.verified_stamp(never, created_at=created) == created
         assert schedule.unverified_seconds(never, created_at=created, now=NOW) == 90 * 86_400
+
+
+def test_the_gap_is_kept_when_the_stamp_moves() -> None:
+    """Fails when two verified turns 7,200 s apart leave no gap or a wrong one, when a
+    first verified turn writes the key, or when a stamp ahead of the turn's end keeps a
+    negative gap."""
+    first = _ended({}, now=NOW - timedelta(seconds=7200))
+    assert "verified_gap_s" not in first
+    second = _ended(first)
+    assert second["verified_gap_s"] == 7200 and second["verified_at"] == _iso(NOW)
+    assert schedule.turn_state(second).verified_gap_s == 7200
+    ahead = _ended({"verified_at": _iso(NOW + timedelta(hours=1))})
+    assert ahead["verified_gap_s"] == 0
+    # A stamp that does not parse is no stamp: the turn writes no gap.
+    assert "verified_gap_s" not in _ended({"verified_at": "yesterday"})
+
+
+def test_a_turn_with_an_error_keeps_the_old_gap() -> None:
+    """Fails when a turn that ended with an error moves the verified stamp or the gap,
+    or when a turn drops a key of the stored state this build does not know."""
+    stamp = _iso(NOW - timedelta(hours=3))
+    before = {"verified_at": stamp, "verified_gap_s": 7200, "later_build_key": {"kept": 1}}
+    after = _ended(before, error="upstream_unavailable")
+    assert (after["verified_at"], after["verified_gap_s"]) == (stamp, 7200)
+    assert after["later_build_key"] == {"kept": 1}
+    assert _ended(before)["later_build_key"] == {"kept": 1}
+
+
+def test_the_gap_falls_back_to_the_schedule() -> None:
+    """Fails when a source with no stored gap is not judged by its schedule's interval,
+    or when a stored gap is not the one answered, by `gap_seconds` and in the sync block."""
+    assert schedule.gap_seconds(_state(), interval=FULL) == FULL
+    assert schedule.gap_seconds(_state(verified_gap_s=0), interval=INTERVAL) == INTERVAL
+    assert schedule.gap_seconds(_state(verified_gap_s=7200), interval=INTERVAL) == 7200
+    # A key of another type reads as unset.
+    assert schedule.gap_seconds(_state(verified_gap_s="7200"), interval=INTERVAL) == INTERVAL
+    at = {"version": VERSION, "now": NOW}
+    assert schedule.shown({}, interval=FULL, **at)["verified_gap_seconds"] == FULL
+    kept = schedule.shown({"verified_gap_s": 7200}, interval=FULL, **at)
+    assert kept["verified_gap_seconds"] == 7200
+
+
+def test_a_turn_that_goes_on_with_a_partial_listing_keeps_the_longer_gap() -> None:
+    """Fails when the short turn that goes on with a partial listing replaces the gap the
+    pass began with, so a source with one pass a week reads as verified every few
+    minutes; or when the first turn of the next pass does not replace it."""
+    week = 7 * 86_400
+    first = _ended({}, now=NOW - timedelta(seconds=week))
+    partial = _ended(first, listing="partial")
+    assert partial["verified_gap_s"] == week and partial["turn_partial"] is True
+    later = NOW + timedelta(minutes=5)
+    rest = _ended(partial, now=later, claimed_at=later)
+    assert rest["verified_gap_s"] == week and rest["turn_partial"] is False
+    # A partial listing that goes on over two more turns keeps it too.
+    still = _ended(partial, listing="partial", now=later, claimed_at=later)
+    assert still["verified_gap_s"] == week
+    # The next pass starts a day later: its own gap replaces the week.
+    day = later + timedelta(days=1)
+    assert _ended(rest, now=day, claimed_at=day)["verified_gap_s"] == 86_400
+
+
+def test_a_first_pass_of_two_turns_keeps_no_gap() -> None:
+    """Fails when the turn that goes on with a source's first, partial listing stores the
+    minutes between the two as its gap, so the source is not judged by its schedule."""
+    first = _ended({}, listing="partial", now=NOW - timedelta(minutes=5))
+    rest = _ended(first)
+    assert "verified_gap_s" not in rest
+    at = {"version": VERSION, "now": NOW}
+    assert schedule.shown(rest, interval=FULL, **at)["verified_gap_seconds"] == FULL

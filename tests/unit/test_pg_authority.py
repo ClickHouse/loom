@@ -11,6 +11,7 @@ import math
 import re
 import time
 import uuid
+import weakref
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -260,6 +261,32 @@ def test_a_set_gap_never_clears_a_change_to_one_of_its_peers() -> None:
         user_id="-",
     )
     assert not check([far])
+
+
+def test_a_moves_set_gap_clears_a_commit_to_the_key_it_renames() -> None:
+    """The destination write of a move stands for the row under the renamed key, so a
+    commit to that key inside the reach leaves its verdict standing; for any other
+    write the same row is a peer."""
+    from server.memory.app import conflicts
+
+    old = _row("old")
+    pg_admission.remember(identity_key(old), 1, [1.0, 0.0])
+
+    def gap_check() -> Any:
+        return pg_admission.set_gap_check(
+            memory_type="semantic",
+            memory_key="mine",
+            embedding=[1.0, 0.0],
+            reach=0.3,
+            peer_ids=set(),
+            user_id="-",
+        )
+
+    with conflicts.renaming("old"):
+        of_the_move = gap_check()
+    # The keys are read when the check is built.
+    assert of_the_move([old])
+    assert not gap_check()([old])
 
 
 def test_a_set_gap_for_a_named_user_ignores_another_users_unpinned_row() -> None:
@@ -2124,9 +2151,14 @@ def test_the_authoritys_erasure_step_leads_the_erasing_steps_and_runs_only_under
     assert set(PG_CENSUS) <= set(census_tables("namespace"))
     # Source worker rows name a sign-in owner, never an end user: namespace scope only.
     assert set(PG_CENSUS) - set(census_tables("user_id")) == PG_NAMESPACE_ONLY
+    # Under Postgres the copy is the authority, so only the pre-copy's step is left out.
+    for steps in (USER_STEPS, NAMESPACE_STEPS):
+        names = [name for name, _ in authority_steps(steps)]
+        assert names == [name for name, _ in steps if name != "authority_copy.forget"]
     monkeypatch.setattr(settings, "storage_authority", "clickhouse")
     for steps in (USER_STEPS, NAMESPACE_STEPS):
         names = [name for name, _ in authority_steps(steps)]
+        assert "authority_copy.forget" in names
         assert all(not name.startswith("pg_") for name in names)
         assert "memory.refusals.delivered" not in names
         assert "worker_credentials.revoke" not in names
@@ -2450,7 +2482,7 @@ async def test_a_namespace_named_like_a_policy_scope_is_refused(namespace: str) 
 
     row = {"org": "o", "namespace": namespace, "memory_key": "k", "memory_id": str(uuid.uuid4())}
     with pytest.raises(ValidationError):
-        await pg_memory.commit_versions([row], [{}])
+        await pg_memory.commit_versions([row], [{}], writer="human:test", rules={})
 
 
 def test_a_page_parked_under_clickhouse_carries_revision_without_chunk_identity() -> None:
@@ -2821,7 +2853,7 @@ async def test_a_commit_does_not_queue_for_its_refusal_locks_and_bounds_its_othe
         "version": 1,
     }
     with pytest.raises(_Stop):
-        await pg_memory.commit_versions([row], [{}])
+        await pg_memory.commit_versions([row], [{}], writer="human:test", rules={})
     try_lock = "SELECT pg_try_advisory_xact_lock_shared(hashtextextended($1, 0))"
     lock = "SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))"
     assert first == [
@@ -3481,6 +3513,105 @@ async def test_a_release_that_ran_past_its_bound_never_replaces_the_blocks_outco
         await pg.fetch("SELECT 1")
 
 
+class _OneHolderPool:
+    """asyncpg's pool around one holder, as far as a release goes: `Pool.release` returns
+    at once for a connection its holder already took back, else starts the holder's
+    release a loop turn later, and a free holder refuses a release. With `cut` the server
+    ends the session in that turn, so the driver's cleanup frees the holder first."""
+
+    def __init__(self, conn: _PgConn, *, cut: bool) -> None:
+        self.conn, self.cut = conn, cut
+        self.checked_out = False
+        self.releases = 0
+
+    async def acquire(self, **_: float) -> _PgConn:
+        self.checked_out = True
+        return self.conn
+
+    async def release(self, c: _PgConn, **_: float) -> None:
+        import asyncpg
+
+        self.releases += 1
+        if not self.checked_out:
+            return
+        await asyncio.sleep(0)
+        if self.cut:
+            self.checked_out = False
+        if not self.checked_out:
+            raise asyncpg.exceptions.InternalClientError(
+                "PoolConnectionHolder.release() called on a free connection holder"
+            )
+        self.checked_out = False
+
+
+def _one_holder_pool(
+    monkeypatch: pytest.MonkeyPatch, conn: _PgConn, *, cut: bool
+) -> _OneHolderPool:
+    pool = _OneHolderPool(conn, cut=cut)
+
+    async def _pool() -> _OneHolderPool:
+        return pool
+
+    monkeypatch.setattr(pg, "_pool_for_loop", _pool)
+    # The places of this test alone, whatever another test's loop still holds.
+    monkeypatch.setattr(pg, "_pool_places_by_loop", weakref.WeakKeyDictionary())
+    return pool
+
+
+async def _read(block: str) -> Any:
+    """One statement through `block`, a pooled read path."""
+    if block == "barrier":
+        return await pg_memory.barrier("acme", ["team"], 1, 0.0)
+    if block == "fetchval":
+        return await pg.fetchval("SELECT 1")
+    async with getattr(pg, block)() as conn:
+        return await conn.fetch("SELECT 1")
+
+
+_READ_BLOCKS = ["fetchval", "connection", "rolled_back", "transaction"]
+
+
+@pytest.mark.parametrize("block", ["barrier", *_READ_BLOCKS])
+@pytest.mark.asyncio
+async def test_a_session_cut_while_its_connection_is_released_answers_the_statements_503(
+    monkeypatch: pytest.MonkeyPatch, block: str
+) -> None:
+    """The server ends a session, its statement fails, and the driver takes the holder
+    back before the pool's release reaches it: the holder refuses that release. The
+    caller sees the statement's 503, never the refusal, and the pool's place is free
+    after the one release."""
+    import asyncpg
+
+    ended = asyncpg.exceptions.AdminShutdownError(
+        "terminating connection due to administrator command"
+    )
+    pool = _one_holder_pool(monkeypatch, _PgConn(fails=ended), cut=True)
+    if block == "connection":  # its caller maps the statement's error, which passes as it is
+        with pytest.raises(asyncpg.exceptions.AdminShutdownError):
+            await _read(block)
+    else:
+        with pytest.raises(pg.PostgresUnavailableError) as raised:
+            await _read(block)
+        assert raised.value.status_code == 503 and raised.value.__cause__ is ended
+    assert pool.releases == 1 and pg.pool_reading()["in_use"] == 0
+
+
+@pytest.mark.parametrize("cut", [False, True])
+@pytest.mark.parametrize("block", _READ_BLOCKS)
+@pytest.mark.asyncio
+async def test_a_served_statement_keeps_its_answer_whatever_its_release_finds(
+    monkeypatch: pytest.MonkeyPatch, block: str, cut: bool
+) -> None:
+    """A healthy release returns the connection once. A session cut after its statement
+    answered, as the connection is released, leaves the answer served: the rows were
+    read, or the commit acknowledged, before the cut, so a refusal would report a
+    committed write as not made."""
+    pool = _one_holder_pool(monkeypatch, _PgConn(), cut=cut)
+    assert await _read(block) in (1, [(1,)])
+    assert pool.releases == 1 and pool.checked_out is False
+    assert pg.pool_reading()["in_use"] == 0
+
+
 @pytest.mark.parametrize(
     ("error", "answer"),
     [(TimeoutError(), "PostgresUnavailableError"), (asyncio.CancelledError(), "CancelledError")],
@@ -3777,7 +3908,9 @@ async def test_a_verdict_linking_an_erased_memory_is_reached_again(
     }
     admission = pg_memory.Admission(gap_check=lambda rows: True)
     with pytest.raises(pg_memory.PeerErased):
-        await pg_memory.commit_versions([row], [{}], admission=admission)
+        await pg_memory.commit_versions(
+            [row], [{}], writer="human:test", rules={}, admission=admission
+        )
     assert asked == [[uuid.UUID(own)], [uuid.UUID(erased)]]
 
 
@@ -6728,9 +6861,13 @@ async def test_a_commit_owes_the_retirement_from_the_head_it_locks(
 
     monkeypatch.setattr(pg, "transaction", _transaction)
     high = {**row, "memory_type": "semantic", "sensitivity": "high"}
-    committed = await pg_memory.commit_versions([high], [{}], admission=admission)
+    committed = await pg_memory.commit_versions(
+        [high], [{}], writer="human:test", rules={}, admission=admission
+    )
     assert committed.targets[0] & pg_memory.OLD_VECTORS
-    committed = await pg_memory.commit_versions([{**high, "sensitivity": ""}], [{}])
+    committed = await pg_memory.commit_versions(
+        [{**high, "sensitivity": ""}], [{}], writer="human:test", rules={}
+    )
     assert not committed.targets[0] & pg_memory.OLD_VECTORS
 
 
@@ -8208,6 +8345,46 @@ async def test_absorb_rejoins_a_gap_row_only_for_a_write_it_could_be_a_peer_of(
 
     assert await peers("bob") == []
     assert await peers("-") == ["hers"]
+
+
+async def test_absorb_leaves_out_a_commit_to_the_key_a_move_renames(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A commit to the renamed key at distance 0 does not join the peers of the move's
+    destination write, which would merge into it; it joins those of any other write."""
+    from server.memory.app import conflicts
+
+    old = _row("old", value="Prefers aisle seats", run_id="-", valid_at=None)
+    pg_admission.remember(identity_key(old), 1, [1.0, 0.0])
+
+    async def gap(*_a: object) -> tuple[int, list[dict[str, object]]]:
+        return 7, [old]
+
+    async def measure(*_a: object) -> list[list[float] | None]:
+        return [[1.0, 0.0]]
+
+    monkeypatch.setattr(pg_admission, "_gap", gap)
+    monkeypatch.setattr(pg_admission, "_measure", measure)
+
+    async def peers() -> list[str]:
+        out = await pg_admission.absorb(
+            captured={},
+            moved={},
+            org="o",
+            namespace="n",
+            memory_type="semantic",
+            memory_key="mine",
+            embedding=[1.0, 0.0],
+            max_distance=0.3,
+            peers=[],
+            user_id="-",
+        )
+        assert out is not None
+        return [str(r["memory_key"]) for r in out[1]]
+
+    with conflicts.renaming("old"):
+        assert await peers() == []
+    assert await peers() == ["old"]
 
 
 def test_the_publisher_wait_timeout_outlasts_two_waits_under_the_default_settings() -> None:

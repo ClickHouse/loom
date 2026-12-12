@@ -15,10 +15,12 @@ def test_the_ops_that_retain_no_payload() -> None:
     from server.operations.registry import retains_no_payload
 
     # A worker subject's claim answers a bearer secret of one turn, and its upload
-    # carries a document's text; an instance transfer's parts carry whole orgs' rows; an
-    # org's create, and an update that reissues it, answer its owner claim, a secret.
+    # carries a document's text; a worker account's listing answers ids and titles of a
+    # private source; an instance transfer's parts carry whole orgs' rows; an org's
+    # create, and an update that reissues it, answer its owner claim, a secret.
     assert {op.name for op in ALL_OPERATIONS if op.retains_no_payload} == {
         KNOWLEDGE_SOURCE_LIVE,
+        "knowledge.source.worker_resources",
         "knowledge.source.worker.claim",
         "knowledge.source.worker.put",
         "instance.bundle.put_part",
@@ -516,7 +518,7 @@ async def test_a_non_string_tool_name_is_invalid_params_not_a_server_error(
     from server.transport import mcp
     from server.transport.mcp_config import INVALID_PARAMS, UNSUPPORTED_PROTOCOL_VERSION
 
-    auth = SimpleNamespace(org="test-org", subject="test-subject")
+    auth = SimpleNamespace(org="test-org", subject="test-subject", is_service_account=False)
     monkeypatch.setattr(mcp, "_verify_bearer", AsyncMock(return_value=auth))
     request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name}}
     ping = {"jsonrpc": "2.0", "id": 2, "method": "ping"}
@@ -590,10 +592,12 @@ def test_private_statuses_match_the_live_output_model() -> None:
 
     from server.core.operation_privacy import PRIVATE_STATUSES
     from server.knowledge.api.models_source_live import KnowledgeSourceLiveOutput
+    from server.knowledge.api.models_worker_setup import WorkerResourcesOutput
     from server.knowledge.domain.mcp_worker_source import WorkerFailure
 
-    annotation = KnowledgeSourceLiveOutput.model_fields["status"].annotation
-    assert set(get_args(annotation)) == PRIVATE_STATUSES
+    for model in (KnowledgeSourceLiveOutput, WorkerResourcesOutput):
+        annotation = model.model_fields["status"].annotation
+        assert set(get_args(annotation)) == PRIVATE_STATUSES, model
     assert PRIVATE_STATUSES == {"ok", *get_args(WorkerFailure)}
 
 

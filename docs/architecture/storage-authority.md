@@ -251,6 +251,22 @@ statement reads the counter row, and no ClickHouse read of the totals follows it
 `memory.list`, `memory.outcome` and a merge's read of the row it absorbs into raise the
 row's counters to the totals (`usage_counters.raised`) and do not lag.
 
+A totals row a ClickHouse replica shows later than `usage_fold_visibility_lag_seconds`
+after its stamp is behind the fold's watermark when it appears
+([usage counters in ClickHouse](clickhouse.md)). The `usage_reconcile` worker, which runs
+under the Postgres authority only, raises such rows. Once a
+`usage_reconcile_interval_seconds` (a day) it walks `loom.memory_usage_totals` one key
+slice of one org a step and checks the memories whose newest totals row was stamped in a
+window that ends at the fold's saved cursor: a row past that cursor is still the fold's to
+read. The window starts one interval before the previous walk's start or the end of its
+window, whichever is earlier, so a row that appeared up to one interval late is checked by
+one walk or the next, however long a walk takes. The walk sends each chunk to
+`fold_usage`, which reads a memory's head only when its counter row is short, and `raised`
+in its pass outcome counts the rows written. A non-zero `raised` means rows appeared later
+than the lag, or an org returned to work within the window after the fold passed its rows
+while it was refused. A row that appeared more than an interval late, or whose org stayed
+refused longer than the window, is raised by its memory's next usage event.
+
 A read that serves a head's counters or builds a revision from a head takes the greater of
 each counter and the head's own: it reads the counter row beside the stored row, which
 Postgres sends unchanged, and takes the greater in Python (`pg_memory._counted`). A read
@@ -432,10 +448,19 @@ sequenceDiagram
    (`conflicts.peer_rows`: the writer's peers in `_writer_scope`, its user's rows when it
    names one, and every pinned one)
    and passes them to `check_on_commit`, so a later round can add to them.
-4. **Commit.** A commit whose rows would serve content first reads the namespace's
-   required regression suites from ClickHouse, before the transaction and with no lock
-   held ([a required suite](regression-suites.md#every-write-of-a-memory-row)); a commit
-   of tombstones, rejections or proposals reads nothing. Then one transaction
+4. **Commit.** A commit by a writer who is not a person whose rows the whole namespace
+   would be served first takes the organisation's policy generations
+   (`pg_memory.policy_generations`, unless the write's admission already holds them),
+   then reads the namespace's review rule from ClickHouse
+   ([the review rule](security.md#the-review-rule)), before the transaction and with no
+   lock held. The transaction holds those generations (`check_policy`): a rule changed
+   after the read moves one. A write whose admission captured them (`memory.set`) starts
+   over from its guards; a commit that took them itself answers 503
+   `ADMISSION_CONTENDED` for its caller to send again. A commit whose rows would serve
+   content then reads the namespace's required regression suites from ClickHouse, also
+   before the transaction
+   ([a required suite](regression-suites.md#every-write-of-a-memory-row)); a commit
+   of tombstones, rejections or proposals reads neither. Then one transaction
    (`pg_memory.commit_versions`), locks taken in one order
    (the organizations' refusal locks, then the namespaces' and the users', sorted;
    shared, except a forget's user scope, which it takes exclusively; then the policy
@@ -484,7 +509,9 @@ sequenceDiagram
      151](rolling-upgrades.md#the-rules)). A key with no head has no row to lock, and its
      writers are ordered by the namespace's generation row lock taken above;
    - the rows are admitted over the locked heads (`admission.admit`): the
-     pending-content permit, then the required suite's answer read before the
+     pending-content permit, then the namespace's review rule read before the
+     transaction, which refuses new shared content from a writer who is not a person
+     with 403 `AUTH_INSUFFICIENT`, then the required suite's answer read before the
      transaction, which refuses new served content under a covered key with 409
      `CHECKS_REQUIRED` and nothing committed;
    - the heads are upserted, the revisions and their deliveries inserted, and the
@@ -576,8 +603,8 @@ sends at most that many inserts a second into each table. An insert makes a part
 each partition its rows span, so the memory tables get from writes 4 parts a second for
 each serving process (every web worker of every replica, and the workers' process) and
 month of `created_at` written, at the default, whatever the write rate; a flush's
-retirement of old vectors (`OLD_VECTORS`) and a refused flush sent again commit by
-commit add their own.
+retirement of old vectors (`OLD_VECTORS`), its second send of documents refused over a
+moved head, and a refused flush sent again commit by commit add their own.
 
 Measured, for merges alone: merges kept up with the parts per-process flushes make in
 two-minute bursts, up to about five busy processes' worth. One leased publisher loop per
@@ -610,6 +637,16 @@ one would land live above. The flush ends its writer's lease on such a delivery 
 delivery worker, or a search waiting at its barrier, builds the document from the head
 or settles it without waiting out the lease. A flush that got no answer ends no lease:
 an insert of it may still be running.
+
+The flush reads the heads before it sends, and the send admits a document only while the
+head it finds under its lock has the document's content and status. A document the send
+refuses, because its head moved between the read and the send (a conflict mark changes
+the status), has its head read once more, durably. Onto a copy as above the flush sends
+the document a second time; any other head, a second refusal or a read that fails sends
+nothing more, and the delivery is handed over. A second send that fails holds back only
+the commits whose document it carried: what the first send landed is cleared, a commit
+of a send ClickHouse refused is handed over, and one of a send that got no answer keeps
+its lease. A flush with no document refused makes neither that read nor that send.
 
 A send treats any error after it passed its refusal fences (a timeout, a late start, a
 ClickHouse refusal, even a refusal known to precede the send) as one that may have started
@@ -743,9 +780,10 @@ that links the written row to a memory an erasure removed (its canonical, a conf
 is refused at commit and reached again on peers read anew, whatever the gap:
 
 - a row that cannot be a peer is ruled out: another memory type, the writer's own key
-  (rechecked under its head lock), a vector farther than the check reaches, and for
-  `memory.set` also a row not live or not active, or outside the writer's scope
-  (`_writer_scope`) and not pinned (`memory.bulk_set` judges such a row by its vector too);
+  (rechecked under its head lock), the key a `memory.move` renames, a vector farther
+  than the check reaches, and for `memory.set` also a row not live or not active, or
+  outside the writer's scope (`_writer_scope`) and not pinned (`memory.bulk_set` judges
+  such a row by its vector too);
 - vectors are measured on this process's copy of the vectors it committed, and only a
   row clearly out of reach (by a margin over ClickHouse's lower stored precision) is
   ruled out that way;
@@ -1436,8 +1474,11 @@ restatement of the same value is a copy too) or its live head is reached: they a
 scrubbed with it (`redaction_lineage`), and a restore of a key so deleted answers
 `redacted: true` and writes nothing. Text written anew later is reached by redacting
 that later version. The named version takes the latest redaction's time and reason; a
-copy keeps its first. A retry names every copy again, so it reaches a store a failed
-call left, and `memory.redacted` is announced again for each. The copy writers (a lock,
+copy keeps its first, unless it is redacted and still stores a rejection reason: that
+copy is scrubbed again and takes the latest
+([rolling upgrades](rolling-upgrades.md#the-rules)). A retry names every copy again, so
+it reaches a store a failed call left, and `memory.redacted` is announced again for
+each. The copy writers (a lock,
 a touch, an unpin, a verify, a move, an expiry, a delete's tombstone, a status mark, a
 supersession, a cascade tombstone, a label or demote by `memory.apply`, a proposal's
 decision, an entity or crystallize tag, a restore) are built from the head the authority
@@ -1662,9 +1703,23 @@ cited source's revision, version and text size, without the text, from the newer
 head and the latest `loom.documents` row; its second is `get_many_by_uris` for the
 documents it compares. A quote is therefore checked against a commit ClickHouse does not
 have yet, and a document whose delete is committed answers `missing` before the delete
-is published. That is four statements for each namespace a call reads, two in each
-place, and the second read deletes a head ClickHouse no longer backs, as it does for
-every caller.
+is published.
+
+Neither ClickHouse read uses sequential consistency: every write that made a document
+live committed its head, and the head answers for the caller's own write. A source with
+no head (a commit taken back, an erasure, a head the read deleted, a document written
+before the namespace had heads, a key Postgres cannot store) can only have moved toward
+deleted, absent or an earlier row. So when a read finds such a source live, it reads
+that source again with sequential consistency; the text read does so in the statement
+that already confirms a head ClickHouse does not show.
+
+A namespace costs at most four ClickHouse statements and two Postgres reads, plus one
+head delete for each head that confirmation does not find. A request costs at most 16
+ClickHouse statements, 8 of them sequential.
+
+A source with no head that a lagging replica shows deleted or absent is not read again
+and answers `missing`, even when it has an earlier live row: `missing` grants nothing,
+and the window is that replica's lag.
 
 `knowledge.inspect`'s document sections (the totals by format and scheme, the chunks,
 the listed documents) read ClickHouse, so they can miss a commit it does not have yet.

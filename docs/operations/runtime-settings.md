@@ -83,6 +83,29 @@ masked in a listing (above) matches as `--expect` (the dashboard sends it). Of a
 setting, only a value the process started with (from the environment, the dotenv file or
 the settings file) shows masked, since no override holds an `@` after a URL's `//`.
 
+A change can answer `warnings`: what the stored value means for sources already there. A
+warning never refuses or fails the change. A copy bound of assigned document sources
+(`knowledge_source_worker_copy_withhold_seconds`,
+`knowledge_source_worker_copy_max_age_seconds`) set below the time between a source's
+turns names up to 20 such sources and counts the rest, and
+`knowledge_source_sync_full_interval_seconds` set at or above a bound says so
+([what each warning means](../architecture/document-sources.md#copies-of-a-connection-nobody-verified)).
+`loom settings set` and `reset` print each warning after their own line, with the command
+that takes the change back:
+
+```text
+✓ set: knowledge_source_worker_copy_withhold_seconds = 3600 (override)
+! knowledge_source_worker_copy_withhold_seconds is now shorter than the time between turns of 1 source(s):
+acme/fleet-scout/notes: turns 7200 s apart
+Copies are withheld from the next request on.
+Undo: loom settings reset knowledge_source_worker_copy_withhold_seconds
+```
+
+The undo is a `set` of the value before when that was an override, and a `reset`
+otherwise. The dashboard shows the same warning under the setting's row with an **Undo**
+button, and `POST /v1/admin/settings.set` answers it in `warnings` with `previous` and
+`previous_source`.
+
 ## See and undo past changes
 
 ```bash

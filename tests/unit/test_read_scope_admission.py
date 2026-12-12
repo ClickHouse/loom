@@ -631,9 +631,14 @@ async def test_the_review_badge_counts_are_cached_per_scope() -> None:
         seen.append(scope)
         return (7, 2) if scope is WHOLE_NAMESPACE else (1, 0)
 
+    # Without `backlog` the count reads no split.
     repo = SimpleNamespace(count_review=count_review)
-    assert await conflicts_ops._review_counts_cached(repo, "o", "n", WHOLE_NAMESPACE) == (7, 2)
-    assert await conflicts_ops._review_counts_cached(repo, "o", "n", U1) == (1, 0)
+    assert await conflicts_ops._review_counts_cached(repo, "o", "n", WHOLE_NAMESPACE) == (
+        7,
+        2,
+        None,
+    )
+    assert await conflicts_ops._review_counts_cached(repo, "o", "n", U1) == (1, 0, None)
     assert seen == [WHOLE_NAMESPACE, U1]
     conflicts_ops.reset_conflicts_count_cache()
 

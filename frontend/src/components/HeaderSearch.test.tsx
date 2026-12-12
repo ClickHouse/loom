@@ -274,6 +274,42 @@ describe("HeaderSearch", () => {
     expect(first).toBeInTheDocument();
   });
 
+  // Fails when the header search drops the dispute object on the way to the label, or
+  // puts a control inside the option.
+  it("renders the chip from the hit's guidance", async () => {
+    const use_guidance = {
+      next_step: "clarify_dispute",
+      reasons: ["dispute_unresolved"],
+      dispute: "unresolved",
+      definition_dispute: {
+        state: "suspected",
+        names: ["active user"],
+        applies_to: {},
+        others: [
+          {
+            memory_key: "definition/active-user-finance",
+            memory_id: "m-2",
+            content_sha256: "b".repeat(64),
+            actor: "human:dana@example.com",
+            term: "Active User",
+            applies_to: {},
+            body: "Signed in during the last 90 days.",
+          },
+        ],
+        incomplete: false,
+      },
+    };
+    catalog.hits = [{ ...written, memory_key: "definition/active-user", content_excerpt: "30 days", use_guidance }];
+    const user = userEvent.setup();
+    render(<HeaderSearch />);
+    await user.type(screen.getByRole("combobox", { name: "Search Loom" }), "active");
+    await screen.findByRole("group", { name: "Best matches" });
+    const [first] = screen.getAllByRole("option");
+    expect(within(first).getByText("Disputed")).toBeInTheDocument();
+    expect(within(first).queryByRole("button")).toBeNull();
+    expect(first).not.toHaveTextContent("Signed in during the last 90 days.");
+  });
+
   it("names each best match's agent, so two agents' rows of one key tell apart", async () => {
     const user = userEvent.setup();
     render(<HeaderSearch />);

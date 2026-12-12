@@ -48,6 +48,13 @@ REPOSITORY_MEMORY_TAGS = (
     "omit that tag for unrelated facts."
 )
 
+# What a namespace's review rule makes of a write, on every listing's write tool: the
+# writer's next recall does not return what it stored.
+REVIEW_RULE_WRITES = (
+    "Where a namespace requires independent review, a service account's write is "
+    "stored as a proposal and is not recalled until an admin accepts it."
+)
+
 
 TOOL_DESCRIPTIONS: dict[str, str] = {
     "memory.set": (
@@ -76,7 +83,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "deadline, a temporary state ('on call this week'), a rotating value: "
         "pass `ttl_seconds` AND `on_expire` (tombstone | demote | anonymize) "
         "in the SAME call — the expiry sweep applies it. Without "
-        "`on_expire` the row stops being current."
+        "`on_expire` the row stops being current. " + REVIEW_RULE_WRITES
     ),
     "memory.aggregate": (
         "Run a SQL aggregation over typed memory records (count, sum, "
@@ -587,7 +594,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "path from the repository's root). Rows tagged `constraint` "
         "come first, then pinned, then by confidence; `rendered` is a "
         "prompt-ready block: decisions and constraints whole, the other rows "
-        "cut at token_budget. The Claude Code plugin calls "
+        "cut at token_budget. `include_taken_up=true` adds the rules of the "
+        "namespaces you took up, each line naming its namespace. "
+        "The Claude Code plugin calls "
         "this from its PreToolUse hook on Edit/Write and injects `rendered` as "
         "additional context; call it yourself before changing a file you have "
         "not touched this session."
@@ -1229,6 +1238,18 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Use stored document search for indexed copies. Send it alone, not in a "
         "JSON-RPC batch."
     ),
+    "knowledge.source.worker_capabilities": (
+        "Say what the server behind your own account on an approved source worker "
+        "supports, in a protected session: listing, search, revisions, change notices, and "
+        "what no such server gives (a complete listing, removal evidence, per-document "
+        "permissions). Reads what the server advertises; runs no tool and stores nothing."
+    ),
+    "knowledge.source.worker_resources": (
+        "List or search the resources of your own account on an approved source worker, in "
+        "a protected session: ids and titles only. Nothing is imported or stored; a worker "
+        "source is registered from the ids you choose (knowledge.source.worker_preview). "
+        "Send it alone, not in a JSON-RPC batch."
+    ),
     "knowledge.get": (
         "WHAT: Fetch one whole document by `source_uri` (the latest version; "
         "`include_superseded=true` reads a soft-deleted one).\n"
@@ -1428,7 +1449,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "in `conflict_with` records that two definitions of one name both "
         "apply, on their content hashes (`approved_sha256`, "
         "`peer_approved_sha256`) and a `reason`, and changes no memory; "
-        "`confirm` records the same way that the two disagree."
+        "`confirm` records the same way that the two disagree. Where the namespace "
+        "requires independent review, a person settles a conflict between shared rows."
     ),
     "conflicts.allowlist_list": (
         "List (memory_key, memory_key) pairs marked as known-non-"
@@ -1733,7 +1755,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "code.context_pack": (
         "Briefing at the START of a task, instead of exploring file by file. "
-        "`task` (the change about to be made, e.g. 'add a new tracker op'): "
+        "`task` (a change to make, e.g. 'add a new tracker op', or a whole issue): "
         "where it lives, the files such a change also touches, merged PRs "
         "that made one, related tests. `pr_number`: a merged PR's precomputed "
         "pack (files, callers, tests). Neither: a repo orientation map."
@@ -2076,7 +2098,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Save a new revision of the namespace's guide after you change one of its "
         "conventions: the whole text, a `note`, and `expected_revision` = the revision "
         "you read. `conflict: true` returns the current guide to merge into and resend. "
-        "Audited by revision and hash, not text."
+        "Audited by revision and hash, not text. Where the namespace requires "
+        "independent review, a person saves the guide: a service account's save is "
+        "refused."
     ),
     "namespace.guide_history": (
         "The guide's revisions, newest first, with summary, note, writer and length."
@@ -2094,12 +2118,13 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "its documents, read-only: extraction rules for the shapes the audit found, "
         "categories for much-used tags, a guide naming the key layout, the chunk size and "
         "stride (a sample of the documents cut again at the current and proposed values, "
-        "in `chunking` and each draft's `preview`) and an extractor route per format that "
-        "failed or lost structure. Each proposal has its real target, current and "
-        "proposed value, supporting rows (key, version, content_sha256) and a count of the "
-        "rows it must keep working for, the agents it affects and the write that would "
-        "apply it with its guard. Nothing is applied; show a proposal to the person to "
-        "approve, never apply it yourself."
+        "in `chunking` and each draft's `preview`), an extractor route per format that "
+        "failed or lost structure, relation verbs for the ontology and, with "
+        "`draft_entity_types` (one model call, admin only), entity types. Each proposal "
+        "has its real target, current and proposed value, supporting rows (key, version, "
+        "content_sha256) and a count of the rows it must keep working for, the agents it "
+        "affects and the write that would apply it with its guard. Nothing is applied; "
+        "show a proposal to the person to approve, never apply it yourself."
     ),
     "namespace.tune_apply": (
         "Apply drafts of the guide and the categories from namespace.tune that a person "
@@ -2139,18 +2164,25 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "namespace.worklist": (
         "What waits for a person's decision in a namespace, read-only, by kind, in a fixed "
-        "order: conflicts, disputed definitions, open problem reports (listed to an admin), "
-        "rows whose verification went stale, reviews that need a person, proposals, then "
-        "skill drafts. A kind gives its total, why its "
+        "order: conflicts, disputed definitions, facts whose cited document changed or is "
+        "gone, open problem reports (listed to an admin), rows whose verification went "
+        "stale, reviews that need a person, proposals, the curator's drafted answers (to "
+        "an admin), skill drafts, then corrections that stopped or whose plan waits (a "
+        "writer's own; all to an admin). A kind gives its total, why its "
         "rows wait, and the op and role that settle them (`settle_op`, `settle_role`). "
         "`kinds` names the kinds to list (omitted: "
         "all; `[]`: totals only). `items` are memory rows, each kind's most served key "
         "first, with who verified the row and its served reads over `window_days`, never its "
-        "value; `entries` are waiting things that are not memory rows: a review names the "
-        "item under stewardship and its state, a report its id (`ref`), kind and state. "
-        "`not_listed` names a kind that was not read, "
+        "value; for changed evidence an item's `state` says whether the cited document "
+        "changed (`source_changed`) or is gone (`source_gone`); `entries` are waiting "
+        "things that are not memory rows: a review names the item under stewardship and its "
+        "state, a report its id (`ref`), kind and state, a correction its id (`ref`) and "
+        "state. `not_listed` names a kind that was not read, "
         "by role or by a failed read, with no total. `served_recorded: false`: the namespace "
-        "recorded no served read, so the order is by last write."
+        "recorded no served read, so the order is by last write. "
+        "An item names its steward and who should act, and the runs its key was served to: "
+        "`runs`, and `grades` over the `runs_readable` of the newest examined. A null run "
+        "number was not recorded; it is not 0."
     ),
     "namespace.findings_history": (
         "A namespace's stored finding counts by day, newest first, read-only: what the "
@@ -2159,7 +2191,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "`codes` lists each `<source>.<code>` key once with its meaning. A day holds its "
         "`counts` above zero, the keys that `rose` against the previous stored day, those "
         "whose `rule_changed`, and those `not_run`. A day with no stored row is absent, "
-        "never zero. `not_shown` names worklist kinds above the caller's role. "
+        "never zero. `not_shown` names worklist kinds whose count the caller is not shown. "
         "`scheduled: false`: no count is stored from now on."
     ),
     "namespace.summary": (
@@ -2393,7 +2425,10 @@ ATOMIC_TOOL_DESCRIPTIONS: dict[str, str] = {
         "hold changed. " + revision_policy("memory.set") + "\n"
         "WHEN NOT: Task-local state — put that in working_memory.set.\n"
         "ARGS: memory_key, value (plain text or JSON — never base64; stored "
-        "verbatim); memory_type (semantic|procedural|preference). " + REPOSITORY_MEMORY_TAGS
+        "verbatim); memory_type (semantic|procedural|preference). "
+        + REPOSITORY_MEMORY_TAGS
+        + " "
+        + REVIEW_RULE_WRITES
     ),
     "memory.get": (
         "WHAT: READ one memory by its exact memory_key.\n"
@@ -2558,20 +2593,27 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
     # kind's count.
     "namespace.worklist": (
         "What waits for a person's decision in a namespace, read-only, by kind, in a fixed "
-        "order: conflicts, disputed definitions, open problem reports (listed to an admin), "
-        "rows whose verification went stale, reviews that need a person, proposals, then "
-        "skill drafts. A call lists one kind at most: "
+        "order: conflicts, disputed definitions, facts whose cited document changed or is "
+        "gone, open problem reports (listed to an admin), rows whose verification went "
+        "stale, reviews that need a person, proposals, the curator's drafted answers (to "
+        "an admin), skill drafts, then corrections that stopped or whose plan waits (a "
+        "writer's own; all to an admin). A call lists one kind at most: "
         "with no `kinds` it returns each "
         "kind's `total`, why it waits and the role that settles it (`settle_role`), and no "
         "rows; `kinds` set to one kind's name adds at most five of its rows. A kind is "
         "listed whole only when its `truncated` is false. `items` are memory rows, the most "
         "served key first: the row, who verified it and its key's served reads over "
-        "`window_days`, never its value. `entries` are waiting things that are not memory "
-        "rows: a review names the item under stewardship and its state, a report its id "
-        "(`ref`), kind and state. `not_listed` names "
+        "`window_days`, never its value; for changed evidence an item's `state` says "
+        "whether the cited document changed or is gone. "
+        "`entries` are waiting things that are not memory rows: a review names the "
+        "item under stewardship and its state, a report its id "
+        "(`ref`), kind and state, a correction its id (`ref`) and state. `not_listed` names "
         "a kind that was not read, by role or by a failed read; it has no total. "
         "`served_recorded: false`: the namespace recorded no served read, so the order is "
-        "by last write; it does not say that nothing was read."
+        "by last write; it does not say that nothing was read. "
+        "An item names its steward and who should act, and the runs its key was served to: "
+        "`runs`, and `grades` over the `runs_readable` of the newest examined. A null run "
+        "number was not recorded; it is not 0."
     ),
     "namespace.guide_get": (
         "The namespace's guide: Markdown its writers keep on what it holds, its key layout "
@@ -2628,7 +2670,9 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
         "nearest passage, not an answer: when no hit states the fact, say it is not in the "
         'documents. For the newest documents that mention a word, send `order: "recent"` '
         'with `search_mode: "lexical"`: one hit per document, newest first, unscored; '
-        "send the answer's `next_cursor` back as `cursor` for the next page. "
+        "send the answer's `next_cursor` back as `cursor` for the next page. For an exact "
+        "string (an error code, an id, a quoted line) send it as `contains`; to require "
+        'every word of the query send `match: "all"`. '
         "Memories are searched with memory.search."
     ),
     "knowledge.list": (

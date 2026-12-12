@@ -1,12 +1,13 @@
 """`loom serve` (boot the control plane under uvicorn), `loom lite` (the same on
 embedded chDB) and `loom migrate` (apply schema migrations through
-`server.core.schema.migrate`).
+`server.core.schema.migrate`, under the provider fence).
 """
 
 from __future__ import annotations
 
 import argparse
 import os
+from collections.abc import Callable
 from typing import Any
 
 
@@ -50,8 +51,15 @@ def _cmd_serve(args: argparse.Namespace) -> int:
 
 
 def _cmd_lite(args: argparse.Namespace) -> int:
+    import sys
+
     from server.cli import lite
 
+    if args.restore_cleanup:
+        return lite.restore_cleanup(args)
+    if args.apply:
+        print("loom lite: --apply goes with --restore-cleanup", file=sys.stderr)
+        return 2
     return lite.run(args)
 
 
@@ -74,6 +82,12 @@ def _add_migrate_flags(p_migrate: argparse.ArgumentParser) -> None:
     p_migrate.add_argument(
         "--migrations-dir", default=None, help="Directory containing NNN_*.sql files"
     )
+    p_migrate.add_argument(
+        "--discard-failed-model-change",
+        action="store_true",
+        help="Apply the files beside a model change that failed before publication, "
+        "then discard it",
+    )
 
 
 def _migrate_argv(args: argparse.Namespace) -> list[str]:
@@ -88,9 +102,39 @@ def _migrate_argv(args: argparse.Namespace) -> list[str]:
 
 
 def _cmd_migrate(args: argparse.Namespace) -> int:
-    from server.core.schema.migrate import main as migrate_main
+    """Pending files apply under the provider fence (`run_fenced_migrations`)."""
 
-    return migrate_main(_migrate_argv(args))
+    from server.cli._ch import run_fenced_migrations
+    from server.core.schema.migrate import main as migrate_main
+    from server.settings import settings
+
+    if args.discard_failed_model_change and (
+        args.status or args.dry_run or args.target is not None or args.migrations_dir
+    ):
+        import sys
+
+        # A preview changes nothing, and the discard follows every file of this build.
+        print(
+            "  ✗ --discard-failed-model-change applies every pending file, then discards: "
+            "it goes without --status, --dry-run, --target and --migrations-dir",
+            file=sys.stderr,
+        )
+        return 2
+    fenced: list[bool] = []
+
+    def fence(apply: Callable[[], int]) -> int:
+        fenced.append(True)
+        return run_fenced_migrations(
+            apply,
+            wait_s=settings.boot_migrate_lease_wait_s,
+            discard_failed=args.discard_failed_model_change,
+        )
+
+    rc = migrate_main(_migrate_argv(args), fence=fence)
+    if rc == 0 and args.discard_failed_model_change and not fenced:
+        # No file was pending: the flag still discards (a rerun after a cut-short discard).
+        return fence(lambda: 0)
+    return rc
 
 
 def _add_serve_and_migrate_parsers(sub: Any) -> None:
@@ -125,6 +169,17 @@ def _add_serve_and_migrate_parsers(sub: Any) -> None:
     )
     p_lite.add_argument(
         "--open", action="store_true", help="Open the dashboard in a browser once it is up"
+    )
+    p_lite.add_argument(
+        "--restore-cleanup",
+        action="store_true",
+        help="With Lite stopped, after restoring its data directory from a backup: apply "
+        "this release's migrations, then run `loom restore-cleanup` on it under Lite's "
+        "settings and key. The cleanup is a dry run unless --apply, and the migrations "
+        "apply either way; serves nothing",
+    )
+    p_lite.add_argument(
+        "--apply", action="store_true", help="With --restore-cleanup: apply the cleanup"
     )
     p_lite.set_defaults(func=_cmd_lite)
 

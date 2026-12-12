@@ -44,6 +44,8 @@ _MCP_HIDDEN_OPS: frozenset[str] = frozenset(
         "memory.dedup_collapse",
         "memory.outcome",
         "memory.touch",
+        # Bulk conflict decisions are an administrator UI workflow and stay HTTP-only.
+        "conflicts.bulk_accept",
         # Admin-only lifecycle ops: loosening a lock and forcing an expiry
         # pass are operator actions, not agent ones.
         "memory.unlock",
@@ -435,6 +437,10 @@ ASSISTANT_FORCED_ARGS: dict[str, dict[str, object]] = {
     # the built-in chat's default bound on one tool result
     # (`assistant_max_tool_result_chars`, 20,000) and still say how many wait.
     "namespace.worklist": {"limit": 5},
+    # No ontology drafts: five of them citing five rows each nearly fill that bound, and a
+    # person accepts or rejects them on the tune card, which calls namespace.tune itself.
+    # No chat turn waits on the entity-type model call either.
+    "namespace.tune": {"max_ontology_proposals": 0, "draft_entity_types": False},
 }
 
 # Per op, the list arguments an assistant call bounds, with the most values each takes:

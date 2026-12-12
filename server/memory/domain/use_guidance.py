@@ -39,6 +39,8 @@ Reason = Literal[
     "code_unchanged",
     "freshness_unknown",
     "dispute_unknown",
+    # The row was put forward and never decided (`memory_stage`): served, never as a rule.
+    "stage_undecided",
 ]
 Review = Literal["human", "process", "stale", "none", "unknown"]
 Source = Literal["asserted", "extracted", "observed", "derived", "imported", "external", "unknown"]
@@ -76,8 +78,9 @@ class OtherClaim(BaseModel):
     actor: str  # the writer of the claim's head
     term: str  # as written
     applies_to: dict[str, str]
-    # The definition's `body`, cut at `OTHER_BODY_CHARS`; null when it is not a string
-    # or the response already carries `RESPONSE_BODIES` bodies.
+    # The definition's `body`, cut at `OTHER_BODY_CHARS`; null when it is not a string,
+    # when the response already carries `RESPONSE_BODIES` bodies, or when the search
+    # keeps reviewed rows only and no person other than the writer attested the text.
     body: str | None
 
 
@@ -88,8 +91,8 @@ class DefinitionDisputeDetail(BaseModel):
     names: list[str]  # folded, sorted, the first `DISPUTE_NAMES`
     applies_to: dict[str, str]  # the scope the served definition declares
     others: list[OtherClaim]  # by key, the first `OTHER_CLAIMS`
-    # A claim or a body was left out or cut, or the namespace's definitions were not all
-    # compared.
+    # A claim or a body was left out or cut, the namespace's definitions were not all
+    # compared, or a definition changed during the read.
     incomplete: bool
 
 
@@ -144,8 +147,10 @@ def guidance_for_row(
     source_state: str = "unknown",
     procedure_status: str = "not_applicable",
     dispute: str = "unknown",
+    stage: str = "",
 ) -> UseGuidance:
-    """Project facts selected for the served revision. A missing column has unknown coverage."""
+    """Project facts selected for the served revision. A missing column has unknown coverage.
+    `stage` is the row's `memory_stage` value: an undecided row's reasons say so."""
     status = str(row.get("status") or row.get("status_text") or "unknown")
     origin = row.get("source_class")
     source = cast(Source, origin if origin in SOURCE_CLASSES else "unknown")
@@ -180,7 +185,9 @@ def guidance_for_row(
     dispute_state = cast(Dispute, dispute if dispute in get_args(Dispute) else "unknown")
     if status == "conflicted":
         dispute_state = "unresolved"
-    return _decided(source, lifecycle, _review(row), freshness, dispute_state)
+    return _decided(
+        source, lifecycle, _review(row), freshness, dispute_state, undecided=stage == "undecided"
+    )
 
 
 def document_guidance(source_class: str, source_state: str = "") -> UseGuidance:
@@ -198,7 +205,12 @@ def at_code_state(guidance: UseGuidance, code_state: CodeState) -> UseGuidance:
     serves for a revision whose links were checked against another branch than its answer's."""
     freshness = GuidanceFreshness(source=guidance.freshness.source, code=code_state)
     return _decided(
-        guidance.source_class, guidance.lifecycle, guidance.review, freshness, guidance.dispute
+        guidance.source_class,
+        guidance.lifecycle,
+        guidance.review,
+        freshness,
+        guidance.dispute,
+        undecided="stage_undecided" in guidance.reasons,
     )
 
 
@@ -209,7 +221,12 @@ def with_dispute(
     `dispute`, carrying `detail`. A conflicted row stays unresolved."""
     state: Dispute = "unresolved" if guidance.lifecycle.status == "conflicted" else dispute
     decided = _decided(
-        guidance.source_class, guidance.lifecycle, guidance.review, guidance.freshness, state
+        guidance.source_class,
+        guidance.lifecycle,
+        guidance.review,
+        guidance.freshness,
+        state,
+        undecided="stage_undecided" in guidance.reasons,
     )
     decided.definition_dispute = detail
     return decided
@@ -221,8 +238,11 @@ def _decided(
     review: Review,
     freshness: GuidanceFreshness,
     dispute_state: Dispute,
+    *,
+    undecided: bool = False,
 ) -> UseGuidance:
-    """The step and its reasons for the projected facts: the first rule that applies decides."""
+    """The step and its reasons for the projected facts: the first rule that applies decides.
+    An `undecided` row adds its reason and leaves the step as the rules decide it."""
     status, proc = lifecycle.status, lifecycle.procedure_status
     rules: list[tuple[bool, NextStep, Reason]] = [
         (
@@ -260,6 +280,8 @@ def _decided(
     ]
     matched = [(step, reason) for applies, step, reason in rules if applies]
     reasons = [reason for _, reason in matched]
+    if undecided:
+        reasons.append("stage_undecided")
     if source == "asserted":
         reasons.append("source_asserted")
     if freshness.source == "unchanged":

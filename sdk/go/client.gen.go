@@ -503,6 +503,9 @@ type CodeRepoAddInput = wire.CodeRepoAddInput
 // CodeRepoAddOutput is the response from code.repo.add.
 type CodeRepoAddOutput = wire.CodeRepoAddOutput
 
+// CodeRepoDocuments is a model used by Loom operations.
+type CodeRepoDocuments = wire.CodeRepoDocuments
+
 // CodeRepoRemoteBranchesInput is the request to code.repo.remote_branches.
 type CodeRepoRemoteBranchesInput = wire.CodeRepoRemoteBranchesInput
 
@@ -520,6 +523,12 @@ type CodeRepoSetAccessInput = wire.CodeRepoSetAccessInput
 
 // CodeRepoSetAccessOutput is the response from code.repo.set_access.
 type CodeRepoSetAccessOutput = wire.CodeRepoSetAccessOutput
+
+// CodeRepoSetDocumentsInput is the request to code.repo.set_documents.
+type CodeRepoSetDocumentsInput = wire.CodeRepoSetDocumentsInput
+
+// CodeRepoSetDocumentsOutput is the response from code.repo.set_documents.
+type CodeRepoSetDocumentsOutput = wire.CodeRepoSetDocumentsOutput
 
 // CodeRepoSetSourceInput is the request to code.repo.set_source.
 type CodeRepoSetSourceInput = wire.CodeRepoSetSourceInput
@@ -659,6 +668,12 @@ type CollectionMoveInput = wire.CollectionMoveInput
 // CollectionMoveOutput is the response from collection.move.
 type CollectionMoveOutput = wire.CollectionMoveOutput
 
+// ConflictBacklog is a model used by Loom operations.
+type ConflictBacklog = wire.ConflictBacklog
+
+// ConflictBulkResult is a model used by Loom operations.
+type ConflictBulkResult = wire.ConflictBulkResult
+
 // ConflictCandidateMemory is a model used by Loom operations.
 type ConflictCandidateMemory = wire.ConflictCandidateMemory
 
@@ -667,6 +682,9 @@ type ConflictRevisionSuggestion = wire.ConflictRevisionSuggestion
 
 // ConflictRow is a model used by Loom operations.
 type ConflictRow = wire.ConflictRow
+
+// ConflictSourceCounts is a model used by Loom operations.
+type ConflictSourceCounts = wire.ConflictSourceCounts
 
 // ConflictsAllowlistListInput is the request to conflicts.allowlist_list.
 type ConflictsAllowlistListInput = wire.ConflictsAllowlistListInput
@@ -679,6 +697,12 @@ type ConflictsAllowlistRemoveInput = wire.ConflictsAllowlistRemoveInput
 
 // ConflictsAllowlistRemoveOutput is the response from conflicts.allowlist_remove.
 type ConflictsAllowlistRemoveOutput = wire.ConflictsAllowlistRemoveOutput
+
+// ConflictsBulkAcceptInput is the request to conflicts.bulk_accept.
+type ConflictsBulkAcceptInput = wire.ConflictsBulkAcceptInput
+
+// ConflictsBulkAcceptOutput is the response from conflicts.bulk_accept.
+type ConflictsBulkAcceptOutput = wire.ConflictsBulkAcceptOutput
 
 // ConflictsListInput is the request to conflicts.list.
 type ConflictsListInput = wire.ConflictsListInput
@@ -697,6 +721,9 @@ type ConflictsResolveInput = wire.ConflictsResolveInput
 
 // ConflictsResolveOutput is the response from conflicts.resolve.
 type ConflictsResolveOutput = wire.ConflictsResolveOutput
+
+// ConflictsResolverAcceptItem is a model used by Loom operations.
+type ConflictsResolverAcceptItem = wire.ConflictsResolverAcceptItem
 
 // ConnectedAgent is a model used by Loom operations.
 type ConnectedAgent = wire.ConnectedAgent
@@ -1115,6 +1142,9 @@ type DedupDuplicate = wire.DedupDuplicate
 // DefinitionClaim is a model used by Loom operations.
 type DefinitionClaim = wire.DefinitionClaim
 
+// DefinitionClaimReport is a model used by Loom operations.
+type DefinitionClaimReport = wire.DefinitionClaimReport
+
 // DefinitionConfirmation is a model used by Loom operations.
 type DefinitionConfirmation = wire.DefinitionConfirmation
 
@@ -1135,6 +1165,9 @@ type DemonstrationRow = wire.DemonstrationRow
 
 // DigestRow is a model used by Loom operations.
 type DigestRow = wire.DigestRow
+
+// DocumentChecksHeld is a model used by Loom operations.
+type DocumentChecksHeld = wire.DocumentChecksHeld
 
 // DocumentChunks is a model used by Loom operations.
 type DocumentChunks = wire.DocumentChunks
@@ -1499,6 +1532,18 @@ type InstanceTransferListInput = wire.InstanceTransferListInput
 // InstanceTransferListOutput is the response from instance.transfer.list.
 type InstanceTransferListOutput = wire.InstanceTransferListOutput
 
+// InstructionMarker is a model used by Loom operations.
+type InstructionMarker = wire.InstructionMarker
+
+// InstructionRef is a model used by Loom operations.
+type InstructionRef = wire.InstructionRef
+
+// InstructionsSyncInput is a model used by Loom operations.
+type InstructionsSyncInput = wire.InstructionsSyncInput
+
+// InstructionsSyncOutput is a model used by Loom operations.
+type InstructionsSyncOutput = wire.InstructionsSyncOutput
+
 // InventoryCapability is a model used by Loom operations.
 type InventoryCapability = wire.InventoryCapability
 
@@ -1754,6 +1799,18 @@ type KnowledgeReport = wire.KnowledgeReport
 // KnowledgeReportDetail is a model used by Loom operations.
 type KnowledgeReportDetail = wire.KnowledgeReportDetail
 
+// KnowledgeReportSearch is a model used by Loom operations.
+type KnowledgeReportSearch = wire.KnowledgeReportSearch
+
+// KnowledgeReportSearchHit is a model used by Loom operations.
+type KnowledgeReportSearchHit = wire.KnowledgeReportSearchHit
+
+// KnowledgeReportSearchHitServed is a model used by Loom operations.
+type KnowledgeReportSearchHitServed = wire.KnowledgeReportSearchHitServed
+
+// KnowledgeReportSearchServed is a model used by Loom operations.
+type KnowledgeReportSearchServed = wire.KnowledgeReportSearchServed
+
 // KnowledgeReportsEvidenceInput is the request to knowledge.reports.evidence.
 type KnowledgeReportsEvidenceInput = wire.KnowledgeReportsEvidenceInput
 
@@ -1859,6 +1916,15 @@ type KnowledgeSourceDocument = wire.KnowledgeSourceDocument
 // KnowledgeSourceEntry is a model used by Loom operations.
 type KnowledgeSourceEntry = wire.KnowledgeSourceEntry
 
+// KnowledgeSourceExcludeInput is the request to knowledge.source.exclude.
+type KnowledgeSourceExcludeInput = wire.KnowledgeSourceExcludeInput
+
+// KnowledgeSourceExcludeOutput is the response from knowledge.source.exclude.
+type KnowledgeSourceExcludeOutput = wire.KnowledgeSourceExcludeOutput
+
+// KnowledgeSourceExclusion is a model used by Loom operations.
+type KnowledgeSourceExclusion = wire.KnowledgeSourceExclusion
+
 // KnowledgeSourceInspectInput is the request to knowledge.source.inspect.
 type KnowledgeSourceInspectInput = wire.KnowledgeSourceInspectInput
 
@@ -1961,6 +2027,12 @@ type KnowledgeSourceWorkerAssignOutput = wire.KnowledgeSourceWorkerAssignOutput
 // KnowledgeSourceWorkerAttention is a model used by Loom operations.
 type KnowledgeSourceWorkerAttention = wire.KnowledgeSourceWorkerAttention
 
+// KnowledgeSourceWorkerCapabilitiesInput is the request to knowledge.source.worker_capabilities.
+type KnowledgeSourceWorkerCapabilitiesInput = wire.KnowledgeSourceWorkerCapabilitiesInput
+
+// KnowledgeSourceWorkerCapabilitiesOutput is the response from knowledge.source.worker_capabilities.
+type KnowledgeSourceWorkerCapabilitiesOutput = wire.KnowledgeSourceWorkerCapabilitiesOutput
+
 // KnowledgeSourceWorkerClaimInput is the request to knowledge.source.worker.claim.
 type KnowledgeSourceWorkerClaimInput = wire.KnowledgeSourceWorkerClaimInput
 
@@ -2023,6 +2095,12 @@ type KnowledgeSourceWorkerRegisterInput = wire.KnowledgeSourceWorkerRegisterInpu
 
 // KnowledgeSourceWorkerRegisterOutput is the response from knowledge.source.worker_register.
 type KnowledgeSourceWorkerRegisterOutput = wire.KnowledgeSourceWorkerRegisterOutput
+
+// KnowledgeSourceWorkerResourcesInput is the request to knowledge.source.worker_resources.
+type KnowledgeSourceWorkerResourcesInput = wire.KnowledgeSourceWorkerResourcesInput
+
+// KnowledgeSourceWorkerResourcesOutput is the response from knowledge.source.worker_resources.
+type KnowledgeSourceWorkerResourcesOutput = wire.KnowledgeSourceWorkerResourcesOutput
 
 // KnowledgeSourceWorkerStoredInput is the request to knowledge.source.worker.stored.
 type KnowledgeSourceWorkerStoredInput = wire.KnowledgeSourceWorkerStoredInput
@@ -2491,6 +2569,12 @@ type MemoryInspectInput = wire.MemoryInspectInput
 
 // MemoryInspectOutput is the response from memory.inspect.
 type MemoryInspectOutput = wire.MemoryInspectOutput
+
+// MemoryInstructionsSyncInput is the request to memory.instructions_sync.
+type MemoryInstructionsSyncInput = wire.MemoryInstructionsSyncInput
+
+// MemoryInstructionsSyncOutput is the response from memory.instructions_sync.
+type MemoryInstructionsSyncOutput = wire.MemoryInstructionsSyncOutput
 
 // MemoryKeyRef is a model used by Loom operations.
 type MemoryKeyRef = wire.MemoryKeyRef
@@ -3521,6 +3605,39 @@ type RunBeginInput = wire.RunBeginInput
 // RunBeginOutput is the response from run.begin.
 type RunBeginOutput = wire.RunBeginOutput
 
+// RunCompareRevisionsCost is a model used by Loom operations.
+type RunCompareRevisionsCost = wire.RunCompareRevisionsCost
+
+// RunCompareRevisionsInput is the request to run.compare_revisions.
+type RunCompareRevisionsInput = wire.RunCompareRevisionsInput
+
+// RunCompareRevisionsInterval is a model used by Loom operations.
+type RunCompareRevisionsInterval = wire.RunCompareRevisionsInterval
+
+// RunCompareRevisionsOutput is the response from run.compare_revisions.
+type RunCompareRevisionsOutput = wire.RunCompareRevisionsOutput
+
+// RunCompareRevisionsSide is a model used by Loom operations.
+type RunCompareRevisionsSide = wire.RunCompareRevisionsSide
+
+// RunCompareRevisionsSideValues is a model used by Loom operations.
+type RunCompareRevisionsSideValues = wire.RunCompareRevisionsSideValues
+
+// RunCompareRevisionsSuite is a model used by Loom operations.
+type RunCompareRevisionsSuite = wire.RunCompareRevisionsSuite
+
+// RunCompareRevisionsSuiteCounts is a model used by Loom operations.
+type RunCompareRevisionsSuiteCounts = wire.RunCompareRevisionsSuiteCounts
+
+// RunCompareRevisionsTaskSet is a model used by Loom operations.
+type RunCompareRevisionsTaskSet = wire.RunCompareRevisionsTaskSet
+
+// RunCompareRevisionsValue is a model used by Loom operations.
+type RunCompareRevisionsValue = wire.RunCompareRevisionsValue
+
+// RunCompareRevisionsValues is a model used by Loom operations.
+type RunCompareRevisionsValues = wire.RunCompareRevisionsValues
+
 // RunCompleteInput is the request to run.complete.
 type RunCompleteInput = wire.RunCompleteInput
 
@@ -3746,6 +3863,9 @@ type SkillDeleteInput = wire.SkillDeleteInput
 // SkillDeleteOutput is the response from skill.delete.
 type SkillDeleteOutput = wire.SkillDeleteOutput
 
+// SkillDraftEvidence is a model used by Loom operations.
+type SkillDraftEvidence = wire.SkillDraftEvidence
+
 // SkillEvidence is a model used by Loom operations.
 type SkillEvidence = wire.SkillEvidence
 
@@ -3787,6 +3907,9 @@ type SkillListInput = wire.SkillListInput
 
 // SkillListOutput is the response from skill.list.
 type SkillListOutput = wire.SkillListOutput
+
+// SkillMemoryRef is a model used by Loom operations.
+type SkillMemoryRef = wire.SkillMemoryRef
 
 // SkillNote is a model used by Loom operations.
 type SkillNote = wire.SkillNote
@@ -4307,6 +4430,12 @@ type WorkerApproveInput = wire.WorkerApproveInput
 // WorkerApproveOutput is a model used by Loom operations.
 type WorkerApproveOutput = wire.WorkerApproveOutput
 
+// WorkerCapabilitiesInput is a model used by Loom operations.
+type WorkerCapabilitiesInput = wire.WorkerCapabilitiesInput
+
+// WorkerCapabilitiesOutput is a model used by Loom operations.
+type WorkerCapabilitiesOutput = wire.WorkerCapabilitiesOutput
+
 // WorkerDisconnectInput is a model used by Loom operations.
 type WorkerDisconnectInput = wire.WorkerDisconnectInput
 
@@ -4351,6 +4480,15 @@ type WorkerRegisterInput = wire.WorkerRegisterInput
 
 // WorkerRegisterOutput is a model used by Loom operations.
 type WorkerRegisterOutput = wire.WorkerRegisterOutput
+
+// WorkerResourceChoice is a model used by Loom operations.
+type WorkerResourceChoice = wire.WorkerResourceChoice
+
+// WorkerResourcesInput is a model used by Loom operations.
+type WorkerResourcesInput = wire.WorkerResourcesInput
+
+// WorkerResourcesOutput is a model used by Loom operations.
+type WorkerResourcesOutput = wire.WorkerResourcesOutput
 
 // WorkerUnlinkInput is a model used by Loom operations.
 type WorkerUnlinkInput = wire.WorkerUnlinkInput
@@ -5371,6 +5509,20 @@ func (s CodeService) RepoSetAccess(ctx context.Context, in CodeRepoSetAccessInpu
 	return callOperation[CodeRepoSetAccessOutput](s.client, ctx, "code.repo.set_access", in)
 }
 
+// RepoSetDocuments calls code.repo.set_documents.
+// Use WithInput to supply additional request fields.
+func (s CodeService) RepoSetDocuments(ctx context.Context, enabled bool, opts ...Option[CodeRepoSetDocumentsInput]) (*CodeRepoSetDocumentsOutput, error) {
+	in := applyOptions(opts)
+	in.Enabled = enabled
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[CodeRepoSetDocumentsOutput](s.client, ctx, "code.repo.set_documents", in)
+}
+
 // RepoSetSource calls code.repo.set_source.
 func (s CodeService) RepoSetSource(ctx context.Context, in CodeRepoSetSourceInput) (*CodeRepoSetSourceOutput, error) {
 	if in.Namespace == "" {
@@ -5695,6 +5847,17 @@ func (s ConflictsService) AllowlistRemove(ctx context.Context, in ConflictsAllow
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[ConflictsAllowlistRemoveOutput](s.client, ctx, "conflicts.allowlist_remove", in)
+}
+
+// BulkAccept calls conflicts.bulk_accept.
+func (s ConflictsService) BulkAccept(ctx context.Context, in ConflictsBulkAcceptInput) (*ConflictsBulkAcceptOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[ConflictsBulkAcceptOutput](s.client, ctx, "conflicts.bulk_accept", in)
 }
 
 // List calls conflicts.list.
@@ -7267,6 +7430,20 @@ func (s KnowledgeService) SourceCheck(ctx context.Context, name string, opts ...
 	return callOperation[KnowledgeSourceCheckOutput](s.client, ctx, "knowledge.source.check", in)
 }
 
+// SourceExclude calls knowledge.source.exclude.
+// Use WithInput to supply additional request fields.
+func (s KnowledgeService) SourceExclude(ctx context.Context, name string, opts ...Option[KnowledgeSourceExcludeInput]) (*KnowledgeSourceExcludeOutput, error) {
+	in := applyOptions(opts)
+	in.Name = name
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSourceExcludeOutput](s.client, ctx, "knowledge.source.exclude", in)
+}
+
 // SourceInspect calls knowledge.source.inspect.
 // Use WithInput to supply additional request fields.
 func (s KnowledgeService) SourceInspect(ctx context.Context, name string, opts ...Option[KnowledgeSourceInspectInput]) (*KnowledgeSourceInspectOutput, error) {
@@ -7484,6 +7661,17 @@ func (s KnowledgeService) SourceWorkerAssign(ctx context.Context, in KnowledgeSo
 	return callOperation[KnowledgeSourceWorkerAssignOutput](s.client, ctx, "knowledge.source.worker_assign", in)
 }
 
+// SourceWorkerCapabilities calls knowledge.source.worker_capabilities.
+func (s KnowledgeService) SourceWorkerCapabilities(ctx context.Context, in KnowledgeSourceWorkerCapabilitiesInput) (*KnowledgeSourceWorkerCapabilitiesOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSourceWorkerCapabilitiesOutput](s.client, ctx, "knowledge.source.worker_capabilities", in)
+}
+
 // SourceWorkerDisconnect calls knowledge.source.worker_disconnect.
 func (s KnowledgeService) SourceWorkerDisconnect(ctx context.Context, in KnowledgeSourceWorkerDisconnectInput) (*KnowledgeSourceWorkerDisconnectOutput, error) {
 	if in.Namespace == "" {
@@ -7550,6 +7738,17 @@ func (s KnowledgeService) SourceWorkerRegister(ctx context.Context, in Knowledge
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[KnowledgeSourceWorkerRegisterOutput](s.client, ctx, "knowledge.source.worker_register", in)
+}
+
+// SourceWorkerResources calls knowledge.source.worker_resources.
+func (s KnowledgeService) SourceWorkerResources(ctx context.Context, in KnowledgeSourceWorkerResourcesInput) (*KnowledgeSourceWorkerResourcesOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSourceWorkerResourcesOutput](s.client, ctx, "knowledge.source.worker_resources", in)
 }
 
 // SourceWorkerUnlink calls knowledge.source.worker_unlink.
@@ -7627,7 +7826,10 @@ func (s KnowledgeService) SuitesPublish(ctx context.Context, in KnowledgeSuitesP
 }
 
 // SuitesResults calls knowledge.suites.results.
-func (s KnowledgeService) SuitesResults(ctx context.Context, in KnowledgeSuitesResultsInput) (*KnowledgeSuitesResultsOutput, error) {
+// Use WithInput to supply additional request fields.
+func (s KnowledgeService) SuitesResults(ctx context.Context, contentSHA256 string, opts ...Option[KnowledgeSuitesResultsInput]) (*KnowledgeSuitesResultsOutput, error) {
+	in := applyOptions(opts)
+	in.ContentSHA256 = contentSHA256
 	if in.Namespace == "" {
 		in.Namespace = s.client.identity.Namespace
 	}
@@ -8401,6 +8603,17 @@ func (s MemoryService) Inspect(ctx context.Context, in MemoryInspectInput) (*Mem
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[MemoryInspectOutput](s.client, ctx, "memory.inspect", in)
+}
+
+// InstructionsSync calls memory.instructions_sync.
+// Use WithInput to supply additional request fields.
+func (s MemoryService) InstructionsSync(ctx context.Context, repo string, opts ...Option[MemoryInstructionsSyncInput]) (*MemoryInstructionsSyncOutput, error) {
+	in := applyOptions(opts)
+	in.Repo = repo
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[MemoryInstructionsSyncOutput](s.client, ctx, "memory.instructions_sync", in)
 }
 
 // Keys calls memory.keys.
@@ -9989,6 +10202,17 @@ func (s RunService) Begin(ctx context.Context, goal string, opts ...Option[RunBe
 	return callOperation[RunBeginOutput](s.client, ctx, "run.begin", in)
 }
 
+// CompareRevisions calls run.compare_revisions.
+func (s RunService) CompareRevisions(ctx context.Context, in RunCompareRevisionsInput) (*RunCompareRevisionsOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[RunCompareRevisionsOutput](s.client, ctx, "run.compare_revisions", in)
+}
+
 // Complete calls run.complete.
 func (s RunService) Complete(ctx context.Context, in RunCompleteInput) (*RunCompleteOutput, error) {
 	if in.Namespace == "" {
@@ -11049,474 +11273,481 @@ func WithWorkingMemorySetBlockKey(value string) Option[WorkingMemorySetInput] {
 
 // Read-only operations bypass the server replay cache.
 var operationPolicies = map[string]operationPolicy{
-	"admin.users":                        {idempotent: true, readOnly: false},
-	"agents.connected":                   {idempotent: true, readOnly: true},
-	"assistant.ask":                      {idempotent: false, readOnly: false},
-	"audit.list":                         {idempotent: true, readOnly: true},
-	"blacklist.add":                      {idempotent: true, readOnly: false},
-	"blacklist.list":                     {idempotent: true, readOnly: true},
-	"blacklist.remove":                   {idempotent: true, readOnly: false},
-	"blacklist.sweep":                    {idempotent: true, readOnly: false},
-	"calibration.get":                    {idempotent: true, readOnly: true},
-	"code.ask":                           {idempotent: true, readOnly: true},
-	"code.backport_gap":                  {idempotent: true, readOnly: true},
-	"code.backport_gaps":                 {idempotent: true, readOnly: true},
-	"code.bisect_candidates":             {idempotent: true, readOnly: true},
-	"code.blame_range":                   {idempotent: true, readOnly: true},
-	"code.calibrate":                     {idempotent: false, readOnly: false},
-	"code.callees":                       {idempotent: true, readOnly: true},
-	"code.callers":                       {idempotent: true, readOnly: true},
-	"code.context_pack":                  {idempotent: true, readOnly: true},
-	"code.context_packs":                 {idempotent: true, readOnly: true},
-	"code.conventions":                   {idempotent: true, readOnly: true},
-	"code.coverage":                      {idempotent: true, readOnly: true},
-	"code.coverage.unwatch":              {idempotent: true, readOnly: false},
-	"code.coverage.watch":                {idempotent: true, readOnly: false},
-	"code.coverage_claim":                {idempotent: true, readOnly: true},
-	"code.edit_context":                  {idempotent: true, readOnly: true},
-	"code.enclosing":                     {idempotent: true, readOnly: true},
-	"code.examples":                      {idempotent: true, readOnly: true},
-	"code.files":                         {idempotent: true, readOnly: true},
-	"code.first_build":                   {idempotent: true, readOnly: true},
-	"code.grep":                          {idempotent: true, readOnly: true},
-	"code.history":                       {idempotent: true, readOnly: true},
-	"code.impact":                        {idempotent: true, readOnly: true},
-	"code.index_errors":                  {idempotent: true, readOnly: true},
-	"code.index_status":                  {idempotent: true, readOnly: true},
-	"code.map":                           {idempotent: true, readOnly: true},
-	"code.outcome":                       {idempotent: true, readOnly: false},
-	"code.outline":                       {idempotent: true, readOnly: true},
-	"code.path_guards":                   {idempotent: true, readOnly: true},
-	"code.pr_check":                      {idempotent: true, readOnly: true},
-	"code.read":                          {idempotent: true, readOnly: true},
-	"code.recent_commits":                {idempotent: true, readOnly: true},
-	"code.refresh":                       {idempotent: false, readOnly: false},
-	"code.reindex":                       {idempotent: false, readOnly: false},
-	"code.repo.add":                      {idempotent: false, readOnly: false},
-	"code.repo.add_branch":               {idempotent: false, readOnly: false},
-	"code.repo.remote_branches":          {idempotent: true, readOnly: true},
-	"code.repo.remove":                   {idempotent: true, readOnly: false},
-	"code.repo.set_access":               {idempotent: true, readOnly: false},
-	"code.repo.set_source":               {idempotent: true, readOnly: false},
-	"code.repos":                         {idempotent: true, readOnly: true},
-	"code.review_brief":                  {idempotent: true, readOnly: true},
-	"code.scip_ingest":                   {idempotent: true, readOnly: false},
-	"code.scip_status":                   {idempotent: true, readOnly: true},
-	"code.search":                        {idempotent: true, readOnly: true},
-	"code.setting_facts":                 {idempotent: true, readOnly: true},
-	"code.symbol":                        {idempotent: true, readOnly: true},
-	"code.symbol_history":                {idempotent: true, readOnly: true},
-	"code.test_gate":                     {idempotent: true, readOnly: true},
-	"code.test_home":                     {idempotent: true, readOnly: true},
-	"code.tests_for":                     {idempotent: true, readOnly: true},
-	"code.trace":                         {idempotent: true, readOnly: true},
-	"code.verify":                        {idempotent: true, readOnly: true},
-	"code.verify_citations":              {idempotent: true, readOnly: true},
-	"collection.budget_set":              {idempotent: true, readOnly: false},
-	"collection.create":                  {idempotent: true, readOnly: false},
-	"collection.delete":                  {idempotent: true, readOnly: false},
-	"collection.list":                    {idempotent: true, readOnly: true},
-	"collection.move":                    {idempotent: true, readOnly: false},
-	"conflicts.allowlist_list":           {idempotent: true, readOnly: true},
-	"conflicts.allowlist_remove":         {idempotent: true, readOnly: false},
-	"conflicts.list":                     {idempotent: true, readOnly: true},
-	"conflicts.propose_revision":         {idempotent: true, readOnly: true},
-	"conflicts.resolve":                  {idempotent: true, readOnly: false},
-	"connection.disconnect":              {idempotent: true, readOnly: false},
-	"connection.list":                    {idempotent: true, readOnly: true},
-	"consolidations.list":                {idempotent: true, readOnly: true},
-	"context.fetch":                      {idempotent: true, readOnly: true},
-	"context.offload":                    {idempotent: true, readOnly: false},
-	"context.pack":                       {idempotent: true, readOnly: true},
-	"conversation.append":                {idempotent: true, readOnly: false},
-	"conversation.compact":               {idempotent: true, readOnly: false},
-	"conversation.create":                {idempotent: true, readOnly: false},
-	"conversation.delete":                {idempotent: true, readOnly: false},
-	"conversation.get":                   {idempotent: true, readOnly: true},
-	"conversation.import":                {idempotent: true, readOnly: false},
-	"conversation.list":                  {idempotent: true, readOnly: true},
-	"conversation.list_saved_messages":   {idempotent: true, readOnly: true},
-	"conversation.save_message":          {idempotent: true, readOnly: false},
-	"conversation.saved_status":          {idempotent: true, readOnly: true},
-	"conversation.search":                {idempotent: true, readOnly: true},
-	"conversation.search_saved_messages": {idempotent: true, readOnly: true},
-	"conversation.set_logging":           {idempotent: true, readOnly: false},
-	"conversation.threads":               {idempotent: true, readOnly: true},
-	"conversation.unsave_message":        {idempotent: true, readOnly: false},
-	"conversation.update":                {idempotent: true, readOnly: false},
-	"cost.agent_summary":                 {idempotent: true, readOnly: true},
-	"cost.budget_status":                 {idempotent: true, readOnly: true},
-	"cost.record_turns":                  {idempotent: true, readOnly: false},
-	"cost.summary":                       {idempotent: true, readOnly: true},
-	"curator.opinions_request":           {idempotent: true, readOnly: false},
-	"curator.status":                     {idempotent: true, readOnly: false},
-	"decision.chain":                     {idempotent: true, readOnly: true},
-	"decision.outcome":                   {idempotent: false, readOnly: false},
-	"decision.precedents":                {idempotent: true, readOnly: true},
-	"decision.record":                    {idempotent: true, readOnly: false},
-	"erasure.export":                     {idempotent: true, readOnly: false},
-	"erasure.list":                       {idempotent: true, readOnly: true},
-	"erasure.request":                    {idempotent: true, readOnly: false},
-	"erasure.status":                     {idempotent: true, readOnly: true},
-	"extraction_policy.clear":            {idempotent: true, readOnly: false},
-	"extraction_policy.get":              {idempotent: true, readOnly: true},
-	"extraction_policy.set":              {idempotent: true, readOnly: false},
-	"facts.expire_by_adapter":            {idempotent: false, readOnly: false},
-	"facts.list":                         {idempotent: true, readOnly: true},
-	"facts.path":                         {idempotent: true, readOnly: true},
-	"facts.related":                      {idempotent: true, readOnly: true},
-	"facts.traverse":                     {idempotent: true, readOnly: true},
-	"grants.accept_invite":               {idempotent: false, readOnly: false},
-	"grants.approve":                     {idempotent: true, readOnly: false},
-	"grants.cancel_invite":               {idempotent: true, readOnly: false},
-	"grants.create":                      {idempotent: true, readOnly: false},
-	"grants.invite":                      {idempotent: false, readOnly: false},
-	"grants.list":                        {idempotent: true, readOnly: true},
-	"grants.list_invites":                {idempotent: true, readOnly: false},
-	"grants.pending_for_me":              {idempotent: true, readOnly: true},
-	"grants.revoke":                      {idempotent: true, readOnly: false},
-	"grants.share_agent":                 {idempotent: true, readOnly: false},
-	"grants.unshare_agent":               {idempotent: true, readOnly: false},
-	"help.get":                           {idempotent: true, readOnly: true},
-	"help.search":                        {idempotent: true, readOnly: true},
-	"inbox.list":                         {idempotent: true, readOnly: true},
-	"inbox.policy_list":                  {idempotent: true, readOnly: true},
-	"inbox.policy_set":                   {idempotent: true, readOnly: false},
-	"inbox.principals":                   {idempotent: true, readOnly: false},
-	"inbox.register":                     {idempotent: true, readOnly: false},
-	"insights.catalog":                   {idempotent: true, readOnly: true},
-	"insights.query":                     {idempotent: true, readOnly: true},
-	"instance.bundle.get_part":           {idempotent: true, readOnly: false},
-	"instance.bundle.put_part":           {idempotent: true, readOnly: false},
-	"instance.export":                    {idempotent: false, readOnly: false},
-	"instance.import":                    {idempotent: false, readOnly: false},
-	"instance.transfer.delete":           {idempotent: true, readOnly: false},
-	"instance.transfer.get":              {idempotent: true, readOnly: false},
-	"instance.transfer.list":             {idempotent: true, readOnly: false},
-	"knowledge.add":                      {idempotent: true, readOnly: false},
-	"knowledge.bulk_add":                 {idempotent: true, readOnly: false},
-	"knowledge.bulk_delete":              {idempotent: true, readOnly: false},
-	"knowledge.citations.check":          {idempotent: true, readOnly: true},
-	"knowledge.corrections.apply":        {idempotent: true, readOnly: false},
-	"knowledge.corrections.cancel":       {idempotent: true, readOnly: false},
-	"knowledge.corrections.checkpoint":   {idempotent: true, readOnly: false},
-	"knowledge.corrections.close":        {idempotent: true, readOnly: false},
-	"knowledge.corrections.get":          {idempotent: true, readOnly: false},
-	"knowledge.corrections.list":         {idempotent: true, readOnly: false},
-	"knowledge.corrections.open":         {idempotent: true, readOnly: false},
-	"knowledge.dataset_approve":          {idempotent: false, readOnly: false},
-	"knowledge.dataset_get":              {idempotent: true, readOnly: true},
-	"knowledge.dedup_list":               {idempotent: true, readOnly: false},
-	"knowledge.dedup_resolve":            {idempotent: true, readOnly: false},
-	"knowledge.delete":                   {idempotent: true, readOnly: false},
-	"knowledge.formats":                  {idempotent: true, readOnly: true},
-	"knowledge.gaps.draft":               {idempotent: true, readOnly: false},
-	"knowledge.gaps.list":                {idempotent: true, readOnly: false},
-	"knowledge.get":                      {idempotent: true, readOnly: true},
-	"knowledge.ingest":                   {idempotent: false, readOnly: false},
-	"knowledge.ingest_cancel":            {idempotent: true, readOnly: false},
-	"knowledge.ingest_status":            {idempotent: true, readOnly: true},
-	"knowledge.inspect":                  {idempotent: true, readOnly: true},
-	"knowledge.list":                     {idempotent: true, readOnly: true},
-	"knowledge.move":                     {idempotent: true, readOnly: false},
-	"knowledge.outline":                  {idempotent: true, readOnly: true},
-	"knowledge.query":                    {idempotent: true, readOnly: true},
-	"knowledge.query_history.add":        {idempotent: false, readOnly: false},
-	"knowledge.query_history.list":       {idempotent: true, readOnly: false},
-	"knowledge.query_history.remove":     {idempotent: true, readOnly: false},
-	"knowledge.reads":                    {idempotent: true, readOnly: true},
-	"knowledge.reports.evidence":         {idempotent: false, readOnly: false},
-	"knowledge.reports.get":              {idempotent: true, readOnly: true},
-	"knowledge.reports.list":             {idempotent: false, readOnly: false},
-	"knowledge.reports.submit":           {idempotent: true, readOnly: false},
-	"knowledge.reports.update":           {idempotent: false, readOnly: false},
-	"knowledge.restore":                  {idempotent: true, readOnly: false},
-	"knowledge.schema_checks.get":        {idempotent: true, readOnly: true},
-	"knowledge.schema_checks.list":       {idempotent: true, readOnly: true},
-	"knowledge.schema_checks.run":        {idempotent: false, readOnly: false},
-	"knowledge.schema_checks.set":        {idempotent: true, readOnly: false},
-	"knowledge.search":                   {idempotent: true, readOnly: true},
-	"knowledge.source.add":               {idempotent: false, readOnly: false},
-	"knowledge.source.check":             {idempotent: true, readOnly: false},
-	"knowledge.source.inspect":           {idempotent: true, readOnly: true},
-	"knowledge.source.list":              {idempotent: true, readOnly: true},
-	"knowledge.source.live":              {idempotent: true, readOnly: true},
-	"knowledge.source.parse_links":       {idempotent: true, readOnly: true},
-	"knowledge.source.push_configure":    {idempotent: false, readOnly: false},
-	"knowledge.source.push_confirm":      {idempotent: false, readOnly: false},
-	"knowledge.source.push_status":       {idempotent: false, readOnly: false},
-	"knowledge.source.remove":            {idempotent: false, readOnly: false},
-	"knowledge.source.rotate":            {idempotent: false, readOnly: false},
-	"knowledge.source.sync_now":          {idempotent: true, readOnly: false},
-	"knowledge.source.update":            {idempotent: false, readOnly: false},
-	"knowledge.source.worker.claim":      {idempotent: false, readOnly: false},
-	"knowledge.source.worker.commit":     {idempotent: false, readOnly: false},
-	"knowledge.source.worker.put":        {idempotent: false, readOnly: false},
-	"knowledge.source.worker.stored":     {idempotent: true, readOnly: false},
-	"knowledge.source.worker_accounts":   {idempotent: true, readOnly: true},
-	"knowledge.source.worker_approve":    {idempotent: false, readOnly: false},
-	"knowledge.source.worker_assign":     {idempotent: false, readOnly: false},
-	"knowledge.source.worker_disconnect": {idempotent: true, readOnly: false},
-	"knowledge.source.worker_enroll":     {idempotent: false, readOnly: false},
-	"knowledge.source.worker_link":       {idempotent: false, readOnly: false},
-	"knowledge.source.worker_preview":    {idempotent: false, readOnly: false},
-	"knowledge.source.worker_profiles":   {idempotent: true, readOnly: false},
-	"knowledge.source.worker_register":   {idempotent: false, readOnly: false},
-	"knowledge.source.worker_unlink":     {idempotent: true, readOnly: false},
-	"knowledge.suites.add_draft":         {idempotent: true, readOnly: false},
-	"knowledge.suites.dismiss_drafts":    {idempotent: true, readOnly: false},
-	"knowledge.suites.get":               {idempotent: true, readOnly: false},
-	"knowledge.suites.list":              {idempotent: true, readOnly: false},
-	"knowledge.suites.publish":           {idempotent: true, readOnly: false},
-	"knowledge.suites.results":           {idempotent: true, readOnly: false},
-	"knowledge.suites.submit_results":    {idempotent: true, readOnly: false},
-	"knowledge.synthesize":               {idempotent: true, readOnly: false},
-	"knowledge.update_metadata":          {idempotent: true, readOnly: false},
-	"knowledge.upsert":                   {idempotent: true, readOnly: false},
-	"knowledge.vector_search_set":        {idempotent: true, readOnly: false},
-	"knowledge.vector_search_status":     {idempotent: true, readOnly: true},
-	"learnings.list":                     {idempotent: true, readOnly: true},
-	"learnings.quality":                  {idempotent: true, readOnly: true},
-	"learnings.review":                   {idempotent: true, readOnly: false},
-	"memory.agents_list":                 {idempotent: true, readOnly: true},
-	"memory.aggregate":                   {idempotent: true, readOnly: true},
-	"memory.amend":                       {idempotent: false, readOnly: false},
-	"memory.append_batch":                {idempotent: true, readOnly: false},
-	"memory.apply":                       {idempotent: true, readOnly: false},
-	"memory.ask":                         {idempotent: true, readOnly: true},
-	"memory.assign_category":             {idempotent: true, readOnly: false},
-	"memory.auto_retirements":            {idempotent: true, readOnly: true},
-	"memory.backlinks":                   {idempotent: true, readOnly: true},
-	"memory.brief":                       {idempotent: true, readOnly: true},
-	"memory.bulk_get":                    {idempotent: true, readOnly: true},
-	"memory.bulk_set":                    {idempotent: true, readOnly: false},
-	"memory.changes":                     {idempotent: true, readOnly: true},
-	"memory.clear":                       {idempotent: true, readOnly: false},
-	"memory.consolidate":                 {idempotent: false, readOnly: false},
-	"memory.consolidate_apply":           {idempotent: true, readOnly: false},
-	"memory.copy_rule.delete":            {idempotent: true, readOnly: false},
-	"memory.copy_rule.list":              {idempotent: true, readOnly: true},
-	"memory.copy_rule.run":               {idempotent: false, readOnly: false},
-	"memory.copy_rule.set":               {idempotent: true, readOnly: false},
-	"memory.copy_to":                     {idempotent: false, readOnly: false},
-	"memory.cross_promote":               {idempotent: false, readOnly: false},
-	"memory.dedup_collapse":              {idempotent: true, readOnly: false},
-	"memory.dedup_list":                  {idempotent: true, readOnly: false},
-	"memory.dedup_resolve":               {idempotent: true, readOnly: false},
-	"memory.definitions.disputes":        {idempotent: true, readOnly: true},
-	"memory.definitions.list":            {idempotent: true, readOnly: false},
-	"memory.delete":                      {idempotent: true, readOnly: false},
-	"memory.delete_version":              {idempotent: true, readOnly: false},
-	"memory.demonstrate":                 {idempotent: true, readOnly: true},
-	"memory.demote":                      {idempotent: true, readOnly: false},
-	"memory.digests":                     {idempotent: true, readOnly: true},
-	"memory.evidence":                    {idempotent: true, readOnly: true},
-	"memory.export_evidence":             {idempotent: true, readOnly: true},
-	"memory.exposure_summary":            {idempotent: true, readOnly: false},
-	"memory.extraction_retry_mine":       {idempotent: true, readOnly: false},
-	"memory.extraction_status":           {idempotent: true, readOnly: true},
-	"memory.extraction_status_mine":      {idempotent: true, readOnly: true},
-	"memory.for_file":                    {idempotent: true, readOnly: true},
-	"memory.get":                         {idempotent: true, readOnly: true},
-	"memory.get_by_id":                   {idempotent: true, readOnly: true},
-	"memory.health":                      {idempotent: true, readOnly: true},
-	"memory.history":                     {idempotent: true, readOnly: true},
-	"memory.import":                      {idempotent: true, readOnly: false},
-	"memory.import_curated":              {idempotent: false, readOnly: false},
-	"memory.import_evidence":             {idempotent: false, readOnly: false},
-	"memory.inspect":                     {idempotent: true, readOnly: true},
-	"memory.keys":                        {idempotent: true, readOnly: true},
-	"memory.lineage":                     {idempotent: true, readOnly: true},
-	"memory.link":                        {idempotent: false, readOnly: false},
-	"memory.list":                        {idempotent: true, readOnly: true},
-	"memory.lock":                        {idempotent: false, readOnly: false},
-	"memory.move":                        {idempotent: false, readOnly: false},
-	"memory.outcome":                     {idempotent: false, readOnly: false},
-	"memory.outcome_run":                 {idempotent: false, readOnly: false},
-	"memory.outline":                     {idempotent: true, readOnly: true},
-	"memory.owner_report":                {idempotent: true, readOnly: true},
-	"memory.pin":                         {idempotent: true, readOnly: false},
-	"memory.promote":                     {idempotent: false, readOnly: false},
-	"memory.proposal_decide":             {idempotent: true, readOnly: false},
-	"memory.proposals":                   {idempotent: true, readOnly: true},
-	"memory.provenance":                  {idempotent: true, readOnly: true},
-	"memory.recall":                      {idempotent: true, readOnly: true},
-	"memory.record.conflicts":            {idempotent: true, readOnly: true},
-	"memory.record.history":              {idempotent: true, readOnly: true},
-	"memory.record.query":                {idempotent: true, readOnly: true},
-	"memory.record.write":                {idempotent: false, readOnly: false},
-	"memory.redact":                      {idempotent: true, readOnly: false},
-	"memory.reindex":                     {idempotent: true, readOnly: false},
-	"memory.reject":                      {idempotent: true, readOnly: false},
-	"memory.related":                     {idempotent: true, readOnly: true},
-	"memory.resolve_orphan_duplicates":   {idempotent: true, readOnly: false},
-	"memory.restore":                     {idempotent: true, readOnly: false},
-	"memory.search":                      {idempotent: true, readOnly: true},
-	"memory.search_trace":                {idempotent: true, readOnly: true},
-	"memory.search_trace_log":            {idempotent: true, readOnly: true},
-	"memory.set":                         {idempotent: true, readOnly: false},
-	"memory.set_from_messages":           {idempotent: false, readOnly: false},
-	"memory.stack":                       {idempotent: true, readOnly: true},
-	"memory.statuses":                    {idempotent: true, readOnly: true},
-	"memory.sweep_expired":               {idempotent: true, readOnly: false},
-	"memory.timeline":                    {idempotent: true, readOnly: true},
-	"memory.touch":                       {idempotent: false, readOnly: false},
-	"memory.unlock":                      {idempotent: true, readOnly: false},
-	"memory.unpin":                       {idempotent: true, readOnly: false},
-	"memory.update":                      {idempotent: false, readOnly: false},
-	"memory.update_by_id":                {idempotent: true, readOnly: false},
-	"memory.verify":                      {idempotent: true, readOnly: false},
-	"memory_schema.approve":              {idempotent: false, readOnly: false},
-	"memory_schema.list":                 {idempotent: true, readOnly: true},
-	"memory_schema.propose":              {idempotent: false, readOnly: false},
-	"memory_schema.register":             {idempotent: false, readOnly: false},
-	"mentor.brief":                       {idempotent: true, readOnly: true},
-	"mentor.guide":                       {idempotent: true, readOnly: true},
-	"namespace.audit":                    {idempotent: true, readOnly: true},
-	"namespace.browse":                   {idempotent: true, readOnly: true},
-	"namespace.cancel_request":           {idempotent: true, readOnly: false},
-	"namespace.delete":                   {idempotent: true, readOnly: false},
-	"namespace.findings_history":         {idempotent: true, readOnly: true},
-	"namespace.get":                      {idempotent: true, readOnly: true},
-	"namespace.guide_get":                {idempotent: true, readOnly: true},
-	"namespace.guide_history":            {idempotent: true, readOnly: true},
-	"namespace.guide_set":                {idempotent: true, readOnly: false},
-	"namespace.history_coverage":         {idempotent: true, readOnly: true},
-	"namespace.inventory":                {idempotent: true, readOnly: true},
-	"namespace.join":                     {idempotent: true, readOnly: false},
-	"namespace.leave":                    {idempotent: true, readOnly: false},
-	"namespace.list":                     {idempotent: true, readOnly: false},
-	"namespace.list_categories":          {idempotent: true, readOnly: true},
-	"namespace.list_mine":                {idempotent: true, readOnly: true},
-	"namespace.list_ontology":            {idempotent: true, readOnly: true},
-	"namespace.mark_seen":                {idempotent: true, readOnly: false},
-	"namespace.register":                 {idempotent: true, readOnly: false},
-	"namespace.register_category":        {idempotent: false, readOnly: false},
-	"namespace.register_ontology":        {idempotent: true, readOnly: false},
-	"namespace.restore":                  {idempotent: true, readOnly: false},
-	"namespace.rollback":                 {idempotent: false, readOnly: false},
-	"namespace.search_categories":        {idempotent: true, readOnly: true},
-	"namespace.snapshot":                 {idempotent: true, readOnly: false},
-	"namespace.summary":                  {idempotent: true, readOnly: true},
-	"namespace.taxonomy":                 {idempotent: true, readOnly: true},
-	"namespace.tune":                     {idempotent: true, readOnly: true},
-	"namespace.tune_apply":               {idempotent: true, readOnly: false},
-	"namespace.validate":                 {idempotent: true, readOnly: true},
-	"namespace.worklist":                 {idempotent: true, readOnly: true},
-	"observe.crystallize":                {idempotent: true, readOnly: false},
-	"observe.record":                     {idempotent: true, readOnly: false},
-	"ops.capabilities":                   {idempotent: true, readOnly: true},
-	"ops.health":                         {idempotent: true, readOnly: false},
-	"ops.incidents":                      {idempotent: true, readOnly: true},
-	"ops.projection_failures.list":       {idempotent: true, readOnly: false},
-	"ops.projection_failures.resolve":    {idempotent: true, readOnly: false},
-	"ops.projection_failures.retry":      {idempotent: true, readOnly: false},
-	"org.create":                         {idempotent: true, readOnly: false},
-	"org.get":                            {idempotent: true, readOnly: false},
-	"org.list":                           {idempotent: true, readOnly: false},
-	"org.model_calls":                    {idempotent: true, readOnly: false},
-	"org.retention":                      {idempotent: true, readOnly: false},
-	"org.set_model_calls":                {idempotent: true, readOnly: false},
-	"org.set_retention":                  {idempotent: true, readOnly: false},
-	"org.update":                         {idempotent: true, readOnly: false},
-	"policy.check":                       {idempotent: true, readOnly: true},
-	"policy.decisions":                   {idempotent: true, readOnly: true},
-	"policy.delete":                      {idempotent: true, readOnly: false},
-	"policy.list":                        {idempotent: true, readOnly: true},
-	"policy.set":                         {idempotent: true, readOnly: false},
-	"procedure.add":                      {idempotent: false, readOnly: false},
-	"procedure.evolve":                   {idempotent: false, readOnly: false},
-	"procedure.fork":                     {idempotent: false, readOnly: false},
-	"procedure.list":                     {idempotent: true, readOnly: true},
-	"procedure.locate":                   {idempotent: true, readOnly: true},
-	"procedure.match":                    {idempotent: true, readOnly: true},
-	"procedure.record_run":               {idempotent: false, readOnly: false},
-	"procedure.revise":                   {idempotent: false, readOnly: false},
-	"profile.activity":                   {idempotent: true, readOnly: true},
-	"profile.append":                     {idempotent: false, readOnly: false},
-	"profile.render":                     {idempotent: true, readOnly: true},
-	"profile.replace":                    {idempotent: true, readOnly: false},
-	"profile.set":                        {idempotent: true, readOnly: false},
-	"profile.structured":                 {idempotent: true, readOnly: true},
-	"profile_schema.clear":               {idempotent: true, readOnly: false},
-	"profile_schema.get":                 {idempotent: true, readOnly: true},
-	"profile_schema.set":                 {idempotent: true, readOnly: false},
-	"run.begin":                          {idempotent: true, readOnly: false},
-	"run.complete":                       {idempotent: false, readOnly: false},
-	"run.get":                            {idempotent: true, readOnly: true},
-	"run.grade":                          {idempotent: true, readOnly: false},
-	"run.list":                           {idempotent: true, readOnly: true},
-	"run.reliance":                       {idempotent: true, readOnly: true},
-	"run.retract_credit":                 {idempotent: true, readOnly: false},
-	"run.revision_runs":                  {idempotent: true, readOnly: true},
-	"search.query":                       {idempotent: true, readOnly: true},
-	"session.brief_delete":               {idempotent: true, readOnly: false},
-	"session.brief_get":                  {idempotent: true, readOnly: true},
-	"session.brief_list":                 {idempotent: true, readOnly: true},
-	"session.brief_save":                 {idempotent: true, readOnly: false},
-	"skill.check":                        {idempotent: true, readOnly: true},
-	"skill.decide":                       {idempotent: true, readOnly: false},
-	"skill.delete":                       {idempotent: true, readOnly: false},
-	"skill.fork":                         {idempotent: true, readOnly: false},
-	"skill.get":                          {idempotent: true, readOnly: true},
-	"skill.list":                         {idempotent: true, readOnly: true},
-	"skill.save":                         {idempotent: true, readOnly: false},
-	"skill.usage":                        {idempotent: true, readOnly: true},
-	"stewardship.assign":                 {idempotent: true, readOnly: false},
-	"stewardship.get":                    {idempotent: true, readOnly: true},
-	"stewardship.list":                   {idempotent: true, readOnly: true},
-	"stewardship.review":                 {idempotent: true, readOnly: false},
-	"task.accept":                        {idempotent: false, readOnly: false},
-	"task.block":                         {idempotent: false, readOnly: false},
-	"task.cancel":                        {idempotent: false, readOnly: false},
-	"task.claim":                         {idempotent: false, readOnly: false},
-	"task.complete":                      {idempotent: false, readOnly: false},
-	"task.counts":                        {idempotent: true, readOnly: true},
-	"task.create":                        {idempotent: true, readOnly: false},
-	"task.defer":                         {idempotent: false, readOnly: false},
-	"task.fail":                          {idempotent: false, readOnly: false},
-	"task.get":                           {idempotent: true, readOnly: true},
-	"task.heartbeat":                     {idempotent: true, readOnly: false},
-	"task.history":                       {idempotent: true, readOnly: true},
-	"task.list":                          {idempotent: true, readOnly: true},
-	"task.progress":                      {idempotent: false, readOnly: false},
-	"task.pull":                          {idempotent: false, readOnly: false},
-	"task.reassign":                      {idempotent: false, readOnly: false},
-	"task.reopen":                        {idempotent: false, readOnly: false},
-	"task.resume":                        {idempotent: false, readOnly: false},
-	"task.unblock":                       {idempotent: false, readOnly: false},
-	"task.update":                        {idempotent: false, readOnly: false},
-	"task.updates":                       {idempotent: true, readOnly: true},
-	"task.wont_do":                       {idempotent: false, readOnly: false},
-	"tracker.answer":                     {idempotent: true, readOnly: true},
-	"tracker.binding":                    {idempotent: true, readOnly: true},
-	"tracker.component":                  {idempotent: true, readOnly: true},
-	"tracker.contract":                   {idempotent: true, readOnly: true},
-	"tracker.duplicate_check":            {idempotent: true, readOnly: true},
-	"tracker.flaky":                      {idempotent: true, readOnly: true},
-	"tracker.item":                       {idempotent: true, readOnly: true},
-	"tracker.links":                      {idempotent: true, readOnly: true},
-	"tracker.release":                    {idempotent: true, readOnly: true},
-	"tracker.similar":                    {idempotent: true, readOnly: true},
-	"tracker.source.add":                 {idempotent: false, readOnly: false},
-	"tracker.source.check":               {idempotent: true, readOnly: true},
-	"tracker.source.inspect":             {idempotent: true, readOnly: true},
-	"tracker.source.list":                {idempotent: true, readOnly: true},
-	"tracker.source.remove":              {idempotent: true, readOnly: false},
-	"tracker.source.rotate":              {idempotent: false, readOnly: false},
-	"tracker.source.set_mapping":         {idempotent: true, readOnly: false},
-	"tracker.test_signal":                {idempotent: true, readOnly: true},
-	"ui.vitals":                          {idempotent: true, readOnly: false},
-	"webhook.deliveries":                 {idempotent: true, readOnly: false},
-	"webhook.list":                       {idempotent: true, readOnly: false},
-	"webhook.register":                   {idempotent: true, readOnly: false},
-	"webhook.remove":                     {idempotent: true, readOnly: false},
-	"working_memory.append":              {idempotent: false, readOnly: false},
-	"working_memory.delete":              {idempotent: true, readOnly: false},
-	"working_memory.get":                 {idempotent: true, readOnly: true},
-	"working_memory.render":              {idempotent: true, readOnly: true},
-	"working_memory.replace":             {idempotent: true, readOnly: false},
-	"working_memory.set":                 {idempotent: true, readOnly: false},
+	"admin.users":                          {idempotent: true, readOnly: false},
+	"agents.connected":                     {idempotent: true, readOnly: true},
+	"assistant.ask":                        {idempotent: false, readOnly: false},
+	"audit.list":                           {idempotent: true, readOnly: true},
+	"blacklist.add":                        {idempotent: true, readOnly: false},
+	"blacklist.list":                       {idempotent: true, readOnly: true},
+	"blacklist.remove":                     {idempotent: true, readOnly: false},
+	"blacklist.sweep":                      {idempotent: true, readOnly: false},
+	"calibration.get":                      {idempotent: true, readOnly: true},
+	"code.ask":                             {idempotent: true, readOnly: true},
+	"code.backport_gap":                    {idempotent: true, readOnly: true},
+	"code.backport_gaps":                   {idempotent: true, readOnly: true},
+	"code.bisect_candidates":               {idempotent: true, readOnly: true},
+	"code.blame_range":                     {idempotent: true, readOnly: true},
+	"code.calibrate":                       {idempotent: false, readOnly: false},
+	"code.callees":                         {idempotent: true, readOnly: true},
+	"code.callers":                         {idempotent: true, readOnly: true},
+	"code.context_pack":                    {idempotent: true, readOnly: true},
+	"code.context_packs":                   {idempotent: true, readOnly: true},
+	"code.conventions":                     {idempotent: true, readOnly: true},
+	"code.coverage":                        {idempotent: true, readOnly: true},
+	"code.coverage.unwatch":                {idempotent: true, readOnly: false},
+	"code.coverage.watch":                  {idempotent: true, readOnly: false},
+	"code.coverage_claim":                  {idempotent: true, readOnly: true},
+	"code.edit_context":                    {idempotent: true, readOnly: true},
+	"code.enclosing":                       {idempotent: true, readOnly: true},
+	"code.examples":                        {idempotent: true, readOnly: true},
+	"code.files":                           {idempotent: true, readOnly: true},
+	"code.first_build":                     {idempotent: true, readOnly: true},
+	"code.grep":                            {idempotent: true, readOnly: true},
+	"code.history":                         {idempotent: true, readOnly: true},
+	"code.impact":                          {idempotent: true, readOnly: true},
+	"code.index_errors":                    {idempotent: true, readOnly: true},
+	"code.index_status":                    {idempotent: true, readOnly: true},
+	"code.map":                             {idempotent: true, readOnly: true},
+	"code.outcome":                         {idempotent: true, readOnly: false},
+	"code.outline":                         {idempotent: true, readOnly: true},
+	"code.path_guards":                     {idempotent: true, readOnly: true},
+	"code.pr_check":                        {idempotent: true, readOnly: true},
+	"code.read":                            {idempotent: true, readOnly: true},
+	"code.recent_commits":                  {idempotent: true, readOnly: true},
+	"code.refresh":                         {idempotent: false, readOnly: false},
+	"code.reindex":                         {idempotent: false, readOnly: false},
+	"code.repo.add":                        {idempotent: false, readOnly: false},
+	"code.repo.add_branch":                 {idempotent: false, readOnly: false},
+	"code.repo.remote_branches":            {idempotent: true, readOnly: true},
+	"code.repo.remove":                     {idempotent: true, readOnly: false},
+	"code.repo.set_access":                 {idempotent: true, readOnly: false},
+	"code.repo.set_documents":              {idempotent: true, readOnly: false},
+	"code.repo.set_source":                 {idempotent: true, readOnly: false},
+	"code.repos":                           {idempotent: true, readOnly: true},
+	"code.review_brief":                    {idempotent: true, readOnly: true},
+	"code.scip_ingest":                     {idempotent: true, readOnly: false},
+	"code.scip_status":                     {idempotent: true, readOnly: true},
+	"code.search":                          {idempotent: true, readOnly: true},
+	"code.setting_facts":                   {idempotent: true, readOnly: true},
+	"code.symbol":                          {idempotent: true, readOnly: true},
+	"code.symbol_history":                  {idempotent: true, readOnly: true},
+	"code.test_gate":                       {idempotent: true, readOnly: true},
+	"code.test_home":                       {idempotent: true, readOnly: true},
+	"code.tests_for":                       {idempotent: true, readOnly: true},
+	"code.trace":                           {idempotent: true, readOnly: true},
+	"code.verify":                          {idempotent: true, readOnly: true},
+	"code.verify_citations":                {idempotent: true, readOnly: true},
+	"collection.budget_set":                {idempotent: true, readOnly: false},
+	"collection.create":                    {idempotent: true, readOnly: false},
+	"collection.delete":                    {idempotent: true, readOnly: false},
+	"collection.list":                      {idempotent: true, readOnly: true},
+	"collection.move":                      {idempotent: true, readOnly: false},
+	"conflicts.allowlist_list":             {idempotent: true, readOnly: true},
+	"conflicts.allowlist_remove":           {idempotent: true, readOnly: false},
+	"conflicts.bulk_accept":                {idempotent: true, readOnly: false},
+	"conflicts.list":                       {idempotent: true, readOnly: true},
+	"conflicts.propose_revision":           {idempotent: true, readOnly: true},
+	"conflicts.resolve":                    {idempotent: true, readOnly: false},
+	"connection.disconnect":                {idempotent: true, readOnly: false},
+	"connection.list":                      {idempotent: true, readOnly: true},
+	"consolidations.list":                  {idempotent: true, readOnly: true},
+	"context.fetch":                        {idempotent: true, readOnly: true},
+	"context.offload":                      {idempotent: true, readOnly: false},
+	"context.pack":                         {idempotent: true, readOnly: true},
+	"conversation.append":                  {idempotent: true, readOnly: false},
+	"conversation.compact":                 {idempotent: true, readOnly: false},
+	"conversation.create":                  {idempotent: true, readOnly: false},
+	"conversation.delete":                  {idempotent: true, readOnly: false},
+	"conversation.get":                     {idempotent: true, readOnly: true},
+	"conversation.import":                  {idempotent: true, readOnly: false},
+	"conversation.list":                    {idempotent: true, readOnly: true},
+	"conversation.list_saved_messages":     {idempotent: true, readOnly: true},
+	"conversation.save_message":            {idempotent: true, readOnly: false},
+	"conversation.saved_status":            {idempotent: true, readOnly: true},
+	"conversation.search":                  {idempotent: true, readOnly: true},
+	"conversation.search_saved_messages":   {idempotent: true, readOnly: true},
+	"conversation.set_logging":             {idempotent: true, readOnly: false},
+	"conversation.threads":                 {idempotent: true, readOnly: true},
+	"conversation.unsave_message":          {idempotent: true, readOnly: false},
+	"conversation.update":                  {idempotent: true, readOnly: false},
+	"cost.agent_summary":                   {idempotent: true, readOnly: true},
+	"cost.budget_status":                   {idempotent: true, readOnly: true},
+	"cost.record_turns":                    {idempotent: true, readOnly: false},
+	"cost.summary":                         {idempotent: true, readOnly: true},
+	"curator.opinions_request":             {idempotent: true, readOnly: false},
+	"curator.status":                       {idempotent: true, readOnly: false},
+	"decision.chain":                       {idempotent: true, readOnly: true},
+	"decision.outcome":                     {idempotent: false, readOnly: false},
+	"decision.precedents":                  {idempotent: true, readOnly: true},
+	"decision.record":                      {idempotent: true, readOnly: false},
+	"erasure.export":                       {idempotent: true, readOnly: false},
+	"erasure.list":                         {idempotent: true, readOnly: true},
+	"erasure.request":                      {idempotent: true, readOnly: false},
+	"erasure.status":                       {idempotent: true, readOnly: true},
+	"extraction_policy.clear":              {idempotent: true, readOnly: false},
+	"extraction_policy.get":                {idempotent: true, readOnly: true},
+	"extraction_policy.set":                {idempotent: true, readOnly: false},
+	"facts.expire_by_adapter":              {idempotent: false, readOnly: false},
+	"facts.list":                           {idempotent: true, readOnly: true},
+	"facts.path":                           {idempotent: true, readOnly: true},
+	"facts.related":                        {idempotent: true, readOnly: true},
+	"facts.traverse":                       {idempotent: true, readOnly: true},
+	"grants.accept_invite":                 {idempotent: false, readOnly: false},
+	"grants.approve":                       {idempotent: true, readOnly: false},
+	"grants.cancel_invite":                 {idempotent: true, readOnly: false},
+	"grants.create":                        {idempotent: true, readOnly: false},
+	"grants.invite":                        {idempotent: false, readOnly: false},
+	"grants.list":                          {idempotent: true, readOnly: true},
+	"grants.list_invites":                  {idempotent: true, readOnly: false},
+	"grants.pending_for_me":                {idempotent: true, readOnly: true},
+	"grants.revoke":                        {idempotent: true, readOnly: false},
+	"grants.share_agent":                   {idempotent: true, readOnly: false},
+	"grants.unshare_agent":                 {idempotent: true, readOnly: false},
+	"help.get":                             {idempotent: true, readOnly: true},
+	"help.search":                          {idempotent: true, readOnly: true},
+	"inbox.list":                           {idempotent: true, readOnly: true},
+	"inbox.policy_list":                    {idempotent: true, readOnly: true},
+	"inbox.policy_set":                     {idempotent: true, readOnly: false},
+	"inbox.principals":                     {idempotent: true, readOnly: false},
+	"inbox.register":                       {idempotent: true, readOnly: false},
+	"insights.catalog":                     {idempotent: true, readOnly: true},
+	"insights.query":                       {idempotent: true, readOnly: true},
+	"instance.bundle.get_part":             {idempotent: true, readOnly: false},
+	"instance.bundle.put_part":             {idempotent: true, readOnly: false},
+	"instance.export":                      {idempotent: false, readOnly: false},
+	"instance.import":                      {idempotent: false, readOnly: false},
+	"instance.transfer.delete":             {idempotent: true, readOnly: false},
+	"instance.transfer.get":                {idempotent: true, readOnly: false},
+	"instance.transfer.list":               {idempotent: true, readOnly: false},
+	"knowledge.add":                        {idempotent: true, readOnly: false},
+	"knowledge.bulk_add":                   {idempotent: true, readOnly: false},
+	"knowledge.bulk_delete":                {idempotent: true, readOnly: false},
+	"knowledge.citations.check":            {idempotent: true, readOnly: true},
+	"knowledge.corrections.apply":          {idempotent: true, readOnly: false},
+	"knowledge.corrections.cancel":         {idempotent: true, readOnly: false},
+	"knowledge.corrections.checkpoint":     {idempotent: true, readOnly: false},
+	"knowledge.corrections.close":          {idempotent: true, readOnly: false},
+	"knowledge.corrections.get":            {idempotent: true, readOnly: false},
+	"knowledge.corrections.list":           {idempotent: true, readOnly: false},
+	"knowledge.corrections.open":           {idempotent: true, readOnly: false},
+	"knowledge.dataset_approve":            {idempotent: false, readOnly: false},
+	"knowledge.dataset_get":                {idempotent: true, readOnly: true},
+	"knowledge.dedup_list":                 {idempotent: true, readOnly: false},
+	"knowledge.dedup_resolve":              {idempotent: true, readOnly: false},
+	"knowledge.delete":                     {idempotent: true, readOnly: false},
+	"knowledge.formats":                    {idempotent: true, readOnly: true},
+	"knowledge.gaps.draft":                 {idempotent: true, readOnly: false},
+	"knowledge.gaps.list":                  {idempotent: true, readOnly: false},
+	"knowledge.get":                        {idempotent: true, readOnly: true},
+	"knowledge.ingest":                     {idempotent: false, readOnly: false},
+	"knowledge.ingest_cancel":              {idempotent: true, readOnly: false},
+	"knowledge.ingest_status":              {idempotent: true, readOnly: true},
+	"knowledge.inspect":                    {idempotent: true, readOnly: true},
+	"knowledge.list":                       {idempotent: true, readOnly: true},
+	"knowledge.move":                       {idempotent: true, readOnly: false},
+	"knowledge.outline":                    {idempotent: true, readOnly: true},
+	"knowledge.query":                      {idempotent: true, readOnly: true},
+	"knowledge.query_history.add":          {idempotent: false, readOnly: false},
+	"knowledge.query_history.list":         {idempotent: true, readOnly: false},
+	"knowledge.query_history.remove":       {idempotent: true, readOnly: false},
+	"knowledge.reads":                      {idempotent: true, readOnly: true},
+	"knowledge.reports.evidence":           {idempotent: false, readOnly: false},
+	"knowledge.reports.get":                {idempotent: true, readOnly: true},
+	"knowledge.reports.list":               {idempotent: false, readOnly: false},
+	"knowledge.reports.submit":             {idempotent: true, readOnly: false},
+	"knowledge.reports.update":             {idempotent: false, readOnly: false},
+	"knowledge.restore":                    {idempotent: true, readOnly: false},
+	"knowledge.schema_checks.get":          {idempotent: true, readOnly: true},
+	"knowledge.schema_checks.list":         {idempotent: true, readOnly: true},
+	"knowledge.schema_checks.run":          {idempotent: false, readOnly: false},
+	"knowledge.schema_checks.set":          {idempotent: true, readOnly: false},
+	"knowledge.search":                     {idempotent: true, readOnly: true},
+	"knowledge.source.add":                 {idempotent: false, readOnly: false},
+	"knowledge.source.check":               {idempotent: true, readOnly: false},
+	"knowledge.source.exclude":             {idempotent: false, readOnly: false},
+	"knowledge.source.inspect":             {idempotent: true, readOnly: true},
+	"knowledge.source.list":                {idempotent: true, readOnly: true},
+	"knowledge.source.live":                {idempotent: true, readOnly: true},
+	"knowledge.source.parse_links":         {idempotent: true, readOnly: true},
+	"knowledge.source.push_configure":      {idempotent: false, readOnly: false},
+	"knowledge.source.push_confirm":        {idempotent: false, readOnly: false},
+	"knowledge.source.push_status":         {idempotent: false, readOnly: false},
+	"knowledge.source.remove":              {idempotent: false, readOnly: false},
+	"knowledge.source.rotate":              {idempotent: false, readOnly: false},
+	"knowledge.source.sync_now":            {idempotent: true, readOnly: false},
+	"knowledge.source.update":              {idempotent: false, readOnly: false},
+	"knowledge.source.worker.claim":        {idempotent: false, readOnly: false},
+	"knowledge.source.worker.commit":       {idempotent: false, readOnly: false},
+	"knowledge.source.worker.put":          {idempotent: false, readOnly: false},
+	"knowledge.source.worker.stored":       {idempotent: true, readOnly: false},
+	"knowledge.source.worker_accounts":     {idempotent: true, readOnly: true},
+	"knowledge.source.worker_approve":      {idempotent: false, readOnly: false},
+	"knowledge.source.worker_assign":       {idempotent: false, readOnly: false},
+	"knowledge.source.worker_capabilities": {idempotent: true, readOnly: true},
+	"knowledge.source.worker_disconnect":   {idempotent: true, readOnly: false},
+	"knowledge.source.worker_enroll":       {idempotent: false, readOnly: false},
+	"knowledge.source.worker_link":         {idempotent: false, readOnly: false},
+	"knowledge.source.worker_preview":      {idempotent: false, readOnly: false},
+	"knowledge.source.worker_profiles":     {idempotent: true, readOnly: false},
+	"knowledge.source.worker_register":     {idempotent: false, readOnly: false},
+	"knowledge.source.worker_resources":    {idempotent: true, readOnly: false},
+	"knowledge.source.worker_unlink":       {idempotent: true, readOnly: false},
+	"knowledge.suites.add_draft":           {idempotent: true, readOnly: false},
+	"knowledge.suites.dismiss_drafts":      {idempotent: true, readOnly: false},
+	"knowledge.suites.get":                 {idempotent: true, readOnly: false},
+	"knowledge.suites.list":                {idempotent: true, readOnly: false},
+	"knowledge.suites.publish":             {idempotent: true, readOnly: false},
+	"knowledge.suites.results":             {idempotent: true, readOnly: false},
+	"knowledge.suites.submit_results":      {idempotent: true, readOnly: false},
+	"knowledge.synthesize":                 {idempotent: true, readOnly: false},
+	"knowledge.update_metadata":            {idempotent: true, readOnly: false},
+	"knowledge.upsert":                     {idempotent: true, readOnly: false},
+	"knowledge.vector_search_set":          {idempotent: true, readOnly: false},
+	"knowledge.vector_search_status":       {idempotent: true, readOnly: true},
+	"learnings.list":                       {idempotent: true, readOnly: true},
+	"learnings.quality":                    {idempotent: true, readOnly: true},
+	"learnings.review":                     {idempotent: true, readOnly: false},
+	"memory.agents_list":                   {idempotent: true, readOnly: true},
+	"memory.aggregate":                     {idempotent: true, readOnly: true},
+	"memory.amend":                         {idempotent: false, readOnly: false},
+	"memory.append_batch":                  {idempotent: true, readOnly: false},
+	"memory.apply":                         {idempotent: true, readOnly: false},
+	"memory.ask":                           {idempotent: true, readOnly: true},
+	"memory.assign_category":               {idempotent: true, readOnly: false},
+	"memory.auto_retirements":              {idempotent: true, readOnly: true},
+	"memory.backlinks":                     {idempotent: true, readOnly: true},
+	"memory.brief":                         {idempotent: true, readOnly: true},
+	"memory.bulk_get":                      {idempotent: true, readOnly: true},
+	"memory.bulk_set":                      {idempotent: true, readOnly: false},
+	"memory.changes":                       {idempotent: true, readOnly: true},
+	"memory.clear":                         {idempotent: true, readOnly: false},
+	"memory.consolidate":                   {idempotent: false, readOnly: false},
+	"memory.consolidate_apply":             {idempotent: true, readOnly: false},
+	"memory.copy_rule.delete":              {idempotent: true, readOnly: false},
+	"memory.copy_rule.list":                {idempotent: true, readOnly: true},
+	"memory.copy_rule.run":                 {idempotent: false, readOnly: false},
+	"memory.copy_rule.set":                 {idempotent: true, readOnly: false},
+	"memory.copy_to":                       {idempotent: false, readOnly: false},
+	"memory.cross_promote":                 {idempotent: false, readOnly: false},
+	"memory.dedup_collapse":                {idempotent: true, readOnly: false},
+	"memory.dedup_list":                    {idempotent: true, readOnly: false},
+	"memory.dedup_resolve":                 {idempotent: true, readOnly: false},
+	"memory.definitions.disputes":          {idempotent: true, readOnly: true},
+	"memory.definitions.list":              {idempotent: true, readOnly: false},
+	"memory.delete":                        {idempotent: true, readOnly: false},
+	"memory.delete_version":                {idempotent: true, readOnly: false},
+	"memory.demonstrate":                   {idempotent: true, readOnly: true},
+	"memory.demote":                        {idempotent: true, readOnly: false},
+	"memory.digests":                       {idempotent: true, readOnly: true},
+	"memory.evidence":                      {idempotent: true, readOnly: true},
+	"memory.export_evidence":               {idempotent: true, readOnly: true},
+	"memory.exposure_summary":              {idempotent: true, readOnly: false},
+	"memory.extraction_retry_mine":         {idempotent: true, readOnly: false},
+	"memory.extraction_status":             {idempotent: true, readOnly: true},
+	"memory.extraction_status_mine":        {idempotent: true, readOnly: true},
+	"memory.for_file":                      {idempotent: true, readOnly: true},
+	"memory.get":                           {idempotent: true, readOnly: true},
+	"memory.get_by_id":                     {idempotent: true, readOnly: true},
+	"memory.health":                        {idempotent: true, readOnly: true},
+	"memory.history":                       {idempotent: true, readOnly: true},
+	"memory.import":                        {idempotent: true, readOnly: false},
+	"memory.import_curated":                {idempotent: false, readOnly: false},
+	"memory.import_evidence":               {idempotent: false, readOnly: false},
+	"memory.inspect":                       {idempotent: true, readOnly: true},
+	"memory.instructions_sync":             {idempotent: true, readOnly: false},
+	"memory.keys":                          {idempotent: true, readOnly: true},
+	"memory.lineage":                       {idempotent: true, readOnly: true},
+	"memory.link":                          {idempotent: false, readOnly: false},
+	"memory.list":                          {idempotent: true, readOnly: true},
+	"memory.lock":                          {idempotent: false, readOnly: false},
+	"memory.move":                          {idempotent: false, readOnly: false},
+	"memory.outcome":                       {idempotent: false, readOnly: false},
+	"memory.outcome_run":                   {idempotent: false, readOnly: false},
+	"memory.outline":                       {idempotent: true, readOnly: true},
+	"memory.owner_report":                  {idempotent: true, readOnly: true},
+	"memory.pin":                           {idempotent: true, readOnly: false},
+	"memory.promote":                       {idempotent: false, readOnly: false},
+	"memory.proposal_decide":               {idempotent: true, readOnly: false},
+	"memory.proposals":                     {idempotent: true, readOnly: true},
+	"memory.provenance":                    {idempotent: true, readOnly: true},
+	"memory.recall":                        {idempotent: true, readOnly: true},
+	"memory.record.conflicts":              {idempotent: true, readOnly: true},
+	"memory.record.history":                {idempotent: true, readOnly: true},
+	"memory.record.query":                  {idempotent: true, readOnly: true},
+	"memory.record.write":                  {idempotent: false, readOnly: false},
+	"memory.redact":                        {idempotent: true, readOnly: false},
+	"memory.reindex":                       {idempotent: true, readOnly: false},
+	"memory.reject":                        {idempotent: true, readOnly: false},
+	"memory.related":                       {idempotent: true, readOnly: true},
+	"memory.resolve_orphan_duplicates":     {idempotent: true, readOnly: false},
+	"memory.restore":                       {idempotent: true, readOnly: false},
+	"memory.search":                        {idempotent: true, readOnly: true},
+	"memory.search_trace":                  {idempotent: true, readOnly: true},
+	"memory.search_trace_log":              {idempotent: true, readOnly: true},
+	"memory.set":                           {idempotent: true, readOnly: false},
+	"memory.set_from_messages":             {idempotent: false, readOnly: false},
+	"memory.stack":                         {idempotent: true, readOnly: true},
+	"memory.statuses":                      {idempotent: true, readOnly: true},
+	"memory.sweep_expired":                 {idempotent: true, readOnly: false},
+	"memory.timeline":                      {idempotent: true, readOnly: true},
+	"memory.touch":                         {idempotent: false, readOnly: false},
+	"memory.unlock":                        {idempotent: true, readOnly: false},
+	"memory.unpin":                         {idempotent: true, readOnly: false},
+	"memory.update":                        {idempotent: false, readOnly: false},
+	"memory.update_by_id":                  {idempotent: true, readOnly: false},
+	"memory.verify":                        {idempotent: true, readOnly: false},
+	"memory_schema.approve":                {idempotent: false, readOnly: false},
+	"memory_schema.list":                   {idempotent: true, readOnly: true},
+	"memory_schema.propose":                {idempotent: false, readOnly: false},
+	"memory_schema.register":               {idempotent: false, readOnly: false},
+	"mentor.brief":                         {idempotent: true, readOnly: true},
+	"mentor.guide":                         {idempotent: true, readOnly: true},
+	"namespace.audit":                      {idempotent: true, readOnly: true},
+	"namespace.browse":                     {idempotent: true, readOnly: true},
+	"namespace.cancel_request":             {idempotent: true, readOnly: false},
+	"namespace.delete":                     {idempotent: true, readOnly: false},
+	"namespace.findings_history":           {idempotent: true, readOnly: true},
+	"namespace.get":                        {idempotent: true, readOnly: true},
+	"namespace.guide_get":                  {idempotent: true, readOnly: true},
+	"namespace.guide_history":              {idempotent: true, readOnly: true},
+	"namespace.guide_set":                  {idempotent: true, readOnly: false},
+	"namespace.history_coverage":           {idempotent: true, readOnly: true},
+	"namespace.inventory":                  {idempotent: true, readOnly: true},
+	"namespace.join":                       {idempotent: true, readOnly: false},
+	"namespace.leave":                      {idempotent: true, readOnly: false},
+	"namespace.list":                       {idempotent: true, readOnly: false},
+	"namespace.list_categories":            {idempotent: true, readOnly: true},
+	"namespace.list_mine":                  {idempotent: true, readOnly: true},
+	"namespace.list_ontology":              {idempotent: true, readOnly: true},
+	"namespace.mark_seen":                  {idempotent: true, readOnly: false},
+	"namespace.register":                   {idempotent: true, readOnly: false},
+	"namespace.register_category":          {idempotent: false, readOnly: false},
+	"namespace.register_ontology":          {idempotent: true, readOnly: false},
+	"namespace.restore":                    {idempotent: true, readOnly: false},
+	"namespace.rollback":                   {idempotent: false, readOnly: false},
+	"namespace.search_categories":          {idempotent: true, readOnly: true},
+	"namespace.snapshot":                   {idempotent: true, readOnly: false},
+	"namespace.summary":                    {idempotent: true, readOnly: true},
+	"namespace.taxonomy":                   {idempotent: true, readOnly: true},
+	"namespace.tune":                       {idempotent: true, readOnly: true},
+	"namespace.tune_apply":                 {idempotent: true, readOnly: false},
+	"namespace.validate":                   {idempotent: true, readOnly: true},
+	"namespace.worklist":                   {idempotent: true, readOnly: true},
+	"observe.crystallize":                  {idempotent: true, readOnly: false},
+	"observe.record":                       {idempotent: true, readOnly: false},
+	"ops.capabilities":                     {idempotent: true, readOnly: true},
+	"ops.health":                           {idempotent: true, readOnly: false},
+	"ops.incidents":                        {idempotent: true, readOnly: true},
+	"ops.projection_failures.list":         {idempotent: true, readOnly: false},
+	"ops.projection_failures.resolve":      {idempotent: true, readOnly: false},
+	"ops.projection_failures.retry":        {idempotent: true, readOnly: false},
+	"org.create":                           {idempotent: true, readOnly: false},
+	"org.get":                              {idempotent: true, readOnly: false},
+	"org.list":                             {idempotent: true, readOnly: false},
+	"org.model_calls":                      {idempotent: true, readOnly: false},
+	"org.retention":                        {idempotent: true, readOnly: false},
+	"org.set_model_calls":                  {idempotent: true, readOnly: false},
+	"org.set_retention":                    {idempotent: true, readOnly: false},
+	"org.update":                           {idempotent: true, readOnly: false},
+	"policy.check":                         {idempotent: true, readOnly: true},
+	"policy.decisions":                     {idempotent: true, readOnly: true},
+	"policy.delete":                        {idempotent: true, readOnly: false},
+	"policy.list":                          {idempotent: true, readOnly: true},
+	"policy.set":                           {idempotent: true, readOnly: false},
+	"procedure.add":                        {idempotent: false, readOnly: false},
+	"procedure.evolve":                     {idempotent: false, readOnly: false},
+	"procedure.fork":                       {idempotent: false, readOnly: false},
+	"procedure.list":                       {idempotent: true, readOnly: true},
+	"procedure.locate":                     {idempotent: true, readOnly: true},
+	"procedure.match":                      {idempotent: true, readOnly: true},
+	"procedure.record_run":                 {idempotent: false, readOnly: false},
+	"procedure.revise":                     {idempotent: false, readOnly: false},
+	"profile.activity":                     {idempotent: true, readOnly: true},
+	"profile.append":                       {idempotent: false, readOnly: false},
+	"profile.render":                       {idempotent: true, readOnly: true},
+	"profile.replace":                      {idempotent: true, readOnly: false},
+	"profile.set":                          {idempotent: true, readOnly: false},
+	"profile.structured":                   {idempotent: true, readOnly: true},
+	"profile_schema.clear":                 {idempotent: true, readOnly: false},
+	"profile_schema.get":                   {idempotent: true, readOnly: true},
+	"profile_schema.set":                   {idempotent: true, readOnly: false},
+	"run.begin":                            {idempotent: true, readOnly: false},
+	"run.compare_revisions":                {idempotent: true, readOnly: true},
+	"run.complete":                         {idempotent: false, readOnly: false},
+	"run.get":                              {idempotent: true, readOnly: true},
+	"run.grade":                            {idempotent: true, readOnly: false},
+	"run.list":                             {idempotent: true, readOnly: true},
+	"run.reliance":                         {idempotent: true, readOnly: true},
+	"run.retract_credit":                   {idempotent: true, readOnly: false},
+	"run.revision_runs":                    {idempotent: true, readOnly: true},
+	"search.query":                         {idempotent: true, readOnly: true},
+	"session.brief_delete":                 {idempotent: true, readOnly: false},
+	"session.brief_get":                    {idempotent: true, readOnly: true},
+	"session.brief_list":                   {idempotent: true, readOnly: true},
+	"session.brief_save":                   {idempotent: true, readOnly: false},
+	"skill.check":                          {idempotent: true, readOnly: true},
+	"skill.decide":                         {idempotent: true, readOnly: false},
+	"skill.delete":                         {idempotent: true, readOnly: false},
+	"skill.fork":                           {idempotent: true, readOnly: false},
+	"skill.get":                            {idempotent: true, readOnly: true},
+	"skill.list":                           {idempotent: true, readOnly: true},
+	"skill.save":                           {idempotent: true, readOnly: false},
+	"skill.usage":                          {idempotent: true, readOnly: true},
+	"stewardship.assign":                   {idempotent: true, readOnly: false},
+	"stewardship.get":                      {idempotent: true, readOnly: true},
+	"stewardship.list":                     {idempotent: true, readOnly: true},
+	"stewardship.review":                   {idempotent: true, readOnly: false},
+	"task.accept":                          {idempotent: false, readOnly: false},
+	"task.block":                           {idempotent: false, readOnly: false},
+	"task.cancel":                          {idempotent: false, readOnly: false},
+	"task.claim":                           {idempotent: false, readOnly: false},
+	"task.complete":                        {idempotent: false, readOnly: false},
+	"task.counts":                          {idempotent: true, readOnly: true},
+	"task.create":                          {idempotent: true, readOnly: false},
+	"task.defer":                           {idempotent: false, readOnly: false},
+	"task.fail":                            {idempotent: false, readOnly: false},
+	"task.get":                             {idempotent: true, readOnly: true},
+	"task.heartbeat":                       {idempotent: true, readOnly: false},
+	"task.history":                         {idempotent: true, readOnly: true},
+	"task.list":                            {idempotent: true, readOnly: true},
+	"task.progress":                        {idempotent: false, readOnly: false},
+	"task.pull":                            {idempotent: false, readOnly: false},
+	"task.reassign":                        {idempotent: false, readOnly: false},
+	"task.reopen":                          {idempotent: false, readOnly: false},
+	"task.resume":                          {idempotent: false, readOnly: false},
+	"task.unblock":                         {idempotent: false, readOnly: false},
+	"task.update":                          {idempotent: false, readOnly: false},
+	"task.updates":                         {idempotent: true, readOnly: true},
+	"task.wont_do":                         {idempotent: false, readOnly: false},
+	"tracker.answer":                       {idempotent: true, readOnly: true},
+	"tracker.binding":                      {idempotent: true, readOnly: true},
+	"tracker.component":                    {idempotent: true, readOnly: true},
+	"tracker.contract":                     {idempotent: true, readOnly: true},
+	"tracker.duplicate_check":              {idempotent: true, readOnly: true},
+	"tracker.flaky":                        {idempotent: true, readOnly: true},
+	"tracker.item":                         {idempotent: true, readOnly: true},
+	"tracker.links":                        {idempotent: true, readOnly: true},
+	"tracker.release":                      {idempotent: true, readOnly: true},
+	"tracker.similar":                      {idempotent: true, readOnly: true},
+	"tracker.source.add":                   {idempotent: false, readOnly: false},
+	"tracker.source.check":                 {idempotent: true, readOnly: true},
+	"tracker.source.inspect":               {idempotent: true, readOnly: true},
+	"tracker.source.list":                  {idempotent: true, readOnly: true},
+	"tracker.source.remove":                {idempotent: true, readOnly: false},
+	"tracker.source.rotate":                {idempotent: false, readOnly: false},
+	"tracker.source.set_mapping":           {idempotent: true, readOnly: false},
+	"tracker.test_signal":                  {idempotent: true, readOnly: true},
+	"ui.vitals":                            {idempotent: true, readOnly: false},
+	"webhook.deliveries":                   {idempotent: true, readOnly: false},
+	"webhook.list":                         {idempotent: true, readOnly: false},
+	"webhook.register":                     {idempotent: true, readOnly: false},
+	"webhook.remove":                       {idempotent: true, readOnly: false},
+	"working_memory.append":                {idempotent: false, readOnly: false},
+	"working_memory.delete":                {idempotent: true, readOnly: false},
+	"working_memory.get":                   {idempotent: true, readOnly: true},
+	"working_memory.render":                {idempotent: true, readOnly: true},
+	"working_memory.replace":               {idempotent: true, readOnly: false},
+	"working_memory.set":                   {idempotent: true, readOnly: false},
 }
 
 // Operations whose answer carries the coverage block: the request fields that ask

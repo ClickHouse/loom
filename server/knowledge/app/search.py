@@ -1,6 +1,7 @@
 """knowledge.search's legs over `loom.chunks`: the vector leg, the BM25 lexical leg
 and the exact-key leg, each under the same filters (tags, recency, the document's
-date, URI prefix, session, class, format, block type), and their reciprocal-rank fusion.
+date, URI prefix, session, class, format, block type, every word of the query, a
+literal string), and their reciprocal-rank fusion.
 A search ordered by date runs the lexical leg alone, newest document first. The vector
 leg of an unfiltered request reads a namespace's verified vector index where it has one
 (`vector_index_read`).
@@ -23,8 +24,9 @@ from server.knowledge.domain.chunk_metadata import read_structure
 from server.knowledge.domain.date_range import DateRange
 from server.knowledge.domain.live_chunks import live_chunk_at_sql, live_chunk_sql
 from server.knowledge.domain.search_cursor import Position
+from server.knowledge.domain.search_match import inner_tokens
 from server.knowledge.domain.search_order import newest_first
-from server.knowledge.store import source_candidates
+from server.knowledge.store import lexical, source_candidates
 
 
 class _CHClient(Protocol):
@@ -69,6 +71,12 @@ class HybridSearchQuery:
     tokens: list[str] = field(default_factory=list)
     idfs: list[float] = field(default_factory=list)
     avgdl: float = 0.0
+    # Only chunks whose text or context holds every one of these words (`match: "all"`),
+    # in every leg; empty = no such filter.
+    every_token: list[str] = field(default_factory=list)
+    # Only chunks whose text holds this string, in any case, in every leg; '' = no such
+    # filter.
+    contains: str = ""
     # The lexical leg orders by the document's date, newest first, one row per document
     # version, in place of BM25 (`order: "recent"`): it reads no statistics and no vector.
     recent: bool = False
@@ -270,7 +278,7 @@ async def _scan(q: HybridSearchQuery, ch: _CHClient) -> list[ChunkHit]:
         LIMIT {{top_k:UInt32}}
         {vector_search_settings(table="loom.chunks")}
     """
-    rows = await ch.query_all(sql, params=params)
+    rows = await ch.query_all(sql, params=params, **lexical.text_index_settings(where))
     return [vector_hit(r, float(r["distance"])) for r in rows]
 
 
@@ -410,6 +418,14 @@ def _filters(q: HybridSearchQuery) -> tuple[list[str], dict[str, Any]]:
             clauses.append(f"startsWith(source_uri, {{pfx{i}:String}})")
             params[f"pfx{i}"] = p
         where.append("(" + " OR ".join(clauses) + ")")
+    if q.every_token:
+        terms, bound = lexical.every_token(q.every_token)
+        where += terms
+        params |= bound
+    if q.contains:
+        terms, bound = lexical.holds(q.contains, inner_tokens(q.contains))
+        where += terms
+        params |= bound
     return where, params
 
 
@@ -451,8 +467,9 @@ async def recent_page(q: HybridSearchQuery, *, ch: _CHClient | None = None) -> R
     (`source_candidates.recent_statement`); the hit columns are then read at the page's
     exact keys (`source_candidates.chunks`, 64 a batch), so a row retired between the
     two reads drops out and no other version stands in. No vector is read and no hit
-    is scored: its distance is 1 and its score 0. No hit without tokens."""
-    if not q.tokens:
+    is scored: its distance is 1 and its score 0. A query with no word reads the chunks
+    that hold the request's literal (`contains`); no hit without either."""
+    if not q.tokens and not q.contains:
         return RecentPage([])
     ch = ch or _default_client()
     where, params = await _where(q, ch)
@@ -507,7 +524,7 @@ async def answered_before(
     head check serves answered on an earlier page; a version the head refuses says
     nothing about the document's other versions, so the caller judges every one.
     Nothing without a position."""
-    if q.after is None or not addresses or not q.tokens:
+    if q.after is None or not addresses or not (q.tokens or q.contains):
         return []
     ch = ch or _default_client()
     where, params = await _where(q, ch)
@@ -565,7 +582,7 @@ async def keys_search(
         ORDER BY length(matched) DESC, distance ASC
         LIMIT {{top_k:UInt32}}
     """
-    rows = await ch.query_all(sql, params=params)
+    rows = await ch.query_all(sql, params=params, **lexical.text_index_settings(where))
     return [
         ChunkHit(
             namespace=r["namespace"],

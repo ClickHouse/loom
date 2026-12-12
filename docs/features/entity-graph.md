@@ -19,6 +19,7 @@ Entity communities are off by default (`LOOM_ENTITY_COMMUNITIES_ENABLED`).
 | ------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------- |
 | `loom.entity_edges` (+ `entity_edge_memories`, `entity_edge_rows`)       | One row per co-occurrence observation (`co_occur = 1`); readers sum per pair. Source key per pair, and the row and value that named it. |
 | `loom.entity_triples` (+ `entity_triple_memories`, `entity_triple_rows`) | Typed triples with `confidence` and the extractor model as `adapter_name`. Source key per triple, and the row and value that stated it. |
+| `loom.entity_type_rows`                                                  | The accepted type an extraction gave an entity in one row ([entity types](#entity-types)).                                              |
 | `loom.entity_degree`                                                     | Each entity's total co-occurrence degree (`SummingMergeTree`); the hub rules read it.                                                   |
 | `loom.entity_canonical_map`                                              | Mention text → canonical entity.                                                                                                        |
 | `loom.entity_communities`                                                | Community id per entity, per level.                                                                                                     |
@@ -60,7 +61,8 @@ edges of the entities its writer declared, never its text.
 2. **Edges.** Every pair of a memory's entities becomes one observation row, at most 100 pairs per memory.
 3. **Triples.** An extracted fact's relations become triples, at most 8 per memory. Verbs are normalised to
    `lower_snake`. `namespace.register_ontology` (admin) registers preferred entity types, verbs and attributes with a
-   cardinality. Names outside the set produce `ontology_warnings`; nothing is rejected. A bulk entry's `files`,
+   cardinality. An entity type or verb outside the set produces an `ontology_warnings` entry; nothing is rejected.
+   Accepted entity types reach the extraction prompt ([entity types](#entity-types)). A bulk entry's `files`,
    `concepts` and `topics` become facet triples about the writing agent (`provenance` `facet`). A facet is the
    agent's, shared by the rows that name it: no revision or retirement of a row closes it.
 4. **Supersession closes triples.** When a row supersedes another, the old row's open triples that the new one does
@@ -115,6 +117,54 @@ the list, and its pairs are linked to the new value.
   value.
 - A `high` row's revision projects the pairs of the list it sends or keeps, as a `high` `memory.set` does, and
   never mines its text. Sending none, it keeps its whole list: its text is not read for names.
+
+### Entity types
+
+`namespace.register_ontology` with `kind: "entity_type"` and `status: "accepted"` registers a type and its description.
+Each replica caches a namespace's accepted entries for `LOOM_NAMESPACE_ONTOLOGY_CARDINALITY_TTL_S` (60 seconds by
+default), so an accepted type reaches another replica's extraction and reads within that time. While a namespace has
+accepted types, `memory.set_from_messages` offers the first 20 by name, each with the first 160 characters of its
+description, in its extraction prompt (not in a session capture's), beside the first 20 of the namespace's accepted
+verbs as preferred relation words for a relation the text states, read subject first. A relation the text denies, or
+says has ended without a date, keeps its own words; one that ended on a date keeps the listed word, with that date as
+the fact's `valid_to`. The relation backfill, which gives a relation to a fact the first reading left with two or more
+entities and no relation, is not offered the verbs. A fact may then give some of its entities a listed type. A type
+outside the accepted set is not stored and yields an `ontology_warnings` entry. Each typed entity of a row the write
+stores becomes a `loom.entity_type_rows` row, under the entity's name as the row stores it.
+
+- An entity's type is the accepted type the most distinct rows gave it, the first by name on a tie. Each row votes once:
+  a row whose value was given two types votes for the first by name. An entity typed in more than 256 rows is voted on
+  256 of them, chosen by a hash of the row id among every row that ever gave it an accepted type, so a retired or
+  deleted row takes a place and gives no vote. `facts.list` returns it as `subject_type`
+  and `object_type`, and `facts.related` as `entity_type`; "" when it has none. While the namespace accepts no type, no
+  read looks it up.
+- A namespace with no accepted type, or with verbs only, gets the extraction prompt with no entity-types block.
+- A `high` row gets no type: a type is read from the row's text.
+- A type counts while its row holds the value that gave it: deleting, revising, retiring or expiring the row, or making
+  it `high`, stops its vote, and restoring that value brings it back. The end of the row's validity window does not: a
+  type belongs to the entity, not to the dated fact. A type that is no longer accepted is no longer served, and its rows
+  take no place in an entity's 256 votes: the read takes the accepted types from `loom.namespace_ontology` in the same
+  statement, and the table's sort key skips the granules that hold only the other types' rows, so those count toward no
+  row cap.
+- Only a write that stores a row types it: an extraction that restates a stored fact unchanged stores nothing, so a
+  row stored before its namespace accepted a type gets one only when a write changes it.
+- `memory.consolidate` writes its summary as a new value with no type rows and retires the cluster's rows, so their
+  votes stop: an entity only they typed reads untyped until a later write types it again.
+- A failed type write is neither logged to `loom.memory_projection_failures` nor replayed: it loses that write's votes
+  only, and an entity keeps its type while another live row gives it. `memory.set_from_messages` names it
+  `entity_types_dropped` in the reply's degradations; a deferred extraction (`defer=true`) logs it.
+- The read takes the type rows of the page's entities and checks those that vote against their `loom.memory` row
+  under `FINAL`, found by the row's identity, which the type row carries and which is that table's sort key. Both
+  tables keep 128-row granules, so the read costs the page's type rows, read three times, and about one `loom.memory`
+  granule per voting row in every part that holds the namespace's rows, at most the namespace's rows. Each statement
+  of the read stops at 2,000,000 rows scanned (a page whose names fill more than one 64 KiB parameter takes more than
+  one): past it the page is answered without types and the reply's degradations name `entity_types_unread`. The
+  256-vote limit keeps one heavily typed entity from carrying its page past that cap; a page of several, in a
+  namespace of millions of rows spread over many months, can still pass it.
+- `memory.set` and the `entity_extractor` worker type no entity.
+- `namespace.tune` drafts the verbs a namespace's facts already use and, on an admin's request, entity types a model
+  groups the entities its facts are most about into; nothing is registered until an admin accepts a draft
+  ([ontology drafts](namespaces-and-sharing.md#ontology-drafts)).
 
 ## Operations
 
@@ -171,6 +221,53 @@ namespace a three-hop walk can exceed the ClickHouse memory limit. Trimming per 
 Each node reports `hop`, `cumulative_weight`, `via_co_occur`, `path` (the chain from the seed), `valid_from` /
 `valid_to`, `degree`, and `community_id` when communities exist. Nodes are ordered by hop, then weight.
 
+**What a walk over pairs follows.** A walk without `labeled` or `relations` follows a pair only while a live row
+names both of its entities in its current value: a row that is not deleted, has a live status, has not expired and
+whose validity has not ended, linked to the pair at the value it holds now (`loom.entity_edge_rows`). The read
+decides it, whatever a retirement wrote to the graph:
+
+- A delete, an expiry (from the second it passes, before any sweep), a rejection, a supersession and an ended
+  validity stop the pairs only that row named. A pair another live row names stays.
+- A restored row's pairs are walked again, and a proposal's pairs are walked once it is accepted.
+- After a revision the row's pairs are those of the new value.
+
+A parent whose strongest pairs lost their rows still yields its weaker ones: a hop keeps each parent's first
+`top_k_per_hop` pairs, in rank order, that a live row names. A seed whose pairs all lost their rows returns no node,
+with `truncated: false`. A pair's `via_co_occur` still counts a retired row's observations while another row keeps the
+pair. Under the Postgres memory authority the test reads ClickHouse's copy of the row, so a delete shows once it is
+published.
+
+A hop tests only the pairs a parent can keep. It ranks a parent's pairs, tests the first `4 × top_k_per_hop` of them
+and keeps the first `top_k_per_hop` that pass, which are the pairs a test of every pair would keep whenever the parent
+has no more pairs than that or `top_k_per_hop` of them pass. A parent with more pairs and fewer passing ones may hold
+live pairs further down its rank, so the hop is then read a second time with every pair tested before the trim. A
+`facts.path` frontier does the same, and is also read a second time when a parent's tested pairs cannot tell it
+whether a trim happened. A walk from an entity with thousands of pairs therefore tests a few dozen of them, and the
+answer is the one a test of every pair gives. The second reads are counted by operation in
+`loom.memory.graph.support_rereads` ([telemetry](observability/telemetry.md#retrieval-quality)): they are frequent
+only where most of an entity's strongest pairs belong to rows that are gone.
+
+With `as_of`, a pair's recorded interval is tested at `as_of` and its rows are tested now. An observation with no
+recorded end counts while a live row names the pair now. An observation with a recorded end counts while a row that
+named the pair, at any of its values, is neither deleted nor rejected nor a proposal nobody accepted. A deleted row's
+pairs are served at no time. A pair that only a value written before rows were linked to pairs named is not served
+at a past time when that value was replaced before the `graph_relink` worker linked its row.
+
+A namespace follows every open pair until a sweep of the `graph_relink` worker that gives each link the key of its
+memory has gone past it ([workers](../reference/workers.md)), so a deployment that runs no worker never applies the
+test. The switch is read from the worker's newest status rows and kept by each process. The row is kept for 30 days: where no worker ran for
+that long, a process started afterwards reads a namespace as before the sweep until the worker's next sweep has gone
+past it. A walk or a path that cannot read that row fails. A walk over typed triples (`labeled`, `relations`) follows
+every open triple.
+
+**Remembered walks.** A walk is remembered for `LOOM_MEMORY_FACTS_TRAVERSE_TTL_S` (60 seconds) per seed and
+arguments, and dropped when the namespace's graph is written. An insert into a graph table records a write. So does
+a memory write that changes what a row holds: a delete or any other retirement, a rejection, a proposal, a revision
+of the value or of a row that held no pair (an expired one made live again), a touch that extends an expired row, a
+restore, a rollback, a demotion by the expiry sweep and an accepted proposal. A memory write over a live row that
+retires nothing and changes no value records none, so the remembered walks stay. A row that expires or whose
+validity ends does so with no write: a remembered walk can serve its pairs until the walk's own lifetime ends.
+
 **Hubs.** Generic entities ("user", "pr") co-occur with everything. A hub is reported (`hub: true`, listed in `hubs`)
 but not expanded. The seed always expands, so seed from a hub to see its neighbourhood. `hub_share` is the default
 rule because it does not depend on the namespace's degree scale. `hub_degree` is namespace-specific; read the degree
@@ -179,7 +276,9 @@ tail before setting it.
 ### `facts.path`
 
 A bounded bidirectional breadth-first search over the same edges, meeting in the middle. `max_hops` (1–4, default 3)
-bounds the total length. The answer is `found`, `path` and `edges` with each pair's `co_occur` and validity.
+bounds the total length. The answer is `found`, `path` and `edges` with each pair's `co_occur` and validity. A path
+over pairs crosses a pair under the test a walk follows it by, now and with `as_of`. Every path reads with
+sequential consistency inside the replication window after the namespace's last graph write, as a walk does.
 `truncated=true` means the answer may be incomplete. `found=false` with `truncated=false` means no connection within
 `max_hops`.
 
@@ -243,9 +342,19 @@ walked in the last `LOOM_ENTITY_COMMUNITIES_WALKED_DAYS` (14). It drops the high
 - **The graph is only as good as the entities.** Rows without entities add no edges until the `entity_extractor`
   worker reaches them.
 - **Walks are bounded.** Read `truncated` before concluding two entities are not connected.
-- **Edges can lag a superseded row.** `facts.list(include_source_status=true)` shows triples still open.
+- **Triples can lag a superseded row.** `facts.list(include_source_status=true)` shows triples still open. A walk
+  or a path over pairs does not lag: it follows a pair only while a live row names it.
+- **Degree counts every open pair.** The `cosine` and `specificity` rankings, the hub rule (`hub_share`,
+  `hub_degree`) and a node's reported `degree` read a neighbour's degree, which still counts a pair no live row
+  names any more. Such a pair is not followed, but it can lower the rank of a neighbour that live rows name, or
+  hold it as a hub.
+- **An erasure reads a pair's owner by key name.** A user's erasure removes the graph links of the keys that user
+  holds and of the summaries built from that user's memories. Where another user's memory under the same key name
+  names a pair and no other key name links it, the pair is removed with them: no walk reaches it until a new value
+  names the pair.
 - **Validity is valid time.** `as_of` reads when a fact held, not when Loom learned it.
-- **The graph keeps no history.** `as_of` filters the graph as it is projected today. An answer to a
+- **The graph keeps no history.** `as_of` filters the graph as it is projected today: the interval is read at
+  `as_of`, and which rows stand behind a pair is read now. An answer to a
   call that sent it carries a `coverage` block whose graph kind is at level `today_only`, whose gap is
   `todays` and whose `complete` is false. The graph reads have no `known_as_of`: sending it is refused
   with `PAST_TIME_UNSUPPORTED` ([past-time reads](memory/past-time-reads.md#reads-that-filter-todays-state-by-a-date)).

@@ -3,7 +3,8 @@
 A reporter says a memory claim or a document is incorrect or outdated, or that knowledge
 is missing. Maintainers (namespace admins) take a report, ask for evidence, resolve it
 with the revision that corrected the target, or dismiss it with a reason. A report with
-no target is resolved by naming the memory or document that holds the knowledge. A report
+no target is resolved by naming the memory or document that holds the knowledge, and can
+name the search that found nothing usable, which is stored as its caller's account. A report
 never edits its target. The reporter is the person the token stands for (`token_person`),
 never a body field, so a user erasure finds their reports. Every get checks that the
 caller can read the target now; a report whose target the caller cannot read hides the
@@ -15,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import time
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -33,6 +35,7 @@ from server.core.repo_base import _CHClient
 from server.knowledge.api.models_reports import (
     KnowledgeReport,
     KnowledgeReportDetail,
+    KnowledgeReportSearchServed,
     KnowledgeReportsEvidenceInput,
     KnowledgeReportsEvidenceOutput,
     KnowledgeReportsGetInput,
@@ -47,9 +50,12 @@ from server.knowledge.api.models_reports import (
 from server.knowledge.app import record_writes, report_refs
 from server.knowledge.domain import reports as rules
 from server.knowledge.store import reports as reports_store
+from server.observability import degradations
 
 if TYPE_CHECKING:
     from server.memory.app.handlers import ReadableRow
+
+log = logging.getLogger(__name__)
 
 # The migration that adds loom.knowledge_reports; an older replica's erasure saga has no
 # step for it, so no report is written while one serves in any deployment kind.
@@ -57,7 +63,12 @@ REPORTS_MIGRATION = 137  # tests/unit/test_knowledge_reports.py ties it to the f
 # The migration that adds a reference's columns. An older replica writes a report's next
 # version without them, so no reference is written while one serves.
 REFERENCE_MIGRATION = 149  # tests/unit/test_knowledge_reports.py ties it to the file
+# The migration that adds the search column. An older replica writes a report's next
+# version without it, so no search reference is stored while one serves.
+SEARCH_MIGRATION = 192  # tests/unit/test_knowledge_reports.py ties it to the file
 
+# The most correction requests a dispute read lists on one claim.
+CLAIM_REPORTS = 20  # not a setting: the bound the claim's wire field states
 # The columns of a resolution: the revision, and for a report with no target the reference.
 _RESOLUTION = ("resolution_revision", "resolution_kind", "resolution_key", "resolution_agent")
 
@@ -104,11 +115,11 @@ async def _check_cited(row: dict[str, Any], refs: list[str]) -> None:
 
 
 async def _administers(org: str, namespace: str) -> bool:
-    """Whether the caller administers the namespace now, for the queue, where the answer
-    decides whose reports are listed. A role that could not be verified fails the call:
-    read as admin it would list other people's reports, and read as less it would answer a
-    maintainer a short queue. `record_writes.maintainer` hides instead, for a read
-    addressed by an id."""
+    """Whether the caller administers the namespace now, where the answer decides whose
+    reports are listed: the queue and the requests on a dispute's claims. A role that
+    could not be verified fails the call: read as admin it would list other people's
+    reports, and read as less it would answer a maintainer a short list.
+    `record_writes.maintainer` hides instead, for a read addressed by an id."""
     from server.auth.authz import row_reach
     from server.operations.base import Role
 
@@ -381,6 +392,7 @@ def _first_version(
         "resolution_kind": "",
         "resolution_key": "",
         "resolution_agent": "",
+        "search": "",
         "written_by": "",
         "created_at": now,
         "updated_at": now,
@@ -405,6 +417,62 @@ def _check_read(input: KnowledgeReportsSubmitInput, target: _Target) -> None:
 
 def _busy() -> OverloadedError:
     return OverloadedError("another change to this report is running; retry", retry_after_s=1)
+
+
+async def _recorded_hits(
+    row: dict[str, Any], search: dict[str, Any] | None
+) -> set[tuple[str, str]]:
+    """The hits of a new report's search reference that the read record holds as the
+    report is filed, under the reference's request id and the filing token's subject
+    (`read_receipts.recorded`). The mark is a hint the report does not depend on: a read
+    that fails marks no hit, and the answer says so in `degraded`. A reference with no hit
+    reads nothing."""
+    if search is None or not search["hits"]:
+        return set()
+    from server.memory.app import read_receipts
+
+    items = [(hit["kind"], hit["key"]) for hit in search["hits"]]
+    try:
+        return await read_receipts.recorded(
+            row["org"], row["namespace"], search["request_id"], items
+        )
+    except Exception as e:  # noqa: BLE001 — a failed read-record read must not block the filing
+        log.warning(
+            "report %s is filed with no hit marked: the read record was not read: %s",
+            row["report_id"],
+            e,
+        )
+        degradations.partial("knowledge", "search_hits_unmarked", e)
+        return set()
+
+
+async def _served_search(row: dict[str, Any], mine: bool) -> KnowledgeReportSearchServed | None:
+    """The search reference a report holds, as this reader is served it; None when it
+    holds none. The reporter reads every hit they sent. Anyone else reads a memory hit
+    only while the report's namespace holds a row at its key that is not deleted
+    (`keys_held`), and a document hit only when it is the namespace's own document
+    (`known_documents`): a hit of another namespace, one on a mirrored copy and one whose
+    key the namespace no longer holds are left out, with no count. Both checks are made on
+    every such read of a report with hits; one that fails fails the read."""
+    search = rules.parse_search(row["search"])
+    if search is None:
+        return None
+    hits = search["hits"]
+    if hits and not mine:
+        from server.knowledge.app.document_reads import known_documents
+        from server.memory.app.key_holders import keys_held
+
+        org, namespace = row["org"], row["namespace"]
+        held = await keys_held(org, namespace, [h["key"] for h in hits if h["kind"] == "memory"])
+        own = [(h["key"], "") for h in hits if h["kind"] == "document"]
+        documents = await known_documents(org, namespace, own, publish=False) if own else set()
+        hits = [
+            h
+            for h in hits
+            if (h["kind"] == "memory" and h["key"] in held)
+            or (h["kind"] == "document" and (h["key"], "") in documents)
+        ]
+    return KnowledgeReportSearchServed(**{**search, "hits": hits})
 
 
 async def _reference_now(row: dict[str, Any], kind: str, key: str, agent: str) -> int:
@@ -494,13 +562,20 @@ async def handle_knowledge_reports_submit(
 ) -> KnowledgeReportsSubmitOutput:
     """File a report, or return the one the same reporter already filed about the same
     problem, in the state it is in now. The caller must be able to read the target; one
-    they cannot read answers as not found."""
+    they cannot read answers as not found. A report with no target may name the search
+    that found nothing usable (`search`): it is stored with the first filing alone, as the
+    caller reported it, and only when every replica stores its column; each hit is marked
+    with whether the read record held it then (`_recorded_hits`). No query text is taken,
+    and no miss is recorded."""
     await record_writes.require_rollout(every_replica_stores_reports, "knowledge reports")
     started_s = int(time.time())
     try:
         rules.check_target(input.kind, input.target_kind, input.target_key, input.target_doc_id)
         problem = rules.check_problem(input.problem)
         evidence = rules.check_evidence(input.evidence)
+        search = rules.check_search(
+            input.target_kind, None if input.search is None else input.search.model_dump()
+        )
     except rules.ReportRefused as e:
         raise _refusal(e) from e
     person = await record_writes.person(input.org)
@@ -514,12 +589,15 @@ async def handle_knowledge_reports_submit(
         if target.identity is not None:
             row["agent"], row["user_id"], row["session_id"] = target.identity
     report_id = row["report_id"] = _report_id(row)
-    # A repeat is answered before the checks that could have changed since the first filing.
+    # A repeat is answered before the checks that could have changed since the first filing,
+    # and before the search reference's gate and read: it never changes the stored one.
     existing = await reports_store.latest(input.org, input.namespace, report_id)
     if existing is not None:
         return KnowledgeReportsSubmitOutput(
             report_id=report_id, state=existing["state"], version=int(existing["version"])
         )
+    if search is not None:
+        await _require_fleet(SEARCH_MIGRATION)
     if target is None:
         raise NotFoundError(f"{input.target_kind} {input.target_key[:200]!r} was not found")
     _check_read(input, target)
@@ -528,6 +606,7 @@ async def handle_knowledge_reports_submit(
     row["target_version"] = int(input.target_version) or target.version
     row["target_sha256"] = input.target_sha256 or target.sha256
     await _check_cited(row, _cited(evidence, input.run_id))
+    row["search"] = rules.search_text(search, await _recorded_hits(row, search))
     async with record_writes.claim(_claim_name(input.org, input.namespace, report_id)) as held:
         if not held:
             raise _busy()
@@ -600,11 +679,53 @@ async def reports_on_item(
     return await reports_store.item_report_refs(org, namespace, kind, key, limit=limit, ch=ch)
 
 
+class ClaimRequests(NamedTuple):
+    """The open correction requests the caller reads on one claim: up to
+    `CLAIM_REPORTS` rows (`report_id`, `kind`, `state`, `updated_at`), newest change
+    first, and whether the caller may read more."""
+
+    rows: list[dict[str, Any]]
+    more: bool
+
+
+async def open_requests_on_claims(
+    org: str, namespace: str, claims: list[tuple[str, str]]
+) -> dict[str, ClaimRequests]:
+    """The open correction requests on each of `claims`, a namespace-wide memory row's
+    `(memory_key, content_sha256)`, by key, as a report is read: every one for a
+    maintainer, and for anyone else the ones they filed. A caller who is no maintainer
+    and whose token names no person reads none. A key with none is in no answer. A
+    role that cannot be verified, or a person that cannot be resolved, raises."""
+    if not claims:
+        return {}
+    reporter: str | None = None
+    if not await _administers(org, namespace):
+        reporter = await record_writes.person(org)
+        # An empty person is every report's reporter (`_is_reporter`).
+        if not reporter:
+            return {}
+    rows = await reports_store.open_on_memory_claims(
+        org, namespace, claims, reporter=reporter, per_claim=CLAIM_REPORTS + 1
+    )
+    by_key: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        # The statement's reporter filter, held again on what it returned.
+        if reporter is None or _is_reporter(row, reporter):
+            by_key.setdefault(row["target_key"], []).append(
+                {k: row[k] for k in ("report_id", "kind", "state", "updated_at")}
+            )
+    return {
+        key: ClaimRequests(found[:CLAIM_REPORTS], len(found) > CLAIM_REPORTS)
+        for key, found in by_key.items()
+    }
+
+
 async def handle_knowledge_reports_get(
     input: KnowledgeReportsGetInput,
 ) -> KnowledgeReportsGetOutput:
     """One report for its reporter or a maintainer; anyone else is answered not found. A
-    maintainer who cannot read the target now sees the report without its words."""
+    maintainer who cannot read the target now sees the report without its words, and
+    reads only the hits of its search reference the namespace holds (`_served_search`)."""
     read = await report_for_reader(input.org, input.namespace, input.report_id)
     if read is None:
         return KnowledgeReportsGetOutput(found=False)
@@ -643,6 +764,7 @@ async def handle_knowledge_reports_get(
         target_agent=agent,
         target_user_id=user_id,
         target_session_id=session_id,
+        search=await _served_search(row, mine),
     )
     return KnowledgeReportsGetOutput(found=True, report=detail)
 

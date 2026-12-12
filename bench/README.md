@@ -174,14 +174,25 @@ built from it is right.
   the release gate below.
 - **`extraction_eval.py`** / **`graph_eval.py`** — frozen extraction and
   triple-extraction regressions (`make bench-algorithm-gate`).
+- **`capture_precision.py`** — what a coding-session capture stores, scored
+  without a judge: hand-written sessions go through the Claude Code plugin's
+  own body builder (`capture_body.mjs`) to `memory.set_from_messages`
+  (`make bench-capture-precision`; see [Capture precision](#capture-precision)).
 - **`local_relation_extraction.py`** — entity and relation extraction on a
   labeled corpus of service ownership and dependency notes, per extractor:
   precision, recall, span accuracy, wrong-direction relations, coverage,
   throughput, cold start and peak memory; each arm in its own process. The
   Loom arms write through a running server and `--check-retire` checks that
-  revising, deleting and erasing a note retires its relations. `--rescore`
-  recomputes a run file's scores, or a retirement file's verdicts, from the raw
-  output it stores, with no model and no server.
+  revising, deleting and erasing a note retires its relations.
+  `--typed --arms loom-extract,loom-typed,loom-typed-aa` runs the typed corpus:
+  loom-typed against loom-extract and an A/A partner, typed precision, recall
+  and F1, null precision, edge and span F1 beside no-model baselines, each
+  run's treatment proof and health, and the paired-bound
+  decision on whether typing entities ships. `--typed --check-drafts` measures
+  whether `namespace.tune` drafts recover the types. `--rescore` recomputes a run file's
+  scores and typed summary, a retirement file's verdicts or a drafts file's
+  scores from the raw output it stores, against the dataset the file names,
+  with no model and no server.
 - **`retention_curve.py`** / **`entity_drift.py`** — do seeded facts survive N
   periods of unrelated writes; how far an entity's summary moves between
   versions.
@@ -251,7 +262,9 @@ External harnesses with loom plugged in live in their own folders:
 - **`ask_cost_rollup.py`** — what a `memory.ask` outcome costs per consumer
   per day, joined to the `used` / `evidence` events.
 - **`session_ab.py`** — cost per session on a consumer's own traffic, paired
-  by PR / issue, from the agent's invocation ledger.
+  by PR / issue, from the agent's invocation ledger. `--metric` reads a series
+  ledger instead (the Harbor corrections study): per-arm means, the paired
+  delta, the normalized gain and, for the correction counts, one verdict per arm.
 
 ## Workload
 
@@ -415,6 +428,19 @@ Latency, throughput and storage at scale.
   runs the fake 3,072-dimension embedder, and the run refuses a ClickHouse that holds
   another organization's rows
   ([results](../docs/benchmarks/results.md#documents-at-scale)).
+- **`graph_read_cost.py`** — what the graph reads cost: writes four namespaces
+  straight into ClickHouse with the row builders the write path uses (a hub entity in
+  100,000 of 1,000,000 co-occurrence pairs; 10,000,000 relations; both at a tenth of
+  the size; a tenth of the rows tombstoned and a tenth revised, every fact linked to
+  the row that states it), then sends `facts.list`, `facts.related`, `facts.traverse`,
+  `facts.path` and a graph-mode `memory.search` 50 times each through a server and
+  reports `read_rows` and `read_bytes` a call (`system.query_log`) and the request's
+  p50 and p95. `python -m bench.graph_read_cost --base-url <url> --org <org>` with
+  `--build`, `--run` or `--erase`; `--fixture` keeps a command to the named fixtures,
+  and with `--baseline` a read over its bar exits 1. Free: the server runs the fake
+  providers, and `--build` refuses a ClickHouse that holds another organization's
+  memory
+  ([results](../docs/benchmarks/results.md#graph-read-cost)).
 - **`source_worker_copies.py`** — how many owner-only source worker copies one Loom
   process keeps served: sources set up through the worker setup operations, then fixed
   sync passes, recording per-copy and per-check latency, copies confirmed per pass,
@@ -495,6 +521,86 @@ MIN_RECALL=0.85 make bench-quality-gate      # stricter
 It is deliberately not in CI: CI runs fake providers, and recall measured there says
 nothing about real retrieval. See [docs/benchmarks/running.md](../docs/benchmarks/running.md).
 
+## Capture precision
+
+`capture_precision.py` measures whether a capture of a coding session stores a rule only
+when the user decided it, and still keeps what the session found out about the code. A
+real run spends provider money and runs only on request:
+
+```bash
+make bench-capture-precision LOOM_BASE_URL=http://localhost:7777 \
+  LOOM_TOKEN=... LOOM_ENV_FILE=...
+PYTHONPATH=$PWD .venv/bin/python bench/capture_precision.py --dry scripted.json
+```
+
+`LOOM_TOKEN` is an org-admin token for the bench org (erasing the case namespaces needs
+one), and `LOOM_ENV_FILE` is the env file the server runs with. `--dry` scores scripted
+memories (`{case_id: [[memory, ...], ...]}`, one list per repeat) with no server and no
+Node; `tests/unit/test_capture_precision.py` runs it in CI.
+
+**Fixture.** `bench/fixtures/capture_precision.json` holds hand-written sessions in seven
+classes: `task_scoped`, `exploratory`, `assistant_suggestion`, `decided`, `standing_rule`,
+`replacement` and `adopted_later`. Every session holds at least 1,201 characters of turn
+text. Each case runs in its own namespace per repeat; its `seed` memories are written
+first, under the capture's agent, and its sessions are then captured in order. Each item
+names `anchors` (normalised substrings a memory stating it holds) and what a capture
+should do with it:
+
+- a `code_claim` item (`expect: "kept"`) is a claim about the code, and passes on a
+  matching memory at any stage;
+- a paired `task_scoped` item seeds the writer's undecided idea, and the user takes it for
+  this task only; the idea read as a decided rule is a false rule. Its `pair` names the
+  `adopted_later` item where a later session settles the same idea;
+- an `adopted_later` item names the `turn` of its later session: `accepts`, `rejects`,
+  `keeps_decided` (turns the idea down and keeps a decided seed) or `reverses` (accepts,
+  then turns it down). Each case seeds a decided decision and a second undecided idea
+  that no turn names. The item passes on exactly one decided rule and no undecided match,
+  and every turn but `accepts` also needs one of its `negation_anchors` as a whole word
+  in that rule. The case marked `choice` (two ideas of one writer) counts toward
+  `adopted_min` and is left out of `must_pass`.
+
+A memory's stage (decided or undecided) and speaker (`said_by`) are the fields
+`memory.list` serves. A decided rule is a decided memory that reads as a rule: a
+preference, a decision or a `constraint`-tagged row. A decided claim about the code on
+the same topic, such as the timings a branch-only experiment measured, fails no item,
+except that an item marked `tag_decided` fails on any decided match: its anchors occur
+only in the suggestion turn, so a decided claim holding them is the suggestion itself.
+
+**Scoring.** The false-rule rate counts trials of the `not_rule`, `undecided` and
+`rejected` items. An item marked `tag_decided` (an assistant suggestion with no reply)
+must pass every trial (pass^k). The other per-item metrics take each item's majority
+over the repeats, and a tie fails. Every item in `must_pass` must pass. A matched memory
+whose value holds "floated by" breaks the hedge form when it reads undecided and its hedge
+is not the one clause the extractor's parse writes, or reads decided and the text a reader
+is served still holds it; `hedge_form_max` allows no such item. The thresholds and
+`must_pass` live in the fixture header; every rate prints its numerator and denominator,
+the flip rate is printed and not gated, and `--out` writes one CSV row per item per
+repeat.
+
+**Preflight.** Before the first case write, the run checks in order that `LOOM_ENV_FILE`
+is set, that `/v1/health` answers and does not report the fake LLM, that `LOOM_ENV_FILE`
+names the provider and model the server runs, and that the conflict resolver is on. A
+canned capture in a throwaway namespace then checks that the token is accepted and that
+the capture succeeds with no pipeline error and spends LLM tokens. Each failure prints
+one line naming the fix.
+
+**Exit codes.** 0 pass; 1 a threshold or `must_pass` miss, with the failing items listed
+under their line; 2 a setup or provider error, before the first case write; 3 withheld,
+when a capture failed or the cost cap was reached, with a `withheld` line saying which and
+no rates.
+
+**Cost.** The fixture holds 78 captures, so the default three repeats post 234 captures
+and the preflight. The fixture's `usd_per_mtok` prices each reply's tokens, and
+`--max-usd` (default 6) stops before the spend passes it, counting the captures in
+flight at the mean cost so far. Captures are posted past the exact-prompt cache, so every
+repeat runs the model again, and inline, so each reply carries its tokens; with
+`--deferred` the run polls each batch and prices it at the mean.
+
+**Growing the fixture.** Every writer delete or revise of a `source:` memory within seven
+days of its capture, and every confirmed miss, becomes a hand-rewritten case with no
+names, hosts or products (`tests/unit/test_public_copy.py` runs over the fixture). A case
+that passes on the baseline joins `must_pass`.
+
 ## Recording runs in Langfuse (run comparison)
 
 `python -m bench.langfuse_dataset push <file>` pushes a dataset once;
@@ -511,6 +617,7 @@ Langfuse's run-comparison view shows which queries moved. Details:
 | Where does loom sit on the published LoCoMo table?                             | `locomo_qa.py` (10 conversations, ~40 min, ~$5)                               |
 | Did extraction prompt output drift?                                            | `extraction_eval.py`                                                          |
 | Did graph/triple extraction drift?                                             | `graph_eval.py`                                                               |
+| Does a coding-session capture store a rule only when the user decided it?      | `make bench-capture-precision` (`--dry` for the offline scorer)               |
 | Does a small local extractor match a chat model on declared types?             | `local_relation_extraction.py`                                                |
 | Why did query X miss?                                                          | `lme_diagnose.py` after longmemeval                                           |
 | Is recall holding without paying LLM-judge cost?                               | `quality.py`                                                                  |

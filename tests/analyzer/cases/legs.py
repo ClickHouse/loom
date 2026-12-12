@@ -390,6 +390,8 @@ async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.knowledge.store import past_time as documents_then
 
     await documents_then.passages_named(ORG, NS, [("doc://a", 3, 0)], [("doc://b", 4)], ch=ch)
+    # whether the namespace holds a document the retired-version purge reaches
+    await documents_then.holds_imported(ORG, NS, ch=ch)
     await past_time.bounds_and_heads(ORG, NS, ids, record_ns, scope=scope, ch=ch)
     # with no key asked, the directory leg alone
     await past_time.bounds_and_heads(ORG, NS, [], record_ns, scope=scope, ch=ch)
@@ -605,6 +607,21 @@ async def _embedding_stubs(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     await M.find_embedding_stubs(batch_size=10, max_attempts=3, ch=ch, exclude_orgs=frozenset())
     await M.stub_heads([(ORG, NS, AGENT, "-", "s1", "k1")], ch=ch)
+
+
+# A qualifying physical row, so the expiry read goes past its probe.
+_EXPIRED_ROWS = rows_by_substring({"SELECT 1": [{"1": 1}]})
+
+
+async def _expired_candidates(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The expiry sweep's batch statement: the keys that hold a qualifying physical row,
+    of their heads the ones still due, and the projection of those."""
+    from server.memory import store as M
+
+    org = ORG if c["filters"] else None
+    ns = NS if c["filters"] else None
+    refused = ("held",) if c["filters"] else ()
+    await M.find_expired_candidates(org_filter=org, namespace_filter=ns, ch=ch, refused=refused)
 
 
 # A live head that no embedding row mirrors, so the queue reaches its keyed read of the
@@ -936,6 +953,64 @@ async def _unlinked_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await code_links.link_states(ORG, NS, ["00000000-0000-0000-0000-000000000001"], ch=ch)
 
 
+_REF_MID = "00000000-0000-0000-0000-000000000001"
+_REF = {"org": ORG, "namespace": NS, "memory_id": _REF_MID, "code_namespace": "code-a", "ref": "12"}
+# The ref sweep reads a page and finds its memory gone and one ref long tombstoned; an
+# insert lands in an org with an erasure under way.
+_REF_ROWS = rows_by_substring(
+    {
+        "ORDER BY org, namespace, memory_id, code_namespace, ref LIMIT": [_REF],
+        "FROM loom.memory_event_refs FINAL WHERE (": [_REF | {"version": 3}],
+        "version FROM loom.memory_event_refs WHERE": [_REF | {"version": 2}],
+        "FROM loom.erasure_requests": [{"org": ORG}],
+    }
+)
+
+
+async def _event_refs(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from server.memory.store import code_links, event_refs
+
+    keys = [(NS, _REF_MID)]
+    await event_refs.refs_for_memories(ORG, keys, ch=ch)
+    await event_refs.cued_for_memories(ORG, keys, ch=ch)
+    await event_refs.cued_in_namespace(
+        ORG,
+        NS,
+        cns="code-a" if c["scoped"] else "",
+        keys=["k"] if c["scoped"] else (),
+        limit=5,
+        ch=ch,
+    )
+    await event_refs.code_namespaces_of(ORG, NS, ch=ch)
+    await event_refs.ref_repos(ch=ch)
+    head = {"namespace": NS, "agent": AGENT, "user_id": "-", "session_id": "-", "memory_key": "k"}
+    await event_refs.first_written(ORG, [head | {"mid": _REF_MID, "sha": "a" * 64}], ch=ch)
+    after = (ORG, NS, _REF_MID, "code-a", "12") if c["scoped"] else None
+    await code_links.sweep_page(after, 5, table=event_refs.TABLE, ch=ch)
+    row = event_refs.ref_row(_REF, written_at=datetime(2026, 1, 1))
+    await event_refs.insert([row], ch=ch)
+
+
+async def _instruction_refs(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from server.memory.store import instructions
+
+    own = ReadFilters(scope="own_user", user_id="u1", session_id=None)
+    await instructions.locate_repo_keys(
+        ORG,
+        [NS],
+        "repo:0123456789",
+        scope=own if c["narrowed"] else WHOLE_NAMESPACE,
+        prefixes=["01234567-89ab"] if c["prefixes"] else (),
+        ch=ch,
+    )
+    await instructions.refs_for_repo(ORG, "0123456789", ch=ch)
+    await instructions.refs_for_memories(ORG, NS, ["00000000-0000-0000-0000-000000000001"], ch=ch)
+    await instructions.org_has_refs(ORG, ch=ch)
+    # Under an erasure (the rows below answer one), a ref of a gone memory is deleted again.
+    ref = instructions.RefRow(namespace=NS, memory_id="00000000-0000-0000-0000-000000000001")
+    await instructions.insert_refs(ORG, "0123456789", [ref], ch=ch)
+
+
 def cases() -> list[Case]:
     return [
         Case(
@@ -1038,6 +1113,13 @@ def cases() -> list[Case]:
             rows=_STUB_ROWS,
         ),
         Case(
+            "memory_repo.expired_candidates",
+            MR,
+            _expired_candidates,
+            {"filters": (False, True)},
+            rows=_EXPIRED_ROWS,
+        ),
+        Case(
             "memory_repo.queue_for_embedding",
             MR,
             _queue_for_embedding,
@@ -1086,5 +1168,19 @@ def cases() -> list[Case]:
             "server.memory.store.code_links",
             _unlinked_reads,
             {"scoped": (False, True)},
+        ),
+        Case(
+            "event_refs.reads",
+            "server.memory.store.event_refs",
+            _event_refs,
+            {"scoped": (False, True)},
+            rows=_REF_ROWS,
+        ),
+        Case(
+            "instruction_refs.reads",
+            "server.memory.store.instructions",
+            _instruction_refs,
+            {"prefixes": (False, True), "narrowed": (False, True)},
+            rows_by_substring({"loom.erasure_requests": [{"org": ORG}]}),
         ),
     ]

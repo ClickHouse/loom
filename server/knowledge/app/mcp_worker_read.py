@@ -10,20 +10,36 @@ import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import asdict, dataclass
-from typing import Annotated, Literal, Protocol
+from functools import partial
+from typing import Annotated, Any, Literal, Protocol, Self
 from uuid import UUID, uuid4
 
 import httpx
 import jwt
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    ValidationError,
+    model_validator,
+)
 
 from server.core.diagnostics import private_work
-from server.knowledge.domain.mcp_worker_setup import SELECTION_PARALLELISM
+from server.knowledge.domain.mcp_identity import ResourceIdentity
+from server.knowledge.domain.mcp_worker_setup import SELECTION_PARALLELISM, listing_cursor
 from server.knowledge.domain.mcp_worker_source import ReaderConnection, WorkerFailure
 
 WorkerOperation = Literal["live", "check_access"]
 _PATHS: dict[WorkerOperation, str] = {"live": "/v1/live", "check_access": "/v1/check-access"}
+# One call on a person's own account: the grant names a listing, a search or a
+# capability report.
+AccountOperation = Literal["list", "search", "capabilities"]
+_LIST_PATH = "/v1/list"
+_CAPABILITIES_PATH = "/v1/capabilities"
+_CAPABILITIES_BYTES = 4096  # not a setting: eight closed words and a request id
 _ENROLLMENT_PATH = "/v1/enroll"
 # not a setting: bounds the signed enrollment response and its JSON envelope
 _MAX_ENROLLMENT_BODY = 8192 + 64
@@ -43,8 +59,13 @@ _ENROLLMENT_CAPACITY = 2
 # check of the sync turns running at once (`copy_slots`: the copy concurrency times the turn
 # concurrency) and never takes a live read's.
 _PROOF_SLOTS = SELECTION_PARALLELISM  # not a setting: the checks one proof runs at once
+_ACCOUNT_SLOTS = 4  # not a setting: a person's setup reads; they never take a live read's slot
 # The request slots each share holds on one channel.
-type _Share = Literal["live", "proof", "sync", "enroll"]
+type _Share = Literal["live", "proof", "sync", "enroll", "account"]
+# A long query and cursor of characters that JSON escapes can pass this bound.
+# not a setting: the source worker's own bound on a signed grant
+_MAX_GRANT_BYTES = 24_576
+MAX_LISTING_ITEMS = 1000  # not a setting: the most resources the source worker lists a page
 # not a setting: the fixed check-access answer (ids, a digest, a time), with margin
 _MAX_CHECK_BODY = 1024
 # not a setting: worker and Loom clocks count whole seconds and may differ by one.
@@ -117,6 +138,47 @@ class _Issued:
     expires_at: int
 
 
+@dataclass(frozen=True, repr=False)
+class WorkerAccountScope:
+    """A person's own account on an approved profile, for a call that names no source and
+    no resource."""
+
+    worker_id: UUID
+    org: str
+    namespace: str
+    requester: str
+    connection_id: UUID
+    connection_generation: int
+    profile_digest: str
+    approval_generation: int
+
+
+def _sign(
+    worker_id: UUID,
+    grant: dict[str, Any],
+    *,
+    issuer: str,
+    signing_key: Ed25519PrivateKey,
+    lifetime_seconds: int,
+) -> _Issued:
+    """`grant` with its version and a new request ID, signed for `worker_id`."""
+    request_id = uuid4()
+    issued_at = int(time.time())
+    expires_at = issued_at + lifetime_seconds
+    token = jwt.encode(
+        {
+            "iss": issuer,
+            "aud": f"urn:loom:source-worker:{worker_id}",
+            "iat": issued_at,
+            "exp": expires_at,
+            "grant": {"version": 1, "request_id": str(request_id), **grant},
+        },
+        signing_key,
+        algorithm="EdDSA",
+    )
+    return _Issued(token, request_id, issued_at, expires_at)
+
+
 def _issue(
     scope: WorkerReadScope,
     operation: WorkerOperation,
@@ -125,31 +187,48 @@ def _issue(
     signing_key: Ed25519PrivateKey,
     lifetime_seconds: int,
 ) -> _Issued:
-    request_id = uuid4()
-    issued_at = int(time.time())
-    expires_at = issued_at + lifetime_seconds
     binding = asdict(scope)
     # Loom rechecks these local authority generations before delivery.
     del binding["approval_generation"], binding["enrollment_generation"], binding["source_owner"]
     for field in ("worker_id", "source_id", "connection_id"):
         binding[field] = str(binding[field])
-    token = jwt.encode(
-        {
-            "iss": issuer,
-            "aud": f"urn:loom:source-worker:{scope.worker_id}",
-            "iat": issued_at,
-            "exp": expires_at,
-            "grant": {
-                "version": 1,
-                "operation": operation,
-                "request_id": str(request_id),
-                "binding": binding,
-            },
-        },
-        signing_key,
-        algorithm="EdDSA",
+    return _sign(
+        scope.worker_id,
+        {"operation": operation, "binding": binding},
+        issuer=issuer,
+        signing_key=signing_key,
+        lifetime_seconds=lifetime_seconds,
     )
-    return _Issued(token, request_id, issued_at, expires_at)
+
+
+def _issue_account(
+    account: WorkerAccountScope,
+    operation: AccountOperation,
+    *,
+    query: str,
+    cursor: str | None,
+    issuer: str,
+    signing_key: Ed25519PrivateKey,
+    lifetime_seconds: int,
+) -> _Issued:
+    """A grant for one call on `account`: the query is empty for `list` and for
+    `capabilities`, which carries no cursor either. A signed grant past the source
+    worker's byte bound is `unsupported` and never sent."""
+    binding = asdict(account)
+    # Loom rechecks the approval generation itself after the reply.
+    del binding["approval_generation"]
+    for field in ("worker_id", "connection_id"):
+        binding[field] = str(binding[field])
+    issued = _sign(
+        account.worker_id,
+        {"operation": operation, "binding": binding, "query": query, "cursor": cursor},
+        issuer=issuer,
+        signing_key=signing_key,
+        lifetime_seconds=lifetime_seconds,
+    )
+    if len(issued.token) > _MAX_GRANT_BYTES:
+        raise WorkerReadRefused("unsupported")
+    return issued
 
 
 class WorkerDocument(BaseModel):
@@ -187,6 +266,75 @@ class WorkerAccess(BaseModel):
     document: None
 
 
+def _selectable(value: str) -> str:
+    """An id a selection can name: `ResourceIdentity`'s rule."""
+    return ResourceIdentity(type="resource", id=value).id
+
+
+class WorkerListedResource(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True, hide_input_in_errors=True)
+
+    id: Annotated[str, AfterValidator(_selectable)] = Field(repr=False)
+    title: Annotated[str, StringConstraints(max_length=4096)] = Field(repr=False)
+
+
+class WorkerListing(BaseModel):
+    """One page of an account's resources, as the source worker answers it: ids and
+    titles, and nothing else of the upstream's reply."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True, hide_input_in_errors=True)
+
+    status: Literal["ok"]
+    request_id: UUID
+    items: Annotated[list[WorkerListedResource], Field(max_length=MAX_LISTING_ITEMS)] = Field(
+        repr=False
+    )
+    next_cursor: Annotated[str, AfterValidator(listing_cursor)] | None = Field(repr=False)
+    complete: bool
+
+    @model_validator(mode="after")
+    def _complete_ends_the_listing(self) -> Self:
+        if self.complete and self.next_cursor is not None:
+            raise ValueError("a complete page has no next page")
+        return self
+
+
+type _Offered = Literal["supported", "unsupported"]
+
+
+class WorkerCapabilityWords(BaseModel):
+    """A closed word a key. No server proves that a resource is gone or says who may
+    see a document, and no listing promises to be everything: a reply that claims one
+    fails here."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True, hide_input_in_errors=True)
+
+    listing: _Offered
+    search: _Offered
+    revisions: _Offered
+    removal_evidence: Literal["unsupported"]
+    subscriptions: _Offered
+    list_changes: _Offered
+    complete_enumeration: Literal["unknown", "unsupported"]
+    document_permissions: Literal["unsupported"]
+
+    @model_validator(mode="after")
+    def _enumeration_follows_listing(self) -> Self:
+        if (self.complete_enumeration == "unknown") != (self.listing == "supported"):
+            raise ValueError("a listing's completeness is unknown, and nothing else's is")
+        return self
+
+
+class WorkerCapabilities(BaseModel):
+    """What the server behind an account supports, as the source worker answers it."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True, hide_input_in_errors=True)
+
+    status: Literal["ok"]
+    request_id: UUID
+    capabilities: WorkerCapabilityWords
+
+
 class ProofCheck(Protocol):
     """A selection proof's access check, as `WorkerReadChannel.selection_proof` yields it."""
 
@@ -220,6 +368,22 @@ def _answers(reading: WorkerReading | WorkerAccess, issued: _Issued) -> None:
         issued.issued_at - _CLOCK_SKEW_S <= reading.fetched_at < issued.expires_at
     ):
         raise WorkerReadRefused("denied")
+
+
+def _account_reply[Reply: (WorkerListing, WorkerCapabilities)](
+    model: type[Reply], payload: bytearray, issued: _Issued
+) -> Reply:
+    """An account call's reply that Loom can show whole. A page with a row a selection
+    cannot name or a text field, a capability report with a word its key can never hold,
+    and any unknown or missing field are `unsupported`, so nothing is dropped unseen and
+    no part is answered. A reply bound to another request is `denied`."""
+    try:
+        reply = model.model_validate_json(payload)
+    except ValidationError:
+        raise WorkerReadRefused("unsupported") from None
+    if reply.request_id != issued.request_id:
+        raise WorkerReadRefused("denied")
+    return reply
 
 
 def _validate_access(payload: bytearray, issued: _Issued) -> WorkerAccess:
@@ -287,6 +451,7 @@ class WorkerReadChannel:
             "proof": _PROOF_SLOTS,
             "sync": copy_slots,
             "enroll": _ENROLLMENT_CAPACITY,
+            "account": _ACCOUNT_SLOTS,
         }
         self._busy: dict[_Share, int] = dict.fromkeys(self._slots, 0)
         self._proving = False
@@ -428,6 +593,87 @@ class WorkerReadChannel:
             scope, "check_access", "proof", require_current, _validate_access, check_first=True
         )
 
+    async def resources(
+        self,
+        account: WorkerAccountScope,
+        *,
+        query: str,
+        cursor: str | None,
+        require_current: Callable[[], Awaitable[WorkerAccountScope]],
+    ) -> WorkerListing:
+        """One page of `account`'s resources: the upstream's own listing for an empty
+        `query`, else a search through the profile's mapping. The caller resolved
+        `account` just before this call; `require_current` checks it again after the
+        worker's reply."""
+        return await self._account_exchange(
+            account,
+            "search" if query else "list",
+            _LIST_PATH,
+            partial(_account_reply, WorkerListing),
+            require_current,
+            query=query,
+            cursor=cursor,
+        )
+
+    async def capabilities(
+        self,
+        account: WorkerAccountScope,
+        *,
+        require_current: Callable[[], Awaitable[WorkerAccountScope]],
+    ) -> WorkerCapabilities:
+        """What the server behind `account` supports, which the source worker reads from
+        what the server advertises and the profile maps. It takes one of the account
+        share's slots, as a listing does. The caller resolved `account` just before this
+        call; `require_current` checks it again after the worker's reply."""
+        return await self._account_exchange(
+            account,
+            "capabilities",
+            _CAPABILITIES_PATH,
+            partial(_account_reply, WorkerCapabilities),
+            require_current,
+            maximum=_CAPABILITIES_BYTES,
+        )
+
+    async def _account_exchange[T](
+        self,
+        account: WorkerAccountScope,
+        operation: AccountOperation,
+        path: str,
+        validate: Callable[[bytearray, _Issued], T],
+        require_current: Callable[[], Awaitable[WorkerAccountScope]],
+        *,
+        query: str = "",
+        cursor: str | None = None,
+        maximum: int | None = None,
+    ) -> T:
+        """A call that reads a person's own account, in the account share: the grant names
+        the account and no source, and the request has no body. The reply is read under
+        `maximum` bytes, the channel's response ceiling when none is given."""
+
+        def issue() -> _Issued:
+            return _issue_account(
+                account,
+                operation,
+                query=query,
+                cursor=cursor,
+                issuer=self._issuer,
+                signing_key=self._key,
+                lifetime_seconds=self._seconds,
+            )
+
+        async def unchanged() -> bool:
+            return await require_current() == account
+
+        return await self._granted(
+            "account",
+            account.worker_id,
+            issue,
+            path,
+            self._maximum if maximum is None else maximum,
+            validate,
+            unchanged,
+        )
+
     async def _exchange[T](
         self,
         scope: WorkerReadScope,
@@ -438,24 +684,54 @@ class WorkerReadChannel:
         *,
         check_first: bool = False,
     ) -> T:
+        def issue() -> _Issued:
+            return _issue(
+                scope,
+                operation,
+                issuer=self._issuer,
+                signing_key=self._key,
+                lifetime_seconds=self._seconds,
+            )
+
+        async def unchanged() -> bool:
+            return await require_current() == scope
+
+        maximum = self._maximum if operation == "live" else _MAX_CHECK_BODY
+        return await self._granted(
+            share,
+            scope.worker_id,
+            issue,
+            _PATHS[operation],
+            maximum,
+            validate,
+            unchanged,
+            check_first=check_first,
+        )
+
+    async def _granted[T](
+        self,
+        share: _Share,
+        worker_id: UUID,
+        issue: Callable[[], _Issued],
+        path: str,
+        maximum: int,
+        validate: Callable[[bytearray, _Issued], T],
+        unchanged: Callable[[], Awaitable[bool]],
+        *,
+        check_first: bool = False,
+    ) -> T:
+        """One grant sent in one of `share`'s slots under the channel's deadline: the
+        reply is validated, then `unchanged` must still find the authority the grant was
+        issued for (before the request too, with `check_first`), inside the grant's life."""
         try:
             with self._slot(share), private_work():
                 async with asyncio.timeout(self._seconds):
-                    if scope.worker_id != self._worker_id or (
-                        check_first and await require_current() != scope
-                    ):
+                    if worker_id != self._worker_id or (check_first and not await unchanged()):
                         raise WorkerReadRefused("denied")
-                    issued = _issue(
-                        scope,
-                        operation,
-                        issuer=self._issuer,
-                        signing_key=self._key,
-                        lifetime_seconds=self._seconds,
-                    )
-                    maximum = self._maximum if operation == "live" else _MAX_CHECK_BODY
-                    payload = await self._post(_PATHS[operation], issued.token, maximum=maximum)
+                    issued = issue()
+                    payload = await self._post(path, issued.token, maximum=maximum)
                     reading = validate(payload, issued)
-                    if await require_current() != scope:
+                    if not await unchanged():
                         raise WorkerReadRefused("denied")
                     if time.time() >= issued.expires_at:
                         raise WorkerReadRefused("timeout")

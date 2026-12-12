@@ -51,6 +51,35 @@ export async function removeAllowlist(
   });
 }
 
+export interface ResolverAcceptItem {
+  memory_id: string;
+  peer_id: string;
+  memory_sha256: string;
+  peer_sha256: string;
+}
+
+export interface ResolverAcceptResult {
+  memory_id: string;
+  peer_id: string;
+  status: "resolved" | "stale" | "failed";
+  reason?: string;
+}
+
+/** Accept a bounded batch of reviewed decisions: each `memory_id` supersedes its `peer_id`. */
+export async function acceptResolverSuggestions(
+  id: Pick<Identity, "org" | "namespace">,
+  items: ResolverAcceptItem[],
+  opts: RequestOpts = {},
+): Promise<{
+  results: ResolverAcceptResult[];
+  requested: number;
+  resolved: number;
+  stale: number;
+  failed: number;
+}> {
+  return post("/v1/conflicts.bulk_accept", { org: id.org, namespace: id.namespace, items }, opts.signal);
+}
+
 export async function resolveConflict(
   id: Pick<Identity, "org" | "namespace">,
   memory_id: string,

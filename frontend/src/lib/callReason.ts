@@ -43,6 +43,10 @@ export const PAGE_OP_MIN_ROLE = {
   "facts.list": "viewer",
   "run.list": "viewer",
   "run.get": "viewer",
+  // The Served revisions section of the memory drawer, a document's preview and a skill's
+  // Fetches tab reads when it is opened, and the read its Compare button makes.
+  "run.revision_runs": "viewer",
+  "run.compare_revisions": "viewer",
   "grants.list": "viewer",
   "learnings.list": "viewer",
   "policy.decisions": "viewer",

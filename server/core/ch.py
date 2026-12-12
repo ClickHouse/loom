@@ -33,6 +33,9 @@ from server.core import diagnostics, request_work
 from server.core.ch_class_settings import is_read_statement, traffic_class_settings
 from server.core.ch_errors import (
     QUANTIZED_SETTING,
+    TIMEOUT_EXCEEDED_CODE,
+    TOO_MANY_BYTES_CODE,
+    TOO_MANY_ROWS_CODE,
     UNKNOWN_DATABASE_CODE,
     UNKNOWN_TABLE_CODE,
     WIDTH_MISMATCH_CODE,
@@ -351,8 +354,8 @@ def reader_user_error() -> str:
     return _reader_user_error
 
 
-# Caps a caller-shaped read hit: TOO_MANY_ROWS, TOO_MANY_BYTES, TIMEOUT_EXCEEDED.
-_CALLER_CAP_CODES = (158, 307, 159)
+# Caps a caller-shaped read hit.
+_CALLER_CAP_CODES = (TOO_MANY_ROWS_CODE, TOO_MANY_BYTES_CODE, TIMEOUT_EXCEEDED_CODE)
 _MEMORY_LIMIT_EXCEEDED = 241
 
 
@@ -1136,6 +1139,15 @@ async def acquire_slot(slots: asyncio.Semaphore, what: str) -> None:
         ) from None
 
 
+# A JSON string stays a string. With these on (ClickHouse's default) text parsed into the
+# JSON type, by an insert into a JSON column or by a cast, keeps a string that reads as a
+# date or a time as Date or DateTime64, and renders it in another spelling.
+JSON_STRINGS_AS_WRITTEN = {
+    "input_format_try_infer_dates": 0,
+    "input_format_try_infer_datetimes": 0,
+}
+
+
 async def _make_driver(
     configuration: dict[str, Any], *, connector_limit: int, coordination: bool = False
 ) -> AsyncClient:
@@ -1149,6 +1161,7 @@ async def _make_driver(
         # Vector scans can otherwise bypass the filesystem cache in Cloud.
         "enable_filesystem_cache": 1,
         "session_timezone": "UTC",
+        **JSON_STRINGS_AS_WRITTEN,
         **({"use_query_cache": 0, "use_query_condition_cache": 0} if coordination else {}),
     }
     if settings.storage == "chdb":

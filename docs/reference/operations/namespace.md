@@ -112,7 +112,7 @@ Read a namespace's stored finding counts by day, newest first: how many findings
 | `cadence_seconds` | `int` | The seconds between two scheduled passes of a namespace. |
 | `codes` | `list[StoredFindingCode]` | Every code an answered day counted, zero included, once: by source (`audit`, `validate`, `worklist`), then by code. |
 | `days` | `list[StoredFindingDay]` | The stored days of the window, newest first; a day with no row is absent. |
-| `not_shown` | `list[str]` | The stored keys of worklist kinds the caller's role may not list: named, and in no other list or map of the answer. |
+| `not_shown` | `list[str]` | The stored keys of worklist kinds whose count the caller is not shown: named, and in no other list or map of the answer. |
 
 ## `namespace.get`
 
@@ -127,7 +127,7 @@ Fetch one namespace's metadata + settings (owner, visibility, feature flags, ret
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `found` | `bool` | False when the namespace has no registry row; every other field is then None. |
+| `found` | `bool` | False when the namespace has no registry row; every other field is then None, or 0 and false for the recording change time and the ownership fields. |
 | `namespace` | `str` | The namespace the op reads or writes. |
 | `kind` | `str \| None` | `memory`, `code` (an indexed repository branch) or `bench` (a throwaway harness). |
 | `owner_email` | `str \| None` | The subject named as owner when the namespace was registered. |
@@ -135,6 +135,10 @@ Fetch one namespace's metadata + settings (owner, visibility, feature flags, ret
 | `tags` | `list[str] \| None` | The namespace's labels, including markers such as `auto-registered`. |
 | `active` | `bool \| None` | False once the namespace is soft-deleted (its data stays in place). |
 | `conversation_logging_enabled` | `bool \| None` | True when conversation transcripts are captured; false when off or never set. |
+| `conversation_logging_set_at` | `int` | When a build that records it last changed `conversation_logging_enabled`, in epoch milliseconds; 0 when no such build changed it. |
+| `logging_never_set` | `bool` | True only when the namespace is `own`, its recording is off and nobody ever set the switch: the one case a coding-agent plugin may turn recording on by itself. |
+| `own` | `bool` | True when this namespace is the caller's own: a personal or sign-up namespace this credential's person owns, an agent sign-up's namespace to its agent, or any namespace of a server without sign-in. |
+| `own_with_personal_token` | `bool` | True when `own` is false but the person who made this token (or whom a default `loom mint-token` token names) owns the namespace: a "My coding agent" token would be own here. |
 | `capture_generation_io` | `bool \| None` | Whether prompt/completion text goes to Langfuse; None inherits the server default. |
 | `coverage_sweep` | `bool \| None` | Forces the extraction coverage sweep on or off; None lets the density gates decide. |
 | `consolidation_enabled` | `bool \| None` | True when background `memory.consolidate` runs on this namespace. |
@@ -154,9 +158,12 @@ Fetch one namespace's metadata + settings (owner, visibility, feature flags, ret
 | `rerank_endpoint` | `str \| None` | The reranker `memory.search` uses (a builtin or a configured endpoint's name); empty when none. |
 | `classify_endpoint` | `str \| None` | URL `memory.set(classify=true)` calls to classify a write; empty when none. |
 | `default_conflict_policy` | `str \| None` | How close writes are settled: `auto_reinforce` (the default when unset), `manual_review`, `newest_wins` or `append_only`. |
+| `captured_conflict_policy` | `str \| None` | What settles a conflict between two captured rows beyond the general policy: `manual_review` (the default) or `resolver_update`. |
+| `captured_conflict_confidence` | `float \| None` | The least resolver confidence `resolver_update` retires at (0.98 when unset). |
 | `proposal_policy` | `ProposalPolicy \| None` | The owner's rule for proposals (`memory.set proposed=true`): under mode `auto`, `run.grade` rejects one once its failed graded runs reach `reject_after_fails` (0 = never), and no policy accepts one; the manual default when unset. |
 | `code_change_policy` | `Literal['retire_removed', 'flag', 'revise'] \| None` | How reads treat the namespace's code-linked memories when their code changes: `retire_removed` (the default), `flag` or `revise`. |
 | `curator_mode` | `str \| None` | Whether the curator's scheduled pass reads the namespace: `off` for a row that never set a mode, else the stored word (`findings`, `assist`, or a mode a newer build stored, served as it is). |
+| `review_policy` | `str \| None` | Whether new shared memory from a writer who is not a person is refused: `off` for a row that never set the rule, else the stored word (`independent`). |
 | `tag_registry` | `list[dict[str, Any]] \| None` | Per-tag configuration rows (retention, dedup threshold, hot quota, conflict policy); empty when none are registered. |
 | `classification` | `Literal['standard', 'restricted'] \| None` | `standard` or `restricted` (loom.namespaces.classification). |
 | `guide_revision` | `int \| None` | The current revision of the namespace's guide, the `expected_revision` of its next `namespace.guide_set`; 0 when it never had one. |
@@ -436,9 +443,12 @@ Create a shared memory workspace within an org; caller (a delegated token: its c
 | `classify_prompt_template` | `str \| None` | `None` | Text forwarded as `prompt_template` in every call to `classify_endpoint`. |
 | `tag_registry` | `list[NamespaceTypeConfig]` | *(computed)* | Per-tag TTL + dedup_threshold registry, matched on tags at memory.set time. |
 | `default_conflict_policy` | `Literal['auto_reinforce', 'manual_review', 'newest_wins', 'append_only'] \| None` | `None` | fresh: auto_reinforce |
+| `captured_conflict_policy` | `Literal['manual_review', 'resolver_update']` | `'manual_review'` | What settles a conflict between two captured rows beyond `default_conflict_policy`: `manual_review` adds nothing; `resolver_update` lets the resolver retire the older row of an update it judged at `captured_conflict_confidence` or above. |
+| `captured_conflict_confidence` | `float` | `0.98` | The least resolver confidence `resolver_update` retires at. |
 | `proposal_policy` | `ProposalPolicy \| None` | `None` | The owner's rule for proposals (facts written with memory.set proposed=true): under mode `auto`, `run.grade` rejects one once its failed graded runs reach `reject_after_fails` (0 = never), and no policy accepts one. |
 | `code_change_policy` | `Literal['retire_removed', 'flag', 'revise'] \| None` | `None` | How reads treat this namespace's code-linked memories when their code changes: `retire_removed` (the default: search leaves out a memory whose code is all gone, and serves it again when the code returns), `flag` (only the links are marked)… |
 | `curator_mode` | `Literal['off', 'findings', 'assist'] \| None` | `None` | `off`, `findings` or `assist`, which calls a model: In this mode the curator sends content of this namespace to the deployment's model provider: the namespace's guide, the text of each pending proposal of its shared scope that is not… |
+| `review_policy` | `Literal['off', 'independent'] \| None` | `None` | Whether new shared memory (no `user_id` and no `session_id`) from a service account or a pipeline is refused with 403 `AUTH_INSUFFICIENT`, reason `review_required`: `off` (the default) or `independent`. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -447,6 +457,7 @@ Create a shared memory workspace within an org; caller (a delegated token: its c
 | `updated_at` | `datetime` | When the registry row was written (UTC, whole seconds). |
 | `visibility` | `Literal['private', 'public']` | The visibility stored by this write (`private` for a restricted namespace). |
 | `retention_applies_by` | `datetime \| None` | When a change of `retention_days` reaches the rows written before it, as an estimate (UTC): a lengthening holds them at the next reconcile pass, a lowering deletes them after their restamp and the TTL merge it schedules. |
+| `review_policy` | `str` | The review rule stored by this write: `off`, or the stored word. |
 
 ## `namespace.register_category`
 
@@ -481,7 +492,7 @@ Register an entity type or relation verb for a namespace.
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `kind` | `Literal['entity_type', 'relation_verb', 'attribute']` | required | `entity_type`, `relation_verb` or `attribute` (a memory-key attribute). |
 | `name` | `str` | required | The name the extractor should prefer; registering it again replaces the entry. |
-| `description` | `str` | `''` | Free text on what the name means. |
+| `description` | `str` | `''` | Free text on what the name means; the extraction prompt shows an accepted entity type's first 160 characters. |
 | `status` | `Literal['accepted', 'pending', 'tombstoned']` | `'accepted'` | `accepted` names are read by the extractor; `pending` ones are on file only; `tombstoned` retires a name. |
 | `cardinality` | `Literal['', 'one', 'many']` | `''` | relation_verb and attribute. "one": a subject holds ONE current object — a newer value closes the older interval on write (employer, location, status). "many": never auto-closed, even if the seed list would ("addresses" the verb vs the… |
 
@@ -642,7 +653,7 @@ The de-facto taxonomy of a namespace — tags + entities across its memories.
 
 ## `namespace.tune`
 
-Draft changes to a namespace's extraction rules, categories and guide from what its rows and the audit show, and to the chunking and extractor settings from what its documents show.
+Draft changes to a namespace's rules, categories, guide, ontology and document settings.
 
 `POST /v1/namespace.tune` · MCP `loom_namespace_tune` · role `viewer` · read · not listed under the MCP `all` toolset
 
@@ -652,22 +663,24 @@ Draft changes to a namespace's extraction rules, categories and guide from what 
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `window_seconds` | `int` | `604800` | Ledger window the audit's usage checks cover, in seconds (default 7 days, 1 hour to 90 days). |
 | `sample_limit` | `int` | `5` | Supporting rows cited per proposal, 1 to 20 (default 5). |
-| `min_rows` | `int` | `5` | A tag or key prefix on at least this many live rows is drafted: a tag with no category of its name as a category, a prefix the guide does not name into the guide (default 5). |
+| `min_rows` | `int` | `5` | Least support for a draft (default 5): live rows for a tag or key prefix, memories and distinct facts for a relation verb, members for an entity type. |
 | `max_category_proposals` | `int` | `5` | Category drafts returned, most used tags first, 0 to 20 (default 5). |
+| `max_ontology_proposals` | `int` | `5` | Ontology drafts returned of each kind, relation verbs on the most memories first, 0 to 10 (default 5); at most 8 entity types. |
+| `draft_entity_types` | `bool` | `False` | Also draft entity types: one model call over the entities the namespace's facts are most about, for the org's admin or an admin of the namespace, under its spend cap (default false). |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `org` | `str` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | The namespace the op reads or writes. |
 | `computed_at` | `datetime` | When the drafts were read (UTC). |
-| `proposals` | `list[TuneProposal]` | The drafts, extraction instructions first, then categories, the guide, chunking and extractor routes. |
+| `proposals` | `list[TuneProposal]` | The drafts, extraction instructions first, then categories, the guide, ontology entries, chunking and extractor routes. |
 | `guide_revision` | `int \| None` | The guide's current revision (0: none written), which a guide draft's `expected_revision` carries; None when the guide could not be read. |
 | `categories_registered` | `int \| None` | Categories registered in the namespace now; None when they could not be read. |
 | `extraction_policy` | `str \| None` | The operator extraction policy the namespace's extractions run under (the org's, then the namespace's), for the org's admin or an admin of the namespace; None otherwise. |
 | `extraction_policy_unavailable` | `str` | Why `extraction_policy` is None, or "". |
 | `chunking` | `ChunkingSample \| None` | The namespace's documents re-chunked at the current values, the evidence a chunking draft is judged on; null when the namespace has no live document or the sample could not be read. |
 | `skipped` | `list[str]` | Sections that drafted nothing, as "section: reason": a read that failed, or evidence that rules the draft out. |
-| `model_used` | `bool` | Proposals use no model: every draft is built from the rows, the documents, the audit and the current settings. |
+| `model_used` | `bool` | True when `draft_entity_types` called the model. |
 
 ## `namespace.tune_apply`
 
@@ -751,5 +764,10 @@ List what waits for a person's decision in one namespace, by kind.
 | `unknown_kinds` | `list[str]` | The names the call gave in `kinds` that the server does not know. |
 | `served_recorded` | `bool` | False when the namespace recorded no served read in the window: every count is 0 and the order is by last write. |
 | `served_covers` | `str` | What the served count holds and what it leaves out. |
+| `served_total` | `int \| None` | Every served read the namespace recorded in the window, of any key: what an item's `served_count` is a share of. |
+| `runs_evidence` | `Literal['recorded', 'not_recorded', 'unavailable'] \| None` | Whether the items' run numbers could be read. |
+| `graded_covers` | `str` | What a grade on an item says and which runs were graded. |
+| `fallback_steward` | `str \| None` | The namespace's fallback steward, who acts for a steward that cannot. '' when none is named; None when the stewards could not be read. |
+| `fallback_problem` | `str \| None` | What keeps the fallback steward from acting, in the words of an item's `steward_problem`. '' when nothing does; None when the stewards could not be read. |
 
 <!-- prettier-ignore-end -->

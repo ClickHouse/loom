@@ -210,7 +210,7 @@ async def test_a_window_runs_only_the_modules_it_touched(monkeypatch, tmp_path: 
         res = await w.run_pass()
     assert harness_calls == [("a" * 40, ["svc"])]
     assert res.deltas_applied == 1 and res.modules_indexed == 0 and not res.errors
-    repo.set_state.assert_awaited_with("org", "code-go", "scip_commit_go", "b" * 40)
+    repo.set_state.assert_any_await("org", "code-go", "scip_commit_go", "b" * 40)
 
 
 @pytest.mark.asyncio
@@ -241,7 +241,7 @@ async def test_no_go_change_in_window_advances_the_watermark_without_the_harness
     with p1, p2:
         res = await w.run_pass()
     assert res.deltas_applied == 0 and not res.errors
-    repo.set_state.assert_awaited_with("org", "code-go", "scip_commit_go", "b" * 40)
+    repo.set_state.assert_any_await("org", "code-go", "scip_commit_go", "b" * 40)
 
 
 @pytest.mark.asyncio

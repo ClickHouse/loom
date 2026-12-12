@@ -61,6 +61,13 @@ given: GET without a body, POST with one. `key=value` sends text as it is;
 `key:=json` sends a JSON value (`top_k:=5`, `tags:='["a"]'`, `pinned:=true`).
 `--run-id ID` labels an op call with a run through the `X-Loom-Run-Id` header, so
 the run lists what the call read; it adds nothing to the body and filters nothing.
+`--show-request-id` prints `request-id: <id>` on standard error after the answer:
+the id that names the call in the server's ledger and in a report about a search.
+
+A command declares session protection when its standard output is a terminal and it
+does not run as a workload agent, so the worker source operations answer a person at a
+terminal. A host that sets LOOM_SESSION_PROTECTION decides instead: `v1` declares, with
+output piped too, and any other non-empty value does not.
 """
 
 from __future__ import annotations
@@ -88,9 +95,17 @@ from loom import (
     cli_worklist,
     credentials,
 )
+from loom.cli_declaration import (
+    WITHHELD_HINT,
+    agent_options,
+    answer_hint,
+    refusal_hint,
+    scope,
+)
 from loom.errors import BackendUnavailable, LoomError
 from loom.ops import OPS
 from loom.run import run_header
+from loom.session_protection import SessionProtectionUnavailable
 
 COMMANDS = (
     "login",
@@ -159,7 +174,9 @@ def _server(args: argparse.Namespace) -> str | None:
     ).rstrip("/")
 
 
-async def _call(args: argparse.Namespace) -> Any:
+async def _call(args: argparse.Namespace) -> tuple[Any, str]:
+    """The answer to print and the call's request id, '' when none is known: asked for
+    only with --show-request-id for an op, the response's `X-Request-Id` for a /path."""
     from loom.agent import Agent
 
     body = args.body
@@ -169,6 +186,7 @@ async def _call(args: argparse.Namespace) -> Any:
         "loom-cli",
         base_url=_server(args),
         profile=args.profile,
+        **agent_options(),
     )
     try:
         if not args.target.startswith("/"):
@@ -185,13 +203,17 @@ async def _call(args: argparse.Namespace) -> Any:
                     return label
 
                 agent.transport.before_post = labelled
-            return await agent.call(args.target, body or {})
+            if args.show_request_id:
+                answer = await agent.call_with_meta(args.target, body or {})
+                return answer.data, answer.request_id
+            return await agent.call(args.target, body or {}), ""
         method = args.method or ("POST" if body is not None else "GET")
         resp = await agent.transport.request(method, args.target, json=body)
+        request_id = resp.headers.get("x-request-id", "")
         if "json" in resp.headers.get("content-type", ""):
-            return resp.json()
+            return resp.json(), request_id
         sys.stdout.buffer.write(resp.content)
-        return None
+        return None, request_id
     finally:
         await agent.close()
 
@@ -200,7 +222,9 @@ async def _token(args: argparse.Namespace) -> Any:
     """`loom token create | list | revoke` with the stored session."""
     from loom.agent import Agent
 
-    agent = Agent("", "", "loom-cli", base_url=_server(args), profile=args.profile)
+    agent = Agent(
+        "", "", "loom-cli", base_url=_server(args), profile=args.profile, **agent_options()
+    )
     try:
         if args.action == "list":
             return await agent.account.tokens()
@@ -219,7 +243,9 @@ async def _connect(args: argparse.Namespace) -> str:
     callback receives the binding cookie set by the authenticated start route."""
     from loom.agent import Agent
 
-    agent = Agent("", "", "loom-cli", base_url=_server(args), profile=args.profile)
+    agent = Agent(
+        "", "", "loom-cli", base_url=_server(args), profile=args.profile, **agent_options()
+    )
     try:
         answer = await agent.client.connection.list()
         kind = _CONNECT_KINDS[args.provider]
@@ -284,7 +310,12 @@ async def _pointers(args: argparse.Namespace) -> str:
 
     prompt = sys.stdin.read()
     agent = Agent(
-        args.org or "", args.namespace, "loom-cli", base_url=_server(args), profile=args.profile
+        args.org or "",
+        args.namespace,
+        "loom-cli",
+        base_url=_server(args),
+        profile=args.profile,
+        **agent_options(),
     )
     try:
         if not args.org:
@@ -427,7 +458,13 @@ def _list_ops() -> None:
 
 
 def run(args: argparse.Namespace) -> int:
-    """Run one parsed command: prints the answer, returns the exit code."""
+    """Run one parsed command: prints the answer, returns the exit code. The command
+    runs inside its declaration scope, so every agent it builds declares or none does."""
+    with scope():
+        return _run(args)
+
+
+def _run(args: argparse.Namespace) -> int:
     try:
         if args.cmd == "login":
             credentials.login(
@@ -479,28 +516,45 @@ def run(args: argparse.Namespace) -> int:
                 )
                 print(f"loom call: {what} (`loom call --list` lists the ops)", file=sys.stderr)
                 return 2
-            result = asyncio.run(_call(args))
+            result, request_id = asyncio.run(_call(args))
             if result is not None:
                 print(json.dumps(result, indent=2, default=str))
-    except (LoomError, httpx.HTTPError, ValueError, OSError) as e:
-        if args.cmd == "connect":
-            print(
-                "loom connect: could not read your provider dashboard link. "
-                "Check your server and sign-in with `loom login`.",
-                file=sys.stderr,
-            )
-            return 1
-        print(f"loom {args.cmd}: {e}", file=sys.stderr)
-        detail = getattr(e, "detail", {})
-        reason = detail.get("reason")
-        if isinstance(reason, str) and reason:
-            # The detail's `reason`: on a refused resolve the code a script reads.
-            print(f"  reason: {reason}", file=sys.stderr)
-        for err in detail.get("errors") or []:
-            where = ".".join(str(part) for part in err.get("loc", []))
-            print(f"  {where}: {err.get('msg', err)}", file=sys.stderr)
+            if args.show_request_id and request_id:
+                # After the answer, and on standard error: a script reads the answer alone.
+                sys.stdout.flush()
+                print(f"request-id: {request_id}", file=sys.stderr)
+            if hint := answer_hint(args.target, result):
+                print(hint, file=sys.stderr)
+    # A declared command's capsule withholds an answer it cannot observe.
+    except (LoomError, httpx.HTTPError, ValueError, OSError, SessionProtectionUnavailable) as e:
+        _report(args.cmd, e)
         return 1
     return 0
+
+
+def _report(cmd: str, e: Exception) -> None:
+    """Why a command failed, on standard error: one line, then what the refusal's detail
+    adds, then the hint of a call refused for want of a declaration."""
+    if cmd == "connect":
+        print(
+            "loom connect: could not read your provider dashboard link. "
+            "Check your server and sign-in with `loom login`.",
+            file=sys.stderr,
+        )
+        return
+    print(f"loom {cmd}: {e}", file=sys.stderr)
+    if isinstance(e, SessionProtectionUnavailable):
+        print(WITHHELD_HINT, file=sys.stderr)
+    detail = getattr(e, "detail", {})
+    reason = detail.get("reason")
+    if isinstance(reason, str) and reason:
+        # The detail's `reason`: on a refused resolve the code a script reads.
+        print(f"  reason: {reason}", file=sys.stderr)
+    for err in detail.get("errors") or []:
+        where = ".".join(str(part) for part in err.get("loc", []))
+        print(f"  {where}: {err.get('msg', err)}", file=sys.stderr)
+    if hint := refusal_hint(str(getattr(e, "code", ""))):
+        print(hint, file=sys.stderr)
 
 
 def main(argv: list[str] | None = None, prog: str = "python -m loom") -> int:
@@ -543,6 +597,11 @@ def main(argv: list[str] | None = None, prog: str = "python -m loom") -> int:
                 "--run-id",
                 type=_run_id,
                 help="label an op call with this run (the X-Loom-Run-Id header)",
+            )
+            p.add_argument(
+                "--show-request-id",
+                action="store_true",
+                help="after the answer, print `request-id: <id>` on standard error",
             )
             p.add_argument("--list", action="store_true", help="list every op and its role")
     _token_parser(sub)

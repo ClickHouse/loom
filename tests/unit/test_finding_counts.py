@@ -169,7 +169,10 @@ def waiting_answer(*, unavailable: tuple[str, ...] = (), listed: bool = False) -
         entries=[entry] if listed else [],
         not_listed=[NotListed(kind, "unavailable", "admin", "UPSTREAM") for kind in unavailable],
         unknown_kinds=[],
-        served_recorded=True,
+        served_total=12,
+        runs_evidence="recorded",
+        fallback_steward="",
+        fallback_problem="",
     )
 
 

@@ -37,16 +37,17 @@ flowchart LR
 
 A leg that fails returns `{"error": ...}` under its own key; the other sections still answer.
 
-| Argument  | Meaning                                                                                                                                                                     |
-| --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `query`   | Required.                                                                                                                                                                   |
-| `top_k`   | Default 5, 1–100.                                                                                                                                                           |
-| `tags`    | Filter memory and knowledge rows carrying any of them; profile, conversations and tracker search ignore tags. Coding-session rows carry `project:<folder>` and `repo:<id>`. |
-| `recipe`  | `fast`, `balanced`, `quality`, `verbatim`, `code`, `temporal`, `graph`.                                                                                                     |
-| `bodies`  | `excerpt` (default, 200 characters; a decision or constraint row as stored), `full`, `unit`, `none`.                                                                        |
-| `page`    | A `memory.next_page` handle from an earlier response.                                                                                                                       |
-| `explain` | A `why:` note per memory hit; nothing withheld.                                                                                                                             |
-| `live`    | Default false. Add ephemeral hits from the asker's connected sources on an untagged first-page search.                                                                      |
+| Argument        | Meaning                                                                                                                                                                     |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `query`         | Required.                                                                                                                                                                   |
+| `top_k`         | Default 5, 1–100.                                                                                                                                                           |
+| `tags`          | Filter memory and knowledge rows carrying any of them; profile, conversations and tracker search ignore tags. Coding-session rows carry `project:<folder>` and `repo:<id>`. |
+| `recipe`        | `fast`, `balanced`, `quality`, `verbatim`, `code`, `temporal`, `graph`.                                                                                                     |
+| `bodies`        | `excerpt` (default, 200 characters; a decision or constraint row as stored), `full`, `unit`, `none`.                                                                        |
+| `page`          | A `memory.next_page` handle from an earlier response.                                                                                                                       |
+| `explain`       | A `why:` note per memory hit; nothing withheld.                                                                                                                             |
+| `live`          | Default false. Add ephemeral hits from the asker's connected sources on an untagged first-page search.                                                                      |
+| `reviewed_only` | Default false. Keep only the memory rows a person other than their writer verified; the other sections are not searched ([below](#reviewed-rows-only)).                     |
 
 ### Live connected sources
 
@@ -139,6 +140,34 @@ is the `memory.get` that reads that row, naming its namespace, key and agent, an
 not `-` ([kinds](./memory/search-and-ask.md#kinds)). A shared row, a governed definition included, has none and ends
 with `[cut here]` alone.
 
+A definition whose name another live definition of the namespace holds with different text
+([using retrieved guidance](./memory/history-and-provenance.md#using-retrieved-guidance)) is followed by the other
+definitions its `use_guidance.definition_dispute` lists, one indented item each, inside its paragraph:
+`- [<other key> by=<writer>] <lead> <text>`. The item is data with its own writer, and its lead prefers no
+definition:
+
+| The object's `state`     | Lead                                                                                           |
+| ------------------------ | ---------------------------------------------------------------------------------------------- |
+| `alternatives`           | `ALTERNATIVE to <key> (name "<name>"): this one applies to <scope>, <key> applies to <scope>.` |
+| `allowed`                | `BOTH APPLY with <key> (name "<name>").`                                                       |
+| `suspected`, `confirmed` | `DISPUTED with <key> (name "<name>"): none is preferred, so show both or ask which applies.`   |
+
+`<key>` is the served definition's key, `<name>` the first name both hold, and `<scope>` what a definition declares it
+applies to (`team=<value>, product=<value>, effective_from=<day>, effective_to=<day>`, each when declared, or
+`no declared scope`; a `note` is not printed). Keys, names and scope values are
+percent-escaped, so stored text cannot close the label or add a writer. A definition served without its text reads
+`(text not shown)`. The first item of a text ends with `(every claim: memory.definitions.disputes)`, the read that
+lists every definition of the name. When the dispute object of a `suspected` or `confirmed` definition reads
+`incomplete` ([using retrieved guidance](./memory/history-and-provenance.md#using-retrieved-guidance)), the text says
+`(disputed: the definitions of this name may not all be shown in full)` once for the definitions that share a key with
+it, after the last of them it prints, and names `memory.definitions.disputes` before the note when no line named it
+yet. Another definition that is itself a hit is printed once, in its own place, and its text starts with the lead. A
+definition whose other definition is already printed under an earlier hit starts with the lead that names it. In the
+block each line of an item's text is indented under the item, so a line of it starts neither an item nor a paragraph;
+on the plain hit lines of a later page the text is on one line, cut at 200 characters. A token narrowed to one user or
+session is served no dispute object and so no item, and a definition whose dispute was not read (`dispute: unknown`)
+has none. The structured result keeps the object on the hit.
+
 The reading rule rides ahead of the block once per MCP session, then as a one-line pointer (every time for a client
 that sends no session id).
 
@@ -226,6 +255,41 @@ check). The text of the result starts with that block's sentence. `namespace_sco
 "all_mine"`, `page`, `live` and `bodies: "unit"` are refused beside a time field
 ([past-time reads](./memory/past-time-reads.md#search-and-ask)).
 
+### Reviewed rows only
+
+`reviewed_only: true` makes `loom_search` and `search.query` answer only the memory rows
+that a person other than their writer attested at their current content
+([the rule](./memory/search-and-ask.md#reviewed-rows-only)). The memory leg runs with the
+field, so its rows are filtered before the page is cut, the scoped repository's decisions
+among them. Documents, profile sections, conversations, tracker records and live sources
+record no such review, so their legs do not run:
+
+| Section                                 | Under `reviewed_only`                                           |
+| --------------------------------------- | --------------------------------------------------------------- |
+| `memory`                                | Reviewed rows only.                                             |
+| `knowledge`, `profile`, `conversations` | `{"results": [], "skipped": "reviewed_only"}`.                  |
+| `tracker`, `live`                       | Not searched; the answer has neither key, whatever `live` says. |
+
+Over MCP the text counts the memory hits as verified by another person, and its second
+line names what was not searched:
+`Not searched (reviewed_only): knowledge, profile, conversations, tracker`, with
+`live sources` added when the call asked for them. The lean structured result keeps each
+section's `skipped`.
+
+Send the field on every `page` call: a later page checks its memory rows again, and the
+field is what keeps the other legs from running on that call. A refusal of the memory
+leg is the call's answer, a 422, where an unfiltered search reports it as that section's
+`error`: `bodies: "unit"`, `known_as_of` and `as_of` are refused beside the field. A
+search that finds nothing under the field records no
+[knowledge gap](../architecture/knowledge-gaps.md). A server that does not know the field
+answers every section unfiltered and names it in `ignored_args`.
+
+```bash
+curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \
+  -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"org": "acme", "namespace": "team-a", "query": "when can we deploy?", "reviewed_only": true}'
+```
+
 ## `loom_search` or `memory.search`
 
 | You need                                      | Call                                                                          |
@@ -257,6 +321,7 @@ plugins' session primer and per-prompt recall call it.
 | `only_sections`                                                                | all         | Restrict the pack, e.g. `memories`, `decisions`, `procedures` for a per-prompt call.                                                                                                                                                                                                     |
 | `read_scope`                                                                   | `namespace` | `own_user` or `own_session`, capped by the token's claim.                                                                                                                                                                                                                                |
 | `namespace_scope`                                                              | unset       | `taken_up` adds a `taken_up_memories` section: the accepted memories that match `query` in the first three namespaces the caller took up. Any other value is a 422. Unset, the pack's memory search reads the deployment's default scope.                                                |
+| `reviewed_only`                                                                | off         | Keep only the memory rows a person other than their writer verified, and leave out every section that holds anything else ([below](#a-pack-of-reviewed-rows-only)).                                                                                                                      |
 | `deadline_ms`                                                                  | `0`         | The caller's wait in ms, up to 60,000; 0 is no deadline. A section still running after three quarters of it is left out (`partial`, `partial_reason`).                                                                                                                                   |
 
 Section order: `skills`, `other_namespaces`, `working_memory`, `profile`, `namespace_health`, `namespace_guide`,
@@ -333,6 +398,24 @@ working memory, profile, pins or a guide change.
   entry of `memory_stack`, a `knowledge` passage and a `conversations` line name none. `code_state=`, `rev=` and the day are
   printed for a link that is not `fresh` ([memories linked to code](../concepts/memory.md#memories-linked-to-code)).
   The key is on the line once, in the citation; a key the label escapes also follows the text as `(#<key>)`.
+- A definition of the `memories` section whose dispute object lists other definitions
+  ([reading the memory section](#reading-the-memory-section)) is followed by each of them as a line of its own,
+  `- [memory:<namespace>/<other key> by=<writer>] <lead> <text>`, directly after the definition's line and never under
+  the definition's writer. These lines count in the section's budget and are dropped before the definition's line is:
+  one that does not fit is left out and the list goes on. A definition whose state is `suspected` or `confirmed` ends
+  with `(disputed: the definitions of this name may not all be shown in full)` when one of the listed definitions is
+  not printed or its dispute object reads `incomplete`
+  ([what sets it](./memory/history-and-provenance.md#using-retrieved-guidance)). The first line printed under a
+  definition ends with `(every claim: memory.definitions.disputes)`, the read that lists every definition of the name.
+  When the section prints no such line, the first line that ends with the note names that read before the note. Another
+  definition that is itself a hit is printed once, where it ranks, and its text starts with the lead. A definition
+  whose other definition is already printed under an earlier hit starts with the lead that names it. A printed other
+  definition is a served row: the pack's receipts name its version and hash, and the `use_guidance` list holds no
+  entry for it. Under a memory search that keeps reviewed rows only, a definition whose current text no person other
+  than its writer attested is listed without its text and the object reads `incomplete`
+  ([reviewed rows only](./memory/search-and-ask.md#reviewed-rows-only)). The startup pack with no `query` runs no
+  search and prints no such line; the `memory_stack`, `procedures`, `decisions` and `knowledge` sections print none
+  either.
 - A section that fails is empty; the pack still answers.
 - With `deadline_ms`, the sections have three quarters of it, counted from the request's arrival at the server, so
   the token check and the request's admission come out of their share. A section still running then is left out,
@@ -366,6 +449,44 @@ print(team.sections.get("taken_up_memories", ""))
 From the command line the same pack is `loom call context.pack query="can I deploy on Friday" namespace_scope=taken_up`.
 Over MCP the pack tool's listing leaves the field out, as it does `deadline_ms`; a call that sends it, to the tool or
 through `loom_op` with the operation's name, gets the section in `rendered`.
+
+### A pack of reviewed rows only
+
+`reviewed_only: true` builds the pack from the memory search alone, run with the field
+([the rule](./memory/search-and-ask.md#reviewed-rows-only)). Three sections are served,
+each holding only rows a person other than their writer attested at their current content:
+
+- `memories`, the hits of the filtered search. The 20 unmatched chunks of `include_chunks`
+  are not added.
+- `decisions`, written from those hits. The decisions the pack otherwise reads by key are
+  not read.
+- `taken_up_memories`, for a pack that sends `namespace_scope: "taken_up"`: the search
+  filters the taken-up hits by the same rule.
+
+Every other section is left out, since nothing in it records a review by another person:
+`skills`, `other_namespaces`, `working_memory`, `profile`, `namespace_health`,
+`namespace_guide`, `mentor`, `memory_stack`, `procedures`, `knowledge`, `conversations`
+and `runs`. Their producers do not run. A pack with no `query` has no search to filter,
+so its `memories` section is left out too, the startup recall included.
+
+The answer names each section it left out that the request asked for (a section
+`only_sections` excludes, or an opt-in section whose flag is off, is not named):
+
+- `section_meta.<name>` is `{"skipped": "reviewed_only"}`, and the section has no entry in
+  `sections` or `blocks`.
+- The last line of `rendered` is `Left out (reviewed_only): <names>`, in section order. Its
+  length is taken from the budget, so `rendered` stays within `token_budget`. Over MCP,
+  where `rendered` is the pack's text, the line is what tells the reader the pack is not whole.
+
+When the memory search fails or is refused, `memories` and `decisions` are empty, as for
+any section that fails, and no other section answers in their place. A server that does
+not know the field builds the whole pack and names the field in `ignored_args`.
+
+```python
+pack = await agent.context.pack("can I deploy on Friday", reviewed_only=True)
+print(pack.rendered.rsplit("\n", 1)[-1])
+# Left out (reviewed_only): skills, other_namespaces, working_memory, ...
+```
 
 ## `context.offload` and `context.fetch`
 

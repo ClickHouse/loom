@@ -250,6 +250,10 @@ Chunks and records hold no place in the pool either: no record is read, and a ch
 leaves each namespace's pool before it is cut, after the chunks of a long row's own
 value are folded onto that row. A
 governed definition is served when its namespace-wide source row passes the rule.
+The rule holds for the other definitions a hit's `use_guidance.definition_dispute`
+lists: one whose current text no person other than its writer attested is listed with
+`body: null`, the object reads `incomplete`, and a text built from the object prints
+`(text not shown)` for it. A later page of a filtered search applies the same rule.
 `taken_up_results` holds reviewed rows only. `retrieval_work.review_filter_dropped`
 counts the rows the filter dropped. The filter fails closed: when the read of the
 rows' current state fails, the search serves none of them and `degraded` names
@@ -267,6 +271,11 @@ A request that combines the field with `as_of`, `known_as_of`, `recent_first`,
 depends on the filter checks that list. `loom memory-search --reviewed-only` sends
 `bodies: "full"` with the field, checks that list, prints no hit and exits 1 when the
 field is in it.
+
+`search.query` and `context.pack` take the field too: each runs this search with it and
+names the sections it did not search or left out
+([`loom_search`](../unified-search.md#reviewed-rows-only),
+[`context.pack`](../unified-search.md#a-pack-of-reviewed-rows-only)).
 
 ### Kinds
 
@@ -312,6 +321,14 @@ from the tags the search legs already read with each hit:
   `[cut here: <its next> reads the whole record]` in its paragraph of `reader_block`
   (`render="reader"`), its excerpt cut so the two fit the block's 2,000 characters a row,
   and in its `loom_search` line.
+- A definition whose `use_guidance.definition_dispute` lists other definitions of its
+  name is followed in `reader_block` by one indented item for each,
+  `- [<other key> by=<writer>] <lead> <text>`, inside the definition's paragraph: data
+  with its own writer, under a lead that prefers no definition. When a disputed
+  definition's object reads `incomplete`, the last printed of the definitions that share
+  a key with it ends with
+  `(disputed: the definitions of this name may not all be shown in full)`
+  ([reading the memory section](../unified-search.md#reading-the-memory-section)).
 - A shared row's copy is in `loom.shared`. `memory.get` does not read the copy: it reads
   `loom.memory`, where the key names other rows. `unit` reads the copy itself, and a
   governed definition carries its whole value already. Over the budget, a shared row's
@@ -510,7 +527,7 @@ When the retrieved memories hold a definition whose name another definition of t
 namespace also holds, the answering model is told to state each definition it is given
 and to prefer none. It is given the other definitions the hit's
 `use_guidance.definition_dispute` lists (at most three, each cut at 600 characters), each
-under its own key, marked as disputed, as an alternative for another team or product, or
+under its own key, marked as disputed, as an alternative for another team, product or period, or
 as applying too, is told when that list is incomplete, and is told that a later date does
 not make one definition replace another. The same holds for a `conflicted` definition
 and for one that could not be compared, which includes every definition a token narrowed

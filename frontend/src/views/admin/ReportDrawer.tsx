@@ -14,6 +14,7 @@ import { kindLabel, noItemWords, stateLabel, stateTone } from "../../lib/reportW
 import { useStore } from "../../lib/state";
 import { versionTime } from "../../lib/versionTime";
 import { ReportActions } from "./ReportActions";
+import { ReportSearch } from "./ReportSearch";
 
 // The server withholds the words written about an item, which may quote it, in two cases:
 // the caller cannot read the item now, or it is a mirrored document that changed since the
@@ -374,6 +375,7 @@ function ReportBody({
           <p className={TEXT}>{report.suggested_correction}</p>
         </section>
       )}
+      {report.search && <ReportSearch search={report.search} />}
       {(evidence.length > 0 || !!report.run_id) && (
         <section className="space-y-1">
           <SectionHeading label="Evidence" level={3} />

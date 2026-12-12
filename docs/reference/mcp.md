@@ -428,6 +428,26 @@ result. `Operation.mcp_tool` names it, so no second `loom_search_query` tool is
 listed or callable. See
 [unified search](../features/unified-search.md#searchquery-over-http-and-the-sdks).
 
+`reviewed_only: true` keeps only the memory rows a person other than their writer
+verified. The answer's text counts the memory hits as verified by another person and
+names what was not searched,
+`Not searched (reviewed_only): knowledge, profile, conversations, tracker`
+([reviewed rows only](../features/unified-search.md#reviewed-rows-only)). The
+`loom_context_pack` tool takes the same argument, and the last line of its text names
+the sections left out
+([a pack of reviewed rows only](../features/unified-search.md#a-pack-of-reviewed-rows-only)).
+
+The text prints the other definitions of a disputed definition under it, each as an
+item with its own writer and a lead that prefers none, and the first such item names
+`memory.definitions.disputes`, the read that lists every definition of the name. When
+a disputed definition's dispute object reads `incomplete`, the last printed of the
+definitions that share a key with it ends with
+`(disputed: the definitions of this name may not all be shown in full)`
+([reading the memory section](../features/unified-search.md#reading-the-memory-section)).
+The structured result keeps the hit's `use_guidance.definition_dispute`, as the
+`loom_context_pack` result keeps it in its `use_guidance` list, whose `rendered` prints
+the same items.
+
 **Hidden ops** (`_MCP_HIDDEN_OPS` in `server/operations/toolsets.py`) are neither
 listed nor callable over MCP: the per-store searches `loom_search` replaces
 (`memory.search`, `knowledge.search`, `conversation.search`), the learnings review

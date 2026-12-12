@@ -80,7 +80,8 @@ with a real LLM provider configured.
 ```python
 Agent(org="", namespace="", agent=None, *, base_url=None, api_key=None, timeout_s=None,
       pacing=True, coalesce_sets=True, ratelimit_max_wait_s=None, auto_run=None,
-      retry=None, consumer="", mentor_brief=None, profile=None, session_protection=None)
+      retry=None, consumer="", mentor_brief=None, profile=None, session_protection=None,
+      declare_session_protection=False)
 ```
 
 | Argument                    | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
@@ -117,9 +118,34 @@ A marked response durably protects every known family before returning. A failed
 withholds the response. `with family.automatic():` classifies an application's callback;
 the final request hook checks protection after authentication and on every replay.
 Explicit actions outside automatic callbacks remain available after protection and still
-observe responses. This option does not declare protocol capability. The serving build,
-other consumers, launchers and framework callbacks require their separate qualification
-before mirrored reads are enabled.
+observe responses. The serving build, other consumers, launchers and framework callbacks
+require their separate qualification before mirrored reads are enabled.
+
+`declare_session_protection=True` sends `X-Loom-Session-Protection: v1` with every
+request of the client: operation calls, raw requests, uploads and streams. The
+declaration is the promise that text of a private source reaches nothing the client
+sends later on its own, and the capsule is what keeps it: the option without
+`session_protection` raises a `LoomError` of category `input` when the client is built
+(`Transport: declare_session_protection needs a session_protection capsule`). A capsule
+without the option sends no declaration. A declared client observes, marks and
+suppresses as any client with a capsule does. `Transport`, `Agent`, `Datapack` and
+`SyncAgent` take the option.
+
+A deployment with mirrored sources on answers a client that sends no declaration with
+409 `SESSION_PROTECTION_REQUIRED` (`PreconditionFailed`) on a session-content operation
+such as `memory.set`, and with `status: "denied"` on `knowledge.source.live` and the
+`knowledge.source.worker_*` operations.
+
+The SDK's `loom` commands that call the server (`loom call`, `loom token`,
+`loom skill` and the rest) declare when standard output is a terminal and the command
+does not run as a workload agent (`LOOM_CLIENT_ID` with a workload token). The command
+holds its capsule in a private temporary directory and removes it when it ends. A host
+that sets `LOOM_SESSION_PROTECTION` decides instead: `v1` declares, with output piped
+too, and any other non-empty value does not. A machine that cannot keep a capsule sends
+no declaration. A command that did not declare and is refused for it says so on standard
+error. A command that declares withholds an answer it cannot check (a body that is not a
+JSON object, such as a proxy's error page): it ends with
+`Session protection state could not be confirmed` and exit code 1, and does not retry.
 
 `Session.resume()` and `history()` are automatic reads. The first marked recall can
 return after durable observation; a marked pack skips the optional history request.
@@ -170,6 +196,11 @@ process.
   `policy`, `decision`, `calibration`, `briefs`, `code`, `tracker`, `instance`.
   Methods map to ops with Python argument names. `memory.search` and `knowledge.search`
   also accept `**extra`, so a field newer than the SDK still rides the body.
+  `context.pack(query, reviewed_only=True)` builds the pack from the memory rows a person
+  other than their writer verified; the last line of its `rendered` and its `section_meta`
+  name the sections left out
+  ([a pack of reviewed rows only](../features/unified-search.md#a-pack-of-reviewed-rows-only)).
+  It raises `LoomError` when the server did not apply the filter.
 - **Any op by name.** `await bot.call("memory.move", {"from_key": "a", "to_key": "b"})`
   fills the identity (`user_id=`, `session_id=`, `run_id=` override it per
   call), adds a fresh `Idempotency-Key` unless you pass `idempotency_key=`
@@ -324,7 +355,11 @@ system prompt of an agent with no plugin; `part="reference"` lists every plane.
   and archives it.
 - `loom.integrations.haystack.LoomDocumentStore(org, namespace, ...)` stores native
   Haystack documents in Loom knowledge; `LoomRetriever(store)` is a retrieval
-  component. Install the `[haystack]` extra.
+  component. Install with `pip install "clickhouse-loom[haystack]"`. Needs a running
+  Loom server with indexing and search providers configured; those providers may
+  cost money. The range, and the fact that `count_documents` and `filter_documents`
+  read the whole store while retrieval is capped at 100 chunk candidates, are in
+  [Haystack](../features/integrations/frameworks.md#haystack).
 - `loom.integrations.dspy.LoomKnowledgeRetriever(agent)` and
   `LoomMemoryRetriever(agent, user_id=...)` are DSPy retrievers over
   `knowledge.search` and `memory.search`: calling one returns a `dspy.Prediction`

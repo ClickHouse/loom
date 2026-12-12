@@ -50,7 +50,8 @@ from server.memory.api.models_crud import (
     MemoryUnpinInput,
     MemoryUnpinOutput,
 )
-from server.memory.app import past_time, pg_admission, webhooks
+from server.memory.api.models_instructions import InstructionRef
+from server.memory.app import graph_write_marks, past_time, pg_admission, webhooks
 from server.memory.app.get_output import (
     duplicate_of_shown,
     item_fields,
@@ -509,6 +510,17 @@ async def live_versions_by_ids(org: str, namespace: str, ids: list[str]) -> dict
     return await memory_repo.versions_by_ids(org, namespace, ids, scope=request_scope())
 
 
+async def rows_by_keys(org: str, namespace: str, keys: list[str]) -> list[Any]:
+    """The row of each of `keys` the caller reads in `namespace`, whichever agent, user
+    or session wrote it, in one read: the row `memory.bulk_get` answers under the
+    wildcard agent, inside the request's read scope. A key with no such row is absent.
+    No receipt, audit row or exposure is recorded: the caller records what it serves."""
+    import server.memory.store as memory_repo
+
+    wide = memory_repo.Identity(org=org, namespace=namespace, agent="*")
+    return await memory_repo.get_many_by_keys(wide, keys, scope=request_scope())
+
+
 async def handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
     from server.operations import read_projection
 
@@ -670,15 +682,24 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
     canonical = await _canonical_keys_for_rows(input.org, input.namespace, [row])
     duplicate_of = duplicate_of_shown(row, canonical.get(input.memory_key))
     from server.memory.app.code_link_reads import head_of, links_of
+    from server.memory.app.instructions import instruction_refs_of
     from server.memory.app.served_superseded import shown_successors
 
     wants_code = not input.fields or "code" in input.fields
+    wants_refs = not input.fields or "instruction_refs" in input.fields
 
     async def code() -> list[CodeLink]:
         return await links_of(input.org, head_of(row)) if wants_code else []
 
-    successors, links = await asyncio.gather(
-        shown_successors(input.org, input.namespace, [row]), code()
+    async def instruction_refs() -> list[InstructionRef]:
+        if not wants_refs:
+            return []
+        return await instruction_refs_of(
+            input.org, row.namespace, str(row.memory_id), sha, op="memory.get"
+        )
+
+    successors, links, refs = await asyncio.gather(
+        shown_successors(input.org, input.namespace, [row]), code(), instruction_refs()
     )
     return row_output(
         row,
@@ -692,6 +713,7 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
         resolved_from=resolved_from,
         conflict_verdict=verdict_from_status(row.status, duplicate_of),
         recall_by_agent=recall_by_agent,
+        instruction_refs=refs,
         **served,
     )
 
@@ -1663,8 +1685,17 @@ async def handle_memory_touch(
         touch_rows.append(memory_repo.build_memory_version_row(existing, **overrides))
         touched.append(existing)
     if touch_rows:
+
+        def revived() -> None:
+            # A row that had expired holds its pairs again and writes no edge: the walks
+            # remembered while it held none are dropped. A touch of a live row records
+            # nothing. Called once the rows are in, so a call that raises after that
+            # (holder cleanup cancelled, a publication that fails) still records it.
+            for existing, row in zip(touched, touch_rows, strict=True):
+                graph_write_marks.note_revision(existing, row, str(row["content_sha256"]))
+
         await memory_repo.insert_versions_over_heads(
-            touch_rows, touched, ch=ch, exact=expected_version is not None
+            touch_rows, touched, ch=ch, exact=expected_version is not None, on_commit=revived
         )
         # search filters on the denormalized memory_embeddings.expires_at, so mirror the new
         # expiry there or a touched row vanishes from search at its old expiry. A versioned
@@ -1718,8 +1749,8 @@ async def handle_memory_touch(
 
 
 def _by_id_output(row: Any, *, sha: str, omit_value: bool, **extra: Any) -> MemoryGetByIdOutput:
-    """The memory.get_by_id answer for one stored row; `extra` carries what only an
-    answer for another time has."""
+    """The memory.get_by_id answer for one stored row; `extra` carries the instruction
+    refs and what only an answer for another time has."""
     return MemoryGetByIdOutput(
         found=True,
         sensitivity=str(getattr(row, "sensitivity", "") or ""),
@@ -1922,4 +1953,9 @@ async def handle_memory_get_by_id(input: MemoryGetByIdInput) -> MemoryGetByIdOut
             actor=writer_actor("-"),
             subject={"memory_id": str(row.memory_id), "memory_key": row.memory_key},
         )
-    return _by_id_output(row, sha=sha, omit_value=omit_value)
+    from server.memory.app.instructions import instruction_refs_of
+
+    refs = await instruction_refs_of(
+        input.org, row.namespace, str(row.memory_id), sha, op="memory.get_by_id"
+    )
+    return _by_id_output(row, sha=sha, omit_value=omit_value, instruction_refs=refs)

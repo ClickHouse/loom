@@ -144,6 +144,24 @@ def test_an_old_node_on_the_gui_path_warns_for_claude_code(home: Path) -> None:
     assert "finds no Node.js 18+ as `node`" in line
 
 
+def test_a_path_in_the_project_settings_counts_in_that_project(home: Path) -> None:
+    _install(home, ".claude", "1.2.7")
+    node = _node(home / "project-node", "v24.0.0")
+    project = home / "repo"
+    (project / ".claude").mkdir(parents=True)
+    (project / ".claude" / "settings.local.json").write_text(
+        json.dumps({"env": {"PATH": str(node.parent)}})
+    )
+    base = {"HOME": str(home), "PATH": "/nowhere", "LOOM_NODE_SYSTEM_DIRS": ""}
+    there = {n: (g, d) for n, g, d in dc.node_checks(home, base, project)}
+    assert there["client:claude-code:node"] == (
+        dc.PASS,
+        f"Loom hook runtime ready: {node} (v24.0.0)",
+    )
+    elsewhere = {n: g for n, g, _ in dc.node_checks(home, base, home / "other")}
+    assert elsewhere["client:claude-code:node"] == dc.FAIL
+
+
 def test_a_path_in_claude_settings_counts_for_claude_code_only(home: Path) -> None:
     _install(home, ".claude", "1.2.7")
     _install(home, ".codex", "1.2.8")
@@ -217,8 +235,8 @@ def test_settings_env_keeps_only_strings(home: Path) -> None:
     (home / ".claude" / "settings.json").write_text(
         json.dumps({"env": {"LOOM_HOOK_TIMEOUT_MS": None, "LOOM_NODE": "/x", "N": 0}})
     )
-    assert dc._claude_settings_env(home) == {"LOOM_NODE": "/x"}
-    assert dc.hook_override_check(home, {}) == []
+    assert dc._claude_settings_env(home, None) == {"LOOM_NODE": "/x"}
+    assert dc.hook_override_check(home, {}, None) == []
 
 
 def test_a_cache_left_after_uninstalling_or_disabling_gets_no_line(home: Path) -> None:
@@ -238,7 +256,7 @@ def test_the_renamed_claude_plugin_is_the_install(home: Path) -> None:
     launcher = _install(home, ".claude", "1.2.228")
     record = home / ".claude" / "plugins" / "installed_plugins.json"
     record.write_text(record.read_text().replace('"loom@loom"', '"clickhouse-loom@loom"'))
-    assert dc.claude_plugin_install(home) == launcher.parent.parent
+    assert dc._claude_plugin_record(home) == ("clickhouse-loom@loom", launcher.parent.parent)
 
 
 def test_a_renamed_install_is_told_its_own_commands(home: Path) -> None:
@@ -272,13 +290,30 @@ def test_a_disabled_claude_code_plugin_gets_no_line(home: Path) -> None:
     assert _checks(home) == {}
 
 
+def test_a_project_that_enables_the_plugin_gets_the_line(home: Path) -> None:
+    _install(home, ".claude", "1.3.0")
+    (home / ".claude" / "settings.json").write_text(
+        json.dumps({"enabledPlugins": {"loom@loom": False}})
+    )
+    project = home / "repo"
+    (project / ".claude").mkdir(parents=True)
+    (project / ".claude" / "settings.json").write_text(
+        json.dumps({"enabledPlugins": {"loom@loom": True}})
+    )
+    base = {"HOME": str(home), "PATH": "/nowhere", "LOOM_NODE_SYSTEM_DIRS": ""}
+    names = {name for name, _, _ in dc.node_checks(home, base, project)}
+    assert "client:claude-code:node" in names
+    elsewhere = dc.node_checks(home, base, home / "other")
+    assert not any(name == "client:claude-code:node" for name, _, _ in elsewhere)
+
+
 def test_the_installed_version_is_checked_not_the_newest_cached(home: Path) -> None:
     record = home / ".claude" / "plugins" / "installed_plugins.json"
     installed = _install(home, ".claude", "1.2.7")
     kept = record.read_text()
     _install(home, ".claude", "9.9.9")  # a newer cache with a real launcher
     record.write_text(kept)
-    assert dc.claude_plugin_install(home) == installed.parent.parent
+    assert dc._claude_plugin_record(home) == ("loom@loom", installed.parent.parent)
 
 
 def test_only_the_user_scope_install_is_checked(home: Path) -> None:
@@ -294,9 +329,9 @@ def test_only_the_user_scope_install_is_checked(home: Path) -> None:
     record = home / ".claude" / "plugins" / "installed_plugins.json"
     record.parent.mkdir(parents=True)
     record.write_text(json.dumps({"version": 2, "plugins": {"loom@loom": installs}}))
-    assert dc.claude_plugin_install(home) == cache / "1.2.6"
+    assert dc._claude_plugin_record(home) == ("loom@loom", cache / "1.2.6")
     record.write_text(json.dumps({"version": 2, "plugins": {"loom@loom": installs[:1]}}))
-    assert dc.claude_plugin_install(home) is None
+    assert dc._claude_plugin_record(home) is None
 
 
 @pytest.mark.parametrize("installs", [[{"scope": "user"}], {"scope": "user"}, [], "loom"], ids=str)

@@ -48,8 +48,10 @@ call (`std::make_shared<T>`) is skipped too: the skipped document may declare
 scan reads every document too, and the converter keeps only the bases of a symbol that
 no other of its bases reaches. After that scan skips a document, a converted file with
 an edge from a symbol left with several such bases is skipped: the skipped document may
-show that one of them reaches another. A path that
-is not UTF-8 is listed under its `replace` spelling, the key the store holds. A
+show that one of them reaches another. A document whose path is not UTF-8 is
+dropped instead, with the warning a window list gives such a name
+(`scip_to_delta: warning: skipping a path that is not UTF-8: …`): no tier holds a
+row under that name, so it is neither listed nor marked stale. A
 document whose records end before its own name can be read fails any run, and in
 a run over every document (no `--changed-files`) so does a failed document with
 no path field, since the server would read its file as gone. The server
@@ -114,10 +116,17 @@ i.e. the checkout the harness ran in) and emits a `calls` edge to each known
 constructor overload of `T`. A `--full` run that skipped no document claims the `ctor_calls`
 feature in the delta; the server records it in `code_index_state` and `code.callers`
 stops labelling a constructor's empty answer `ctor_edges_absent` for that
-namespace. While a C++ (`clang` tier) file is marked stale (a run skipped its document),
+namespace. Every full C++ conversion (`--full`, or no `--changed-files`) also carries
+the `full` feature, so a full run that makes no claim, uploaded or applied by a worker,
+withdraws the recorded one, and the label stays until a full run with source skips no
+document: the document its constructor scan skipped may lie outside the files it
+converts, where no stale mark names it. The next answer reads the withdrawal; a new
+claim reaches answers within the hour each server process caches its absence.
+While a C++ (`clang` tier) file is marked stale (a run skipped its document),
 `code.callers` gives the label back, since that file may hold the only factory call;
-the label lifts once a delta converts the file. Per-merge deltas emit the edges for
-their files but make no namespace-wide claim — run `--full` once to make it.
+once a delta converts the file, the label lifts if the last full run made the claim.
+Per-merge deltas emit the edges for their files but make no namespace-wide claim — run
+`--full` once to make it.
 
 ## Go
 
@@ -173,7 +182,8 @@ python3 scripts/scip_harness/scip_to_delta.py \
 - text that is not UTF-8 in a document (documentation, a display name;
   scip-typescript can write it, and python-protobuf refuses it) is read with
   each such byte as `?`, and the converter names the document once on
-  stderr; a path or a symbol that is not UTF-8 still fails the run
+  stderr; a symbol that is not UTF-8 skips its document, and a path that is
+  not UTF-8 drops it (above)
 
 ## Getting scip-clang
 

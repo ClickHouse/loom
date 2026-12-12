@@ -60,9 +60,12 @@ _KEY_COLS = "agent, user_id, session_id, memory_key"
 # Where a statement takes the caller's read scope.
 _SCOPE = "/*scope*/"
 
+# The projection names the stored text by its table (`memory.value`), so the history's
+# names it by its own.
+_STORED_TEXT = "memory_versions.value"
 _VERSION_PROJECTION = _MEMORY_FINAL_PROJECTION.replace(
     "FROM loom.memory FINAL", "FROM loom.memory_versions FINAL"
-)
+).replace("memory.value AS value_text", f"{_STORED_TEXT} AS value_text")
 
 # The versions at or below the record bound, newest first: a primary-key range per key.
 # Every predicate is on the sort key, so PREWHERE reads the value columns of the
@@ -97,7 +100,7 @@ _NAMED = (
 _VERSIONS_NAMED_TEXT_SQL = _VERSIONS_SQL.replace(
     _TEXT_COLUMNS,
     f"""if({_NAMED}, {SERVED_VALUE}, '') AS value,
-            if({_NAMED}, value, '') AS value_text,
+            if({_NAMED}, {_STORED_TEXT}, '') AS value_text,
             if({_NAMED}, toString(value_json), '') AS value_json,
             """,
 )
@@ -776,6 +779,66 @@ async def keys_at(
         ReducedKey(_key_id(r), int(r["head_version"]), bool(r["head_differs"]))
         for r in await ch.query_all(sql, params)
     ]
+
+
+# The most heads with no history one read names; a scope that holds more counts this
+# many keys in its `pending` gap.
+# not a setting: bounds what one request holds of the heads the history lacks
+HEADS_BEHIND_MAX = 1000
+
+
+async def heads_behind(
+    query: ScopeQuery,
+    record_ns: int,
+    *,
+    scope: ReadFilters,
+    after: KeyId | None,
+    up_to: KeyId | None,
+    since_s: int,
+    margin_s: int,
+    ch: _CHClient | None = None,
+) -> dict[KeyId, Head]:
+    """The heads of `query`'s scope whose key the history holds no row of, in key order
+    after `after` and up to `up_to`, at most `HEADS_BEHIND_MAX` of them: what a write
+    cut off between the head and its history row leaves. `scope_reduction` names keys
+    from the history alone, so it names none of these.
+
+    A deleted head is left out, and so are a head first written later than the settle
+    window after the bound, as the reduction leaves its partition out, and the keys of
+    a user under an unfinished erasure (`_UNFENCED`). One statement, over the scope's
+    range of the heads and of the history. The heads are ClickHouse's under either
+    authority: the question is which key of its head table its history lacks.
+
+    The key columns are the sort key's, so ClickHouse would build the set of the
+    history's keys as a key condition, which `NOT IN` cannot narrow a read by: on a
+    scope of 150,000 keys that costs thirty times the statement's time and seventeen
+    times its memory. The setting leaves the set a plain hash set."""
+    ch = ch or _default_client()
+    params = _reduction_params(query, record_ns, since_s, margin_s)
+    params["page"] = HEADS_BEHIND_MAX
+    where = _key_filters(query, scope, params)
+    if after is not None:
+        where += _AFTER
+        params |= dict(zip(("c_agent", "c_user", "c_session", "c_key"), after, strict=True))
+    if up_to is not None:
+        where += _UP_TO
+        params |= dict(zip(("e_agent", "e_user", "e_session", "e_key"), up_to, strict=True))
+    sql = f"""
+        SELECT {_KEY_COLS}, version AS newest, created_at AS first_write,
+               tombstoned_at AS head_tombstoned_at, expires_at AS head_expires_at
+        FROM loom.memory FINAL
+        PREWHERE org = {{org:String}} AND namespace = {{ns:String}}
+        WHERE tombstoned_at IS NULL{where}{_UNFENCED}
+          AND created_at <= toDateTime({{k_settle:UInt32}}, 'UTC')
+          AND ({_KEY_COLS}) NOT IN (
+              SELECT {_KEY_COLS}
+              FROM loom.memory_versions
+              WHERE org = {{org:String}} AND namespace = {{ns:String}}{where})
+        ORDER BY {_KEY_COLS}
+        LIMIT {{page:UInt32}}
+        SETTINGS use_index_for_in_with_subqueries = 0
+        """
+    return {_key_id(r): _head(r) for r in await ch.query_all(sql, params)}
 
 
 async def ledger_and_sizes(

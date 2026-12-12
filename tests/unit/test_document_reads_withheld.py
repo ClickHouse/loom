@@ -87,7 +87,7 @@ class Store:
     async def document_heads(
         self, org: str, namespace: str, uris: list[str], **_: Any
     ) -> dict[str, DocumentHead]:
-        return {uri: DocumentHead(7, "sha", "-") for uri in self._held("document_heads", uris)}
+        return {uri: DocumentHead(7, "sha", "-", 1) for uri in self._held("document_heads", uris)}
 
     async def revision_heads(
         self, org: str, namespace: str, uris: list[str], **_: Any
@@ -143,6 +143,7 @@ def now(monkeypatch: pytest.MonkeyPatch) -> datetime:
     monkeypatch.setattr(past_time, "namespace_retention_days", AsyncMock(return_value=0))
     monkeypatch.setattr(past_time.ledger_reads, "unfinished_reaching", AsyncMock(return_value=[]))
     monkeypatch.setattr(past_store, "retained_from", AsyncMock(return_value=0))
+    monkeypatch.setattr(past_store, "holds_imported", AsyncMock(return_value=False))
     monkeypatch.setattr(past_store, "restores_after", AsyncMock(return_value=[]))
     return held
 
@@ -244,7 +245,7 @@ async def test_the_chunk_head_and_address_reads_leave_a_withheld_copy_out(
     document beside it."""
     assert await document_reads.document_chunks(ORG, NS, uri) == []
     assert await document_reads.document_heads(ORG, NS, [uri, THERE]) == {
-        THERE: DocumentHead(7, "sha", "-")
+        THERE: DocumentHead(7, "sha", "-", 1)
     }
     known = await document_reads.known_documents(ORG, NS, [(uri, ""), (THERE, "")], publish=False)
     assert known == {(THERE, "")}

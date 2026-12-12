@@ -14,6 +14,7 @@ import logging
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -63,7 +64,9 @@ from server.knowledge.app.sources import (
     sources_lease,
 )
 from server.memory.app import namespace_retrieval_defaults as _rd
-from server.memory.domain import code_change, curator
+from server.memory.domain import code_change, curator, review_policy
+from server.observability import audit
+from server.observability.budget_shape import note_budget_shape
 from server.operations.base import Role, grant_rank
 
 if TYPE_CHECKING:
@@ -175,6 +178,15 @@ def registry_row(
         tags.append(f"{TAG_PREFIX}{input.traffic_class}")
         if kind is None and input.traffic_class == "bench":
             kind = "bench"
+    # Preserve the logging toggle on omit (None) — a settings-only re-register must not
+    # silently re-enable a disabled namespace. A BRAND-NEW namespace starts False:
+    # transcript capture is opt-in, so it waits for someone to ask for it rather than
+    # arriving on and relying on the owner to notice and refuse.
+    logging_on = (
+        input.conversation_logging_enabled
+        if input.conversation_logging_enabled is not None
+        else (bool(existing["conversation_logging_enabled"]) if existing else False)
+    )
     return {
         "org": input.org,
         "namespace": input.namespace,
@@ -215,16 +227,8 @@ def registry_row(
         "active": _set_or_stored(input.active, existing, "active", True),
         # No reader left; the full row still carries the stored value.
         "auto_promote_enabled": bool((existing or {}).get("auto_promote_enabled") or False),
-        # Preserve the logging toggle on omit (None) — a settings-only
-        # re-register must not silently re-enable a disabled namespace.
-        # A BRAND-NEW namespace starts False: transcript capture is
-        # opt-in, so it waits for someone to ask for it rather than
-        # arriving on and relying on the owner to notice and refuse.
-        "conversation_logging_enabled": (
-            input.conversation_logging_enabled
-            if input.conversation_logging_enabled is not None
-            else (bool(existing["conversation_logging_enabled"]) if existing else False)
-        ),
+        "conversation_logging_enabled": logging_on,
+        "conversation_logging_set_at": _logging_set_at(input, existing, logging_on),
         # Tri-state (None = inherit the server default): an omitted value keeps the
         # stored choice, so an unrelated settings write never resets someone's
         # privacy choice; an explicit null returns it to inherit. The write below
@@ -265,6 +269,12 @@ def registry_row(
         "default_conflict_policy": _set_or_stored(
             input.default_conflict_policy, existing, "default_conflict_policy", "auto_reinforce"
         ),
+        "captured_conflict_policy": _form_value_or_stored(
+            input, existing, "captured_conflict_policy", "manual_review"
+        ),
+        "captured_conflict_confidence": _form_value_or_stored(
+            input, existing, "captured_conflict_confidence", 0.98
+        ),
         "auto_promote_gate": str((existing or {}).get("auto_promote_gate") or "k_supporters"),
         "evidence_threshold": int((existing or {}).get("evidence_threshold") or 5),
         # Preserved unless the form set it.
@@ -278,6 +288,12 @@ def registry_row(
         ),
         # Preserved unless the form set it, a mode this build does not know included.
         "curator_mode": _set_or_stored(input.curator_mode, existing, "curator_mode", ""),
+        # Preserved unless the form set it, a rule this build does not know included.
+        "review_policy": (
+            review_policy.stored(input.review_policy)
+            if input.review_policy is not None
+            else str((existing or {}).get("review_policy") or "")
+        ),
         # Preserve auth fields written by self_signup, else a
         # settings-only update wipes the user's login silently.
         "contact_email": ((existing or {}).get("contact_email") or ""),
@@ -290,6 +306,21 @@ def registry_row(
     }
 
 
+def _logging_set_at(
+    input: NamespaceRegisterInput, existing: dict[str, Any] | None, logging_on: bool
+) -> int:
+    """When the Record conversations switch was last changed, in epoch milliseconds: now
+    when this write sends the flag and the row is new or held the other value, else the
+    stored stamp (0 for a new row). A settings save that leaves the switch alone keeps
+    the stamp, so no member is told about recording again."""
+    stored = int((existing or {}).get("conversation_logging_set_at") or 0)
+    if input.conversation_logging_enabled is None:
+        return stored
+    if existing is not None and bool(existing.get("conversation_logging_enabled")) == logging_on:
+        return stored
+    return int(time.time() * 1000)
+
+
 def _retention_change(
     input: NamespaceRegisterInput,
     existing: dict[str, Any] | None,
@@ -297,25 +328,40 @@ def _retention_change(
     retention_lowered: bool,
     retention_lengthened: bool = False,
 ) -> dict[str, Any]:
-    """When the namespace's own retention or tiering last changed, and when a change last
-    shortened (`retention_lowered`) or lengthened (`retention_lengthened`) what its rows
-    keep, both judged by the caller: the `retention_recalc` worker follows a lowering,
-    and the TTL clauses hold a lengthening until its restamp. Carried forward when the
-    call changes neither."""
     old = existing or {}
     before = (int(old.get("retention_days") or 0), int(old.get("warm_days") or 0))
     after = (
         before[0] if input.retention_days is None else int(input.retention_days),
         before[1] if input.warm_days is None else int(input.warm_days),
     )
+    return retention_change(
+        existing, after, now, lowered=retention_lowered, lengthened=retention_lengthened
+    )
+
+
+def retention_change(
+    existing: dict[str, Any] | None,
+    after: tuple[int, int],
+    now: datetime,
+    *,
+    lowered: bool,
+    lengthened: bool,
+) -> dict[str, Any]:
+    """When the namespace's own retention or tiering last changed, and when a change last
+    shortened (`lowered`) or lengthened (`lengthened`) what its rows keep, both judged by
+    the caller: the `retention_recalc` worker follows a lowering, and the TTL clauses hold
+    a lengthening until its restamp. Carried forward when `after`, the new
+    (retention_days, warm_days), is what `existing` holds."""
+    old = existing or {}
+    before = (int(old.get("retention_days") or 0), int(old.get("warm_days") or 0))
     changed = old.get("retention_changed_at") or EPOCH
     lowered_at = old.get("retention_lowered_at") or EPOCH
     lengthened_at = old.get("retention_lengthened_at") or EPOCH
     if after != before:
         changed = now
-        if retention_lowered:
+        if lowered:
             lowered_at = now
-        if retention_lengthened:
+        if lengthened:
             lengthened_at = now
     return {
         "retention_changed_at": changed,
@@ -340,6 +386,17 @@ def _sent_or_stored(
     if field in input.model_fields_set:
         return getattr(input, field)
     return (existing or {}).get(field)
+
+
+def _form_value_or_stored(
+    input: NamespaceRegisterInput, existing: dict[str, Any] | None, field: str, fresh: Any
+) -> Any:
+    """An omitted settings field keeps the row read under account_change; an explicit
+    field value is the administrator's edit. Fresh rows use the field's default."""
+    if field in input.model_fields_set:
+        return getattr(input, field)
+    stored = (existing or {}).get(field)
+    return fresh if stored is None else stored
 
 
 def _serialize_proposal_policy(policy: Any) -> str:
@@ -379,6 +436,40 @@ def refuse_curator_mode(row: dict[str, Any]) -> None:
             "or set the mode on a shared namespace",
             code="PERSONAL_NAMESPACE",
         )
+
+
+async def admit_review_policy_change(after: str, ch: CHClient) -> str:
+    """Refuse a change of the namespace's review rule to the stored `after` unless a
+    person makes it, and a turn-on unless the server requires sign-in and every live
+    replica enforces the rule. Answers the person's actor, which the change's audit row
+    names. The caller has passed the admin check."""
+    from server.auth.context import current_auth
+    from server.auth.machines import fleet_at
+    from server.core.errors import AuthInsufficientError, OverloadedError
+    from server.identity.app import reviewers
+    from server.memory.domain import trust
+    from server.settings import settings
+
+    person = reviewers.person()
+    if person is None:
+        principal = current_auth()
+        if principal is not None and principal.subject:
+            raise AuthInsufficientError("Only a person can change a namespace's review policy.")
+        raise ValidationError("Sign in to change a namespace's review policy.", reason="signed_out")
+    if review_policy.rule_on(after):
+        if not settings.auth_actually_required():
+            raise ValidationError(
+                "This server does not require sign-in, so independent review cannot be turned on.",
+                reason="signed_out",
+            )
+        # An older build stores what the rule refuses, and an unread fleet refuses.
+        if not await fleet_at(ch, review_policy.REVIEW_POLICY_MIGRATION):
+            raise OverloadedError(
+                "not every replica enforces the review policy; retry after the rollout",
+                retry_after_s=30,
+            )
+    note_budget_shape("review_policy")
+    return trust.actor_for(person.subject, is_service_account=False)
 
 
 def _is_auto_registered_owner(existing: dict[str, Any], caller: str) -> bool:
@@ -515,7 +606,7 @@ async def _judge_retention(
 
 
 @asynccontextmanager
-async def _retention_admitted(
+async def retention_admitted(
     row: dict[str, Any], existing: dict[str, Any] | None, lengthens: bool, ch: Any
 ) -> AsyncIterator[None]:
     """Hold the write of `row` under the retention admission its change needs. Under the
@@ -599,9 +690,32 @@ async def handle_namespace_register(
             input, existing, now, retention_lowered=lowers, retention_lengthened=lengthens
         )
         refuse_curator_mode(row)
-        async with _retention_admitted(row, existing, lengthens, ch):
+        rule_was = str((existing or {}).get("review_policy") or "")
+        rule_by = (
+            await admit_review_policy_change(row["review_policy"], ch)
+            if row["review_policy"] != rule_was
+            else ""
+        )
+        async with retention_admitted(row, existing, lengthens, ch):
             with identity_write(input.org):
-                await ch.insert("loom.namespaces", [row])
+                # A changed rule is in the table before the call answers: the next
+                # write, through any replica, reads it.
+                await ch.insert(
+                    "loom.namespaces",
+                    [row],
+                    settings={"async_insert": 0, "wait_for_async_insert": 1} if rule_by else None,
+                )
+        if rule_by:
+            await audit.emit(
+                "namespace.review_policy",
+                org=input.org,
+                namespace=input.namespace,
+                actor=rule_by,
+                subject={
+                    "from": review_policy.served(rule_was),
+                    "to": review_policy.served(row["review_policy"]),
+                },
+            )
     retention_stamp.forget(input.org, input.namespace)
     # The claim cap reads which accounts tie a person's spellings from this table.
     await grant_cache.changed(input.org)
@@ -670,6 +784,7 @@ async def handle_namespace_register(
         updated_at=now,
         visibility=row["visibility"],
         retention_applies_by=await _applies_by(ch, input.org, lowers, lengthens),
+        review_policy=review_policy.served(row["review_policy"]),
     )
 
 
@@ -703,6 +818,7 @@ async def handle_namespace_list(input: NamespaceListInput) -> NamespaceListOutpu
                retention_days, warm_days,
                toString(visibility) AS visibility,
                curator_mode,
+               review_policy,
                created_at, updated_at
         FROM loom.namespaces FINAL
         WHERE {" AND ".join(where)}
@@ -736,6 +852,7 @@ async def handle_namespace_list(input: NamespaceListInput) -> NamespaceListOutpu
                 warm_days=int(r.get("warm_days") or 0),
                 visibility=r.get("visibility") or "private",
                 curator_mode=curator.stored_mode(r.get("curator_mode")),
+                review_policy=review_policy.served(r.get("review_policy")),
                 created_at=r["created_at"],
                 # An auto-registered row's version is the epoch; it was last changed when made.
                 updated_at=max(r["updated_at"], r["created_at"]),
@@ -751,7 +868,7 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
     row = await get_client().query_one(
         """
         SELECT namespace, kind, owner_email, description, tags, active,
-               conversation_logging_enabled,
+               conversation_logging_enabled, conversation_logging_set_at,
                capture_generation_io,
                coverage_sweep,
                consolidation_enabled,
@@ -766,9 +883,12 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
                ifNull(rerank_endpoint, '') AS rerank_endpoint,
                ifNull(classify_endpoint, '') AS classify_endpoint,
                ifNull(default_conflict_policy, '') AS default_conflict_policy,
+               ifNull(captured_conflict_policy, 'manual_review') AS captured_conflict_policy,
+               ifNull(captured_conflict_confidence, 0.98) AS captured_conflict_confidence,
                proposal_policy,
                code_change_policy,
                curator_mode,
+               review_policy,
                toString(classification) AS classification,
                created_at, updated_at,
                (SELECT any(retention_days) FROM loom.org_retention FINAL
@@ -795,9 +915,10 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
         or max(0, settings.retention_conversations_days)
     )
 
-    tag_registry, guides = await asyncio.gather(
+    tag_registry, guides, ownership = await asyncio.gather(
         list_type_configs(input.org, input.namespace),
         namespace_guides.summaries(input.org, [input.namespace]),
+        _ownership(input.org, input.namespace, row),
     )
     guide = guides.get(input.namespace) or {"revision": 0, "summary": ""}
     return NamespaceGetOutput(
@@ -825,6 +946,10 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
             if row.get("conversation_logging_enabled") is None
             else bool(row["conversation_logging_enabled"])
         ),
+        conversation_logging_set_at=int(row.get("conversation_logging_set_at") or 0),
+        own=ownership.own,
+        own_with_personal_token=ownership.own_with_personal_token,
+        logging_never_set=ownership.logging_never_set,
         consolidation_enabled=bool(row.get("consolidation_enabled") or False),
         daily_cost_cap_usd=float(row.get("daily_cost_cap_usd") or 0.0),
         daily_user_cost_cap_usd=float(row.get("daily_user_cost_cap_usd") or 0.0),
@@ -844,9 +969,12 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
         rerank_endpoint=row.get("rerank_endpoint") or "",
         classify_endpoint=row.get("classify_endpoint") or "",
         default_conflict_policy=row.get("default_conflict_policy") or "auto_reinforce",
+        captured_conflict_policy=row.get("captured_conflict_policy") or "manual_review",
+        captured_conflict_confidence=float(row.get("captured_conflict_confidence") or 0.98),
         proposal_policy=_parse_proposal_policy(row.get("proposal_policy")),
         code_change_policy=code_change.policy_of(str(row.get("code_change_policy") or "")),
         curator_mode=curator.stored_mode(row.get("curator_mode")),
+        review_policy=review_policy.served(row.get("review_policy")),
         tag_registry=tag_registry,
         # Only on the found branch: the transport's restricted gate has already admitted the
         # caller to this row, so the word says nothing the caller could not read.
@@ -856,6 +984,70 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
         created_at=row["created_at"],
         updated_at=max(row["updated_at"], row["created_at"]),
     )
+
+
+@dataclass(frozen=True, slots=True)
+class _Ownership:
+    own: bool
+    own_with_personal_token: bool
+    logging_never_set: bool
+
+
+async def _ownership(org: str, namespace: str, row: dict[str, Any]) -> _Ownership:
+    """Whether the namespace is the caller's own and, if not, whether a "My coding agent"
+    token of this token's person would be; and, in an own namespace whose recording is
+    off with no stored change time, whether anybody ever set the switch."""
+    from server.auth.context import current_auth
+    from server.auth.own_namespace import caller_owns, creator_owns
+
+    auth = current_auth()
+    owner = str(row.get("owner_email") or "")
+    if not await caller_owns(org, namespace, owner, auth):
+        return _Ownership(
+            own=False,
+            own_with_personal_token=await creator_owns(org, namespace, owner, auth),
+            logging_never_set=False,
+        )
+    unset = not row.get("conversation_logging_enabled") and not row.get(
+        "conversation_logging_set_at"
+    )
+    return _Ownership(
+        own=True,
+        own_with_personal_token=False,
+        logging_never_set=unset and await _never_audited(org, namespace),
+    )
+
+
+async def _never_audited(org: str, namespace: str) -> bool:
+    """No audit row ever set the namespace's recording switch. An unread audit log
+    answers False: "never set" lets a plugin turn recording on, so it fails closed."""
+    try:
+        return not await namespaces_repo.logging_ever_set(org, namespace)
+    except Exception as e:  # noqa: BLE001 — an unread audit reads as "set" and never fails the get
+        log.warning("recording switch audit unread for %s/%s: %s", org, namespace, e)
+        return False
+
+
+async def namespace_is_own(org: str, namespace: str, auth: AuthInfo | None = None) -> bool:
+    """Whether `namespace` is the caller's own (`caller_owns`), for a caller that holds only
+    its name: one primary-key read of its directory row, no cache, so a changed owner
+    applies on the next call. A failed read, an unknown and a soft-deleted namespace are
+    not own: own is a privilege."""
+    from server.auth.context import current_auth
+    from server.auth.own_namespace import caller_owns
+    from server.settings import settings
+
+    auth = current_auth() if auth is None else auth
+    if not settings.auth_actually_required():
+        return True
+    try:
+        row = await namespaces_repo.fetch_row(org, namespace)
+    except Exception as e:  # noqa: BLE001 — own is a privilege: an unread row is not own
+        log.warning("own-namespace read failed for %s/%s: %s", org, namespace, e)
+        return False
+    if not row or not row.get("active"):
+        return False
+    return await caller_owns(org, namespace, str(row.get("owner_email") or ""), auth)
 
 
 async def handle_namespace_delete(

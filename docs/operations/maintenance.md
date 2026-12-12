@@ -156,11 +156,12 @@ census found rows in runs again even if the checkpoint lists it as done.
 after that time instead of the failed ones (UTC unless the timestamp names an offset):
 after a rollout, the erasures the previous build ran, and any erasure whose census a
 read receipt landed after. For those it counts, and with `--resume` deletes, three
-things in the saga's scope: the orphan row links (rows of `entity_triple_rows` and
-`entity_edge_rows` whose memory has no live row and no row written since the saga's
-census), the read receipts that landed after the census: a namespace's stamped
-before the second its census finished in, a user's stamped up to the second the erasure
-was recorded in ([read receipts](../architecture/read-receipts.md#erasure)), and the
+things in the saga's scope: the orphan row links (rows of `entity_triple_rows`,
+`entity_edge_rows` and `entity_type_rows` whose memory has no live row and no row
+written since the saga's census), the read receipts that landed after the census: a
+namespace's stamped before the second its census finished in, a user's stamped up to
+the second the erasure was recorded in
+([read receipts](../architecture/read-receipts.md#erasure)), and the
 rows of the history of shared copies (`loom.shared_versions`) stamped before the second
 the census finished in, which an erasure run by a build without the table left: a
 namespace's rows, or the rows of the copies promoted from a user's memories. The
@@ -203,8 +204,7 @@ table, and re-issue the `MATERIALIZE` if it reads 0.
 
 ## Retention
 
-Loom keeps every row until its writer deletes it. Nothing is removed by age by default;
-the retention gauges (`loom.retention.*`) only count candidates.
+Loom keeps every row until its writer deletes it. Nothing is removed by age by default.
 
 - **Per table.** `LOOM_RETENTION_<TABLE>_DAYS=N` for `audit_log`, `agent_events`,
   `memory`, `memory_embeddings`, `conversations`, `chunks` and `documents`. The memory

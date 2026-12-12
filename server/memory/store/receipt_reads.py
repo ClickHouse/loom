@@ -5,23 +5,36 @@ the dashboard included. A count of what an item was served to leaves those looks
 through these fragments, so every such count agrees on who read and which reads count.
 `revision_pairs` and `revision_counts` are the two reads of one item's served receipts,
 and `run_tally` joins the run labels of those receipts to the run rows of the namespaces
-it is given; `broad_readers` counts the readers of every memory key of a namespace. `readers_by_key`
+it is given, as `run_comparison` does for two revisions, by the set of them each label
+was served, and `runs_cost` joins the run rows of the two sides to the turns of their
+sessions; `broad_readers` counts the readers of every memory key of a namespace. `readers_by_key`
 names the readers of some memory keys at one content each for a copy rule's `served_to`
-condition, which counts every reader, whichever client made the read.
+condition, which counts every reader, whichever client made the read. `runs_behind_keys`
+counts the runs some memory keys were served to and the grades of the newest of them,
+from the run rows of the keys' own namespace.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
 from server.core.ch import caller_shaped, statement_ceilings, statement_timeout
 from server.core.ch_params import chunks_multi, rendered_width
-from server.core.repo_base import _CHClient, _default_client
+from server.core.naming import ANONYMOUS_IDS, SENTINEL
+from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.memory.domain.copy_rules import MAX_SERVED_READERS
-from server.memory.domain.read_receipts import RevisionCounts, RunTally, ServedPair
+from server.memory.domain.read_receipts import (
+    MEMORY,
+    ComparedRuns,
+    RevisionCounts,
+    RunsCost,
+    RunTally,
+    ServedPair,
+)
 from server.observability.consumer import INSPECTOR_CONSUMERS
+from server.tasks.domain.revision_comparison import COST_NARROW, TASK_SET_FIELDS
 from server.tasks.domain.revision_outcomes import RUNS_NARROW
 from server.tasks.domain.session_runs import SESSION_RUN_ID_SQL
 
@@ -90,6 +103,168 @@ _RUN_TALLY_SQL = """
     GROUP BY rev
 """.replace("{run_labelled}", _RUN_LABELLED)
 
+
+def _each_field(fragment: str, between: str) -> str:
+    """`fragment` once for each run field a comparison reads, the field's name in place
+    of `{f}`, joined by `between`."""
+    return between.join(fragment.replace("{f}", field) for field in TASK_SET_FIELDS)
+
+
+# The run labels of two revisions' receipts, each with the set of the two it was served:
+# 1 the first alone, 2 the second alone, 3 both.
+_SERVED_SETS = """
+                SELECT run_id, groupBitOr(rev) AS served
+                FROM (
+                    SELECT run_id,
+                           {revs:Array(UInt16)}[indexOf({pairs:Array(Tuple(UInt64, String))},
+                                                        (version, content_sha256))] AS rev
+                    FROM loom.read_receipts
+                    WHERE {run_labelled}
+                )
+                GROUP BY run_id
+"""
+# Whether a run row is inside the task set, over the row's four fields by name.
+_IN_TASK_SET = _each_field(
+    "(empty({set_{f}:Array(String)}) OR has({set_{f}:Array(String)}, {f}))", " AND "
+)
+
+# The run labels of two revisions' receipts by the set of them each label was served,
+# joined to the run rows that hold them in the namespaces read as `_RUN_TALLY_SQL` joins
+# them. A side is the labels one row holds inside the task set: an empty list of a field
+# takes every value, and an empty string in one takes the rows that hold none. Each
+# field's values are counted whole, so the listed counts are exact and two sides' sets
+# of values compare as sets.
+_RUN_COMPARISON_SQL = (
+    """
+    SELECT served, labels, elsewhere, ambiguous, outside, runs, passed, failed, ungraded,
+           reported, retrieved_only, reliance_unknown, untimed, durations,
+           {listed_values}
+    FROM (
+        SELECT served,
+               count() AS labels,
+               countIf(held = 0) AS elsewhere,
+               countIf(held > 1) AS ambiguous,
+               countIf(held = 1 AND NOT in_task_set) AS outside,
+               countIf(side) AS runs,
+               countIf(side AND grade = 'pass') AS passed,
+               countIf(side AND grade = 'fail') AS failed,
+               countIf(side AND grade NOT IN ('pass', 'fail')) AS ungraded,
+               countIf(side AND run_ns = {ns:String} AND names_key) AS reported,
+               countIf(side AND run_ns = {ns:String} AND NOT names_key) AS retrieved_only,
+               countIf(side AND run_ns != {ns:String}) AS reliance_unknown,
+               countIf(side AND duration_ms = 0) AS untimed,
+               quantilesExactIf(0.5, 0.9)(duration_ms, side AND duration_ms > 0) AS durations,
+               {value_counts}
+        FROM (
+            SELECT served, held, run_ns, grade, names_key, duration_ms, {fields},
+                   {in_task_set} AS in_task_set,
+                   held = 1 AND in_task_set AS side
+            FROM ({served_sets}) AS labelled
+            LEFT JOIN (
+                SELECT run_id, count() AS held, any(namespace) AS run_ns, any(grade) AS grade,
+                       any(has(memories_used, {key:String})) AS names_key,
+                       any(duration_ms) AS duration_ms,
+                       {stored_fields}
+                FROM loom.agent_runs FINAL
+                WHERE org = {org:String} AND namespace IN {nss:Array(String)}
+                  AND run_id IN (SELECT run_id FROM loom.read_receipts WHERE {run_labelled})
+                GROUP BY run_id
+            ) AS stored USING (run_id)
+        )
+        GROUP BY served
+    )
+    """.replace(
+        "{listed_values}",
+        _each_field(
+            "arraySlice(arraySort(v -> (-toInt64(v.2), v.1),"
+            " arrayZip({f}_counts.1, {f}_counts.2)), 1, {listed:UInt32}) AS {f}_top,\n"
+            "           runs - arraySum(v -> v.2, {f}_top) AS {f}_other,\n"
+            "           anyIf({f}_counts.1, served = 1) OVER ()"
+            " != anyIf({f}_counts.1, served = 2) OVER () AS {f}_differs",
+            ",\n           ",
+        ),
+    )
+    .replace(
+        "{value_counts}",
+        _each_field("sumMapIf([{f}], [toUInt64(1)], side) AS {f}_counts", ",\n               "),
+    )
+    .replace("{fields}", _each_field("{f}", ", "))
+    .replace("{in_task_set}", _IN_TASK_SET)
+    .replace("{stored_fields}", _each_field("any(toString({f})) AS {f}", ", "))
+    .replace("{served_sets}", _SERVED_SETS)
+    .replace("{run_labelled}", _RUN_LABELLED)
+)
+
+# The agent execution cost of the runs on the two sides of `_RUN_COMPARISON_SQL`, over
+# the run rows it reads: for each side, the runs whose cost is known, with their turns
+# and what those cost. A run's cost is the turns of its session, in its namespace, from
+# its start to its end, both included. A run has no known cost, and is in no row here,
+# when it names no session, has not ended, shares any part of its window with another
+# run row read of its namespace and session (a row that has not ended lasts until
+# `now`), has no turn in its window, or has a turn with no price. The runs left never
+# share a window, so the last of them to start at or before a turn is the one run that
+# can hold it: no turn is counted under two runs. The sessions are a prefix of the
+# ledger's key, so the turns read are those sessions' alone, and `FINAL` counts a turn
+# stored twice once. The read takes those sessions' turns of every month: `turn_at` is
+# not in the key, so ClickHouse applies a bound on it after `FINAL`
+# (`defer_partition_pruning_after_final`) and skips no part for it, and the span of the
+# runs costs one more read of the run rows.
+_RUNS_COST_SQL = (
+    """
+    WITH costed AS (
+        SELECT served, run_ns, run_id, session_id, started_at,
+               assumeNotNull(completed_at) AS ended_at
+        FROM (
+            SELECT served, run_ns, run_id, session_id, started_at, completed_at,
+                   held = 1 AND in_task_set AND served != 3 AS side,
+                   max(toNullable(open_until)) OVER earlier AS earlier_end,
+                   min(toNullable(started_at)) OVER later AS later_start
+            FROM (
+                SELECT run_id, toString(namespace) AS run_ns, session_id, started_at,
+                       completed_at,
+                       ifNull(completed_at, {now:DateTime64(3)}) AS open_until,
+                       count() OVER (PARTITION BY run_id) AS held,
+                       {in_task_set} AS in_task_set
+                FROM loom.agent_runs FINAL
+                WHERE org = {org:String} AND namespace IN {nss:Array(String)}
+                  AND run_id IN (SELECT run_id FROM loom.read_receipts WHERE {run_labelled})
+            ) AS stored
+            INNER JOIN ({served_sets}) AS labelled USING (run_id)
+            WINDOW
+                earlier AS (PARTITION BY run_ns, session_id ORDER BY started_at, run_id
+                            ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING),
+                later AS (PARTITION BY run_ns, session_id ORDER BY started_at, run_id
+                          ROWS BETWEEN 1 FOLLOWING AND UNBOUNDED FOLLOWING)
+        )
+        WHERE side AND trimBoth(session_id) NOT IN {anonymous:Array(String)}
+          AND completed_at IS NOT NULL
+          AND NOT ifNull(earlier_end >= started_at, false)
+          AND NOT ifNull(later_start <= completed_at, false)
+    )
+    SELECT served, count() AS runs, sum(turns) AS turns, sum(cost) AS cost
+    FROM (
+        SELECT run.served AS served, run.run_ns AS run_ns, run.run_id AS run_id,
+               count() AS turns, countIf(NOT turn.priced) AS unpriced,
+               sum(turn.cost_usd) AS cost
+        FROM (
+            SELECT toString(namespace) AS run_ns, session_id, turn_at, priced, cost_usd
+            FROM loom.agent_turn_usage FINAL
+            WHERE org = {org:String}
+              AND (namespace, session_id) IN (SELECT run_ns, session_id FROM costed)
+        ) AS turn
+        ASOF INNER JOIN costed AS run
+            ON turn.run_ns = run.run_ns AND turn.session_id = run.session_id
+           AND turn.turn_at >= run.started_at
+        WHERE turn.turn_at <= run.ended_at
+        GROUP BY served, run_ns, run_id
+    )
+    WHERE unpriced = 0
+    GROUP BY served
+    """.replace("{in_task_set}", _IN_TASK_SET)
+    .replace("{served_sets}", _SERVED_SETS)
+    .replace("{run_labelled}", _RUN_LABELLED)
+)
+
 # The bounds of `broad_readers`, which reads every memory receipt a namespace wrote in
 # the months of its window. A read past either is refused.
 # not a setting: the op's p99 budget is 1,500 ms
@@ -134,6 +309,45 @@ _BROAD_READERS_SQL = """
     ORDER BY readers DESC, item_key
     LIMIT {lim:UInt32}
 """
+
+
+# The bound of `runs_behind_keys`, which reads every receipt of the listed keys in the
+# window. A statement past it is refused.
+# not a setting: the op's p99 budget is 3,000 ms, and this read is one part of the answer
+RUNS_MAX_SECONDS = 2
+
+# The runs some memory keys were served to since `since`, and the grades of the newest
+# of them. A run is a label a served receipt of the key carries: a read under no run and
+# a read under an MCP session's own run are left out. The window function counts a key's
+# runs after the grouping and before the cut, so `runs` is exact while the join looks
+# for at most `examined` run rows a key, in the namespace alone: a run stored elsewhere
+# joins to an empty `run_id` and takes no grade. Each key is one range of the sort key.
+_RUNS_BEHIND_KEYS_SQL = """
+    WITH served AS (
+        SELECT item_key, run_id, max(ts) AS last_served,
+               count() OVER (PARTITION BY item_key) AS runs
+        FROM loom.read_receipts
+        WHERE org = {org:String} AND namespace = {ns:String} AND kind = {kind:String}
+          AND item_key IN {keys:Array(String)}
+          AND ts >= {since:DateTime}
+          AND run_id != {no_run:String} AND NOT match(run_id, {session_form:String})
+          AND {served}
+        GROUP BY item_key, run_id
+        ORDER BY last_served DESC, run_id
+        LIMIT {examined:UInt32} BY item_key
+    )
+    SELECT s.item_key AS memory_key, any(s.runs) AS runs, count() AS runs_examined,
+           countIf(r.run_id != '') AS runs_readable,
+           countIf(r.grade = 'pass') AS passed, countIf(r.grade = 'fail') AS failed
+    FROM served AS s
+    LEFT JOIN (
+        SELECT run_id, grade FROM loom.agent_runs FINAL
+        WHERE org = {org:String} AND namespace = {ns:String}
+          AND run_id IN (SELECT run_id FROM served)
+    ) AS r ON r.run_id = s.run_id
+    GROUP BY s.item_key
+    SETTINGS join_use_nulls = 0
+""".replace("{served}", SERVED)
 
 
 def served_params() -> dict[str, Any]:
@@ -303,6 +517,103 @@ async def run_tally(
     ]
 
 
+async def run_comparison(
+    ch: Any,
+    org: str,
+    ns: str,
+    kind: str,
+    key: str,
+    *,
+    since: datetime,
+    until: datetime,
+    groups: Sequence[Sequence[tuple[int, str]]],
+    run_namespaces: Sequence[str],
+    task_set: Mapping[str, Sequence[str]],
+    listed: int,
+) -> list[ComparedRuns]:
+    """The run labels the item's served receipts carried in [`since`, `until`) for the
+    two `groups` of (version, content hash) pairs, by the set of the groups each label
+    was served, counted by the run rows `run_namespaces` hold for them. A run is counted
+    when one row holds its label and `task_set` takes the row: for each field of
+    `TASK_SET_FIELDS` the values taken, an empty list taking any. `listed` is the number
+    of values each field lists. A set no label was served has no row. The run rows are
+    read in `run_namespaces` alone."""
+    with caller_shaped(RUNS_NARROW):
+        rows = await ch.query_all(
+            _RUN_COMPARISON_SQL,
+            params={
+                **_item_params(org, ns, kind, key, since, until),
+                **_group_params(groups),
+                "nss": list(run_namespaces),
+                "listed": listed,
+                **{f"set_{field}": list(task_set[field]) for field in TASK_SET_FIELDS},
+            },
+        )
+    return [
+        ComparedRuns(
+            int(r["served"]),
+            int(r["labels"]),
+            int(r["elsewhere"]),
+            int(r["ambiguous"]),
+            int(r["outside"]),
+            int(r["runs"]),
+            int(r["passed"]),
+            int(r["failed"]),
+            int(r["ungraded"]),
+            int(r["reported"]),
+            int(r["retrieved_only"]),
+            int(r["reliance_unknown"]),
+            int(r["untimed"]),
+            duration_p50=int(r["durations"][0]),
+            duration_p90=int(r["durations"][1]),
+            top={
+                field: tuple((str(value), int(runs)) for value, runs in r[f"{field}_top"])
+                for field in TASK_SET_FIELDS
+            },
+            other={field: int(r[f"{field}_other"]) for field in TASK_SET_FIELDS},
+            differing=tuple(field for field in TASK_SET_FIELDS if r[f"{field}_differs"]),
+        )
+        for r in rows
+    ]
+
+
+async def runs_cost(
+    ch: Any,
+    org: str,
+    ns: str,
+    kind: str,
+    key: str,
+    *,
+    since: datetime,
+    until: datetime,
+    groups: Sequence[Sequence[tuple[int, str]]],
+    run_namespaces: Sequence[str],
+    task_set: Mapping[str, Sequence[str]],
+    now: datetime,
+) -> list[RunsCost]:
+    """The agent execution cost of the runs `run_comparison` counts on each side, for
+    the same item, window, `groups`, `run_namespaces` and `task_set`: for the runs
+    served the first group alone (`served` 1) and the second alone (2), how many have a
+    known cost, their turns and what those cost. A side none of whose runs has a known
+    cost has no row. A run row that has not ended lasts until `now` where it is compared
+    with the other runs of its session."""
+    with caller_shaped(COST_NARROW):
+        rows = await ch.query_all(
+            _RUNS_COST_SQL,
+            params={
+                **_item_params(org, ns, kind, key, since, until),
+                **_group_params(groups),
+                "nss": list(run_namespaces),
+                "now": now,
+                "anonymous": list(ANONYMOUS_IDS),
+                **{f"set_{field}": list(task_set[field]) for field in TASK_SET_FIELDS},
+            },
+        )
+    return [
+        RunsCost(int(r["served"]), int(r["runs"]), int(r["turns"]), float(r["cost"])) for r in rows
+    ]
+
+
 async def broad_readers(
     org: str,
     namespace: str,
@@ -377,3 +688,39 @@ async def readers_by_key(
                 pair = (str(r["item_key"]), str(r["content_sha256"]))
                 readers[pair] = frozenset(str(n) for n in r["readers"])
     return readers
+
+
+async def runs_behind_keys(
+    org: str,
+    namespace: str,
+    keys: Sequence[str],
+    *,
+    since: datetime,
+    examined: int,
+    ch: _CHClient | None = None,
+) -> dict[str, dict[str, Any]]:
+    """For each of `keys`, a memory key of the namespace, the runs its served receipts
+    name since `since`: `runs` (every such run, exact), `runs_examined` (the newest of
+    them whose run rows were looked for, at most `examined`), `runs_readable` (the
+    examined runs with a run row in the namespace) and, of those, `passed` and `failed`.
+    A key no run was served has no entry, and no keys send no statement. The keys go a
+    slice a statement: a key is in one slice, which answers its whole count. A statement
+    is refused past `RUNS_MAX_SECONDS` seconds."""
+    with statement_timeout(RUNS_MAX_SECONDS):
+        rows = await query_all_sliced(
+            ch or _default_client(),
+            _RUNS_BEHIND_KEYS_SQL,
+            {
+                "org": org,
+                "ns": namespace,
+                "kind": MEMORY,
+                "keys": sorted(set(keys)),
+                "since": since,
+                "no_run": SENTINEL,
+                "session_form": SESSION_RUN_ID_SQL,
+                "examined": int(examined),
+                **served_params(),
+            },
+            "keys",
+        )
+    return {str(r["memory_key"]): r for r in rows}

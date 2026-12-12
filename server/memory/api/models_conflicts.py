@@ -63,6 +63,24 @@ class _ConflictRow(ProjectedRow):
     content_sha256: str = ""  # "" for a high row
     # Sensitivity tier ('' | low | medium | high); a high row comes without its value.
     sensitivity: str = ""
+    # Server-stamped capture provenance; blank means caller-written or legacy/unknown.
+    capture_origin: str = ""
+
+
+class ConflictSourceCounts(BaseModel):
+    """Conflicted row counts for one resolver state, not pair counts."""
+
+    plugin_captured: int = 0
+    caller_written: int = 0
+    unknown: int = 0
+
+
+class ConflictBacklog(BaseModel):
+    """Conflicted rows split by resolver state and conservative provenance."""
+
+    pending_judgement: ConflictSourceCounts = Field(default_factory=ConflictSourceCounts)
+    resolver_judged: ConflictSourceCounts = Field(default_factory=ConflictSourceCounts)
+    cosine_only: ConflictSourceCounts = Field(default_factory=ConflictSourceCounts)
 
 
 class ConflictsListOutput(BaseModel):
@@ -75,6 +93,8 @@ class ConflictsListOutput(BaseModel):
     total: int | None = None
     # The pending proposals in the same scope, from the same read; set on a count_only call.
     proposals: int | None = None
+    # Row-based backlog split, present on `count_only`; reciprocal links are not pairs.
+    backlog: ConflictBacklog | None = None
     # The conflicted memory keys of the namespace; set on a keys_only call.
     keys: list[str] | None = None
 
@@ -102,9 +122,10 @@ class ConflictsResolveInput(BaseModel):
     # allowlists the pair with both content hashes, so the dispute reads `allowed` until
     # either definition is edited. A `confirm` requires `peer_id` and takes the same two
     # definitions on the same terms. It refuses a peer the memory lists in conflict_with
-    # and two definitions that declare different values of one `applies_to` key, and
-    # records the pair with both hashes as a confirmed disagreement: the dispute reads
-    # `confirmed` until either definition is edited, and no write is exempted.
+    # and two definitions whose `applies_to` tells them apart (different teams or
+    # products, or periods that share no day), and records the pair with both hashes as
+    # a confirmed disagreement: the dispute reads `confirmed` until either definition is
+    # edited, and no write is exempted.
     peer_id: str | None = None
     # Why; appended to tombstoned rows' `source_trace` and stored on allowlist rows
     # (first 512 characters). Required for an allow of two definitions and for a confirm.
@@ -149,6 +170,37 @@ class ConflictsResolveOutput(BaseModel):
     # `confirm`, and the two approved hashes on a resolve that is neither an allow of two
     # definitions nor a confirm.
     ignored_args: list[str] = Field(default_factory=list)
+
+
+class ConflictsResolverAcceptItem(BaseModel):
+    # The row that stays (the resolver's suggested winner) and the row it supersedes.
+    memory_id: str
+    peer_id: str
+    # The content hash of each as the person reviewed them; a row changed since is stale.
+    memory_sha256: str = Field(min_length=64, max_length=64)
+    peer_sha256: str = Field(min_length=64, max_length=64)
+
+
+class ConflictsBulkAcceptInput(BaseModel):
+    org: str
+    namespace: str
+    # Bounded so a request cannot monopolize the resolver or audit store.
+    items: list[ConflictsResolverAcceptItem] = Field(min_length=1, max_length=100)
+
+
+class _ConflictBulkResult(BaseModel):
+    memory_id: str
+    peer_id: str
+    status: Literal["resolved", "stale", "failed"]
+    reason: str = ""
+
+
+class ConflictsBulkAcceptOutput(BaseModel):
+    results: list[_ConflictBulkResult]
+    requested: int
+    resolved: int
+    stale: int
+    failed: int
 
 
 class ConflictsProposeRevisionInput(BaseModel):
