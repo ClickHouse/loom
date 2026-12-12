@@ -12,8 +12,9 @@ newest inside the reader's scope), which may not be an active one.
 Beside the scan it counts the out-of-date memories, those naming a PR or issue as
 unfinished that merged or closed since, and the coverage of the repositories they name
 (`staleness.event_*`, `event_ref_reads.event_staleness`); `events_only` reports those
-alone. It also reports the conflicted rows in the caller's read scope, from the cached
-count the Review queue badge reads (`conflicted`).
+alone. It also reports the conflicted rows in the caller's read scope (`conflicted`):
+the count the session primer's conflicts line and the Review queue badge read, cached
+per read scope for `settings.memory_conflicts_count_ttl_s`.
 """
 
 from __future__ import annotations

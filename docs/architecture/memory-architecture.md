@@ -258,8 +258,8 @@ a pipeline's revision runs none. `memory.bulk_set` probes each revised key, whos
 replaced text rode the batch's one embed call (`bulk_retired_texts`), and each row of
 another session its `newest_wins` supersession retired, embedded in one call after the
 insert, at most the conflict-check cap in all, `LOOM_BULK_CONFLICT_CHECK_CONCURRENCY` at
-a time, with the marks taken one at a time under one lock so two probes that share a
-restater both land. See [coding-session control](coding-session-control.md#restatements-of-a-replaced-value).
+a time. A mark holds a lock per restater it writes, so two probes that share a restater
+write it in turn and both land, and marks of other restaters run at once. See [coding-session control](coding-session-control.md#restatements-of-a-replaced-value).
 
 **Embedding purpose.** Stored values, key axes, conversation excerpts, summaries and
 chunks use document embeddings, including single-item writes and serial recovery after

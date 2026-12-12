@@ -190,6 +190,13 @@ the write stands, the rows stay unflagged and the response's `degraded` names
 `restates_unflagged`. The rows it flags are recorded in one `memory.restates_flagged`
 audit row, by id, key, identity and content hash, never by value.
 
+With the [conflict resolver](#the-conflict-resolver) on, a restatement waits for a
+person: the resolver judges a flagged pair only when the two rows are at cosine 0.60 or
+more, which a restatement of the old value and the new value seldom are. Once the row
+that replaced the value is retired or deleted, the resolver releases the flag when it
+next reads the restatement, which it does for a flagged row whose value it has not
+judged yet; any other flag stays for a person.
+
 ## Resolving conflicts
 
 | Operation                    | Role   | Does                                                                                     |

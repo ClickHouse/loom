@@ -20,7 +20,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from collections.abc import Collection, Mapping, Sequence
+from collections import defaultdict
+from collections.abc import AsyncIterator, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 
@@ -186,23 +187,35 @@ async def flag_restaters(
     probe: RestateProbe,
     *,
     verdict_peer_ids: Collection[str] = (),
-    mark_lock: asyncio.Lock | None = None,
+    mark_locks: defaultdict[str, asyncio.Lock] | None = None,
 ) -> list[str]:
     """Flag the rows that restate the value `probe`'s write replaced, and record them in
     one audit row. Returns the ids flagged against the successor, now or before. Never
     raises: the replacement stands, and a failure leaves the restaters unflagged.
-    `mark_lock`: held over the mark and its audit row, so the probes of one batch that
-    share a restater write it in turn."""
+    `mark_locks`: one lock per restater, held over the mark and its audit row, so the
+    probes of one batch that share a restater write it in turn and the others at once."""
     try:
         kept = await _restaters(probe, verdict_peer_ids)
         if not kept:
             return []
-        async with mark_lock if mark_lock is not None else contextlib.nullcontext():
+        async with _holding(mark_locks, kept):
             return await _mark(probe, kept)
     except Exception as e:  # noqa: BLE001 — the replacement stands; restaters stay unflagged
         degradations.partial(probe.op, "restates_unflagged", e)
         log.warning("restates: %s %s: %s", probe.op, probe.successor_key, error_summary(e))
         return []
+
+
+@contextlib.asynccontextmanager
+async def _holding(
+    locks: defaultdict[str, asyncio.Lock] | None, rows: list[dict[str, Any]]
+) -> AsyncIterator[None]:
+    """The locks of `rows`, taken in id order so two probes never wait on each other."""
+    async with contextlib.AsyncExitStack() as stack:
+        if locks is not None:
+            for mid in sorted({str(r["memory_id"]) for r in rows}):
+                await stack.enter_async_context(locks[mid])
+        yield
 
 
 async def _restaters(
@@ -213,7 +226,8 @@ async def _restaters(
     lacks it."""
     org, ns, cfg = probe.org, probe.namespace, probe.cfg
     same_type = cfg.memory_type == probe.memory_type
-    policy, threshold = cfg.policy, cfg.threshold if same_type else None
+    policy = cfg.policy
+    threshold = cfg.threshold if same_type else None
     if policy is None or threshold is None:
         ns_row = await conflicts_repo.namespace_write_row(org, ns, ch=get_client())
         policy = policy or conflicts.policy_from(ns_row)
@@ -330,7 +344,7 @@ def _bulk_cap(state: _BulkWriteState) -> int:
 def bulk_retired_texts(state: _BulkWriteState) -> list[tuple[str, str]]:
     """(memory key, replaced text) of each live searchable value the batch revises, once
     per key, at most the batch's conflict-check cap: the texts ride the batch's one embed
-    request. None for a batch that probes nothing (an append, a batch of proposals)."""
+    request. Empty for a batch that probes nothing (an append, a batch of proposals)."""
     if state.strict_append or state.review:
         return []  # neither reaches `flag_bulk`
     out: dict[str, str] = {}
@@ -363,8 +377,9 @@ async def flag_bulk(
     """`flag_restaters` for each value a batch replaced: its revisions, whose replaced texts
     rode the batch's embed request, and the rows of other sessions it retired by key
     (`same_key_pairs`, (loser, winner) ids), whose texts are embedded here in one request.
-    At most the conflict-check cap of them, `bulk_conflict_check_concurrency` at a time,
-    their marks one at a time. Returns how many ids were listed. Never raises."""
+    At most the conflict-check cap of them, `bulk_conflict_check_concurrency` at a time;
+    two marks that share a restater run one at a time. Returns how many ids were listed.
+    Never raises."""
     try:
         items = await _bulk_items(input, state, embedder, same_key_pairs)
     except Exception as e:  # noqa: BLE001 — the batch stands; restaters stay unflagged
@@ -374,12 +389,12 @@ async def flag_bulk(
     marks = dict(plan.conflict_marks)
     policy = conflicts.policy_from(state.namespace_row) if state.namespace_row is not None else None
     sem = asyncio.Semaphore(int(settings.bulk_conflict_check_concurrency))
-    mark_lock = asyncio.Lock()
+    mark_locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
 
     async def one(probe: RestateProbe) -> list[str]:
         async with sem:
             return await flag_restaters(
-                probe, verdict_peer_ids=marks.get(probe.successor_id, ()), mark_lock=mark_lock
+                probe, verdict_peer_ids=marks.get(probe.successor_id, ()), mark_locks=mark_locks
             )
 
     probes = []
