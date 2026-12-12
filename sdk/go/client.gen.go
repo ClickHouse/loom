@@ -1229,6 +1229,9 @@ type ErasureStepResult = wire.ErasureStepResult
 // EventCoverage is a model used by Loom operations.
 type EventCoverage = wire.EventCoverage
 
+// EventFlag is a model used by Loom operations.
+type EventFlag = wire.EventFlag
+
 // EventRef is a model used by Loom operations.
 type EventRef = wire.EventRef
 

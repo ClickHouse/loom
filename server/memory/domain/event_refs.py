@@ -41,6 +41,9 @@ _MAX_CHARS = 20_000  # not a setting: part of the extraction, so a change raises
 
 EventKind = Literal["pr", "issue", "branch"]
 EventState = Literal["merged", "closed"]
+# A served revision's event freshness in its use guidance: `closed` when an event makes it
+# out of date (`marks`).
+EventFreshness = Literal["closed", "not_applicable"]
 
 
 class EventFlag(BaseModel):
