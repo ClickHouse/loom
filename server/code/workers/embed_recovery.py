@@ -39,7 +39,6 @@ from server.core import org_registry
 from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now
 from server.core.errors import caller_text
-from server.core.ttl_cache import TtlCache
 from server.llm import customer
 from server.settings import settings
 from server.workers import pass_context
@@ -70,6 +69,9 @@ _full_scan_at: float = 0.0
 # The (org, namespace) pairs whose chunks this process embedded since their
 # counts and coverage rows were last republished.
 _unpublished: set[tuple[str, str]] = set()
+# Holds belong to the current repository inventory. Dropping a hold while its
+# org still has work lets that org's refused stubs fill the next scan again.
+_key_refused: set[str] = set()
 _key_refused_since: float | None = None
 
 
@@ -81,12 +83,6 @@ def _key_refused_wait_s() -> int:
         return wait
     field_info = type(settings).model_fields["code_embed_recovery_full_scan_seconds"]
     return int(field_info.default)
-
-
-# Keep refused orgs out of scans so their oldest stubs cannot fill each page.
-_key_refused: TtlCache[str, bool] = TtlCache(
-    _key_refused_wait_s, name="code.embed_recovery_refused"
-)
 
 
 def _release_key_refused() -> bool:
@@ -190,11 +186,13 @@ async def _run(result: CodeEmbedRecoveryResult) -> None:
         return
     released = _release_key_refused()
     result.full_scan = _full_scan_due() or released
+    configured = configured_repos()
+    _key_refused.intersection_update(cfg.org for cfg in configured)
     # A namespace being erased is not scanned either: a row written after the purge
     # would fail the erasure's residue check.
     repos = [
         (cfg.org, cfg.namespace)
-        for cfg in configured_repos()
+        for cfg in configured
         if cfg.org not in off
         and cfg.org not in _key_refused
         and org_registry.takes_work(cfg.org, refused)
@@ -218,8 +216,7 @@ async def _run(result: CodeEmbedRecoveryResult) -> None:
             result.summaries_embedded += embedded
     if result.key_refused and _key_refused_since is None:
         _key_refused_since = time.monotonic()
-    for org in result.key_refused:
-        _key_refused.put(org, True)
+    _key_refused.update(result.key_refused)
     if result.full_scan:
         await _note_behind(repo, set(repos) - _unpublished, result)
     await _republish(repo, set(repos), embedder, max_attempts, result, refused)

@@ -63,7 +63,6 @@ CACHE_NAMES = frozenset(
         "code.conventions",
         "code.coverage_note",
         "code.ctor_coverage",
-        "code.embed_recovery_refused",
         "code.empty_verdicts",
         "code.error_codes",
         "code.fork_failed",
