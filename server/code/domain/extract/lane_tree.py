@@ -13,6 +13,7 @@ holds no path.
 
 from __future__ import annotations
 
+import codecs
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -152,7 +153,10 @@ class LaneWalk:
             sib = self._siblings[j]
             if sib.type not in self.COMMENT_TYPES or sib.end_point[0] != expect:
                 break
-            if j > 0 and self._siblings[j - 1].end_point[0] == sib.start_point[0]:
+            # code before it on its line, an opening brace included, makes it a trailing
+            # comment; a UTF-8 BOM that opens the file is no code
+            line_start = self.source.rfind(b"\n", 0, sib.start_byte) + 1
+            if self.source[line_start : sib.start_byte].strip().removeprefix(codecs.BOM_UTF8):
                 break
             parts.append(self.text(sib))
             expect = sib.start_point[0] - 1

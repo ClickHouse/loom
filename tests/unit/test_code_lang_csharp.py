@@ -154,6 +154,8 @@ class Bag<T> : IEnumerable<T>
 {
     static Bag() { }
     public Bag() { }
+    void Run(int x) { }
+    void Run<U>(int x) { }
     public IEnumerator<T> GetEnumerator() => null;
     IEnumerator IEnumerable.GetEnumerator() => null;
     public int Size => 1;
@@ -169,6 +171,8 @@ class Bag<T> : IEnumerable<T>
         ("Bag", "class Bag<T>"),
         ("Bag", "static ()"),
         ("Bag", "()"),
+        ("Run", "(int x)"),
+        ("Run", "<U>(int x)"),
         ("GetEnumerator", "()"),
         ("GetEnumerator", "IEnumerable.()"),
         ("Size", "property"),

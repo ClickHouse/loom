@@ -60,6 +60,13 @@ class A
         "N": "",  # a blank line breaks the run
         "O": "/* a block */\n// and a line",
     }
+    # a comment after an opening brace is not the doc of the member below it
+    braces = b"namespace X { // note\nclass C { // note\n    void M() { }\n}\n}\n"
+    docs = {s.name: s.doc_comment for s in parse_csharp("src/C.cs", braces).symbols}
+    assert docs == {"C": "", "M": ""}
+    # the UTF-8 BOM that opens a file is no code before its first comment
+    (bom,) = parse_csharp("src/D.cs", b"\xef\xbb\xbf// first\nclass D { }\n").symbols
+    assert bom.doc_comment == "// first"
     long = b"".join(b"/// line %d of a long comment\n" % i for i in range(200))
     (sym,) = parse_csharp("src/B.cs", long + b"class B { }\n").symbols
     assert len(sym.doc_comment) == MAX_DOC and sym.doc_comment.startswith("/// line 0 ")

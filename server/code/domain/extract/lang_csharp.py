@@ -80,8 +80,8 @@ _TYPE_KINDS: dict[str, str] = {
     "record_declaration": KIND_CLASS,  # `record struct` is a struct
 }
 _TYPE_WORDS = frozenset({"class", "struct", "interface", "enum", "record"})
-# the field that holds a function's declared return type
-_RETURNS: dict[str, str] = {
+# the function declarations, by the field that holds their declared return type ('' for none)
+_FUNCTIONS: dict[str, str] = {
     "method_declaration": "returns",
     "local_function_statement": "type",
     "operator_declaration": "type",
@@ -133,7 +133,7 @@ class _CsWalk(LaneWalk):
         t = node.type
         if t in _TYPE_KINDS:
             return self._type(node, frame, _TYPE_KINDS[t])
-        if t in _RETURNS:
+        if t in _FUNCTIONS:
             return self._function(node, frame, t)
         if t in _PROPERTIES:
             return self._property(node, frame, t)
@@ -194,13 +194,8 @@ class _CsWalk(LaneWalk):
                 name = f"~{name}"
         if not name:
             return None
-        sig = squash(
-            "".join(
-                self.text(part)
-                for field in ("type_parameters", "parameters")
-                if (part := node.child_by_field_name(field)) is not None
-            )
-        )
+        # `Run(int x)` and `Run<T>(int x)` are two methods
+        sig = self._part(node, "type_parameter_list") + self._part(node, "parameter_list")
         # an explicit interface implementation (`IEnumerable.()`) and a static constructor
         # (`static ()`) each keep apart from the member of the same parameters beside them
         if t == "constructor_declaration" and any(
@@ -208,7 +203,7 @@ class _CsWalk(LaneWalk):
         ):
             sig = f"static {sig}"
         sig = self._part(node, "explicit_interface_specifier") + sig
-        returns = node.child_by_field_name(_RETURNS[t]) if _RETURNS[t] else None
+        returns = node.child_by_field_name(_FUNCTIONS[t]) if _FUNCTIONS[t] else None
         return self.declare(
             node,
             name,
