@@ -101,6 +101,8 @@ async def test_a_proposal_is_read_by_key_with_its_proposer(
             # The other proposal holds another text.
             "same_text_keys": [],
             "same_text_total": 0,
+            # The call did not ask for mine, so no keep's tags are served.
+            "kept_tags": [],
         }
 
         counted = await post(
