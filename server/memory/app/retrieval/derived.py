@@ -86,9 +86,10 @@ async def fetch_derived_aggregate(
     `*_canonical_expanded` are the query mention run through
     `lookup_canonical_entities` (self-canonical floor + namespace-local
     aliases); when supplied they replace equality with a canonical `IN (...)`
-    so "bike" matches stored "bike gear". The object IN-list fires only when
-    the map contributed a REAL alias (len>1) — the self-form floor alone would
-    silently narrow the substring match to exact and drop multi-token objects.
+    so "bike" matches stored "bike gear". The object IN-list replaces the
+    substring match only when the map contributed a REAL alias — the self-form
+    floor alone would silently narrow the substring match to exact and drop
+    multi-token objects, so the term's own spellings join the substring match.
 
     `agent` / `user_id` / `session_id` / `session_ids` bound the rows the way
     the fact leg's `_build_where` bounds its own: `*` / `-` read across
@@ -105,7 +106,7 @@ async def fetch_derived_aggregate(
     open on any error, the liveness test's included: a count that may include
     deleted memories is never served.
     """
-    from server.memory.domain.graph_quality import canonical_entity_text
+    from server.memory.domain.graph_quality import canonical_entity_text, entity_spellings
     from server.memory.domain.search_text import canonicalize_verb
 
     where = ["org = {org:String}", "namespace = {ns:String}"]
@@ -158,9 +159,19 @@ async def fetch_derived_aggregate(
             _cat_clauses.append("hasAny(splitByChar(' ', category), {cat_tokens:Array(String)})")
             params["cat_tokens"] = _cat_tokens
         where.append("(" + " OR ".join(_cat_clauses) + ")")
+    # Another spelling of the object term itself ("repo" for "repos") is no alias: it
+    # joins the substring match instead of replacing it with an exact one.
+    own = set(entity_spellings(object_like)) if object_like else set()
     if object_canonical_expanded and len(object_canonical_expanded) > 1:
-        where.append("object IN {objects_expanded:Array(String)}")
         params["objects_expanded"] = object_canonical_expanded
+        if set(object_canonical_expanded) <= own:
+            where.append(
+                "(positionCaseInsensitive(object, {obj:String}) > 0"
+                " OR object IN {objects_expanded:Array(String)})"
+            )
+            params["obj"] = object_like
+        else:
+            where.append("object IN {objects_expanded:Array(String)}")
     elif object_like:
         where.append("positionCaseInsensitive(object, {obj:String}) > 0")
         params["obj"] = object_like

@@ -147,7 +147,7 @@ async def test_alias_union257_refuses_instead_of_truncating_or_returning_raw() -
             await lookup_canonical_entities(ch, org="o", namespaces=["n"], entity_texts=["noah"])
 
     assert raised.value.code == "VECTOR_INPUT_TOO_LARGE"
-    assert len(_alias_reads(ch)) == 1
+    assert len(ch.calls) == 1, "a map over the bound skips the read of the rows"
     assert all(call.kind == "query_all" for call in ch.calls)
 
 
@@ -300,7 +300,7 @@ async def test_a_failed_alias_read_keeps_the_given_names_without_other_spellings
     assert out == ["repos"]
 
 
-async def test_the_aggregate_term_takes_no_spelling_of_itself_as_an_alias(
+async def test_the_aggregate_term_keeps_the_spellings_the_namespace_holds(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from types import SimpleNamespace
@@ -316,5 +316,5 @@ async def test_the_aggregate_term_takes_no_spelling_of_itself_as_an_alias(
     )
     monkeypatch.setattr(computed, "get_client", lambda: ch)
     scope = SimpleNamespace(org="o", namespace="n")
-    assert await computed._canonical_terms(scope, "repos") == ["repos"]
+    assert await computed._canonical_terms(scope, "repos") == ["repos", "repo"]
     assert await computed._canonical_terms(scope, "bike") == ["bike", "bike gear"]
