@@ -108,6 +108,11 @@ def config_path_keys(client: str) -> tuple[str, ...]:
     return _NESTED_CONFIG_KEYS.get(client) or (_CONFIG_KEYS.get(client, "mcpServers"),)
 
 
+# Codex reads the bearer for a streamable-HTTP server from the environment variable its
+# entry names (`bearer_token_env_var`), so the token never sits in config.toml.
+# LOOM_API_KEY is the name the hooks already read.
+CODEX_TOKEN_ENV = "LOOM_API_KEY"
+
 # Codex cuts an MCP tool's output to the model's default budget unless the tool's
 # table sets `output_token_limit`; the tools whose replies run to MCP_REPLY_MAX_CHARS
 # (about 17,000 estimated tokens) get room for a whole reply.
@@ -129,8 +134,8 @@ def codex_tool_tables(name: str, tools: Iterable[str] = LARGE_REPLY_TOOLS) -> st
 
 def codex_config_toml(*, name: str, url: str) -> str:
     """Codex's entry for `url` as config.toml text, for a hand edit; the bearer comes
-    from LOOM_API_KEY, so the token never sits in the file."""
-    server = f'[mcp_servers.{name}]\nurl = "{url}"\nbearer_token_env_var = "LOOM_API_KEY"\n'
+    from CODEX_TOKEN_ENV, so the token never sits in the file."""
+    server = f'[mcp_servers.{name}]\nurl = "{url}"\nbearer_token_env_var = "{CODEX_TOKEN_ENV}"\n'
     return server + codex_tool_tables(name)
 
 
@@ -152,8 +157,7 @@ def mcp_entry(client: str, url: str, minted: str) -> dict[str, object]:
         # What `opencode mcp add --url … --header …` writes: a remote server and its header.
         return {"type": "remote", "url": url, "headers": {"Authorization": f"Bearer {minted}"}}
     if client == "codex":
-        # Codex reads the bearer from an env var; the token never sits in config.toml.
-        return {"url": url, "bearer_token_env_var": "LOOM_API_KEY", "tools": codex_tool_limits()}
+        return {"url": url, "bearer_token_env_var": CODEX_TOKEN_ENV, "tools": codex_tool_limits()}
     if client in _STDIO_VIA_NPX:
         header = f"Authorization: Bearer {minted}"
         return {
@@ -175,8 +179,8 @@ def client_config(client: str, mcp_url: str, minted: str) -> dict[str, object]:
     toml, command, env = "", "", {}
     if client == "codex":
         toml = codex_config_toml(name="loom", url=url)
-        command = f'codex mcp add loom --url "{url}" --bearer-token-env-var LOOM_API_KEY'
-        env = {"LOOM_API_KEY": minted}
+        command = f'codex mcp add loom --url "{url}" --bearer-token-env-var {CODEX_TOKEN_ENV}'
+        env = {CODEX_TOKEN_ENV: minted}
     elif client == "claude-code":
         # User scope, kept in ~/.claude.json; the dashboard prints the same line.
         header = f"Authorization: Bearer {minted}"
