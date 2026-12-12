@@ -426,7 +426,10 @@ checks), the record is the one [stated without a model](#the-record-without-a-mo
 unless the session already holds a fix record from an earlier capture, deleted or not.
 The stated record has the key of a record that names the same definitions in the same
 files, so it would revise one that states a cause and bring back one its writer deleted.
-When the session's records cannot be read, none is stated.
+When the session's records cannot be read, none is stated, and the capture notes
+`fix_record_unread` among its degraded effects. A deployment that asks no extractor does
+not hold the record back: every record of a session there is a stated one, and a later
+capture of the session revises it.
 
 `loom.verify_durable` is not shown the record: its rules drop a report of an edit, and the
 session's tool calls are what vouch for this one. `loom.drop_recall_echoes` and

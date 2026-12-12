@@ -15,6 +15,7 @@ from server.core.tag_sql import TagFilter
 from server.identity.app.request_scope import request_scope
 from server.memory.app.pipeline_state import WorkflowState
 from server.memory.domain import fix_record, session_change
+from server.observability import degradations
 
 log = logging.getLogger(__name__)
 
@@ -89,8 +90,9 @@ async def activity_of(state: WorkflowState) -> fix_record.Activity | None:
 
 async def _recorded(state: WorkflowState) -> bool:
     """Whether the capture's session already holds a fix record from an earlier capture
-    of it, one its writer deleted among them; True when that cannot be read: a session
-    whose records are unread gets no stated record, and the capture goes on."""
+    of it, one its writer deleted among them (a record a reviewer rejected is not read:
+    it is no row of the listing); True when that cannot be read: a session whose
+    records are unread gets no stated record, the capture goes on and notes it."""
     try:
         rows = await memory_repo.list_by_namespace(
             memory_repo.Identity(
@@ -107,6 +109,7 @@ async def _recorded(state: WorkflowState) -> bool:
             include_tombstoned=True,
         )
     except Exception as e:  # noqa: BLE001 — an unread session states no record, and the capture goes on
+        degradations.partial("memory.set_from_messages", "fix_record_unread", e)
         log.warning("fix record: the session's records were not read: %s", e)
         return True
     return bool(rows)
@@ -124,8 +127,8 @@ async def settle(
     the session's edits are applied, is marked as holding for the code before that
     change when its text names a file the session changed (`session_change.mark`), with the
     commit the capture's `change:<commit>` tag names: the tag is taken off the capture's
-    tags, so that only those facts carry it. When the facts hold no record that passed
-    (the extractor wrote none, or no extractor was asked) and the session holds none
+    tags, so that only those facts carry it. When the extractor's reply leaves no record
+    (it wrote none, or none that passed the checks) and the session holds none
     from an earlier capture, the record is the one stated from what the client named
     (`fix_record.written`): a change whose tests passed is recorded whatever the
     extractor made of the turns. A session that holds a record gets none: the stated

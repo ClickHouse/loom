@@ -182,7 +182,7 @@ class _ChangedFile(BaseModel):
     modified_at: str = Field(max_length=64)
     # The definitions its changed lines are in, by name (the plugin reads them from
     # `git diff`), as many and as long as a fix record states. A capture whose
-    # extractor leaves no fix record, or asks none, states the record from them.
+    # extractor leaves no fix record, or is asked for none, states the record from them.
     definitions: list[Annotated[str, Field(max_length=NAME_CHARS)]] = Field(
         default_factory=list, max_length=MAX_NAMES
     )

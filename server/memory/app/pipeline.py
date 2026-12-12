@@ -387,14 +387,17 @@ async def _session_capture_unread(state: WorkflowState) -> WorkflowState:
     off (`memory_extract_session_captures`): no model reads its turns, so what the user
     said and what the session worked out are not extracted. Its one extracted fact is
     the fix record stated from what the client named (`fix_record.written`), when the
-    session's tests passed on a change whose definitions the client named and the
-    session holds no record yet. It is settled and marked as on a deployment whose
-    extractor left none (`fix_records.settle`)."""
+    session's tests passed on a change whose definitions the client named. It is marked
+    as a model's record is (`fix_records.mark`). A record the session already holds does
+    not hold it back, as it does where an extractor is asked (`fix_records.settle`):
+    here that record is a stated one too, and a later capture of the session (a
+    resume) revises it with what the session changed since."""
     from server.memory.app import fix_records
+    from server.memory.domain import fix_record
 
     activity = await fix_records.activity_of(state)
-    state.extracted_facts = []
-    await fix_records.settle(state, activity, _repository_tags(state))
+    record = fix_record.written(activity, _repository_tags(state), str(state.session_id))
+    fix_records.mark(state, [record] if record else [])
     return state
 
 
