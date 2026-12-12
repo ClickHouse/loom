@@ -6,6 +6,8 @@ from server.memory.api.models_apply import MemoryApplyInput, MemoryApplyOutput
 from server.memory.api.models_crud import (
     MemoryAmendInput,
     MemoryAmendOutput,
+    MemoryApplyEverywhereInput,
+    MemoryApplyEverywhereOutput,
     MemoryAutoRetirementsInput,
     MemoryAutoRetirementsOutput,
     MemoryClearInput,
@@ -44,6 +46,7 @@ from server.memory.api.models_crud import (
     MemoryVerifyOutput,
 )
 from server.memory.app.amend import amend_audit_subject, handle_memory_amend
+from server.memory.app.apply_everywhere import handle_memory_apply_everywhere
 from server.memory.app.apply_ops import (
     apply_audit_subject,
     handle_memory_apply,
@@ -240,6 +243,18 @@ memory_update_by_id = Operation(
     idempotent=True,
     required_role=Role.WRITER,
     audit=False,  # The handler writes the hash-only row, in the row's namespace
+    row_scoped=True,  # The handler authorizes the row's namespace
+)
+
+memory_apply_everywhere = Operation(
+    name="memory.apply_everywhere",
+    maturity="experimental",
+    input_model=MemoryApplyEverywhereInput,
+    output_model=MemoryApplyEverywhereOutput,
+    handler=handle_memory_apply_everywhere,
+    idempotent=True,  # a repeat answers not_scoped or nothing_to_undo
+    required_role=Role.WRITER,
+    audit=False,  # The revision writes the hash-only row, in the row's namespace
     row_scoped=True,  # The handler authorizes the row's namespace
 )
 

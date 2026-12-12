@@ -193,6 +193,16 @@ async def handle_memory_update_by_id(input: MemoryUpdateByIdInput) -> MemoryUpda
         return await _update_live_row(input, existing, ch, op="memory.update_by_id")
 
 
+async def revise_fetched_row(
+    input: MemoryUpdateByIdInput, existing: MemoryRow, *, op: str
+) -> MemoryUpdateByIdOutput:
+    """memory.update_by_id's write of `input` over `existing`, a head its caller read and
+    authorized itself: the whole revision path (lock, expiry, `if_match_sha256`, conflict
+    check, blacklist, review commit check, audit). `input` carries no value."""
+    with _value_carried(False):
+        return await _update_live_row(input, existing, get_client(), op=op)
+
+
 @contextmanager
 def _value_carried(carried: bool) -> Iterator[None]:
     """A required suite's refusal of a revision whose request carried the new value

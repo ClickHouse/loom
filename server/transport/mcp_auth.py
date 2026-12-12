@@ -25,7 +25,12 @@ from server.core.errors import (
     unverified_class,
 )
 from server.core.naming import RESERVED_REFUSED, is_reserved_name, present
-from server.memory.domain.request_repo import set_request_client, set_request_repo
+from server.memory.domain.request_repo import (
+    set_request_branch,
+    set_request_client,
+    set_request_lineage,
+    set_request_repo,
+)
 from server.observability.consumer import ASSISTANT_CONSUMER
 from server.operations.base import Role
 from server.transport.mcp_config import (
@@ -313,6 +318,9 @@ async def _verify_bearer(request: Request) -> AuthInfo | None:
     # instruction file already carries for that client is left out of what is served.
     set_request_repo(request.headers.get("x-loom-repo"))
     set_request_client(request.headers.get("x-loom-client"))
+    # And its line of work, which serves a session- or branch-scoped memory on it.
+    set_request_lineage(request.headers.get("x-loom-lineage"))
+    set_request_branch(request.headers.get("x-loom-branch"))
     # Whether the client asks for no tool schema loaded upfront (a plugin connection).
     set_tool_loading(request.headers.get("x-loom-tool-loading"))
     from server.auth.bearer import bearer_token
