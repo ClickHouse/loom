@@ -261,9 +261,9 @@ class WatchRegistry:
         await asyncio.gather(*(self._tick(session) for session in list(self._sessions.values())))
 
     async def _tick(self, session: _Session) -> None:
-        """One session's keep-alive, bounded by one period: it waits that long for the
-        session and starts no withdrawal after it, so a slow server delays the
-        keep-alive of its own session and of no other."""
+        """One session's keep-alive. It waits one period for the session and starts no
+        withdrawal after it, so a slow server holds every session's next keep-alive back
+        by one period and its requests in flight at most."""
         deadline = asyncio.get_running_loop().time() + _KEEPALIVE_SECONDS
         try:
             async with _held(session.lock, deadline):
