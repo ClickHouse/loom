@@ -1974,6 +1974,31 @@ describe("ReviewQueue", () => {
       expect(screen.queryByRole("button", { name: "Both still hold" })).toBeNull();
       expect(screen.getByRole("button", { name: "Suggest a decision" })).toBeInTheDocument();
     });
+
+    it("a restater flagged again by a later write shows that write as side B, not the replacing row", async () => {
+      // Written since its restate flag (version 8 > 7), it names the replacing row first.
+      vi.mocked(listConflicts).mockResolvedValue({
+        rows: [{ ...restater([SUCCESSOR, OTHER]), version: 8 }],
+        next_before_version: null,
+      });
+      vi.mocked(useRestates).mockReturnValue(flagged(false));
+      vi.mocked(getMemoryById).mockImplementation(async (_org, id) => ({
+        found: true,
+        memory_id: id,
+        namespace: "ns-a",
+        memory_key: id === OTHER ? "later_write" : "staging_deploy_day",
+        value: `value of ${id}`,
+        version: 3,
+        pinned: false,
+        created_at: "2026-11-01T10:00:00Z",
+      }));
+      seed("ns-a", "admin");
+      render(<ReviewQueue />);
+      await screen.findByText(/This memory also restates the replaced value of/, {}, WAIT);
+      expect(await screen.findByText("later_write", {}, WAIT)).toBeInTheDocument();
+      expect(screen.getByText("B · conflicting peer")).toBeInTheDocument();
+      expect(getMemoryById).not.toHaveBeenCalledWith(ORG, SUCCESSOR, expect.anything());
+    });
   });
 
   it("clears the decision reason and advances after resolving a middle conflict", async () => {

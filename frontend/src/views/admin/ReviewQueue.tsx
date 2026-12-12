@@ -1048,10 +1048,12 @@ function ConflictsPanel({
 
   // A row whose one open conflict is that it restates a replaced value is decided against
   // the row that replaced it, which the resolve leaves as it is. One with another open
-  // conflict keeps the generic decisions, with the restatement as a note.
+  // conflict keeps the generic decisions, with the restatement as a note, and side B is
+  // that other conflict: the resolve writes it, never the replacing row.
   const restate = restateOf(current, restates, rows);
   const note = restate ? null : restateNoteOf(current, restates);
-  const peerId = restate?.successorId ?? current.conflict_with?.[0];
+  const peerId =
+    restate?.successorId ?? current.conflict_with?.find((id) => id !== note?.successorId) ?? current.conflict_with?.[0];
   // The server's count is cached for a minute; it is never less than the rows on hand.
   const held = total === null ? null : Math.max(total, rows.length);
 

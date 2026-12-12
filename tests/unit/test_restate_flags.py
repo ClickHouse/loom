@@ -391,14 +391,19 @@ async def test_flag_restaters_reads_the_head_and_the_peers_together(table: _Tabl
     assert table.events == ["head>", "peers>", "head<", "peers<"]
 
 
-@pytest.mark.parametrize("cfg", ["prefetched", "read"])
+@pytest.mark.parametrize("cfg", ["prefetched", "batch", "read"])
 async def test_flag_restaters_skips_append_only(table: _Table, cfg: str) -> None:
     table.policy = "append_only"
-    probe = _probe(
-        table, replace(FULL, policy="append_only") if cfg == "prefetched" else WriteConfig()
-    )
-    assert await restates.flag_restaters(probe) == []
-    assert table.peer_reads == [] and table.written == [] and "floor" not in table.reads
+    configs = {
+        "prefetched": replace(FULL, policy="append_only"),
+        # A batch's: the policy from its namespace row, no threshold read under append_only.
+        "batch": WriteConfig(policy="append_only", memory_type="semantic"),
+        "read": WriteConfig(),
+    }
+    assert await restates.flag_restaters(_probe(table, configs[cfg])) == []
+    assert table.peer_reads == [] and table.written == []
+    # A known policy reads nothing; an unknown one reads the namespace row alone.
+    assert table.reads == (["namespace"] if cfg == "read" else [])
 
 
 @pytest.mark.parametrize(
@@ -686,6 +691,21 @@ async def test_flag_bulk_caps_revisions_and_retirements_together(
     probes.calls.clear()
     await _flag_bulk(batch(3), pairs=[(LOSER, WINNER)], embedder=embedder)
     assert probes.successors == [S, S2, WINNER] and len(embedder.requests) == 1
+
+
+async def test_flag_bulk_under_append_only_reads_and_embeds_nothing(
+    table: _Table, probes: _Probes
+) -> None:
+    table.rows[WINNER] = _row(WINNER, "staging_deploy_day", NEW, session_id="s2")
+    table.rows[LOSER] = _row(
+        LOSER, "staging_deploy_day", OLD, status="superseded", superseded_by=WINNER
+    )
+    state = _bulk_state(table, (S, OLD))
+    state.namespace_row = {"default_conflict_policy": "append_only"}
+    state.memory_rows.append(memory_repo.build_memory_version_row(table.rows[WINNER]))
+    embedder = _Embedder()
+    assert (await _flag_bulk(state, pairs=[(LOSER, WINNER)], embedder=embedder))[0] == 0
+    assert probes.calls == [] and embedder.requests == [] and table.events == []
 
 
 async def test_flag_bulk_never_raises_and_notes_restates_unflagged(
