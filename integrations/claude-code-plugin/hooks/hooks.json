@@ -59,6 +59,16 @@
             "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/loom-file-context.mjs", "PreToolUse"]
           }
         ]
+      },
+      {
+        "matcher": "mcp__[a-z0-9_-]*loom[a-z0-9_-]*__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/loom-tool-hold.mjs", "PreToolUse"]
+          }
+        ]
       }
     ],
     "PostToolUse": [

@@ -41,7 +41,8 @@ function wired() {
  *  names: a client that wires these may send the alternate field names. */
 function wiredGeneric() {
   return Object.values(generic.events).map(({ command }) => {
-    const m = command.match(/hooks\/([a-z-]+\.mjs) (\w+)$/);
+    // A command may name its client after the event.
+    const m = command.match(/hooks\/([a-z-]+\.mjs) (\w+)(?: [a-z-]+)?$/);
     assert.ok(m, `unparsed generic command: ${command}`);
     return { event: m[2], script: m[1], generic: true };
   });

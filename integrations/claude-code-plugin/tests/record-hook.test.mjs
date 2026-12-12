@@ -24,7 +24,11 @@ import { placeCache, seedCache } from "./seeded-cache.mjs";
 import { readRunState, writeRunBegun } from "../lib/run-hook.mjs";
 import { venvPython } from "../lib/test-gate.mjs";
 import { sessionStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
-import { JOURNAL_MAX_CHARS, appendTurn } from "../lib/turn-journal.mjs";
+import { JOURNAL_MAX_CHARS, appendTurn, journalPath } from "../lib/turn-journal.mjs";
+import { durablePath, readDurable, writeDurable } from "../lib/durable-state.mjs";
+import { OFF_GOAL, offAllows } from "../lib/off-record-gate.mjs";
+import { newRecord } from "../lib/session-lineage.mjs";
+import { agentLine, confirmationText } from "../lib/session-switches.mjs";
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const HOOK = path.join(root, "hooks", "loom-record.mjs");
@@ -42,6 +46,7 @@ const TOKEN = [
  *  working-memory notes it was sent. `close()` drops whatever is still held. */
 async function heldLoom({ replies = {}, now = [] } = {}) {
   const ops = [];
+  const bodies = [];
   const notes = [];
   const held = [];
   const sockets = new Set();
@@ -57,6 +62,7 @@ async function heldLoom({ replies = {}, now = [] } = {}) {
       const op = String(req.url).replace("/v1/", "");
       if (op === "working_memory.set") notes.push(JSON.parse(sent).content);
       ops.push(op);
+      bodies.push({ op, raw: sent });
       if (open || now.includes(op)) answer(res, op);
       else held.push([res, op]);
     });
@@ -69,6 +75,7 @@ async function heldLoom({ replies = {}, now = [] } = {}) {
   return {
     url: `http://127.0.0.1:${server.address().port}`,
     ops,
+    bodies,
     notes,
     release() {
       open = true;
@@ -1791,6 +1798,203 @@ test("the hand-off outlives the process group that ran the hook", { skip: proces
     process.kill(-host.pid, "SIGKILL");
     await gone;
     await arrived(loom, ["observe.record"]);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+// --- off the record ---------------------------------------------------------------
+
+/** Hold the sandbox's session off the record, as its record says. */
+function offRecord(box) {
+  writeDurable(durablePath("sessions", SESSION, { env: { HOME: box.home } }), {
+    ...newRecord({ session_id: SESSION }, 1, "claude-code"),
+    off: true,
+    ever_off: true,
+    spans: [[1, null]],
+  });
+}
+
+/** Every request the server got is the ledger mark an off session may send. */
+function onlyMarks(loom) {
+  for (const { op, raw } of loom.bodies) {
+    assert.ok(offAllows(op, JSON.parse(raw || "{}")), `${op} sent while off: ${raw.slice(0, 200)}`);
+  }
+}
+
+const offText = confirmationText("T-OFF", { client: "claude-code", holdsMcp: true });
+
+test("switch-only prompt is blocked with the confirmation; with no record, it writes a readable one and says the tools are held", async () => {
+  const box = sandbox();
+  const loom = await heldLoom();
+  loom.release();
+  try {
+    const r = await runLauncher(
+      ["UserPromptSubmit"],
+      env(box, loom.url),
+      payload("UserPromptSubmit", box, { prompt: "loom: off-record" }),
+    );
+    assert.equal(r.code, 0, r.stderr);
+    assert.deepEqual(JSON.parse(r.stdout), { decision: "block", reason: offText });
+    const rec = readDurable(durablePath("sessions", SESSION, { env: { HOME: box.home } }));
+    assert.equal(rec.state, "ok");
+    assert.equal(rec.value.client, "claude-code");
+    assert.equal(rec.value.off, true);
+    await quiet(box);
+    assert.deepEqual(loom.ops, [], "a blocked prompt starts nothing");
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("an off-record with rest tells the model it took effect, and sends only the withheld begin", async () => {
+  const box = sandbox();
+  const loom = await heldLoom();
+  loom.release();
+  try {
+    const r = await runLauncher(
+      ["UserPromptSubmit"],
+      env(box, loom.url, POINTERS),
+      payload("UserPromptSubmit", box, { prompt: "loom: off-record\nfix the bug" }),
+    );
+    const answer = JSON.parse(r.stdout);
+    assert.equal(answer.systemMessage, offText);
+    assert.ok(answer.hookSpecificOutput.additionalContext.startsWith(agentLine("T-OFF")));
+    await arrived(loom, ["run.begin"]);
+    await quiet(box);
+    onlyMarks(loom);
+    const begin = JSON.parse(loom.bodies.find((b) => b.op === "run.begin").raw);
+    assert.equal(begin.goal, OFF_GOAL);
+    assert.equal(begin.user_request, "");
+    assert.equal(JSON.stringify(begin).includes("fix the bug"), false);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("a nothing-changed switch with rest gives the model its person line", async () => {
+  const box = sandbox();
+  const loom = await heldLoom();
+  loom.release();
+  try {
+    const r = await runLauncher(
+      ["UserPromptSubmit"],
+      env(box, loom.url),
+      payload("UserPromptSubmit", box, { prompt: "loom: on-record\nfix the bug" }),
+    );
+    const answer = JSON.parse(r.stdout);
+    const noop = confirmationText("T-ON-NOOP");
+    assert.equal(answer.systemMessage, noop);
+    assert.ok(answer.hookSpecificOutput.additionalContext.startsWith(noop));
+    await quiet(box);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("an off prompt's copy replayed after the session is back on journals nothing of it", async () => {
+  const box = sandbox();
+  const loom = await heldLoom();
+  loom.release();
+  try {
+    const off = await runLauncher(
+      ["UserPromptSubmit"],
+      env(box, loom.url, dyingCopy(box)),
+      payload("UserPromptSubmit", box, { prompt: "loom: off-record\nOFF-PROMPT" }),
+    );
+    assert.equal(off.code, 0, off.stderr);
+    const job = path.join(
+      box.tmp,
+      fs.readdirSync(box.tmp).find((n) => /^loom-record-UserPromptSubmit-/.test(n)),
+    );
+    const on = await runLauncher(
+      ["UserPromptSubmit"],
+      env(box, loom.url),
+      payload("UserPromptSubmit", box, { prompt: "loom: on-record" }),
+    );
+    assert.equal(on.code, 0, on.stderr);
+    const replay = await runLauncher(["UserPromptSubmit", "-", job], env(box, loom.url));
+    assert.equal(replay.code, 0, replay.stderr);
+    await arrived(loom, ["run.begin"]);
+    await quiet(box);
+    onlyMarks(loom);
+    let journal = "";
+    try {
+      journal = fs.readFileSync(journalPath(SESSION, box.tmp), "utf8");
+    } catch {
+      /* nothing journaled */
+    }
+    assert.equal(journal.includes("OFF-PROMPT"), false, journal);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("an off PreCompact runs nothing", async () => {
+  const box = sandbox();
+  offRecord(box);
+  const loom = await heldLoom();
+  loom.release();
+  try {
+    const r = await runHook("PreCompact", box, loom.url);
+    assert.deepEqual(r, { code: 0, stdout: "", stderr: "" });
+    await quiet(box);
+    assert.deepEqual(loom.ops, []);
+    assert.equal(fs.existsSync(sessionStatePath("wm", SESSION, { tmp: box.tmp })), false);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("an off SessionEnd in the hook runs the off recorders; the complete carries the mark", async () => {
+  const box = sandbox();
+  offRecord(box);
+  writeRunBegun(SESSION, `cc-${SESSION}`, { tmp: box.tmp });
+  const loom = await heldLoom();
+  loom.release();
+  try {
+    const r = await runHook("SessionEnd", box, loom.url, { LOOM_SESSION_END_WAIT: "on" });
+    assert.equal(r.code, 0, r.stderr);
+    await quiet(box);
+    onlyMarks(loom);
+    assert.ok(loom.ops.includes("run.complete"), loom.ops.join(","));
+    const done = JSON.parse(loom.bodies.find((b) => b.op === "run.complete").raw);
+    assert.equal(done.final_response, "");
+    assert.equal(done.metadata.off_record, true);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("the off copy asks only the withheld begin", async () => {
+  const box = sandbox();
+  const loom = await heldLoom();
+  loom.release();
+  try {
+    const r = await runLauncher(
+      ["UserPromptSubmit"],
+      env(box, loom.url, dyingCopy(box)),
+      payload("UserPromptSubmit", box, { prompt: "loom: off-record\nfix the bug" }),
+    );
+    assert.equal(r.code, 0, r.stderr);
+    const left = fs.readdirSync(box.tmp).filter((n) => /^loom-record-UserPromptSubmit-/.test(n));
+    assert.equal(left.length, 1, String(fs.readdirSync(box.tmp)));
+    const job = path.join(box.tmp, left[0]);
+    assert.equal(JSON.parse(fs.readFileSync(job, "utf8")).loom_off_record, true);
+    assert.equal(JSON.parse(fs.readFileSync(job, "utf8")).prompt, "fix the bug");
+    const replay = await runLauncher(["UserPromptSubmit", "-", job], env(box, loom.url));
+    assert.equal(replay.code, 0, replay.stderr);
+    await arrived(loom, ["run.begin"]);
+    await quiet(box);
+    onlyMarks(loom);
+    assert.deepEqual([...new Set(loom.ops)], ["run.begin"]);
   } finally {
     await loom.close();
     await removeSandbox(box);

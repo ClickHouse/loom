@@ -14,6 +14,7 @@ import { execFile, execFileSync, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 
+import { durablePath, readDurable } from "../lib/durable-state.mjs";
 import { writeRecording } from "../lib/recording.mjs";
 import {
   MAX_EVENTS,
@@ -694,6 +695,45 @@ test("with recording off the hook sends nothing and moves past the window", asyn
     assert.equal(fs.readFileSync(cursorPath("s-rec", tmp), "utf8").trim(), String(fs.statSync(transcript).size));
   });
   fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+/** A brief hook run on `rows` in a fresh home; the posts it made, its cursor and the transcript. */
+async function briefRun(rows) {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "loom-brief-off-"));
+  const transcript = path.join(tmp, "t.jsonl");
+  fs.writeFileSync(transcript, rows.map((o) => JSON.stringify(o)).join("\n") + "\n");
+  try {
+    return await withServer(200, async (url, posts) => {
+      const env = hostEnv({ ...process.env, TMPDIR: tmp, LOOM_BASE_URL: url, LOOM_API_KEY: fakeToken(), HOME: tmp });
+      await runHook(env, { session_id: "s-off", transcript_path: transcript, cwd: tmp });
+      await until(() => posts.some((p) => p.url === "/v1/session.brief_save"), 1500);
+      const record = readDurable(durablePath("sessions", "s-off", { env: { HOME: tmp } }));
+      return { posts, cursor: fs.readFileSync(cursorPath("s-off", tmp), "utf8").trim(), record, transcript };
+    });
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+const said = (ms, role, text) =>
+  role === "user"
+    ? { type: "user", timestamp: new Date(ms).toISOString(), message: { role, content: text } }
+    : { type: "assistant", timestamp: new Date(ms).toISOString(), message: { content: [{ type: "text", text }] } };
+
+test("a brief leaves out every switch row, and passes over an off-record line the prompt hook did not see", async () => {
+  const t0 = Date.parse("2026-09-26T09:00:00Z");
+  const kept = await briefRun([...claude, said(t0, "user", "loom: help"), said(t0 + 1000, "user", "Fix the parser.")]);
+  const save = kept.posts.find((p) => p.url === "/v1/session.brief_save").body;
+  assert.ok(save.events.some((e) => e.text === "Fix the parser."));
+  assert.ok(!JSON.stringify(save.events).includes("loom: help"));
+  const off = await briefRun([
+    ...claude,
+    said(t0, "user", "loom: off-record\nOFF-SECRET"),
+    said(t0 + 1000, "assistant", "OFF-SECRET reply"),
+  ]);
+  assert.deepEqual(off.posts, [], "the window touches the line's span: no brief");
+  assert.notEqual(off.cursor, "0", "and the cursor moves past it");
+  assert.deepEqual(off.record.value.spans, [[t0, null]], "the line is kept as a span");
 });
 
 test("the list is numbered so the person can pick; a small number selects from it", () => {

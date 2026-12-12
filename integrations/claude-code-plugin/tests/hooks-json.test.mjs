@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 
 import { RECORDERS, WAITED, matchesTool, waitedScripts } from "../hooks/loom-record.mjs";
 import { READ_LOOKUP_TIMEOUT_MS } from "../lib/file-context.mjs";
+import { isLoomTool } from "../lib/mentor-hint.mjs";
 import { parsePayload } from "../lib/loom-client.mjs";
 import { hostStarts } from "./hook-if.mjs";
 
@@ -309,5 +310,33 @@ test("the Codex hooks.json carries only the fields Codex's strict parser accepts
         assert.match(h.command, / codex$/, "every Codex hook names its client as the third argument");
       }
     }
+  }
+});
+
+test("Loom MCP tools are matched by the hold", () => {
+  // Every server isLoomTool takes, also one registered under another name.
+  for (const tool of [
+    "mcp__plugin_clickhouse-loom_loom__loom_memory_set",
+    "mcp__loom__loom_search",
+    "mcp__loom-prod__loom_search",
+  ]) {
+    assert.ok(isLoomTool(tool), tool);
+    assert.deepEqual(wired("PreToolUse", tool), ["loom-tool-hold"], tool);
+  }
+  for (const tool of ["mcp__github__create_issue", "Read", "Bash"]) {
+    assert.equal(wired("PreToolUse", tool).includes("loom-tool-hold"), false, tool);
+  }
+  // Codex runs PreToolUse for an MCP tool and honours its deny
+  // (e2e/agent-session.mjs --switch); its wiring holds the same tools.
+  const codex = JSON.parse(fs.readFileSync(path.join(here, "..", "..", "codex-plugin", "hooks", "hooks.json"), "utf8"));
+  const codexWired = (tool) =>
+    codex.hooks.PreToolUse.filter((g) => matchesTool(g.matcher, tool))
+      .flatMap((g) => g.hooks)
+      .map((h) => h.command.match(/hooks\/(loom-[a-z-]+)\.mjs/)[1]);
+  for (const tool of ["mcp__loom__loom_search", "mcp__loom-prod__loom_memory_set"]) {
+    assert.deepEqual(codexWired(tool), ["loom-tool-hold"], tool);
+  }
+  for (const tool of ["mcp__github__create_issue", "shell", "apply_patch"]) {
+    assert.equal(codexWired(tool).includes("loom-tool-hold"), false, tool);
   }
 });

@@ -47,6 +47,7 @@ import { relativeForLookup, targetPath } from "../lib/file-context.mjs";
 import { resolveIndexedRepo } from "../lib/repo-scope.mjs";
 import { readSessionState, writeSessionState } from "../lib/tmp-state.mjs";
 import { blastPayload, blastSignature, decideEmit, impactBody, renderBlast } from "../lib/blast-radius.mjs";
+import { offView } from "../lib/session-switches.mjs";
 import { adviceFiles, adviceLines } from "../lib/test-gate.mjs";
 
 const CODE = planeEnabled("code");
@@ -69,7 +70,8 @@ async function main() {
   }
 
   const payload = await readStdinJson();
-  if (!TOOLS.has(String(payload.tool_name || ""))) {
+  // Off the record: no lookup (Codex starts this hook itself).
+  if (!TOOLS.has(String(payload.tool_name || "")) || offView(payload).off) {
     scheduleExit(0);
     return;
   }

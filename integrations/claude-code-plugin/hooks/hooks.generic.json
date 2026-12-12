@@ -45,6 +45,11 @@
       "command": "sh ${LOOM_PLUGIN_DIR}/bin/loom-node ${LOOM_PLUGIN_DIR}/hooks/loom-capture.mjs SessionEnd",
       "stdin": "json hook payload"
     },
+    "on_user_prompt_switch": {
+      "description": "Each user prompt, before on_user_prompt: applies a loom: switch (off-record, on-record, no-recall). Wire it first on the same event.",
+      "command": "sh ${LOOM_PLUGIN_DIR}/bin/loom-node ${LOOM_PLUGIN_DIR}/hooks/loom-session-switch.mjs UserPromptSubmit generic",
+      "stdin": "json hook payload (prompt, session_id, cwd)"
+    },
     "on_user_prompt": {
       "description": "Each user prompt. The first one of a session opens a loom run (run ledger); later ones are no-ops.",
       "command": "sh ${LOOM_PLUGIN_DIR}/bin/loom-node ${LOOM_PLUGIN_DIR}/hooks/loom-run.mjs UserPromptSubmit",

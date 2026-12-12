@@ -88,6 +88,14 @@ SERVED: dict[str, dict[str, Served]] = {
                     " by pinning it.",
                     "The user decides it\n  by pinning it.",
                 ),
+                (  # the `loom:` switches are read by the plugin's prompt hook
+                    "If the user asks you not to remember something or not to use memory, give\n"
+                    "them the switches to type: `loom: off-record` keeps the rest of the session\n"
+                    "out of Loom (`loom: on-record` resumes); `loom: no-recall` skips memory for\n"
+                    "one prompt. You cannot switch it yourself; it is off only when a line\n"
+                    'starting "Loom: off the record" says so.\n\n',
+                    "",
+                ),
             ),
         ),
         "reference.md": Served(

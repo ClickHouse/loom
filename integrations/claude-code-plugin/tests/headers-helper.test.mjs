@@ -370,7 +370,7 @@ test("memory mode publishes the project: SessionStart and the helper's wait foll
   assert.equal(projectContextOn({ ...entry, CLAUDE_CODE_MCP_SERVER_URL: "http://127.0.0.1:9/invalid" }), false);
   // The two callers name the one predicate, so they cannot drift apart.
   const hook = fs.readFileSync(fileURLToPath(new URL("../hooks/loom-session-start.mjs", import.meta.url)), "utf8");
-  assert.match(hook, /const project = projectContextOn\(\) \? publishProject\(payload\) : null;/);
+  assert.match(hook, /const project = projectContextOn\(\) \? published : null;/);
   assert.match(fs.readFileSync(HELPER, "utf8"), /return projectContextOn\(env\) \? await find\(\{ waitMs \}\) : null;/);
 });
 

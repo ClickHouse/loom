@@ -20,6 +20,7 @@ import {
   runHookMain,
   scheduleExit,
 } from "../lib/loom-client.mjs";
+import { keptObjs, offView } from "../lib/session-switches.mjs";
 import { parseLines, readTail } from "../lib/transcript.mjs";
 import { readJsonFile, sessionStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
 import { extractTurns, recordBody } from "../lib/usage.mjs";
@@ -38,7 +39,8 @@ async function main() {
   }
   const payload = await readStdinJson();
   const transcript = payload.transcript_path || "";
-  if (!transcript) {
+  const view = offView(payload);
+  if (!transcript || view.off) {
     scheduleExit(0);
     return;
   }
@@ -47,8 +49,14 @@ async function main() {
   const stored = readJsonFile(sp, []);
   const seen = new Set(Array.isArray(stored) ? stored : []);
 
-  const { turns, next } = extractTurns(parseLines(readTail(transcript)), seen);
+  const objs = parseLines(readTail(transcript));
+  const { turns: unseen, next } = extractTurns(objs, seen);
   writeJsonFile(sp, [...next]);
+  // A turn of an off span is sent content too: it is left out, and marked
+  // seen above so that it is never sent later.
+  const kept = new Set(keptObjs(objs, view));
+  const dropped = new Set(objs.filter((o) => !kept.has(o)).map((o) => o?.message?.id));
+  const turns = unseen.filter((t) => !dropped.has(t.message_id));
   if (!turns.length) {
     scheduleExit(0);
     return;

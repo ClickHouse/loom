@@ -9,6 +9,10 @@
 // transcript is served from the turn journal instead. The model never logs
 // turns itself: the primer tells it not to.
 //
+// Every send keeps only what may leave (lib/session-switches.mjs `keptTurns`):
+// no turn of an off-the-record span, no switch line; a session that is off
+// sends nothing. The cursor moves over the turns it drops.
+//
 // Off-switch: LOOM_CAPTURE_CONVERSATIONS=false.
 
 import { tmpdir } from "node:os";
@@ -31,6 +35,7 @@ import {
 } from "../lib/loom-client.mjs";
 import { dispatchFlush } from "../lib/flush-job.mjs";
 import { readRecording } from "../lib/recording.mjs";
+import { isSwitchRow, keptTurns, noteLineSpans, offView, personRow } from "../lib/session-switches.mjs";
 import { readCursor, writeCursor } from "../lib/tmp-state.mjs";
 import { fileSize, readLinesFrom } from "../lib/transcript.mjs";
 import { appendTurn, journalCursorPath, readJournal, readJournalCursor, rowsSince } from "../lib/turn-journal.mjs";
@@ -61,21 +66,30 @@ function cursorPath(sessionId) {
 function turnFrom(obj) {
   const msg = obj && obj.message;
   if (!msg) return null;
+  const at = { timestamp: obj.timestamp, compact: obj.isCompactSummary === true };
   if (obj.type === "user") {
     if (Array.isArray(msg.content) && msg.content.some((b) => b && b.type === "tool_result")) {
-      return toolImageTurn(msg.content);
+      const image = toolImageTurn(msg.content);
+      return image && { ...image, ...at };
     }
     const content = contentText(msg.content).trim();
     // Skip empties and system-injected/meta turns (<command…>, <system…>).
     if (!content || content.startsWith("<")) return null;
-    return { role: "user", content };
+    return { role: "user", content, ...at };
   }
   if (obj.type === "assistant" && Array.isArray(msg.content)) {
     const text = contentText(msg.content).trim();
     if (!text) return null; // tool-only assistant step → nothing said
-    return { role: "assistant", content: text };
+    return { role: "assistant", content: text, ...at };
   }
   return null;
+}
+
+/** A user row `turnFrom` skips that is the loom-switch skill's command echo:
+ *  a turn `keptTurns` drops, which ends a closing row's search (lib/session-switches.mjs). */
+function switchEcho(obj) {
+  const content = obj?.type === "user" && obj.message ? contentText(obj.message.content).trim() : "";
+  return content && isSwitchRow(content) ? { role: "user", content, timestamp: obj.timestamp, compact: false } : null;
 }
 
 /** Hand appends to the DETACHED flusher (see the transcript path below for
@@ -103,14 +117,22 @@ function dispatch(appends, cursorFile, advanceTo) {
  *  loom-run at UserPromptSubmit. Both are posted from the journal's cursor
  *  on, so a Stop carries the prompt(s) since the last Stop plus the reply.
  *  Returns true when it handled the event. */
-function fromEvents(payload, sessionId, scope) {
+function fromEvents(payload, sessionId, scope, view) {
   const reply = typeof payload.last_assistant_message === "string" ? payload.last_assistant_message.trim() : "";
   if (!reply) return false;
   appendTurn(sessionId, "assistant", reply);
   const rows = readJournal(sessionId);
   const cursorFile = journalCursorPath(sessionId);
-  const fresh = rowsSince(rows, readJournalCursor(sessionId)).slice(0, MAX_TURNS_PER_RUN);
-  if (!fresh.length) return true;
+  const window = rowsSince(rows, readJournalCursor(sessionId));
+  if (!window.length) return true;
+  const kept = keptTurns(window, view);
+  noteLineSpans(sessionId, window, view);
+  if (!kept.length) {
+    writeCursor(cursorFile, window.at(-1).i + 1);
+    return true;
+  }
+  const fresh = kept.slice(0, MAX_TURNS_PER_RUN);
+  const advanceTo = kept.length > MAX_TURNS_PER_RUN ? kept[MAX_TURNS_PER_RUN].i : window.at(-1).i + 1;
   const token = resolveToken();
   const appends = fresh.map((r) => ({
     org: scope.org,
@@ -122,7 +144,7 @@ function fromEvents(payload, sessionId, scope) {
     // Redact before the cut, so a clipped secret cannot slip past its pattern.
     content: truncate(redactHead(r.content, MAX_CONTENT, token), MAX_CONTENT),
   }));
-  dispatch(appends, cursorFile, fresh[fresh.length - 1].i + 1);
+  dispatch(appends, cursorFile, advanceTo);
   return true;
 }
 
@@ -134,9 +156,11 @@ async function main() {
   const sessionId = String(payload.session_id || "");
   const transcript = String(payload.transcript_path || "");
   if (!sessionId) return scheduleExit(0);
+  const view = offView(payload);
+  if (view.off) return scheduleExit(0);
   const scope = resolveScope(payload.cwd);
   if (!transcript) {
-    fromEvents(payload, sessionId, scope);
+    fromEvents(payload, sessionId, scope, view);
     return scheduleExit(0);
   }
 
@@ -144,51 +168,58 @@ async function main() {
   if (SETTLE_MS > 0) await new Promise((r) => setTimeout(r, SETTLE_MS));
 
   if (!fileSize(transcript)) {
-    fromEvents(payload, sessionId, scope); // transcript named but unreadable
+    fromEvents(payload, sessionId, scope, view); // transcript named but unreadable
     return scheduleExit(0);
   }
 
   const cp = cursorPath(sessionId);
   const { lines, next } = readLinesFrom(transcript, readCursor(cp), WINDOW_BYTES);
 
-  // The cursor moves past the last line this Stop consumed: a window with
-  // more turns than MAX_TURNS_PER_RUN leaves the rest for the next Stop.
-  const appends = [];
-  let advanceTo = next;
-  const token = resolveToken();
+  // Every turn of the window, its line's start kept: the cursor moves past
+  // the last line this Stop consumed, and a window with more kept turns than
+  // MAX_TURNS_PER_RUN leaves the rest for the next Stop.
+  const turns = [];
   for (const line of lines) {
-    if (appends.length >= MAX_TURNS_PER_RUN) {
-      advanceTo = line.start;
-      break;
-    }
     let obj;
     try {
       obj = JSON.parse(line.text);
     } catch {
       continue;
     }
-    const turn = turnFrom(obj);
+    const turn = turnFrom(obj) || switchEcho(obj);
     if (!turn) continue;
-    appends.push({
-      org: scope.org,
-      namespace: scope.namespace,
-      agent: scope.agent,
-      thread_id: sessionId,
-      msg_id: obj.uuid || `${sessionId}-o${line.start}`,
-      role: turn.role,
-      content: truncate(redactHead(turn.content, MAX_CONTENT, token), MAX_CONTENT),
-    });
+    // A row the person did not type (a subagent's prompt, text the client
+    // injected) never sets a switch: one that reads as a switch is dropped.
+    if (!personRow(obj) && turn.role === "user" && isSwitchRow(turn.content)) continue;
+    turns.push({ ...turn, msg_id: obj.uuid || `${sessionId}-o${line.start}`, start: line.start });
   }
 
-  if (appends.length === 0) {
+  if (turns.length === 0) {
     // Nothing new — advance past scanned lines and exit. A transcript in a
     // shape this script does not parse yields nothing every time; the
     // event-fed path then carries the turns (a Claude Code payload has no
     // last_assistant_message, so it is a no-op there).
-    writeCursor(cp, advanceTo);
-    fromEvents(payload, sessionId, scope);
+    writeCursor(cp, next);
+    fromEvents(payload, sessionId, scope, view);
     return scheduleExit(0);
   }
+  const kept = keptTurns(turns, view);
+  noteLineSpans(sessionId, turns, view);
+  if (kept.length === 0) {
+    writeCursor(cp, next);
+    return scheduleExit(0);
+  }
+  const advanceTo = kept.length > MAX_TURNS_PER_RUN ? kept[MAX_TURNS_PER_RUN].start : next;
+  const token = resolveToken();
+  const appends = kept.slice(0, MAX_TURNS_PER_RUN).map((turn) => ({
+    org: scope.org,
+    namespace: scope.namespace,
+    agent: scope.agent,
+    thread_id: sessionId,
+    msg_id: turn.msg_id,
+    role: turn.role,
+    content: truncate(redactHead(turn.content, MAX_CONTENT, token), MAX_CONTENT),
+  }));
 
   // A conversation.append embeds server-side and can take seconds, so the
   // detached flusher awaits the appends and owns the cursor: it advances only

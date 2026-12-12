@@ -935,7 +935,7 @@ saving is 82%.
 
 ## Skills
 
-Nine skills ship with the plugin and load on their triggers:
+Ten skills ship with the plugin and load on their triggers:
 
 | Skill                      | Trigger                                                                                                                                                                                     | What it settles                                                                                                                                                                                                                                                                                                                                |
 | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -948,6 +948,14 @@ Nine skills ship with the plugin and load on their triggers:
 | `loom-session`             | only an explicit "save this session", "hand this off", "resume", "where was I on this branch"; a brief the primer mentions is not a request                                                 | loads a session brief with what moved in the checkout since it was saved (`bin/loom-brief.mjs get`), or saves one the agent writes from its own context — goal, status, decisions and why, dead ends, done, next steps, files, rules, pointers                                                                                                 |
 | `loom-mentor`              | unsure which operation serves documents, issue history, queued work or typed records; "what can loom do"; a "Loom mentor" line (a hint that names its op needs no skill)                    | the situation → plane → op table for every plane (code index, tracker record, documents, records, working memory, offload, graph, runs, decisions, procedures, duplicates, conflicts, bisect), what each hint code means and what to do, and `mentor.brief` for the evidence                                                                   |
 | `loom-promote`             | "put Loom's rules for this repo into AGENTS.md"; after a plan, "decline N", "keep N", "undecline N", "add N anyway"; a rules PR closed unmerged                                             | runs `bin/loom-instructions.mjs plan`, which edits the file the agent loads with the decided rules a person stated (nothing committed), then records declines and kept lines                                                                                                                                                                   |
+| `loom-switch`              | only when the user runs `/clickhouse-loom:loom-switch <switch>` (Codex: `$loom-switch <switch>`); the model cannot load it                                                                  | relays the answer of the `loom:` switch the prompt hook applied, then answers the prompt after the switch                                                                                                                                                                                                                                      |
+
+A `loom:` switch typed as a prompt's first line steers one session:
+`loom: off-record` keeps the rest of it out of Loom until `loom: on-record`
+(only the run's mark is sent, and the agent's Loom tools are held),
+`loom: no-recall` answers one prompt without recall, and `loom: help` says
+where the session stands. Only the person sets one; the plugin's prompt hook
+applies it ([off the record](../../docs/features/integrations/claude-code.md#off-the-record)).
 
 The memory skill complements ambient capture: the hooks record what happened
 (conversation turns included, by the Stop hook); the skill covers the facts

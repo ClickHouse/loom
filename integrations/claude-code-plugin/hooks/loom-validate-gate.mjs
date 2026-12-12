@@ -22,6 +22,7 @@ import {
   scheduleExit,
   envSwitch,
 } from "../lib/loom-client.mjs";
+import { offView } from "../lib/session-switches.mjs";
 import { readSessionState, writeSessionState } from "../lib/tmp-state.mjs";
 import { readAllLines } from "../lib/transcript.mjs";
 import { decideBlock, gatePayload, keysSignature, renderValidate, writtenKeys } from "../lib/validate-gate.mjs";
@@ -38,8 +39,9 @@ async function main() {
     return;
   }
   const payload = await readStdinJson();
-  // A Stop fired by our own block must never block again.
-  if (payload.stop_hook_active) {
+  // A Stop fired by our own block must never block again. Off the record:
+  // no lookup (Codex starts this hook itself).
+  if (payload.stop_hook_active || offView(payload).off) {
     scheduleExit(0);
     return;
   }

@@ -24,6 +24,7 @@ import {
   tokensOf,
 } from "../lib/attention.mjs";
 import { namespaceNotices, namespaceStateFrom } from "../lib/recording.mjs";
+import { START_LOST_NOTICE, SWITCHES_NOTICE } from "../lib/session-switches.mjs";
 
 const SCOPE = "https://loom.example|acme|team";
 const NOW = 1_000_000_000_000;
@@ -367,6 +368,47 @@ test("a versioned once notice shows again only for a greater version", (t) => {
   assert.equal(at(5, NOW + 1), "");
   assert.equal(at(0, NOW + 2), "", "a lower version never shows again");
   assert.equal(at(7, NOW + 3), "v7");
+});
+
+test("switches notice shows once per version", (t) => {
+  const where = dirs(t);
+  const run = composer(where);
+  const shown = (notice, scopeKey = SCOPE) => run({ notices: [notice], systemMessage: true, scopeKey }).notice;
+  assert.equal(SWITCHES_NOTICE.priority, 4);
+  assert.equal(
+    shown(SWITCHES_NOTICE),
+    "Keep the rest of a session out of Loom: `loom: off-record`. Skip recall once: `loom: no-recall`.",
+  );
+  assert.equal(shown(SWITCHES_NOTICE), "");
+  // One notice for the machine: another server, org or namespace does not show it again.
+  assert.equal(shown(SWITCHES_NOTICE, "https://other.example|o|n"), "");
+  assert.equal(shown({ ...SWITCHES_NOTICE, version: 2 }), SWITCHES_NOTICE.text);
+  assert.equal(shown({ ...SWITCHES_NOTICE, version: 2 }), "");
+  // Any notice due before it goes first; it waits for a start with none.
+  const first = run({
+    notices: [
+      { priority: 2, key: "token", text: "Token.", once: true },
+      { ...SWITCHES_NOTICE, version: 3 },
+    ],
+  });
+  assert.equal(first.noticeKey, "token");
+  assert.equal(
+    run({ notices: [{ ...SWITCHES_NOTICE, version: 3 }], systemMessage: true }).notice,
+    SWITCHES_NOTICE.text,
+  );
+});
+
+test("always notice shows at every start", (t) => {
+  const where = dirs(t);
+  const run = composer(where);
+  for (let i = 0; i < 3; i++) {
+    assert.equal(
+      run({ notices: [START_LOST_NOTICE], systemMessage: true, now: NOW + i }).notice,
+      START_LOST_NOTICE.text,
+    );
+  }
+  assert.deepEqual(fs.existsSync(where.durable) ? fs.readdirSync(where.durable) : [], [], "no marker");
+  assert.deepEqual(fs.readdirSync(where.tmp), []);
 });
 
 test("Codex shows the notice as the section's first line, within its 3 lines and 150 tokens", (t) => {

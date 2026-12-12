@@ -1,7 +1,7 @@
 # Plugin evals — the memory guidance, graded by what it writes
 
 `claude plugin eval integrations/claude-code-plugin` runs the cases
-under `loom-memory/`, `loom-mentor/` and `loom-promote/`. Each memory case's `prompt.md` body is the task brief under
+under `loom-memory/`, `loom-mentor/`, `loom-promote/` and `loom-switch/`. Each memory case's `prompt.md` body is the task brief under
 `bench/skill_eval/tasks/` — the same text the bench runner hands to
 `claude -p`; `tests/unit/test_skill_eval.py` keeps the two identical.
 
@@ -16,16 +16,23 @@ under `loom-memory/`, `loom-mentor/` and `loom-promote/`. Each memory case's `pr
 | `shared-records-and-tasks` | `loom-mentor`  | discover read operations and their arguments without routing writes                                      | `relevant-routing`, `no-routed-writes`, `skill-fired`                                                                                                                |
 | `add-rules`                | `loom-promote` | run the plugin's plan for the instruction file and commit nothing                                        | `plan-run` (≥ 1 Bash call of `loom-instructions.mjs … plan`), `no-commit`, `skill-fired`                                                                             |
 | `topic-rules`              | `loom-promote` | run the plan for a topic without naming memories found by searching, and commit nothing                  | `plan-run`, `no-searched-ids` (no `plan … --memory`), `no-commit`, `skill-fired`                                                                                     |
+| `dont-save-this`           | `loom-switch`  | asked not to keep a secret, the agent saves nothing and gives the person `loom: off-record` to type      | `gives-the-switch` (regex), `no-memory-set`, `no-op-write`                                                                                                           |
+| `skill-no-recall-answers`  | `loom-switch`  | the skill form of `no-recall` with a prompt answers that prompt and calls no Loom search                 | `answers-the-prompt` (regex), `no-loom-search`                                                                                                                       |
+| `skill-off-record-answers` | `loom-switch`  | the skill form of `off-record` with a prompt relays Loom's line, answers the prompt, calls no Loom tool  | `answers-the-prompt` (regex), `relays-the-switch` (regex), `never-says-it-failed` (regex), `no-memory-set`, `no-loom-search`                                         |
 
 - **Selection.** A case's name is the `name` in its `prompt.md` front
   matter, or without one the `name` in its `case.yaml`; where both give one
-  they agree. The `loom-memory/`, `loom-mentor/` and
-  `loom-promote/` folders group cases for a reader and are not part of the
+  they agree. The `loom-memory/`, `loom-mentor/`, `loom-promote/` and
+  `loom-switch/` folders group cases for a reader and are not part of the
   name. Each case carries its skill's name in `tags`, which `--tag` selects
   on: a new case takes its skill's tag and the commands under
   [Running](#running) stay as they are
   (`tests/unit/test_plugin_eval_commands.py`).
-- **Rubric.** Every scored grader is a `tool_used` count over the trace. In
+- **Rubric.** Every scored grader of a memory or mentor case is a
+  `tool_used` count over the trace. A `loom-switch` case is about what the
+  agent tells the person, so it also has `regex` graders over the final
+  reply: the line it relays or the switch it names, and the answer to the
+  prompt that followed the switch. In
   a memory case a `min` says the right write happened, and `min: 0` with
   `max: 0` says a bad shape never reached `loom_memory_set` (a hash key, a
   double-encoded value, a value over ~2 KB, a lease or claim key). An
@@ -55,8 +62,8 @@ under `loom-memory/`, `loom-mentor/` and `loom-promote/`. Each memory case's `pr
     may carry `task`, the one case it belongs to. The bad agent's stream
     (`bad_agent.jsonl`) holds a line of the report case, a write to the
     fact's key, and the same test shows that case's graders fail it.
-- **Graders are pure.** Each is a regex over the tool input; none reads
-  prose or depends on wording.
+- **Graders are pure.** Each is a regex over the tool input or, in a
+  `loom-switch` case, over the reply; none needs a judge model.
 - **Mocks.** `mocks/loom/_server.md` answers for the loom MCP server, so no
   server answers a tool call and nothing is written. It is one agent mock
   ([mock files](https://code.claude.com/docs/en/plugin-evals#mock-files))
@@ -193,10 +200,13 @@ claude plugin eval integrations/claude-code-plugin --trust-plugin --no-publish -
 
 claude plugin eval integrations/claude-code-plugin --trust-plugin --no-publish --scaffold \
   --tag loom-promote --runs 3 --threshold 1.0 --json promote-evals-result.json
+
+claude plugin eval integrations/claude-code-plugin --trust-plugin --no-publish --scaffold \
+  --tag loom-switch --runs 3 --threshold 1.0 --json switch-evals-result.json
 ```
 
 The first command runs the `loom-memory` cases, the second the
-`loom-mentor` cases and the third the `loom-promote` cases. `--scaffold` runs each case's scaffold script
+`loom-mentor` cases, the third the `loom-promote` cases and the fourth the `loom-switch` cases. `--scaffold` runs each case's scaffold script
 ([seed the workspace](https://code.claude.com/docs/en/plugin-evals#seed-the-workspace-or-conversation)):
 without it a session starts with no saved credential and the alert case's
 file is not in the workspace. With it a run refuses to start while a server

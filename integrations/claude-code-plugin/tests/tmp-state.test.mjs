@@ -5,11 +5,14 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { offholdPath } from "../lib/session-lineage.mjs";
 import {
+  OFF_RECORD_KEEP_MS,
   readCursor,
   readJsonFile,
   readSessionState,
   sessionStatePath,
+  sweepStaleStateFiles,
   tmpStatePath,
   touchPrivateFile,
   writeCursor,
@@ -80,4 +83,60 @@ test("touchPrivateFile moves a state file's mtime to now, on every OS", () => {
   // A hard link planted at a state name is not ours to keep alive.
   fs.linkSync(f, path.join(dir, "linked.json"));
   assert.equal(touchPrivateFile(f), false);
+});
+
+test("the offhold file outlives the stale sweep while its transcript exists", (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "loom-offhold-sweep-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const now = Date.now();
+  const transcript = path.join(tmp, "session.jsonl");
+  fs.writeFileSync(transcript, "{}\n");
+  const hold = offholdPath("s1", { tmp });
+  writeJsonFile(hold, { v: 1, session: "s1", transcript, spans: [[1, null]], at_ms: 1 });
+  const old = new Date(now - 30 * 24 * 3600 * 1000);
+  fs.utimesSync(hold, old, old);
+  sweepStaleStateFiles({ tmp, now });
+  assert.equal(fs.existsSync(hold), true, "its transcript is still there");
+  fs.rmSync(transcript);
+  sweepStaleStateFiles({ tmp, now });
+  assert.equal(fs.existsSync(hold), false, "an offhold over 24 h whose transcript is gone is swept");
+});
+
+test("a fresh offhold that names a transcript not yet written survives a sweep", (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "loom-offhold-sweep-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const now = Date.now();
+  const fresh = offholdPath("fresh", { tmp });
+  writeJsonFile(fresh, { v: 1, session: "fresh", transcript: path.join(tmp, "later.jsonl"), spans: [], at_ms: now });
+  // Written before its transcript existed: no transcript named, kept until the long bound.
+  const empty = offholdPath("empty", { tmp });
+  writeJsonFile(empty, { v: 1, session: "empty", transcript: "", spans: [], at_ms: 1 });
+  const month = new Date(now - 30 * 24 * 3600 * 1000);
+  fs.utimesSync(empty, month, month);
+  const torn = offholdPath("torn", { tmp });
+  fs.writeFileSync(torn, "{", { mode: 0o600 });
+  fs.utimesSync(torn, month, month);
+  sweepStaleStateFiles({ tmp, now });
+  assert.equal(fs.existsSync(fresh), true);
+  assert.equal(fs.existsSync(empty), true);
+  assert.equal(fs.existsSync(torn), true);
+  const old = new Date(now - OFF_RECORD_KEEP_MS - 1000);
+  for (const file of [empty, torn]) fs.utimesSync(file, old, old);
+  sweepStaleStateFiles({ tmp, now });
+  assert.equal(fs.existsSync(empty), false);
+  assert.equal(fs.existsSync(torn), false);
+});
+
+test("an offhold's temporary file left by a stopped write is swept after a day", (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "loom-offhold-sweep-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const now = Date.now();
+  const left = `${offholdPath("s1", { tmp })}.4242.a1b2c3.tmp`;
+  fs.writeFileSync(left, "{", { mode: 0o600 });
+  sweepStaleStateFiles({ tmp, now });
+  assert.equal(fs.existsSync(left), true, "a fresh one may be a write in flight");
+  const old = new Date(now - 2 * 24 * 3600 * 1000);
+  fs.utimesSync(left, old, old);
+  sweepStaleStateFiles({ tmp, now });
+  assert.equal(fs.existsSync(left), false);
 });
