@@ -2,9 +2,10 @@
 
 Both profile builders read the same rows: the user's current facts, nothing
 superseded, rejected, proposed, a duplicate, past its stated end or TTL, nothing about
-someone else, no stored request to forget, and never a `high` row (readable by
-key only, never folded into a profile). The free-text fold also keeps to
-facts the extractor keyed on the user (`user_…`).
+someone else, no decision recorded as proposed (`decision:proposed`), no stored
+request to forget, and never a `high` row (readable by key only, never folded into a
+profile). The free-text fold also keeps to facts the extractor keyed on the user
+(`user_…`).
 
 A structured profile carries its tags (`profile_tags`): the hash of the schema
 it was built under, the digest of the rows it was built from (`SOURCES_DIGEST`,
@@ -40,6 +41,8 @@ CURRENT_FACTS = """
     AND NOT arrayExists(t -> startsWith(t, 'attribute:'), tags)
     AND NOT has(tags, 'about:other')
     AND NOT has(tags, 'forget')
+    -- a decision recorded as proposed was put forward, not chosen: no standing fact yet
+    AND NOT has(tags, 'decision:proposed')
 """
 
 # The memory types a structured profile reads.
