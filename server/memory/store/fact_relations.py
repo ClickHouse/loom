@@ -7,14 +7,22 @@ rows at read time, and the interval test applies to the raw rows before the sum:
 
 Under the support test (`supported`, `store.graph_support`) a relation is served only
 while a live row's current value states it, tested before the rank. A relation stored
-only as facet edges has no row and is served on its interval (`RELATIONS`)."""
+only as facet edges has no row and is served on its interval (`RELATIONS`). Each read
+tests a window of its strongest candidates first (`list_statements`,
+`related_statements`)."""
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 
 from server.memory.store.fact_graph import STRONGEST_PROVENANCE_SQL
-from server.memory.store.graph_support import RELATIONS, WINDOW, followed_sql, support_sql
+from server.memory.store.graph_support import (
+    RELATIONS,
+    SOURCE_KEYS,
+    WINDOW,
+    followed_sql,
+    support_sql,
+)
 
 # The candidates an unfiltered `facts.list` tests before it answers with what it found,
 # in multiples of the page.
@@ -168,8 +176,10 @@ def related_sql(*, supported: bool = False, past: bool = False) -> str:
     one row a (neighbour, role) with the summed `co_occur`, strongest first, at most
     `{lim:UInt32}`: `object` where the entity is the subject, `subject` where it is the
     object. `supported`: over the relations a row stands behind only, tested before the
-    sum, so a neighbour only a deleted row related is not returned."""
+    sum, so a neighbour only a deleted row related is not returned; equal sums are then
+    in name order, as `related_window_sql` ranks them."""
     interval = interval_sql(past=past)
+    order = "co_occur DESC"
     if not supported:
         halves = f"""
             SELECT object AS neighbor, 'object' AS role, sum(co_occur) AS co_occur
@@ -189,6 +199,7 @@ def related_sql(*, supported: bool = False, past: bool = False) -> str:
             GROUP BY subject"""
         reached = ""
     else:
+        order += ", neighbor, role"
         extra, names = _tested(past=past)
         followed = followed_sql(past=past, fact=RELATIONS)
         # One row a relation the entity is an end of; `weight` is not `co_occur`, which
@@ -220,24 +231,95 @@ def related_sql(*, supported: bool = False, past: bool = False) -> str:
         )
         WHERE neighbor NOT IN {{ent:Array(String)}}
         GROUP BY neighbor, role
-        ORDER BY co_occur DESC
+        ORDER BY {order}
         LIMIT {{lim:UInt32}}
     """
 
 
+def related_window_sql(*, past: bool = False) -> str:
+    """`related_sql` under the support test, over the relations the read can keep. The
+    (neighbour, role) rows are ranked by the summed `co_occur` of every relation in the
+    interval, and only the relations of the first `lim * WINDOW` are tested, so the
+    links and rows read do not grow with the entity's relations.
+
+    A neighbour past the window has at most the sum it is ranked by. So a neighbour of
+    the window keeps its place before all of them when every relation of it is
+    supported, or when what is supported outweighs the first neighbour past the window
+    (`bound`). The rows are `short` when neighbours lie past the window and fewer than
+    `lim` of the window keep their place: one past it could then be among the first
+    `lim`. A short read returns its first neighbour, supported or not, to carry the
+    mark."""
+    ent = "{ent:Array(String)}"
+    extra, names = _tested(past=past)
+    window = f"{{lim:UInt32}} * {WINDOW}"
+    ranked = ["neighbor", "role", "total", "rn", "bound", "more"]
+    columns = [*_TRIPLE, "weight", *names, *ranked]
+    reached = f"""
+        SELECT {", ".join(columns)}
+        FROM (
+            SELECT *,
+                   max(rn) OVER () > {window} AS more,
+                   maxIf(total, rn = {window} + 1) OVER () AS bound
+            FROM (
+                SELECT *, dense_rank() OVER (ORDER BY total DESC, neighbor, role) AS rn
+                FROM (
+                    SELECT *, sum(weight) OVER (PARTITION BY neighbor, role) AS total
+                    FROM (
+                        SELECT subject, relation, object, sum(co_occur) AS weight{extra},
+                               if(subject IN {ent}, object, subject) AS neighbor,
+                               if(subject IN {ent}, 'object', 'subject') AS role
+                        FROM loom.entity_triples
+                        WHERE org = {{org:String}}
+                          AND namespace = {{ns:String}}
+                          AND (subject IN {ent} OR object IN {ent})
+                          AND NOT (subject IN {ent} AND object IN {ent})
+                          AND {interval_sql(past=past)}
+                        GROUP BY subject, relation, object
+                    )
+                )
+            )
+        )
+        WHERE rn <= {window}"""
+    return f"""{support_sql(reached, columns, fact=RELATIONS, past=past)}
+        SELECT neighbor, role, co_occur, short
+        FROM (
+            SELECT *,
+                   countIf(held > 0 AND (co_occur > bound OR co_occur = total)) OVER ()
+                       AS placed,
+                   more AND placed < {{lim:UInt32}} AS short
+            FROM (
+                SELECT {", ".join(ranked)},
+                       sumIf(weight, ok) AS co_occur, countIf(ok) AS held
+                FROM (SELECT *, {followed_sql(past=past, fact=RELATIONS)} AS ok FROM reached)
+                GROUP BY {", ".join(ranked)}
+            )
+        )
+        WHERE held > 0 OR (short AND rn = 1)
+        ORDER BY co_occur DESC, neighbor, role
+        LIMIT {{lim:UInt32}}
+    """
+
+
+def related_statements(*, past: bool) -> tuple[str, str]:
+    """(the first read, the read made when the first is short) of a `facts.related`
+    under the support test: the first tests the relations of the strongest `WINDOW`
+    pages of neighbours, the second every relation of the entity, and is exact."""
+    return related_window_sql(past=past), related_sql(supported=True, past=past)
+
+
 # The keys that name each of the page's relations (`loom.entity_triple_memories`), at
-# most ten a relation: the sources of a relation no row link is read for. Read with
-# FINAL: without it the read's bytes fall but its wall time rises and the ten keys
+# most `SOURCE_KEYS` a relation: the sources of a relation no row link is read for. Read
+# with FINAL: without it the read's bytes fall but its wall time rises and the keys
 # served at the cap change from call to call.
-KEY_SOURCES_SQL = """
+KEY_SOURCES_SQL = f"""
         SELECT subject, relation, object,
-               groupArray(10)(memory_key) AS source_keys
+               groupArray({SOURCE_KEYS})(memory_key) AS source_keys
         FROM loom.entity_triple_memories FINAL
-        WHERE org = {org:String}
-          AND namespace = {ns:String}
-          AND subject IN {subjects:Array(String)}
-          AND relation IN {relations:Array(String)}
-          AND object IN {objects:Array(String)}
+        WHERE org = {{org:String}}
+          AND namespace = {{ns:String}}
+          AND subject IN {{subjects:Array(String)}}
+          AND relation IN {{relations:Array(String)}}
+          AND object IN {{objects:Array(String)}}
         GROUP BY subject, relation, object
         """
 

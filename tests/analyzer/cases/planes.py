@@ -1796,7 +1796,8 @@ async def _facts_relation_support(ch: RecordingCH, c: dict[str, Any]) -> None:
             names = [*where, "subject IN {subj:Array(String)}"] if named else where
             for sql in fact_relations.list_statements(names, **page, named=named):
                 await ch.query_all(sql, params=at)
-        await ch.query_all(fact_relations.related_sql(supported=True, past=past), params=at)
+        for sql in fact_relations.related_statements(past=past):
+            await ch.query_all(sql, params=at)
         for rank_by, windowed in (("co_occur", False), ("co_occur", True), ("cosine", True)):
             walked = _traverse_hop_sql(
                 typed=True,

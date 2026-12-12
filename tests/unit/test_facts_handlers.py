@@ -1306,3 +1306,57 @@ async def test_a_short_read_is_made_again_with_every_pair_tested_and_counted(
     rows = await facts_handlers._supported_rows(ch, "facts.path", "windowed", "whole", {"k": 1})
     assert (rows, counted) == ([{"src": "a", "dst": "c"}], ["facts.path"])
     assert ch.query_all_calls == [("windowed", {"k": 1}), ("whole", {"k": 1})]
+
+
+@pytest.mark.asyncio
+async def test_the_neighbours_are_read_from_a_window_and_again_when_it_is_short(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Fails when `facts.related` under the support test sends the read that tests every
+    # relation of the entity first, serves a short window as its answer, does not count
+    # the second read, or sends either read where the test does not apply.
+    from server.memory.api.models_facts import FactsRelatedInput
+    from server.memory.app import facts as facts_handlers
+    from server.memory.store import fact_relations
+    from server.observability import metrics
+
+    counted: list[str] = []
+    monkeypatch.setattr(metrics, "record_graph_support_reread", lambda *, op: counted.append(op))
+    windowed, whole = fact_relations.related_statements(past=False)
+    plain = fact_relations.related_sql()
+
+    class Reads(StubCH):
+        def __init__(self, answers: dict[str, list[dict[str, Any]]]) -> None:
+            super().__init__()
+            self.answers = answers
+
+        async def query_all(self, sql: str, params: dict[str, Any] | None = None):
+            await super().query_all(sql, params)
+            return self.answers.get(sql, [])
+
+    async def related(
+        supported: bool, answers: dict[str, list[dict[str, Any]]]
+    ) -> tuple[list[tuple[str, int]], list[str]]:
+        async def needs(org: str, namespace: str) -> bool:
+            return supported
+
+        ch = Reads(answers)
+        monkeypatch.setattr(facts_handlers, "get_client", lambda: ch)
+        monkeypatch.setattr(facts_handlers, "_needs_support", needs)
+        out = await facts_handlers.handle_facts_related(
+            FactsRelatedInput(org="o", namespace="n", entity="alice")
+        )
+        sent = [sql for sql, _ in ch.query_all_calls]
+        return [(r.entity, r.co_occur) for r in out.related], sent
+
+    def row(neighbor: str, co_occur: int, **more: int) -> dict[str, Any]:
+        return {"neighbor": neighbor, "role": "object", "co_occur": co_occur, **more}
+
+    kept = {windowed: [row("bob", 3, short=0)], whole: [row("cara", 2)]}
+    assert await related(True, kept) == ([("bob", 3)], [windowed])
+    assert counted == []
+    # A short window returns its first neighbour, supported or not, to carry the mark.
+    short = {windowed: [row("bob", 0, short=1)], whole: [row("cara", 2)]}
+    assert await related(True, short) == ([("cara", 2)], [windowed, whole])
+    assert counted == ["facts.related"]
+    assert await related(False, {plain: [row("dan", 1)]}) == ([("dan", 1)], [plain])

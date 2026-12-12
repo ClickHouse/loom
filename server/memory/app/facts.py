@@ -225,8 +225,8 @@ def _triple_of(r: Mapping[str, Any]) -> tuple[str, str, str]:
 async def _source_keys_for(
     ch: Any, input: FactsListInput, page: list[dict[str, Any]]
 ) -> dict[tuple[str, str, str], list[str]]:
-    """The keys that name each relation of `page`, at most 10 a relation, in one read
-    (`fact_relations.KEY_SOURCES_SQL`)."""
+    """The keys that name each relation of `page`, at most `graph_support.SOURCE_KEYS` a
+    relation, in one read (`fact_relations.KEY_SOURCES_SQL`)."""
     triple_tuples = [_triple_of(r) for r in page]
     src_rows = await ch.query_all(
         fact_relations.KEY_SOURCES_SQL,
@@ -315,13 +315,12 @@ async def _facts_related(input: FactsRelatedInput) -> FactsRelatedOutput:
     }
     if input.as_of is not None:
         params["as_of"] = input.as_of
-    rows = await ch.query_all(
-        fact_relations.related_sql(
-            supported=await _needs_support(input.org, input.namespace),
-            past=input.as_of is not None,
-        ),
-        params=params,
-    )
+    past = input.as_of is not None
+    if await _needs_support(input.org, input.namespace):
+        first, second = fact_relations.related_statements(past=past)
+        rows = await _supported_rows(ch, "facts.related", first, second, params)
+    else:
+        rows = await ch.query_all(fact_relations.related_sql(past=past), params=params)
     # Collapse the two role rows per neighbor: if `alice→acme` AND
     # `acme→alice` both exist, role='both' on a single row with the
     # summed co_occur.
@@ -358,12 +357,12 @@ async def _needs_support(org: str, namespace: str) -> bool:
 async def _supported_rows(
     ch: Any, op: str, windowed: str, whole: str, params: dict[str, Any]
 ) -> list[dict[str, Any]]:
-    """The rows of one hop, one path frontier or one page of relations under the
-    support test. `windowed` tests only the facts the read can keep
-    (`store.graph_support.window_sql`, `store.fact_relations.list_sql`) and is the
-    answer unless a row is `short`: supported facts may then lie past the window, and
-    the read is made again by `whole`. Those second reads are counted
-    (`loom.memory.graph.support_rereads`)."""
+    """The rows of one hop, one path frontier, one page of relations or the neighbours
+    of one entity under the support test. `windowed` tests only the facts the read can
+    keep (`store.graph_support.window_sql`, `store.fact_relations.list_sql`,
+    `store.fact_relations.related_window_sql`) and is the answer unless a row is
+    `short`: supported facts may then lie past the window, and the read is made again by
+    `whole`. Those second reads are counted (`loom.memory.graph.support_rereads`)."""
     rows: list[dict[str, Any]] = await ch.query_all(windowed, params=params)
     if any(r.get("short") for r in rows):
         metrics.record_graph_support_reread(op=op)

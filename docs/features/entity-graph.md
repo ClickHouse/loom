@@ -161,8 +161,9 @@ whatever a retirement wrote to the graph:
 
 The test is applied before the rank, so a page holds `limit` triples a live row states when the read has that many,
 and `facts.related` returns no neighbour that only a retired row related. A read with nothing to serve answers
-`rows: []` with `truncated: false`. A triple stored only as facet edges has no row link: it is served on its interval,
-its sources are the keys that name it, and `stale` marks it when none of those memories is live.
+`rows: []` with `truncated: false`, except a list of the whole namespace that stopped at its last tested candidate
+(below). A triple stored only as facet edges has no row link: it is served on its interval, its sources are the keys
+that name it, and `stale` marks it when none of those memories is live.
 
 **Sources.** `source_keys` and `sources` list the rows behind the served triple: the rows that state it now, or with
 `as_of` the rows that stated it. A key whose memory was deleted, or revised to a value that no longer states the
@@ -171,7 +172,9 @@ triple, is not listed.
 **`as_of`.** A triple is served when its interval holds `as_of` and a row stands behind it. An observation with no
 recorded end counts while a live row states the triple now. An observation with a recorded end counts while a row
 that stated the triple, at any of its values, is not deleted, not rejected, not a proposal nobody accepted and not
-`high`, and the version that stated it is not redacted. A deleted row's triples are served at no time.
+`high`, and the version that stated it is not redacted. A deleted row's triples are served at no time. A triple that
+only a value written before rows were linked to triples stated is not served at a past time when that value was
+replaced before the `graph_relink` worker linked its row.
 
 **A list of the whole namespace.** A list filtered by `subject`, `object`, `entity` or `relation` tests every triple
 the filter keeps and is exact. A list with none of them ranks the namespace's triples and tests the strongest
@@ -179,6 +182,13 @@ the filter keeps and is exact. A list with none of them ranks the namespace's tr
 what it found. `truncated: true` on such a list that returns fewer than `limit` rows means it stopped there: filter
 by a name for the exact list. Those second reads are counted in `loom.memory.graph.support_rereads`
 ([telemetry](observability/telemetry.md#retrieval-quality)).
+
+**The neighbours of an entity.** `facts.related` ranks an entity's neighbours by the `co_occur` of every triple in
+the interval, one row a neighbour and side, and tests the triples of the strongest `8 × top_k` rows. A row keeps its
+place before every row past those when all of its triples pass, or when the ones that pass outweigh the first row
+past them. While `2 × top_k` rows keep their place, the answer is the one a test of every triple gives. Otherwise the
+read is made again with every triple of the entity tested, and counted in the same counter. Equal sums are ranked by
+name.
 
 **Before a namespace's rows are linked.** A namespace is read this way once the `graph_relink` worker's sweep has
 gone past it, as a walk over pairs is ([below](#factstraverse)). Until then it serves every triple whose interval is
@@ -349,6 +359,11 @@ walked in the last `LOOM_ENTITY_COMMUNITIES_WALKED_DAYS` (14). It drops the high
   pairs do not: they serve a fact only while a live row states it.
 - **A rollback restates no triple.** A triple a revision ended stays ended when `memory.rollback` or
   `namespace.rollback` brings the earlier value back: it is listed again once a later write states it.
+- **The neighbours of a hub cost its triples.** `facts.related` sums every triple an entity is an end of before it
+  ranks, with the test or without it. On synthetic rows an entity with 100,000 triples, a tenth of them stated by
+  deleted rows, answered in 0.5 s (0.2 s where the test does not apply). Where the entity's strongest neighbours
+  have all lost their rows the read is made again with every one of its triples tested, which took 5.7 s on those
+  rows.
 - **Degree counts every open pair.** The `cosine` and `specificity` rankings, the hub rule (`hub_share`,
   `hub_degree`) and a node's reported `degree` read a neighbour's degree, which still counts a pair no live row
   names any more. Such a pair is not followed, but it can lower the rank of a neighbour that live rows name, or

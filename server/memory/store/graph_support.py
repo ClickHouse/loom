@@ -41,6 +41,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 
 from server.memory.domain.temporal_sql import EDGE_HOLDER_SQL, GRAPH_HOLDER_SQL
+from server.memory.store import graph_relink
+from server.memory.store.graph_relink import LinkTables
 
 # A row that was not withdrawn: neither deleted nor rejected, and not a proposal nobody
 # accepted. A pair whose interval has a recorded end is read at a past time while such a
@@ -56,15 +58,15 @@ SOURCE_KEYS = 10  # not a setting: the bound `facts.list` documents for `source_
 
 @dataclass(frozen=True)
 class Fact:
-    """One kind of graph fact, as the support test reads it: the table that links it to
-    rows, the columns that name it there, the same columns as expressions over a row of
-    `reached`, the test of a row that holds it, and the test of a row that named it and
-    was not withdrawn. `exempt` is a column of `reached` that says a fact is served
-    without a row; `sources` adds the keys of the rows behind each fact to `backed`;
-    `unredacted` says a past-time read counts no link of a redacted version."""
+    """One kind of graph fact, as the support test reads it: its link tables (the one
+    that links it to rows and the columns that name it there), the same columns as
+    expressions over a row of `reached`, the test of a row that holds it, and the test
+    of a row that named it and was not withdrawn. `exempt` is a column of `reached` that
+    says a fact is served without a row; `sources` adds the keys of the rows behind each
+    fact to `backed`; `unredacted` says a past-time read counts no link of a redacted
+    version."""
 
-    rowed: str
-    columns: tuple[str, ...]
+    links: LinkTables
     reached: tuple[str, ...]
     holder: str
     stating: str
@@ -74,8 +76,7 @@ class Fact:
 
 
 PAIRS = Fact(
-    "loom.entity_edge_rows",
-    ("entity_a", "entity_b"),
+    graph_relink.PAIRS,
     ("least(src, dst)", "greatest(src, dst)"),
     EDGE_HOLDER_SQL,
     NOT_WITHDRAWN_SQL,
@@ -85,8 +86,7 @@ PAIRS = Fact(
 # agent's and no row is linked to it (`triple_projections.FACET_LINKS_SQL`): `reached`
 # says so in `facet_only`, and such a relation is served on its interval alone.
 RELATIONS = Fact(
-    "loom.entity_triple_rows",
-    ("subject", "relation", "object"),
+    graph_relink.TRIPLES,
     ("subject", "relation", "object"),
     GRAPH_HOLDER_SQL,
     f"{NOT_WITHDRAWN_SQL} AND sensitivity != 'high'",
@@ -108,10 +108,10 @@ def _links_sql(fact: Fact) -> str:
     copy carries its row's key. A link at no value (`graph_relink.NO_VALUE`) is no value
     of the row: the relink pass writes one for a fact the row's key names and the row
     does not hold."""
-    columns = ", ".join(fact.columns)
+    columns = ", ".join(fact.links.fact)
     return f"""
         SELECT {columns}, {", ".join(_LINK_KEY)}
-        FROM {fact.rowed}
+        FROM {fact.links.rowed}
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
           AND ({columns}) IN (SELECT {", ".join(fact.reached)} FROM reached)
           AND content_sha256 != ''"""
@@ -145,7 +145,7 @@ def _backed_sql(fact: Fact, *, unredacted: bool) -> str:
         WHERE ({", ".join(f"l.{column}" for column in _LINK_KEY)}) NOT IN (
             SELECT {", ".join(_LINK_KEY)} FROM redacted)"""
     return f"""
-        SELECT {", ".join(f"l.{column} AS {column}" for column in fact.columns)},
+        SELECT {", ".join(f"l.{column} AS {column}" for column in fact.links.fact)},
                max({holds}) AS held{keys}
         FROM links AS l
         INNER JOIN (
@@ -157,7 +157,7 @@ def _backed_sql(fact: Fact, *, unredacted: bool) -> str:
                   SELECT {key} FROM links)
             WHERE {fact.stating}
         ) AS h USING ({key}, memory_id){where}
-        GROUP BY {", ".join(fact.columns)}"""
+        GROUP BY {", ".join(fact.links.fact)}"""
 
 
 def read_once_sql(*relations: tuple[str, str, Sequence[str]]) -> str:
@@ -188,10 +188,11 @@ def support_sql(
     reads), the `links` of its facts and the facts `backed`, each read once. `past`,
     for relations: a link of a redacted version backs nothing (`redacted`)."""
     unredacted = past and fact.unredacted
-    backed = (*fact.columns, "held", *(("held_keys", "stated_keys") if fact.sources else ()))
+    named = fact.links.fact
+    backed = (*named, "held", *(("held_keys", "stated_keys") if fact.sources else ()))
     return read_once_sql(
         ("reached", reached, columns),
-        ("links", _links_sql(fact), (*fact.columns, *_LINK_KEY)),
+        ("links", _links_sql(fact), (*named, *_LINK_KEY)),
         *([("redacted", _REDACTED_SQL, _LINK_KEY)] if unredacted else []),
         ("backed", _backed_sql(fact, unredacted=unredacted), backed),
     )
@@ -269,7 +270,7 @@ def followed_sql(*, past: bool, fact: Fact = PAIRS) -> str:
     the read's time. A holder is a row that was not withdrawn, so one `backed` serves
     both tests. A fact its `fact.exempt` column marks passes without a row."""
     of = f"({', '.join(fact.reached)})"
-    columns = ", ".join(fact.columns)
+    columns = ", ".join(fact.links.fact)
     test = held = f"{of} IN (SELECT {columns} FROM backed WHERE held)"
     if past:
         test = f"""(

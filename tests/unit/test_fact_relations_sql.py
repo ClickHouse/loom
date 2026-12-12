@@ -16,6 +16,8 @@ from server.memory.store.fact_relations import (
     list_sql,
     list_statements,
     related_sql,
+    related_statements,
+    related_window_sql,
 )
 from server.memory.store.graph_support import (
     NOT_WITHDRAWN_SQL,
@@ -60,6 +62,8 @@ def _supported_reads() -> dict[str, str]:
         "list windowed past": _list(supported=True, past=True, scan=SCAN),
         "related": _flat(related_sql(supported=True)),
         "related past": _flat(related_sql(supported=True, past=True)),
+        "related windowed": _flat(related_window_sql()),
+        "related windowed past": _flat(related_window_sql(past=True)),
         "hop": _hop(supported=True),
         "hop past": _hop(supported=True, past=True),
         "hop windowed": _hop(supported=True, windowed=True),
@@ -147,7 +151,8 @@ def test_a_relation_stored_only_as_facet_edges_passes_without_a_row() -> None:
             (open_rows > 0 AND {HELD})
             OR (ended_rows > 0 AND ({TRIPLE}) IN (SELECT {TRIPLE} FROM backed))))"""
     )
-    for sql in (_list(supported=True), _flat(related_sql(supported=True))):
+    related = (related_sql(supported=True), related_window_sql())
+    for sql in (_list(supported=True), *map(_flat, related)):
         assert "countIf(provenance != 'facet') = 0 AS facet_only" in sql
     assert "provenance != 'facet' AS stated" in _hop(supported=True)
     assert "countIf(stated) = 0 AS facet_only" in _hop(supported=True)
@@ -221,7 +226,8 @@ def test_a_relations_interval_is_half_open() -> None:
         "(valid_from IS NULL OR valid_from <= {as_of:DateTime}) "
         "AND (valid_to IS NULL OR valid_to > {as_of:DateTime})"
     )
-    for sql in (related_sql(), related_sql(supported=True), _list(), _list(supported=True)):
+    related = (related_sql(), related_sql(supported=True), related_window_sql())
+    for sql in (*related, _list(), _list(supported=True)):
         assert ">= now()" not in sql and "valid_to > now()" in sql
 
 
@@ -238,5 +244,40 @@ def test_the_neighbours_are_summed_over_supported_relations_only() -> None:
             f" WHERE {end} IN {{ent:Array(String)}} AND {test}"
         ) in sql
     assert sql.index(f"AND {test}") < sql.index("GROUP BY neighbor, role")
+    assert sql.endswith("ORDER BY co_occur DESC, neighbor, role LIMIT {lim:UInt32}")
     plain = _flat(related_sql())
     assert "entity_triple_rows" not in plain and plain.count("FROM loom.entity_triples") == 2
+    assert plain.endswith("ORDER BY co_occur DESC LIMIT {lim:UInt32}")
+
+
+def test_a_windowed_related_tests_its_strongest_neighbours_and_says_when_it_is_short() -> None:
+    # Fails when the first read of `facts.related` tests the relations of a neighbour
+    # outside its window, ranks the window by anything but the sum of every relation
+    # in the interval, calls itself an answer while a neighbour past the window could
+    # outrank one it keeps, or returns no row to carry the mark.
+    ent = "{ent:Array(String)}"
+    for past in (False, True):
+        first, whole = related_statements(past=past)
+        assert whole == related_sql(supported=True, past=past) and "short" not in whole
+        sql = _flat(first)
+        test = _flat(followed_sql(past=past, fact=RELATIONS))
+        run = f"{{lim:UInt32}} * {WINDOW}"
+        reached = sql.split(") AS reached_rows,", 1)[0]
+        assert reached.count("FROM loom.entity_triples") == 1
+        assert f"if(subject IN {ent}, object, subject) AS neighbor" in reached
+        assert f"AND NOT (subject IN {ent} AND object IN {ent})" in reached
+        assert "sum(weight) OVER (PARTITION BY neighbor, role) AS total" in reached
+        assert "dense_rank() OVER (ORDER BY total DESC, neighbor, role) AS rn" in reached
+        assert f"max(rn) OVER () > {run} AS more" in reached
+        assert f"maxIf(total, rn = {run} + 1) OVER () AS bound" in reached
+        assert reached.rstrip().endswith(f"WHERE rn <= {run} )")
+        summed = "sumIf(weight, ok) AS co_occur, countIf(ok) AS held"
+        assert f"{summed} FROM (SELECT *, {test} AS ok FROM reached)" in sql
+        assert (
+            "countIf(held > 0 AND (co_occur > bound OR co_occur = total)) OVER () AS placed,"
+            " more AND placed < {lim:UInt32} AS short"
+        ) in sql
+        assert sql.endswith(
+            "WHERE held > 0 OR (short AND rn = 1)"
+            " ORDER BY co_occur DESC, neighbor, role LIMIT {lim:UInt32}"
+        )

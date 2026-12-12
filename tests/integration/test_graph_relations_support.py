@@ -621,22 +621,27 @@ _VERSIONS_SQL = """
     FROM (SELECT arrayJoin({rows:Array(Tuple(String, UUID, String, UInt8))}) AS r)"""
 
 
-async def _ranked(
-    ch: Any, org: str, namespace: str, deleted: list[bool], *, every: int = 1, linked: bool = True
-) -> list[str]:
-    """One relation of `alice` a row, strongest first; `deleted[i]` says the i-th row is
-    tombstoned. The i-th row's id is the number `i * every + 1` and its hash the number
-    `i * every`. With `linked` each relation is linked to its row at the row's value.
-    Returns the objects."""
+async def _rows_stating(
+    ch: Any,
+    org: str,
+    namespace: str,
+    stated: list[tuple[str, str, int, bool]],
+    *,
+    every: int = 1,
+    linked: bool = True,
+) -> None:
+    """One row a relation of `alice`: its (object, relation, `co_occur`, whether the row
+    is tombstoned). The i-th row's id is the number `i * every + 1` and its hash the
+    number `i * every`. With `linked` each relation is linked to its row at the row's
+    value."""
     now = naive_utc_now()
     scope = {"org": org, "namespace": namespace}
-    objects = [f"thing{i:03d}" for i in range(len(deleted))]
     rows = [
         (f"k/{i:03d}", str(uuid.UUID(int=i * every + 1)), f"{i * every:064x}", int(gone))
-        for i, gone in enumerate(deleted)
+        for i, (*_, gone) in enumerate(stated)
     ]
     await ch.execute(_VERSIONS_SQL, params={"org": org, "ns": namespace, "rows": rows})
-    fact = [{"subject": "alice", "relation": "own", "object": thing} for thing in objects]
+    fact = [{"subject": "alice", "relation": verb, "object": thing} for thing, verb, *_ in stated]
     if linked:
         await ch.insert(
             "loom.entity_triple_rows",
@@ -651,10 +656,23 @@ async def _ranked(
     await ch.insert(
         "loom.entity_triples",
         [
-            scope | named | {"co_occur": len(deleted) - i, "last_seen": now, "seen_at": now}
-            for i, named in enumerate(fact)
+            scope | named | {"co_occur": weight, "last_seen": now, "seen_at": now}
+            for named, (_, _, weight, _) in zip(fact, stated, strict=True)
         ],
     )
+
+
+async def _ranked(
+    ch: Any, org: str, namespace: str, deleted: list[bool], *, every: int = 1, linked: bool = True
+) -> list[str]:
+    """One relation of `alice` a row (`_rows_stating`), strongest first; `deleted[i]`
+    says the i-th row is tombstoned. Returns the objects."""
+    objects = [f"thing{i:03d}" for i in range(len(deleted))]
+    stated = [
+        (thing, "own", len(deleted) - i, gone)
+        for i, (thing, gone) in enumerate(zip(objects, deleted, strict=True))
+    ]
+    await _rows_stating(ch, org, namespace, stated, every=every, linked=linked)
     return objects
 
 
@@ -678,6 +696,54 @@ async def test_a_list_of_the_whole_namespace_tests_a_bounded_run_of_candidates(o
     assert await page("far") == ([], True)
     assert await page("far", subject="alice") == ([far[114]], False)
     assert await page("far", relation="owns") == ([far[114]], False)
+
+
+async def test_the_neighbours_of_an_entity_are_tested_from_its_strongest(
+    org, ch, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Fails when `facts.related` tests the relations of every neighbour an entity has,
+    # so the read of a hub grows with the hub, or answers from its strongest neighbours
+    # while a neighbour past them could outrank one it keeps.
+    from server.memory.api.models_facts import FactsRelatedInput
+    from server.memory.app.facts import handle_facts_related
+    from server.observability import metrics
+
+    again: list[str] = []
+    monkeypatch.setattr(metrics, "record_graph_support_reread", lambda *, op: again.append(op))
+
+    async def strongest(namespace: str) -> tuple[list[tuple[str, int]], list[str]]:
+        again.clear()
+        out = await handle_facts_related(
+            FactsRelatedInput(org=org, namespace=namespace, entity="alice", top_k=1)
+        )
+        return [(r.entity, r.co_occur) for r in out.related], list(again)
+
+    def stated(n: int, weight: int, gone: bool, verb: str = "own") -> tuple[str, str, int, bool]:
+        return (f"thing{n:02d}", verb, weight, gone)
+
+    # One neighbour is asked for, so the read ranks two (neighbour, role) rows and tests
+    # the relations of the eight strongest neighbours. Here the two strongest lost
+    # their rows and the six after them are live: one read.
+    await _rows_stating(ch, org, "near", [stated(n, 20 - n, n < 2) for n in range(12)])
+    assert await strongest("near") == ([("thing02", 18)], [])
+    # Equal weights rank by name, in the window and in the answer.
+    await _rows_stating(ch, org, "level", [stated(n, 1, n < 2) for n in range(12)])
+    assert await strongest("level") == ([("thing02", 1)], [])
+    # Every neighbour of the window lost its row: the read is made again with every
+    # relation tested and finds the ninth.
+    await _rows_stating(ch, org, "far", [stated(n, 20 - n, n < 8) for n in range(12)])
+    assert await strongest("far") == ([("thing08", 12)], ["facts.related"])
+    # The two strongest neighbours each keep a weak relation and lost a strong one.
+    # What they keep weighs less than the ninth neighbour, so the window is no answer.
+    weakened = [
+        stated(0, 30, True),
+        stated(0, 1, False, "like"),
+        stated(1, 29, True),
+        stated(1, 1, False, "like"),
+    ]
+    rest = [stated(n, 20 - n, n < 8) for n in range(2, 12)]
+    await _rows_stating(ch, org, "weakened", [*weakened, *rest])
+    assert await strongest("weakened") == ([("thing08", 12)], ["facts.related"])
 
 
 async def _rows_read(ch: Any, tag: str) -> int:
