@@ -17667,7 +17667,7 @@ class LearningsReviewBody(TypedDict, total=False):
 class LearningsReviewOutput(TypedDict, total=False):
     candidate_id: Required[str]
     new_status: Required[Literal["pending", "promoted", "rejected"]]
-    decision: Required[Literal["promoted", "rejected", "rewritten"]]
+    decision: NotRequired[Literal["", "promoted", "rejected", "rewritten"]]
     memory_id: NotRequired[str]
     promoted_to_shared: NotRequired[bool]
     promoted_to_knowledge: NotRequired[bool]

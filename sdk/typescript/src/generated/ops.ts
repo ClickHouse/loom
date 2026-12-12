@@ -7774,7 +7774,7 @@ export interface LearningsReviewInput {
 export interface LearningsReviewOutput {
   candidate_id: string;
   new_status: "pending" | "promoted" | "rejected";
-  decision: "promoted" | "rejected" | "rewritten";
+  decision?: "" | "promoted" | "rejected" | "rewritten";
   memory_id?: string;
   promoted_to_shared?: boolean;
   promoted_to_knowledge?: boolean;

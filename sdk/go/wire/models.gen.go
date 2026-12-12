@@ -8704,7 +8704,7 @@ type LearningsReviewOutput struct {
 	Degraded            *[]string          `json:"degraded,omitempty"`
 	CandidateID         string             `json:"candidate_id"`
 	NewStatus           string             `json:"new_status"`
-	Decision            string             `json:"decision"`
+	Decision            *string            `json:"decision,omitempty"`
 	MemoryID            *string            `json:"memory_id,omitempty"`
 	PromotedToShared    *bool              `json:"promoted_to_shared,omitempty"`
 	PromotedToKnowledge *bool              `json:"promoted_to_knowledge,omitempty"`

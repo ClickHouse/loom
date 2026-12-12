@@ -64,7 +64,7 @@ Approve or reject a pending learning.
 | --- | --- | --- |
 | `candidate_id` | `str` | The candidate, echoed. |
 | `new_status` | `Literal['pending', 'promoted', 'rejected']` | The status the candidate holds after this call: `rejected` after a rewrite. |
-| `decision` | `Literal['promoted', 'rejected', 'rewritten']` | What the candidate's review decided; read this for the outcome. |
+| `decision` | `Literal['', 'promoted', 'rejected', 'rewritten']` | What the candidate's review decided; read this for the outcome. |
 | `memory_id` | `str` | After a rewrite: the fact that holds the reviewer's text; '' otherwise. |
 | `promoted_to_shared` | `bool` | True when this call wrote memory: `loom.shared` for a supporters candidate, a namespace row for a seeder, the agent's `user_id` '-' row for a bot's rule. |
 | `promoted_to_knowledge` | `bool` | True when this call upserted the candidate as a knowledge document. |

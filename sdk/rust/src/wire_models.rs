@@ -40762,6 +40762,8 @@ pub enum LearningsReviewOutputNewStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum LearningsReviewOutputDecision {
+    #[serde(rename = "")]
+    Empty,
     #[serde(rename = "promoted")]
     Promoted,
     #[serde(rename = "rejected")]
@@ -40775,6 +40777,7 @@ pub enum LearningsReviewOutputDecision {
 pub struct LearningsReviewOutput {
     pub candidate_id: String,
     pub new_status: LearningsReviewOutputNewStatus,
+    #[serde(default = "default_learnings_review_output_decision")]
     pub decision: LearningsReviewOutputDecision,
     #[serde(default = "default_learnings_review_output_memory_id")]
     pub memory_id: String,
@@ -86497,6 +86500,9 @@ fn default_learning_entry_decision() -> LearningEntryDecision {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_learning_entry_memory_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_learnings_review_output_decision() -> LearningsReviewOutputDecision {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_learnings_review_output_memory_id() -> String {

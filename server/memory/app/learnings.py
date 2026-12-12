@@ -440,7 +440,8 @@ async def _rewrite(
 
     A rewritten draft answers a repeat that sends the text its fact holds, and refuses
     any other. A rewrite that stopped after its write closes on the repeat, on the row
-    that carries the draft's trace, whatever text the repeat sends: one draft leaves
+    that carries the draft's trace, with the text that row holds and not the repeat's
+    (the draft's own text is refused first, in every state): one draft leaves
     one fact."""
     note_budget_shape("rewrite")
     assert uncertain is not None  # private reviews hold the evidence writer fence

@@ -10,9 +10,9 @@ from pydantic import BaseModel, Field
 
 LearningStatus = Literal["pending", "promoted", "rejected"]
 ReviewDecision = Literal["promote", "reject", "rewrite"]
-# What a review decided. A rewritten draft is stored under the status `rejected`.
-ReviewOutcome = Literal["promoted", "rejected", "rewritten"]
-# What an entry of the list reads: empty while the candidate is pending.
+# What a review decided: a rewritten draft is stored under the status `rejected`.
+# Empty for a pending entry of the list, and in the answer of a build that does not
+# serve the field.
 ListedDecision = Literal["", "promoted", "rejected", "rewritten"]
 
 
@@ -113,8 +113,10 @@ class LearningsReviewOutput(BaseModel):
     candidate_id: str
     # The status the candidate holds after this call: `rejected` after a rewrite.
     new_status: LearningStatus
-    # What the candidate's review decided; read this for the outcome.
-    decision: ReviewOutcome
+    # What the candidate's review decided; read this for the outcome. Every answer
+    # of this build sets it. It is empty only from a build that does not serve it,
+    # and `new_status` then says what was stored.
+    decision: ListedDecision = ""
     # After a rewrite: the fact that holds the reviewer's text; '' otherwise.
     memory_id: str = ""
     # True when this call wrote memory: `loom.shared` for a supporters candidate, a

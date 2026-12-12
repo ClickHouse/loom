@@ -32,6 +32,7 @@ from server.memory.api.models_learnings import (
     LearningsListInput,
     LearningsQualityInput,
     LearningsReviewInput,
+    LearningsReviewOutput,
 )
 from server.memory.app import (
     curator_draft_review,
@@ -588,6 +589,47 @@ async def test_a_rewrite_needs_a_person_the_hash_and_a_text(
     assert not review["writes"] and not review["decisions"]
     assert getattr(refused.value, "extra", {}).get("reason") == reason
     assert SHA not in str(refused.value)
+
+
+@pytest.mark.parametrize(
+    ("stored", "head"),
+    [
+        (draft(), held("An earlier rewrite.", memory_id=OTHER)),
+        (draft(), held(VALUE)),
+        (rewritten(), held(REWRITE)),
+        (draft(status="rejected", decision_reason="out of date"), None),
+    ],
+    ids=["a rewrite stopped", "an acceptance stopped", "rewritten", "rejected"],
+)
+async def test_the_drafts_own_text_is_refused_in_every_state(
+    review: dict[str, Any], stored: dict[str, Any], head: Any
+) -> None:
+    """Fails when a rewrite that sends the draft's own text closes a draft, writes a
+    fact, or is refused without the reason a client reads, in a state where the key
+    already holds a fact of this draft or the draft is decided."""
+    review.update(candidate=stored, head=head)
+    with pytest.raises(ValidationError) as refused:
+        await decide(ALICE, "rewrite", approved_sha256=SHA, value=VALUE)
+    assert refused.value.extra["reason"] == "same_as_draft"
+    assert not review["writes"] and not review["decisions"]
+    assert not review["fence"].holders
+
+
+async def test_an_answer_without_the_decision_is_read(review: dict[str, Any]) -> None:
+    """Fails when the answer of a build that serves no `decision` and no `memory_id`
+    does not decode, or when an answer of this build leaves `decision` empty."""
+    older = {"candidate_id": CID, "new_status": "promoted", "decided_at": "2030-01-01T00:00:00Z"}
+    read = LearningsReviewOutput.model_validate(older)
+    assert (read.decision, read.memory_id) == ("", "")
+    required = LearningsReviewOutput.model_json_schema()["required"]
+    assert "decision" not in required and "memory_id" not in required
+
+    assert (await decide(ALICE, approved_sha256=SHA)).decision == "promoted"
+    review.update(candidate=draft(), head=None, writes=[], decisions=[])
+    assert (await decide(ROBOT, "reject", reason="As it reads.")).decision == "rejected"
+    review.update(candidate=draft(), head=None, writes=[], decisions=[])
+    rewrote = await decide(ALICE, "rewrite", approved_sha256=SHA, value=REWRITE)
+    assert rewrote.decision == "rewritten"
 
 
 async def test_only_a_curator_draft_is_rewritten(review: dict[str, Any]) -> None:
