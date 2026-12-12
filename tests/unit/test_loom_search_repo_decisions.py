@@ -25,6 +25,7 @@ from server.memory.api.models_search import (
 from server.memory.app.ask.reader_render import render_reader_block
 from server.memory.app.search.scoring import per_key_fetch
 from server.memory.app.search.telemetry import credit_merged_hits
+from server.memory.app.search_tag_filter import stamp_row_tags
 from server.memory.domain import code_change
 from server.memory.domain.search_types import SearchHit
 from tests.unit.checked_repo_search_fakes import install_repo_search
@@ -60,14 +61,17 @@ def _repos(monkeypatch):
 def _hit(
     key: str, sim: float, ns: str = "", mtype: str = "semantic", rank: float | None = None
 ) -> _MemorySearchHit:
-    return _MemorySearchHit(
-        memory_key=key,
-        memory_type=mtype,  # type: ignore[arg-type]
-        content_excerpt=f"text of {key}",
-        distance=1 - sim,
-        similarity=sim,
-        rank_score=sim if rank is None else rank,
-        namespace=ns,
+    return stamp_row_tags(
+        _MemorySearchHit(
+            memory_key=key,
+            memory_type=mtype,  # type: ignore[arg-type]
+            content_excerpt=f"text of {key}",
+            distance=1 - sim,
+            similarity=sim,
+            rank_score=sim if rank is None else rank,
+            namespace=ns,
+        ),
+        (),
     )
 
 

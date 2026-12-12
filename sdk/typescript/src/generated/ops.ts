@@ -7995,6 +7995,36 @@ export interface MemoryApplyOutput {
   rows?: ApplyRow[];
 }
 
+export interface MemoryApplyEverywhereInput {
+  org: string;
+  /** The memory's id; or name it by namespace and memory_key. */
+  memory_id?: string;
+  namespace?: string;
+  memory_key?: string;
+  /** Narrows a key to one writer's agent; '*' or empty matches any writer. */
+  agent?: string;
+  user_id?: string;
+  session_id?: string;
+  /** True restores the scope the last apply-everywhere removed. */
+  undo?: boolean;
+  /** The content hash from the read; a changed memory answers 409. */
+  if_match_sha256?: string;
+}
+
+export interface MemoryApplyEverywhereOutput {
+  applied: boolean;
+  reason?: "" | "not_found" | "not_scoped" | "nothing_to_undo" | "history_behind";
+  memory_id?: string;
+  memory_key?: string;
+  namespace?: string;
+  scope_before?: string;
+  scope_after?: string;
+  new_version?: number | null;
+  content_sha256?: string;
+  conflict_verdict?: string | null;
+  duplicate_of?: string | null;
+}
+
 export interface RecentMessage {
   role?: string;
   content: string;
@@ -8119,6 +8149,9 @@ export interface MemorySearchHit {
   about_other?: boolean;
   said_by?: "" | "user" | "assistant" | "mixed";
   stage?: "" | "decided" | "undecided";
+  fact_scope?: "everywhere" | "session" | "branch" | "person";
+  fact_branch?: string;
+  fact_scope_label?: string;
   derived_from?: string[];
   score_components?: Record<string, number>;
   resolved_from?: string | null;
@@ -8408,6 +8441,9 @@ export interface MemoryGetOutput {
   said_by?: "" | "user" | "assistant" | "mixed";
   stage?: "" | "decided" | "undecided";
   kept_tags?: string[];
+  fact_scope?: "everywhere" | "session" | "branch" | "person";
+  fact_branch?: string;
+  fact_scope_label?: string;
   lock_mode?: string;
   lock_reason?: string;
   lock_until?: string | null;
@@ -9294,6 +9330,8 @@ export interface MemoryForFileHit {
   code_state?: "fresh" | "moved" | "changed" | "unresolved" | "missing" | "";
   use_guidance?: UseGuidance | null;
   code_moved?: CodeLink[];
+  fact_scope?: "everywhere" | "session" | "branch" | "person";
+  fact_branch?: string;
 }
 
 export interface MemoryForFilePrintedRow {
@@ -9950,6 +9988,7 @@ export interface MemoryListInput {
   contains?: string | null;
   marker?: string;
   instruction_state?: "" | "present" | "declined";
+  applies?: "" | "session" | "branch" | "person";
   pinned_only?: boolean;
   conflicted_only?: boolean;
   undecided_only?: boolean;
@@ -9985,6 +10024,9 @@ export interface MemoryListEntry {
   verification?: string;
   said_by?: "" | "user" | "assistant" | "mixed";
   stage?: "" | "decided" | "undecided";
+  fact_scope?: "everywhere" | "session" | "branch" | "person";
+  fact_branch?: string;
+  fact_scope_label?: string;
   evidence_count?: number;
   recall_count?: number;
   last_recalled_at?: string | null;
@@ -13831,6 +13873,8 @@ export interface SearchQueryInput {
   explain?: boolean;
   live?: boolean;
   reviewed_only?: boolean;
+  /** True also returns memories kept for one session, branch or person, each labelled; pass true when the user refers to this task, session or branch; default false  */
+  include_scoped?: boolean;
   page?: string;
 }
 
@@ -15653,6 +15697,7 @@ export type OpName =
   | "memory.amend"
   | "memory.append_batch"
   | "memory.apply"
+  | "memory.apply_everywhere"
   | "memory.ask"
   | "memory.assign_category"
   | "memory.auto_retirements"
@@ -16134,6 +16179,7 @@ export interface OpMap {
   "memory.amend": { input: MemoryAmendInput; output: MemoryAmendOutput };
   "memory.append_batch": { input: MemoryAppendBatchInput; output: MemoryBulkSetOutput };
   "memory.apply": { input: MemoryApplyInput; output: MemoryApplyOutput };
+  "memory.apply_everywhere": { input: MemoryApplyEverywhereInput; output: MemoryApplyEverywhereOutput };
   "memory.ask": { input: MemoryAskInput; output: MemoryAskOutput };
   "memory.assign_category": { input: MemoryAssignCategoryInput; output: MemoryAssignCategoryOutput };
   "memory.auto_retirements": { input: MemoryAutoRetirementsInput; output: MemoryAutoRetirementsOutput };
@@ -16615,6 +16661,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.amend", group: "memory", method: "amend", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 170, audit: true, readOnly: false },
   { name: "memory.append_batch", group: "memory", method: "appendBatch", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false },
   { name: "memory.apply", group: "memory", method: "apply", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
+  { name: "memory.apply_everywhere", group: "memory", method: "applyEverywhere", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 250, audit: false, readOnly: false },
   { name: "memory.ask", group: "memory", method: "ask", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 8000, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage" },
   { name: "memory.assign_category", group: "memory", method: "assignCategory", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 60, audit: true, readOnly: false },
   { name: "memory.auto_retirements", group: "memory", method: "autoRetirements", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true },

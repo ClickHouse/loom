@@ -251,6 +251,7 @@ module ClickHouse
         "memory.amend" => OpSpec.new("memory.amend", "memory", "amend", false, false, "writer", "experimental", %w[org namespace memory_key value valid_from valid_to agent user_id session_id reason source_trace if_match_sha256].freeze, %w[org namespace memory_key value valid_from valid_to].freeze),
         "memory.append_batch" => OpSpec.new("memory.append_batch", "memory", "append_batch", true, false, "writer", "experimental", %w[org namespace agent user_id session_id run_id entries].freeze, %w[org namespace agent entries].freeze),
         "memory.apply" => OpSpec.new("memory.apply", "memory", "apply", true, false, "writer", "experimental", %w[org namespace agent user_id session_id run_id target action reason limit dry_run expire lock label demote].freeze, %w[org namespace agent target action reason].freeze),
+        "memory.apply_everywhere" => OpSpec.new("memory.apply_everywhere", "memory", "apply_everywhere", true, false, "writer", "experimental", %w[org memory_id namespace memory_key agent user_id session_id undo if_match_sha256].freeze, %w[org].freeze),
         "memory.ask" => OpSpec.new("memory.ask", "memory", "ask", true, true, "viewer", "stable", %w[org namespace agent user_id session_id run_id query memory_type tags tags_soft tag_boost top_k bodies body_budget_tokens source_span_chars allow_synthesis reinforce reinforcement_weight max_answer_chars namespace_scope search_mode read_scope sensitivity_penalty summary_cap rrf_adaptive_lexical personalization known_as_of as_of as_of_basis stated_dates_only include_superseded precedents llm_cache depth deep_select deep_first recount token_budget personalize window_rel_floor decompose world_knowledge consistency route_prior route_prior_max_cheap mid_model mid_routes default_answer_chars digest_descent presupposition_rule set_window knowledge recent_messages observation_date gh_items_fallback].freeze, %w[org namespace query].freeze),
         "memory.assign_category" => OpSpec.new("memory.assign_category", "memory", "assign_category", true, false, "writer", "experimental", %w[org namespace memory_key category_name tombstone].freeze, %w[org namespace memory_key category_name].freeze),
         "memory.auto_retirements" => OpSpec.new("memory.auto_retirements", "memory", "auto_retirements", true, true, "viewer", "experimental", %w[org namespace since limit cursor].freeze, %w[org namespace].freeze),
@@ -298,7 +299,7 @@ module ClickHouse
         "memory.keys" => OpSpec.new("memory.keys", "memory", "keys", true, true, "viewer", "experimental", %w[org namespace limit].freeze, %w[org namespace].freeze),
         "memory.lineage" => OpSpec.new("memory.lineage", "memory", "lineage", true, true, "viewer", "experimental", %w[org namespace agent user_id session_id run_id memory_key scope candidate_match_window_s].freeze, %w[org namespace agent memory_key].freeze),
         "memory.link" => OpSpec.new("memory.link", "memory", "link", false, false, "writer", "stable", %w[org namespace from_key to_key relation label explanation evidence confidence run_id weight tombstone].freeze, %w[org namespace from_key to_key].freeze),
-        "memory.list" => OpSpec.new("memory.list", "memory", "list", true, true, "viewer", "stable", %w[org namespace agent user_id session_id run_id prefix memory_type source_trace limit offset count_only preview_chars sort_by quotas include_tombstoned include_duplicates include_superseded include_proposed as_of known_as_of stated_dates_only cursor tags tags_every contains marker instruction_state pinned_only conflicted_only undecided_only fields known_version].freeze, %w[org namespace agent].freeze),
+        "memory.list" => OpSpec.new("memory.list", "memory", "list", true, true, "viewer", "stable", %w[org namespace agent user_id session_id run_id prefix memory_type source_trace limit offset count_only preview_chars sort_by quotas include_tombstoned include_duplicates include_superseded include_proposed as_of known_as_of stated_dates_only cursor tags tags_every contains marker instruction_state applies pinned_only conflicted_only undecided_only fields known_version].freeze, %w[org namespace agent].freeze),
         "memory.lock" => OpSpec.new("memory.lock", "memory", "lock", false, false, "writer", "experimental", %w[org namespace agent user_id session_id run_id memory_key mode reason until ttl_seconds locked_by].freeze, %w[org namespace agent memory_key reason].freeze),
         "memory.move" => OpSpec.new("memory.move", "memory", "move", false, false, "writer", "stable", %w[org namespace agent user_id session_id run_id from_key to_key value memory_type tags entities valid_at source_resource_id keep_redirect if_match_sha256 dry_run].freeze, %w[org namespace agent from_key to_key].freeze),
         "memory.outcome" => OpSpec.new("memory.outcome", "memory", "outcome", false, false, "writer", "experimental", %w[org namespace memory_id memory_key agent user_id outcome weight source].freeze, %w[org namespace outcome].freeze),
@@ -420,7 +421,7 @@ module ClickHouse
         "run.reliance" => OpSpec.new("run.reliance", "run", "reliance", true, true, "viewer", "experimental", %w[org namespace run_id request_id namespaces include_content keys].freeze, %w[org namespace].freeze),
         "run.retract_credit" => OpSpec.new("run.retract_credit", "run", "retract_credit", true, false, "writer", "experimental", %w[org namespace run_id since until dry_run].freeze, %w[org namespace].freeze),
         "run.revision_runs" => OpSpec.new("run.revision_runs", "run", "revision_runs", true, true, "viewer", "experimental", %w[org namespace kind key report_id since until limit run_namespaces].freeze, %w[org namespace].freeze),
-        "search.query" => OpSpec.new("search.query", "search", "query", true, true, "viewer", "experimental", %w[org namespace agent query top_k tags kinds_first namespace_scope known_as_of as_of recipe bodies explain live reviewed_only page].freeze, %w[org namespace query].freeze),
+        "search.query" => OpSpec.new("search.query", "search", "query", true, true, "viewer", "experimental", %w[org namespace agent query top_k tags kinds_first namespace_scope known_as_of as_of recipe bodies explain live reviewed_only include_scoped page].freeze, %w[org namespace query].freeze),
         "session.brief_delete" => OpSpec.new("session.brief_delete", "session", "brief_delete", true, false, "writer", "experimental", %w[org namespace agent user_id session_id run_id brief_key].freeze, %w[org namespace agent brief_key].freeze),
         "session.brief_get" => OpSpec.new("session.brief_get", "session", "brief_get", true, true, "viewer", "experimental", %w[org namespace agent user_id session_id run_id brief_key from_session project revision snapshot_id include_sections full].freeze, %w[org namespace agent].freeze),
         "session.brief_list" => OpSpec.new("session.brief_list", "session", "brief_list", true, true, "viewer", "experimental", %w[org namespace agent user_id session_id run_id project mine_only from_session limit].freeze, %w[org namespace agent].freeze),
@@ -2172,6 +2173,13 @@ module ClickHouse
         # Required: org, namespace, agent, target, action, reason.
         def apply(body = nil, request_options: nil, **fields)
           call_op("memory.apply", body, fields, request_options)
+        end
+
+        # `memory.apply_everywhere` (writer, writes, Idempotency-Key, experimental).
+        # Make a memory kept for one session, branch or person apply everywhere, as a new
+        # Required: org.
+        def apply_everywhere(body = nil, request_options: nil, **fields)
+          call_op("memory.apply_everywhere", body, fields, request_options)
         end
 
         # `memory.ask` (viewer, read-only).

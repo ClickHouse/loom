@@ -1334,6 +1334,10 @@
               "body",
               "options"
             ],
+            "apply_everywhere": [
+              "body",
+              "options"
+            ],
             "ask": [
               "body",
               "options"

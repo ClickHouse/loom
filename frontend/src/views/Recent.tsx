@@ -53,13 +53,21 @@ import { type GatedNamespaceOp, callReason, codeMember, needsLine } from "../lib
 import { canCall } from "../lib/canCall";
 import { parseSearchQuery, type SearchQuery, namesWriter, rowIdOf, toggleQueryToken } from "../lib/memoriesSearch";
 import { inFile } from "../lib/instructionRefs";
+import { factScopeOf } from "../lib/factScope";
 import { narrowedToken } from "./assistant/tokenScope";
 import { oneOf } from "../lib/oneOf";
 import { isPublicationPending } from "../lib/errors";
 import { PHONE_QUERY, useMedia } from "../lib/useMedia";
 import { useRowNav } from "../lib/useRowNav";
 import { useRowSelection } from "../lib/useRowSelection";
-import { sameFilter, useMemoryListRead, useMemorySearch, useSameFilter, type TagAgentFilter } from "./memoryListReads";
+import {
+  APPLIES,
+  sameFilter,
+  useMemoryListRead,
+  useMemorySearch,
+  useSameFilter,
+  type TagAgentFilter,
+} from "./memoryListReads";
 import { PastTimeControl, timeChosen, usePastTime, type PastTime } from "../components/PastTimeControl";
 import { CHANGED_SINCE, MemoriesChanged } from "../components/ChangeList";
 import { useUrlParam } from "../lib/useUrlParam";
@@ -84,8 +92,9 @@ const ApplyReview = lazy(() => import("../flows/ApplyReview").then((m) => ({ def
 // DOM, same scroll, same find-in-page once it settles.
 const FIRST_SCREEN_CARDS = 12; // A screen shows eight or nine
 
-/** What the Status select shows. Pinned, Conflicted, Undecided and the two instruction-file
- *  statuses are server filters; Verified reads the newest 1,000 and keeps the matching rows.
+/** What the Status select shows. Pinned, Conflicted, Undecided, the two instruction-file
+ *  statuses and the three "Applies to" statuses are server filters; Verified reads the
+ *  newest 1,000 and keeps the matching rows.
  *  "Verified by another person" is the search's filter: the list is read as Live, and the
  *  rows shown are a search's hits. */
 type Status =
@@ -97,6 +106,9 @@ type Status =
   | "reviewed"
   | "in_file"
   | "declined_in_review"
+  | "session_only"
+  | "branch_only"
+  | "person_only"
   | "deleted";
 const STATUSES: ReadonlyArray<{ value: Status; label: string }> = [
   { value: "live", label: "Live" },
@@ -107,6 +119,9 @@ const STATUSES: ReadonlyArray<{ value: Status; label: string }> = [
   { value: "reviewed", label: "Verified by another person" },
   { value: "in_file", label: "In an instruction file" },
   { value: "declined_in_review", label: "Declined in review" },
+  { value: "session_only", label: "Applies to: session-only" },
+  { value: "branch_only", label: "Applies to: branch-only" },
+  { value: "person_only", label: "Applies to: one person" },
   { value: "deleted", label: "Recently deleted" },
 ];
 /** How the note on a list cut short names a status's rows, where its label does not read
@@ -114,6 +129,9 @@ const STATUSES: ReadonlyArray<{ value: Status; label: string }> = [
 const STATUS_ROWS: Partial<Record<Status, string>> = {
   in_file: "memories in an instruction file",
   declined_in_review: "memories declined in review",
+  session_only: "memories kept for one session",
+  branch_only: "memories kept for one branch",
+  person_only: "memories kept for one person",
 };
 const EVERY_AGENT = "*";
 /** Why a search's passage hit (`chunk:` key) opens no drawer: it is a piece of a conversation,
@@ -493,6 +511,8 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
     else if (status === "in_file") all = all.filter((e) => (e.instruction_refs ?? []).some(inFile));
     else if (status === "declined_in_review")
       all = all.filter((e) => (e.instruction_refs ?? []).some((ref) => ref.state === "declined"));
+    // By each row's scope, or its tags from a server a release behind, which lists every row.
+    else if (APPLIES[status] !== undefined) all = all.filter((e) => factScopeOf(e) === APPLIES[status]);
     // The agent chip and the `agent:` / `tag:` query syntax. What was typed keeps its case,
     // so a typed tag or agent and the rows' compare lowercased (humans and agents both
     // write tags).

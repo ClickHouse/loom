@@ -28,7 +28,7 @@ from typing import Any
 from server.core.ch import statement_timeout
 from server.core.repo_base import _CHClient, _default_client
 from server.identity.domain.read_scope import ReadFilters, scope_and
-from server.memory.domain import memory_stage, served_label
+from server.memory.domain import fact_scope, memory_stage, served_label
 from server.memory.store.lifecycle import served_rows
 
 # `{types:Array(String)}` is the caller's parameter, so the string is no f-string.
@@ -50,6 +50,10 @@ CURRENT_FACTS = (
 """
     + "    AND NOT "
     + memory_stage.UNDECIDED_SQL
+    + "\n"
+    # a memory kept for one session, branch or person: a profile is the same everywhere
+    + "    AND NOT "
+    + fact_scope.SCOPED_SQL
     + "\n"
 )
 

@@ -48,7 +48,12 @@ from server.core.errors import (
     unverified_class,
 )
 from server.core.naming import present
-from server.memory.domain.request_repo import set_request_client, set_request_repo
+from server.memory.domain.request_repo import (
+    set_request_branch,
+    set_request_client,
+    set_request_lineage,
+    set_request_repo,
+)
 from server.observability import capture_consent, genai, invocation, otel
 from server.observability.consumer import (
     bind_current_consumer,
@@ -637,6 +642,10 @@ async def _bind_context_and_policy(
     # the repository's instruction file already carries for that client is not served.
     set_request_repo(request.headers.get("X-Loom-Repo"))
     set_request_client(request.headers.get("X-Loom-Client"))
+    # And their line of work: a memory scoped to a session or a branch is served on
+    # the automatic surfaces only on that line.
+    set_request_lineage(request.headers.get("X-Loom-Lineage"))
+    set_request_branch(request.headers.get("X-Loom-Branch"))
 
     # Read scope first: a body naming another user than the token's pin is refused
     # before any rule is evaluated for that user, and the policy sees the pinned input.

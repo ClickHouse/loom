@@ -219,6 +219,7 @@ def _hit(key: str, memory_type: str, value: str, said_by: str = "assistant") -> 
         memory_type=memory_type,
         content_excerpt=_excerpt(value, key),
         source="fact",
+        _row_tags=(),
         source_resource_id="",
         rank_score=0.9,
         temporal_anchor="2026-12-09",

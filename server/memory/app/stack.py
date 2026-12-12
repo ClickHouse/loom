@@ -22,9 +22,10 @@ from server.memory.api.models_lifecycle import MemoryStackInput, MemoryStackOutp
 from server.memory.app.code_link_reads import guidance_code_states
 from server.memory.app.for_file import current_file_rows
 from server.memory.app.read_receipts import document_item, note_document, note_selected
+from server.memory.app.serve_line import current_serve_line
 from server.memory.app.stack_knowledge import StackKnowledge
 from server.memory.app.use_guidance import guidance_source_states, procedure_status_for_row
-from server.memory.domain import memory_stage, served_label
+from server.memory.domain import fact_scope, memory_stage, served_label
 from server.memory.domain.use_guidance import (
     UseGuidance,
     document_guidance,
@@ -168,6 +169,7 @@ async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> N
         "uid": input.user_id or "-",
         "sid": input.session_id or "-",
         "lim": int(input.pinned_limit),
+        **fact_scope.in_line_params(await current_serve_line(input.org, input.namespace)),
     }
     scope = scope_and(request_scope(), params)
     pinned_rows = await ch.query_all(
@@ -186,6 +188,7 @@ async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> N
           AND pinned = 1
           AND ({FILE_LISTING_VISIBLE})
           AND status IN ('active', 'conflicted')
+          AND {fact_scope.in_line_sql()}
           {scope}
         ORDER BY version DESC
         LIMIT {{lim:UInt32}}
@@ -240,6 +243,7 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
         "sid": input.session_id or "-",
         "lim": int(input.recent_limit),
         "medium_ok": 1 if medium_ok else 0,
+        **fact_scope.in_line_params(await current_serve_line(input.org, input.namespace)),
     }
     scope = scope_and(request_scope(), params)
     # The WHERE and the ORDER BY read the counters as last folded, from this writer's
@@ -265,6 +269,7 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
           AND (sensitivity != 'medium' OR {{medium_ok:UInt8}} = 1)
           AND pinned = 0
           AND NOT {memory_stage.UNDECIDED_SQL}
+          AND {fact_scope.in_line_sql()}
           AND {usage_counters.RECALL_COUNT} > 0
           {scope}
         ORDER BY ({usage_counters.RECALL_COUNT} + {usage_counters.EVIDENCE_COUNT} * 0.5) DESC,

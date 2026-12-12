@@ -453,6 +453,10 @@
             "type": "boolean",
             "description": "Only memory another person verified."
           },
+          "include_scoped": {
+            "type": "boolean",
+            "description": "Also memories kept for one session, branch or person; true when the user means this task, session or branch."
+          },
           "known_as_of": {
             "type": "string",
             "description": "ISO time: answer from what was recorded by then."

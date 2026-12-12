@@ -1,0 +1,172 @@
+"""memory.apply_everywhere: a memory kept for one session, branch or person made to apply
+everywhere (Revise), and the undo that gives it back the scope the last one removed.
+
+Both write a new version through memory.update_by_id's revision path, which checks
+`if_match_sha256`, the lock, the expiry, conflicts (a pinned everywhere memory the new
+version contradicts refuses it, 409 PINNED_CONFLICT), the blacklist and the namespace's
+review rule, and writes the hash-only audit row. The version drops the scope tags and keeps
+the provenance (`fact_scope.kept_tags`). An undo writes the previous version's tags back,
+only while the two newest versions differ in their scope tags alone.
+"""
+
+from __future__ import annotations
+
+import server.memory.store as memory_repo
+from server.auth.authz import row_reach
+from server.auth.fail_closed import note_answered_unverified
+from server.core.ch import get_client
+from server.core.errors import ValidationError
+from server.core.hashing import served_content_sha256
+from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.memory.api.models_crud import (
+    MemoryApplyEverywhereInput,
+    MemoryApplyEverywhereOutput,
+    MemoryUpdateByIdInput,
+    MemoryUpdateByIdOutput,
+    MemoryUpdateInput,
+)
+from server.memory.api.models_temporal import MemoryHistoryInput
+from server.memory.app.curation import handle_memory_history
+from server.memory.app.id_namespace import namespace_for_id
+from server.memory.app.update import ambiguous_key, live_rows_for_key, revise_fetched_row
+from server.memory.domain import fact_scope
+from server.memory.store.rows import MemoryRow
+from server.operations.base import Role
+
+_OP = "memory.apply_everywhere"
+
+
+async def _resolve(input: MemoryApplyEverywhereInput) -> MemoryRow | None:
+    """The live head the call names, in a namespace the caller can write; None for one it
+    cannot, as for a missing one. A key live under several writers is refused (409
+    AMBIGUOUS_KEY, listing them)."""
+    if input.memory_id:
+        namespace = await namespace_for_id(input.org, input.memory_id, Role.WRITER, strong=True)
+        memory_id = input.memory_id
+    else:
+        reach = await row_reach(input.org, input.namespace, Role.WRITER)
+        if reach is None:
+            note_answered_unverified()
+        if not reach:
+            return None
+        rows = await live_rows_for_key(
+            MemoryUpdateInput(
+                org=input.org,
+                namespace=input.namespace,
+                memory_key=input.memory_key,
+                agent=input.agent,
+                user_id=input.user_id,
+                session_id=input.session_id,
+            ),
+            get_client(),
+        )
+        if len(rows) > 1:
+            raise ambiguous_key(input.memory_key, input.namespace, rows, by_id=False)
+        namespace = input.namespace if rows else None
+        memory_id = str(rows[0]["memory_id"]) if rows else ""
+    if namespace is None:
+        return None
+    return await memory_repo.get_by_id(
+        memory_id,
+        org=input.org,
+        namespace=namespace,
+        fresh=True,
+        strong=True,  # the head feeds a write
+        scope=WHOLE_NAMESPACE,
+    )
+
+
+def _as_revised(tags: list[str]) -> list[str]:
+    """`tags` as a revision stores them (`update._revised_fields`), in order."""
+    return sorted(t.strip().lower() for t in tags if t.strip())
+
+
+async def _undo_tags(head: MemoryRow) -> list[str] | str:
+    """The tags an undo writes back, or why there is no undo: the history's newest version
+    is not the head yet (`history_behind`), or the head is not an apply everywhere of the
+    version before it (`nothing_to_undo`)."""
+    history = await handle_memory_history(
+        MemoryHistoryInput(
+            org=head.org,
+            namespace=head.namespace,
+            agent=head.agent,
+            user_id=head.user_id,
+            session_id=head.session_id,
+            memory_key=head.memory_key,
+            limit=2,
+        )
+    )
+    rows = history.rows
+    if not rows or rows[0].version != head.version:
+        return "history_behind"
+    newest, before = rows[0], rows[1] if len(rows) > 1 else None
+    if (
+        before is None
+        or fact_scope.is_scoped(newest.tags)
+        or not fact_scope.is_scoped(before.tags)
+        or _as_revised(fact_scope.kept_tags(before.tags)) != _as_revised(newest.tags)
+        or before.content_sha256 != newest.content_sha256
+    ):
+        return "nothing_to_undo"
+    return list(before.tags)
+
+
+def _written(
+    out: MemoryUpdateByIdOutput, head: MemoryRow, tags: list[str]
+) -> MemoryApplyEverywhereOutput:
+    if not out.updated:
+        return MemoryApplyEverywhereOutput(applied=False, reason="not_found")
+    return MemoryApplyEverywhereOutput(
+        applied=True,
+        memory_id=str(head.memory_id),
+        memory_key=head.memory_key,
+        namespace=head.namespace,
+        scope_before=fact_scope.fact_scope_of(head.tags),
+        scope_after=fact_scope.fact_scope_of(tags),
+        new_version=out.new_version,
+        content_sha256=out.content_sha256,
+        conflict_verdict=out.conflict_verdict,
+        duplicate_of=out.duplicate_of,
+    )
+
+
+async def handle_memory_apply_everywhere(
+    input: MemoryApplyEverywhereInput,
+) -> MemoryApplyEverywhereOutput:
+    """Apply a scoped memory everywhere, or with `undo` restore the scope the last apply
+    everywhere removed. `namespace` is read only with `memory_key` (MCP fills a default
+    one into every call)."""
+    if input.memory_key if input.memory_id else not (input.namespace and input.memory_key):
+        raise ValidationError(
+            f"{_OP}: name the memory by memory_id, or by namespace and memory_key"
+        )
+    head = await _resolve(input)
+    if head is None:
+        return MemoryApplyEverywhereOutput(applied=False, reason="not_found")
+    scope = fact_scope.fact_scope_of(head.tags)
+    unchanged = MemoryApplyEverywhereOutput(
+        applied=False,
+        memory_id=str(head.memory_id),
+        memory_key=head.memory_key,
+        namespace=head.namespace,
+        scope_before=scope,
+        scope_after=scope,
+    )
+    if input.undo:
+        tags = await _undo_tags(head)
+        if isinstance(tags, str):
+            return unchanged.model_copy(update={"reason": tags})
+        # the head the history was read against: a change since answers 409
+        if_match = input.if_match_sha256 or served_content_sha256(head.value)
+    elif fact_scope.is_scoped(head.tags):
+        tags, if_match = fact_scope.kept_tags(head.tags), input.if_match_sha256
+    else:
+        return unchanged.model_copy(update={"reason": "not_scoped"})
+    out = await revise_fetched_row(
+        MemoryUpdateByIdInput(
+            org=input.org, memory_id=str(head.memory_id), tags=tags, if_match_sha256=if_match
+        ),
+        head,
+        op=_OP,
+    )
+    return _written(out, head, tags)

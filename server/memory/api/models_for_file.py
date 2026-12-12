@@ -44,10 +44,18 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
+from pydantic import (
+    BaseModel,
+    Field,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+    model_validator,
+)
 
+from server.memory.api.models_common import without_unscoped_fields
 from server.memory.api.models_crud import CodeLink
 from server.memory.domain.code_change import CodeState
+from server.memory.domain.fact_scope import FactScope, wire_of
 from server.memory.domain.trust import VerificationState
 from server.memory.domain.use_guidance import UseGuidance
 
@@ -132,6 +140,18 @@ class _MemoryForFileHit(BaseModel):
     # was written against, each with where the code is and what the row's text still calls
     # it (`was_path`, `was_symbol`); `rendered` names them on the row's line.
     code_moved: list[CodeLink] = Field(default_factory=list)
+    # Where the row applies, from its tags, as on memory.get; only on a scoped row.
+    fact_scope: FactScope = "everywhere"
+    fact_branch: str = ""
+
+    @model_validator(mode="after")
+    def _scope(self) -> _MemoryForFileHit:
+        self.fact_scope, self.fact_branch = wire_of(self.tags)
+        return self
+
+    @model_serializer(mode="wrap")
+    def _omit_unscoped(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        return without_unscoped_fields(handler(self))
 
 
 class _MemoryForFilePrintedRow(BaseModel):

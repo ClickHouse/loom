@@ -251,6 +251,13 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                         "type": "boolean",
                         "description": "Only memory another person verified.",
                     },
+                    "include_scoped": {
+                        "type": "boolean",
+                        "description": (
+                            "Also memories kept for one session, branch or person; true "
+                            "when the user means this task, session or branch."
+                        ),
+                    },
                     "known_as_of": {
                         "type": "string",
                         "description": "ISO time: answer from what was recorded by then.",
@@ -988,7 +995,12 @@ def _memory_section_lines(
     if compared := code_change.compared(h.get("code_state") or "" for h in mem_hits[:top_k]):
         out.append(compared)
     shown = mem_hits[:top_k]
-    labels = [served_label.label(h.get("stage") or "", h.get("said_by") or "") for h in shown]
+    labels = [
+        served_label.label(
+            h.get("stage") or "", h.get("said_by") or "", scope=h.get("fact_scope_label") or ""
+        )
+        for h in shown
+    ]
     if legend := served_label.legend(labels):
         out.append(legend)
     disputes = [

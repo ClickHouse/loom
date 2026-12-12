@@ -1,4 +1,4 @@
-"""The repository and the coding-agent client a request comes from.
+"""The repository, the coding-agent client and the line of work a request comes from.
 
 The coding-agent plugins send ``X-Loom-Repo: repo:<10 hex>``, the tag of the checkout's
 repository (`server.code.domain.index.remote.repo_tag`), and ``X-Loom-Client``,
@@ -8,6 +8,11 @@ out the memories that repository's instruction files already carry for that clie
 (`server.memory.app.instruction_hide`). A missing or malformed header reads as "", and
 then nothing is left out. A search whose hits are not served to the agent runs under
 `without_request_repo`.
+
+``X-Loom-Lineage`` (the session lineage) and ``X-Loom-Branch`` (the checkout's branch,
+none on the default branch) name the line of work the automatic surfaces serve scoped
+rows on (`server.memory.app.serve_line`). A missing or malformed one reads as "", which
+serves no row scoped to a session or a branch.
 """
 
 from __future__ import annotations
@@ -17,12 +22,17 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar, Token
 
+from server.memory.domain.fact_scope import normalize_branch
+
 _REPO = re.compile(r"^repo:([0-9a-f]{10})$")
+_LINEAGE = re.compile(r"^[a-z0-9_.:-]{1,128}$")
 _CLIENTS = frozenset({"claude-code", "codex"})
 
-# Two ContextVars, so a reader of the repository alone never sees the client.
+# One ContextVar each, so a reader of the repository alone never sees the client.
 _REQUEST_REPO: ContextVar[str] = ContextVar("loom_request_repo", default="")
 _REQUEST_CLIENT: ContextVar[str] = ContextVar("loom_request_client", default="")
+_REQUEST_LINEAGE: ContextVar[str] = ContextVar("loom_request_lineage", default="")
+_REQUEST_BRANCH: ContextVar[str] = ContextVar("loom_request_branch", default="")
 
 
 def parse_request_repo(value: object) -> str:
@@ -67,3 +77,31 @@ def set_request_client(value: object) -> Token[str]:
 def current_request_client() -> str:
     """``claude-code``, ``codex``, or "" when the request named neither."""
     return _REQUEST_CLIENT.get()
+
+
+def parse_request_lineage(value: object) -> str:
+    """A session lineage id, trimmed and lowercased; "" when it does not fit
+    `[a-z0-9_.:-]{1,128}`."""
+    lineage = str(value or "").strip().lower()
+    return lineage if _LINEAGE.match(lineage) else ""
+
+
+def set_request_lineage(value: object) -> Token[str]:
+    """Publish the request's session lineage (parsed; "" when absent or malformed)."""
+    return _REQUEST_LINEAGE.set(parse_request_lineage(value))
+
+
+def current_request_lineage() -> str:
+    """The request's session lineage; "" when it named none."""
+    return _REQUEST_LINEAGE.get()
+
+
+def set_request_branch(value: object) -> Token[str]:
+    """Publish the request's branch (`fact_scope.normalize_branch`; "" when absent or
+    malformed)."""
+    return _REQUEST_BRANCH.set(normalize_branch(value))
+
+
+def current_request_branch() -> str:
+    """The request's branch; "" when it named none."""
+    return _REQUEST_BRANCH.get()

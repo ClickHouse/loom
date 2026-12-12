@@ -2103,6 +2103,71 @@ def test_writes_addressed_by_id_do_not_cross_the_namespace(control_plane_url, se
     )
 
 
+def test_apply_everywhere_other_org_reads_not_found(control_plane_url, seed, tokens) -> None:
+    """memory.apply_everywhere names a row by id, or by namespace and key. A writer of
+    namespace B or of another org answers as for a missing row, with nothing of the row in
+    the answer, and the row keeps its scope."""
+    key = f"scoped_canary_{uuid.uuid4().hex[:8]}"
+    written = _post(
+        control_plane_url,
+        tokens["a_writer"],
+        "memory.set",
+        {
+            "org": seed.org,
+            "namespace": seed.ns_a,
+            "agent": "a",
+            "memory_key": key,
+            "value": "Keep the canary flag on for this session.",
+            "tags": ["scope:session"],
+            "session_id": "sess-canary",
+        },
+    )
+    assert written.status_code == 200, written.text
+    memory_id = written.json()["memory_id"]
+    missing = {
+        "applied": False,
+        "reason": "not_found",
+        "memory_id": "",
+        "memory_key": "",
+        "namespace": "",
+        "scope_before": "",
+        "scope_after": "",
+        "new_version": None,
+        "content_sha256": "",
+        "conflict_verdict": None,
+        "duplicate_of": None,
+    }
+    by_id = {"org": seed.org, "memory_id": memory_id}
+    by_key = {"org": seed.org, "namespace": seed.ns_a, "memory_key": key, "agent": "*"}
+    for who, own_org in (("b_writer", seed.org), ("other_org", f"{seed.org}-other")):
+        r = _post(
+            control_plane_url, tokens[who], "memory.apply_everywhere", {**by_id, "org": own_org}
+        )
+        assert r.status_code == 200, (who, r.text[:200])
+        assert r.json() == missing, who
+        # Naming org A or namespace A is refused before any row is read (another org's
+        # token, a namespace the token cannot reach); past that, a missing row's answer.
+        for body in (by_id, by_key, {**by_key, "undo": True}):
+            r = _post(control_plane_url, tokens[who], "memory.apply_everywhere", body)
+            assert r.status_code in (200, 403), (who, body, r.text[:200])
+            if r.status_code == 200:
+                assert r.json() == missing, (who, body)
+            assert memory_id not in r.text, (who, body)
+    after = _post(
+        control_plane_url,
+        tokens["a_writer"],
+        "memory.get",
+        {
+            "org": seed.org,
+            "namespace": seed.ns_a,
+            "agent": "a",
+            "session_id": "sess-canary",
+            "memory_key": key,
+        },
+    ).json()
+    assert after["tags"] == ["scope:session"] and after["version"] == written.json()["version"]
+
+
 def _accepted_correction(
     base: str, tok_a: str, tok_reviewer: str, s: _Seed
 ) -> tuple[str, dict[str, Any]]:

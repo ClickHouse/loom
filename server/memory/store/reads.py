@@ -21,9 +21,10 @@ from server.identity.domain.read_scope import (
     scope_and,
     scope_where,
 )
-from server.memory.domain import memory_stage
+from server.memory.domain import fact_scope, memory_stage
 from server.memory.domain.delete_marks import DELETE_VERSION_TRACE
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON, SWEEP_REASON_PREFIX
+from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.identity_columns import IdentityColumn
 from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
 from server.memory.domain.temporal_sql import served_status_sql, served_statuses
@@ -1476,17 +1477,21 @@ def memory_id_where(
     *,
     ref_states: Sequence[str] | None = None,
     id_prefix: str = "",
+    applies: str = "",
 ) -> None:
     """memory.list's id filters: only memories whose newest instruction-file ref is in one of
     `ref_states` (None = no such filter), read in ClickHouse (`REF_STATE_IDS_SQL`, which takes
-    the statement's `org` and `ns`), and only ids whose text starts with `id_prefix` ('' = no
-    filter)."""
+    the statement's `org` and `ns`), only ids whose text starts with `id_prefix` ('' = no
+    filter), and only memories kept for the scope `applies` names ('' = any,
+    `fact_scope.applies_sql`)."""
     if ref_states is not None:
         where.append(f"memory_id IN ({REF_STATE_IDS_SQL})")
         params["ref_states"] = list(ref_states)
     if id_prefix:
         where.append("startsWith(toString(memory_id), {id_prefix:String})")
         params["id_prefix"] = id_prefix
+    if applies:
+        where.append(fact_scope.applies_sql(applies))
 
 
 def _identity_where(identity: Identity, where: list[str], params: dict[str, Any]) -> None:
@@ -1554,6 +1559,7 @@ async def list_by_namespace(
     contains: str | None = None,
     ref_states: Sequence[str] | None = None,
     id_prefix: str = "",
+    applies: str = "",
     order_by: str = "created_at_desc",
     limit: int = 200,
     offset: int = 0,
@@ -1568,6 +1574,7 @@ async def list_by_namespace(
     exclude_transcripts: bool = False,
     exclude_memory_types: Sequence[str] = (),
     exclude_undecided: bool = False,
+    line: ServeLine | None = None,
 ) -> list[MemoryRow]:
     """List active memories under (org, namespace, agent, user, session).
 
@@ -1582,13 +1589,15 @@ async def list_by_namespace(
       - contains:    case-insensitive substring of the value or the key — the
                      keyword filter a browse page's search box applies; a
                      'high' row matches by its key only
-      - ref_states, id_prefix: memory.list's id filters (`memory_id_where`)
+      - ref_states, id_prefix, applies: memory.list's id filters (`memory_id_where`)
       - include_lapsed: False leaves out a row past its `expires_at` or its
                      `valid_to`, and the shell an `anonymize` expiry left, none of
                      which search serves
       - exclude_transcripts: no trajectory transcript rows (`TRANSCRIPT_ROW_SQL`)
       - exclude_memory_types: none of these types
       - exclude_undecided: no row that reads undecided, as session start lists
+      - line: only rows an automatic surface serves on that line of work
+                     (`fact_scope.in_line_sql`); None = every row
 
     Ordering:
       - "created_at_desc" (default) — recent-first feed shape
@@ -1635,6 +1644,9 @@ async def list_by_namespace(
         params["anonymized"] = ANONYMIZED_REASON
     if exclude_undecided:
         where.append("NOT " + memory_stage.UNDECIDED_SQL)
+    if line is not None:
+        where.append(fact_scope.in_line_sql())
+        params.update(fact_scope.in_line_params(line))
     _identity_where(identity, where, params)
     where.extend(scope_where(scope, params))
     _content_where(
@@ -1649,7 +1661,7 @@ async def list_by_namespace(
         tag_filter=tag_filter,
         contains=contains,
     )
-    memory_id_where(where, params, ref_states=ref_states, id_prefix=id_prefix)
+    memory_id_where(where, params, ref_states=ref_states, id_prefix=id_prefix, applies=applies)
     if exclude_transcripts:
         where.append("NOT " + TRANSCRIPT_ROW_SQL)
     if exclude_memory_types:
@@ -1870,6 +1882,7 @@ async def count_by_namespace(
     contains: str | None = None,
     ref_states: Sequence[str] | None = None,
     id_prefix: str = "",
+    applies: str = "",
     include_tombstoned: bool = False,
     created_since: datetime | None = None,
     ch: _CHClient | None = None,
@@ -1914,7 +1927,7 @@ async def count_by_namespace(
         tag_filter=tag_filter,
         contains=contains,
     )
-    memory_id_where(where, params, ref_states=ref_states, id_prefix=id_prefix)
+    memory_id_where(where, params, ref_states=ref_states, id_prefix=id_prefix, applies=applies)
     if created_since is not None:
         where.append("created_at >= {since:DateTime}")
         params["since"] = created_since
