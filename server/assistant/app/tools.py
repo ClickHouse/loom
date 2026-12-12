@@ -24,6 +24,8 @@ from server.settings import settings
 
 _app: Any = None
 
+# What a call may name, from the model or the host's plan. An input the MCP listing
+# hides is accepted here and not offered to the model (`Tools.descriptors`).
 _INPUTS = frozenset(
     {
         "query",
@@ -44,6 +46,7 @@ _INPUTS = frozenset(
         "include_body",
         "include_history",
         "include_examples",
+        "lead",
         "kinds",
     }
 )
@@ -89,14 +92,15 @@ class Tools:
                 *ASSISTANT_DROPPED_ARGS,
                 *ASSISTANT_FORCED_ARGS.get(op.name, {}),
             }
-            # Present the task's useful inputs, without provider overrides or
-            # secondary synthesis knobs. Validation still uses the registry model.
+            # Present the task's useful inputs, without provider overrides, secondary
+            # synthesis knobs or an input the MCP listing hides (`MCP_HIDDEN`), which a
+            # call may still name. Validation still uses the registry model.
             schema["properties"] = capped_list_properties(
                 op.name,
                 {
                     k: v
                     for k, v in schema.get("properties", {}).items()
-                    if k not in hidden and k in _INPUTS
+                    if k not in hidden and k in _INPUTS and not v.get("x-mcp-hidden")
                 },
             )
             schema["required"] = [
