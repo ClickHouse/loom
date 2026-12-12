@@ -19,6 +19,7 @@ Entity communities are off by default (`LOOM_ENTITY_COMMUNITIES_ENABLED`).
 | ------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------- |
 | `loom.entity_edges` (+ `entity_edge_memories`, `entity_edge_rows`)       | One row per co-occurrence observation (`co_occur = 1`); readers sum per pair. Source key per pair, and the row and value that named it. |
 | `loom.entity_triples` (+ `entity_triple_memories`, `entity_triple_rows`) | Typed triples with `confidence` and the extractor model as `adapter_name`. Source key per triple, and the row and value that stated it. |
+| `loom.entity_type_rows`                                                  | The accepted type an extraction gave an entity in one row ([entity types](#entity-types)).                                              |
 | `loom.entity_degree`                                                     | Each entity's total co-occurrence degree (`SummingMergeTree`); the hub rules read it.                                                   |
 | `loom.entity_canonical_map`                                              | Mention text → canonical entity.                                                                                                        |
 | `loom.entity_communities`                                                | Community id per entity, per level.                                                                                                     |
@@ -44,7 +45,14 @@ edges of the entities its writer declared, never its text.
    `entity_extractor` worker (`LOOM_ENTITY_EXTRACT_ENABLED`, on) tags rows written without them, off the write path; it
    needs a real LLM provider. Entity text is canonicalised the same way on write and read (articles and possessives
    stripped, head noun singularised, first person mapped to `user`), so "The Billing Service's" and "billing service"
-   are one node. A `commit:<sha>` or `error:<name>` name is an identifier, canonicalised the same way but never
+   are one node. The head noun loses a plural ending only when what is left is an English common noun and the name
+   does not end in a proper noun, per a noun lexicon derived from WordNet 3.0 that ships with the server: `kits` is
+   `kit` and `Billing Services` is `billing service`, while `Texas`, `United States`, `Tomas`, `Kubernetes` and
+   `Postgres` keep their "s". A name that is also an ordinary plural folds unless it is a place, a natural object
+   or an acronym: `Gates` and `Windows` are `gate` and `window`, while `Wales` and `AIDS` are kept. The lexicon
+   holds names in lower case, so a name that ends in such a word keeps its "s" as well (`hearing aids`). A word the
+   lexicon does not know keeps its "s" too (`repos`, `webhooks`). A
+   `commit:<sha>` or `error:<name>` name is an identifier, canonicalised the same way but never
    singularised: `error:Timeouts`, or the same name in backticks or quotes, is the node `error:timeouts`. A blank or
    markup right after the colon (`Error: the build failed`, ``error:`Timeouts` ``) makes it prose. Pronouns,
    interjections, light verbs and two-character tokens are dropped, and so is text longer than 256 characters as written
@@ -60,7 +68,8 @@ edges of the entities its writer declared, never its text.
 2. **Edges.** Every pair of a memory's entities becomes one observation row, at most 100 pairs per memory.
 3. **Triples.** An extracted fact's relations become triples, at most 8 per memory. Verbs are normalised to
    `lower_snake`. `namespace.register_ontology` (admin) registers preferred entity types, verbs and attributes with a
-   cardinality. Names outside the set produce `ontology_warnings`; nothing is rejected. A bulk entry's `files`,
+   cardinality. An entity type or verb outside the set produces an `ontology_warnings` entry; nothing is rejected.
+   Accepted entity types reach the extraction prompt ([entity types](#entity-types)). A bulk entry's `files`,
    `concepts` and `topics` become facet triples about the writing agent (`provenance` `facet`). A facet is the
    agent's, shared by the rows that name it: no revision or retirement of a row closes it.
 4. **Supersession closes triples.** When a row supersedes another, the old row's open triples that the new one does
@@ -116,6 +125,54 @@ the list, and its pairs are linked to the new value.
 - A `high` row's revision projects the pairs of the list it sends or keeps, as a `high` `memory.set` does, and
   never mines its text. Sending none, it keeps its whole list: its text is not read for names.
 
+### Entity types
+
+`namespace.register_ontology` with `kind: "entity_type"` and `status: "accepted"` registers a type and its description.
+Each replica caches a namespace's accepted entries for `LOOM_NAMESPACE_ONTOLOGY_CARDINALITY_TTL_S` (60 seconds by
+default), so an accepted type reaches another replica's extraction and reads within that time. While a namespace has
+accepted types, `memory.set_from_messages` offers the first 20 by name, each with the first 160 characters of its
+description, in its extraction prompt (not in a session capture's), beside the first 20 of the namespace's accepted
+verbs as preferred relation words for a relation the text states, read subject first. A relation the text denies, or
+says has ended without a date, keeps its own words; one that ended on a date keeps the listed word, with that date as
+the fact's `valid_to`. The relation backfill, which gives a relation to a fact the first reading left with two or more
+entities and no relation, is not offered the verbs. A fact may then give some of its entities a listed type. A type
+outside the accepted set is not stored and yields an `ontology_warnings` entry. Each typed entity of a row the write
+stores becomes a `loom.entity_type_rows` row, under the entity's name as the row stores it.
+
+- An entity's type is the accepted type the most distinct rows gave it, the first by name on a tie. Each row votes once:
+  a row whose value was given two types votes for the first by name. An entity typed in more than 256 rows is voted on
+  256 of them, chosen by a hash of the row id among every row that ever gave it an accepted type, so a retired or
+  deleted row takes a place and gives no vote. `facts.list` returns it as `subject_type`
+  and `object_type`, and `facts.related` as `entity_type`; "" when it has none. While the namespace accepts no type, no
+  read looks it up.
+- A namespace with no accepted type, or with verbs only, gets the extraction prompt with no entity-types block.
+- A `high` row gets no type: a type is read from the row's text.
+- A type counts while its row holds the value that gave it: deleting, revising, retiring or expiring the row, or making
+  it `high`, stops its vote, and restoring that value brings it back. The end of the row's validity window does not: a
+  type belongs to the entity, not to the dated fact. A type that is no longer accepted is no longer served, and its rows
+  take no place in an entity's 256 votes: the read takes the accepted types from `loom.namespace_ontology` in the same
+  statement, and the table's sort key skips the granules that hold only the other types' rows, so those count toward no
+  row cap.
+- Only a write that stores a row types it: an extraction that restates a stored fact unchanged stores nothing, so a
+  row stored before its namespace accepted a type gets one only when a write changes it.
+- `memory.consolidate` writes its summary as a new value with no type rows and retires the cluster's rows, so their
+  votes stop: an entity only they typed reads untyped until a later write types it again.
+- A failed type write is neither logged to `loom.memory_projection_failures` nor replayed: it loses that write's votes
+  only, and an entity keeps its type while another live row gives it. `memory.set_from_messages` names it
+  `entity_types_dropped` in the reply's degradations; a deferred extraction (`defer=true`) logs it.
+- The read takes the type rows of the page's entities and checks those that vote against their `loom.memory` row
+  under `FINAL`, found by the row's identity, which the type row carries and which is that table's sort key. Both
+  tables keep 128-row granules, so the read costs the page's type rows, read three times, and about one `loom.memory`
+  granule per voting row in every part that holds the namespace's rows, at most the namespace's rows. Each statement
+  of the read stops at 2,000,000 rows scanned (a page whose names fill more than one 64 KiB parameter takes more than
+  one): past it the page is answered without types and the reply's degradations name `entity_types_unread`. The
+  256-vote limit keeps one heavily typed entity from carrying its page past that cap; a page of several, in a
+  namespace of millions of rows spread over many months, can still pass it.
+- `memory.set` and the `entity_extractor` worker type no entity.
+- `namespace.tune` drafts the verbs a namespace's facts already use and, on an admin's request, entity types a model
+  groups the entities its facts are most about into; nothing is registered until an admin accepts a draft
+  ([ontology drafts](namespaces-and-sharing.md#ontology-drafts)).
+
 ## Operations
 
 | Operation                    | Role   | Answers                                                                                                       |
@@ -134,6 +191,24 @@ the list, and its pairs are linked to the new value.
 Field lists: [facts](../reference/operations/facts.md), [memory](../reference/operations/memory.md). Outside graph
 mode, `entity_filter` boosts rows about the named entities, and search's entity legs find rows about an entity the
 query names in other words ([retrieval and ranking](../concepts/retrieval-and-ranking.md)).
+
+### Looking a name up
+
+A name given to `facts.list`, `facts.related`, `facts.traverse`, `facts.path` or `memory.timeline` matches every
+spelling a stored node can have for it, in the one statement the operation sends: its canonical form, the name as
+given in lower case (a `commit:` or `error:` facet row can hold it), and the canonical form in the other number. That
+last one finds a plural that the noun lexicon keeps from its singular and back (`repos` and `repo`, `webhooks` and
+`webhook`), and a node stored without the name's final "s" (`toma` for `Tomas`). A plural is offered only
+where a writer keeps it, so `kit` matches no `kits`, and a word without a vowel is no plural, so `HTTP` does not match
+`https`; nor does `API` match `apis`, a plural the spelling rule does not read as one. An identifier (a
+URL, a commit, an error name, a version, a file path) has no other number: it names one thing exactly. Rows keep the
+spelling they were stored in: `facts.list` shows `toma` until the triple is written again. `facts.traverse` walks
+from every spelling with edges at once and reports the first of them as `seed`; a node's `path` starts at the spelling
+its first edge is stored on (`mar` for a neighbour of `mar` reached from `Mars`). `facts.path` starts each end from all
+its spellings, and its `path` names the stored nodes. In `memory.search`, an `entity_filter` name also matches the
+other spellings of it that the namespace holds, and so do the subject and category of a computed aggregate. The
+`entity_type` that `facts.related` returns is the type of the canonical form alone: a node stored without the name's
+final "s" (`toma`) gives `Tomas` its neighbours and no type, until a write types `tomas`.
 
 ### `facts.list`
 
@@ -168,7 +243,7 @@ namespace a three-hop walk can exceed the ClickHouse memory limit. Trimming per 
 | `hub_share`             | `LOOM_FACTS_TRAVERSE_HUB_SHARE` (0.01)   | A node is a hub when the edge that reached it is at most this share of its degree.                             |
 | `rank_by`               | `LOOM_FACTS_TRAVERSE_RANK_BY` (`cosine`) | Per-hop trim: `co_occur`, `specificity` (`via_co_occur / degree`) or `cosine` (`via_co_occur / sqrt(degree)`). |
 
-Each node reports `hop`, `cumulative_weight`, `via_co_occur`, `path` (the chain from the seed), `valid_from` /
+Each node reports `hop`, `cumulative_weight`, `via_co_occur`, `path` (the stored chain to the node), `valid_from` /
 `valid_to`, `degree`, and `community_id` when communities exist. Nodes are ordered by hop, then weight.
 
 **What a walk over pairs follows.** A walk without `labeled` or `relations` follows a pair only while a live row
@@ -308,6 +383,14 @@ walked in the last `LOOM_ENTITY_COMMUNITIES_WALKED_DAYS` (14). It drops the high
   call that sent it carries a `coverage` block whose graph kind is at level `today_only`, whose gap is
   `todays` and whose `complete` is false. The graph reads have no `known_as_of`: sending it is refused
   with `PAST_TIME_UNSUPPORTED` ([past-time reads](memory/past-time-reads.md#reads-that-filter-todays-state-by-a-date)).
+- **A stored name keeps its spelling.** A row can say `toma` or `kubernete`, from a build that cut every final "s"
+  ([rolling upgrades](../architecture/rolling-upgrades.md)); lookups by `Tomas` or `Kubernetes` find it, and a new
+  write of the name stores `tomas` beside it. A lookup by a name also reaches a lookalike that differs by a final "s"
+  (`Lucas` reaches `luca`).
+- **A new value closes an older one only under the same spelling of the subject.** A single-valued fact about `Tomas`
+  leaves open the value a row holds for `toma`, and one about `repos` the value held for `repo`: a spelling that a
+  lookup also tries is no proof of one entity. `facts.list` by the name returns both values until the row that
+  states the older one is superseded, expires or is deleted.
 
 ## Related
 

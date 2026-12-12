@@ -19,6 +19,8 @@ from server.memory.api.models_procedure import (
     ProcedureReviseOutput,
 )
 from server.memory.app.procedure import _load_procedure_value, _procedure_memory_key
+from server.memory.domain.procedural_contract import PROCEDURAL_TYPE
+from server.memory.store.pg_memory import AdmissionContendedError
 
 if TYPE_CHECKING:
     from server.memory.domain.procedure_graph import ProcedureGraph
@@ -232,6 +234,7 @@ async def _rmw_procedure(
     race. We read the row + its content hash, apply `mutate`, and write back
     with `if_match_sha256`; a stale read makes the precondition fail, and we
     re-read and retry with backoff until it converges. Returns (version, value).
+    A write that loses every attempt raises the retryable 503 `ADMISSION_CONTENDED`.
     The write goes to the row the read found, under the agent, user and session that
     hold it: the read reaches the same user's row under another agent or session, and
     the precondition is checked where the write lands.
@@ -264,7 +267,7 @@ async def _rmw_procedure(
             session_id=session_id,
             memory_key=memory_key,
             value=new_value,
-            memory_type="procedural",
+            memory_type=PROCEDURAL_TYPE,
             tags=["procedure", *list(new_value.get("tags", []))],
             if_match_sha256=sha,
         ).model_copy(update=stored)
@@ -280,9 +283,11 @@ async def _rmw_procedure(
                 raise
             last = e
             await asyncio.sleep(0.25 * (attempt + 1))
-    raise RuntimeError(
-        f"procedure {memory_key!r} write lost to contention after {attempts} attempts"
-    ) from last
+    contended = AdmissionContendedError(f"procedure {memory_key!r} kept changing during this write")
+    # No attempt stored a version and neither caller writes before this helper, so the
+    # same call can be sent again, on an op that is not idempotent too.
+    contended.extra["retryable"] = True
+    raise contended from last
 
 
 MAX_AGENTS_TRACKED = 32
@@ -857,7 +862,7 @@ async def handle_procedure_fork(input: ProcedureForkInput) -> ProcedureForkOutpu
             session_id=input.session_id,
             memory_key=target_key,
             value=value,
-            memory_type="procedural",
+            memory_type=PROCEDURAL_TYPE,
             tags=["procedure", *value["tags"]],
         )
     )

@@ -36,10 +36,10 @@ Subject-relation-object triples from the entity graph, filtered by subject / obj
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `subject` | `str \| None` | `None` | Only triples with this subject, canonicalised like a write (or as given, lowered); subject/object/relation AND together, and unfiltered returns top triples by co_occur. |
-| `object` | `str \| None` | `None` | Only triples with this object, canonicalised like a write (or as given, lowered); ignored when `entity` is set. |
+| `subject` | `str \| None` | `None` | Only triples with this subject, in any spelling a stored node can have for it (`repo` for `repos`); subject/object/relation AND together, and unfiltered returns top triples by co_occur. |
+| `object` | `str \| None` | `None` | Only triples with this object, in any spelling of it, as `subject`; ignored when `entity` is set. |
 | `relation` | `str \| None` | `None` | Only triples with this relation, normalised the way writes store it (`works_at` -> `work_at`). |
-| `entity` | `str \| None` | `None` | Triples with this subject or object, canonicalised like a write (or as given, lowered). |
+| `entity` | `str \| None` | `None` | Triples with this subject or object, in any spelling of it, as `subject`. |
 | `limit` | `int` | `50` | At most this many triples; the server caps it at 500. |
 | `sort_by` | `Literal['co_occur', 'recency']` | `'co_occur'` | `co_occur` ranks by observation count, then recency; `recency` by `last_seen` first. |
 | `include_sources` | `bool` | `False` | Fan out each triple to source memory_keys — extra CH round-trip, off by default. |
@@ -64,7 +64,7 @@ Find how two entities are connected: a bounded bidirectional breadth-first searc
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `entity_a` | `str` | required | One end of the path; canonicalised like the write path before the search. |
+| `entity_a` | `str` | required | One end of the path; canonicalised like the write path, and searched from every spelling a stored node can have for it (`repo` and `repos`). |
 | `entity_b` | `str` | required | The other end; canonicalised the same way. |
 | `max_hops` | `int` | `3` | Longest path to look for, counted end to end (1–4). |
 | `top_k_per_hop` | `int` | `20` | Neighbours each frontier entity keeps per hop, strongest first (1–100). |
@@ -78,7 +78,7 @@ Find how two entities are connected: a bounded bidirectional breadth-first searc
 | `entity_a` | `str` | canonical form searched |
 | `entity_b` | `str` | Canonical form searched for the other end. |
 | `found` | `bool` | True when a path within `max_hops` exists; also True when both ends canonicalise alike. |
-| `path` | `list[str]` | entity_a ... entity_b when found; [] otherwise |
+| `path` | `list[str]` | the stored nodes from entity_a to entity_b when found; [] otherwise |
 | `edges` | `list[_PathEdge]` | len(path) - 1 when found |
 | `hops` | `int` | len(edges) when found; hops explored when not |
 | `truncated` | `bool` | True when the answer may be incomplete: the hop budget ran out with unexplored frontier, or per-hop top-k trimming dropped neighbours on the way. |
@@ -94,13 +94,14 @@ Return the entities that co-occur with `input.entity` via any relation, ranked b
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `entity` | `str` | required | The entity whose neighbours to list, matched as subject or object: as the write path stores it (canonicalised) or as given, lowered. |
+| `entity` | `str` | required | The entity whose neighbours to list, matched as subject or object in any spelling a stored node can have for it: canonicalised like a write, as given lowered, or in the other number (`repo` for `repos`). |
 | `top_k` | `int` | `20` | At most this many neighbours; the server caps it at 200. |
 | `as_of` | `datetime \| None` | `None` | Only edges valid at this time; `None` keeps the edges still valid now. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `entity` | `str` | `entity` canonicalised like a write, or "" when it has no canonical form. |
+| `entity_type` | `str` | Its type among the namespace's accepted entity types: the one the most rows gave it, of at most 256 rows. "" when it has none. |
 | `related` | `list[_RelatedEntity]` | Neighbours of `entity` over any relation, by summed `co_occur` descending. |
 | `coverage` | `Coverage \| None` | Set when `as_of` was sent: the graph is today's, filtered by that date, and keeps no history, so the block is at level `today_only` and never complete. |
 
@@ -114,7 +115,7 @@ Walk the entity co-occurrence graph N hops out from a seed, one bounded query pe
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `seed_entity` | `str` | required | Entity to walk from; canonicalised like the write path (articles, possessives, plurals) before the lookup. |
+| `seed_entity` | `str` | required | Entity to walk from; canonicalised like the write path (articles, possessives, plurals), and walked from every spelling a stored node can have for it (`repo` and `repos`). |
 | `max_hops` | `int` | `2` | How many hops out from the seed to walk (1–4). |
 | `top_k_per_hop` | `int` | `20` | Neighbours each frontier entity keeps per hop, strongest first (1–100). |
 | `min_co_occur` | `int` | `1` | Ignore edges whose summed observation count is below this. |
@@ -128,7 +129,7 @@ Walk the entity co-occurrence graph N hops out from a seed, one bounded query pe
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `seed` | `str` | the entity actually walked from (canonicalised; see handler) |
+| `seed` | `str` | the seed's first spelling with edges, else its canonical form |
 | `seed_community_id` | `int \| None` | Community of the seed in the latest community pass; `None` when unclustered. |
 | `nodes` | `list[_TraversalNode]` | ordered by hop ASC, then cumulative_weight DESC |
 | `truncated` | `bool` | True when `max_nodes` cut the walk short. |

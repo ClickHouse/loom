@@ -37,6 +37,7 @@ from server.code.domain.declaration import fingerprint_version
 from server.core import org_registry
 from server.core.ch import sequential_reads
 from server.memory.app import code_link_pass as link_pass
+from server.memory.app import event_refs
 from server.memory.app.code_link_reads import (
     SERVED,
     code_namespace_for,
@@ -81,15 +82,17 @@ async def link_queued(
 async def link_memories(
     heads: list[dict[str, Any]], result: link_pass.PassResult, *, refused: Collection[str]
 ) -> None:
-    """Link these memory heads, org by org. An org that is not active on this cell (in
-    `refused`, the pass's `org_registry.work_refused`) is passed over: its memories are
-    linked again by a later write or the backfill."""
+    """Link these memory heads, org by org, and keep the PRs and issues their text names
+    (`event_refs`). An org that is not active on this cell (in `refused`, the pass's
+    `org_registry.work_refused`) is passed over: its memories are linked again by a later
+    write or the backfill."""
     by_org: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for r in heads:
         by_org[str(r["org"])].append(r)
     for org, org_rows in by_org.items():
         if org_registry.takes_work(org, refused):
             await _link_org(org, org_rows, result)
+            await event_refs.extract_org(org, org_rows, result)
 
 
 async def backfill(
@@ -123,7 +126,7 @@ async def _link_org(
     stale: list[LinkRow] = []
     for r in rows:
         links = existing.get(r["mid"], [])
-        if r.get("tombstoned_at") is not None or is_observation(r):
+        if r.get("tombstoned_at") is not None or link_pass.is_observation(r):
             # tombstoned with the pass's other links; the sweep deletes them a page at a time
             stale.extend(links)
             continue
@@ -224,12 +227,6 @@ async def _relink_rewritten(
     newer = [h for h in heads if inputs_now(org, h) != read.get(h["mid"])]
     if newer:
         await _link_org(org, newer, result, rereads=rereads)
-
-
-def is_observation(row: Mapping[str, Any]) -> bool:
-    """Whether `row` (a memory head or a link) is of a raw tool observation: any memory
-    whose key starts `obs:`, as `observe.record` writes it."""
-    return str(row["memory_key"]).startswith("obs:")
 
 
 def _names_a_repository(memory: dict[str, Any], tags: list[str], links: list[LinkRow]) -> bool:
@@ -609,20 +606,21 @@ def _link_row(
 
 
 async def sweep_unlinkable(
-    cursor: dict[str, Any], limit: int, result: link_pass.PassResult
-) -> dict[str, Any]:
-    """Drop the links of unlinkable memories (`store.sweep_page`) in the next page of the
-    link table, a page a pass, a new cycle `memory_code_links_sweep_interval_s` after the
-    last; the cursor to store."""
+    cursor: dict[str, Any], limit: int, result: link_pass.PassResult, *, table: str = store.TABLE
+) -> tuple[dict[str, Any], int]:
+    """Drop the rows of unlinkable memories (`store.sweep_page`) in the next page of
+    `table`: the link table unless given, or the PR and issue refs. A page a pass, a new
+    cycle `memory_code_links_sweep_interval_s` after the last; returns the cursor to store
+    and the memories whose rows it dropped."""
     if time.time() - float(cursor.get("done_at", 0)) < settings.memory_code_links_sweep_interval_s:
-        return cursor
+        return cursor, 0
+    after = tuple(cursor.get("after") or ()) or None
     try:
-        nxt, dropped = await store.sweep_page(tuple(cursor.get("after") or ()) or None, limit)
+        nxt, dropped = await store.sweep_page(after, limit, table=table)
     except Exception as e:  # noqa: BLE001 — the same page is swept next pass
-        result.errors.append(f"sweep: {e}")
-        return cursor
-    result.unlinked += dropped
-    return {"after": list(nxt)} if nxt else {"done_at": time.time()}
+        result.errors.append(f"sweep {table}: {e}")
+        return cursor, 0
+    return ({"after": list(nxt)} if nxt else {"done_at": time.time()}), dropped
 
 
 def queue_lease(*, wait_s: float | None = None) -> AbstractAsyncContextManager[None]:

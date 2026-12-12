@@ -80,7 +80,25 @@ class _Ontology:
         self.reads.append(params["ns"])
         if self.clock is not None:
             self.clock[0] += self.seconds
-        return [{"name": "works at", "cardinality": "one"}]
+        return [{"kind": "relation_verb", "name": "works at", "cardinality": "one"}]
+
+
+class _Down(_Ontology):
+    async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        await super().query_all(sql, params)
+        raise RuntimeError("TIMEOUT")
+
+
+async def test_a_failed_read_declares_no_cardinality_and_is_read_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ch = _Down()
+    monkeypatch.setattr(onto, "get_client", lambda: ch)
+    assert await onto.load_relation_cardinality("o", "down") == {}
+    assert await onto.load_relation_cardinality("o", "down") == {}
+    assert ch.reads == ["down", "down"]
+    with pytest.raises(RuntimeError):
+        await onto.load_ontology("o", "down")
 
 
 async def test_past_its_cap_the_least_recent_namespaces_cardinality_reads_again(
@@ -88,7 +106,7 @@ async def test_past_its_cap_the_least_recent_namespaces_cardinality_reads_again(
 ) -> None:
     ch = _Ontology()
     monkeypatch.setattr(onto, "get_client", lambda: ch)
-    monkeypatch.setattr(onto._cardinality_cache, "maxsize", 2)
+    monkeypatch.setattr(onto._ontology_cache, "maxsize", 2)
     for ns in ("a", "b", "a", "c", "a", "c"):
         await onto.load_relation_cardinality("o", ns)
     assert ch.reads == ["a", "b", "c"]

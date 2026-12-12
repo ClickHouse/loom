@@ -610,6 +610,11 @@ fn memory_for_file() {
         "memory.for_file:stale_dropped"
     );
     assert_eq!(
+        encoded["in_instruction_file_dropped"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.for_file:in_instruction_file_dropped"
+    );
+    assert_eq!(
         encoded["namespaces_skipped"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "memory.for_file:namespaces_skipped"
@@ -9172,6 +9177,11 @@ fn facts_related() {
         serde_json::from_str("{\"entity\":\"sample\",\"related\":[]}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["entity_type"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "facts.related:entity_type"
+    );
     assert_eq!(
         encoded["coverage"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),

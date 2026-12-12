@@ -248,12 +248,14 @@ def test_an_override_on_a_live_bucket_is_the_replica_share(monkeypatch: pytest.M
 
     monkeypatch.setattr(settings, "replica_count", 4)
     lim = Limiter(clock=lambda: 0.0)
+    key = ("o", "ns", "memory.read")
     lim.check("ns", "memory.get", org="o")  # a live bucket
     lim.adopt({ro.RATELIMIT_NAMESPACE: {("ns", "memory.read"): {"capacity": 40, "rate": 4}}})
-    live = lim.check("ns", "memory.get", org="o").limit
+    live = lim._ns_buckets[key]
     lim.reset()
-    fresh = lim.check("ns", "memory.get", org="o").limit
-    assert live == fresh == 10
+    lim.check("ns", "memory.get", org="o")
+    fresh = lim._ns_buckets[key]
+    assert (live.capacity, live.rate) == (fresh.capacity, fresh.rate) == (40, 1)
 
 
 def test_an_unchanged_override_leaves_the_live_bucket_as_it_is() -> None:

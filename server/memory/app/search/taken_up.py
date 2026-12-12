@@ -40,6 +40,7 @@ from server.memory.api.models_search import (
     _MemorySearchHit,
 )
 from server.memory.app import scan_ceiling
+from server.memory.app.instruction_hide import count_stated, drop_stated
 from server.memory.app.search import pg_validation, vector_legs, verdict
 from server.memory.app.search.context import SearchContext
 from server.memory.app.search.guidance import _memory_evidence, attach_stage
@@ -316,7 +317,7 @@ async def _namespace_hits(nested: SearchContext, ns: str) -> list[_MemorySearchH
 
 async def finish(ctx: SearchContext, output: MemorySearchOutput) -> None:
     """Join the read `launch` started and set `taken_up_results`, the namespaces it
-    searched and skipped, and the two `retrieval_work` counters on `output`. The home
+    searched and skipped, and their `retrieval_work` counters on `output`. The home
     answer is built when this runs, and waits `BUDGET_S` from here at most (`_budget`): a
     namespace with no answer `ROW_READ_RESERVE_S` before that end is cut and named, and
     the rest of the budget is the row read's. That one read of the current rows of the
@@ -349,6 +350,11 @@ async def finish(ctx: SearchContext, output: MemorySearchOutput) -> None:
     # By similarity, a tie in the order the hits came: a namespace's fan-out position,
     # then its leg's order.
     hits = sorted((h for ns in searched for h in kept[ns] or []), key=lambda h: -h.similarity)
+    # Before the cut to TAKEN_UP_HITS, so a memory the repository's instruction file
+    # already carries gives its place to the next hit.
+    stated = await drop_stated(
+        input.org, input.namespace, hits, op="memory.search", surface="search"
+    )
     rows: dict[int, dict[str, Any]] = {}
     if hits:
         try:
@@ -357,7 +363,8 @@ async def finish(ctx: SearchContext, output: MemorySearchOutput) -> None:
             log.warning("memory.search: the rows of the taken-up hits were not read: %r", e)
             degradations.partial("memory.search", "taken_up_rows_unread", e)
     output.taken_up_results = _answered(hits, output.results, rows)
-    output.namespaces_searched = [*output.namespaces_searched, *searched]
+    # Each namespace once, in the order read.
+    output.namespaces_searched = list(dict.fromkeys([*output.namespaces_searched, *searched]))
     output.namespaces_skipped = [*output.namespaces_skipped, *read.skipped]
     # A new dict: the trace row was built from the home pass's counters.
     work = output.retrieval_work
@@ -366,6 +373,7 @@ async def finish(ctx: SearchContext, output: MemorySearchOutput) -> None:
         "vector_queries": int(work.get("vector_queries") or 0) + int(read.work["vector_queries"]),
         "taken_up_namespaces": len(searched),
     }
+    count_stated(output.retrieval_work, stated)
 
 
 async def _rows(
