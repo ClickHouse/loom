@@ -15,6 +15,7 @@ import httpx
 import pytest
 
 import bench.provider_stall as ps
+from bench import _http
 from server.memory.app.extract import with_strict_examples_preamble
 from server.memory.domain.search_prompts import (
     _HYDE_PROMPT,
@@ -65,7 +66,7 @@ def test_the_row_fails_a_late_unreached_or_moved_answer() -> None:
     ]
 
 
-def test_the_one_stalled_call_must_be_the_rows() -> None:
+def test_a_second_stalled_call_fails_the_row() -> None:
     """HyDE spends the wait and the budget refuses the judge: an answer that also waited on
     a stalled judge ran two bounded calls one after the other."""
     row = ROWS["every_llm_call"]
@@ -147,6 +148,17 @@ def test_an_error_row_needs_its_code() -> None:
     assert ps.check_row(row, [timed_out], [], slack_s=2.0) == []
     internal = dataclasses.replace(timed_out, status=500, error_code="INTERNAL_ERROR")
     assert ps.check_row(row, [internal], [], slack_s=2.0)
+
+
+def test_a_known_gap_fails_the_run_once_it_holds() -> None:
+    """A gap row's failure is the server gap it names; once the row holds, the gap is
+    closed and the mark must go."""
+    row = ROWS["ask_synthesis_fail"]
+    assert row.gap
+    assert ps.verdict(row, ["answered 500 'INTERNAL_ERROR' (internal), written: False"]) == "gap"
+    assert ps.verdict(row, []) == "FAIL"
+    assert ps.verdict(HYDE, []) == "ok"
+    assert ps.verdict(HYDE, ["names no 'memory.search: hyde_dropped' in degraded []"]) == "FAIL"
 
 
 def test_every_row_stalls_its_call_and_keeps_its_own_texts() -> None:
@@ -292,3 +304,45 @@ def test_a_store_refusal_is_resent_and_a_provider_error_is_not() -> None:
     driver.http = httpx.Client(transport=httpx.MockTransport(loom))
     answer = driver.send(ps.SEARCH, "q", {}, {"query": "stall"})
     assert sent == ["q", "q"] and answer.error_code == "EMBED_TIMEOUT"
+
+
+def test_the_seed_resends_a_refused_request_and_stops_on_a_lasting_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(_http, "backoff_5xx_s", lambda attempt: 0.0)
+    sent: list[str] = []
+
+    def loom(request: httpx.Request) -> httpx.Response:
+        sent.append(request.url.path)
+        if len(sent) == 1:
+            return httpx.Response(503, json={"detail": {"code": "BACKEND_UNAVAILABLE"}})
+        return httpx.Response(200, json={})
+
+    driver = ps.Driver(ps.Stub(dim=8, stall_s=0.0, queries=set()), "http://loom", "org", "ns")
+    driver.http = httpx.Client(transport=httpx.MockTransport(loom))
+    driver.seed()
+    assert sent[:2] == ["/v1/memory.set"] * 2
+    assert len(sent) == len(ps.CORPUS) + 3  # the corpus, one resend, the two warm-ups
+    driver.http = httpx.Client(
+        transport=httpx.MockTransport(lambda _: httpx.Response(500, json={}))
+    )
+    with pytest.raises(httpx.HTTPStatusError):
+        driver.seed()
+
+
+def test_a_refused_set_reads_its_key_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_http, "backoff_5xx_s", lambda attempt: 0.0)
+    gets: list[int] = []
+
+    def loom(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/memory.set":
+            return httpx.Response(500, json={"detail": {"code": "INTERNAL_ERROR"}})
+        return httpx.Response(gets.pop(0), json={"found": False})
+
+    driver = ps.Driver(ps.Stub(dim=8, stall_s=0.0, queries=set()), "http://loom", "org", "ns")
+    driver.http = httpx.Client(transport=httpx.MockTransport(loom))
+    gets[:] = [503, 200]
+    answer = driver.send(ps.SET, "Edda Brandt sails.", {}, {"embed": "fail"})
+    assert (answer.status, answer.error_code, answer.written) == (500, "INTERNAL_ERROR", False)
+    gets[:] = [503, 503, 503]
+    assert driver.send(ps.SET, "Edda Brandt sails.", {}, {"embed": "fail"}).written is None

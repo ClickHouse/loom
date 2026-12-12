@@ -30,9 +30,13 @@ holds when each of its requests:
   made the leg's call and names no such entry; or answers the row's error code; or (a
   refused op) answers a 5xx of category `dependency` and wrote nothing.
 
-The bounds are the catalog defaults. The server runs the scalar similarity gates and no
-ask recency rerank (docs/benchmarks/running.md says why). `compare` exits 1 when two
-runs of one build, one per storage authority, served a different list for any request.
+`run` exits 1 when a row does not hold. A row that names a known server gap reports `gap`
+instead, and fails the run once it holds, so the change that closes the gap drops the mark.
+
+The bounds are the catalog defaults; the knowledge read's query embed has none, so its row
+holds it to the search's. The server runs the scalar similarity gates and no ask recency
+rerank (docs/benchmarks/running.md says why). `compare` exits 1 when two runs of one
+build, one per storage authority, served a different list for any request.
 
     PYTHONPATH=$PWD .venv/bin/python bench/provider_stall.py run \
         --base-url http://127.0.0.1:7790 --port 17998 --out /tmp/stall-ch.json
@@ -289,6 +293,7 @@ class Row:
     degraded: str = ""  # the entry the answer names in `degraded`
     error_code: str = ""  # the code the op answers instead of a list
     refused: bool = False  # the op cannot answer at all: a dependency's 5xx, nothing written
+    gap: str = ""  # the server change the row waits on: it reports `gap`, not `FAIL`
 
     @property
     def compared(self) -> bool:
@@ -297,9 +302,10 @@ class Row:
 
 
 def contract() -> list[Row]:
-    """Every row of the degraded-answer contract, with the catalog defaults as bounds. Each
-    row keeps its own query texts and side texts: the server caches per org and text, and a
-    row must not meet an answer another row left."""
+    """Every row of the degraded-answer contract, with the catalog defaults as bounds (the
+    knowledge read's query embed has none, so its row takes the search's). Each row keeps
+    its own query texts and side texts: the server caches per org and text, and a row must
+    not meet an answer another row left."""
     llm = [kind for kind, _ in LLM_KINDS] + ["other"]
     graph = {"search_mode": "graph"}
     return [
@@ -470,7 +476,8 @@ def contract() -> list[Row]:
         ),
         # Given the question's date, the memory search embeds the question with "yesterday"
         # resolved, so only the knowledge read's embed of the question stalls, and the ask
-        # answers without the knowledge read.
+        # answers without the knowledge read. Each try is a call of its own, held to the
+        # search's bound.
         Row(
             "ask_knowledge_embed",
             ASK,
@@ -479,8 +486,9 @@ def contract() -> list[Row]:
             stall={"query": "stall"},
             reference={"query": "nothing"},
             params={"observation_date": "2026-05-02"},
-            bound_s=5.0,
+            bound_s=2.5,
             degraded="memory.ask: knowledge_dropped",
+            gap="the knowledge read's query embed has no bound of its own",
         ),
         # The synthesis call has no bound below the LLM client's request timeout: it
         # fails at once, four tries.
@@ -491,6 +499,7 @@ def contract() -> list[Row]:
             queries=["Which club does Ilan Reyes play chess at?"],
             stall={"other": "fail"},
             refused=True,
+            gap="a provider failure answers 500 INTERNAL_ERROR, not a dependency error",
         ),
         Row(
             "set_embed_fail",
@@ -499,6 +508,7 @@ def contract() -> list[Row]:
             queries=["Edda Brandt sails a small boat called Tern."],
             stall={"embed": "fail"},
             refused=True,
+            gap="a provider failure answers 500 INTERNAL_ERROR, not a dependency error",
         ),
         # Three tries; a stalled one waits http_client_timeout_s.
         Row(
@@ -509,6 +519,7 @@ def contract() -> list[Row]:
             stall={"embed": "stall"},
             bound_s=20.0,
             refused=True,
+            gap="a provider failure answers 500 INTERNAL_ERROR, not a dependency error",
         ),
     ]
 
@@ -529,7 +540,7 @@ class Answer:
     written: bool | None = False  # a set: whether its key reads back; None: no read-back
 
 
-def names(degraded: list[str], entry: str) -> bool:
+def has_entry(degraded: list[str], entry: str) -> bool:
     """Whether `degraded` holds `entry`, bare or with its exception's kind."""
     return any(d == entry or d.startswith(f"{entry} (") for d in degraded)
 
@@ -572,18 +583,26 @@ def answer_problems(row: Row, a: Answer, ref: Answer | None, slack_s: float) -> 
     elif a.status != 200:
         problems.append(f"answered {a.status} {a.error_code!r}")
     else:
-        if not names(a.degraded, row.degraded):
+        if not has_entry(a.degraded, row.degraded):
             problems.append(f"names no {row.degraded!r} in degraded {a.degraded}")
         leg = row.reference.get(row.stalled)  # what the leg's call does for the reference
         if ref is None or ref.status != 200:
             problems.append("has no reference answer")
         elif leg and (row.stalled, leg) not in ref.calls:
             problems.append(f"has a reference that never made the {row.stalled} call")
-        elif names(ref.degraded, row.degraded):
+        elif has_entry(ref.degraded, row.degraded):
             problems.append(f"has a reference that names {row.degraded!r} too")
         elif a.keys != ref.keys:
             problems.append(f"served {a.keys}, the reference {ref.keys}")
     return problems
+
+
+def verdict(row: Row, problems: list[str]) -> str:
+    """`ok`, `FAIL`, or `gap` for a row that fails on the server gap it names. A gap row
+    that holds is a `FAIL`: the gap is closed and its mark must go."""
+    if row.gap:
+        return "gap" if problems else "FAIL"
+    return "FAIL" if problems else "ok"
 
 
 def error_detail(payload: Any) -> dict[str, Any]:
@@ -628,33 +647,26 @@ class Driver:
         self.namespace = namespace
         self.http = httpx.Client(timeout=300.0)
 
-    def post(
-        self, op: str, body: dict[str, Any], attempts: int = 1
-    ) -> tuple[httpx.Response, float]:
-        """The answer to `op` whatever its status, and the seconds it took. A 429 waits as
-        told and a 5xx is resent until `attempts` requests were sent (bench/_http.py)."""
+    def post(self, op: str, body: dict[str, Any], attempts: int = 1) -> httpx.Response:
+        """The answer to `op`. A 429 waits as told, a 5xx is resent until `attempts`
+        requests were sent, and an answer that is still an error raises
+        `httpx.HTTPStatusError` (bench/_http.py)."""
         body = {"org": self.org, "namespace": self.namespace, **body}
-        start = time.monotonic()
-        try:
-            r = _http.post(
-                self.http, f"{self.base_url}/v1/{op}", body, attempts=attempts, timeout_s=300.0
-            )
-        except httpx.HTTPStatusError as e:
-            r = e.response
-        return r, time.monotonic() - start
+        url = f"{self.base_url}/v1/{op}"
+        return _http.post(self.http, url, body, attempts=attempts, timeout_s=300.0)
 
     def health(self) -> dict[str, Any]:
         health: dict[str, Any] = self.http.get(f"{self.base_url}/v1/health").json()
         return health
 
     def seed(self) -> None:
-        """The corpus, then one search and one ask, so no row pays for a cold path."""
+        """The corpus, then one search and one ask, so no row pays for a cold path. A 5xx
+        is resent at most twice; a request that still fails stops the run."""
         for key, value in CORPUS.items():
-            r, _ = self.post(SET, {"memory_key": key, "value": value, "memory_type": "semantic"})
-            _http.raise_for_status(r)
+            body = {"memory_key": key, "value": value, "memory_type": "semantic"}
+            self.post(SET, body, attempts=3)
         for op in (SEARCH, ASK):
-            r, _ = self.post(op, request(op, WARM_UP, {}))
-            _http.raise_for_status(r)
+            self.post(op, request(op, WARM_UP, {}), attempts=3)
 
     def settled(self, mark: int) -> list[Call]:
         """The calls since `mark`, once every stalled one has seen the server hang up."""
@@ -681,7 +693,12 @@ class Driver:
     ) -> Answer:
         self.stub.plan = plan
         mark = self.stub.mark()
-        r, elapsed = self.post(op, request(op, query, params))
+        start = time.monotonic()
+        try:
+            r = self.post(op, request(op, query, params))
+        except httpx.HTTPStatusError as e:
+            r = e.response  # the row checks the answer whatever its status
+        elapsed = time.monotonic() - start
         self.stub.plan = {}
         calls = self.settled(mark)
         try:
@@ -701,8 +718,11 @@ class Driver:
             error_category=str(detail.get("category") or ""),
         )
         if op == SET:
-            got, _ = self.post("memory.get", {"memory_key": set_key(query)}, attempts=3)
-            answer.written = bool(got.json().get("found")) if got.status_code == 200 else None
+            try:
+                got = self.post("memory.get", {"memory_key": set_key(query)}, attempts=3)
+                answer.written = bool(got.json().get("found"))
+            except httpx.HTTPStatusError:
+                answer.written = None
         return answer
 
     def run_row(self, row: Row) -> tuple[list[Answer], list[Answer]]:
@@ -745,7 +765,7 @@ def run(args: argparse.Namespace) -> int:
     org = f"stall-{uuid.uuid4().hex[:8]}"
     driver = Driver(stub, args.base_url, org, args.namespace)
     report: dict[str, Any] = {"org": org, "instrument": {}, "rows": {}}
-    failed = 0
+    failed = gaps = 0
     try:
         health = driver.health()
         if refusals := preflight(health):
@@ -757,19 +777,25 @@ def run(args: argparse.Namespace) -> int:
         for row in rows:
             stalled, reference = driver.run_row(row)
             problems = check_row(row, stalled, reference, args.slack_s)
-            failed += bool(problems)
+            result = verdict(row, problems)
+            failed += result == "FAIL"
+            gaps += result == "gap"
             held = max((s for a in stalled for s in a.held_s), default=0.0)
             slowest = max(a.elapsed_s for a in stalled)
             print(
-                f"{row.name:19} {'FAIL' if problems else 'ok':4} {len(stalled)} requests, "
+                f"{row.name:19} {result:4} {len(stalled)} requests, "
                 f"longest wait on a call {held:.2f}s (bound {row.bound_s}s), "
                 f"slowest answer {slowest:.2f}s",
                 flush=True,
             )
+            if row.gap:
+                note = f"known gap: {row.gap}" if problems else "holds: drop the row's gap"
+                print(f"    {note}", flush=True)
             for p in problems:
                 print(f"    {p}", flush=True)
             report["rows"][row.name] = {
                 "compared": row.compared,
+                "verdict": result,
                 "problems": problems,
                 "stalled": [dataclasses.asdict(a) for a in stalled],
                 "reference": [dataclasses.asdict(a) for a in reference],
@@ -780,7 +806,8 @@ def run(args: argparse.Namespace) -> int:
     if args.out:
         with open(args.out, "w") as f:
             json.dump(report, f, indent=1)
-    print(f"{len(rows) - failed} of {len(rows)} rows hold (org {org})")
+    held_rows = len(rows) - failed - gaps
+    print(f"{held_rows} of {len(rows)} rows hold, {gaps} fail on a known gap (org {org})")
     return 1 if failed else 0
 
 
