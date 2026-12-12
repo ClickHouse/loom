@@ -195,7 +195,8 @@ _LATER_CHECKPOINTS = (
 # Every erasure the copy holds unfinished, whatever its age, and whether the live ledger
 # holds its request: `_ledger_notes` fills `{live}` with `LIVE_LEDGER`.
 _COPY_UNFINISHED = (
-    "SELECT toString(id) AS erasure_id, org, scope_type, status, ({live}) AS live "
+    "SELECT toString(id) AS erasure_id, org, scope_type, status, failure_reason, "
+    "({live}) AS live "
     "FROM loom.erasure_requests FINAL WHERE status != 'completed'"
 )
 # Whether an earlier apply of the record completed an erasure in the copy, its request
@@ -212,7 +213,6 @@ _COPY_GRANTS = (
     "SELECT org, namespace, subject, granted_at, revoked_at FROM loom.namespace_grants FINAL "
     "WHERE (org, namespace, subject) IN {keys:Array(Tuple(String, String, String))}"
 )
-_IDENTITY = ("org", "namespace", "agent", "user_id", "session_id")
 _GRANTEE = ("org", "namespace", "subject")
 _GROUP = (
     "org",
@@ -294,13 +294,14 @@ def _add_restore_carry_parser(sub: Any) -> None:
 def _refused_under_postgres() -> bool:
     from server.core import pg
 
-    if pg.enabled():
-        print(
-            "loom restore-carry: refused: under the Postgres authority `loom reconcile` runs "
-            "the removals again after a restore",
-            file=sys.stderr,
-        )
-    return pg.enabled()
+    if not pg.enabled():
+        return False
+    print(
+        "loom restore-carry: refused: under the Postgres authority `loom reconcile` runs "
+        "the removals again after a restore",
+        file=sys.stderr,
+    )
+    return True
 
 
 def _cmd_export(args: argparse.Namespace) -> int:
@@ -448,15 +449,18 @@ async def _unhashed(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]:
     from server.memory.store.refusals import held_refusals
     from server.memory.store.sql import SERVED_VALUE
 
-    def key(r: dict[str, Any]) -> tuple[str, ...]:
-        digest = _value_sha(r.pop("served"))
+    def key(r: dict[str, Any], served: str) -> tuple[str, ...]:
+        digest = _value_sha(served)
         return ("identity", str(r["namespace"]), str(r["user_id"]), "value", "0", digest)
 
     sql = _UNHASHED.format(served=SERVED_VALUE)
     after: tuple[str | int, ...] = ("", "", "", "", "", 0)
     while True:
         params = {"org": org, "after": after, "page": _UNHASHED_PAGE}
-        page = [(key(r), r) for r in await ch.query_all(sql, params=params)]
+        page = []
+        for r in await ch.query_all(sql, params=params):
+            served = r.pop("served")  # the value leaves the row: the record holds none
+            page.append((key(r, served), r))
         held = await held_refusals(ch, org, [k for k, _ in page]) if page else set()
         for k, r in page:
             if k in held:
@@ -853,7 +857,7 @@ async def _ledger_notes(path: Path, run: _Apply) -> int:
             print(
                 f"  the copy holds erasure {row['erasure_id']} ({row['org']} "
                 f"{row['scope_type']}, {row['status']}), which the record does not carry: "
-                f"a carried delete in its scope fails while it runs; {_to_finish(row)}"
+                f"{_to_finish(row)}"
             )
     later = 0
     for part in chunks(sorted(carried)):
@@ -878,18 +882,24 @@ async def _ledger_notes(path: Path, run: _Apply) -> int:
 
 
 def _to_finish(row: dict[str, Any]) -> str:
-    """What finishes an unfinished erasure of the copy that the record does not carry."""
+    """What an unfinished erasure of the copy that the record does not carry holds up, and
+    what finishes it. An abandoned one fences no write: the refusal check leaves it out."""
+    from server.erasure.domain.failure_reason import ABANDONED_REASON_PREFIX
+
+    resume = f"`loom erasure-re-verify --resume --id {row['erasure_id']}`"
+    if row["status"] == "failed" and str(row["failure_reason"]).startswith(ABANDONED_REASON_PREFIX):
+        if not row["live"]:
+            return "abandoned, and no command runs it again"
+        return f"abandoned: {resume} runs it again"
+    fenced = "a carried delete in its scope fails while it runs; "
     if not row["live"]:
-        return (
+        return fenced + (
             "no command runs it again, and the ledger's TTL drops it 90 days after its "
             "request: run the apply again then"
         )
     if row["status"] == "failed":
-        return (
-            f"run it with `loom erasure-re-verify --resume --id {row['erasure_id']}` until "
-            "it completes, then run the apply again"
-        )
-    return (
+        return fenced + f"run it with {resume} until it completes, then run the apply again"
+    return fenced + (
         "start the deployment on an address no client is configured for until the "
         "recovery worker completes it, stop it, and run the apply again"
     )
@@ -960,17 +970,11 @@ async def _no_read(run: _Apply, entries: list[dict[str, Any]]) -> list[Any]:
     return [None] * len(entries)
 
 
-def _identity_key(e: dict[str, Any]) -> tuple[str, str, str, str, str, str]:
-    """The entry's key under its identity, as `loom.memory` sorts it."""
-    org, namespace, agent, user_id, session_id = (str(e[c]) for c in _IDENTITY)
-    return org, namespace, agent, user_id, session_id, str(e["memory_key"])
-
-
 async def _heads(run: _Apply, entries: list[dict[str, Any]]) -> list[Any]:
     """The copy's head of each entry's key, tombstoned ones included, or None."""
     import server.memory.store as memory_repo
 
-    keys = [_identity_key(e) for e in entries]
+    keys = [memory_repo.identity_key(e) for e in entries]
     heads = await memory_repo.memory_rows_by_identity_keys(
         keys, ch=run.ch, sequential=True, include_tombstoned=True
     )
@@ -985,9 +989,10 @@ async def _memory_delete(run: _Apply, e: dict[str, Any], head: Any) -> str:
     from server.memory.api.models_crud import MemoryDeleteInput
     from server.memory.domain import lock
     from server.memory.domain.expire_reasons import SWEEP_REASON_PREFIX
+    from server.memory.store.rows import IDENTITY_COLUMNS, identity_key
 
-    key = _identity_key(e)
-    who = {c: str(e[c]) for c in _IDENTITY}
+    key = identity_key(e)
+    who = {c: str(e[c]) for c in IDENTITY_COLUMNS[:5]}
     if head is None:
         return "skipped: the copy does not hold the key"
     if head.tombstoned_at is not None or key in run.tombstoned:
@@ -1063,41 +1068,16 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
     leaves the live head."""
     import server.memory.store as memory_repo
     from server.memory.app.curation import redact_version
-    from server.memory.domain.redaction_lineage import is_content_hash
 
     org, memory_id, version = str(e["org"]), str(e["memory_id"]), int(e["version"])
-    # A redaction scrubs the copies of its version's text on the key in the same call,
-    # under its time, up to the live head: a dry run lists one of them an earlier entry
-    # would run as scrubbed, which the apply reads again below.
-    call = (org, memory_id, str(e["at"]), str(e["sha"]))
     if held is None:
         return "skipped: the copy does not hold the version"
     redacted = held["redacted_at"] is not None
     # Marked since this run began: by an earlier entry's call, in an earlier batch.
     if run.apply and redacted and as_aware_utc(held["redacted_at"]) > run.began:
         return await _scrubbed_with_earlier(e)
-    # A version the copy holds scrubbed by a redaction that may have stopped before its
-    # derived rows (one that ended after the backup started, by the store's audit row or
-    # else by its time, or an earlier apply's that failed) is scrubbed again, as a retry
-    # of `memory.redact` is, until an apply's ends.
-    ended = datetime.fromisoformat(e["ended_at"] or e["at"])
-    again = (
-        redacted
-        and not held["done"]
-        and (ended >= run.since or as_aware_utc(held["redacted_at"]) > run.exported)
-    )
-    # A copy holds the text by a real hash (a placeholder is every text's), and one
-    # scrubbed again is reached by its own call. A dry run lists a copy under a placeholder
-    # and a profile version a redaction of another memory marks as it would issue them:
-    # the apply finds them marked and writes their rows.
-    copied = (
-        not run.apply
-        and not held["head"]
-        and not again
-        and is_content_hash(str(e["sha"]))
-        and call in run.redactions
-    )
-    if (redacted and not again) or copied:
+    again = _scrub_again(run, e, held)
+    if not again and (redacted or (not run.apply and _listed_as_copy(run, e, held))):
         return "skipped: redacted in the copy"
     keeps = bool(e["head_keeps"]) or bool(
         e["head_value"] and held.get("head_value") == e["head_value"]
@@ -1105,7 +1085,7 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
     if held["head"] and keeps:
         return "skipped: the copy's head, whose text the store's head still serves"
     if not run.apply:
-        run.redactions.add(call)
+        run.redactions.add(_call(e))
         return WOULD
     # Read again: a redaction an earlier entry ran scrubbed its copies on the key too.
     target = await memory_repo.find_history_target(org, memory_id, version, ch=run.ch)
@@ -1128,6 +1108,32 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
         return "failed: the version is the copy's head since it was read; run again"
     await _redacted(e)
     return ISSUED
+
+
+def _scrub_again(run: _Apply, e: dict[str, Any], held: dict[str, Any]) -> bool:
+    """Whether a version the copy holds marked is scrubbed again, as a retry of
+    `memory.redact` is: its redaction may have stopped before its derived rows (it ended
+    after the backup started, by the store's audit row or else by its time, or an earlier
+    apply's call failed), and no apply's has ended it."""
+    if held["redacted_at"] is None or held["done"]:
+        return False
+    ended = datetime.fromisoformat(e["ended_at"] or e["at"])
+    return ended >= run.since or as_aware_utc(held["redacted_at"]) > run.exported
+
+
+def _call(e: dict[str, Any]) -> tuple[str, str, str, str]:
+    """A redaction call, as the copies on its key it scrubs under its time share it."""
+    return (str(e["org"]), str(e["memory_id"]), str(e["at"]), str(e["sha"]))
+
+
+def _listed_as_copy(run: _Apply, e: dict[str, Any], held: dict[str, Any]) -> bool:
+    """For the dry run: a copy, below the live head, of an earlier entry's version whose
+    call would scrub it, told by a real hash (a placeholder is every text's). A copy under
+    a placeholder, and a profile version a redaction of another memory marks, are listed
+    as issued: the apply finds them marked and writes their rows."""
+    from server.memory.domain.redaction_lineage import is_content_hash
+
+    return not held["head"] and is_content_hash(str(e["sha"])) and _call(e) in run.redactions
 
 
 async def _scrubbed_with_earlier(e: dict[str, Any]) -> str:

@@ -403,7 +403,7 @@ class _Copy:
             return 0
 
         def unfinished(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-            row = {"status": "in_progress", "live": 1}
+            row = {"status": "in_progress", "failure_reason": "", "live": 1}
             return [{"erasure_id": r["id"], **row, **r} for r in self.open]
 
         async def find_history_target(org: str, memory_id: str, version: int, **_: Any) -> Any:
@@ -966,6 +966,35 @@ def test_an_erasure_the_copy_holds_unfinished_and_the_record_lacks_is_named(
     out = capsys.readouterr().out
     assert "the copy holds erasure e-open (o namespace, in_progress), which the record" in out
     assert f"erasure {carried['id']} (o user_id, in_progress)" not in out
+
+
+@pytest.mark.parametrize(
+    ("row", "named"),
+    [
+        ({"status": "failed"}, "fails while it runs; run it with `loom erasure-re-verify"),
+        ({"live": 0}, "fails while it runs; no command runs it again, and the ledger's TTL"),
+        # The refusal check leaves an abandoned one out: it fences no write.
+        (
+            {"status": "failed", "failure_reason": "max_attempts (5): verify.residue"},
+            "does not carry: abandoned: `loom erasure-re-verify --resume --id e-open` runs it",
+        ),
+        (
+            {"status": "failed", "failure_reason": "max_attempts (5)", "live": 0},
+            "does not carry: abandoned, and no command runs it again\n",
+        ),
+    ],
+)
+def test_an_unfinished_erasure_of_the_copy_is_named_with_what_finishes_it(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    row: dict[str, Any],
+    named: str,
+) -> None:
+    copy = _Copy(monkeypatch, _copy())
+    copy.open = [{"id": "e-open", "org": "o", "scope_type": "namespace"} | row]
+    assert _run(_record(tmp_path, _refusal(AFTER)), apply=False, ch=copy.ch) == 0
+    assert named in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(
