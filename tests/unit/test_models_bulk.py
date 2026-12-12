@@ -1,9 +1,8 @@
-"""The capture review fields of memory.set_from_messages: `proposed` holds one session's
-facts for their writer's review, and `expire_offered_before` may come alone."""
+"""The capture review field of memory.set_from_messages: `proposed` holds one session's
+facts for their writer's review."""
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -16,8 +15,6 @@ from server.memory.api.models_bulk import (
     _BulkSetResult,
     refused_facts,
 )
-
-_OFFERED = datetime(2026, 1, 5, tzinfo=UTC)
 
 
 def _capture(**fields: Any) -> MemorySetFromMessagesInput:
@@ -38,23 +35,13 @@ def test_proposed_needs_session() -> None:
     assert _capture(proposed=True, session_id="s1").proposed
 
 
-def test_expire_alone_accepted() -> None:
-    """Fails when the expiry instant needs `proposed`: a client that turned review off
-    while memories still wait sends it alone, and its capture is served."""
-    capture = _capture(expire_offered_before=_OFFERED)
-    assert (capture.proposed, capture.expire_offered_before) == (False, _OFFERED)
-
-
-@pytest.mark.parametrize(
-    "fields",
-    [{"proposed": True, "session_id": "s1"}, {"expire_offered_before": _OFFERED}],
-    ids=["proposed", "expire_offered_before"],
-)
-def test_neither_field_with_a_typed_record(fields: dict[str, Any]) -> None:
+def test_proposed_not_with_a_typed_record() -> None:
     """Fails when a typed record, which writes one row outside the extraction pipeline,
     takes a field it would silently ignore."""
-    with pytest.raises(ValidationError, match="do not apply to record_schema"):
-        _capture(record_schema={"city": "string"}, memory_key="home", **fields)
+    with pytest.raises(ValidationError, match="does not apply to record_schema"):
+        _capture(
+            record_schema={"city": "string"}, memory_key="home", proposed=True, session_id="s1"
+        )
 
 
 def test_a_text_dropped_before_is_a_refusal() -> None:

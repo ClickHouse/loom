@@ -185,6 +185,11 @@ async def test_raw_turn_chunks_name_no_waiting_parent(monkeypatch: pytest.Monkey
     )
     await handler._project_extraction(request, [{"role": "user", "content": _KEPT}], state, [])
     assert parents == [["served"]]
+    # A repeat folded into a waiting capture wrote no row: its result is not in `proposed`.
+    parents.clear()
+    state = WorkflowState(propose=True, written=[{"memory_key": "deploy_day", "version": 0}])
+    await handler._project_extraction(request, [{"role": "user", "content": _KEPT}], state, [])
+    assert parents == [[]]
 
 
 # Each case is one identity's versions, oldest first: (status, reason, actor, tombstoned).

@@ -1291,8 +1291,10 @@ async def _adopt(
     """Adopt each stored undecided memory a user's decision decided (`_adopt_one`).
     `pairs` holds one fact per row (`_route_decides` settled the others at the verifier
     step). Returns every fact it did not adopt, which the caller writes as a new fact
-    instead: a user's decision is never skipped."""
-    if not pairs or await _review_rule_holds(state):
+    instead: a user's decision is never skipped. A capture held for its writer's review
+    (`proposed`) adopts nothing, so each decision is written as a waiting fact: an
+    adoption would serve the decision as a new version of the stored row."""
+    if not pairs or state.propose or await _review_rule_holds(state):
         return [f for f, _ in pairs]  # no adoption: each decision is written as a new fact
     mine = await _writer_actors(state)
     unadopted: list[dict[str, Any]] = []

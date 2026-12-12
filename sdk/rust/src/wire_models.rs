@@ -57393,12 +57393,6 @@ pub struct MemorySetFromMessagesInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_nullable"
-    )]
-    pub expire_offered_before: Option<Option<String>>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub pipeline_steps: Option<Vec<std::collections::HashMap<String, Value>>>,
@@ -57440,7 +57434,6 @@ impl MemorySetFromMessagesInput {
             coverage_sweep: None,
             agent_learnings: None,
             proposed: None,
-            expire_offered_before: None,
             pipeline_steps: None,
             valid_at: None,
             defer: None,
@@ -57565,14 +57558,6 @@ impl MemorySetFromMessagesInput {
     }
     pub fn proposed(mut self, proposed: bool) -> Self {
         self.proposed = Some(proposed);
-        self
-    }
-    pub fn expire_offered_before(mut self, expire_offered_before: impl Into<String>) -> Self {
-        self.expire_offered_before = Some(Some(expire_offered_before.into()));
-        self
-    }
-    pub fn expire_offered_before_null(mut self) -> Self {
-        self.expire_offered_before = Some(None);
         self
     }
     pub fn pipeline_steps(

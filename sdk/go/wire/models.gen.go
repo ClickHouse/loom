@@ -11634,7 +11634,6 @@ type MemorySetFromMessagesInput struct {
 	CoverageSweep          Optional[bool]                       `json:"coverage_sweep,omitempty"`
 	AgentLearnings         Optional[bool]                       `json:"agent_learnings,omitempty"`
 	Proposed               *bool                                `json:"proposed,omitempty"`
-	ExpireOfferedBefore    Optional[string]                     `json:"expire_offered_before,omitempty"`
 	PipelineSteps          *[]map[string]json.RawMessage        `json:"pipeline_steps,omitempty"`
 	ValidAt                Optional[string]                     `json:"valid_at,omitempty"`
 	Defer                  *bool                                `json:"defer,omitempty"`

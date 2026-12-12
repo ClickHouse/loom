@@ -217,7 +217,9 @@ as does a fact that only inherited a listing and cannot adopt.
 The decision is written as a new fact instead when the row was deleted, decided, pinned,
 attested or locked since the verifier read it, when the namespace's
 [review rule](./writing.md#the-review-rule) covers the capture's writer (or the rule
-cannot be read), and when the revision is refused or fails before its version is in. The
+cannot be read), when the capture is
+[held for its writer's review](#held-for-the-writers-review), and when the revision is
+refused or fails before its version is in. The
 revision is refused as a pipeline's is ([conflicts](conflicts-and-refusal.md)): next to
 another memory that would make it a duplicate, a merge, a refinement or a conflict, or
 with a pinned contradiction. Beside a peer that only the conflict resolver would judge, it
@@ -943,6 +945,8 @@ as before.
 
 - **A fact over a key that holds an accepted fact** is not written and is listed in
   `refused[]` with the verdict `review_required`, as under the review rule.
+- **A decision on a stored undecided memory** adopts nothing: it is written as a waiting
+  fact, so the stored memory is not revised before its writer keeps the decision.
 - **A text its writer dropped in review before** is not proposed again: it is listed in
   `refused[]` with the verdict `rejected_before`, and `loom.memory_drops` counts it under
   the stage `capture_review`. The newest row of the text decides: one reopened or kept

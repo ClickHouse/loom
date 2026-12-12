@@ -488,8 +488,12 @@ async def _project_extraction(
     # A raw-turn chunk names only a served memory as its parent: a chunk hit folds onto
     # its parent's key, which must not reach a reader for a memory still waiting for
     # review. The chunk itself is written: raw turns are searchable whatever was kept.
+    # Under `proposed` every row written waits, and a result that wrote no row (an exact
+    # repeat folded into a waiting capture) may name a waiting one, so none is a parent.
     waiting = set(state.proposed)
-    served_memory_keys = [k for k in written_memory_keys if k not in waiting]
+    served_memory_keys = (
+        [] if state.propose else [k for k in written_memory_keys if k not in waiting]
+    )
 
     async def _project_evidence_links() -> int:
         try:
@@ -609,18 +613,13 @@ async def _without_capture_review(
     """The request as capture review applies to it, and the fields it dropped. Capture
     review holds a session's facts for their writer's review only in a namespace that is
     the caller's own (`capture_review.own`, read for the bound token): elsewhere
-    `proposed` and `expire_offered_before` are dropped, so the capture is served as
-    before and a deferred replay does not carry them either."""
+    `proposed` is dropped, so the capture is served as before and a deferred replay does
+    not carry it either."""
     from server.memory.app import capture_review
 
-    sent: list[str] = []
-    if input.proposed:
-        sent.append("proposed")
-    if input.expire_offered_before is not None:
-        sent.append("expire_offered_before")
-    if not sent or await capture_review.own(input.org, input.namespace):
+    if not input.proposed or await capture_review.own(input.org, input.namespace):
         return input, []
-    return input.model_copy(update={"proposed": False, "expire_offered_before": None}), sent
+    return input.model_copy(update={"proposed": False}), ["proposed"]
 
 
 async def _set_from_messages(
@@ -722,7 +721,6 @@ async def _set_from_messages(
         rule_agent=rule_agent,
         agent_learnings=learnings_on,
         propose=input.proposed,
-        expire_before=input.expire_offered_before,
         **_extract_request_pins(input),
     )
     try:

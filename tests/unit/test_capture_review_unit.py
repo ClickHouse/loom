@@ -5,7 +5,6 @@ its writer dropped before (`capture_review.rejected_before`)."""
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -178,17 +177,14 @@ def _capture_request(**fields: Any) -> Any:
     return MemorySetFromMessagesInput(**{**body, **fields})
 
 
-_OFFERED = datetime(2026, 1, 5, tzinfo=UTC)
-
-
 @pytest.mark.usefixtures("no_blacklisted_values")
 @pytest.mark.parametrize("own", [True, False], ids=["own", "shared"])
 async def test_capture_review_is_settled_when_the_request_arrives(
     monkeypatch: pytest.MonkeyPatch, own: bool
 ) -> None:
-    """Fails when a deferred capture keeps `proposed` and `expire_offered_before` in a
-    namespace that is not the caller's own, or loses them in one that is, or when a
-    dropped field is not named in `ignored_args`."""
+    """Fails when a deferred capture keeps `proposed` in a namespace that is not the
+    caller's own, or loses it in one that is, or when the dropped field is not named in
+    `ignored_args`."""
     from server.memory.app import extraction_queue
     from server.memory.app.extract import handler
 
@@ -202,13 +198,11 @@ async def test_capture_review_is_settled_when_the_request_arrives(
     own_namespace(monkeypatch, own)
     with acting_as(principal("writer", subject="sa:agent")):
         out = await handler.handle_memory_set_from_messages(
-            _capture_request(defer=True, proposed=True, expire_offered_before=_OFFERED)
+            _capture_request(defer=True, proposed=True)
         )
     (stored,) = queued
-    assert (stored.proposed, stored.expire_offered_before) == (
-        (True, _OFFERED) if own else (False, None)
-    )
-    assert out.ignored_args == ([] if own else ["proposed", "expire_offered_before"])
+    assert stored.proposed is own
+    assert out.ignored_args == ([] if own else ["proposed"])
 
 
 async def test_a_capture_without_review_reads_no_ownership(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -230,7 +224,7 @@ async def test_a_capture_without_review_reads_no_ownership(monkeypatch: pytest.M
     monkeypatch.setattr(capture_review, "own", no_read)
     monkeypatch.setattr(handler, "_set_from_messages", extract)
     await handler.handle_memory_set_from_messages(_capture_request(), rule_agent="")
-    replay = _capture_request(proposed=True, expire_offered_before=_OFFERED)
+    replay = _capture_request(proposed=True)
     out = await handler.handle_memory_set_from_messages(replay, rule_agent="", replayed=True)
     assert [s.proposed for s in seen] == [False, True]
     assert out.ignored_args == []

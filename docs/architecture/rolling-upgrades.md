@@ -267,10 +267,9 @@ full stop covers it.
     repository's list of attached documents answered there also shows the documents
     made from the repository's Markdown files. Nothing is stored, so a rollback leaves
     nothing behind.
-    `memory.set_from_messages`'s `proposed` and `expire_offered_before` do not hold on an
-    N-1 replica, which names them in `ignored_args` and serves the capture's facts as
-    before; an N-1 worker that replays a request N queued with them ignores both and
-    serves its facts too. `memory.proposals`'s `mine` is named there as well, and its
+    `memory.set_from_messages`'s `proposed` does not hold on an N-1 replica, which names
+    it in `ignored_args` and serves the capture's facts as before; an N-1 worker that
+    replays a request N queued with it ignores the field and serves its facts too. `memory.proposals`'s `mine` is named there as well, and its
     answer lists every proposal the caller may list. N-1 lists and counts the session
     memories N holds for their writer's review to every caller that may list the
     namespace's proposals, and serves none of them. N-1 refuses a `memory.proposal_decide`

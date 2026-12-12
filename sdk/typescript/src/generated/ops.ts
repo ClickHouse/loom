@@ -11060,7 +11060,6 @@ export interface MemorySetFromMessagesInput {
   coverage_sweep?: boolean | null;
   agent_learnings?: boolean | null;
   proposed?: boolean;
-  expire_offered_before?: string | null;
   pipeline_steps?: Array<Record<string, unknown>>;
   valid_at?: string | null;
   defer?: boolean;
