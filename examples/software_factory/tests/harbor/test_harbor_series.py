@@ -2022,7 +2022,8 @@ class Prepare(TestCase):
             controller.call("namespace.register", {"namespace": "n"}, "t", pause=pauses.append)
         self.assertEqual(calls, ["namespace.register"])  # a write is never repeated
 
-    def test_prepare_refuses_prompt_the_recorder_drops(self):
+    def prepare(self, first_line, controller_for):
+        """`prepare` over a staged demo study, with the image builds stubbed."""
         write_profile(self.root, "demo")
         study_plan = self.root / "study-protocol.json"
         study_plan.write_text(
@@ -2041,14 +2042,9 @@ class Prepare(TestCase):
         for task in TASKS:
             folder = self.root / "staged" / task / "no-loom"
             folder.mkdir(parents=True)
-            first = "<issue>" if task == TASKS[2] else "Fix the blueprint name check."
-            (folder / "instruction.md").write_text(first + "\nDetails.\n")
+            (folder / "instruction.md").write_text(first_line(task) + "\nDetails.\n")
             task_dirs[task] = {"no-loom": str(folder)}
-        (self.root / "out").mkdir()
-
-        def no_preflight(protocol):
-            raise AssertionError("the capture preflight ran")
-
+        (self.root / "out").mkdir(mode=0o700)
         image = {"image": "sha256:" + "p" * 64, "node_version": "v20.11.1"}
         with mock.patch.multiple(
             corrections,
@@ -2057,21 +2053,42 @@ class Prepare(TestCase):
             gold_added=mock.Mock(return_value={}),
             build_plugin_image=mock.Mock(return_value=image),
             stage_tasks=mock.Mock(return_value=task_dirs),
+            capture_preflight=mock.Mock(return_value={"replayed": True}),
         ):
-            with self.assertRaises(corrections.Refused) as caught:
-                corrections.prepare(
-                    study_plan,
-                    self.root / "out/corrections",
-                    launch={
-                        "evaluation": "demo",
-                        "output_root": str(self.root / "out"),
-                        "repeats": 1,
-                        "max_spend_usd": "300",
-                    },
-                    source_root=self.root,
-                    controller_for=no_preflight,
-                    build_owned_image=None,
-                )
+            return corrections.prepare(
+                study_plan,
+                self.root / "out/corrections",
+                launch={
+                    "evaluation": "demo",
+                    "output_root": str(self.root / "out"),
+                    "repeats": 1,
+                    "max_spend_usd": "300",
+                },
+                source_root=self.root,
+                controller_for=controller_for,
+                build_owned_image=None,
+            )
+
+    def test_prepare_leaves_study_folder_readable_to_the_launching_user(self):
+        # The controller runs as root, and the host launcher reads
+        # corrections/qualified-conventions.json before a relaunch.
+        umask = os.umask(0o077)
+        try:
+            path = self.prepare(lambda task: "Fix it.", lambda protocol: None)
+        finally:
+            os.umask(umask)
+        self.assertTrue(path.is_file())
+        self.assertEqual(path.parent.stat().st_mode & 0o777, 0o755)
+
+    def test_prepare_refuses_prompt_the_recorder_drops(self):
+        def no_preflight(protocol):
+            raise AssertionError("the capture preflight ran")
+
+        with self.assertRaises(corrections.Refused) as caught:
+            self.prepare(
+                lambda task: "<issue>" if task == TASKS[2] else "Fix the blueprint name check.",
+                no_preflight,
+            )
         self.assertEqual(
             str(caught.exception),
             f"prepare: task {TASKS[2]}: the conversation recorder drops a prompt that starts "

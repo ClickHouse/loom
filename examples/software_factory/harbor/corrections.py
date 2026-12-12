@@ -1583,7 +1583,10 @@ def prepare(
     study_plan = read(study_protocol)
     check_models(source_root, Path(launch["output_root"]), SOLVER_MODEL)
     check_base_order(study_plan, task_ids)
-    output.mkdir(mode=0o700)
+    output.mkdir()
+    # The controller runs as root; the host launcher reads this folder on a relaunch.
+    # The launch root above it is the launching user's and 0o700.
+    output.chmod(0o755)
     run_id = uuid.uuid4().hex
     protocol = {
         "study": "corrections",
