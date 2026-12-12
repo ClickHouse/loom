@@ -641,17 +641,19 @@ row with `restore_carry: true` for what it issues: one `memory.delete` row for e
 it tombstones, a clear's and a version delete's included, one `blacklist.sweep` row for
 each namespace a pattern's sweep reached once each of its tombstones stands, and the row
 of `memory.redact`, `blacklist.add`, `erasure.request` or `grants.revoke` for each of
-those. A later apply of the file trusts a tombstone by its row. Its deletes and
-redactions announce no webhook event: receivers heard of each when the store made it. A
-completed erasure run again announces `memory.erased` under its first event id, which a
-receiver drops as a repeat. A version an
-earlier entry's redaction marked, a copy on its key or a profile version built from its
-memory, gets its own `memory.redact` row too. It prints one line per entry from twice
-the write limit before the point, and one for each earlier entry it issues or that fails,
-with a count of the rest; a pattern is named by its id, never its text. It exits 1 when
-one failed, after running the rest; run again, it issues only what the copy still lacks.
-The erasure's receipt, from `erasure.status` of the same id, is then a census of the
-restored copy.
+those. A later apply of the file trusts a tombstone by its row written since. A failed
+write of the rows derived from a deleted value (its vectors, chunks, run ledger,
+decision record or summaries), which `memory.delete` logs and passes, fails the entry,
+and the next run finishes it. Its deletes and redactions announce no webhook event:
+receivers heard of each when the store made it. A completed erasure run again announces
+`memory.erased` under its first event id, which a receiver drops as a repeat. A version
+an earlier entry's redaction marked, a copy on its key or a profile version built from
+its memory, gets its own `memory.redact` row too. It prints one line per entry from
+twice the write limit before the point, and one for each earlier entry it issues or that
+fails, with a count of the rest; a pattern is named by its id, never its text. It exits
+1 when one failed, after running the rest; run again, it issues only what the copy still
+lacks. The erasure's receipt, from `erasure.status` of the same id, is then a census of
+the restored copy.
 
 The file does not carry knowledge document deletes, `loom.shared` rows, blacklist
 removals, copy rules and webhooks removed since, token revocations, signing keys or bots,

@@ -850,43 +850,18 @@ async def handle_memory_delete(input: MemoryDeleteInput) -> MemoryDeleteOutput:
         return MemoryDeleteOutput(tombstoned=False, found=False, version=next_version())
     _lock.assert_unlocked(existing, "delete", op="memory.delete")
     assert_own_row(existing, op="memory.delete")
-    return await tombstone_head(existing, refuse_value=True)
-
-
-async def tombstone_head(
-    existing: Any,
-    *,
-    refuse_value: bool,
-    expire_reason: str = "",
-    trace: str = "",
-    announce: bool = True,
-    strict: bool = False,
-) -> MemoryDeleteOutput:
-    """Tombstone `existing`, a key's live head, above its version, then retire what was
-    derived from it and announce the tombstone. `refuse_value` also records the refusal of
-    its value (`memory.delete`). `loom restore-carry` writes the refusal it carries, a
-    blacklist sweep's marker as `expire_reason` on a swept row's tombstone and its own
-    `trace`, announces nothing (receivers heard of the delete it carries), and retires
-    `strict`ly (`_retire_derived`)."""
     # The version is drawn here, right before the insert: the vector retire skips rows at
     # or above it, so the later it is drawn the fewer late vector writes it leaves live.
     version = version_over(existing)
-    await _write_tombstone_row(
-        existing,
-        version=version,
-        trace=trace,
-        refuse_value=refuse_value,
-        expire_reason=expire_reason,
-    )
+    await _write_tombstone_row(existing, version=version, refuse_value=True)
     try:
         tombstoned, downgraded = await _retire_derived(
-            existing, version=version, op="memory.delete", strict=strict
+            existing, version=version, op="memory.delete"
         )
     finally:
         # The tombstone is in: a retry finds no live row and returns found=False, so the
         # event is recorded whatever fails while retiring what was derived from it.
-        change = memory_change(existing, version)
-        if announce and await webhooks.announce([("memory.tombstoned", change)]):
+        if await webhooks.announce([("memory.tombstoned", memory_change(existing, version))]):
             note_budget_shape("webhook")
     return MemoryDeleteOutput(
         tombstoned=True,
@@ -894,6 +869,18 @@ async def tombstone_head(
         dependents_tombstoned=tombstoned,
         dependents_downgraded=downgraded,
     )
+
+
+async def carry_tombstone(existing: Any, *, expire_reason: str, trace: str) -> int:
+    """`loom restore-carry`'s tombstone of `existing`, a restored copy's head older than a
+    delete it carries: with the apply's `trace`, and a sweep's marker as `expire_reason`
+    for a sweep's, what was derived from it retired strictly, and no announcement:
+    receivers heard of the delete when it was made. The refusal is the apply's to write.
+    Returns the tombstone's version."""
+    version = version_over(existing)
+    await _write_tombstone_row(existing, version=version, trace=trace, expire_reason=expire_reason)
+    await _retire_derived(existing, version=version, op="memory.delete", strict=True)
+    return version
 
 
 async def retire_tombstoned(tombstone: Any) -> None:
@@ -1530,7 +1517,7 @@ async def _retire_derived(
             version=version,
             ch=ch,
         )
-    except Exception as e:  # the memory row tombstone already landed; mirror is best-effort
+    except Exception as e:  # the memory row tombstone already landed; best effort unless strict
         if strict:
             raise
         log.warning("memory_embeddings tombstone write failed (non-fatal): %s", error_summary(e))
@@ -1541,9 +1528,12 @@ async def _retire_derived(
         from server.memory.app import set_chunks as _set_chunks
 
         # memory.delete_version removes one version: a newer value's chunks stay.
-        await _set_chunks.tombstone_row_chunks_fail_open(
-            existing, ch=ch, only_its_own=only_its_chunks, strict=strict
+        retire_chunks = (
+            _set_chunks.tombstone_row_chunks
+            if strict
+            else _set_chunks.tombstone_row_chunks_fail_open
         )
+        await retire_chunks(existing, ch=ch, only_its_own=only_its_chunks)
         if only_its_chunks:
             await _restore_newer_chunks(existing, tombstone=version)
 
@@ -1592,6 +1582,7 @@ async def _retire_derived(
             existing.namespace,
             existing.memory_key,
             ch=ch,
+            strict=strict,
         )
     except Exception as e:  # the tombstone stands
         if strict:

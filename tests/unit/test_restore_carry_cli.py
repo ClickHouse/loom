@@ -431,8 +431,7 @@ class _Copy:
 
         erased = SimpleNamespace(status="completed", residue_count=0, failure_reason="")
         monkeypatch.setattr(memory_repo, "memory_rows_by_identity_keys", heads)
-        tombstoned = SimpleNamespace(version=99)
-        monkeypatch.setattr(handlers, "tombstone_head", issuer("memory.delete", tombstoned))
+        monkeypatch.setattr(handlers, "carry_tombstone", issuer("memory.delete", 99))
         ch.on("(scope_kind, scope_value, agent, user_id, session_id, kind", held_fingerprints)
         monkeypatch.setattr(refusals, "insert_clickhouse", issuer("refusals", at=1))
         monkeypatch.setattr(blacklist, "add", issuer("blacklist.add", blacklist_add))
@@ -958,17 +957,18 @@ def test_a_carried_sweep_tombstone_keeps_the_sweeps_marker(
     copy.heads = {"k1": _head(1)}
     calls: list[dict[str, Any]] = []
 
-    async def tombstone_head(head: Any, **kwargs: Any) -> Any:
+    async def carry_tombstone(head: Any, **kwargs: Any) -> int:
         calls.append(kwargs)
-        return SimpleNamespace(version=11)
+        return 11
 
-    monkeypatch.setattr(handlers, "tombstone_head", tombstone_head)
+    monkeypatch.setattr(handlers, "carry_tombstone", carry_tombstone)
     copy.heads["k2"] = _head(1)
     swept = [_delete(AFTER, k) | {"swept": "blacklist.sweep:p-1"} for k in ("k1", "k2")]
     assert _run(_record(tmp_path, *swept), apply=True, ch=copy.ch) == 0
-    # The apply's own trace on each, and no announcement: receivers heard of the sweep.
-    marked = {"trace": f"restore-carry:{_iso(NOW)}", "announce": False, "strict": True}
-    assert calls == [{"refuse_value": False, "expire_reason": "blacklist.sweep:p-1"} | marked] * 2
+    # The apply's own trace on each (`carry_tombstone` announces nothing and retires
+    # strictly).
+    marked = {"expire_reason": "blacklist.sweep:p-1", "trace": f"restore-carry:{_iso(NOW)}"}
+    assert calls == [marked] * 2
     # The audit row of the op the tombstones came from, once: the sweep, naming its pattern.
     ((op, audit),) = copy.audits
     assert op == "blacklist.sweep" and audit["subject"]["pattern_id"] == "p-1"
@@ -994,7 +994,7 @@ def test_no_caller_writes_the_apply_trace_and_no_later_version_carries_it() -> N
 def _carry_log(rows: list[dict[str, str]]) -> RecordingCH:
     """A copy whose audit rows that say an apply of the record finished a carry, a key's
     delete or a sweep's pattern in a namespace, are `rows` as they stand at each read."""
-    blank = dict.fromkeys(restore_carry._CARRIED_KEY, "")
+    blank: dict[str, Any] = dict.fromkeys(restore_carry._CARRIED_KEY, "") | {"last": NOW}
     return _copy(
         RecordingCH().on("'blacklist.sweep')", lambda sql, params: [blank | r for r in rows])
     )
@@ -1029,12 +1029,19 @@ def test_a_tombstone_an_earlier_apply_stopped_after_is_finished_and_then_trusted
     ((op, audit),) = copy.audits
     assert op == "memory.delete" and audit["subject"]["memory_key"] == "k1"
     assert audit["subject"]["restore_carry"] is True
-    # Its row is in: the next apply trusts it.
+    # A row from before the tombstone, an earlier apply's that the restore left in the
+    # audit log, vouches for none of it.
     done = {"event_type": "memory.delete", "namespace": "n", "agent": "a", "user_id": "u1"}
-    carried.append(done | {"session_id": "-", "memory_key": "k1"})
+    carried.append(done | {"session_id": "-", "memory_key": "k1", "last": BEFORE})
     retired.clear()
     assert _run(path, apply=True, ch=copy.ch) == 0
-    assert not retired and len(copy.audits) == 1
+    assert retired == [tombstone] and len(copy.audits) == 2
+    capsys.readouterr()
+    # Its row is in: the next apply trusts it.
+    carried[0]["last"] = NOW
+    retired.clear()
+    assert _run(path, apply=True, ch=copy.ch) == 0
+    assert not retired and len(copy.audits) == 2
     assert ": skipped: deleted in the copy" in capsys.readouterr().out
 
 
@@ -1066,18 +1073,18 @@ def test_a_sweep_is_audited_once_every_tombstone_of_it_this_run_wrote_stands(
     copy = _Copy(monkeypatch, _carry_log(carried))
     written: list[str] = []
 
-    async def tombstone_head(head: Any, **kwargs: Any) -> Any:
+    async def carry_tombstone(head: Any, **kwargs: Any) -> int:
         written.append(head.key)
         if head.key == "k2":
             raise RuntimeError("stopped after the tombstone")
-        return SimpleNamespace(version=11)
+        return 11
 
     retired: list[str] = []
 
     async def retire_tombstoned(tombstone: Any) -> None:
         retired.append(tombstone.key)
 
-    monkeypatch.setattr(handlers, "tombstone_head", tombstone_head)
+    monkeypatch.setattr(handlers, "carry_tombstone", carry_tombstone)
     monkeypatch.setattr(handlers, "retire_tombstoned", retire_tombstoned)
     copy.heads = {k: SimpleNamespace(**vars(_head(1)), key=k) for k in ("k1", "k2")}
     swept = [_delete(AFTER, k) | {"swept": "blacklist.sweep:p-1"} for k in ("k1", "k2")]
@@ -1643,15 +1650,19 @@ def test_a_dry_run_of_more_than_one_batch_remembers_what_it_would_tombstone(
     assert f"m-k0 v20 at {_iso(AFTER)}: skipped: deleted in the copy" in out
 
 
-def test_a_tombstone_that_fails_is_not_remembered(
+def test_a_later_entry_of_a_key_whose_carry_failed_fails_too(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """The batch's read of the key's head may be stale once its tombstone landed: the
+    next run reads the copy again."""
     copy = _Copy(monkeypatch, _copy())
     copy.heads = {"k1": _head(1)}
     copy.fail = {"memory.delete"}
     path = _record(tmp_path, _delete(AFTER, "k1", 10), _delete(AFTER, "k1", 20))
     assert _run(path, apply=True, ch=copy.ch) == 1
-    assert capsys.readouterr().out.count(": failed: RuntimeError") == 2
+    out = capsys.readouterr().out
+    assert out.count(": failed: RuntimeError") == 1
+    assert "v20 at " + _iso(AFTER) + ": failed: an earlier entry of the key failed" in out
 
 
 @pytest.mark.parametrize(

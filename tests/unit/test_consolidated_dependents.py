@@ -251,6 +251,27 @@ async def test_a_failed_batch_counts_none_and_the_other_batch_still_runs(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("fails", ["insert", "vector copy"])
+async def test_a_strict_judge_raises_a_failed_write(
+    monkeypatch: pytest.MonkeyPatch, fails: str
+) -> None:
+    """`loom restore-carry` fails the entry of a delete whose summaries were not written,
+    and its next run finishes it."""
+    summary = _head("m1", "s:x", ["k1", "k2"])
+    ch = _CH()
+    ch.all_answers.extend([_scan(summary), [{"memory_key": "k2"}]])
+    _wire(monkeypatch, summary)
+
+    async def _refused(*a: Any, **kw: Any) -> None:
+        raise RuntimeError(f"ClickHouse refused the {fails}")
+
+    target = "insert_versions_over_heads" if fails == "insert" else "reemit_embedding_rows_for_keys"
+    monkeypatch.setattr(lifecycle, target, _refused)
+    with pytest.raises(RuntimeError, match=f"refused the {fails}"):
+        await memory_repo.downgrade_consolidated_dependents("o", "ns", "k1", ch=ch, strict=True)
+
+
+@pytest.mark.asyncio
 async def test_a_failed_vector_copy_still_counts_the_rows_committed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

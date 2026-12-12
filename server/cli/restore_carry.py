@@ -203,20 +203,23 @@ _REDACTED_BY_APPLY = (
     "JSONExtractUInt(subject, 'version')) IN {pairs:Array(Tuple(UUID, UInt64))} "
     "GROUP BY mid, version"
 )
-# Which of the carries asked for an apply of the record finished in the copy since the
+# When an apply of the record last finished each carry asked for in the copy since the
 # export: it writes a delete's row once its tombstone and the rows derived from the value
 # are retired, and a sweep's once every tombstone of the sweep it wrote or finished is
-# (`_carried`, `_sweeps_audited`).
+# (`_carried`, `_sweeps_audited`). A row from before a tombstone vouches for none of it:
+# a copy whose audit log the restore left holds an earlier apply's rows of the record.
 _CARRIED_BY_APPLY = (
-    "SELECT DISTINCT event_type, namespace, JSONExtractString(subject, 'agent') AS agent, "
+    "SELECT event_type, namespace, JSONExtractString(subject, 'agent') AS agent, "
     "JSONExtractString(subject, 'user_id') AS user_id, "
     "JSONExtractString(subject, 'session_id') AS session_id, "
     "JSONExtractString(subject, 'memory_key') AS memory_key, "
-    "JSONExtractString(subject, 'pattern_id') AS pattern_id FROM loom.audit_log "
+    "JSONExtractString(subject, 'pattern_id') AS pattern_id, max(ts) AS last "
+    "FROM loom.audit_log "
     "WHERE org = {org:String} AND event_type IN ('memory.delete', 'blacklist.sweep') "
     "AND ts >= {exported:DateTime64(3)} AND JSONExtractBool(subject, 'restore_carry') "
     "AND (event_type, namespace, agent, user_id, session_id, memory_key, pattern_id) IN "
-    "{keys:Array(Tuple(String, String, String, String, String, String, String))}"
+    "{keys:Array(Tuple(String, String, String, String, String, String, String))} "
+    "GROUP BY event_type, namespace, agent, user_id, session_id, memory_key, pattern_id"
 )
 _CARRIED_KEY = (
     "event_type",
@@ -1000,6 +1003,8 @@ class _Apply:
     # The keys the delete step tombstoned (or, in a dry run, would), and the refusal
     # fingerprints the refusal step wrote (or would): (org, `_FINGERPRINT_KEY`).
     tombstoned: set[tuple[str, ...]] = field(default_factory=set)
+    # The keys an entry of which failed in this run's delete step.
+    failed_keys: set[tuple[str, ...]] = field(default_factory=set)
     fingerprints: set[tuple[str, tuple[str, ...]]] = field(default_factory=set)
 
 
@@ -1045,8 +1050,9 @@ async def _no_read(run: _Apply, entries: list[dict[str, Any]]) -> list[Any]:
 
 async def _heads(run: _Apply, entries: list[dict[str, Any]]) -> list[Any]:
     """The copy's head of each entry's key, tombstoned ones included, or None, and whether
-    an apply of the record finished the entry's carry (`_CARRIED_BY_APPLY`), read for each
-    entry whose head is an earlier apply's tombstone of it (`_finishes`)."""
+    an apply of the record finished the entry's carry since the head's tombstone
+    (`_CARRIED_BY_APPLY`), read for each entry whose head is an earlier apply's tombstone
+    of it (`_finishes`)."""
     import server.memory.store as memory_repo
     from server.core.repo_base import query_all_sliced
 
@@ -1056,13 +1062,23 @@ async def _heads(run: _Apply, entries: list[dict[str, Any]]) -> list[Any]:
     )
     heads = [by_key.get(k) for k in keys]
     finishes = [e for e, h in zip(entries, heads, strict=True) if _finishes(run, e, h)]
-    carried: set[tuple[str, ...]] = set()
+    carried: dict[tuple[str, ...], datetime] = {}
     for org, part in _by_org(finishes):
         asked = sorted({_carry_key(e)[1:] for e in part})
         params = {"org": org, "exported": to_naive_utc(run.exported), "keys": asked}
         for r in await query_all_sliced(run.ch, _CARRIED_BY_APPLY, params, "keys"):
-            carried.add((org, *(str(r[c]) for c in _CARRIED_KEY)))
-    return [(h, _carry_key(e) in carried) for e, h in zip(entries, heads, strict=True)]
+            carried[(org, *(str(r[c]) for c in _CARRIED_KEY))] = as_aware_utc(r["last"])
+    return [
+        (h, h is not None and _finished(carried.get(_carry_key(e)), h))
+        for e, h in zip(entries, heads, strict=True)
+    ]
+
+
+def _finished(last: datetime | None, head: Any) -> bool:
+    """Whether the row an apply last wrote for a carry, at `last`, came after `head`'s
+    tombstone, stamped to the second."""
+    tombstoned = as_aware_utc(head.tombstoned_at) if head.tombstoned_at is not None else None
+    return last is not None and tombstoned is not None and last >= tombstoned
 
 
 def _sweep(e: dict[str, Any]) -> tuple[str, str, str] | None:
@@ -1109,6 +1125,8 @@ async def _memory_delete(run: _Apply, e: dict[str, Any], held: Any) -> str:
     head, carried = held
     if head is None:
         return "skipped: the copy does not hold the key"
+    if identity_key(e) in run.failed_keys:  # its head may have moved since the batch's read
+        return "failed: an earlier entry of the key failed; run again"
     if identity_key(e) in run.tombstoned:
         return "skipped: deleted in the copy"
     if head.tombstoned_at is not None:
@@ -1136,14 +1154,7 @@ async def _carried(run: _Apply, e: dict[str, Any], head: Any, *, finish: bool) -
     if finish:
         await handlers.retire_tombstoned(head)
     else:
-        await handlers.tombstone_head(
-            head,
-            refuse_value=False,
-            expire_reason=str(e["swept"]),
-            trace=run.trace,
-            announce=False,
-            strict=True,
-        )
+        await handlers.carry_tombstone(head, expire_reason=str(e["swept"]), trace=run.trace)
     run.tombstoned.add(identity_key(e))
     if (sweep := _sweep(e)) is not None:
         run.sweeps.add(sweep)
@@ -1155,9 +1166,13 @@ async def _carried(run: _Apply, e: dict[str, Any], head: Any, *, finish: bool) -
     return f"{ISSUED}: finished an earlier apply's tombstone" if finish else ISSUED
 
 
-def _sweep_failed(run: _Apply, e: dict[str, Any]) -> None:
-    """A sweep an entry of which failed, its batch's read included, gets no row this run:
-    the row would say each of its tombstones finished."""
+def _delete_failed(run: _Apply, e: dict[str, Any]) -> None:
+    """An entry that failed, its batch's read included: a later entry of its key fails
+    too, and its sweep gets no row this run, which would say each of its tombstones
+    finished."""
+    from server.memory.store.rows import identity_key
+
+    run.failed_keys.add(identity_key(e))
     if (sweep := _sweep(e)) is not None:
         run.failed_sweeps.add(sweep)
 
@@ -1524,7 +1539,7 @@ class _Step:
 # A redaction after them: it scrubs a version the copy may still serve as its head.
 _STEPS: tuple[_Step, ...] = (
     _Step("erasure", _no_read, _erasure),
-    _Step("memory_delete", _heads, _memory_delete, _sweep_failed, _sweeps_audited),
+    _Step("memory_delete", _heads, _memory_delete, _delete_failed, _sweeps_audited),
     _Step("redaction", _versions, _redaction),
     _Step("refusal", _held_fingerprints, _refusal_rows),
     _Step("blacklist", _held_patterns, _blacklist),

@@ -768,7 +768,7 @@ def _sources(tags: Sequence[Any] | None) -> frozenset[str]:
 
 
 async def downgrade_consolidated_dependents(
-    org: str, namespace: str, source_key: str, *, ch: _CHClient | None = None
+    org: str, namespace: str, source_key: str, *, ch: _CHClient | None = None, strict: bool = False
 ) -> tuple[int, int]:
     """A source memory was deleted. Every live summary built from it either
     goes with it (none of its sources survive) or is downgraded to
@@ -778,13 +778,15 @@ async def downgrade_consolidated_dependents(
     judged: a copy since (a lock, a touch) is written over, above it; a summary rebuilt
     from other sources is left. Under Postgres a batch whose head moved since its read (a
     delete of another of its sources, judging it at once) is read and judged again.
-    Returns (tombstoned, downgraded), the rows written. Best effort; the caller never
-    fails on it."""
+    Returns (tombstoned, downgraded), the rows written. Best effort, a failed write logged,
+    unless `strict` (`loom restore-carry`, whose next run finishes the delete): it raises."""
     ch = ch or _default_client()
     written: set[IdentityKey] = set()
     tombstoned = downgraded = 0
     for _ in range(settings.pg_admission_rounds):
-        gone, flagged, moved = await _judge_dependents(org, namespace, source_key, written, ch=ch)
+        gone, flagged, moved = await _judge_dependents(
+            org, namespace, source_key, written, ch=ch, strict=strict
+        )
         written |= gone | flagged
         tombstoned, downgraded = tombstoned + len(gone), downgraded + len(flagged)
         if not moved:
@@ -795,7 +797,13 @@ async def downgrade_consolidated_dependents(
 
 
 async def _judge_dependents(
-    org: str, namespace: str, source_key: str, done: set[IdentityKey], *, ch: _CHClient
+    org: str,
+    namespace: str,
+    source_key: str,
+    done: set[IdentityKey],
+    *,
+    ch: _CHClient,
+    strict: bool = False,
 ) -> tuple[set[IdentityKey], set[IdentityKey], bool]:
     """One round of `downgrade_consolidated_dependents` over the summaries not `done`:
     the keys tombstoned, the keys downgraded, and whether a moved head refused a batch.
@@ -819,6 +827,7 @@ async def _judge_dependents(
         lambda row: {"tombstoned_at": now, "invalid_at": now},
         skip=rebuilt,
         ch=ch,
+        strict=strict,
     )
     flagged, moved_too = await _write_dependents(
         stale,
@@ -828,6 +837,7 @@ async def _judge_dependents(
         },
         skip=rebuilt,
         ch=ch,
+        strict=strict,
     )
     return gone, flagged, moved or moved_too
 
@@ -838,6 +848,7 @@ async def _write_dependents(
     *,
     skip: Callable[[MemoryRow], bool],
     ch: _CHClient,
+    strict: bool = False,
 ) -> tuple[set[IdentityKey], bool]:
     """Write `change` over each summary's head, read by its key, and onto its vectors at
     the same version, under Postgres within the commit's lease (none for a redacted head,
@@ -845,8 +856,8 @@ async def _write_dependents(
     downgrade copies only those of its head's own hash (none for a head written before
     hashes), so neither carries text a redaction of another version may be purging.
     Under Postgres an embedded downgrade owes its search document until ClickHouse holds
-    it, else the delivery worker builds it. Best effort: the keys written, and whether the
-    batch was refused because a head moved since its read (Postgres)."""
+    it, else the delivery worker builds it. Best effort unless `strict`: the keys written,
+    and whether the batch was refused because a head moved since its read (Postgres)."""
     if not keys:
         return set(), False
     written: set[IdentityKey] = set()
@@ -902,7 +913,9 @@ async def _write_dependents(
             )
     except pg_memory.AdmissionContendedError:
         return set(), True
-    except Exception as e:  # noqa: BLE001 — a source's delete never fails on its summaries
+    except Exception as e:  # a source's delete never fails on its summaries, unless strict
+        if strict:
+            raise
         if not committed:
             _log.warning("summaries of a deleted source not written: %s", error_summary(e))
             return set(), False

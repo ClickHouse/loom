@@ -682,16 +682,15 @@ async def test_a_finished_delete_version_is_announced_with_its_tombstone(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("announce", [True, False])
-async def test_a_head_tombstone_is_announced_unless_it_carries_one_receivers_heard_of(
-    monkeypatch: pytest.MonkeyPatch, announced: list[Any], announce: bool
+async def test_a_carried_tombstone_is_traced_retired_strictly_and_never_announced(
+    monkeypatch: pytest.MonkeyPatch, announced: list[Any]
 ) -> None:
     """`loom restore-carry` writes a delete again in a restored copy without an event:
     the store announced it when it was made."""
     from server.memory.app import handlers
 
     written: list[dict[str, Any]] = []
-    retired: list[int] = []
+    retired: list[tuple[int, bool]] = []
 
     async def write(existing: Any, **kwargs: Any) -> None:
         written.append(kwargs)
@@ -702,15 +701,12 @@ async def test_a_head_tombstone_is_announced_unless_it_carries_one_receivers_hea
 
     monkeypatch.setattr(handlers, "_write_tombstone_row", write)
     monkeypatch.setattr(handlers, "_retire_derived", retire)
-    row = _memory_row("k")
-    out = await handlers.tombstone_head(row, refuse_value=False, trace="t", announce=announce)
+    version = await handlers.carry_tombstone(_memory_row("k"), expire_reason="", trace="t")
     (kwargs,) = written
-    assert kwargs["trace"] == "t" and kwargs["version"] == out.version
-    assert _events(announced) == ({("memory.tombstoned", "k")} if announce else set())
-    # Finishing a tombstone retires at its own version, strictly, and announces nothing.
-    announced.clear()
-    await handlers.retire_tombstoned(_memory_row("k", version=out.version))
-    assert retired == [(out.version, False), (out.version, True)] and announced == []
+    assert kwargs == {"version": version, "trace": "t", "expire_reason": ""}
+    # Finishing a tombstone retires at its own version, strictly, too.
+    await handlers.retire_tombstoned(_memory_row("k", version=version))
+    assert retired == [(version, True), (version, True)] and announced == []
 
 
 @pytest.mark.asyncio
