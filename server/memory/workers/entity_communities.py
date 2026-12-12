@@ -1,13 +1,14 @@
 """Entity-communities worker (default-off).
 
-Supervisor adapter around `server.memory.app.entity_communities`: one pass
+Supervisor adapter around `server.memory.app.entity_communities`: a walk
 recomputes the co-occurrence graph's communities for every selected
 namespace (the consolidation opt-ins plus the namespaces whose graph was
-walked recently) and writes them to
-loom.entity_communities. No LLM; the cost is the edge scan plus label
-propagation in Python, which runs in a worker thread (asyncio.to_thread) so
-the event loop stays free. An oversized namespace keeps its strongest
-`max_edges` pairs instead of stalling the pass. Enable with LOOM_ENTITY_COMMUNITIES_ENABLED=true.
+walked recently) and writes them to loom.entity_communities; a pass covers
+the walk from where the previous pass stopped, up to its time budget. No
+LLM; the cost is the edge scan plus label propagation in Python, which runs
+in a worker thread (asyncio.to_thread) so the event loop stays free. An
+oversized namespace keeps its strongest `max_edges` pairs instead of
+stalling the pass. Enable with LOOM_ENTITY_COMMUNITIES_ENABLED=true.
 """
 
 from __future__ import annotations

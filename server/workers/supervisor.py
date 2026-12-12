@@ -461,16 +461,18 @@ def next_interval_seconds(
     spec with a `behind_interval_seconds` waits that long. A pass with a noted failed
     leg on a worker whose interval is longer than `worker_partial_retry_s` retries
     after that long, doubled for each further failing pass in a row (`streak`), never
-    past the interval. Such a pass marked behind `despite_failures` waits the shorter
-    of that and the behind interval; a plain behind mark does not shorten it. Every
-    other pass waits the interval, so the poll follows the work instead of running
-    hundreds of empty passes an hour."""
+    past the interval, unless the pass called `pass_context.skip_partial_retry()`. Such a
+    pass marked behind `despite_failures` waits the shorter of that and the behind
+    interval; a plain behind mark does not shorten it. Every other pass waits the
+    interval, so the poll follows the work instead of running hundreds of empty passes
+    an hour."""
     idle = spec.idle_interval_seconds
     if idle is not None and idle > 0 and not partial and ctx is not None and ctx.idle:
         return float(idle)
     interval = float(spec.interval_seconds)
     wait = interval
-    if partial and interval > settings.worker_partial_retry_s:
+    retry_sooner = partial and not (ctx is not None and ctx.no_partial_retry)
+    if retry_sooner and interval > settings.worker_partial_retry_s:
         wait = min(interval, settings.worker_partial_retry_s * float(2 ** max(streak - 1, 0)))
     behind = spec.behind_interval_seconds
     if behind is not None and behind > 0 and ctx is not None and ctx.behind:

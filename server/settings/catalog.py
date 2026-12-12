@@ -3630,7 +3630,7 @@ class MemorySettings(BaseModel):
     # namespace, into loom.entity_communities (read by namespace.taxonomy and
     # graph-mode expansion). A CPU pass over every namespace's edges.
     entity_communities_enabled: bool = False
-    # Seconds between community partition passes.
+    # Seconds between walks of the namespaces: the wait after the pass that reaches the end.
     entity_communities_interval_seconds: int = 6 * 3600
     # Seconds between community passes while a walk of the namespaces is unfinished (a
     # pass stops at three quarters of its deadline), instead of

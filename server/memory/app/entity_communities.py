@@ -372,6 +372,11 @@ async def run_entity_communities(
     # The walk is done, so the next one starts at the first namespace. "[]" is a cursor
     # that names none: an empty one would keep the last pass's.
     pass_context.set_cursor("[]")
+    if len(walk) < len(pairs):
+        # A walk of several passes: a namespace that failed in this one waits for the next
+        # walk, as one that failed in an earlier pass does. A sooner retry would rerun the
+        # whole walk without backing off: its clean passes reset the failure streak.
+        pass_context.skip_partial_retry()
     return result
 
 

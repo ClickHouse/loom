@@ -4248,7 +4248,8 @@ settings:
   # A CPU pass over every namespace's edges. [restart]
   # entity_communities_enabled: false
 
-  # Seconds between community partition passes. [restart]
+  # Seconds between walks of the namespaces: the wait after the pass that reaches the
+  # end. [restart]
   # entity_communities_interval_seconds: 21600
 
   # Seconds between community passes while a walk of the namespaces is unfinished (a

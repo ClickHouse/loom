@@ -415,7 +415,11 @@ walked in the last `LOOM_ENTITY_COMMUNITIES_WALKED_DAYS` (14). It drops the high
 A pass takes the namespaces in (org, namespace) order, from after the last one the previous pass reached to the end, and
 the walk after that starts again at the first. A pass starts no namespace past three quarters of its deadline, and the
 next one follows `LOOM_ENTITY_COMMUNITIES_BEHIND_INTERVAL_SECONDS` (60) later instead of an interval later, so a walk
-longer than one pass still ends within about one interval.
+longer than one pass still ends within about one interval. A namespace that fails waits for the next walk, which a walk
+of one pass brings forward as any worker's partial pass does
+([`LOOM_WORKER_PARTIAL_RETRY_S`](../reference/workers.md#how-workers-run)). A longer walk does not: its clean passes
+reset the failure streak that retry backs off by, so a namespace that fails in every walk makes one partial pass a walk,
+never three failed passes in a row.
 
 ## Settings
 

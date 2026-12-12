@@ -25,6 +25,8 @@ from server.memory.app.entity_communities import (
     summarize_communities,
 )
 from server.workers import pass_context
+from server.workers import supervisor as sup
+from server.workers.registry import WorkerSpec
 from tests.unit.supervisor_fake import Passes
 from tests.unit.test_entity_communities_walked import _fused_graph
 
@@ -353,6 +355,44 @@ async def test_a_walk_longer_than_the_pass_budget_is_finished_by_passes_marked_b
     await passes.run(lambda: walk(second))
     assert second.written() == ["d", "e"]
     assert behind == [(True, True), (False, False)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fail_ns", ["b", "e"])
+async def test_a_namespace_that_fails_waits_for_the_next_walk_wherever_it_sorts(
+    monkeypatch, fail_ns: str
+) -> None:
+    """In a walk of several passes, a failed namespace waits an interval after the walk
+    ends, in the first pass as in the last. A sooner retry after the last pass would rerun
+    the whole walk at the same short wait every time, since the walk's clean passes reset
+    the failure streak it backs off by. A walk of one pass keeps the sooner retry."""
+    from server.settings import settings
+
+    clock = [0.0]
+    monkeypatch.setattr(ec, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+
+    async def _noop() -> None:
+        pass
+
+    spec = WorkerSpec("entity_communities", 6 * 3600, _noop, behind_interval_seconds=60)
+    waits: list[float] = []
+
+    async def walk(seconds: float | None) -> EntityCommunitiesResult:
+        ch = _SlowCH(clock, fail_ns=fail_ns, namespaces=_SELECTED, edges=_EDGES)
+        res = await run_entity_communities(EntityCommunitiesConfig(walked_days=0), ch, seconds)
+        ctx = pass_context.current()
+        assert ctx is not None
+        waits.append(sup.next_interval_seconds(spec, ctx, partial=bool(ctx.count)))
+        return res
+
+    passes = Passes("entity_communities")
+    # a, b and c in the first pass, d and e in the second
+    await passes.run(lambda: walk(90))
+    await passes.run(lambda: walk(90))
+    assert waits == [60.0, 6 * 3600.0]
+    waits.clear()
+    await Passes("entity_communities").run(lambda: walk(None))
+    assert waits == [settings.worker_partial_retry_s]
 
 
 @pytest.mark.asyncio

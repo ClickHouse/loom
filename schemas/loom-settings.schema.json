@@ -3017,7 +3017,7 @@
         "entity_communities_interval_seconds": {
           "default": 21600,
           "type": "integer",
-          "description": "Seconds between community partition passes."
+          "description": "Seconds between walks of the namespaces: the wait after the pass that reaches the end."
         },
         "entity_communities_max_edges": {
           "default": 200000,
