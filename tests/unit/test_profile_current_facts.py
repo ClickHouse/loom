@@ -13,8 +13,8 @@ def _decision(key: str, value: str, tags: str) -> str:
     """One active decision row of user u1; `tags` is an SQL array literal."""
     return (
         "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
-        "memory_type, value, content_sha256, version, tags) VALUES ('o', 'n', 'a', 'u1', '-', "
-        f"'{key}', 'decision', '{value}', '{'a' * 64}', 1, {tags})"
+        "memory_type, value, version, tags) VALUES ('o', 'n', 'a', 'u1', '-', "
+        f"'{key}', 'decision', '{value}', 1, {tags})"
     )
 
 

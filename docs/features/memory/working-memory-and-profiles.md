@@ -201,15 +201,15 @@ async with Agent(org="acme", namespace="support", agent="chat") as bot:
   changed confidence or date, and a change that moves a row into or out of the sources (it
   turns `high`, changes type, gains or loses an `about:other`, `attribute:`,
   `decision:proposed` or `forget` tag, expires or passes its `valid_to`) changes the
-  digest. A restatement or a
-  reinforcement does too, since it moves the fact to the newest place in what the model
-  reads: it costs one rebuild after the cooldown. So does a `memory.lock` or
-  `memory.unlock` of a source fact: it writes a new version with the same content, which
-  dates the fact at the lock and moves it to the newest place in what the model reads and
-  into the newest of the facts a build reads. Of two facts that disagree under different
-  keys, the one locked or unlocked last then reads as the most recent. A recall or a
-  backfill, which keeps the row's last change, does not. The digest covers every source,
-  while a build reads only the `LOOM_STRUCTURED_PROFILE_MEMORY_LIMIT` (100) most confident
+  digest. A restatement or a reinforcement does too, since it moves the fact to the
+  newest place in what the model reads: it costs one rebuild after the cooldown.
+  So does a `memory.lock` or `memory.unlock` of a source fact: it writes a new
+  version with the same content, which dates the fact at the lock and moves it
+  to the newest place in what the model reads and into the newest of the facts
+  a build reads. Of two facts that disagree under different keys, the one locked
+  or unlocked last then reads as the most recent. A recall or a backfill, which
+  keeps the row's last change, does not. The digest covers every source, while a
+  build reads only the `LOOM_STRUCTURED_PROFILE_MEMORY_LIMIT` (100) most confident
   and newest: for a user with more facts than that, a change to one outside that set still
   costs a model call that cannot change the answer. A schema change is rebuilt from the
   next pass on, at most `LOOM_STRUCTURED_PROFILE_MAX_USERS_PER_PASS` profiles a pass. A

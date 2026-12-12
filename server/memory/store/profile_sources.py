@@ -1,11 +1,11 @@
 """The memories a user's profile is built from, and whether a profile is behind them.
 
 Both profile builders read the same rows: the user's current facts, nothing
-superseded, rejected, proposed, a duplicate, past its stated end or TTL, nothing about
-someone else, no decision recorded as proposed (`decision:proposed`), no stored
-request to forget, and never a `high` row (readable by key only, never folded into a
-profile). The free-text fold also keeps to facts the extractor keyed on the user
-(`user_…`).
+superseded, rejected, in status `proposed` (not a fact yet), a duplicate, past its
+stated end or TTL, nothing about someone else, no decision recorded as proposed
+(`decision:proposed`), no stored request to forget, and never a `high` row (readable
+by key only, never folded into a profile). The free-text fold also keeps to facts the
+extractor keyed on the user (`user_…`).
 
 A structured profile carries its tags (`profile_tags`): the hash of the schema
 it was built under, the digest of the rows it was built from (`SOURCES_DIGEST`,
