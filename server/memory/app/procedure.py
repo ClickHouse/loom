@@ -469,9 +469,11 @@ async def _load_procedure_value(
         # A read for a key that holds no procedure is 404
         # RESOURCE_NOT_FOUND on the wire, never an INTERNAL_ERROR 500.
         raise NotFoundError(f"no procedure at memory_key {memory_key!r}")
-    # A part the answer does not name is the one the read asked for.
-    asked = {"agent": agent, "user_id": user_id, "session_id": session_id}
-    stored = {part: getattr(get_out, part, named) for part, named in asked.items()}
+    stored = {
+        "agent": get_out.agent,
+        "user_id": get_out.user_id,
+        "session_id": get_out.session_id,
+    }
     return value, get_out.content_sha256, stored
 
 
