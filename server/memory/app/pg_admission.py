@@ -215,8 +215,11 @@ def set_gap_check(
 ) -> Callable[[list[dict[str, Any]]], bool]:
     """For `memory.set`'s commit (`Admission.gap_check`): a gap clears when no row of it
     is one of the verdict's peers, and every row that could be one (it counts as a
-    peer, same type, another key) is out of reach on this process's copy."""
-    from server.memory.app.conflicts import could_be_peer
+    peer, same type, another key, not the key a move renames) is out of reach on this
+    process's copy."""
+    from server.memory.app.conflicts import _own_keys, could_be_peer
+
+    own = set(_own_keys(memory_key).values())
 
     def check(rows: list[dict[str, Any]]) -> bool:
         if any(str(r["memory_id"]) in peer_ids for r in rows):
@@ -225,7 +228,7 @@ def set_gap_check(
             r
             for r in rows
             if r["memory_type"] == memory_type
-            and r["memory_key"] != memory_key
+            and r["memory_key"] not in own
             and could_be_peer(r, user_id)
         ]
         return all(
@@ -263,12 +266,14 @@ async def absorb(
 ) -> tuple[dict[tuple[str, str], int], list[dict[str, Any]]] | None:
     """The generations and peer rows a `memory.set` verdict is reached again at: each
     key the gap committed replaces what `peers` held for it, and joins them when it is
-    a peer (same type, another key, within `max_distance` on ClickHouse's copy). None
-    when the write must read its peers anew: a policy change, a long gap, or a peer
-    dropped from a full list (a farther row may take its place)."""
-    from server.memory.app.conflicts import could_be_peer, trim_peers
+    a peer (same type, another key, not the key a move renames, within `max_distance`
+    on ClickHouse's copy). None when the write must read its peers anew: a policy
+    change, a long gap, or a peer dropped from a full list (a farther row may take its
+    place)."""
+    from server.memory.app.conflicts import _own_keys, could_be_peer, trim_peers
     from server.memory.store.conflict_candidates import PEER_LIMIT
 
+    own = set(_own_keys(memory_key).values())
     gap = await _gap(captured, moved, org, namespace)
     if gap is None:
         return None
@@ -287,7 +292,7 @@ async def absorb(
         r
         for r in newest.values()
         if r["memory_type"] == memory_type
-        and r["memory_key"] != memory_key
+        and r["memory_key"] not in own
         and could_be_peer(r, user_id)
     ]
     local = distances([_local_vector(r) for r in candidates], embedding)

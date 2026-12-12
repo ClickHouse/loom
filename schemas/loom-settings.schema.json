@@ -3222,7 +3222,7 @@
           "default": 3600,
           "minimum": 60,
           "type": "integer",
-          "description": "Seconds between sweeps of the graph relink worker, which links each fact a memory holds by its key's link alone to the memory's row (at least 60)."
+          "description": "Seconds between sweeps of the graph relink worker, which links each fact a memory holds by its key's link alone to the memory's row, and gives a row link written without its row's sort key that key (at least 60)."
         },
         "hsts_max_age_seconds": {
           "default": 31536000,

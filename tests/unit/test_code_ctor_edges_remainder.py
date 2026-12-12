@@ -555,7 +555,10 @@ def test_converter_binds_the_type_on_the_line_after_the_factory(tmp_path: Path) 
     far = by_fn["DB::useFarType"]
     assert [g[3:] for g in far if g[4] == 0.8] == [(23, 0.8)] * 3
     assert ("DB::useFarType", "DB::Widget::Widget", "(scip:d4f767463ce0a6b3)", 24, 1.0) in far
-    assert delta["stats"]["factory_ctor_edges"] == 13 and delta["features"] == ["ctor_calls"]
+    assert delta["stats"]["factory_ctor_edges"] == 13 and delta["features"] == [
+        "ctor_calls",
+        "full",
+    ]
 
 
 def test_span_rule_shapes() -> None:

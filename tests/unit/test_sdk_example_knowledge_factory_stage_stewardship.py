@@ -351,7 +351,12 @@ async def test_an_assign_by_the_curator_that_is_accepted_fails_the_stage(
 
 NO_STAGE = "argument --stage: the case two-source has no opt-in stage"
 REFUSED = [
-    ("", "", "argument --stage: not a stage of the case correction; valid: stewardship"),
+    (
+        "",
+        "",
+        "argument --stage: not a stage of the case correction; valid: stewardship, skill,"
+        " required-suite",
+    ),
     ("two-source", "", NO_STAGE),
     # A stage of another case is no stage of this one.
     ("two-source", STAGE, NO_STAGE),
@@ -408,7 +413,7 @@ async def test_help_lists_the_opt_in_stages_of_each_case(
         lines += "".join(f"    --stage {stage}: {text}\n" for stage, text, _ in case.opt_in)
         assert head + lines in listed, name
     assert (
-        listed.count("--stage ") == 1
+        listed.count("--stage ") == len(kf.CASES[kf.DEFAULT_CASE].opt_in)
         and (
             "    --stage stewardship: assign a steward to the corrected definition and record"
             " a dated review of its text\n"

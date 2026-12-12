@@ -3410,7 +3410,8 @@ class MemorySettings(BaseModel):
     usage_reconcile_slice_rows: Annotated[int, LIVE] = Field(default=100_000, ge=1)
 
     # Seconds between sweeps of the graph relink worker, which links each fact a memory
-    # holds by its key's link alone to the memory's row (at least 60).
+    # holds by its key's link alone to the memory's row, and gives a row link written
+    # without its row's sort key that key (at least 60).
     graph_relink_interval_s: int = Field(default=3600, ge=60)
 
     # Re-emit, with a tombstone, vector rows still live after their loom.memory

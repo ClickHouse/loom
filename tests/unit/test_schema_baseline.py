@@ -237,7 +237,9 @@ def test_the_journal_files() -> None:
         "188_namespace_review_policy.sql",
         "189_knowledge_suite_documents.sql",
         "190_stewardship_target_revision.sql",
-        "191_code_seed_publication_gate.sql",
+        "191_graph_link_row_key.sql",
+        "192_knowledge_report_search.sql",
+        "193_code_seed_publication_gate.sql",
     ]
 
 
