@@ -13,6 +13,8 @@ import unicodedata
 from collections.abc import Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
+from functools import cache
+from pathlib import Path
 
 _SPACE_RE = re.compile(r"\s+")
 _VOWELS = frozenset("aeiouy")
@@ -249,10 +251,13 @@ MAX_ENTITY_CHARS = 256  # not a setting: a wire bound of a triple's subject and 
 
 # Singularize the head noun so distinct-thing COUNTs don't split on
 # plural/singular surface forms ("data breach" vs "data breaches", "kit" vs
-# "kits" → off-by-one counts). Lightweight, dependency-free; only the LAST word
-# is touched (multi-word entities + proper-noun heads are rarely plural). A
+# "kits" → off-by-one counts). Only the LAST segment is touched. A
 # singular head is itself singular, so a second pass changes nothing. A head
 # without a vowel is an acronym (`https`, `dns`), never a plural.
+# The spelling rule below proposes a singular; the noun lexicon (`_lexicon`) keeps it
+# only when it is a common noun and the name does not end in a proper noun. So "kits" is
+# "kit", while "Texas", "Wales", "United States" and a word the lexicon does not know
+# ("Tomas", "Kubernetes", "Postgres") keep their "s".
 # Changing canonical_entity reshapes the whole graph plane, so re-ingest and
 # re-bench before relying on this.
 _SINGULAR_UNCHANGED = frozenset(
@@ -294,16 +299,17 @@ def _lead(text: str) -> str:
         i = article.end()
 
 
-def _settle(text: str) -> str:
+def _settle(text: str, *, lexicon: bool = True) -> str:
     """`text` without its trailing dots and spaces and with its last segment singular
     (`api responses` -> `api response`, `system.databases` -> `system.database`); a
-    segment ends at a space or `./_-:`, so `node.js` and `foo.rs` keep their suffix."""
+    segment ends at a space or `./_-:`, so `node.js` and `foo.rs` keep their suffix.
+    Without `lexicon`, the spelling rule alone decides (`tomas` -> `toma`)."""
     end = len(text)
     while end and text[end - 1] in " .":
         end -= 1
     start = max(map(lambda sep: text.rfind(sep, 0, end), _SEGMENT_ENDS)) + 1
     vowel = any(text[i] in _VOWELS for i in range(start, end))
-    cut = _singular_cut(text, start, end, vowel)
+    cut = (_singular_cut if lexicon else _suffix_cut)(text, start, end, vowel)
     if cut is None:
         return text[:end]
     end, suffix = cut
@@ -311,11 +317,64 @@ def _settle(text: str) -> str:
 
 
 _SEGMENT_ENDS = " ./_-:"
+_SEGMENT_ENDS_AS_SPACES = str.maketrans(dict.fromkeys(_SEGMENT_ENDS, " "))
+
+# The noun lexicon, generated from WordNet 3.0 by scripts/codegen/entity_lexicon.py. A
+# data file of the package, so the canonical form is the same on every host.
+LEXICON_FILE = Path(__file__).with_name("entity_lexicon.txt")
+
+
+@dataclass(frozen=True)
+class _Lexicon:
+    proper: frozenset[str]  # proper nouns ending in "s", in `entity_spelling`
+    common: frozenset[str]  # common nouns of one segment
+    proper_words: int  # the most words one proper noun has
+
+
+@cache
+def _lexicon() -> _Lexicon:
+    """The noun lexicon, read once."""
+    sections: dict[str, set[str]] = {"[proper]": set(), "[common]": set()}
+    names = sections["[proper]"]
+    for line in LEXICON_FILE.read_text(encoding="utf-8").splitlines():
+        if line.startswith("["):
+            names = sections[line]
+        elif line and not line.startswith("#"):
+            names.add(line)
+    proper = sections["[proper]"]
+    words = max((name.count(" ") + 1 for name in proper), default=1)
+    return _Lexicon(frozenset(proper), frozenset(sections["[common]"]), words)
+
+
+def _ends_in_proper_noun(text: str, s: int, e: int, lexicon: _Lexicon) -> bool:
+    """Whether `text[:e]`, its last segment `text[s:e]`, or one of its last words is a
+    proper noun (`texas`, `las vegas`, `the united states`). The words are read as
+    written and with every segment end as a space, so `united_states` is one too."""
+    if text[s:e] in lexicon.proper:
+        return True
+    for name in {text[:e], text[:e].translate(_SEGMENT_ENDS_AS_SPACES)}:
+        words = name.rsplit(" ", lexicon.proper_words)
+        if any(" ".join(words[i:]) in lexicon.proper for i in range(len(words))):
+            return True
+    return False
 
 
 def _singular_cut(text: str, s: int, e: int, has_vowel: bool) -> tuple[int, str] | None:
     """The singular of the word `text[s:e]` as (its new end, what follows it); None when
-    it is singular already."""
+    it is singular already, a proper noun ends the name, or the spelling rule's singular
+    is not a common noun (an unknown word keeps its "s")."""
+    cut = _suffix_cut(text, s, e, has_vowel)
+    if cut is None:
+        return None
+    lexicon = _lexicon()
+    if text[s : cut[0]] + cut[1] not in lexicon.common:
+        return None
+    return None if _ends_in_proper_noun(text, s, e, lexicon) else cut
+
+
+def _suffix_cut(text: str, s: int, e: int, has_vowel: bool) -> tuple[int, str] | None:
+    """The spelling rule's singular of the word `text[s:e]` as (its new end, what follows
+    it); None when its spelling is singular."""
     n = e - s
     if n <= 3 or not has_vowel or text.endswith("ss", s, e):
         return None
@@ -433,7 +492,9 @@ def fold_case(text: str) -> str:
     return unicodedata.normalize("NFC", _DOTTED_I_RE.sub("i", text))
 
 
-def _normalise(lowered: str) -> str:
+def _spelled(lowered: str) -> str:
+    """`lowered` folded to one spelling, without its leading articles: the canonical form
+    before its singular step."""
     # The possessive goes after lower() ("'S" is "'s" only then) and before the
     # fold's NFC: a mark after it ("x's" + "¨") then joins the letter before it.
     if _PLAIN_ASCII_ENTITY_RE.fullmatch(lowered):
@@ -443,7 +504,17 @@ def _normalise(lowered: str) -> str:
         text = unicodedata.normalize("NFKC", lowered).lower()
         text = fold_case(text.replace("'s", "").replace("’s", ""))
         text = _SPACE_RE.sub(" ", _PUNCT_RE.sub(_marks_kept, text))
-    text = _lead(text)
+    return _lead(text)
+
+
+def entity_spelling(raw: str) -> str:
+    """`raw` spelled as the canonical form spells a name before making it singular:
+    `The United States` is `united states`. The noun lexicon holds names in this form."""
+    return _spelled(str(raw or "").strip().lower()).rstrip(" .")
+
+
+def _normalise(lowered: str) -> str:
+    text = _spelled(lowered)
     text = text.rstrip(" .") if _CODE_FACET_NAME.match(text) else _settle(text)
     return SELF_SUBJECT if text in _FIRST_PERSON_FORMS else text
 
@@ -593,6 +664,45 @@ def identifier_mismatch(a: str, b: str) -> bool:
     if kind:
         return not _same_identifier(a, b, kind)
     return _DIGIT_RUN_RE.findall(a) != _DIGIT_RUN_RE.findall(b)
+
+
+def entity_spellings(raw: str) -> list[str]:
+    """The spellings a stored node can have for the name `raw`, canonical first: the form
+    every writer stores; `raw` lowered, which a `commit:` or `error:` concept facet row can
+    still hold; and the canonical form in the other number (`_other_number`). The last
+    finds a plural the noun lexicon keeps from its singular and back (`repos`, `repo`),
+    and a node that an older canonical form stored without its final "s" (`toma` for
+    `Tomas`). Empty for a name with no canonical form. Pure: a reader matches them all in
+    the statement it already sends."""
+    node = canonical_entity_text(raw)
+    if not node:
+        return []
+    lowered = str(raw or "").strip().lower()
+    return list(dict.fromkeys(s for s in (node, lowered, _other_number(node)) if s))
+
+
+def _other_number(node: str) -> str:
+    """The canonical form `node` in the other number, as the spelling rule alone pairs
+    them: its singular when the rule reads it as a plural (`repos` -> `repo`, `tomas` ->
+    `toma`); else `node` + "s" when a writer keeps that plural (the noun lexicon does not
+    know the word) and the rule reads it back as `node` (`repo` -> `repos`) or the last
+    segment is an abbreviation of two letters at most and no vowel (`pr` -> `prs`, `vm`
+    -> `vms`; not `io`, whose plural would read `ios`). A longer word without a vowel is
+    no plural, so `http` and `https` are not paired; `kits` is stored as `kit`, so `kit`
+    has no other number. An identifier (`identifier_kind`: a URL, a commit, an error name,
+    a version, a file path) has none either: it names one thing exactly, so
+    `src/app/utils` does not reach `src/app/util`. Empty when there is none."""
+    if identifier_kind(node):
+        return ""
+    singular = _settle(node, lexicon=False)
+    if singular != node:
+        return singular
+    plural = node + "s"
+    if node.endswith("s") or canonical_entity_text(plural) != plural:
+        return ""
+    segment = node[max(map(node.rfind, _SEGMENT_ENDS)) + 1 :]
+    abbreviation = len(segment) <= 2 and _VOWELS.isdisjoint(segment)
+    return plural if abbreviation or _settle(plural, lexicon=False) == node else ""
 
 
 def canonical_relation(

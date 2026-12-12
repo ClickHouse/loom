@@ -568,13 +568,13 @@ These catch a search that is fast and wrong, which HTTP metrics cannot see.
 
 ### Memory writes
 
-| Metric                                         | Type    | Meaning                                                                                               |
-| ---------------------------------------------- | ------- | ----------------------------------------------------------------------------------------------------- |
-| `loom.memory.writes`                           | counter | write outcomes: created, updated, merged, duplicate, conflicted, rejected, blacklisted, too_large, …  |
-| `loom.memory.drops`                            | counter | items the ingest pipeline dropped or truncated, by `stage` and `reason` (rows in `loom.memory_drops`) |
-| `loom.memory.attribute_tagged`                 | counter | rows labelled `attribute:<class>` at write time                                                       |
-| `loom.policy.decisions`                        | counter | history-policy gate decisions                                                                         |
-| `loom.procedure.runs`, `loom.procedure.evolve` | counter | procedure runs by outcome; `procedure.evolve` results                                                 |
+| Metric                                         | Type    | Meaning                                                                                                                                                                                                                                    |
+| ---------------------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `loom.memory.writes`                           | counter | write outcomes: created, updated, merged, duplicate, conflicted, rejected, blacklisted, too_large, …                                                                                                                                       |
+| `loom.memory.drops`                            | counter | items the ingest pipeline dropped or truncated, by `stage` and `reason` (rows in `loom.memory_drops`); at stage `instruction_file`, memories left out of an answer because the request's repository instruction file carries them (no row) |
+| `loom.memory.attribute_tagged`                 | counter | rows labelled `attribute:<class>` at write time                                                                                                                                                                                            |
+| `loom.policy.decisions`                        | counter | history-policy gate decisions                                                                                                                                                                                                              |
+| `loom.procedure.runs`, `loom.procedure.evolve` | counter | procedure runs by outcome; `procedure.evolve` results                                                                                                                                                                                      |
 
 `loom drops --namespace NS [--hours 24]` prints the drop counts by stage and reason. An
 extraction that fails outright is not a drop: `set_from_messages` answers 502
