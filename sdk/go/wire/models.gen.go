@@ -6357,6 +6357,7 @@ type InstructionsPlanInput struct {
 	MemoryIds          *[]string          `json:"memory_ids,omitempty"`
 	Limit              *int64             `json:"limit,omitempty"`
 	CountOnly          *bool              `json:"count_only,omitempty"`
+	OfferShownAt       *int64             `json:"offer_shown_at,omitempty"`
 	UserID             *string            `json:"user_id,omitempty"`
 }
 

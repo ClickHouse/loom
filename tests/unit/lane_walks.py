@@ -564,6 +564,7 @@ SAMPLES: dict[str, tuple[str, str, str]] = {
     "go": ("a.go", "package a\n", "go"),
     "java": ("A.java", "", "java"),
     "ruby": ("a.rb", "", "ruby"),
+    "csharp": ("a.cs", "", "csharp"),
     "vue": ("a.vue", "", "javascript"),
     "svelte": ("a.svelte", "", "javascript"),
     "astro": ("a.astro", "", "typescript"),

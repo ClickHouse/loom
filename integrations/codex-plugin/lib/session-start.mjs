@@ -14,7 +14,8 @@
 // LOOM_CONTEXT_RUNS=false leaves it out; LOOM_CONTEXT_RUNS_LIMIT bounds the rows.
 
 import { tokensOf } from "./attention.mjs";
-import { envNumber, envSwitch, hookClient, planeEnabled, promptRecallMode } from "./loom-client.mjs";
+import { hookClient } from "./hook-client.mjs";
+import { envNumber, envSwitch, planeEnabled, promptRecallMode } from "./loom-client.mjs";
 import { recalledDataBlock } from "./prompt-recall.mjs";
 import { indexStanding } from "./repo-scope.mjs";
 import { sessionRunId } from "./run-hook.mjs";

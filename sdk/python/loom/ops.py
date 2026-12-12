@@ -20454,6 +20454,7 @@ class MemoryInstructionsPlanInput(TypedDict, total=False):
     memory_ids: NotRequired[list[str]]
     limit: NotRequired[int]
     count_only: NotRequired[bool]
+    offer_shown_at: NotRequired[int]
     user_id: NotRequired[str]
 
 
@@ -20476,6 +20477,7 @@ class MemoryInstructionsPlanBody(TypedDict, total=False):
     memory_ids: NotRequired[list[str]]
     limit: NotRequired[int]
     count_only: NotRequired[bool]
+    offer_shown_at: NotRequired[int]
     user_id: NotRequired[str]
 
 

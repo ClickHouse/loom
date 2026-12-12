@@ -71,6 +71,10 @@ class InstructionsPlanInput(BaseModel):
     limit: int = Field(default=5, ge=1, le=20)
     # Only count the rules a plan would add (scanned.addable), with no edit.
     count_only: bool = False
+    # Epoch seconds of the session-start offer the plugin last printed for this
+    # repository; 0 for none, and from CI and MCP clients. The plan ignores it: the
+    # ledger keeps it, so a plan that followed an offer is one query.
+    offer_shown_at: int = Field(default=0, ge=0, le=4_294_967_295)
     # Identity-tuple convention; a token pinned to one user plans that user's memories.
     user_id: IdentityName = "-"
 

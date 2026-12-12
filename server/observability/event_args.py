@@ -311,6 +311,11 @@ IDENTIFIER_KEYS: frozenset[str] = frozenset(
         # reason, as `name=count` pairs, so the verdict mix of a deployment is a query.
         "verdict_counts",
         "reason_counts",
+        # memory.instructions_plan: whether the call only counted rules (the session-start
+        # offer's refresh) and when the plugin last printed that offer, so offer → plan
+        # conversion is one query.
+        "count_only",
+        "offer_shown_at",
     }
 )
 
