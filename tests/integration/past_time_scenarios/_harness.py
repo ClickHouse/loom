@@ -225,14 +225,14 @@ class Store:
 
     # ------------------------------------------------------------------ writes
 
-    async def written(self, op: str, **body: Any) -> dict[str, Any]:
+    async def written(self, op: str, *, token: str = "", **body: Any) -> dict[str, Any]:
         """The 200 answer of a `memory.set` or a `memory.amend`. The scenarios are written
         several at once in one organization, and under the Postgres authority one's
         write can be refused as contended by another's (503 `ADMISSION_CONTENDED`). It is
         then sent again (`past_admission_contention`): a set is idempotent, and a refused
         amend stored nothing, being one insert of both its rows. `post`, `ok` and
         `refused` do not send a contended call again."""
-        r = await past_admission_contention(lambda: self.post(op, body))
+        r = await past_admission_contention(lambda: self.post(op, body, token=token))
         assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:400]}"
         return dict(r.json())
 
