@@ -11,6 +11,7 @@ On by default; `LOOM_ENTITY_EXTRACT_ENABLED=false` turns it off.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -118,7 +119,7 @@ class EntityExtractorResult:
     # stamped `_none_` ("genuinely no entities" forever), and retried as "The candidate
     # read is a queue" below describes.
     parse_failures: int = 0
-    # Values sent again alone: a batched answer left them out or gave them in another
+    # Values due a call of their own: a batched answer left them out or gave them in another
     # shape, or the provider rejected their batched call for what it carries.
     fallback_calls: int = 0
     # Rows that exhausted `memory_entity_extract_parse_fail_max` and were stamped `_parse_failed_`.
@@ -126,7 +127,8 @@ class EntityExtractorResult:
     # Rows whose value reads as high, whatever their label: never sent to the model, stamped
     # `_none_` so the scan stops picking them up.
     skipped_sensitive: int = 0
-    # Rows left for a later pass: the pass reached the second half of its deadline first.
+    # Rows left for a later pass: their call was due in the second half of the pass's
+    # deadline, or still running at three quarters of it and cut.
     deferred: int = 0
     # Rows the batch write put on each table.
     rows_written: dict[str, int] = field(default_factory=dict)
@@ -474,13 +476,18 @@ async def _extract_group(
     """One call for the values of `rows`, then a call of its own for each value the answer
     left out or gave in another shape. A call the provider rejected for what it carries (a
     value its filter refuses, a request too long for the model) sends each value alone, so
-    the rejection fails only its own row; any other failure fails every row."""
+    the rejection fails only its own row; any other failure fails every row. Cut by the
+    pass's deadline, the group keeps the answers it has and leaves the other rows for a
+    later pass."""
     if len(rows) == 1:
-        await _extract_one(who, rows[0], result, updates)
+        await _extract_each(who, rows, result, updates)
         return
     try:
         with customer.attributed(who):
             answers = await _extract_batch([r["value"] for r in rows])
+    except asyncio.CancelledError:
+        _defer(rows, result)
+        raise
     except customer.HOLDS:
         result.skipped_switched_off += len(rows)
         return
@@ -494,12 +501,31 @@ async def _extract_group(
             e,
         )
         answers = [None] * len(rows)
+    # The answers are settled before the calls alone, which the deadline may cut.
+    alone = []
     for r, entities in zip(rows, answers, strict=True):
         if entities is None:
-            result.fallback_calls += 1
-            await _extract_one(who, r, result, updates)
+            alone.append(r)
         else:
             _settle(r, entities, result, updates)
+    result.fallback_calls += len(alone)
+    await _extract_each(who, alone, result, updates)
+
+
+async def _extract_each(
+    who: customer.Attribution,
+    rows: list[dict[str, Any]],
+    result: EntityExtractorResult,
+    updates: list[dict[str, Any]],
+) -> None:
+    """A call of its own for each of `rows`, one after another. Cut by the pass's deadline,
+    it leaves the row in the cut call and the rows after it for a later pass."""
+    for i, r in enumerate(rows):
+        try:
+            await _extract_one(who, r, result, updates)
+        except asyncio.CancelledError:
+            _defer(rows[i:], result)
+            raise
 
 
 async def _extract_billed_group(
@@ -512,7 +538,12 @@ async def _extract_billed_group(
     event of its own."""
     from server.observability import cost_accumulator
 
-    if await customer.switched_off(who.org):
+    try:
+        off = await customer.switched_off(who.org)
+    except asyncio.CancelledError:
+        _defer(rows, result)
+        raise
+    if off:
         # Backlog keys queued before the switch: left for later, no sentinel.
         result.skipped_switched_off += len(rows)
         return
@@ -527,6 +558,43 @@ async def _extract_billed_group(
             namespace=rows[0]["namespace"],
             operation="worker.entity_extractor",
             started=started,
+        )
+
+
+async def _run_calls(
+    groups: list[tuple[customer.Attribution, list[dict[str, Any]]]],
+    stop_at: float,
+    cut_at: float,
+    result: EntityExtractorResult,
+    updates: list[dict[str, Any]],
+) -> None:
+    """The model calls for `groups`, up to `entity_extract_call_concurrency` at once. No
+    call starts at `stop_at` or later, and the calls still running at `cut_at` are cut; the
+    rows of both wait for a later pass."""
+    calls = iter(groups)
+
+    async def take_calls() -> None:
+        for who, group in calls:
+            if time.monotonic() >= stop_at:
+                _defer(group, result)
+            else:
+                await _extract_billed_group(who, group, result, updates)
+
+    # Each runs as a task of its own, so each call's spend has its own accumulator.
+    width = min(int(settings.entity_extract_call_concurrency), len(groups))
+    try:
+        async with asyncio.timeout(cut_at - time.monotonic()) as cut:
+            await gather_or_cancel(*(take_calls() for _ in range(width)))
+    except TimeoutError:
+        if not cut.expired():
+            raise
+        # The cut calls left their rows for a later pass; so do the groups no call took.
+        for _, group in calls:
+            _defer(group, result)
+        log.warning(
+            "entity_extractor: calls still running near the pass's deadline were cut; "
+            "%d rows left for a later pass",
+            result.deferred,
         )
 
 
@@ -618,9 +686,12 @@ async def run_pass(
     import server.memory.store as memory_repo
     from server.workers.registry import pass_deadline_seconds
 
-    # No model call starts in the second half of the pass's deadline: the calls in flight
-    # get that half to finish, and the pass writes what they extracted.
-    stop_at = time.monotonic() + pass_deadline_seconds("entity_extractor") / 2
+    # No model call starts in the second half of the pass's deadline, and the calls still
+    # running at three quarters of it are cut: the last quarter is the batch write's, so a
+    # slow pass writes what its finished calls extracted.
+    deadline = pass_deadline_seconds("entity_extractor")
+    started = time.monotonic()
+    stop_at, cut_at = started + deadline / 2, started + deadline * 3 / 4
 
     with record_pass("entity_extractor") as rec:
         refused = await org_registry.work_refused()
@@ -660,18 +731,7 @@ async def run_pass(
                 to_extract.append(r)
 
         groups = await _call_groups(to_extract, int(settings.entity_extract_call_rows))
-        calls = iter(groups)
-
-        async def take_calls() -> None:
-            for who, group in calls:
-                if time.monotonic() >= stop_at:
-                    _defer(group, result)
-                else:
-                    await _extract_billed_group(who, group, result, updates)
-
-        # Each runs as a task of its own, so each call's spend has its own accumulator.
-        width = min(int(settings.entity_extract_call_concurrency), len(groups))
-        await gather_or_cancel(*(take_calls() for _ in range(width)))
+        await _run_calls(groups, stop_at, cut_at, result, updates)
         if updates:
             result.rows_written = await memory_repo.apply_entities_batch(updates)
         # Self-heal the mirror: a pass that finds nothing new to extract is

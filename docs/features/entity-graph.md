@@ -46,7 +46,8 @@ edges of the entities its writer declared, never its text.
    needs a real LLM provider. A pass works on `LOOM_ENTITY_EXTRACT_PASS_ROWS` rows (40) with up to
    `LOOM_ENTITY_EXTRACT_CALL_CONCURRENCY` model calls in flight (1), each carrying up to `LOOM_ENTITY_EXTRACT_CALL_ROWS`
    values (20) of one namespace, user and session; all three are live settings. No call starts in the second half of the
-   pass's deadline (`LOOM_ENTITY_EXTRACT_MAX_PASS_SECONDS`), so a slow pass writes what its calls extracted. It sends a
+   pass's deadline (`LOOM_ENTITY_EXTRACT_MAX_PASS_SECONDS`), and the calls still running at three quarters of it are
+   cut, so a slow pass writes what its finished calls extracted and leaves the other rows for a later pass. It sends a
    value in a call of its own when the answer leaves it out or garbles it, or when the provider rejects the call for
    what it carries. Entity text is canonicalised the same way on write and read (articles and possessives stripped, head
    noun singularised, first person mapped to `user`), so "The Billing Service's" and "billing service" are one node. The

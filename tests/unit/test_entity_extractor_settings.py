@@ -2,12 +2,14 @@
 changed value reaches the next pass, and the defaults are the sizes the extractor had as
 module constants (40 rows a pass, 20 values a call, one call at a time). A pass starts no
 call in the second half of its deadline (`entity_extract_max_pass_seconds`, by default four
-intervals as before), and a call cut short still records its spend. CH-free: the reads, the
-write and the model are fakes, as in test_entity_extract_batched."""
+intervals as before), cuts the calls still running at three quarters of it and writes what
+the finished ones extracted, and a call cut short still records its spend. CH-free: the
+reads, the write and the model are fakes, as in test_entity_extract_batched."""
 
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any
@@ -19,7 +21,7 @@ from server.memory.workers import entity_extractor as ee
 from server.observability import cost_accumulator
 from server.settings import Settings, settings
 from server.workers import registry
-from tests.unit.test_entity_extract_batched import _Model, _model, _postgres, _row
+from tests.unit.test_entity_extract_batched import _Model, _model, _postgres, _row, _value
 from tests.unit.test_entity_extract_batched import wired as wired
 
 
@@ -171,6 +173,83 @@ async def test_a_pass_starts_no_call_in_the_second_half_of_its_deadline(
     assert len(model.calls) == 1
     assert result.deferred == 20
     assert {it["memory_key"] for it in wired["applied"]} == {f"k{i}" for i in range(10)}
+
+
+class _Stalls(_Model):
+    """`_Model`, each call charged $1; a call whose values `hangs` picks never answers."""
+
+    def __init__(self, hangs: Callable[[list[str]], bool], **kw: Any) -> None:
+        super().__init__(**kw)
+        self.hangs = hangs
+
+    async def complete(self, system: str, user: str, **kw: Any) -> Any:
+        cost_accumulator.report_charge("m", 1.0)
+        out = await super().complete(system, user, **kw)
+        if self.hangs(self.calls[-1]):
+            await asyncio.Event().wait()
+        return out
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("postgres", [False, True])
+@pytest.mark.parametrize("concurrency", [1, 2])
+async def test_a_pass_cuts_its_calls_before_its_deadline_and_writes_the_finished_ones(
+    monkeypatch: pytest.MonkeyPatch,
+    wired: dict[str, Any],
+    settings_override: Callable[..., None],
+    postgres: bool,
+    concurrency: int,
+) -> None:
+    """Three calls: the first answers, the others hang. The pass cuts them at three quarters
+    of its deadline, writes the first call's rows, leaves the rest for a later pass and
+    records the spend of every call it made."""
+    if postgres:
+        _postgres(monkeypatch)
+    wired["rows"] = [_row(i, namespace=f"ns{i // 10}") for i in range(30)]
+    settings_override(
+        entity_extract_pass_rows=30,
+        entity_extract_call_rows=10,
+        entity_extract_call_concurrency=concurrency,
+        entity_extract_max_pass_seconds=1.0,
+    )
+    spend: list[float] = []
+
+    def emit(**kw: Any) -> None:
+        acc = cost_accumulator.current()
+        assert acc is not None
+        spend.append(acc.drain().cost_usd)
+
+    monkeypatch.setattr(ee, "emit_worker_cost_event_for", emit)
+    model = _model(monkeypatch, _Stalls(lambda values: _value(0) not in values))
+    result = await ee.run_pass()
+    assert {it["memory_key"] for it in wired["applied"]} == {f"k{i}" for i in range(10)}
+    assert len(result.extracted) == 10 and result.deferred == 20
+    assert len(spend) == len(model.calls) == concurrency + 1
+    assert sum(spend) == len(model.calls)
+
+
+@pytest.mark.asyncio
+async def test_a_cut_group_writes_its_batched_answers(
+    monkeypatch: pytest.MonkeyPatch,
+    wired: dict[str, Any],
+    settings_override: Callable[..., None],
+) -> None:
+    """The batched answer leaves out two values, and the first of their calls of its own
+    hangs: the cut keeps the eight answers and leaves the two values for a later pass."""
+    wired["rows"] = [_row(i) for i in range(10)]
+    settings_override(entity_extract_max_pass_seconds=1.0)
+
+    def without_two(reply: dict[str, Any]) -> str:
+        del reply["3"], reply["7"]
+        return json.dumps(reply)
+
+    model = _model(monkeypatch, _Stalls(lambda values: len(values) == 1, answer=without_two))
+    result = await ee.run_pass()
+    assert {it["memory_key"] for it in wired["applied"]} == {
+        f"k{i}" for i in range(10) if i not in (2, 6)
+    }
+    assert [len(c) for c in model.calls] == [10, 1]
+    assert result.deferred == 2 and result.fallback_calls == 2
 
 
 @pytest.mark.asyncio

@@ -52,8 +52,9 @@ settingsFile:
 # Under the Postgres authority only; a ClickHouse-only deployment keeps the defaults.
 settingsFileWithPostgres:
   # Entity extraction at a cell's write rate: passes of 2,000 rows 1 s apart, with up to
-  # 32 model calls of 20 values in flight. A pass starts calls for 300 s, and the calls in
-  # flight then have one request timeout (llm_request_timeout_s) to finish.
+  # 32 model calls of 20 values in flight. A pass starts calls in the first half of its
+  # deadline, cuts those still running at three quarters of it and writes what the finished
+  # ones extracted.
   entity_extract_pass_rows: 2000
   entity_extract_call_rows: 20
   entity_extract_call_concurrency: 32
