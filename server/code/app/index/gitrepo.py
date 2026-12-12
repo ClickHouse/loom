@@ -1436,17 +1436,6 @@ async def file_at(git_dir: str, sha: str, path: str, max_bytes: int = 0) -> byte
     return None
 
 
-def blob_sha(data: bytes) -> str:
-    """git's identity for file content: sha1("blob <len>\\0" + bytes). What `git
-    ls-tree` prints per path and what `git hash-object` computes — so a row that records
-    it can be compared with a tree listing without reading a single blob."""
-    import hashlib
-
-    h = hashlib.sha1(b"blob %d\0" % len(data))
-    h.update(data)
-    return h.hexdigest()
-
-
 def _tree_blobs(out: str) -> dict[str, str]:
     """path -> object id for the blob records of a `-z` `ls-tree -r`: `<mode> <type>
     <object>\t<path>`, whose path `-z` leaves verbatim. A record of another type is
