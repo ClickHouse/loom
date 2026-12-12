@@ -284,7 +284,7 @@ async def _rmw_procedure(
             last = e
             await asyncio.sleep(0.25 * (attempt + 1))
     contended = AdmissionContendedError(f"procedure {memory_key!r} kept changing during this write")
-    # Each attempt was refused by its precondition before it stored a version, so the
+    # No attempt stored a version and neither caller writes before this helper, so the
     # same call can be sent again, on an op that is not idempotent too.
     contended.extra["retryable"] = True
     raise contended from last

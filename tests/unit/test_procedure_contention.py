@@ -31,7 +31,7 @@ from tests.unit.test_procedure_found_identity import (
 
 AT = ("reader", "-", "-")
 LONGER = _graph("a", "b", "verify")
-# What a lost attempt waits before the next read: a quarter second more each time.
+# What each lost attempt waits, the sixth before the error: a quarter second more each time.
 WAITS = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5]
 
 
