@@ -20,6 +20,8 @@ from server.memory.domain.request_repo import (
     current_request_repo,
     parse_request_client,
     parse_request_repo,
+    set_request_repo,
+    without_request_repo,
 )
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
@@ -47,6 +49,13 @@ def test_client_header_parsed() -> None:
     assert parse_request_client(" Codex ") == "codex"
     for other in (None, "", "cursor", "claude"):
         assert parse_request_client(other) == ""
+
+
+def test_without_request_repo_names_none_inside_and_restores_after() -> None:
+    set_request_repo("repo:0123456789")
+    with without_request_repo():
+        assert current_request_repo() == ""
+    assert current_request_repo() == "0123456789"
 
 
 def test_http_publishes_both_headers(monkeypatch: pytest.MonkeyPatch) -> None:

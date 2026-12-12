@@ -65,7 +65,7 @@ class Stated:
 
     def holds(self, key: StatedKey | None) -> bool:
         """Whether a file the request's client loads holds the memory at this hash."""
-        return key is not None and self.masks.get(key, 0) & self.need == self.need
+        return key is not None and (self.masks.get(key, 0) & self.need) == self.need
 
 
 # What a request hides when it names no repository, or nothing can be read.
@@ -143,19 +143,25 @@ def stated_key(home_ns: str, hit: Any) -> StatedKey | None:
 
 async def drop_stated(org: str, home_ns: str, hits: list[Any], *, op: str, surface: str) -> int:
     """Remove from `hits`, in place, the memories the request's repository already states
-    for its client; how many were removed. `surface` names the serving path in the drops
-    metric."""
+    for its client; how many memories were removed, a memory listed twice (pinned and
+    recent) counted once. `surface` names the serving path in the drops metric."""
     if not hits:
         return 0
     refs = await present_refs(org, op=op)
     if not refs.masks:
         return 0
-    served = [hit for hit in hits if not refs.holds(stated_key(home_ns, hit))]
-    dropped = len(hits) - len(served)
-    if dropped:
+    served: list[Any] = []
+    stated: set[StatedKey] = set()
+    for hit in hits:
+        key = stated_key(home_ns, hit)
+        if key is not None and refs.holds(key):
+            stated.add(key)
+        else:
+            served.append(hit)
+    if stated:
         hits[:] = served
-        record_memory_drop(stage="instruction_file", reason=surface, n=dropped)
-    return dropped
+        record_memory_drop(stage="instruction_file", reason=surface, n=len(stated))
+    return len(stated)
 
 
 def count_stated(work: dict[str, Any], dropped: int) -> None:

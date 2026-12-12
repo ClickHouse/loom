@@ -2274,18 +2274,23 @@ through `guidance_heads`, which reads Postgres heads there.
   has no row left in loom.memory, as the code-link writer does: a sync that read before
   the erasure would otherwise bring them back. The lines stay in the repository:
   Loom deletes only what its writer asked, and the repository is not Loom's.
-- **Hiding what a file carries.** The coding-agent plugins send `X-Loom-Repo:
-repo:<10 hex>` (the checkout's repository tag) and `X-Loom-Client` (`claude-code` or
-  `codex`); both transports publish them on per-request context variables
+- **Hiding what a file carries.** The coding-agent plugins send
+  `X-Loom-Repo: repo:<10 hex>` (the checkout's repository tag) and `X-Loom-Client`
+  (`claude-code` or `codex`); both transports publish them on per-request context variables
   (`server/memory/domain/request_repo.py`). A served memory is left out while a
   `present` or `kept` ref of that repository holds it at its current hash, in a file the
   request's client loads (`loaded_by`); a request with no `X-Loom-Client` leaves out only
   what both clients load, and one with no `X-Loom-Repo` leaves out nothing. The check
-  runs on the search pool before the window is cut, on the `anchor_first` and
+  runs on the search pool before the window is cut, after a duplicate is exchanged for
+  its canonical, so a seated canonical is judged too, on the `anchor_first` and
   `recent_first` tier rows, on taken-up hits before their cut, on `context.pack`'s
   startup recall before the cut to `top_k`, on another namespace's pins, and on
   `memory.for_file`'s rows (`server/memory/app/instruction_hide.py`); a search inside
-  `context.pack` or `loom_search` goes through the search pool. A hidden memory gives
+  `context.pack` or `loom_search` goes through the search pool. A search whose hits are
+  not served to the agent runs as a request that names no repository
+  (`without_request_repo`): `memory.apply`'s search target, which a write acts on, the
+  `memory.ask` and `code.ask` pools, which Loom's model reads, and the decision
+  extractor's check for a frozen restatement. A hidden memory gives
   its place to the next row, except in `memory.for_file`, which reads `top_k` rows and
   is not refilled. The count is `retrieval_work.in_instruction_file_dropped` on a
   search, the memories section's `in_instruction_file_dropped` on a startup pack, and

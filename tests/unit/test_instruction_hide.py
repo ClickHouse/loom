@@ -1,7 +1,8 @@
 """A memory an instruction file of the request's repository already carries is left out of
 what is served (`server.memory.app.instruction_hide`): on the search pool, the tier rows,
-`context.pack`'s startup recall and `memory.for_file`. The refs store is faked; the
-request's repository and client are set as the transport sets them."""
+`context.pack`'s startup recall and `memory.for_file`, and not from the searches whose hits
+are not served (`memory.apply`'s search target, `memory.ask`'s pool). The refs store is
+faked; the request's repository and client are set as the transport sets them."""
 
 from __future__ import annotations
 
@@ -326,13 +327,10 @@ async def test_for_file_rows_filtered(store: _Store, drops: list[Any]) -> None:
     assert hide.drop_stated_rows(rows, hide.NOTHING) == (rows, 0)
 
 
-async def test_search_pool_leaves_out_a_stated_memory_and_the_window_refills(
-    store: _Store, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The hide runs on the fused pool before the window is cut: `top_k` stays full,
-    and the count rides `retrieval_work`."""
-    from server.memory.api.models_search import MemorySearchInput
-    from server.memory.app.search import guidance, handle_memory_search
+def _search_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """One real memory.search with no ClickHouse: agent `a`'s facts `KEY`, `b` and `c` in
+    `NS`, by falling similarity, `KEY` at the hash `_ref()` holds."""
+    from server.memory.app.search import guidance
     from server.memory.domain.search_types import SearchHit
     from tests.unit.memory_search_fakes import install_search_fakes
 
@@ -368,6 +366,17 @@ async def test_search_pool_leaves_out_a_stated_memory_and_the_window_refills(
         }
 
     monkeypatch.setattr(guidance, "guidance_heads", heads)
+
+
+async def test_search_pool_leaves_out_a_stated_memory_and_the_window_refills(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The hide runs on the fused pool before the window is cut: `top_k` stays full,
+    and the count rides `retrieval_work`."""
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app.search import handle_memory_search
+
+    _search_env(monkeypatch)
     store.refs = [_ref()]
     body = {"org": ORG, "namespace": NS, "agent": "a", "query": "how do I format", "top_k": 2}
     body |= {"namespace_scope": "this", "auto_touch": False}
@@ -382,6 +391,181 @@ async def test_search_pool_leaves_out_a_stated_memory_and_the_window_refills(
     out = await search()
     assert [r.memory_key for r in out.results] == ["b", "c"]
     assert out.retrieval_work["in_instruction_file_dropped"] == 1
+
+
+async def test_a_canonical_seated_for_its_duplicate_is_left_out(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The pool holds an older duplicate of a memory the file carries: the canonical seated
+    in the duplicate's slot is left out too, as the hide runs after the exchange."""
+    from server.core import pg
+    from server.memory import store as memory_repo
+    from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
+    from server.memory.app import code_link_reads
+    from server.memory.app.search import assemble
+    from server.memory.store.dedup import CanonicalRow, DuplicateStatus
+
+    async def statuses(org: str, rows: list[Any], **_: Any) -> list[DuplicateStatus]:
+        return [
+            DuplicateStatus(
+                *row,
+                status="duplicate" if row.memory_key == "dup" else "active",
+                canonical_id="c-1" if row.memory_key == "dup" else "",
+            )
+            for row in rows
+        ]
+
+    async def canonicals(org: str, nss: list[str], ids: list[str], **_: Any) -> list[Any]:
+        return [
+            CanonicalRow(
+                namespace=NS,
+                canonical_id="c-1",
+                memory_key=KEY,
+                memory_type="semantic",
+                value='"Run make format first."',
+                tags=(),
+                version=1,
+                session_id="-",
+                user_id="-",
+                source_class="asserted",
+                created_at="2026-09-01 00:00:00",
+                valid_at="1970-01-01 00:00:00",
+                agent="a",
+                content_sha256=SHA,
+            )
+        ]
+
+    async def keep(hits: list[Any], *_: Any) -> list[Any]:
+        return hits
+
+    async def nothing(*_: Any) -> None:
+        return None
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(memory_repo, "status_by_rows", statuses)
+    monkeypatch.setattr(memory_repo, "canonical_rows_by_ids", canonicals)
+    monkeypatch.setattr(assemble, "annotate_pool_superseded", nothing)
+    monkeypatch.setattr(assemble, "_enforce_hard_tag_filter", keep)
+    monkeypatch.setattr(code_link_reads, "annotate_hits", nothing)
+
+    def pool() -> SimpleNamespace:
+        hits = []
+        for key, sha, sim in (("dup", OLD, 0.9), ("other", OLD, 0.8)):
+            hit = _MemorySearchHit(
+                memory_key=key,
+                memory_type="semantic",
+                content_excerpt=f"about {key}",
+                distance=1 - sim,
+                similarity=sim,
+                rank_score=sim,
+                status="active",
+            )
+            hit._row_identity, hit._row_content_sha256 = ("a", "-", "-"), sha
+            hits.append(hit)
+        search = MemorySearchInput(org=ORG, namespace=NS, agent="a", query="q", top_k=3)
+        return SimpleNamespace(input=search, all_hits=hits, actual_work={}, namespaces=[NS])
+
+    store.refs = [_ref()]
+    plain = pool()
+    await assemble._drop_excluded_and_duplicates(plain)
+    assert [h.memory_key for h in plain.all_hits] == [KEY, "other"], "no header: seated"
+    _from()
+    ctx = pool()
+    await assemble._drop_excluded_and_duplicates(ctx)
+    assert [h.memory_key for h in ctx.all_hits] == ["other"]
+    assert ctx.actual_work["duplicates_resolved"] == 1
+    assert ctx.actual_work["in_instruction_file_dropped"] == 1
+
+
+async def test_memory_apply_search_target_still_selects_a_stated_memory(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A wide write reaches every row it matched: memory.apply's search target is no answer
+    served to the agent, so a memory the file carries is still selected."""
+    from server.memory import store as memory_repo
+    from server.memory.api.models_apply import MemoryApplyInput
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app.apply_ops import handle_memory_apply
+    from server.memory.app.search import handle_memory_search
+    from server.memory.store import MemoryRow
+
+    _search_env(monkeypatch)
+
+    async def get_by_key(identity: Any, key: str, **_: Any) -> MemoryRow:
+        return MemoryRow(
+            memory_id=str(uuid.uuid5(uuid.NAMESPACE_URL, f"{NS}/{key}")),
+            org=ORG,
+            namespace=NS,
+            agent=identity.agent,
+            user_id="-",
+            session_id="-",
+            memory_key=key,
+            memory_type="semantic",
+            value=f"fact about {key}",
+            confidence=0.8,
+            version=1,
+            pinned=False,
+            created_at=datetime(2026, 1, 1),
+            expires_at=None,
+            tags=[],
+        )
+
+    monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
+    store.refs = [_ref()]
+    _from()
+    query = "how do I format"
+    searched = await handle_memory_search(
+        MemorySearchInput(org=ORG, namespace=NS, agent="a", query=query, auto_touch=False)
+    )
+    assert KEY not in [r.memory_key for r in searched.results], "served: left out"
+    out = await handle_memory_apply(
+        MemoryApplyInput(
+            org=ORG,
+            namespace=NS,
+            agent="a",
+            target={"search": {"query": query}},
+            action="delete",
+            reason="cleanup",
+            limit=20,
+        )
+    )
+    assert [r.memory_key for r in out.rows] == [KEY, "b", "c"]
+    assert out.truncated is False
+
+
+async def test_ask_pool_searches_name_no_repository(monkeypatch: pytest.MonkeyPatch) -> None:
+    """memory.ask's model never read the instruction file: the searches that fill its pool
+    run as a request that names no repository."""
+    from server.memory.app.ask import pipeline
+    from server.memory.domain.request_repo import current_request_repo
+
+    seen: list[str] = []
+
+    async def search(_run: Any, **_: Any) -> tuple[bool, bool, bool]:
+        seen.append(current_request_repo())
+        return False, False, False
+
+    async def keep(ranked: list[Any], _search_input: Any) -> list[Any]:
+        return ranked
+
+    async def nothing(_run: Any) -> None:
+        return None
+
+    monkeypatch.setattr(pipeline, "_retrieve", search)
+    monkeypatch.setattr(pipeline, "_widen_by_question", search)
+    for name in ("_order_pool", "_inject_named_evidence", "_complete_options"):
+        monkeypatch.setattr(pipeline, name, nothing)
+    for name in ("_complete_bridges", "_complete_facets", "_mark_definitions"):
+        monkeypatch.setattr(pipeline, name, nothing)
+    monkeypatch.setattr(pipeline, "_tag_belt", keep)
+    monkeypatch.setattr(pipeline, "_served_pool", keep)
+    _from()
+    run = SimpleNamespace(
+        ranked=[], target_k=5, window=5, search_input=SimpleNamespace(namespace=NS)
+    )
+    await pipeline._fill_pool(run, llm=None, llm_cheap=None, decompose=None)
+    assert seen == ["", ""]
+    assert current_request_repo() == REPO
 
 
 async def test_tier_rows_leave_out_a_stated_memory(
@@ -419,9 +603,11 @@ async def test_tier_rows_leave_out_a_stated_memory(
     assert work == {"in_instruction_file_dropped": 1}
 
 
+@pytest.mark.parametrize("pinned", [False, True], ids=["recent", "pinned_and_recent"])
 async def test_startup_recall_gives_a_stated_memory_s_place_to_the_next_row(
-    store: _Store, monkeypatch: pytest.MonkeyPatch
+    store: _Store, monkeypatch: pytest.MonkeyPatch, drops: list[Any], pinned: bool
 ) -> None:
+    """A pinned memory is listed twice, pinned and recent: it is left out, and counted, once."""
     from server.memory import store as memory_repo
     from server.memory.api.models_context import ContextPackInput
     from server.memory.app.context_pack import handle_context_pack
@@ -436,14 +622,16 @@ async def test_startup_recall_gives_a_stated_memory_s_place_to_the_next_row(
             value=f"Note {key}.",
             content_sha256=sha,
             confidence=1.0,
-            pinned=False,
+            pinned=pinned and key == KEY,
             valid_at=None,
             created_at=datetime(2026, 1, 1),
             status="active",
         )
 
     async def listed(ident: Any, *, pinned_only: bool = False, **kw: Any) -> list[Any]:
-        return [] if pinned_only else [row(KEY, SHA), row("next", OLD), row("last", OLD)]
+        if pinned_only:
+            return [row(KEY, SHA)] if pinned else []
+        return [row(KEY, SHA), row("next", OLD), row("last", OLD)]
 
     class _DeadCH:
         def __getattr__(self, _name: str) -> Any:
@@ -466,6 +654,7 @@ async def test_startup_recall_gives_a_stated_memory_s_place_to_the_next_row(
     assert "Note conventions/format." not in memories
     assert "Note next." in memories and "Note last." in memories
     assert out.section_meta["memories"]["in_instruction_file_dropped"] == 1
+    assert drops == [("instruction_file", "startup", 1)]
 
 
 async def test_for_file_leaves_out_a_stated_row(

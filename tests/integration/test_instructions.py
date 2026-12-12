@@ -211,8 +211,9 @@ def test_sync_hides_with_header_only(control_plane_url: str, mint_test_token: An
             "memory.for_file": key in [h["memory_key"] for h in for_file["hits"]],
         }
 
-    everywhere = dict.fromkeys(served({}), True)
-    assert served({}) == everywhere
+    baseline = served({})
+    everywhere = dict.fromkeys(baseline, True)
+    assert baseline == everywhere
     assert served(codex) == everywhere
     assert served(claude) == dict.fromkeys(everywhere, False)
     search = post("memory.search", {"query": text, "namespace_scope": "this"}, claude)

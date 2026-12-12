@@ -6,12 +6,15 @@ repository (`server.code.domain.index.remote.repo_tag`), and ``X-Loom-Client``,
 it does the code scope (`server.code.domain.scope`); the serving paths read them to leave
 out the memories that repository's instruction files already carry for that client
 (`server.memory.app.instruction_hide`). A missing or malformed header reads as "", and
-then nothing is left out.
+then nothing is left out. A search whose hits are not served to the agent runs under
+`without_request_repo`.
 """
 
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
 from contextvars import ContextVar, Token
 
 _REPO = re.compile(r"^repo:([0-9a-f]{10})$")
@@ -36,6 +39,18 @@ def set_request_repo(value: object) -> Token[str]:
 def current_request_repo() -> str:
     """The 10 hex digits of the request's repository; "" when it named none."""
     return _REQUEST_REPO.get()
+
+
+@contextmanager
+def without_request_repo() -> Iterator[None]:
+    """Run the block as a request that names no repository, so nothing is left out: for a
+    search that picks the rows a write acts on, or the evidence Loom's own model reads,
+    which never saw the instruction file."""
+    token = _REQUEST_REPO.set("")
+    try:
+        yield
+    finally:
+        _REQUEST_REPO.reset(token)
 
 
 def parse_request_client(value: object) -> str:

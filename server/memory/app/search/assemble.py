@@ -67,19 +67,16 @@ def collapse_rows(hits: list[_MemorySearchHit], namespace: str) -> list[_MemoryS
 
 async def _drop_excluded_and_duplicates(ctx: SearchContext) -> None:
     """The pool trims that run after every leg folded in and before the window is cut:
-    the caller's `exclude_keys`, the memories an instruction file of the request's
-    repository already carries (`drop_stated`), one hit per row (`collapse_rows`), the
-    quality filter when asked, the `duplicate` rows and their canonicals, then the hard tag
-    belt — last, because the canonical a duplicate is exchanged for entered the pool through
-    no leg's WHERE and is the row the belt exists to judge — then the agent-scope drop, the
-    review check under `reviewed_only` and the code-removed note.
+    the caller's `exclude_keys`, one hit per row (`collapse_rows`), the quality filter when
+    asked, the `duplicate` rows and their canonicals, the memories an instruction file of
+    the request's repository already carries (`drop_stated`, after the exchange, so a
+    seated canonical is judged too), then the hard tag belt — last, because the canonical
+    a duplicate is exchanged for entered the pool through no leg's WHERE and is the row
+    the belt exists to judge — then the agent-scope drop, the review check under
+    `reviewed_only` and the code-removed note.
     On the whole fused pool, so a dropped row leaves no hole in top_k and a parked page's
     tail is as clean as the first page."""
     _drop_excluded_keys(ctx)
-    stated = await drop_stated(
-        ctx.input.org, ctx.input.namespace, ctx.all_hits, op="memory.search", surface="search"
-    )
-    count_stated(ctx.actual_work, stated)
     pooled = len(ctx.all_hits)
     ctx.all_hits = collapse_rows(ctx.all_hits, ctx.input.namespace)
     if collapsed := pooled - len(ctx.all_hits):
@@ -91,6 +88,10 @@ async def _drop_excluded_and_duplicates(ctx: SearchContext) -> None:
         if _dropped:
             ctx.actual_work["quality_dropped"] = _dropped
     await hide_pool_duplicates(ctx)
+    stated = await drop_stated(
+        ctx.input.org, ctx.input.namespace, ctx.all_hits, op="memory.search", surface="search"
+    )
+    count_stated(ctx.actual_work, stated)
     await annotate_pool_superseded(ctx)  # name the successor when asked
     ctx.all_hits = await _enforce_hard_tag_filter(
         ctx.all_hits, ctx.input, ctx.actual_work, list(ctx.namespaces)
