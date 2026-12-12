@@ -341,42 +341,16 @@ async def test_owed_heads_names_only_the_sources_own_heads(
         beside = pg_conn.transaction()
         await beside.start()
         try:
-            await pg_conn.execute(
-                "INSERT INTO loom.knowledge_heads "
-                "(org, namespace, source_uri, version, revision, deleted, user_id, row) "
-                "SELECT $1, $2, $3::text || n::text, 1, 1, false, '-', "
-                "jsonb_build_object('actor', $4::text, 'content', 'text') "
-                "FROM generate_series(1, 2000) n",
-                org,
-                ns,
-                third,
-                sync,
-            )
-            await pg_conn.execute(
-                "INSERT INTO loom.knowledge_deliveries (org, namespace, source_uri, version, "
-                "user_id, row, targets, lease_until) "
-                "SELECT $1, $2, $3::text || n::text, 1, '-', '{}'::jsonb, 1, "
-                "now() + interval '1 day' FROM generate_series(1, 2000) n",
-                org,
-                ns,
-                third,
-            )
+            await pg_conn.execute(_MANY_HEADS, org, ns, third, sync, 2000)
+            await pg_conn.execute(_MANY_DELIVERIES, org, ns, third, 2000, False)
             await pg_conn.execute("ANALYZE loom.knowledge_heads, loom.knowledge_deliveries")
             plan = await pg_conn.fetchval(
                 f"EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) {sql}", *args
             )
         finally:
             await beside.rollback()
-        if isinstance(plan, str):
-            plan = json.loads(plan)
 
-        walked = _plan_nodes(plan[0]["Plan"])
-        read = [n for n in walked if "Relation Name" in n]
-        assert sorted(n["Relation Name"] for n in read) == [
-            "knowledge_deliveries",
-            "knowledge_heads",
-        ], walked
-        deliveries, heads = sorted(read, key=lambda n: n["Relation Name"])
+        deliveries, heads, walked = _scans(plan)
         bounds = ("source_uri >= ", "source_uri < ")
         assert _by_key(deliveries, "knowledge_deliveries_pkey", *bounds), walked
         # The source's own five (x, y twice, z, v), read once: none of the third source's.
