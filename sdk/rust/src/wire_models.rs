@@ -27688,10 +27688,30 @@ pub struct KnowledgeBulkEntryResult {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct DocumentChecksHeld {
+    pub source_uri: String,
+    pub suite: String,
+    pub revision: Integer,
+    #[serde(default = "default_document_checks_held_state")]
+    pub state: String,
+    #[serde(default = "default_document_checks_held_passed")]
+    pub passed: Option<Integer>,
+    #[serde(default = "default_document_checks_held_failed")]
+    pub failed: Option<Integer>,
+    #[serde(default = "default_document_checks_held_unavailable")]
+    pub unavailable: Option<Integer>,
+    #[serde(default = "default_document_checks_held_content_sha256")]
+    pub content_sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct KnowledgeBulkAddOutput {
     pub written: Vec<KnowledgeBulkEntryResult>,
     #[serde(default = "default_knowledge_bulk_add_output_unchanged")]
     pub unchanged: Vec<String>,
+    #[serde(default = "default_knowledge_bulk_add_output_skipped_checks_required")]
+    pub skipped_checks_required: Vec<DocumentChecksHeld>,
     pub embedding_model: String,
     pub embedding_dim: Integer,
 }
@@ -34761,6 +34781,10 @@ pub struct KnowledgeSourceSync {
     pub skipped: Integer,
     #[serde(default = "default_knowledge_source_sync_error")]
     pub error: String,
+    #[serde(default = "default_knowledge_source_sync_checks_held")]
+    pub checks_held: Vec<DocumentChecksHeld>,
+    #[serde(default = "default_knowledge_source_sync_checks_held_total")]
+    pub checks_held_total: Integer,
     #[serde(default = "default_knowledge_source_sync_cut_reason")]
     pub cut_reason: String,
     #[serde(default = "default_knowledge_source_sync_pending_extract")]
@@ -82566,6 +82590,24 @@ fn default_insights_query_output_sql_digest() -> String {
 fn default_knowledge_bulk_add_output_unchanged() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_document_checks_held_state() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_document_checks_held_passed() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_document_checks_held_failed() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_document_checks_held_unavailable() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_document_checks_held_content_sha256() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_bulk_add_output_skipped_checks_required() -> Vec<DocumentChecksHeld> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_citation_answer_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -83701,6 +83743,12 @@ fn default_knowledge_source_sync_skipped() -> Integer {
 fn default_knowledge_source_sync_error() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_knowledge_source_sync_checks_held() -> Vec<DocumentChecksHeld> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_sync_checks_held_total() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_knowledge_source_sync_cut_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -83723,7 +83771,7 @@ fn default_knowledge_source_sync_extract_error() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_inspect_output_sync() -> KnowledgeSourceSync {
-    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"skipped\":0,\"error\":\"\",\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
+    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
 }
 fn default_knowledge_source_document_title() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -83849,7 +83897,7 @@ fn default_knowledge_source_entry_created_at() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_entry_sync() -> KnowledgeSourceSync {
-    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"skipped\":0,\"error\":\"\",\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
+    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
 }
 fn default_knowledge_source_entry_access_rule() -> Option<KnowledgeSourceAccessRule> {
     serde_json::from_str("null").expect("schema default")

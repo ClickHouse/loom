@@ -13273,6 +13273,7 @@ class KnowledgeBulkAddBody(TypedDict, total=False):
 class KnowledgeBulkAddOutput(TypedDict, total=False):
     written: Required[list["KnowledgeBulkEntryResult"]]
     unchanged: NotRequired[list[str]]
+    skipped_checks_required: NotRequired[list["DocumentChecksHeld"]]
     embedding_model: Required[str]
     embedding_dim: Required[int]
 
@@ -13281,6 +13282,19 @@ class KnowledgeBulkEntryResult(TypedDict, total=False):
     source_uri: Required[str]
     doc_id: Required[str]
     chunks_created: Required[int]
+
+
+class DocumentChecksHeld(TypedDict, total=False):
+    "A document text a required regression suite holds."
+
+    source_uri: Required[str]
+    suite: Required[str]
+    revision: Required[int]
+    state: NotRequired[str]
+    passed: NotRequired[Optional[int]]
+    failed: NotRequired[Optional[int]]
+    unavailable: NotRequired[Optional[int]]
+    content_sha256: NotRequired[str]
 
 
 class KnowledgeBulkDeleteInput(TypedDict, total=False):
@@ -15801,6 +15815,8 @@ class KnowledgeSourceSync(TypedDict, total=False):
     unconverted_reasons: NotRequired[dict[str, int]]
     skipped: NotRequired[int]
     error: NotRequired[str]
+    checks_held: NotRequired[list["DocumentChecksHeld"]]
+    checks_held_total: NotRequired[int]
     cut_reason: NotRequired[str]
     pending_extract: NotRequired[int]
     last_extracted_at: NotRequired[str]

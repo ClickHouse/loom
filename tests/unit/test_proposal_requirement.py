@@ -328,6 +328,8 @@ def test_lowering_a_requirement_writes_its_audit_row_first(
             "required": now,
             "keys_removed": [],
             "prefixes_removed": [],
+            "addresses_removed": [],
+            "address_prefixes_removed": [],
             "cases_removed": 0,
             # Written before its revision: the suite still holds `before` rows.
             "stored": before,

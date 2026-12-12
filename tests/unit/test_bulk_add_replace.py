@@ -84,6 +84,7 @@ class _Store:
         self,
         rows: list[Any],
         *,
+        admission: Any,
         over: Any,
         sources_added: int,
         retire_older: Any = frozenset(),

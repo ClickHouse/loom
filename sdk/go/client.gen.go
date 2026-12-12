@@ -1166,6 +1166,9 @@ type DemonstrationRow = wire.DemonstrationRow
 // DigestRow is a model used by Loom operations.
 type DigestRow = wire.DigestRow
 
+// DocumentChecksHeld is a model used by Loom operations.
+type DocumentChecksHeld = wire.DocumentChecksHeld
+
 // DocumentChunks is a model used by Loom operations.
 type DocumentChunks = wire.DocumentChunks
 

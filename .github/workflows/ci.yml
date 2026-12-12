@@ -1196,6 +1196,7 @@ jobs:
           tests/integration/test_proposal_checks_requirement.py
           tests/integration/test_proposal_triage_set.py
           tests/integration/test_required_suite_shared_rows.py
+          tests/integration/test_document_suite_requirement.py
           tests/integration/test_copy_rules_stored.py
           tests/integration/test_copy_rule_erasure.py
           tests/integration/test_copy_rule_unattended.py
