@@ -386,18 +386,19 @@ $PS run --base-url http://127.0.0.1:7790 --port 17998 --out stall-pg.json
 $PS compare stall-ch.json stall-pg.json
 ```
 
-`run` writes its corpus into a fresh org and exits 1 when a row does not hold. A request the
-store refuses (503 `BACKEND_UNAVAILABLE`) is resent, at most twice. `run` refuses a server
-whose `/v1/health` reports the fake embedder, an LLM provider other than `local`, adaptive
-thresholds on or no `build_commit`, and names the setting to fix. Gates calibrated on the
-stub's vectors mark distinct corpus facts as duplicates, and a calibration probe is an embed
-that a row could stall. `run` also refuses a `--stall-s` (30 s) that does not pass every
-selected row's bound plus `--slack-s` (1 s, what a wait may pass its bound by): the stub
-would fail the call before the server's bound ran out. `compare` refuses two runs of one
-authority or of two builds, and exits 1 when the two authorities served a different list for
-any request. The ask's recency rerank is off: it ranks rows by the second each was written,
-which differs from run to run. The bounds are the catalog defaults; the knowledge read's
-query embed has none, so its row holds it to the search's:
+`run` writes its corpus into a fresh org and exits 1 when a row does not hold, apart from
+the known gaps below. A request the store refuses (503 `BACKEND_UNAVAILABLE`) is resent, at
+most twice. `run` refuses a server whose `/v1/health` reports the fake embedder, an LLM
+provider other than `local`, adaptive thresholds on or no `build_commit`, and names the
+setting to fix. Gates calibrated on the stub's vectors mark distinct corpus facts as
+duplicates, and a calibration probe is an embed that a row could stall. `run` also refuses a
+`--stall-s` (30 s) that does not pass every selected row's bound plus `--slack-s` (1 s, what
+a wait may pass its bound by): the stub would fail the call before the server's bound ran
+out. `compare` refuses two runs of one authority or of two builds, and exits 1 when the two
+authorities served a different list for any request. The ask's recency rerank is off: it
+ranks rows by the second each was written, which differs from run to run. The bounds are the
+catalog defaults; the knowledge read's query embed has none, so its row holds it to the
+search's:
 
 | Call                                        | Bound             | Op          | The answer                                                              |
 | ------------------------------------------- | ----------------- | ----------- | ----------------------------------------------------------------------- |
@@ -431,9 +432,10 @@ an ask's synthesis reaches the transport as an unhandled exception and answers 5
 the server names the failure as its dependency's. The knowledge read's query embed has no
 bound of its own and waits the embedding client's 20 s a try over three tries, so
 `ask_knowledge_embed` fails until that embed is bounded like the search's. Each of these
-rows names its gap and reports `gap` instead of `FAIL`, so `run` exits 0 while every other
-row holds. A gap row that holds fails the run: the change that closes the gap drops the
-row's `gap` and this paragraph's account of it.
+rows names its gap and the problem the gap leaves, and reports `gap` instead of `FAIL` while
+that problem is the only one it has, so `run` exits 0 while every other row holds. Any other
+problem on a gap row fails the run, and so does a gap row that holds: the change that closes
+the gap drops the row's `gap` and this paragraph's account of it.
 
 ### Sweeps and A/B
 
