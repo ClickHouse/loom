@@ -4768,7 +4768,8 @@ CREATE TABLE IF NOT EXISTS loom.search_misses
     `user_id` String DEFAULT '-',
     `session_id` String DEFAULT '-',
     `asker` String,
-    `normalized` String
+    `normalized` String,
+    `recorded_rule` UInt8 DEFAULT 0
 )
 ENGINE = MergeTree
 PARTITION BY toYYYYMM(ts)

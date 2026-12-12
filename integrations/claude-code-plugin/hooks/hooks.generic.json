@@ -56,13 +56,18 @@
       "stdin": "json hook payload (session_id, reason, transcript_path)"
     },
     "on_pre_compact_working_memory": {
-      "description": "Before compaction — write the session's working-memory note (goal, tree, edited files, last text) so the primer after the drop starts from it. Wire alongside on_pre_compact.",
+      "description": "Before compaction — write the session's working-memory note (goal, tree, edited files, last check, last text) so the primer after the drop starts from it. Wire alongside on_pre_compact.",
       "command": "sh ${LOOM_PLUGIN_DIR}/bin/loom-node ${LOOM_PLUGIN_DIR}/hooks/loom-working-memory.mjs PreCompact",
       "stdin": "json hook payload (session_id, transcript_path, cwd)"
     },
     "on_stop_working_memory": {
       "description": "After each assistant turn — refresh the working-memory note when it changed.",
       "command": "sh ${LOOM_PLUGIN_DIR}/bin/loom-node ${LOOM_PLUGIN_DIR}/hooks/loom-working-memory.mjs Stop",
+      "stdin": "json hook payload (session_id, transcript_path, cwd)"
+    },
+    "on_session_end_working_memory": {
+      "description": "Session end — write the note when the session ended inside a turn just then, which on_stop_working_memory never saw: the transcript, in Claude Code's row shape, has a tool call, its result or a prompt as its last prompt, tool result or reply row, written within the last 15 minutes. Nothing for a finished turn, an open turn left longer ago, or another transcript shape. Wire alongside on_session_end.",
+      "command": "sh ${LOOM_PLUGIN_DIR}/bin/loom-node ${LOOM_PLUGIN_DIR}/hooks/loom-working-memory.mjs SessionEnd",
       "stdin": "json hook payload (session_id, transcript_path, cwd)"
     },
     "on_pre_compact_session_brief": {

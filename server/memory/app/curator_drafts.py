@@ -314,6 +314,8 @@ class _Pass:
     capture: str
     # When the gap build its questions come from was written, in epoch seconds.
     built_s: int
+    # Whether the walk counted marked askers alone (`questions.Walk.marked_only`).
+    marked_only: bool
 
 
 async def _checked(at: _Pass, gap: BuiltGap, material: Material, draft: Draft) -> str:
@@ -322,8 +324,11 @@ async def _checked(at: _Pass, gap: BuiltGap, material: Material, draft: Draft) -
     pointer = await _cited(at.org, at.namespace, material, draft, pass_run_id(at.started_s))
     if pointer is None:
         return codes.QUESTION_QUOTE_NOT_FOUND
-    # Step 8: an erasure may have reached the questions, or the gap lost its askers.
-    code = await questions.eligibility(at.org, at.namespace, gap, at.built_s)
+    # Step 8: an erasure may have reached the questions, or the gap lost its askers,
+    # counted as the walk counted them.
+    code = await questions.eligibility(
+        at.org, at.namespace, gap, at.built_s, marked_only=at.marked_only
+    )
     if code:
         return code
     row = candidate(at.org, at.namespace, gap, draft.value, pointer, at.started_s)
@@ -412,7 +417,7 @@ async def run_step(
         return
     seen = await _shown_before(org, namespace)
     capture = await capture_consent.resolve_or_off(org, namespace)
-    at = _Pass(org, namespace, began, started_s, capture, walked.built_s)
+    at = _Pass(org, namespace, began, started_s, capture, walked.built_s, walked.marked_only)
     calls = 0
     for n, (question, gap, passages) in enumerate(todo):
         material = material_of(passages)
