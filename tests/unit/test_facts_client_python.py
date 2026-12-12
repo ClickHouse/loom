@@ -72,9 +72,10 @@ async def test_a_list_that_names_none_of_them_sends_none() -> None:
 async def test_the_neighbours_of_an_entity_are_read_at_a_past_time() -> None:
     # Fails when `related` cannot send the `as_of` its op takes.
     agent = _Agent()
-    await FactsClient(agent).related("alice", as_of="2026-03-01T12:00:00Z")  # type: ignore[arg-type]
+    at = datetime(2026, 3, 1, 12, 0, tzinfo=UTC)
+    await FactsClient(agent).related("alice", as_of=at)  # type: ignore[arg-type]
     await FactsClient(agent).related("alice")  # type: ignore[arg-type]
     (_, dated), (path, plain) = agent.transport.calls
     assert path == "/v1/facts.related"
-    assert dated["as_of"] == "2026-03-01T12:00:00Z" and "as_of" not in plain
-    assert FactsRelatedInput(**dated).as_of == datetime(2026, 3, 1, 12, 0, tzinfo=UTC)
+    assert dated["as_of"] == "2026-03-01T12:00:00+00:00" and "as_of" not in plain
+    assert FactsRelatedInput(**dated).as_of == at

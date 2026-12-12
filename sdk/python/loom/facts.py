@@ -29,10 +29,6 @@ if TYPE_CHECKING:
     from loom.agent import Agent
 
 
-def _iso(value: datetime | str) -> str:
-    return value.isoformat() if isinstance(value, datetime) else str(value)
-
-
 class FactsClient:
     def __init__(self, agent: Agent) -> None:
         self._agent = agent
@@ -48,7 +44,7 @@ class FactsClient:
         sort_by: str = "co_occur",
         include_sources: bool = False,
         min_co_occur: int = 1,
-        as_of: datetime | str | None = None,
+        as_of: datetime | None = None,
         include_source_status: bool | None = None,
         provenance: Sequence[str] | None = None,
     ) -> dict[str, Any]:
@@ -86,7 +82,7 @@ class FactsClient:
         if entity is not None:
             payload["entity"] = entity
         if as_of is not None:
-            payload["as_of"] = _iso(as_of)
+            payload["as_of"] = as_of.isoformat()
         if include_source_status is not None:
             payload["include_source_status"] = bool(include_source_status)
         if provenance is not None:
@@ -98,7 +94,7 @@ class FactsClient:
         entity: str,
         *,
         top_k: int = 20,
-        as_of: datetime | str | None = None,
+        as_of: datetime | None = None,
     ) -> dict[str, Any]:
         """Entities that co-occur with `entity` via any relation, ranked
         by total co_occur DESC.
@@ -122,7 +118,7 @@ class FactsClient:
             "top_k": top_k,
         }
         if as_of is not None:
-            payload["as_of"] = _iso(as_of)
+            payload["as_of"] = as_of.isoformat()
         return await self._agent.transport.post("/v1/facts.related", payload)
 
     async def traverse(
