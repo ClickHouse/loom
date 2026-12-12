@@ -2228,7 +2228,12 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      many rows therefore sends one delete per parameter batch of rows, naming their
      values and the entities each row keeps; N-1's sends one per batch of links, which
      deletes the same links in more rewrites unless each row names many entities and
-     drops few links. N-1 and N issue the same reads by fact, and ClickHouse answers
+     drops few links. On ClickHouse 26.4 to 26.7 the projection a lightweight delete's
+     rewrite builds keeps the masked links; a build that deletes edge links with
+     `ALTER TABLE … DELETE` leaves none there, and a build that sends the lightweight
+     delete beside it leaves its own until their part is written again
+     ([rows that hold facts](memory-architecture.md#rows-that-hold-facts)). N-1 and N
+     issue the same reads by fact, and ClickHouse answers
      both from the projection where that reads fewer marks. A read that names its
      rows as well as the fact stays on the table's order, and so does
      a read with `apply_mutations_on_fly` while the table's mutation list holds a
@@ -3691,7 +3696,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      migration): N's `facts.traverse` without `labeled` or `relations`, and its
      `facts.path` over pairs, follow a pair only while a live row links it at the value
      the row holds now, in a namespace a sweep of the `graph_relink` worker that keys
-     links has gone past (rules 126 and 198). N-1 follows every open pair, so the two
+     links has gone past (rules 126 and 199). N-1 follows every open pair, so the two
      builds can answer one walk differently until N-1 stops serving. A pair an N-1
      revision leaves linked at the replaced value (rule 126) is not followed by N until
      the worker's next sweep links it at the current value. N finds the row of a link by
@@ -3878,7 +3883,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      mixed-version gate does not check this rule
      ([the `loom.memory` row](../concepts/memory.md#the-loommemory-row)).
 
-199. **A full C++ delta's `full` feature** (written by
+201. **A full C++ delta's `full` feature** (written by
      `scripts/scip_harness/scip_to_delta.py` on a C++ conversion with `--full` or without
      `--changed-files`; no migration): N's apply sets `scip_ctor_calls` to `0` for a
      `clang`-tier delta that carries `full` without `ctor_calls`, which withdraws the
@@ -3892,7 +3897,41 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      no `full`, and N leaves the claim as it is. `tests/unit/test_code_ctor_call_edges.py`
      checks N's side, and the mixed-version gate does not check this rule.
 
-202. **A redaction clears the rejection reason** (no migration): N's `memory.redact`
+202. **A required suite holds new text under a document address** (no migration): N
+     reads the required regression suites of the namespace before it stores a document
+     row, on every route that stores one, and refuses new text under a covered address
+     with 409 `CHECKS_REQUIRED` until the suite holds satisfied checks for its hash; N
+     also publishes a required suite that selects documents. The change adds no column
+     and no stored shape. Where N-1 holds the document columns of rule 192, it answers
+     422 to a publish of a required suite that selects documents and, for such a suite
+     N published, writes a covered document unchecked while N refuses the same write,
+     so the requirement is whole once every replica runs N.
+     Where the document selection and this rule reach a deployment in one release, the
+     selection's fleet gate keeps every document selection unpublished while an N-1
+     replica serves, and no such window exists. A source worker of the earlier build
+     treats `CHECKS_REQUIRED` on a put as a failure of its turn and ends the turn with
+     `internal` at the first held document: upgrade the source workers before a publish
+     requires a suite over a source's documents. A sync turn of N-1 carries the
+     `checks_held` record of a source's sync state forward without reading it, and
+     writes a held file unchecked when its listing names it; N's next full listing
+     finds that file stored at its revision and drops its record. After a rollback N-1
+     writes covered documents unchecked and the stored requirement applies again once
+     N serves. `tests/unit/test_document_suite_gate.py` checks N's side, and the
+     mixed-version gate does not check this rule
+     ([regression suites](regression-suites.md#rolling-upgrades)).
+
+203. **An erasure N-1 runs misses `loom.memory_instruction_refs`** (migration
+     `193_memory_instruction_refs.sql`): N-1 never reads or writes the table, answers
+     `memory.instructions_sync` with the unknown-op error, and serves `memory.get` without
+     `instruction_refs`. N-1's saga and census do not know the table, so a namespace or
+     user erasure N-1 runs leaves the refs N wrote in its scope (their `memory_key` and
+     `user_id`) and still records `completed`. A saga N-1 left `in_progress` runs the
+     table's rows in `code_links.delete` when N resumes it; one N-1 completed is not run
+     again, and `loom erasure-re-verify` does not reach this table. File the erasure again
+     once N serves alone; it finds only these rows. No gate holds the rollout
+     ([instruction-file refs](memory-architecture.md#instruction-file-refs)).
+
+204. **A redaction clears the rejection reason** (no migration): N's `memory.redact`
      sets `rejection_reason` to empty on every version row it scrubs, in `loom.memory`
      and `loom.memory_versions` and, under the Postgres memory authority, in the heads
      and the revision journal. N-1 scrubs the same rows and leaves the reason, which can

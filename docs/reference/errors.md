@@ -421,7 +421,7 @@ Raised in `server/memory/app/bulk_rows.py`, `server/memory/app/update.py`, `serv
 
 #### `CHECKS_REQUIRED`
 
-HTTP 409, raised as `server.core.errors.ChecksRequiredError`. 409 — a write holds new served text under a memory key a required regression suite covers, and the suite holds no satisfied checks for that exact text at its current revision. Category `input`, retryable: no.
+HTTP 409, raised as `server.core.errors.ChecksRequiredError`. 409 — a write holds new served text under a memory key or a document address a required regression suite covers, and the suite holds no satisfied checks for that exact text at its current revision. Category `input`, retryable: no.
 
 #### `CLAIM_LOST`
 
