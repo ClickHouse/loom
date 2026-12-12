@@ -449,8 +449,9 @@ from **SQL read access** in the namespace's row menu on Namespaces in your org, 
 sees the grants with no names. Where the users' views were not read, where nobody holds
 a view, where the namespace is restricted and where the list stops at 500 users, the
 line shows the server's sentence. A read that fails says that SQL read access could not
-be read, with the server's message, and a server that does not serve the operation
-shows no line.
+be read, with the server's message. A server that does not serve the operation shows no
+line in the settings, and the dialog the row menu opens says that the server does not
+report SQL read access.
 
 The Library's **Find a passage** names, beside the count of passages, the method that
 ranked their vector leg: **HNSW index**, **Brute force** or both. Where a namespace with

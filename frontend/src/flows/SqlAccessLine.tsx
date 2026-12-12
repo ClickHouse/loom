@@ -47,8 +47,9 @@ type Read = SqlAccess | "absent" | { failed: string } | null;
  *  the SQL users and their views. Opened, it shows the server's statement and one row for
  *  each grant: its views, how it covers the namespace and when it was last changed, with
  *  the user's name where the server gives one (a caller who administers the namespace).
- *  Read-only: grants are made with `loom sql-access`. A server that does not serve the
- *  operation, and a caller with no known role on the namespace, show no line. */
+ *  Read-only: grants are made with `loom sql-access`. A caller with no known role on the
+ *  namespace sees no line. A server that does not serve the operation shows no line, or a
+ *  sentence that says so where the line starts open. */
 export function SqlAccessLine({
   org,
   namespace,
@@ -76,7 +77,11 @@ export function SqlAccessLine({
     [org, namespace, reads],
   );
 
-  if (!reads || read === "absent") return null;
+  if (!reads) return null;
+  if (read === "absent") {
+    // The row menu's dialog holds this line alone, so there it says why it has no answer.
+    return startOpen ? <p className="m-0 text-sm">This server does not report {LABEL}.</p> : null;
+  }
   if (read === null) {
     return (
       <LoadingSkeleton label={`Loading ${LABEL}`}>

@@ -2,12 +2,12 @@
  *  users and their views; opened, the server's statement and a row for each grant. An
  *  administrator reads it in the namespace's settings, with the users' names; any other
  *  member opens it from the namespace row's menu, with no names. Views that were not read,
- *  a restricted namespace and a failed read are said in words, and a server that does not
- *  serve the operation shows no line. */
+ *  a restricted namespace and a failed read are said in words. A server that does not
+ *  serve the operation shows no line in the settings, and the row menu's dialog says so. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import { act, cleanup, render, screen, within } from "../test/rtl";
-import { SqlAccessLine } from "./SqlAccessLine";
+import { SqlAccessDialog, SqlAccessLine } from "./SqlAccessLine";
 import { NamespaceSettingsDialog } from "./NamespaceSettingsDialog";
 import { Browse } from "../views/Browse";
 import { useStore } from "../lib/state";
@@ -163,7 +163,7 @@ describe("SQL read access", () => {
       "This namespace, by name",
       "The whole deployment",
     ]);
-    expect(within(rows[0] as HTMLElement).getByText(/Jan 2, 2026/)).toBeInTheDocument();
+    expect(within(rows[0] as HTMLElement).getByText(/Jan 2, 2026, 03:04 UTC/)).toBeInTheDocument();
     expect(details).toHaveTextContent("An operator grants and revokes SQL access with loom sql-access.");
     expect(await axeViolations(three.container)).toEqual([]);
   });
@@ -270,6 +270,13 @@ describe("SQL read access", () => {
     const view = await line("absent");
     expect(reads()).toBe(1);
     expect(view.container).toBeEmptyDOMElement();
+    view.unmount();
+
+    // In a dialog of its own the line is the whole body, so it says why there is none.
+    render(<SqlAccessDialog org="acme" namespace={NS} onOpenChange={() => undefined} />);
+    await settle();
+    const dialog = await screen.findByRole("dialog", { name: `SQL read access · ${NS}` }, WAIT);
+    expect(within(dialog).getByText("This server does not report SQL read access.")).toBeInTheDocument();
   });
 
   it("sends no read for a caller with no known role on the namespace", async () => {
