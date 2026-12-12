@@ -175,6 +175,20 @@ this filter, so the choice shows rows only for a search:
   memory, says "Reviews could not be checked, so no memory is shown." and offers **Retry**.
   A search that failed offers **Retry** too.
 
+A memory that a repository's instruction file carries
+([instruction-file refs](../architecture/memory-architecture.md#instruction-file-refs))
+shows a badge on its row, one per repository: "In AGENTS.md · acme/widgets" while the
+file holds its current text, "AGENTS.md has an older wording · acme/widgets" after the
+memory changed (Loom serves it there until the line is updated), and "Declined in review
+· acme/widgets" for a line a reviewer refused. The badge's tooltip names the commit. The
+**Status** filter has **In an instruction file** and **Declined in review**, which list
+those memories; a server a release behind serves no badge and ignores the filter, so the
+filter then lists nothing. A marker pasted into the search
+(`loom:` followed by 12 and 8 hex digits) lists the memory that carries it in the current
+namespace, or says "No memory in {namespace} carries this marker." with a hint to switch
+namespace. A memory's panel has **Copy id**, and its edit form warns when an instruction
+file carries the memory: the next plan rewrites that line.
+
 A search hit that is a definition whose name another live definition holds with different
 text shows a badge: on its row of a ranked search in Memories, beside its suggested use in
 the header search and in the Recall tab, and under **Why this result**. The badge reads

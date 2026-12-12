@@ -52,6 +52,7 @@ import { roleOnNamespace, useNamespaceRoleRead } from "../lib/namespaceRole";
 import { type GatedNamespaceOp, callReason, codeMember, needsLine } from "../lib/callReason";
 import { canCall } from "../lib/canCall";
 import { parseSearchQuery, type SearchQuery, namesWriter, rowIdOf, toggleQueryToken } from "../lib/memoriesSearch";
+import { inFile } from "../lib/instructionRefs";
 import { narrowedToken } from "./assistant/tokenScope";
 import { oneOf } from "../lib/oneOf";
 import { isPublicationPending } from "../lib/errors";
@@ -83,10 +84,20 @@ const ApplyReview = lazy(() => import("../flows/ApplyReview").then((m) => ({ def
 // DOM, same scroll, same find-in-page once it settles.
 const FIRST_SCREEN_CARDS = 12; // A screen shows eight or nine
 
-/** What the Status select shows. Pinned, Conflicted and Undecided are server filters;
- *  Verified reads the newest 1,000 and keeps the matching rows. "Verified by another person"
- *  is the search's filter: the list is read as Live, and the rows shown are a search's hits. */
-type Status = "live" | "pinned" | "conflicted" | "undecided" | "verified" | "reviewed" | "deleted";
+/** What the Status select shows. Pinned, Conflicted, Undecided and the two instruction-file
+ *  statuses are server filters; Verified reads the newest 1,000 and keeps the matching rows.
+ *  "Verified by another person" is the search's filter: the list is read as Live, and the
+ *  rows shown are a search's hits. */
+type Status =
+  | "live"
+  | "pinned"
+  | "conflicted"
+  | "undecided"
+  | "verified"
+  | "reviewed"
+  | "in_file"
+  | "declined_in_review"
+  | "deleted";
 const STATUSES: ReadonlyArray<{ value: Status; label: string }> = [
   { value: "live", label: "Live" },
   { value: "pinned", label: "Pinned" },
@@ -94,8 +105,16 @@ const STATUSES: ReadonlyArray<{ value: Status; label: string }> = [
   { value: "undecided", label: "Undecided" },
   { value: "verified", label: "Verified" },
   { value: "reviewed", label: "Verified by another person" },
+  { value: "in_file", label: "In an instruction file" },
+  { value: "declined_in_review", label: "Declined in review" },
   { value: "deleted", label: "Recently deleted" },
 ];
+/** How the note on a list cut short names a status's rows, where its label does not read
+ *  as an adjective ("the pinned memories"). */
+const STATUS_ROWS: Partial<Record<Status, string>> = {
+  in_file: "memories in an instruction file",
+  declined_in_review: "memories declined in review",
+};
 const EVERY_AGENT = "*";
 /** Why a search's passage hit (`chunk:` key) opens no drawer: it is a piece of a conversation,
  *  with no writer and no revision, so the drawer has no row to read or act on. */
@@ -255,10 +274,10 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
   // A filter covers the whole namespace, not the page on screen. A tag or agent filter is
   // asked of the server, which returns the rows carrying every tag, in any case (a server a
   // release behind matches any one tag exactly, and the list then requires every tag
-  // itself). Pinned, Conflicted and Undecided are asked of the server too; Verified reads the
-  // newest 1,000 and keeps the matching ones (a server a release behind lists the other three
-  // the same way). What is typed is debounced, so `tag:…` sends
-  // one read, not one per key; a chip applies at once.
+  // itself). Pinned, Conflicted, Undecided and the instruction-file statuses are asked of the
+  // server too; Verified reads the newest 1,000 and keeps the matching ones (a server a
+  // release behind lists those statuses the same way). What is typed is debounced, so `tag:…` sends one read, not one per key; a chip
+  // applies at once.
   const typedNow = useSameFilter(filterOf(parsed));
   const [typed, setTyped] = useState(typedNow);
   // A tag chosen on a card or elsewhere in the app, or Clear filters, applies at once.
@@ -413,6 +432,7 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
     searching,
     ranking,
     reviewFilter,
+    markerMissing,
     retry: retrySearch,
   } = useMemorySearch(identity, rawQuery, searchFilter, entries, memoriesVersion, reviewedOnly);
   // The filter runs on a search: with none typed the choice shows no row.
@@ -469,6 +489,10 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
     // The server's stage, never a tag: a pinned row is decided whatever its tags.
     else if (status === "undecided") all = all.filter((e) => e.stage === "undecided");
     else if (status === "verified") all = all.filter((e) => e.verification === "human" || e.verification === "process");
+    // Kept here too, by each row's refs: a server a release behind lists every row.
+    else if (status === "in_file") all = all.filter((e) => (e.instruction_refs ?? []).some(inFile));
+    else if (status === "declined_in_review")
+      all = all.filter((e) => (e.instruction_refs ?? []).some((ref) => ref.state === "declined"));
     // The agent chip and the `agent:` / `tag:` query syntax. What was typed keeps its case,
     // so a typed tag or agent and the rows' compare lowercased (humans and agents both
     // write tags).
@@ -754,8 +778,9 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
         ? // What a search covers: the newest rows holding the word, when there are more.
           `${matches(flatList.length)}${keywordTotal > keywordKeys.size ? ` · the newest ${keywordKeys.size.toLocaleString()} of ${keywordTotal.toLocaleString()} holding "${keywordFor}"` : ""}${ranking ? " · finding related…" : ""}`
         : showDeleted || listFiltered
-          ? // A tag or agent filter, Pinned, Conflicted and Undecided are matched on the
-            // server, whose total is exact; Verified counts the rows kept here.
+          ? // A tag or agent filter, Pinned, Conflicted, Undecided and the instruction-file
+            // statuses are matched on the server, whose total is exact; Verified counts the
+            // rows kept here.
             matches(
               // Of the filter it read: not of a typed tag still on its way.
               !showDeleted &&
@@ -952,7 +977,11 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
             value={query}
             onChange={(value) => setQuery(value)}
             // A phone's field holds the short form only.
-            placeholder={phone ? "Search, or tag:work" : "Search memories by keyword, tag:work, or agent:name"}
+            placeholder={
+              phone
+                ? "Search, or tag:work"
+                : "Search memories by keyword, tag:work, agent:name, or a rule's loom: marker"
+            }
             aria-label="Search memories"
           />
         </ListToolbarSearch>
@@ -1162,10 +1191,20 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
             }}
           />
         )}
+      {/* A pasted marker that no memory here carries: it may be another namespace's. */}
+      {entries !== null && !failed && !emptyNamespace && markerMissing && !searching && (
+        <ListState
+          kind="empty"
+          icon="search"
+          title={`No memory in ${identity.namespace} carries this marker.`}
+          description="It may be in another namespace you can read; switch namespace and paste the marker again."
+        />
+      )}
       {entries !== null &&
         !failed &&
         !emptyNamespace &&
         !reviewedOnly &&
+        !markerMissing &&
         flatList.length === 0 &&
         !searching &&
         !ranking &&
@@ -1198,7 +1237,7 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
         <p className="mb-3 text-xs text-text-muted">
           {listFilter.tags.length > 0 || listFilter.agent || statusServed
             ? "Showing the newest matches. Add a tag or a search word to narrow them."
-            : `Showing the ${filterNames.toLowerCase()} memories among the newest ones read.`}
+            : `Showing the ${STATUS_ROWS[status] ?? `${filterNames.toLowerCase()} memories`} among the newest ones read.`}
         </p>
       )}
       {/* Where a page change takes the reader: a heading a screen reader announces. */}
@@ -1318,9 +1357,9 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
           pageSize={pageSize}
           shown={(listFiltered && filterRead) || (!listFiltered && browsedCurrent) ? pageList.length : 0}
           total={listFiltered ? (filterRead ? listTotal : undefined) : browsedTotal}
-          // A tag, agent, Pinned, Conflicted or Undecided read the server cut short holds its
-          // newest matches, not every one. Verified is kept among the rows read, which the note
-          // under the toolbar says.
+          // A tag, agent or server-filtered status read the server cut short holds its newest
+          // matches, not every one. Verified is kept among the rows read, which the note under the toolbar
+          // says.
           capped={
             truncated &&
             ((listFilter.status === "live" && (listFilter.tags.length > 0 || listFilter.agent !== "")) || statusServed)

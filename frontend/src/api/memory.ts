@@ -45,6 +45,11 @@ export async function listMemories(
     conflictedOnly?: boolean;
     // Only rows whose stage is `undecided`.
     undecidedOnly?: boolean;
+    // Only memories a repository's instruction file carries (`present`) or whose line a
+    // review declined (`declined`).
+    instructionState?: "present" | "declined";
+    // Only the memory a pasted instruction-file marker (`loom:<12 hex>.<8 hex>`) names.
+    marker?: string;
     // A list at another time: the record time, the world time, and the cursor of the page
     // after the first. Such a list is in key order and takes no offset.
     knownAsOf?: string;
@@ -74,6 +79,8 @@ export async function listMemories(
       ...(opts.pinnedOnly ? { pinned_only: true } : {}),
       ...(opts.conflictedOnly ? { conflicted_only: true } : {}),
       ...(opts.undecidedOnly ? { undecided_only: true } : {}),
+      ...(opts.instructionState ? { instruction_state: opts.instructionState } : {}),
+      ...(opts.marker ? { marker: opts.marker } : {}),
       ...(opts.knownAsOf ? { known_as_of: opts.knownAsOf } : {}),
       ...(opts.asOf ? { as_of: opts.asOf } : {}),
       ...(opts.cursor ? { cursor: opts.cursor } : {}),

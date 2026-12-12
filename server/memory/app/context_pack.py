@@ -37,6 +37,7 @@ from server.memory.api.models_procedure import ProcedureMatchInput
 from server.memory.api.models_profile import ProfileRenderInput
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.api.models_working_memory import WorkingMemoryRenderInput
+from server.memory.app.instruction_hide import drop_stated
 from server.memory.app.provenance import writer_actor
 from server.memory.app.read_receipts import document_item, hit_item, note_row, other_claims
 from server.memory.app.search import taken_up
@@ -542,9 +543,13 @@ async def _pack_startup_recall(st: _PackState) -> None:
         for r in [*pinned, *recent]  # pins first, then recency
         if r.status in ("active", "conflicted")
     ]
-    # Before the dedup by key and the cut to k, so a memory left out for gone code gives its
-    # place to the next listed row; the recent listing is 2k rows and is not read again.
+    # Before the dedup by key and the cut to k, so a memory left out for gone code, or one
+    # the repository's instruction file already carries, gives its place to the next
+    # listed row; the recent listing is 2k rows and is not read again.
     await annotate_hits(input, hits)
+    stated = await drop_stated(
+        input.org, input.namespace, hits, op="context.pack", surface="startup"
+    )
     by_key: dict[str, Any] = {}
     for h in hits:
         by_key.setdefault(h.memory_key, h)
@@ -592,6 +597,14 @@ async def _pack_startup_recall(st: _PackState) -> None:
         ),
     )
     row_of = {f"memory:{input.namespace}/{h.memory_key}": h.memory_key for h in hits}
+    meta: dict[str, Any] = {
+        "recall_mode": "startup_pins_recency",
+        "query_free": True,
+        "evidence_groups": packed.groups,
+        "evidence_truncated": packed.truncated,
+    }
+    if stated:  # left out while nothing was dropped
+        meta["in_instruction_file_dropped"] = stated
     st.put(
         "memories",
         packed.rendered,
@@ -599,12 +612,7 @@ async def _pack_startup_recall(st: _PackState) -> None:
         rows=[(input.namespace, row_of[c]) for c in packed.citations],
         guidance=[item.use_guidance for item in packed.kept],
         source_count=packed.source_count,
-        extra_meta={
-            "recall_mode": "startup_pins_recency",
-            "query_free": True,
-            "evidence_groups": packed.groups,
-            "evidence_truncated": packed.truncated,
-        },
+        extra_meta=meta,
     )
 
 
@@ -641,7 +649,9 @@ async def _read_other_namespace(input: ContextPackInput, namespace: str) -> _Oth
     """The guide and the newest pinned rows of `namespace`, listed as the home namespace's
     startup recall lists its own (`_startup_listing`): no high-sensitivity row, no
     transcript, no duplicate, superseded, proposed, lapsed or undecided row, inside the
-    request's read scope. The limit therefore counts `active` and `conflicted` rows only."""
+    request's read scope. The limit therefore counts `active` and `conflicted` rows only. A
+    pin the request's repository already carries in an instruction file is left out after
+    the limit (`drop_stated`)."""
     import server.memory.store as memory_repo
     from server.identity.app.namespace_guide import current_guide
 
@@ -653,7 +663,9 @@ async def _read_other_namespace(input: ContextPackInput, namespace: str) -> _Oth
         limit=_OTHER_NAMESPACE_PINS,
         **shape,
     )
-    return _OtherNamespace(namespace, guide, pins)
+    listed = [SimpleNamespace(row=pin, memory_key=pin.memory_key) for pin in pins]
+    await drop_stated(input.org, namespace, listed, op="context.pack", surface="other_namespaces")
+    return _OtherNamespace(namespace, guide, [hit.row for hit in listed])
 
 
 async def _other_namespaces_to_serve(
