@@ -17,7 +17,7 @@ import logging
 import os
 import subprocess
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple, Protocol, TypedDict, Unpack
 
@@ -31,6 +31,7 @@ from server.code.app.index.repo_modes import PRIVATE_DIR_MODE, set_repo_dir_mode
 from server.code.app.index.sandbox import JobOptions, run_job, sandbox_available
 from server.code.app.index.untrusted_files import FileRefused
 from server.code.domain.index import tier_health as tier_health_rules
+from server.code.domain.index.compiler_tiers import CLOCK_MARGIN
 from server.code.domain.index.repos import checkout_for, externally_indexed
 from server.code.domain.index.tier_health import REFUSAL_HELD
 from server.core import org_registry
@@ -51,10 +52,6 @@ logger = logging.getLogger("loom.code_index.compiler_tier")
 # document it skipped; a harness run logs the first few of them and the count.
 SKIPPED_WARNING = "scip_to_delta: warning: skipped document"
 _SKIPPED_LOGGED = 5
-
-# How far a watermark's stamp sits before the second its reads hold to: `created_at`
-# keeps whole seconds, and another host's clock may be up to a second behind this one.
-CLOCK_MARGIN = timedelta(seconds=2)
 
 # The exit code every tier harness gives when the window's base commit is
 # not in the checkout (history rewritten, a squashed or force-pushed branch):

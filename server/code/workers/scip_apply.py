@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING
 
 import pydantic
 
-from server.code.app.index.compiler_tier import CLOCK_MARGIN
+from server.code.domain.index.compiler_tiers import CLOCK_MARGIN
 from server.core import org_registry
 from server.core.datetimes import naive_utc_now, naive_utc_now_seconds
 from server.core.errors import BackendUnavailableError, ValidationError, caller_text
