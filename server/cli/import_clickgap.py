@@ -589,8 +589,9 @@ async def _clickgap_carry_forward(
 ) -> list[dict[str, Any]]:
     """A lesson already imported gets its new version through
     build_memory_version_row, so a re-run refreshes the lesson's own columns
-    and keeps every other one; a new lesson gets its first-version row
-    completed to every persisted column (build_first_version_row)."""
+    and keeps every other one but a rejection reason given for other text; a
+    new lesson gets its first-version row completed to every persisted column
+    (build_first_version_row)."""
     from server.core.hashing import hash_text
     from server.memory.store import (
         build_first_version_row,
