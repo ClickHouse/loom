@@ -699,6 +699,62 @@ async def test_a_delete_of_a_generated_infix_file_ingest_still_indexes_keeps_the
     assert not out.heads_stable
 
 
+async def _refusing_world(world, monkeypatch, show) -> None:
+    """The setup of a path the head's own ignore file refuses: `same.py` deleted on the
+    feature branch while the head's tree still holds its blob, the rule files read through
+    `show`."""
+    from server.code.app.index import gitrepo
+
+    fake, _ = world
+    trees = _trees(fake)
+
+    async def tree(org: str, ns: str, head: str, paths):
+        return trees.get(head)
+
+    monkeypatch.setattr(branch_diff, "_head_tree", tree)
+    monkeypatch.setattr(gitrepo, "show_file", show)
+    fake.head_set_at[FEATURE] = fake.clock + 10
+    fake.write_files(FEATURE, {"same.py": None}, "e" * 40)
+
+
+@pytest.mark.asyncio
+async def test_a_stalled_rule_file_read_leaves_the_pair_unstable(world, monkeypatch) -> None:
+    """The ignore file and `.gitattributes` are read from the mirror inside the comparison's
+    own budget. A read that never returns ends with the budget, and the pair reads unstable:
+    a read that did not complete is not a rule that refused the path."""
+    import asyncio
+
+    async def show(git_dir: str, sha: str, path: str, max_bytes: int = 0):
+        await asyncio.Event().wait()
+
+    await _refusing_world(world, monkeypatch, show)
+    monkeypatch.setattr(settings, "code_branch_diff_divergence_timeout_s", 0.2)
+    out = await asyncio.wait_for(branch_diff.handle_code_branch_diff(call()), timeout=5)
+    assert "same.py" in out.files_removed
+    assert not out.heads_stable
+
+
+@pytest.mark.asyncio
+async def test_the_two_rule_file_reads_share_one_deadline(world, monkeypatch) -> None:
+    """Each read finishes inside the budget and the two together do not. One deadline covers
+    both, so the second read does not get a budget of its own and the pair reads unstable;
+    the same reads inside the budget refuse the path and read stable."""
+    import asyncio
+
+    async def show(git_dir: str, sha: str, path: str, max_bytes: int = 0):
+        await asyncio.sleep(0.2)
+        return b"same.py\n" if path == ".loomignore" else None
+
+    await _refusing_world(world, monkeypatch, show)
+    monkeypatch.setattr(settings, "code_branch_diff_divergence_timeout_s", 0.3)
+    out = await branch_diff.handle_code_branch_diff(call())
+    assert "same.py" in out.files_removed
+    assert not out.heads_stable
+    monkeypatch.setattr(settings, "code_branch_diff_divergence_timeout_s", 5.0)
+    out = await branch_diff.handle_code_branch_diff(call())
+    assert out.heads_stable
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("retired", [blob("moved"), ("", "")], ids=["other-blob", "no-blob"])
 async def test_a_tombstone_that_did_not_retire_the_trees_file_is_left_alone(

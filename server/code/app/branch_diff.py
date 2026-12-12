@@ -462,7 +462,11 @@ async def _tree_holds(
     # unless the branch's rules refuse the path at that head: the index retired it because
     # of them, and the head keeps the file
     held = [p for p, (blob, _hash) in deleted.items() if blob and tree.get(p) == blob]
-    refused = await _refused_at_head(org, ns, head, held)
+    try:
+        refused = await _refused_at_head(org, ns, head, held)
+    except gitrepo.GitError as e:
+        logger.debug("code.branch.diff: rules of %s at %s: %s", ns, head[:12], e)
+        return False
     return _holds_tree(manifest, tree, None, {p: v for p, v in deleted.items() if p not in refused})
 
 
@@ -473,7 +477,9 @@ async def _refused_at_head(org: str, ns: str, head: str, paths: list[str]) -> se
     (`declared=True`). The test ingest applies to a path (`ingest_pass._scope_of`), asked of
     the rules the branch
     is published under. A path refused there is one the index declines to hold, so its
-    tombstone is not a publish in progress, whether or not the file ever changed."""
+    tombstone is not a publish in progress, whether or not the file ever changed. Both rule
+    files are read inside one `code_branch_diff_divergence_timeout_s`; a read that runs past
+    it raises `gitrepo.GitTimedOut`, which `_tree_holds` reads as a fence it could not check."""
     if not paths:
         return set()
     from server.code.app.index import gitrepo
@@ -483,7 +489,11 @@ async def _refused_at_head(org: str, ns: str, head: str, paths: list[str]) -> se
     cfg = repo_for_namespace(org, ns)
     if cfg is None:
         return set()
-    denylist = await load_denylist(cfg, head, gitrepo.show_file)
+    try:
+        async with asyncio.timeout(settings.code_branch_diff_divergence_timeout_s):
+            denylist = await load_denylist(cfg, head, gitrepo.show_file)
+    except TimeoutError:
+        raise gitrepo.GitTimedOut("rule files read past the divergence budget") from None
     return {p for p in paths if not takes_path(cfg.path_prefixes, denylist, p, declared=True)}
 
 
