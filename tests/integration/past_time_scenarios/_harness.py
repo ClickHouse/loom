@@ -26,7 +26,7 @@ from typing import Any
 import httpx
 
 from server.core.past_time import bound_time
-from tests.integration._resources import past_rate_limit
+from tests.integration._resources import past_admission_contention, past_rate_limit
 
 AGENT = "scenario"
 PATHS = ("exact", "search", "ask", "record", "graph")
@@ -225,10 +225,21 @@ class Store:
 
     # ------------------------------------------------------------------ writes
 
+    async def written(self, op: str, *, token: str = "", **body: Any) -> dict[str, Any]:
+        """The 200 answer of a `memory.set` or a `memory.amend`. The scenarios are written
+        several at once in one organization, and under the Postgres authority one's
+        write can be refused as contended by another's (503 `ADMISSION_CONTENDED`). It is
+        then sent again (`past_admission_contention`): a set is idempotent, and a refused
+        amend stored nothing, being one insert of both its rows. `post`, `ok` and
+        `refused` do not send a contended call again."""
+        r = await past_admission_contention(lambda: self.post(op, body, token=token))
+        assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:400]}"
+        return dict(r.json())
+
     async def set(self, place: Place, key: str, value: str, **fields: Any) -> dict[str, Any]:
         """One `memory.set`; the answer carries the record time of its version."""
         body = {**self.key(place, key), "memory_type": "semantic", "value": value, **fields}
-        out = await self.ok("memory.set", **body)
+        out = await self.written("memory.set", **body)
         assert not out["noop"], f"{key}: the write changed nothing: {out}"
         return {**out, "recorded_at": stamp_time(out["version"])}
 
@@ -239,7 +250,7 @@ class Store:
         time is that of the head the correction wrote again."""
         span = {"valid_from": self.at(start), "valid_to": self.at(end)}
         body = {"namespace": place.namespace, "user_id": place.user_id, "memory_key": key}
-        out = await self.ok("memory.amend", **body, value=value, **span, **fields)
+        out = await self.written("memory.amend", **body, value=value, **span, **fields)
         assert out["amended"], out
         return {**out, "recorded_at": stamp_time(out["head_version"])}
 
