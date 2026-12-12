@@ -877,6 +877,46 @@ async def test_a_head_the_mirror_has_not_fetched_leaves_the_leg_out(world, monke
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("budget_s, listing_s, asked", [(30.0, 0.01, True), (0.01, 0.05, False)])
+async def test_the_head_check_after_a_failed_listing_gets_what_is_left_of_the_budget(
+    world, monkeypatch, budget_s, listing_s, asked
+) -> None:
+    """The listing and the `cat-file` that follows it share one divergence budget: the second
+    read gets the remainder, never a fresh full budget, and a spent budget skips it and
+    leaves the leg's failure standing (unstable)."""
+    import asyncio
+
+    from server.code.app.index import gitrepo, mirrors
+
+    fake, _ = world
+    seen: list[float | None] = []
+
+    async def present(cfg) -> str:
+        return "/x/w.git"
+
+    async def slow_failure(git_dir: str, head: str, paths, timeout_s: float = 0.0):
+        await asyncio.sleep(listing_s)
+        raise gitrepo.GitError("git ls-tree rc=128: fatal: not a tree object")
+
+    async def unfetched(git_dir: str, shas, *, timeout_s=None):
+        if len(shas) == 1:
+            seen.append(timeout_s)
+        return list(shas)
+
+    monkeypatch.setattr(settings, "code_branch_diff_divergence_timeout_s", budget_s)
+    monkeypatch.setattr(mirrors, "present_dir", present)
+    monkeypatch.setattr(gitrepo, "tree_blobs_at", slow_failure)
+    monkeypatch.setattr(gitrepo, "missing_commits", unfetched)
+    out = await branch_diff.handle_code_branch_diff(call())
+    if asked:
+        assert seen and all(0 < t < budget_s for t in seen)
+        assert out.heads_stable
+    else:
+        assert seen == []
+        assert not out.heads_stable
+
+
+@pytest.mark.asyncio
 async def test_a_retirement_that_lands_under_the_read_is_not_settled(world) -> None:
     """A publish tombstones a path's chunks and symbols before its file row. Caught while the
     read runs, the path holds definitions when the diff reads them and none when the fence

@@ -237,28 +237,30 @@ async def _head_tree(org: str, ns: str, head: str, paths: list[str]) -> dict[str
     git_dir = await mirrors.present_dir(cfg)
     if not git_dir:
         return None
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + settings.code_branch_diff_divergence_timeout_s
     try:
         return await gitrepo.tree_blobs_at(
             git_dir, head, paths, timeout_s=settings.code_branch_diff_divergence_timeout_s
         )
     except gitrepo.GitError:
-        if await _head_not_fetched(git_dir, head):
+        if await _head_not_fetched(git_dir, head, deadline - loop.time()):
             return None
         raise
 
 
-async def _head_not_fetched(git_dir: str, head: str) -> bool:
+async def _head_not_fetched(git_dir: str, head: str, left_s: float) -> bool:
     """Whether the mirror lacks `head` itself — one `cat-file`, and only ever asked after a
-    listing failed: a rev it does not hold is not a read that failed. Bounded by the same
-    divergence budget the listing had, and False when that cannot be answered either (a
-    `cat-file` that stalls included), so the caller keeps the failure it had and answers
-    unstable."""
+    listing failed: a rev it does not hold is not a read that failed. Bounded by the
+    `left_s` seconds the listing left of the divergence budget, and not asked at all once
+    that is spent. False when it cannot be answered (a `cat-file` that stalls included),
+    so the caller keeps the failure it had and answers unstable."""
     from server.code.app.index import gitrepo
 
+    if left_s <= 0:
+        return False
     try:
-        return head in await gitrepo.missing_commits(
-            git_dir, [head], timeout_s=settings.code_branch_diff_divergence_timeout_s
-        )
+        return head in await gitrepo.missing_commits(git_dir, [head], timeout_s=left_s)
     except gitrepo.GitError:
         return False
 
