@@ -1,8 +1,8 @@
-"""The entity extractor sends the values of one namespace in one model call, up to
-`values_per_call` at a time, and sends a value in a call of its own only when the batched
-answer leaves it out or gives it in another shape, or the provider refuses the call for
-what it carries; an outage is not sent again value by value. CH-free: the reads, the
-write and the model are fakes."""
+"""The entity extractor sends the values of one namespace, user and session in one model
+call, up to `values_per_call` at a time, and sends a value in a call of its own only when
+the batched answer leaves it out or gives it in another shape, or the provider rejects the
+call for what it carries (400, 413, 422); any other failure fails the call's rows, which
+are retried. CH-free: the reads, the write and the model are fakes."""
 
 from __future__ import annotations
 
@@ -12,17 +12,20 @@ from typing import Any
 import httpx
 import pytest
 
+from server.llm import customer
 from server.memory import store as memory_repo
 from server.memory.workers import entity_extractor as ee
 
 
-def _row(i: int, namespace: str = "ns") -> dict[str, Any]:
+def _row(
+    i: int, namespace: str = "ns", user_id: str = "u", session_id: str = "-"
+) -> dict[str, Any]:
     return {
         "org": "dev",
         "namespace": namespace,
         "agent": "a",
-        "user_id": "u",
-        "session_id": "-",
+        "user_id": user_id,
+        "session_id": session_id,
         "memory_key": f"k{i}",
         "memory_type": "semantic",
         "value": f"Alice runs service-{i} on the staging cluster.",
@@ -32,11 +35,17 @@ def _row(i: int, namespace: str = "ns") -> dict[str, Any]:
     }
 
 
-class _Model:
-    """A model that names `service-<i>` for each value; `answer` rewrites a batched reply."""
+def _value(i: int) -> str:
+    return str(_row(i)["value"])
 
-    def __init__(self, answer: Any = None) -> None:
+
+class _Model:
+    """A model that names `service-<i>` for each value; `answer` rewrites a batched reply,
+    `alone` the reply to a value sent on its own."""
+
+    def __init__(self, answer: Any = None, alone: Any = None) -> None:
         self.answer = answer or (lambda reply: json.dumps(reply))
+        self.alone = alone or (lambda text: text)
         self.calls: list[list[str]] = []
 
     async def complete(self, system: str, user: str, **kw: Any) -> Any:
@@ -48,7 +57,7 @@ class _Model:
         else:
             assert ee._EXTRACT_PROMPT in system
             self.calls.append([user])
-            text = json.dumps([user.split()[2]])
+            text = self.alone(json.dumps([user.split()[2]]))
         return type("Out", (), {"text": text})()
 
 
@@ -57,7 +66,7 @@ def wired(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     state: dict[str, Any] = {"rows": [], "applied": []}
 
     async def find(**kw: Any) -> list[dict[str, Any]]:
-        return list(state["rows"])
+        return state["rows"][: kw["batch_size"]]
 
     async def apply(items: Any, **kw: Any) -> dict[str, int]:
         state["applied"].extend(dict(it) for it in items)
@@ -75,6 +84,18 @@ def wired(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     return state
 
 
+def _postgres(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The Postgres mode: the authority serves every row at the version read."""
+    from server.core import pg
+    from server.memory.store import pg_memory
+
+    async def heads(keys: Any) -> dict[Any, Any]:
+        return {k: {"version": 1, "redacted_at": None} for k in keys}
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_memory, "heads_by_keys", heads)
+
+
 def _model(monkeypatch: pytest.MonkeyPatch, model: _Model) -> _Model:
     monkeypatch.setattr("server.llm.client.get_llm_client", lambda: model)
     return model
@@ -90,20 +111,45 @@ async def test_45_values_make_3_calls(
     monkeypatch: pytest.MonkeyPatch, wired: dict[str, Any], postgres: bool
 ) -> None:
     if postgres:
-        from server.core import pg
-        from server.memory.store import pg_memory
-
-        async def heads(keys: Any) -> dict[Any, Any]:
-            return {k: {"version": 1, "redacted_at": None} for k in keys}
-
-        monkeypatch.setattr(pg, "enabled", lambda: True)
-        monkeypatch.setattr(pg_memory, "heads_by_keys", heads)
+        _postgres(monkeypatch)
     wired["rows"] = [_row(i) for i in range(45)]
     model = _model(monkeypatch, _Model())
     result = await ee.run_pass(ee.EntityExtractorConfig(batch_size=45))
     assert [len(c) for c in model.calls] == [20, 20, 5]
     assert _written(wired) == {f"k{i}": [f"service-{i}"] for i in range(45)}
     assert result.fallback_calls == 0 and not result.failures
+
+
+@pytest.mark.asyncio
+async def test_a_pass_at_the_default_config_makes_full_calls(
+    monkeypatch: pytest.MonkeyPatch, wired: dict[str, Any]
+) -> None:
+    wired["rows"] = [_row(i) for i in range(60)]
+    model = _model(monkeypatch, _Model())
+    await ee.run_pass(ee.EntityExtractorConfig())
+    assert [len(c) for c in model.calls] == [20, 20]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("postgres", [False, True])
+async def test_two_users_or_two_sessions_never_share_a_call(
+    monkeypatch: pytest.MonkeyPatch, wired: dict[str, Any], postgres: bool
+) -> None:
+    """An answer is stored on its row and served to readers scoped to its user or session,
+    so one call never carries a value those readers may not see."""
+    if postgres:
+        _postgres(monkeypatch)
+    wired["rows"] = [
+        _row(0, user_id="alice", session_id="s1"),
+        _row(1, user_id="bob", session_id="s2"),
+        _row(2, user_id="alice", session_id="s1"),
+        _row(3, user_id="alice", session_id="s2"),
+        _row(4, user_id="bob", session_id="s2"),
+    ]
+    model = _model(monkeypatch, _Model())
+    await ee.run_pass(ee.EntityExtractorConfig(batch_size=5))
+    assert model.calls == [[_value(0), _value(2)], [_value(1), _value(4)], [_value(3)]]
+    assert _written(wired) == {f"k{i}": [f"service-{i}"] for i in range(5)}
 
 
 @pytest.mark.asyncio
@@ -118,7 +164,7 @@ async def test_an_answer_missing_two_ids_makes_2_more_calls(
 
     model = _model(monkeypatch, _Model(without_two))
     result = await ee.run_pass(ee.EntityExtractorConfig(batch_size=5))
-    assert model.calls[1:] == [[_row(1)["value"]], [_row(3)["value"]]]
+    assert model.calls[1:] == [[_value(1)], [_value(3)]]
     assert _written(wired) == {f"k{i}": [f"service-{i}"] for i in range(5)}
     assert result.fallback_calls == 2
 
@@ -144,16 +190,32 @@ async def test_a_malformed_answer_falls_back_per_value(
 
 
 @pytest.mark.asyncio
+async def test_only_a_values_own_unparseable_reply_counts_toward_its_streak(
+    monkeypatch: pytest.MonkeyPatch, wired: dict[str, Any]
+) -> None:
+    """The batched answer leaves out the second value and gives the third as a name; the
+    calls of their own come back unparseable too. Each row's streak moves once."""
+    wired["rows"] = [_row(i) for i in range(3)]
+
+    def two_bad(reply: dict[str, Any]) -> str:
+        return json.dumps({"1": reply["1"], "3": "service"})
+
+    model = _model(monkeypatch, _Model(two_bad, alone=lambda text: "no idea"))
+    result = await ee.run_pass(ee.EntityExtractorConfig(batch_size=3))
+    assert [len(c) for c in model.calls] == [3, 1, 1]
+    assert result.parse_failures == 2 and result.fallback_calls == 2
+    assert ee._parse_fail_streaks == {ee.identity_key(_row(1)): 1, ee.identity_key(_row(2)): 1}
+    assert _written(wired) == {"k0": ["service-0"]}
+
+
+@pytest.mark.asyncio
 async def test_a_call_carries_one_namespaces_values(
     monkeypatch: pytest.MonkeyPatch, wired: dict[str, Any]
 ) -> None:
     wired["rows"] = [_row(0, "a"), _row(1, "b"), _row(2, "a"), _row(3, "b")]
     model = _model(monkeypatch, _Model())
     await ee.run_pass(ee.EntityExtractorConfig(batch_size=4))
-    assert model.calls == [
-        [_row(0)["value"], _row(2)["value"]],
-        [_row(1)["value"], _row(3)["value"]],
-    ]
+    assert model.calls == [[_value(0), _value(2)], [_value(1), _value(3)]]
 
 
 def _status(code: int) -> httpx.HTTPStatusError:
@@ -162,16 +224,29 @@ def _status(code: int) -> httpx.HTTPStatusError:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("outage", [_status(503), httpx.ConnectTimeout("timed out")])
-async def test_an_outage_is_not_sent_again_value_by_value(
-    monkeypatch: pytest.MonkeyPatch, wired: dict[str, Any], outage: Exception
+@pytest.mark.parametrize(
+    "failure",
+    [
+        _status(503),
+        httpx.ConnectTimeout("timed out"),
+        _status(401),
+        _status(403),
+        _status(404),
+        RuntimeError("no API key"),
+    ],
+    ids=["503", "timeout", "401", "403", "404", "no-key"],
+)
+async def test_a_call_that_fails_for_another_reason_is_not_sent_again_value_by_value(
+    monkeypatch: pytest.MonkeyPatch, wired: dict[str, Any], failure: Exception
 ) -> None:
+    """An outage or a misconfigured provider fails every value alike: the rows are retried
+    on a later pass, not sent again one by one."""
     wired["rows"] = [_row(i) for i in range(3)]
     model = _Model()
 
     async def down(system: str, user: str, **kw: Any) -> Any:
         model.calls.append([user])
-        raise outage
+        raise failure
 
     monkeypatch.setattr(model, "complete", down)
     _model(monkeypatch, model)
@@ -181,8 +256,9 @@ async def test_an_outage_is_not_sent_again_value_by_value(
 
 
 @pytest.mark.asyncio
-async def test_a_refused_call_fails_only_the_value_the_provider_refuses(
-    monkeypatch: pytest.MonkeyPatch, wired: dict[str, Any]
+@pytest.mark.parametrize("code", [400, 413, 422])
+async def test_a_rejected_call_fails_only_the_value_the_provider_rejects(
+    monkeypatch: pytest.MonkeyPatch, wired: dict[str, Any], code: int
 ) -> None:
     wired["rows"] = [_row(i) for i in range(3)]
     model = _Model()
@@ -192,17 +268,43 @@ async def test_a_refused_call_fails_only_the_value_the_provider_refuses(
     async def filtered(system: str, user: str, **kw: Any) -> Any:
         sent.append(user)
         if "service-1 " in user:
-            raise _status(400)
+            raise _status(code)
         return await answer(system, user, **kw)
 
     monkeypatch.setattr(model, "complete", filtered)
     _model(monkeypatch, model)
     result = await ee.run_pass(ee.EntityExtractorConfig(batch_size=3))
     assert len(json.loads(sent[0])) == 3
-    assert sent[1:] == [_row(i)["value"] for i in range(3)]
+    assert sent[1:] == [_value(i) for i in range(3)]
     assert _written(wired) == {"k0": ["service-0"], "k2": ["service-2"]}
     assert result.fallback_calls == 3 and len(result.failures) == 1
     assert result.failures[0].startswith("dev/ns/k1: HTTPStatusError")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error",
+    [
+        customer.ModelCallsDisabled("model calls are switched off for org 'dev'"),
+        customer.SwitchUnread("the model-call switch could not be read"),
+    ],
+    ids=lambda e: type(e).__name__,
+)
+async def test_a_held_batched_call_leaves_its_rows_with_no_call_of_their_own(
+    monkeypatch: pytest.MonkeyPatch, wired: dict[str, Any], error: Exception
+) -> None:
+    wired["rows"] = [_row(i) for i in range(3)]
+    model = _Model()
+
+    async def held(system: str, user: str, **kw: Any) -> Any:
+        model.calls.append([user])
+        raise error
+
+    monkeypatch.setattr(model, "complete", held)
+    _model(monkeypatch, model)
+    result = await ee.run_pass(ee.EntityExtractorConfig(batch_size=3))
+    assert len(model.calls) == 1 and result.skipped_switched_off == 3
+    assert result.failures == [] and result.fallback_calls == 0 and wired["applied"] == []
 
 
 def test_the_batched_answer_reads_each_value_as_the_single_call_does() -> None:

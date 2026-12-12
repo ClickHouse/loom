@@ -21,7 +21,7 @@ from typing import Any
 
 from server.core import org_registry
 from server.llm import customer
-from server.llm._retry import is_provider_outage
+from server.llm.fallback import request_rejected
 from server.memory.app.drops import record_drop
 from server.memory.app.model_attribution import attribution_for
 from server.memory.domain.entity_sentinels import NONE_SENTINEL, PARSE_FAILED_SENTINEL
@@ -97,7 +97,8 @@ surrounding prose, no code fence:
 
 @dataclass(frozen=True)
 class EntityExtractorConfig:
-    batch_size: int = 25
+    # Rows a pass works on: two full calls.
+    batch_size: int = 40
     # The most values one model call carries.
     values_per_call: int = 20
     org_filter: str | None = None
@@ -119,7 +120,7 @@ class EntityExtractorResult:
     # read is a queue" below describes.
     parse_failures: int = 0
     # Values sent again alone: a batched answer left them out or gave them in another
-    # shape, or the provider refused their batched call.
+    # shape, or the provider rejected their batched call for what it carries.
     fallback_calls: int = 0
     # Rows that exhausted `memory_entity_extract_parse_fail_max` and were stamped `_parse_failed_`.
     parse_poisoned: int = 0
@@ -291,22 +292,21 @@ def _read_slice_again(row: dict[str, Any] | None = None) -> None:
         _queued.again = True
 
 
-def interleave_by_namespace(keys: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The backlog queue takes namespaces in turn, each one's keys in the order they came
-    (a slice's in key order), so one large namespace cannot hold the head of the queue."""
+def interleave_by_namespace(keys: list[dict[str, Any]], run: int) -> list[dict[str, Any]]:
+    """The backlog queue takes namespaces in turn, up to `run` keys of each at a time, each
+    one's keys in the order they came (a slice's in key order, so a run mostly holds one
+    user's and session's keys): one large namespace cannot hold the head of the queue, and
+    a run can fill a model call."""
     groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for k in keys:
         groups.setdefault((str(k.get("org")), str(k.get("namespace"))), []).append(k)
     out: list[dict[str, Any]] = []
     queues = list(groups.values())
-    i = 0
     while queues:
-        q = queues[i % len(queues)]
-        out.append(q.pop(0))
-        if not q:
-            queues.remove(q)
-        else:
-            i += 1
+        for q in queues:
+            out += q[:run]
+            del q[:run]
+        queues = [q for q in queues if q]
     return out
 
 
@@ -403,21 +403,28 @@ async def _fill_backlog(cfg: EntityExtractorConfig, off: frozenset[str]) -> None
     if not keys:
         await _walk.finish(step, stopped_at=stopped_at)
         return
-    _backlog_keys.extend(interleave_by_namespace(keys))
+    _backlog_keys.extend(interleave_by_namespace(keys, cfg.values_per_call))
     _swap_queued(_QueuedSlice(step, stopped_at, reads))
+
+
+def _call_key(r: dict[str, Any]) -> tuple[str, str, str, str]:
+    """The rows one call may carry together: one namespace's, since the cost cap and the
+    cost event count by namespace, and one user's and session's. An answer is stored on its
+    row and served to readers scoped to that user or session (`read_scope`), so a value
+    never shares a call with one those readers may not see."""
+    return (str(r["org"]), str(r["namespace"]), str(r["user_id"]), str(r["session_id"]))
 
 
 async def _call_groups(
     rows: list[dict[str, Any]], size: int
 ) -> list[tuple[customer.Attribution, list[dict[str, Any]]]]:
-    """`rows` cut into model calls of at most `size` values. A call carries one namespace's
-    values, since the cost cap and the cost event count by namespace, and one identity's
-    (`customer.groups`)."""
-    by_namespace: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    """`rows` cut into model calls of at most `size` values, each of one `_call_key` and
+    one identity (`customer.groups`)."""
+    by_key: dict[tuple[str, str, str, str], list[dict[str, Any]]] = {}
     for r in rows:
-        by_namespace.setdefault((str(r["org"]), str(r["namespace"])), []).append(r)
+        by_key.setdefault(_call_key(r), []).append(r)
     out = []
-    for same in by_namespace.values():
+    for same in by_key.values():
         found = await customer.groups(attribution_for(r, {}) for r in same)
         for who, positions in found.items():
             group = [same[i] for i in positions]
@@ -425,48 +432,69 @@ async def _call_groups(
     return out
 
 
-async def _extract_rows(
+def _fail(rows: list[dict[str, Any]], e: Exception, result: EntityExtractorResult) -> None:
+    """A failed call: its rows are left for another attempt, with no sentinel."""
+    for r in rows:
+        _read_slice_again(r)
+        result.failures.append(
+            f"{r['org']}/{r['namespace']}/{r['memory_key']}: {type(e).__name__}: {e}"
+        )
+
+
+async def _extract_one(
+    who: customer.Attribution,
+    r: dict[str, Any],
+    result: EntityExtractorResult,
+    updates: list[dict[str, Any]],
+) -> None:
+    """A call of its own for the value of `r`; the outcome goes on `result`, the entities
+    on `updates`."""
+    try:
+        with customer.attributed(who):
+            entities = await _extract(r["value"])
+    except customer.HOLDS:
+        # Switched off since the scan, or the switch unread: left for later, no sentinel.
+        result.skipped_switched_off += 1
+        return
+    except Exception as e:  # noqa: BLE001 — one call's failure must not stop the pass
+        _fail([r], e, result)
+        return
+    _settle(r, entities, result, updates)
+
+
+async def _extract_group(
     who: customer.Attribution,
     rows: list[dict[str, Any]],
     result: EntityExtractorResult,
     updates: list[dict[str, Any]],
 ) -> None:
-    """One call for the values of `rows`, then a call of its own for each value the batched
-    answer left out or gave in another shape, or for every value of a call the provider
-    refused; each row's outcome goes on `result`, and its entities on `updates`."""
+    """One call for the values of `rows`, then a call of its own for each value the answer
+    left out or gave in another shape. A call the provider rejected for what it carries (a
+    value its filter refuses, a request too long for the model) sends each value alone, so
+    the rejection fails only its own row; any other failure fails every row."""
+    if len(rows) == 1:
+        await _extract_one(who, rows[0], result, updates)
+        return
     try:
         with customer.attributed(who):
-            if len(rows) == 1:
-                answers = [await _extract(rows[0]["value"])]
-            else:
-                answers = await _extract_batch([r["value"] for r in rows])
+            answers = await _extract_batch([r["value"] for r in rows])
     except customer.HOLDS:
-        # Switched off since the scan, or the switch unread: left for later, no sentinel.
         result.skipped_switched_off += len(rows)
         return
     except Exception as e:  # noqa: BLE001 — one call's failure must not stop the pass
-        if len(rows) > 1 and not is_provider_outage(e):
-            # Refused for what it carries (a value the provider's filter refuses, a
-            # request too long for the model): each value alone, so the refusal fails
-            # only its own row. An outage is not sent again value by value.
-            log.info(
-                "entity_extractor: a call for %d values failed (%s: %s); sending each alone",
-                len(rows),
-                type(e).__name__,
-                e,
-            )
-            answers = [None] * len(rows)
-        else:
-            for r in rows:
-                _read_slice_again(r)
-                result.failures.append(
-                    f"{r['org']}/{r['namespace']}/{r['memory_key']}: {type(e).__name__}: {e}"
-                )
+        if not request_rejected(e):
+            _fail(rows, e, result)
             return
+        log.info(
+            "entity_extractor: a call for %d values was rejected (%s); sending each alone",
+            len(rows),
+            e,
+        )
+        answers = [None] * len(rows)
     for r, entities in zip(rows, answers, strict=True):
-        if entities is None and len(rows) > 1:
+        if entities is None:
             result.fallback_calls += 1
-            await _extract_rows(who, [r], result, updates)
+            await _extract_one(who, r, result, updates)
         else:
             _settle(r, entities, result, updates)
 
@@ -477,7 +505,9 @@ def _settle(
     result: EntityExtractorResult,
     updates: list[dict[str, Any]],
 ) -> None:
-    """What one row's own call answered: its entities, a sentinel, or a parse failure."""
+    """What a call answered for one row: its entities, a sentinel, or a parse failure. A
+    parse failure is always a value's own call: a batched answer with no array for a value
+    sends it alone."""
     if entities is None:
         # Parse failure, NOT "no entities": leave the row for another attempt (see
         # "The candidate read is a queue"); after `memory_entity_extract_parse_fail_max`
@@ -593,7 +623,7 @@ async def run_pass(
                 continue
             started = time.monotonic()
             cost_accumulator.begin_op()
-            await _extract_rows(who, group, result, updates)
+            await _extract_group(who, group, result, updates)
             emit_worker_cost_event_for(
                 org=group[0]["org"],
                 namespace=group[0]["namespace"],
@@ -632,13 +662,15 @@ async def run_pass(
             "idle": not rows,
         }
 
-    if result.extracted or result.failures or result.parse_failures:
+    if result.extracted or result.failures or result.parse_failures or result.fallback_calls:
         log.info(
-            "entity_extractor: extracted=%d skipped=%d parse_failed=%d parse_poisoned=%d failed=%d",
+            "entity_extractor: extracted=%d skipped=%d parse_failed=%d parse_poisoned=%d "
+            "fallback=%d failed=%d",
             len(result.extracted),
             result.skipped_no_value,
             result.parse_failures,
             result.parse_poisoned,
+            result.fallback_calls,
             len(result.failures),
         )
     return result
