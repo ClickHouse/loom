@@ -10,6 +10,7 @@ from typing import Any
 import server.memory.store as memory_repo
 from server.core.ch import caller_shaped, sequential_reads
 from server.core.datetimes import naive_utc_now, to_naive_utc, utc_now
+from server.core.hashing import served_content_sha256
 from server.core.past_time import (
     Coverage,
     Gap,
@@ -40,7 +41,6 @@ from server.memory.domain.definition_check import (
     source_lapse,
 )
 from server.memory.domain.definitions import DEFINITION_KEY_PREFIX, written_names
-from server.memory.domain.trust import row_content_hash
 from server.memory.store import past_time as past_time_store
 from server.memory.store import shared as shared_repo
 from server.memory.store.rows import MemoryRow
@@ -245,7 +245,7 @@ def _source(head: MemoryRow) -> Source:
         invalid_at=head.invalid_at,
         expires_at=to_naive_utc(head.expires_at),
         valid_to=to_naive_utc(head.valid_to),
-        served_sha256=row_content_hash(head),
+        served_sha256=served_content_sha256(head.value),
     )
 
 

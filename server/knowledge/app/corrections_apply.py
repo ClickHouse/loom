@@ -49,6 +49,7 @@ from server.core.errors import (
     OverloadedError,
     PreconditionFailedError,
 )
+from server.core.hashing import served_content_sha256
 from server.identity.app.reviewers import NotAReviewer, reviewer_subjects
 from server.knowledge.api.models_corrections import (
     KnowledgeCorrectionsApplyInput,
@@ -69,7 +70,6 @@ from server.memory.domain.delete_marks import correction_trace
 from server.memory.domain.grounding import CITED
 from server.memory.domain.procedure_graph import graph_digest
 from server.memory.domain.provenance import pipeline_actor
-from server.memory.domain.trust import content_sha256_of
 from server.observability import audit
 
 log = logging.getLogger(__name__)
@@ -165,7 +165,7 @@ def _own_write(correction_id: str, item: dict[str, Any], head: MemoryGetOutput) 
         return plans.serving_digest(head) == graph_digest(plans.proposed_graph(item))
     return head.source_trace == correction_trace(
         correction_id, item["item"]
-    ) and head.content_sha256 == content_sha256_of(item["value"])
+    ) and head.content_sha256 == served_content_sha256(item["value"])
 
 
 def _applied(item: dict[str, Any], written: Any, **promotion: Any) -> dict[str, Any]:

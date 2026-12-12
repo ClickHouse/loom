@@ -17,6 +17,7 @@ from server.core.errors import (
     SensitiveDefinitionRefusedError,
     ValidationError,
 )
+from server.core.hashing import served_content_sha256
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_crud import MemorySetInput
 from server.memory.api.models_lifecycle import MemoryPromoteInput
@@ -26,7 +27,7 @@ from server.memory.domain import definition_review as plan
 from server.memory.domain.definition_check import sensitivity_lapse
 from server.memory.domain.definitions import CURATOR_DRAFT_KIND, definition_names, fold_name
 from server.memory.domain.delete_marks import correction_of
-from server.memory.domain.trust import content_sha256_of, row_content_hash
+from server.memory.domain.trust import row_content_hash
 from server.memory.store import shared as shared_repo
 from server.settings import settings
 
@@ -68,7 +69,7 @@ async def shared_holds(org: str, namespace: str, key: str, content_sha256: str) 
     copy = await shared_repo.fetch_shared(org, namespace, key, strong=True)
     if copy is None or copy["tombstoned_at"] is not None:
         return False
-    return content_sha256_of(json.loads(copy["value"])) == content_sha256
+    return served_content_sha256(json.loads(copy["value"])) == content_sha256
 
 
 async def promote_candidate(
@@ -136,7 +137,7 @@ async def promote_candidate(
                 namespace=namespace,
                 agent="-",
                 memory_key=key,
-                approved_sha256=content_sha256_of(value),
+                approved_sha256=served_content_sha256(value),
                 rationale=reason,
             ),
             reviewed_candidate_id=str(row["candidate_id"]),
@@ -161,7 +162,7 @@ async def promote_candidate(
             "memory_key": key,
             "promotion_event": result.promotion_event,
             "promoted_from_candidate_id": str(row["candidate_id"]),
-            "approved_sha256": content_sha256_of(value),
+            "approved_sha256": served_content_sha256(value),
         },
     )
 
@@ -230,7 +231,8 @@ async def redact_candidates(org: str, target: Any, head: Any, copies: Sequence[i
             cid = row["candidate_id"]
             try:
                 matches = (
-                    content_sha256_of(json.loads(row["proposed_value"])) == target.content_sha256
+                    served_content_sha256(json.loads(row["proposed_value"]))
+                    == target.content_sha256
                 )
             except (ValueError, TypeError):
                 matches = False

@@ -25,6 +25,7 @@ from server.core.errors import (
     SensitiveDefinitionRefusedError,
     ValidationError,
 )
+from server.core.hashing import served_content_sha256
 from server.embedding import get_embedder
 from server.embedding.documents import document_vector
 from server.embedding.embedder import Embedder
@@ -259,7 +260,7 @@ async def _approved_definition_names(
         raise DefinitionPromotionRefusedError(f"the definition's row is not live ({not_live})")
     if not approved_sha256:
         raise ValidationError("a definition promotion names the hash it approves (approved_sha256)")
-    current = row_content_hash(src)
+    current = served_content_sha256(src.value)
     if current != approved_sha256:
         raise PreconditionFailedError(
             "the definition's text changed since it was approved", current_sha256=current

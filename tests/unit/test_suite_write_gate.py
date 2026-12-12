@@ -5,6 +5,7 @@ checks for that text; a write that serves no new text is never held."""
 from __future__ import annotations
 
 import ast
+import json
 import logging
 import re
 from datetime import UTC, datetime
@@ -116,6 +117,20 @@ def test_the_same_served_content_passes_whatever_the_read_answered(over: dict[st
     or refused on an answer that names no pair: none writes new served text."""
     head = _row(value=_OLD)
     same = _next(head, **over)
+    admit([same], _heads(head), writer="human:test", rules={}, suite=_answer(same, state="failed"))
+    admit([same], _heads(head), writer="human:test", rules={}, suite=SuiteAnswer())
+
+
+def test_an_unchanged_dotted_key_value_is_skipped_like_any_restating_write() -> None:
+    """A value ClickHouse renders differently from the written text (a dotted key, a
+    null member) still restates its key: the gate hashes the raw object both the head
+    and the new version carry, so an unchanged write is not held by the suite."""
+    value = {"term": "Example", "meta.flag": True, "x": None}
+    raw = json.dumps(value, sort_keys=True)
+    rendered = '{"meta":{"flag":true},"term":"Example"}'
+    head = _row(value=value, value_json=rendered)
+    same = _next(head, value=raw, value_json=raw)
+    assert gate.served_hash(head) == gate.served_hash(same)
     admit([same], _heads(head), writer="human:test", rules={}, suite=_answer(same, state="failed"))
     admit([same], _heads(head), writer="human:test", rules={}, suite=SuiteAnswer())
 

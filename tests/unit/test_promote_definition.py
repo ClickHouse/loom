@@ -357,6 +357,31 @@ async def test_the_value_is_graded_with_autodetect_off(
     assert await _refusal(store, approved_sha256=sha) == "SENSITIVE_DEFINITION_REFUSED"
 
 
+async def test_a_promoted_definition_with_a_literal_dotted_key_hashes_the_raw_object(
+    store: dict[str, Any],
+) -> None:
+    """Projection mode compares the source's decoded value, not the JSON column's
+    nested rendering: an unchanged definition whose value has a literal dotted key
+    promotes under the raw token, and the rendered token is refused as changed."""
+    dotted = {"term": "Example", "meta.flag": True}
+    rendered = {"term": "Example", "meta": {"flag": True}}  # the column renders it nested
+    assert settings.memory_content_hash_mode == "projection"
+    store["row"] = _row(
+        value=dotted,
+        value_json=json.dumps(rendered),  # as ClickHouse stores and serves it
+    )
+    # The rendered (column) token is refused: projection hashes the raw decoded value.
+    assert await _refusal(
+        store, approved_sha256=served_content_sha256(rendered)
+    ) == "PRECONDITION_FAILED"
+    # The raw token promotes the unchanged definition.
+    await promote.handle_memory_promote(
+        _input(approved_sha256=served_content_sha256(dotted))
+    )
+    (row,) = store["written"]
+    assert row["memory_key"] == KEY
+
+
 async def test_a_name_another_shared_definition_holds_is_refused(store: dict[str, Any]) -> None:
     store["shared"] = {"definition/revenue": {"term": "Annual Recurring Revenue"}}
     with pytest.raises(LoomServerError) as e:
