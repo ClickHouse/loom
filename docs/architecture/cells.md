@@ -1828,10 +1828,10 @@ would then refuse its reactivation too.
   row that is not active ([the org registry](#the-org-registry)): a call answers 403
   `ORG_SUSPENDED`, a worker pass takes none of the org's items, and the
   authorization-code, refresh and device grants of `/oauth/token`, which mint with no call
-  the gate checks, answer 403 `access_denied` before they mint. A refused refresh puts its
-  token back, so the session refreshes again once the org is active. A process refuses it
-  within one sync interval and one cell-state read, and every org once its view is older
-  than the stale bound.
+  the gate checks, answer 403 `access_denied` before they mint. A refresh is refused before
+  it calls the identity provider and puts its token back, so the session refreshes again
+  once the org is active. A process refuses it within one sync interval and one cell-state
+  read, and every org once its view is older than the stale bound.
 - **The release.** The build before the one that writes a suspension already refuses every
   state but `active`, in its gate and in its workers' check, so a process of either build
   refuses a suspended org during the rollout and after a rollback

@@ -207,12 +207,13 @@ async def test_a_refresh_in_a_suspended_org_mints_nothing_and_keeps_the_session(
         await session["store"].save_refresh("unit-refresh", grant())
         with pytest.raises(oauth.OrgSuspendedGrantError):
             await oauth._refresh_token_grant(form)
-        assert not session["minted"] and not session["revoked"]
-        # Active again: the same refresh token refreshes, with the IdP token it rotated.
+        # Refused before the IdP call: the IdP refresh token is neither spent nor revoked.
+        assert not session["minted"] and not session["rotated"] and not session["revoked"]
+        # Active again: the same refresh token refreshes.
         monkeypatch.setattr(org_registry, "_orgs", {"acme": "active"})
         await oauth._refresh_token_grant(form)
         assert session["minted"] and not session["revoked"]
-        assert session["rotated"] == ["unit-upstream-old", "unit-upstream-next"]
+        assert session["rotated"] == ["unit-upstream-old"]
     finally:
         org_registry._reset_for_tests()
 
@@ -323,7 +324,12 @@ async def test_with_no_router_a_grant_in_a_suspended_org_mints_nothing(
     local.states = {"acme": "suspended"}
     with pytest.raises(oauth.OrgSuspendedGrantError):
         await oauth.issue_tokens(grant(), "unit-client", since=int(time.time()))
-    assert not session["minted"]
+    await session["store"].save_refresh("unit-refresh", grant())
+    with pytest.raises(oauth.OrgSuspendedGrantError):
+        await oauth._refresh_token_grant(
+            {"client_id": "unit-client", "refresh_token": "unit-refresh"}
+        )
+    assert not session["minted"] and not session["rotated"] and not session["revoked"]
 
 
 class _Table:

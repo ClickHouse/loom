@@ -1354,6 +1354,19 @@ class OrgSuspendedGrantError(OAuthError):
         super().__init__("access_denied", 403, description=f"org {org!r} is suspended")
 
 
+async def _refuse_unadmitted_org(org: str) -> None:
+    """Refuse a grant in an org the registry does not admit: `OrgSuspendedGrantError`, or
+    invalid_grant for one missing where it is required."""
+    from server.auth import tenancy
+
+    try:
+        await tenancy.check_registry(org)
+    except OrgSuspendedError:
+        raise OrgSuspendedGrantError(org) from None
+    except OrgNotFoundError:
+        raise _invalid_grant(f"org {org!r} is not registered here") from None
+
+
 async def issue_tokens(
     grant: Grant | Device, client_id: str, since: int, generation: int = 0
 ) -> dict[str, Any]:
@@ -1366,17 +1379,11 @@ async def issue_tokens(
     `generation` is the refresh token's place in its session's rotations. An org the
     registry does not admit gets nothing (`OrgSuspendedGrantError`, or invalid_grant for
     one missing where it is required): these grants mint with no call the gate checks."""
-    from server.auth import tenancy
     from server.auth.device import DEVICE_CLIENT_ID
     from server.auth.login import roles_at_issue
     from server.auth.revocation import subjects_revoked
 
-    try:
-        await tenancy.check_registry(grant["org"])
-    except OrgSuspendedError:
-        raise OrgSuspendedGrantError(grant["org"]) from None
-    except OrgNotFoundError:
-        raise _invalid_grant(f"org {grant['org']!r} is not registered here") from None
+    await _refuse_unadmitted_org(grant["org"])
     if await scim.refuses_subject(
         grant["subject"], org=grant["org"], verified_email=grant.get("verified_email", "")
     ):
@@ -1787,7 +1794,7 @@ async def _refresh_token_grant(f: dict[str, str]) -> dict[str, Any]:
     try:
         async with asyncio.timeout_at(deadline):
             return await _refresh_session(grant, refresh_token)
-    except OrgSuspendedGrantError:  # kept, with the IdP token it rotated, for reactivation
+    except OrgSuspendedGrantError:  # kept for reactivation, with any IdP token it rotated
         await put_back(store.save_refresh(refresh_token, grant))
         raise
     except OAuthError as e:
@@ -1820,6 +1827,8 @@ async def _refresh_session(grant: Grant, refresh_token: str) -> dict[str, Any]:
         grant["subject"], org=grant["org"], verified_email=grant.get("verified_email", "")
     ):
         raise _invalid_grant("this person cannot sign in under the cell's provisioning policy")
+    # Before the IdP call: a suspended org's refresh rotates no IdP token.
+    await _refuse_unadmitted_org(grant["org"])
     id_token = access_token = ""
     if settings.oauth_login_provider == "oidc":
         grant["upstream_refresh"], id_token, access_token = await _ask_identity_provider(
