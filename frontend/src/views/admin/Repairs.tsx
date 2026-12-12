@@ -90,7 +90,9 @@ export function RepairsPanel({ unavailable = null }: { unavailable?: string | nu
         confirmLabel: "Re-embed",
       });
       if (!ok) return;
-      const r = await reembedMemories(identity, reembedFrom.current ?? undefined);
+      const from = reembedFrom.current ?? undefined;
+      reembedFrom.current = null; // a failed run, a refused cursor among them, starts over at the newest
+      const r = await reembedMemories(identity, from);
       reembedFrom.current = r.next_cursor;
       if (!r.processed && !r.left_out && !r.next_cursor)
         return toast(`No memory here needs re-embedding with ${r.target_model}.`, "info");

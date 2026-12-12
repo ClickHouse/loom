@@ -61,14 +61,16 @@ def test_a_page_short_of_the_limit_ends_the_walk(monkeypatch: Any) -> None:
     assert out.processed == 1 and out.next_cursor is None
 
 
-def test_a_cursor_of_another_namespace_or_edited_is_refused(monkeypatch: Any) -> None:
+def test_a_cursor_of_another_namespace_or_force_or_edited_is_refused(monkeypatch: Any) -> None:
     from server.memory.app.ops import _reindex_position
 
     cursor = _run(monkeypatch, _PagingCH(_memories(3)), force=True, limit=2).next_cursor
     assert cursor
-    assert _reindex_position(cursor, ("memory.reindex", "o", "n")).key == "k1"
+    assert _reindex_position(cursor, ("memory.reindex", "o", "n", "force")).key == "k1"
     with pytest.raises(ValidationError):
-        _reindex_position(cursor, ("memory.reindex", "o", "other"))
+        _reindex_position(cursor, ("memory.reindex", "o", "other", "force"))
+    with pytest.raises(ValidationError):  # a forced walk's cursor, read back without force
+        _run(monkeypatch, _PagingCH(_memories(3)), cursor=cursor)
     with pytest.raises(ValidationError):
         _run(monkeypatch, _PagingCH(_memories(3)), cursor=cursor[:-4] + "AAAA")
 

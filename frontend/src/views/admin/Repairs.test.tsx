@@ -153,6 +153,23 @@ describe("RepairsPanel", () => {
     expect(vi.mocked(api.reembedMemories).mock.calls.map((c) => c[1])).toEqual([undefined, undefined, "c", undefined]);
   });
 
+  it("starts a re-embed over at the newest memory after a run failed", async () => {
+    vi.mocked(api.reembedMemories)
+      .mockResolvedValueOnce({ processed: api.REEMBED_LIMIT, left_out: 0, target_model: "m", next_cursor: "c" })
+      .mockRejectedValueOnce(new Error("cursor not issued"))
+      .mockResolvedValueOnce({ processed: 1, left_out: 0, target_model: "m", next_cursor: null });
+    render(<RepairsPanel />);
+    const reembed = screen.getByRole("button", { name: "Re-embed stale vectors" });
+    await userEvent.click(reembed);
+    await waitFor(() => expect(reembed).toBeEnabled());
+    await userEvent.click(reembed);
+    await waitFor(() => expect(toastError).toHaveBeenCalled());
+    await waitFor(() => expect(reembed).toBeEnabled());
+    await userEvent.click(reembed);
+    await waitFor(() => expect(api.reembedMemories).toHaveBeenCalledTimes(3));
+    expect(vi.mocked(api.reembedMemories).mock.calls.map((c) => c[1])).toEqual([undefined, "c", undefined]);
+  });
+
   it("removes one extractor's facts once it is named", async () => {
     render(<RepairsPanel />);
     const remove = screen.getByRole("button", { name: "Remove facts" });

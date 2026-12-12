@@ -427,7 +427,8 @@ async def handle_memory_reindex(input: MemoryReindexInput) -> MemoryReindexOutpu
     embedder = get_embedder()
     ch = get_client()
     target_model = embedder.model_name
-    scope = ("memory.reindex", input.org, input.namespace)
+    # A walk reads under one `force`: a cursor read back under the other would skip rows.
+    scope = ("memory.reindex", input.org, input.namespace, "force" if input.force else "fill")
     rows, position = await memory_repo.find_memories_to_reindex(
         input.org,
         input.namespace,
