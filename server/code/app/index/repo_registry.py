@@ -117,7 +117,7 @@ def _strings(raw: Any) -> tuple[str, ...]:
 
 def _indexing(r: dict[str, Any]) -> dict[str, Any]:
     """The fields of a row that decide how its namespace is indexed beyond the path rules
-    (migration 203), as `RepoConfig` keywords. A column that reads NULL, or is absent from a
+    (migration 204), as `RepoConfig` keywords. A column that reads NULL, or is absent from a
     row an earlier build wrote, leaves the field at the default a row has always had."""
     out: dict[str, Any] = {
         "forge": str(r.get("forge") or ""),
