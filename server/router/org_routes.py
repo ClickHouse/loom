@@ -45,6 +45,7 @@ _CLAIM_KEYS = {"nonce", "owner_claim_sha256", "owner_claim_ttl_s"}
 # creates stay on the first cell.
 _ANY_CELL = "any_cell"
 _BAD_CLAIM = "an owner claim is a SHA-256 in hex and a lifetime in seconds"
+_STATES = get_args(org_names.OrgState)
 
 
 def _refused(status: int, reason: str, *, code: str = "", retry_after_s: int = 0) -> JSONResponse:
@@ -167,9 +168,18 @@ class OrgRoutes:
     async def update(self, request: Request) -> JSONResponse:
         body = await self._body(request)
         keys = {"name", "version", "actor"}
-        extra = {"display_name", "owner_claim_sha256", "owner_claim_version", "owner_claim_ttl_s"}
+        extra = {
+            "display_name",
+            "owner_claim_sha256",
+            "owner_claim_version",
+            "owner_claim_ttl_s",
+            "state",
+        }
         if body is None or not keys <= set(body) <= keys | extra:
             return _refused(400, "an update names name, version and actor")
+        state = body.get("state")
+        if state is not None and state not in _STATES:
+            return _refused(400, f"an update's state is {' or '.join(_STATES)}")
         name, version = cell_state.named_org(body["name"]), body["version"]
         shown = _text(body, "display_name", org_names.DISPLAY_NAME_MAX_BYTES)
         actor = _text(body, "actor", _ACTOR_MAX)
@@ -204,6 +214,7 @@ class OrgRoutes:
                 actor=actor,
                 display_name=shown if body.get("display_name") is not None else None,
                 claim=reissued,
+                state=state,
             )
 
         return await self._call(request, work)
@@ -296,9 +307,11 @@ class OrgRoutes:
 
 def _carried(body: dict[str, Any] | None) -> dict[str, Any] | None:
     """A carry's row, or None when it is malformed. A cell of the build before owner claims
-    posts no claim columns."""
+    posts no claim columns, and one before suspension no state."""
     keys = {"org", "version", *orgs.CARRIED}
-    if body is None or set(body) not in (keys, keys - set(orgs.CLAIM)):
+    if body is None or set(body) - {"state"} not in (keys, keys - set(orgs.CLAIM)):
+        return None
+    if "state" in body and body["state"] not in _STATES:
         return None
     org, version = cell_state.named_org(body["org"]), body["version"]
     if org is None or type(version) is not int or version < 1:
