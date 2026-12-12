@@ -370,12 +370,13 @@ async def _with_repo_umask(target: FastAPI) -> AsyncIterator[None]:
     """`lifespan` under the code repos umask, so with `code_repos_shared_gid` set every
     clone, checkout and workers child this process starts writes group-writable files.
     The previous umask comes back once the lifespan ends, after the inline workers stop
-    or a failed start."""
+    or a failed start. Startup ends with the heap it built frozen."""
     with repo_umask():
         async with (
             source_worker_runtime(settings.knowledge_source_worker_routes_file),
             lifespan(target),
         ):
+            boot.freeze_startup_heap()
             yield
 
 

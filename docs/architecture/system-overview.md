@@ -369,6 +369,10 @@ The `lifespan` in `server/main.py` runs in every process, in this order (its ste
     inserts can skip the vector-index build.
 12. **Calibrate** similarity thresholds from the embedder (`LOOM_ADAPTIVE_THRESHOLDS`). A
     failure never fails boot; the scalar settings apply.
+13. **Freeze the startup heap** (`boot.freeze_startup_heap`): `gc.collect()`, then
+    `gc.freeze()`. A later full collection skips what startup built and walks only what
+    requests allocate, so it stops the event loop for tens of milliseconds, not hundreds.
+    The workers child process does the same before its workers start.
 
 Shutdown reverses this: stop the loops, drain the workers (10 s), release the lease, drain
 the Langfuse queue, the event emitter and the deferred writes (exposure rows,
