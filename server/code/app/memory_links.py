@@ -512,26 +512,32 @@ async def refresh_repos() -> None:
     await refresh_db_repos()
 
 
-_MARK = "memory_links_checked"
+# the state key of the head a namespace's memory links were last checked at
+MEMORY_CHECKED = "memory_links_checked"
 
 
-async def checked_head(org: str, namespace: str) -> str:
-    """The head the namespace's memory links were last checked at."""
-    return await CodeRepo().get_state(org, namespace, _MARK)
+async def checked_head(org: str, namespace: str, *, mark: str = MEMORY_CHECKED) -> str:
+    """The head the namespace's anchors were last checked at, under their subject's
+    `mark`."""
+    return await CodeRepo().get_state(org, namespace, mark)
 
 
-async def set_checked_head(org: str, namespace: str, head: str) -> None:
-    await CodeRepo().set_state(org, namespace, _MARK, head)
+async def set_checked_head(
+    org: str, namespace: str, head: str, *, mark: str = MEMORY_CHECKED
+) -> None:
+    await CodeRepo().set_state(org, namespace, mark, head)
 
 
-async def unchecked_heads(ch: Any | None = None) -> dict[tuple[str, str], str]:
-    """(org, trunk namespace) -> the head its memory links were last checked at ('' =
-    never) for each configured repository whose indexed head is another commit, in one
-    read. Links live in a repository's trunk namespace, so no other is listed. A trunk
-    another Loom instance indexes is left out: no pass here can follow its links, since
-    this deployment keeps no mirror of it."""
-    marks = await CodeRepo(ch).state_values_for_keys(["git_head", _MARK])
-    checked = marks[_MARK]
+async def unchecked_heads(
+    ch: Any | None = None, *, mark: str = MEMORY_CHECKED
+) -> dict[tuple[str, str], str]:
+    """(org, trunk namespace) -> the head its anchors were last checked at under `mark`
+    ('' = never) for each configured repository whose indexed head is another commit,
+    in one read. Anchors live in a repository's trunk namespace, so no other is listed.
+    A trunk another Loom instance indexes is left out: no pass here can follow its
+    anchors, since this deployment keeps no mirror of it."""
+    marks = await CodeRepo(ch).state_values_for_keys(["git_head", mark])
+    checked = marks[mark]
     # One snapshot of the entries for the pass: deriving them costs a parse and a stat
     # of every entry, and this runs on the event loop.
     members: dict[tuple[str, str], list[RepoConfig]] = {}
@@ -568,13 +574,15 @@ async def branch_states(org: str, ns: str, names: list[str]) -> dict[str, dict[s
     return await CodeRepo().branch_states(org, ns, names)
 
 
-_CURSOR_NS = "memory_code_links"
+# the state namespace of the memory link worker's cursors
+MEMORY_CURSOR_NS = "memory_code_links"
 
 
-async def link_cursor(name: str) -> str:
-    """The memory link worker's cursor `name` ('' before its first pass)."""
-    return await CodeRepo().get_state("", _CURSOR_NS, name)
+async def link_cursor(name: str, *, namespace: str = MEMORY_CURSOR_NS) -> str:
+    """The cursor `name` a worker keeps under the state `namespace` ('' before its first
+    pass)."""
+    return await CodeRepo().get_state("", namespace, name)
 
 
-async def set_link_cursor(name: str, value: str) -> None:
-    await CodeRepo().set_state("", _CURSOR_NS, name, value)
+async def set_link_cursor(name: str, value: str, *, namespace: str = MEMORY_CURSOR_NS) -> None:
+    await CodeRepo().set_state("", namespace, name, value)

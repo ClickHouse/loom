@@ -1413,10 +1413,10 @@ insert takes. Each link row has a `covered` flag. A writer that holds the lease 
 its links covered, because the pass that follows sees them. A recheck writes every link
 it moves or finds unchanged covered. A row from the previous build is not covered.
 
-The catch-up (`_catch_up`) rechecks every live link that is not covered and not checked
-at the head, from its own checked commit, and writes it covered. It reads a page of
-`memory_code_links_batch` links in key order per pass and keeps its place in the `seen/`
-cursor, which it clears after the last page. A lost link keeps its commit and is
+The catch-up (`anchor_follow.catch_up`) rechecks every live link that is not covered and
+not checked at the head, from its own checked commit, and writes it covered. It reads a
+page of `memory_code_links_batch` links in key order per pass and keeps its place in the
+`seen/` cursor, which it clears after the last page. A lost link keeps its commit and is
 rechecked once. A link on a file that does not parse stays uncovered and is retried.
 
 The read side trusts a link only if it is checked at the checked head or covered at a

@@ -2252,6 +2252,7 @@ async def test_a_rehash_the_parser_failed_stays_due(env, ch_client, monkeypatch)
 
 
 async def test_a_path_that_did_not_parse_is_owed_before_its_batch_is_done(env, monkeypatch) -> None:
+    from server.code.app import anchor_follow
     from server.code.app import memory_links as code
     from server.memory.app import code_link_pass, code_link_recheck
 
@@ -2262,12 +2263,12 @@ async def test_a_path_that_did_not_parse_is_owed_before_its_batch_is_done(env, m
     await _pass()
     c2 = env.commit({p: t.replace("return 1", "return 2") for p, t in files.items()})
     await _index(TRUNK, env, c2, list(files))
-    monkeypatch.setattr(code_link_recheck, "_PATHS_PER_WRITE", 1)
+    monkeypatch.setattr(anchor_follow, "_PATHS_PER_WRITE", 1)
     restore = _python_parser_fails_for(monkeypatch, "b.py")
     write = code.set_link_cursor
 
-    async def cut_after_b(name: str, value: str) -> None:
-        await write(name, value)
+    async def cut_after_b(name: str, value: str, *, namespace: str) -> None:
+        await write(name, value, namespace=namespace)
         if name.startswith("recheck/") and '"after": "src/b.py"' in value:
             raise RuntimeError("the pass is cut here")
 
@@ -2535,7 +2536,9 @@ async def test_a_short_qualified_method_is_linked(env) -> None:
 async def test_a_recheck_never_supersedes_a_relink_written_after_its_read(env) -> None:
     from dataclasses import replace
 
-    from server.memory.app import code_link_pass, code_link_recheck
+    from server.code.app.anchor_reads import link_of
+    from server.code.domain.anchor_rows import Move
+    from server.memory.app import code_link_recheck
     from server.memory.store import code_links as store
 
     repo = env
@@ -2549,7 +2552,7 @@ async def test_a_recheck_never_supersedes_a_relink_written_after_its_read(env) -
     # the memory is edited, still about the same function, and the queue relinks it
     await _remember(MEM, "q", "`first_one` returns one, always")
     await _pass()
-    stale = code_link_recheck.Move(read, replace(code_link_pass.link_of(read), state="changed"))
+    stale = Move(read, replace(link_of(read), state="changed"))
     await code_link_recheck._write_moves([stale], c1)  # the recheck resumes
     assert [(x["symbol"].rsplit("::", 1)[-1], x["state"]) for x in await _links(mid)] == [
         ("first_one", "fresh")
@@ -3485,6 +3488,7 @@ async def test_a_delayed_cleanup_keeps_links_made_after_a_restore(env) -> None:
 
 async def test_a_stale_rename_never_holds_the_current_links_back(env, monkeypatch) -> None:
     from server.code.domain.anchor import Link
+    from server.code.domain.anchor_rows import Move
     from server.memory.app import code_link_judge, code_link_pass, code_link_recheck
     from server.memory.store import code_links as store
 
@@ -3500,9 +3504,7 @@ async def test_a_stale_rename_never_holds_the_current_links_back(env, monkeypatc
     await _index(TRUNK, repo, c2, ["src/st.py"])
     await _remember(MEM, "st", "`store_rows` returns two")  # rewritten and relinked
     await _pass()
-    stale = code_link_recheck.Move(
-        read, Link("src/st.py", "src.st::load_rows", read["body_hash"], "moved")
-    )
+    stale = Move(read, Link("src/st.py", "src.st::load_rows", read["body_hash"], "moved"))
     assert await code_link_recheck._current_moves(ORG, [stale]) == []  # the recheck drops it
     await code_link_recheck._write_moves([stale], c2)  # and if a race lets it in anyway
     calls: list[str] = []
@@ -4849,11 +4851,11 @@ async def test_a_user_erasure_waits_out_a_pass_about_to_publish_its_cursor(
     publishing, resume = asyncio.Event(), asyncio.Event()
     write = memory_links.set_link_cursor
 
-    async def paused(name: str, value: str) -> None:
+    async def paused(name: str, value: str, *, namespace: str) -> None:
         if name == "queue" and not resume.is_set():
             publishing.set()
             await resume.wait()  # read the user's write; erased before it is published
-        await write(name, value)
+        await write(name, value, namespace=namespace)
 
     monkeypatch.setattr(memory_links, "set_link_cursor", paused)
     worker = asyncio.create_task(run_pass())
