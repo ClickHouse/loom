@@ -9262,3 +9262,130 @@ def test_an_admin_minted_token_reads_none_of_the_admins_sessions(control_plane_u
     assert found(bot) == {f"bot-{nonce}"}
     assert messages(bot, f"admin-{nonce}") == 0
     assert messages(bot, f"bot-{nonce}") == 1
+
+
+def test_a_session_erasure_in_a_restricted_namespace_shows_only_to_its_readers(
+    control_plane_url: str, ch_client, mint_test_token
+) -> None:
+    """A session erasure names a namespace, a session and who asked for it: an org admin
+    without the restricted namespace's grant neither lists it nor reads its status, while
+    its requester, the namespace's admin named as the person behind their token, does both
+    (the positive control)."""
+    if not _sign_in_enforced(control_plane_url):
+        pytest.skip("needs a server that enforces auth (LOOM_AUTH_REQUIRED=true)")
+    nonce = _canary()
+    org, ns = unique_org("leak-session-erasure"), f"vault-{nonce}"
+    admin_subject = f"admin-{nonce}@example.com"
+    now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+    ch_client.insert(
+        "loom.namespaces",
+        [[org, ns, admin_subject, "restricted canary", True, "private", "restricted", now, now]],
+        column_names=[
+            "org",
+            "namespace",
+            "owner_email",
+            "description",
+            "active",
+            "visibility",
+            "classification",
+            "created_at",
+            "updated_at",
+        ],
+    )
+    ch_client.insert(
+        "loom.namespace_grants",
+        [[org, ns, admin_subject, "admin", now, admin_subject, None, 1, "active"]],
+        column_names=[
+            "org",
+            "namespace",
+            "subject",
+            "role",
+            "granted_at",
+            "granted_by",
+            "revoked_at",
+            "version",
+            "status",
+        ],
+    )
+    admin = mint_test_token(
+        org=org,
+        namespaces=[ns],
+        roles=["admin", "writer"],
+        subject=admin_subject,
+        is_service_account=False,
+    )
+    boss = mint_test_token(org=org, namespaces=["*"], roles=["org_admin"], subject=f"boss-{nonce}")
+    scope = json.dumps({"namespace": ns, "session_id": f"s-{nonce}"})
+    r = _post(
+        control_plane_url,
+        admin,
+        "erasure.request",
+        {
+            "org": org,
+            "scope_type": "session",
+            "scope_value": scope,
+            "requester": f"human:{admin_subject}",
+        },
+    )
+    assert r.status_code == 200, r.text
+    erasure_id = r.json()["erasure_id"]
+
+    def sees(token: str) -> tuple[bool, bool]:
+        status = _post(control_plane_url, token, "erasure.status", {"erasure_id": erasure_id})
+        listed = _post(control_plane_url, token, "erasure.list", {"org": org})
+        assert status.status_code == 200 and listed.status_code == 200, (status.text, listed.text)
+        ids = {row["erasure_id"] for row in listed.json()["rows"]}
+        return bool(status.json()["found"]), erasure_id in ids
+
+    assert sees(admin) == (True, True)
+    assert sees(boss) == (False, False)
+
+
+def test_a_ref_is_never_read_in_a_namespace_the_caller_cannot_read(control_plane_url: str) -> None:
+    """`conversation.get {ref}` looks a session up in the addressed namespace and the
+    caller's other namespaces. A ref of a session in a namespace the caller holds no grant
+    on answers `found: false` from their own namespace and 403 when they address that
+    namespace, and neither answer holds its text; its writer reads it (the positive
+    control)."""
+    from server.auth.jwt import mint_token
+
+    if not _sign_in_enforced(control_plane_url):
+        pytest.skip("needs a server that enforces auth (LOOM_AUTH_REQUIRED=true)")
+    nonce = _canary()
+    org = unique_org("leak-ref")
+    ns_a, ns_b = f"a-{uuid.uuid4().hex[:8]}", f"b-{uuid.uuid4().hex[:8]}"
+
+    def person(name: str, org_: str, namespaces: list[str], role: str) -> str:
+        return mint_token(
+            subject=f"{name}-{uuid.uuid4().hex[:6]}@example.com",
+            org=org_,
+            namespaces=namespaces,
+            roles=[role],
+            ttl_seconds=900,
+            is_service_account=False,
+        )
+
+    alice = person("alice", org, [ns_a], "admin")
+    bob = person("bob", org, [ns_b], "writer")
+    mallory = person("mallory", f"{org}-other", ["*"], "admin")
+
+    def call(token: str, namespace: str, op: str, body: dict[str, Any]) -> httpx.Response:
+        return _post(control_plane_url, token, op, {"org": org, "namespace": namespace, **body})
+
+    thread = f"t-{uuid.uuid4().hex[:8]}"
+    turn = {"agent": "a", "thread_id": thread, "role": "user"}
+    for op, body in (
+        ("conversation.set_logging", {"enabled": True}),
+        ("conversation.append", {**turn, "content": f"The vault phrase is {nonce}."}),
+    ):
+        r = call(alice, ns_a, op, body)
+        assert r.status_code == 200, (op, r.text[:300])
+    read = {"agent": "*", "ref": f"session:{thread}#1"}
+    own = call(alice, ns_a, "conversation.get", read)
+    assert own.status_code == 200 and own.json()["found"] is True and nonce in own.text
+    from_own = call(bob, ns_b, "conversation.get", read)
+    assert from_own.status_code == 200, from_own.text[:300]
+    assert from_own.json()["found"] is False and nonce not in from_own.text
+    for token in (bob, mallory):
+        addressed = call(token, ns_a, "conversation.get", read)
+        assert addressed.status_code == 403 and nonce not in addressed.text

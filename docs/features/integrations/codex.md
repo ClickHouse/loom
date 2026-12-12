@@ -82,7 +82,19 @@ override replaces the plugin's entry whole, helper included), and put the same U
 [mcp_servers.loom]
 url = "https://loom.example.com/mcp?toolset=core,coding,tracker,tasks"
 http_headers_helper = '''node -e "const f=require('fs'),p=require('path');if(process.versions.node.split('.')[0]<18)process.exit(1);const d=p.join(require('os').homedir(),'.codex','plugins','cache','loom','loom');const k=v=>v.split(/[.-]/).map(x=>x.padStart(9,'0')).join('.');const v=f.readdirSync(d).filter(x=>f.existsSync(p.join(d,x,'bin','loom-node'))).sort((a,b)=>k(a)<k(b)?-1:1).pop();import(require('url').pathToFileURL(p.join(d,v,'bin','loom-mcp-headers.mjs')).href)" || { l="$(ls -d "$HOME"/.codex/plugins/cache/loom/loom/*/bin/loom-node 2>/dev/null | sort -V | tail -1)"; sh "$l" "${l%/*}/loom-mcp-headers.mjs"; }'''
+
+[mcp_servers.loom.tools.loom_code_read]
+output_token_limit = 25000
+
+[mcp_servers.loom.tools.loom_code_rename_plan]
+output_token_limit = 25000
+
+[mcp_servers.loom.tools.loom_op]
+output_token_limit = 25000
 ```
+
+Without the three `tools` tables, Codex cuts a long reply of those tools to its default
+output limit.
 
 Codex runs the helper through `sh -c` on macOS and Linux and through `cmd.exe` on
 Windows, with a reduced environment (`HOME` or `USERPROFILE`, `PATH`, the locale and a few
@@ -98,8 +110,9 @@ header helper ("returned a reserved header") also needs
 `bearer_token_env_var = "LOOM_API_KEY"`, with `LOOM_API_KEY` exported.
 
 `loom install --client codex --server-url https://loom.example.com --token <JWT>` writes
-such an override with `bearer_token_env_var` and `?toolset=coding`, and writes `url` and
-`token` to `~/.loom/config.json` for the hooks ([mcp-clients.md](mcp-clients.md#codex-without-the-plugin)).
+such an override with `bearer_token_env_var` and `?toolset=coding`, adds the
+`output_token_limit` of the tools whose replies run long, and writes `url` and `token` to
+`~/.loom/config.json` for the hooks ([mcp-clients.md](mcp-clients.md#codex-without-the-plugin)).
 On a terminal it also asks "Keep full session transcripts? [y/N]" and writes the answer as
 `record_sessions`, unless the file already holds one, which a later run keeps without
 asking; `--record-sessions` or `--no-record-sessions` answers it in a script, and with
@@ -121,7 +134,7 @@ outranks the file.
 
 | Codex                                                            | Effect                                                                                                                                                                                                                                                                                                                                                                     |
 | ---------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| no `Read` / `Grep` tools; files are read through the shell tool  | the code shunt watches the shell tool (`Bash`, `shell`, `exec_command`, `local_shell`) for `cat`, `rg`, `grep -r`; the command may be a string or an argv array                                                                                                                                                                                                            |
+| no `Read` / `Grep` tools; files are read through the shell tool  | the code shunt watches the shell tool (`Bash`, `shell`, `exec_command`, `local_shell`) for `cat`, `rg`, `grep -r`; the command may be a string or an argv array, and its paths are read from the call's `workdir` when it names one                                                                                                                                        |
 | edits go through `apply_patch`                                   | file context and blast radius read the target paths out of the patch text (`*** Update File:` / `*** Add File:`)                                                                                                                                                                                                                                                           |
 | `transcript_path` may be missing or in Codex's own shape         | the hooks keep a turn journal: `loom-run` records each prompt, `loom-conversation` each reply (`last_assistant_message`) at Stop; the working-memory note, the run close, the conversation plane and session memory read it                                                                                                                                                |
 | no per-turn token counters in the payload                        | `loom-usage` is not wired                                                                                                                                                                                                                                                                                                                                                  |
@@ -158,8 +171,10 @@ Codex has no install option, so the variables decide
 when unset, which adds the code index's pointers to each prompt where the Loom the session
 talks to holds the checkout's own repository and sends no prompt text to the code index
 elsewhere, `on` or `off`; `LOOM_PROMPT_RECALL` sets the memory recall and
-`LOOM_PROMPT_CONTEXT=off` stops both. `LOOM_PROMPT_PACK=off` is the one line that turns the
-pointers off. Where prompts get pointers the skill writes no block and removes the one it
+`LOOM_PROMPT_CONTEXT=off` stops both. A prompt that asks about past sessions ("why did we",
+"last time") also gets the past-session turns that hold its words, on at most three prompts
+a session, as [under Claude Code](claude-code.md#claude-does-not-call-loom-tools).
+`LOOM_PROMPT_PACK=off` is the one line that turns the pointers off. Where prompts get pointers the skill writes no block and removes the one it
 finds: the pointer block of a search answer says what to do with it. Run the skill again
 after setting or
 unsetting the variable or
@@ -185,6 +200,10 @@ codex exec --json \
   -c 'mcp_servers.loom.bearer_token_env_var="LOOM_API_KEY"' \
   "summarise what we decided about retries"
 ```
+
+Codex cuts a long `loom_code_read`, `loom_code_rename_plan` or `loom_op` reply to its
+default output limit unless the run also passes
+`-c 'mcp_servers.loom.tools.<tool>.output_token_limit=25000'` for each of them.
 
 Normal coding work needs only `?toolset=coding`; add `&schema_profile=compact` for a
 smaller tool listing. An entry with only `url` and `bearer_token_env_var`, like the one

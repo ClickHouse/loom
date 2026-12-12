@@ -731,3 +731,81 @@ async def test_a_reporter_s_erasure_removes_the_draft_of_their_report(
             )
     finally:
         await ch.disconnect()
+
+
+# ============================================================
+# session erasure
+# ============================================================
+
+
+def _session_rows(ch_client, ns: str) -> dict[str, int]:
+    """Live rows of each session of `ns` in the conversation and evidence tables."""
+    found: dict[str, int] = {}
+    for table, column in (("conversations", "thread_id"), ("memory_evidence", "session_id")):
+        for sid, n in ch_client.query(
+            f"SELECT {column}, count() FROM loom.{table}"
+            " WHERE org = 'erasure-test-org' AND namespace = {ns:String} GROUP BY 1",
+            parameters={"ns": ns},
+        ).result_rows:
+            found[f"{table}:{sid}"] = int(n)
+    return found
+
+
+@pytest.mark.asyncio
+async def test_a_session_erasure_removes_one_session_and_keeps_its_facts(
+    admin_agent, ch_client
+) -> None:
+    """The session's turns and evidence go, its census counts nothing left; another
+    session of the namespace and the memories already extracted stay."""
+    from datetime import UTC, datetime
+
+    ns = admin_agent.namespace
+    now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+    for sid in ("s1", "s2"):
+        ch_client.insert(
+            "loom.conversations",
+            [["erasure-test-org", ns, "a", sid, f"m-{sid}", "user", f"turn of {sid}", now]],
+            column_names=[
+                "org",
+                "namespace",
+                "agent",
+                "thread_id",
+                "msg_id",
+                "role",
+                "content",
+                "ts",
+            ],
+        )
+        ch_client.insert(
+            "loom.memory_evidence",
+            [[uuid.uuid4(), "erasure-test-org", ns, "a", sid, f"said in {sid}", "0" * 64]],
+            column_names=[
+                "evidence_id",
+                "org",
+                "namespace",
+                "agent",
+                "session_id",
+                "content",
+                "content_sha256",
+            ],
+        )
+    await admin_agent.memory.set("fact", {"likes": "tea"}, memory_type="semantic")
+    out = await admin_agent.transport.post(
+        "/v1/erasure.request",
+        {
+            "org": "erasure-test-org",
+            "scope_type": "session",
+            "scope_value": json.dumps({"namespace": ns, "session_id": "s1"}),
+            "requester": "ops@example.com",
+        },
+    )
+    assert out["status"] == "completed", out
+    assert out["residue_count"] == 0 and out["verified_at"]
+    assert [s["step"] for s in out["steps"]] == [
+        "conversations.tombstone",
+        "raw_evidence.delete",
+        "instance_transfers.drop",
+        "verify.residue",
+    ]
+    assert _session_rows(ch_client, ns) == {"conversations:s2": 1, "memory_evidence:s2": 1}
+    assert (await admin_agent.memory.get("fact"))["value"] == {"likes": "tea"}

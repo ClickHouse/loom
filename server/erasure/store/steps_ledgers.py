@@ -52,6 +52,7 @@ from server.erasure.store.predicates import (
     SUPPORTED_LEARNINGS,
     UID,
     label_actors,
+    session_pred,
 )
 from server.erasure.store.steps_pg import delete_pg_idempotency
 from server.identity.domain.instance_map import DELETED_VERSION
@@ -128,6 +129,16 @@ async def tombstone_conversations_by_user(
     org: str, user_id: str, *, ch: _CHClient | None = None
 ) -> int:
     return await _conversations_scoped(org, UID, {"uid": user_id}, ch)
+
+
+async def tombstone_conversations_by_session(
+    org: str, namespace: str, session_id: str, *, ch: _CHClient | None = None
+) -> int:
+    """One session's turns, thread and embeddings; the session saga purges, so they are
+    deleted (`loom.conversations` by a lightweight delete, `LIGHTWEIGHT_PURGE_TABLES`)."""
+    return await _conversations_scoped(
+        org, session_pred("thread_id"), {"ns": namespace, "sid": session_id}, ch
+    )
 
 
 async def tombstone_context_blobs_by_namespace(

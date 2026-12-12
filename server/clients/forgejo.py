@@ -31,6 +31,7 @@ from server.clients.github import (
     RateLimited,
     pr_assignees,
     pr_base_ref,
+    pr_head_ref,
 )
 from server.settings import settings
 
@@ -126,6 +127,7 @@ async def _hydrate_pr(
         assignees=pr_assignees(pr),
         body=str(pr.get("body") or ""),
         target_branch=pr_base_ref(pr),
+        head_ref=pr_head_ref(pr),
     )
 
 

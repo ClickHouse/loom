@@ -140,6 +140,7 @@ async def handle_search(input: SearchInput) -> SearchOutput:
             namespace=input.namespace,
             agent=input.agent,
             query=input.query,
+            phrase=input.phrase,
             top_k=input.top_k,
             tags=[t for t in input.tags if t],
             kinds_first=input.kinds_first,

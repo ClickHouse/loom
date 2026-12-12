@@ -252,8 +252,8 @@ class MemoryGetOutput(ProjectedRow, PastTimeItem):
     # `moved`, `changed`, `unresolved` or `missing`), the `revise` policy's suggestion, and
     # the path and symbol it was written against when the code has since moved.
     code: list[CodeLink] = Field(default_factory=list)
-    # The PRs and issues this memory's current text names, each with its item's state
-    # and whether it makes the memory out of date now (`marks`); only items in
+    # The PRs, issues and branches this memory's current text names, each with its item's
+    # state and whether it makes the memory out of date now (`marks`); only items in
     # repositories the caller may read. Left out when there is none.
     events: list[EventRef] = Field(default_factory=list)
     # The repositories whose instruction files carry this memory, or whose review declined

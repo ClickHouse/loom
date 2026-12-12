@@ -10892,12 +10892,15 @@ class ConversationDeleteOutput(TypedDict, total=False):
 
 
 class ConversationGetInput(TypedDict, total=False):
-    "Fetch one thread by id: thread metadata + optional messages."
+    "Fetch one thread by id, or the turns around a search hit's `ref`."
 
     org: Required[str]
     namespace: Required[str]
     agent: Required[str]
-    thread_id: Required[str]
+    thread_id: NotRequired[Optional[str]]
+    ref: NotRequired[Optional[str]]
+    window: NotRequired[int]
+    max_chars: NotRequired[int]
     include_messages: NotRequired[bool]
     limit: NotRequired[int]
     offset: NotRequired[int]
@@ -10905,12 +10908,15 @@ class ConversationGetInput(TypedDict, total=False):
 
 
 class ConversationGetBody(TypedDict, total=False):
-    "Fetch one thread by id: thread metadata + optional messages."
+    "Fetch one thread by id, or the turns around a search hit's `ref`."
 
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
-    thread_id: Required[str]
+    thread_id: NotRequired[Optional[str]]
+    ref: NotRequired[Optional[str]]
+    window: NotRequired[int]
+    max_chars: NotRequired[int]
     include_messages: NotRequired[bool]
     limit: NotRequired[int]
     offset: NotRequired[int]
@@ -10930,6 +10936,9 @@ class ConversationGetOutput(TypedDict, total=False):
     msg_count: NotRequired[int]
     messages: NotRequired[list["ConversationEntry"]]
     next_cursor: NotRequired[Optional[str]]
+    source: NotRequired[Literal["conversation", "evidence", ""]]
+    namespace: NotRequired[str]
+    turns: NotRequired[list["SessionTurn"]]
 
 
 class ConversationEntry(TypedDict, total=False):
@@ -10943,6 +10952,15 @@ class ConversationEntry(TypedDict, total=False):
     metadata: Required[dict[str, Any]]
     tokens: Required[int]
     ts: Required[str]  # date-time as ISO-8601 text
+
+
+class SessionTurn(TypedDict, total=False):
+    ref: Required[str]
+    said: Required[Literal["user", "assistant"]]
+    ts: Required[str]  # date-time as ISO-8601 text
+    by: NotRequired[str]
+    content: Required[str]
+    truncated: NotRequired[bool]
 
 
 class ConversationImportInput(TypedDict, total=False):
@@ -12153,7 +12171,7 @@ class ErasureListRow(TypedDict, total=False):
 
 class ErasureRequestInput(TypedDict, total=False):
     org: Required[str]
-    scope_type: Required[Literal["user_id", "namespace", "namespace_list"]]
+    scope_type: Required[Literal["user_id", "namespace", "namespace_list", "session"]]
     scope_value: Required[str]
     requester: Required[str]
     urgency: NotRequired[Literal["normal", "urgent"]]
@@ -12163,7 +12181,7 @@ class ErasureRequestInput(TypedDict, total=False):
 
 class ErasureRequestBody(TypedDict, total=False):
     org: NotRequired[str]
-    scope_type: Required[Literal["user_id", "namespace", "namespace_list"]]
+    scope_type: Required[Literal["user_id", "namespace", "namespace_list", "session"]]
     scope_value: Required[str]
     requester: Required[str]
     urgency: NotRequired[Literal["normal", "urgent"]]
@@ -18626,6 +18644,7 @@ class EventRef(TypedDict, total=False):
     at: NotRequired[Optional[str]]
     cue: NotRequired[str]
     marks: NotRequired[bool]
+    pr: NotRequired[int]
 
 
 class InstructionRef(TypedDict, total=False):
@@ -20454,6 +20473,7 @@ class MemoryInstructionsPlanInput(TypedDict, total=False):
     memory_ids: NotRequired[list[str]]
     limit: NotRequired[int]
     count_only: NotRequired[bool]
+    offer_shown_at: NotRequired[int]
     user_id: NotRequired[str]
 
 
@@ -20476,6 +20496,7 @@ class MemoryInstructionsPlanBody(TypedDict, total=False):
     memory_ids: NotRequired[list[str]]
     limit: NotRequired[int]
     count_only: NotRequired[bool]
+    offer_shown_at: NotRequired[int]
     user_id: NotRequired[str]
 
 
@@ -20507,7 +20528,9 @@ class MemoryInstructionsPlanOutput(TypedDict, total=False):
     refused_namespace: NotRequired[str]
     scanned: NotRequired["InstructionsScanned"]
     unavailable: NotRequired[list[str]]
-    notes: NotRequired[list[Literal["over_200_lines", "over_32_kib", "cut_at_32_kib"]]]
+    notes: NotRequired[
+        list[Literal["over_200_lines", "over_32_kib", "cut_at_32_kib", "out_of_date_unread"]]
+    ]
     lines_after: NotRequired[int]
 
 
@@ -20546,6 +20569,7 @@ class InstructionRefusal(TypedDict, total=False):
             "undecided",
             "not_active",
             "expired",
+            "out_of_date",
             "declined",
             "sensitive",
             "another_user",
@@ -21434,6 +21458,7 @@ class MemoryProposal(TypedDict, total=False):
     graded_set_aside: NotRequired[int]
     used_count: NotRequired[int]
     harm_count: NotRequired[int]
+    seen_count: NotRequired[int]
     ready: NotRequired[Literal["", "accept", "reject"]]
     conflict_with: NotRequired[list[str]]
     advice: NotRequired[Literal["", "accept", "reject"]]
@@ -22472,6 +22497,7 @@ class MemorySetFromMessagesInput(TypedDict, total=False):
     extraction_instructions: NotRequired[str]
     coverage_sweep: NotRequired[Optional[bool]]
     agent_learnings: NotRequired[Optional[bool]]
+    proposed: NotRequired[bool]
     pipeline_steps: NotRequired[list[dict[str, Any]]]
     valid_at: NotRequired[Optional[str]]
     defer: NotRequired[bool]
@@ -22514,6 +22540,7 @@ class MemorySetFromMessagesBody(TypedDict, total=False):
     extraction_instructions: NotRequired[str]
     coverage_sweep: NotRequired[Optional[bool]]
     agent_learnings: NotRequired[Optional[bool]]
+    proposed: NotRequired[bool]
     pipeline_steps: NotRequired[list[dict[str, Any]]]
     valid_at: NotRequired[Optional[str]]
     defer: NotRequired[bool]
@@ -26417,6 +26444,7 @@ class SearchQueryInput(TypedDict, total=False):
     namespace: Required[str]
     agent: NotRequired[str]
     query: Required[str]
+    phrase: NotRequired[Optional[str]]
     top_k: NotRequired[int]
     tags: NotRequired[list[str]]
     kinds_first: NotRequired[list[str]]
@@ -26440,6 +26468,7 @@ class SearchQueryBody(TypedDict, total=False):
     namespace: NotRequired[str]
     agent: NotRequired[str]
     query: Required[str]
+    phrase: NotRequired[Optional[str]]
     top_k: NotRequired[int]
     tags: NotRequired[list[str]]
     kinds_first: NotRequired[list[str]]

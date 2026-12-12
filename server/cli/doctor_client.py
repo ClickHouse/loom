@@ -410,8 +410,9 @@ def recording_check(
             name,
             WARN,
             f"conversation recording is off for {namespace!r} (the owner's Record conversations "
-            "switch on the dashboard's Conversations page): the hooks stop sending turns and none "
-            "are kept. Turn it on there if you want transcripts.",
+            "switch on the dashboard's Conversations page): the hooks send no full transcripts; "
+            "turns kept for memories are still searched. Turn it on there if you want full "
+            "transcripts.",
         )
     return (name, PASS, f"conversation recording is on for {namespace!r}")
 

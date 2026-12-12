@@ -6256,7 +6256,9 @@ fn conversation_set_logging() {
 }
 #[test]
 fn conversation_get() {
-    let value: clickhouse_loom::ConversationGetInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"agent\":\"sample\",\"thread_id\":\"sample\"}").unwrap();
+    let value: clickhouse_loom::ConversationGetInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"agent\":\"sample\"}")
+            .unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     let value: clickhouse_loom::ConversationGetOutput =
@@ -6312,6 +6314,21 @@ fn conversation_get() {
         encoded["next_cursor"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "conversation.get:next_cursor"
+    );
+    assert_eq!(
+        encoded["source"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "conversation.get:source"
+    );
+    assert_eq!(
+        encoded["namespace"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "conversation.get:namespace"
+    );
+    assert_eq!(
+        encoded["turns"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "conversation.get:turns"
     );
 }
 #[test]

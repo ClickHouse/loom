@@ -10,7 +10,7 @@ from typing import Any
 
 import httpx
 
-from server.core import shielded
+from server.core import request_work, shielded
 from server.core.errors import AssistantUpstreamError, AuthInsufficientError
 from server.observability.cost_accumulator import CostWatch, watch_costs
 from server.operations.toolsets import (
@@ -162,9 +162,10 @@ class Tools:
         started = time.monotonic()
 
         # ASGI requests bind fresh auth, work and cost context. A child task prevents
-        # their ContextVars replacing those of the answer after the request returns.
+        # their ContextVars replacing those of the answer after the request returns. The
+        # tool's cost and its waits on model providers are the answer's too.
         async def requested() -> tuple[dict[str, Any], CostWatch]:
-            with watch_costs() as watch:
+            with watch_costs() as watch, request_work.watch_provider_waits():
                 result = await self._request(name, args)
             return result, watch
 

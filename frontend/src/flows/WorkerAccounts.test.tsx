@@ -1,5 +1,5 @@
 // The Sources list's Worker accounts dialog: which profile offers what, what a connect and a
-// disconnect send, and the sentence for each answer.
+// disconnect send, the sentence for each answer, and where a worker source is added from.
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen, waitFor, within } from "../test/rtl";
@@ -12,6 +12,8 @@ const api = vi.hoisted(() => ({
   listWorkerAccounts: vi.fn(),
   disconnectWorkerAccount: vi.fn(),
   workerCapabilities: vi.fn(),
+  previewWorkerSource: vi.fn(),
+  registerWorkerSource: vi.fn(),
   startWorkerConnect: vi.fn(),
   goToConnectionConsent: vi.fn(),
 }));
@@ -19,6 +21,8 @@ vi.mock("../api/knowledgeSources", () => ({
   listWorkerAccounts: api.listWorkerAccounts,
   disconnectWorkerAccount: api.disconnectWorkerAccount,
   workerCapabilities: api.workerCapabilities,
+  previewWorkerSource: api.previewWorkerSource,
+  registerWorkerSource: api.registerWorkerSource,
 }));
 vi.mock("../api/connections", () => ({ startWorkerConnect: api.startWorkerConnect }));
 vi.mock("../lib/navigation", () => ({ goToConnectionConsent: api.goToConnectionConsent }));
@@ -54,11 +58,11 @@ async function row(pair: string): Promise<HTMLElement> {
   return item;
 }
 
-function open() {
+function open(props: { canAdd?: boolean; onAdded?: () => void } = {}) {
   const onClose = vi.fn();
   render(
     <>
-      <WorkerAccountsDialog org="acme" namespace="docs" onClose={onClose} />
+      <WorkerAccountsDialog org="acme" namespace="docs" onClose={onClose} {...props} />
       <ConfirmViewport />
     </>,
   );
@@ -313,5 +317,87 @@ describe("the Worker accounts dialog", () => {
     await screen.findByText("No worker profile is approved for this collection");
     await userEvent.click(screen.getByRole("button", { name: "Close" }));
     expect(onClose).toHaveBeenCalled();
+  });
+
+  const CONNECTION = "9a1b2c3d-4e5f-4a6b-8c7d-0e1f2a3b4c5d";
+  const connected = (pair: string, over: Partial<WorkerAccountChoice> = {}) =>
+    profile(pair, { account_linked: true, connection_id: CONNECTION, connection_generation: "2", ...over });
+
+  /** Open Add a source on `pair`'s row, name the source and list one resource. */
+  async function startAdding(pair: string) {
+    await userEvent.click(within(await row(pair)).getByRole("button", { name: "Add a source" }));
+    const dialog = await screen.findByRole("dialog", { name: "Add a worker source" });
+    await userEvent.type(within(dialog).getByRole("textbox", { name: "Name" }), "wiki");
+    await userEvent.type(within(dialog).getByRole("textbox", { name: "Resource ids" }), "page/x");
+    return dialog;
+  }
+
+  // Fails when a caller who cannot add sources here is offered a dialog the server refuses,
+  // when a row with no account to read through offers it, when the dialog asks which
+  // account, or when the list behind is not read again after the source is added.
+  it("add a source is offered on a connected account to a caller who may add sources, and nowhere else", async () => {
+    const rows = page([
+      profile("a1"),
+      connected("c3", { approved_modes: ["snapshot", "live"], approved_team_access: true }),
+      // The server names no connection, or the collection approves no mode the dialog offers.
+      connected("d4", { connection_id: null }),
+      connected("e5", { approved_modes: [] }),
+    ]);
+    api.listWorkerAccounts.mockResolvedValue(rows);
+    open();
+    await row("c3");
+    expect(screen.queryByRole("button", { name: "Add a source" })).toBeNull();
+    cleanup();
+
+    const onAdded = vi.fn();
+    api.previewWorkerSource.mockResolvedValue({
+      status: "ok",
+      reader_policy: "owner_only",
+      stores_copy: false,
+      disclosure: "Read when asked.",
+      selected: 1,
+      fingerprint: "f".repeat(64),
+      evidence: "sealed-evidence",
+      expires_at: Math.floor(Date.now() / 1000) + 600,
+    });
+    api.registerWorkerSource.mockResolvedValue({ status: "ok", name: "wiki" });
+    open({ canAdd: true, onAdded });
+    await row("c3");
+    expect(screen.getAllByRole("button", { name: "Add a source" })).toHaveLength(1);
+    const dialog = await startAdding("c3");
+    // The row's own approvals: both of its modes, and team reads.
+    expect(within(dialog).getAllByRole("radio")).toHaveLength(2);
+    expect(within(dialog).getByRole("checkbox", { name: /Other members/ })).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Preview" }));
+    await userEvent.click(await within(dialog).findByRole("button", { name: "Add source" }));
+    await waitFor(() => expect(onAdded).toHaveBeenCalledTimes(1));
+    expect(api.previewWorkerSource.mock.calls[0][0]).toEqual({ org: "acme", namespace: "docs" });
+    expect(api.previewWorkerSource.mock.calls[0][1]).toMatchObject({
+      name: "wiki",
+      worker_id: WORKER,
+      profile_digest: digest("c3"),
+      connection_id: CONNECTION,
+      mode: "live",
+    });
+    // The accounts stay open under the closed dialog.
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Add a worker source" })).toBeNull());
+    expect(screen.getByRole("dialog", { name: "Worker accounts" })).toBeInTheDocument();
+  });
+
+  // Fails when a server a release behind shows an error for a dialog it cannot serve, or
+  // keeps offering it.
+  it("an unknown preview operation hides the entry", async () => {
+    api.listWorkerAccounts.mockResolvedValue(page([connected("c3"), connected("f6")]));
+    api.previewWorkerSource.mockRejectedValue(new ApiError({ status: 404 }));
+    open({ canAdd: true });
+    await row("c3");
+    expect(screen.getAllByRole("button", { name: "Add a source" })).toHaveLength(2);
+    const dialog = await startAdding("f6");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Preview" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Add a worker source" })).toBeNull());
+    expect(screen.queryByRole("button", { name: "Add a source" })).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    // The rest of each row stays.
+    expect(within(await row("c3")).getByRole("button", { name: "Disconnect" })).toBeInTheDocument();
   });
 });

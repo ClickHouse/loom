@@ -1179,8 +1179,9 @@ settings:
   # (code.repo.remove), which only deletes. [restart]
   # code_intel_enabled: true
 
-  # Maximum render attempts for code.map and orientation context packs when the indexed
-  # head advances; at least 1. Exhaustion returns a retryable overload. [restart]
+  # Attempts of a head-stable build (code.map, orientation context packs) when the
+  # indexed head advances during it; at least 1. Exhaustion returns a retryable
+  # overload. [restart]
   # code_map_render_attempts: 3
 
   # code.test_gate run recipes (LOOM_CODE_TEST_GATE_RUN_TEMPLATES): JSON list of
@@ -2297,8 +2298,9 @@ settings:
   # Seconds a memoised response, and a cursor's stored pool, stay replayable. [restart]
   # code_search_memo_ttl_s: 1800
 
-  # Max bytes of a response the memo stores; a larger one is not memoised. 0 = no cap.
-  # [restart]
+  # Max bytes of a response the memo stores, and of a per-commit payload
+  # loom.code_commit_cache stores; a larger one is not stored there (a per-commit
+  # payload stays in the process cache). 0 = no cap. [restart]
   # code_search_memo_max_payload_bytes: 200000
 
   # Seconds the BM25 corpus statistics (term df, chunk count, mean length) are cached

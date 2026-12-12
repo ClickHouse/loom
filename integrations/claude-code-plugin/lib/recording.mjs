@@ -196,15 +196,17 @@ export function recordingStopLine(state, namespace) {
   return state?.own === true && state?.on === true ? `# Loom: recording is on for ${namespace}. ${STOP_CALL}` : "";
 }
 
-/** The primer's conversation line for a known or unknown switch. In an own
- *  namespace with recording on, it ends with how to stop it when asked. */
+/** The primer's conversation line for a known or unknown switch. With
+ *  recording off, the turns memory extraction keeps are still searched, and a
+ *  prompt about past sessions gets them: the line says so, so the agent does
+ *  not tell the user that past sessions cannot be found. In an own namespace
+ *  with recording on, it ends with how to stop it when asked. */
 export function recordingPrimerLine(on, namespace, { own = false } = {}) {
   const dont = "Do NOT call loom_conversation_create / loom_conversation_append yourself";
   if (on === false) {
     return (
-      `# Loom: conversation recording is off for ${namespace} ` +
-      "(the owner's Record conversations switch on the dashboard's Conversations page); " +
-      `turns are not kept. ${dont}: they would not be stored either.`
+      `# Loom: full transcripts are not recorded for ${namespace}; ` +
+      `turns kept for memories are still searched. ${dont}.`
     );
   }
   if (on === true) {

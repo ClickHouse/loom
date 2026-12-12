@@ -15,6 +15,7 @@ import { fileURLToPath } from "node:url";
 import { hostEnv } from "./host-env.mjs";
 import { removeSandbox } from "./hook-sandbox.mjs";
 import { RECORDERS, WAITED } from "../hooks/loom-record.mjs";
+import { repoIdentity, writePrivateFile } from "../lib/loom-client.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.join(here, "..");
@@ -100,6 +101,14 @@ async function fakeLoom(mode) {
   return { url, ops, close };
 }
 
+const ORIGIN = "git@github.com:example/contract.git";
+const REPO_ID = repoIdentity(ORIGIN).id;
+const OFF = { off: true };
+
+/** The sandbox home's rules offer state for the checkout's repository. */
+const offerStateOf = (box) =>
+  JSON.parse(fs.readFileSync(path.join(box.home, ".loom", "config.json"), "utf8")).instructions_offer[REPO_ID];
+
 function sandbox() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "loom-hook-contract-"));
   const home = path.join(dir, "home");
@@ -110,7 +119,10 @@ function sandbox() {
   // A git checkout with a remote, so the hooks that read the repository run
   // their full path.
   execFileSync("git", ["init", "-q"], { cwd });
-  execFileSync("git", ["remote", "add", "origin", "git@github.com:example/contract.git"], { cwd });
+  execFileSync("git", ["remote", "add", "origin", ORIGIN], { cwd });
+  // The rules offer off: a session start then starts no background plan,
+  // whose `git ls-remote` would reach github.com and outlive the sandbox.
+  writePrivateFile(path.join(home, ".loom", "config.json"), JSON.stringify({ instructions_offer: { [REPO_ID]: OFF } }));
   const lines = [
     { type: "user", uuid: "u1", message: { role: "user", content: "fix the flaky parser test please" } },
     {
@@ -379,6 +391,10 @@ test("a well-formed session against a healthy server: every hook exits 0 silentl
     }));
     assertContract(await runAll(cases), 8000);
     assert.ok(loom.ops.length > 0, "no hook reached a healthy server");
+    // No session start started the rules offer's background plan: the
+    // provider would have stamped `refreshing_at` before its hook exited.
+    assert.deepEqual(offerStateOf(box), OFF);
+    assert.ok(!loom.ops.includes("/v1/memory.instructions_plan"), loom.ops.join(" "));
   } finally {
     await loom.close();
     await removeSandbox(box);

@@ -38,7 +38,7 @@ from server.knowledge.app.source_access import ReadPlan, prepare
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app.agent_rules import request_rule_agent, served_hits
 from server.memory.app.ask.reader_render import READER_EXCERPT_CHARS, render_reader_block
-from server.memory.app.loom_search.answer_first import Lead, answer_first
+from server.memory.app.loom_search.answer_first import TURNS_BESIDE_A_LEAD, Lead, answer_first
 from server.memory.app.loom_search.repo_decisions import memory_with_repo_decisions
 from server.memory.app.loom_search.tracker_leg import TrackerSearchPlan, tracker_leg
 from server.memory.app.profile_search import search_profile
@@ -229,8 +229,8 @@ def drop_documented_issues(tracker: dict[str, Any], knowledge: dict[str, Any]) -
 
 async def _conversation_leg(conv_input: Any | None, scope: ReadFilters) -> Any:
     """The conversation leg. Its rows carry no user bound the leg could apply,
-    so a read scoped below the namespace gets no conversations; a blank query
-    (`conv_input` None) has no words to find turns by."""
+    so a read scoped below the namespace gets no conversations; a blank query with
+    no phrase (`conv_input` None) has no words to find turns by."""
     from server.knowledge.api.models_conversations import ConversationSearchOutput
     from server.knowledge.app.conversations import handle_conversation_search
 
@@ -434,6 +434,7 @@ async def search_sections(
     repo_namespace: str,
     tracker_plan: TrackerSearchPlan | None,
     reviewed_only: bool = False,
+    phrase: str | None = None,
 ) -> dict[str, Any]:
     """The assembled loom_search payload for `query` addressed to
     (`org`, `namespace`); every leg reads the namespaces `namespaces_to_search`
@@ -441,6 +442,11 @@ async def search_sections(
     promoted for a bot other than the one `request_rule_agent(agent)` names. The
     caller has already authorized `namespace`; `repo_namespace` passed the
     repository gate (`repo_namespace_in_scope`; "" for none).
+
+    The conversation leg ranks past-session turns by words and meaning. Given a `phrase`
+    it lists the turns that hold it, newest first, whatever words the question holds;
+    under the `verbatim` recipe it ranks them by the question's words alone. Either way a
+    leading home fact withholds none of the turns it found.
 
     Under `reviewed_only` the memory leg alone runs, with the field, so its check
     filters the rows before the cut. The knowledge, profile, conversations and tracker
@@ -487,16 +493,21 @@ async def search_sections(
         tags=tags,
         namespace_scope=namespace_scope,
     )
+    exact_text = phrase is not None or recipe == "verbatim"
     conv_input = (
         ConversationSearchInput(
             org=org,
             namespace=namespace,
             agent="*",
-            query=query,
+            # A phrase alone: with the question's words, session search would also want one
+            # of them in each turn, and a turn holding only the phrase would be lost.
+            query="" if phrase is not None else query,
+            phrase=phrase,
+            search_mode="lexical" if exact_text else "hybrid",
             top_k=top_k,
             namespace_scope=namespace_scope,
         )
-        if query.strip()
+        if query.strip() or phrase
         else None
     )
     # No knowledge scope is resolved and no source access prepared for a leg that does not
@@ -572,7 +583,13 @@ async def search_sections(
             )
             payload["conversations"] = _conversations_section(conv_result)
 
-        lead = answer_first(payload, namespace, explain=explain, moved=moved)
+        lead = answer_first(
+            payload,
+            namespace,
+            explain=explain,
+            moved=moved,
+            keep_conversations=None if exact_text else TURNS_BESIDE_A_LEAD,
+        )
         if "tracker" in payload:
             # After the trimming: only a knowledge hit the answer serves stands for its issue.
             payload["tracker"] = drop_documented_issues(payload["tracker"], payload["knowledge"])

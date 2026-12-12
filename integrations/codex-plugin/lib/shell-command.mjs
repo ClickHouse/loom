@@ -7,6 +7,8 @@
 // parses as nothing and passes. A false negative costs nothing; a false
 // positive blocks a legitimate command.
 
+import { basename } from "node:path";
+
 const FLAGS_WITH_ARG = new Set([
   "-e",
   "-g",
@@ -27,6 +29,32 @@ const FLAGS_WITH_ARG = new Set([
   "--include",
   "--exclude",
 ]);
+
+// Claude Code names its shell tool Bash and gives a string `command`. Codex
+// names it Bash, shell, exec_command or local_shell, and its input may be an
+// argv array (`["bash", "-lc", "cat x"]`). These two give every hook one shape.
+const SHELL_TOOLS = new Set(["shell", "exec_command", "local_shell", "container.exec", "shell_command"]);
+
+/** A client's shell tool name folded onto "Bash"; other names pass through. */
+export function normalizeToolName(name) {
+  const n = String(name || "").trim();
+  return SHELL_TOOLS.has(n) ? "Bash" : n;
+}
+
+/** The shell command text of a tool input: a string as is; an argv array
+ *  joined, with a leading `sh -c` / `bash -lc` wrapper stripped so the
+ *  heuristics see the command the agent meant. "" when there is none. */
+export function commandText(toolInput) {
+  const ti = toolInput && typeof toolInput === "object" ? toolInput : {};
+  const c = ti.command !== undefined ? ti.command : ti.cmd;
+  if (typeof c === "string") return c;
+  if (!Array.isArray(c)) return "";
+  const parts = c.map((x) => String(x));
+  if (parts.length >= 3 && /^(ba|z|da|)sh$/.test(basename(parts[0])) && /^-l?c$/.test(parts[1])) {
+    return parts.slice(2).join(" ");
+  }
+  return parts.join(" ");
+}
 
 function tokens(command) {
   const out = [];

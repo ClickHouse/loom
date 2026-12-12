@@ -85,7 +85,7 @@ async def post_handler_rows(
     plane default a code.* / tracker.* op was admitted under); the audit and
     budget rows name it. `response_body` and `replay_headers` are what a
     replay of this call's idempotency key answers with."""
-    from server.observability.budgets import judged_budget_ms
+    from server.observability.budgets import judged_budget_ms, loom_ms
     from server.transport._common import emit_budget_violation, emit_op_audit
 
     if write_deadline.passed():
@@ -98,7 +98,9 @@ async def post_handler_rows(
     except Exception as e:  # noqa: BLE001 — the budget lookup never fails a call
         log.warning("%s budget lookup failed for %s (non-fatal): %s", transport, op.name, e)
         budget = None
-    if budget is not None and elapsed_ms > budget:
+    # The budget judges Loom time: the call's time less its waits on model providers.
+    loom = loom_ms(elapsed_ms)
+    if budget is not None and loom > budget:
         rows.append(
             (
                 "budget audit",
@@ -109,6 +111,7 @@ async def post_handler_rows(
                     namespace=namespace,
                     agent=agent,
                     elapsed_ms=elapsed_ms,
+                    loom_ms=loom,
                     budget_ms=budget,
                     transport=transport,
                 ),

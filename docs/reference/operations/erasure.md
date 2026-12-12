@@ -53,7 +53,7 @@ Audit-shaped roll-up of the org's erasures the caller may see: the org-wide view
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `rows` | `list[ErasureListRow]` | Recent sagas, newest first: org-wide for an org admin, otherwise only `namespace` sagas on namespaces the caller belongs to. |
+| `rows` | `list[ErasureListRow]` | Recent sagas, newest first: org-wide for an org admin, otherwise only `namespace` sagas on namespaces the caller belongs to and the caller's own `session` sagas there. |
 | `next_cursor` | `str \| None` | Pass as `cursor` for the next page; None when this page is the last. |
 | `truncated` | `bool` | True when more sagas follow this page (`next_cursor` is set). |
 
@@ -66,8 +66,8 @@ Erase the rows about a user or namespace (the audit trail is kept).
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
-| `scope_type` | `Literal['user_id', 'namespace', 'namespace_list']` | required | What `scope_value` names: `user_id` (one user across the org's namespaces, org admin only), `namespace` (one namespace, admin on it) or `namespace_list` (several, org admin only). |
-| `scope_value` | `str` | required | The user id, namespace or (for `namespace_list`) a JSON array of 1–500 names or {"namespaces": [...], "purge": bool}; only a platform admin with auth on may name a mirror or a code store (`acl-` or `crs-` and 24 hex digits). |
+| `scope_type` | `Literal['user_id', 'namespace', 'namespace_list', 'session']` | required | What `scope_value` names: `user_id` (one user across the org's namespaces, org admin only), `namespace` (one namespace, admin on it), `namespace_list` (several, org admin only) or `session` (one session's raw turns and its queued… |
+| `scope_value` | `str` | required | The user id, namespace, (for `namespace_list`) a JSON array of 1–500 names or {"namespaces": [...], "purge": bool}, or (for `session`) {"namespace": ..., "session_id": ...}, whose session id is never "-"; only a platform admin with auth on… |
 | `requester` | `str` | required | email or service account that requested the erasure |
 | `urgency` | `Literal['normal', 'urgent']` | `'normal'` | `normal` or `urgent`; recorded on the saga's ledger row, the saga runs the same either way. |
 | `purge` | `bool` | `False` | Hard-delete the rows of the soft-delete tables (memory, embeddings, chunks, documents, summaries, links) instead of stamping tombstoned_at: a tombstone keeps the bytes in every FINAL read and merge; a purge takes them out of the parts. |
@@ -103,8 +103,8 @@ Check the status of an in-flight erasure request (queued, running, completed, fa
 | `found` | `bool` | False for an unknown id and for a saga the caller may not read (the two look alike). |
 | `erasure_id` | `str` | The saga id asked about. |
 | `org` | `str \| None` | The tenant (first element of the identity tuple). |
-| `scope_type` | `str \| None` | The saga's scope kind (`user_id`, `namespace` or `namespace_list`); `None` when not found. |
-| `scope_value` | `str \| None` | The saga's scope (user id, namespace, or the JSON list); a list leaves out any mirror's or code store's name but for a platform admin. |
+| `scope_type` | `str \| None` | The saga's scope kind (`user_id`, `namespace`, `namespace_list` or `session`); `None` when not found. |
+| `scope_value` | `str \| None` | The saga's scope (user id, namespace, the JSON list, or the session's JSON object); a list leaves out any mirror's or code store's name but for a platform admin. |
 | `requester` | `str \| None` | Who asked for the erasure, as given in the request. |
 | `status` | `Literal['in_progress', 'completed', 'failed'] \| None` | `in_progress`, `completed` or `failed`; `None` when not found. |
 | `current_step` | `int \| None` | How many steps have finished; 99 once completed, zero for a withheld mirror receipt. |

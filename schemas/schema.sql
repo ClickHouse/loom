@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 231 tables + 6 views + 24 materialized views.
+-- Counts: 232 tables + 6 views + 24 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (231)
+-- Tables (232)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -769,6 +769,23 @@ ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, embedding_model, path, chunk_id)
 SETTINGS index_granularity = 8192, min_bytes_for_wide_part = 134217728, non_replicated_deduplication_window = 1000;
 
+-- loom.code_commit_cache
+CREATE TABLE IF NOT EXISTS loom.code_commit_cache
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `key` String,
+    `commit` FixedString(40),
+    `kind` LowCardinality(String),
+    `payload` String CODEC(ZSTD(3)),
+    `created_at` DateTime DEFAULT now()
+)
+ENGINE = ReplacingMergeTree(created_at)
+PARTITION BY toYYYYMMDD(created_at)
+ORDER BY (org, namespace, key)
+TTL created_at + toIntervalDay(7)
+SETTINGS index_granularity = 1024, ttl_only_drop_parts = 1, non_replicated_deduplication_window = 1000;
+
 -- loom.code_context_packs
 CREATE TABLE IF NOT EXISTS loom.code_context_packs
 (
@@ -993,6 +1010,7 @@ CREATE TABLE IF NOT EXISTS loom.code_pr_history
     `lexemes` String DEFAULT '' CODEC(ZSTD(3)),
     `linked_issues` Array(UInt32) DEFAULT [],
     `target_branch` LowCardinality(String) DEFAULT '',
+    `head_ref` String DEFAULT '',
     INDEX idx_code_pr_files files TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX idx_code_pr_merged merged_at TYPE minmax GRANULARITY 8,
     INDEX idx_code_pr_linked linked_issues TYPE bloom_filter(0.01) GRANULARITY 4
@@ -2219,7 +2237,7 @@ CREATE TABLE IF NOT EXISTS loom.erasure_requests
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY id
-TTL requested_at + toIntervalDay(90)
+TTL requested_at + toIntervalDay(90), requested_at + toIntervalDay(7) WHERE scope_type = 'session'
 SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000, deduplicate_merge_projection_mode = 'rebuild', lightweight_mutation_projection_mode = 'rebuild';
 
 -- loom.erasure_reversals
@@ -3332,7 +3350,8 @@ CREATE TABLE IF NOT EXISTS loom.memory_evidence
     `metadata` String DEFAULT '{}',
     `tombstoned_at` Nullable(DateTime) DEFAULT NULL,
     `writer` LowCardinality(String) DEFAULT '',
-    INDEX content_lc_text content_lc TYPE text(tokenizer = splitByNonAlpha) GRANULARITY 100000000
+    INDEX content_lc_text content_lc TYPE text(tokenizer = splitByNonAlpha) GRANULARITY 100000000,
+    INDEX session_id_bloom session_id TYPE bloom_filter(0.01) GRANULARITY 4
 )
 ENGINE = ReplacingMergeTree(created_at)
 PARTITION BY toYYYYMM(created_at)

@@ -2,8 +2,8 @@
 off, each member reads only the sessions they wrote; with recording on, every session.
 
 Two people write a turn each while recording is on, then an admin turns it off. The
-second member's conversation search, thread list, thread read and `memory.recall` then hold
-no turn of the first member's, and the same reads find both once recording is on again (the
+second member's conversation search, thread list, thread read, ref read and `memory.recall`
+then hold no turn of the first member's, and the same reads find both once recording is on again (the
 positive control, so an empty answer cannot pass by accident)."""
 
 from __future__ import annotations
@@ -93,6 +93,19 @@ class _Team:
         )
         return len(got.get("messages") or [])
 
+    def around(self, token: str, thread: str, **at: Any) -> dict[str, Any]:
+        """conversation.get of the first turn's ref, addressed at `at`'s namespace or the
+        team's."""
+        body = {"agent": "*", "ref": f"session:{thread}#1", "window": 1}
+        r = _post(
+            self.base,
+            token,
+            "conversation.get",
+            {"org": self.org, "namespace": self.ns, **body, **at},
+        )
+        assert r.status_code == 200, r.text[:300]
+        return dict(r.json())
+
     def recalled(self, token: str) -> set[str]:
         out = self.ok(token, "memory.recall", {"agent": "*", "query": f"rollout {self.nonce}"})
         return {t["session_id"] for t in out["turns"]}
@@ -124,6 +137,10 @@ def test_a_member_reads_only_their_own_sessions_with_recording_off(team: _Team) 
     assert team.listed(team.ana) == {ana}
     assert team.messages(team.ben, ana) == 0
     assert team.messages(team.ben, ben) == 1
+    # A ref of another member's turn answers as a missing one.
+    missing = team.around(team.ben, ana)
+    assert missing["found"] is False and missing["turns"] == []
+    assert team.around(team.ben, ben)["found"] is True
     assert team.recalled(team.ben) == {ben}
     assert team.recalled(team.ana) == {ana}
     # A thread row records no writer: its title is not served to a member who holds none
@@ -145,7 +162,31 @@ def test_recording_on_reads_every_session(team: _Team) -> None:
     assert team.threads_found(team.ben, mine=True) == {ben}
     assert team.listed(team.ben) == {ana, ben}
     assert team.messages(team.ben, ana) == 1
+    window = team.around(team.ben, ana)
+    assert window["found"] is True and window["turns"][0]["by"] == named[ana]
     assert team.recalled(team.ben) == {ana, ben}
+
+
+def test_a_ref_is_read_in_the_callers_other_namespace_and_names_it(team: _Team) -> None:
+    """A loom_search hit can come from a team namespace while the caller addresses their
+    own: the ref is resolved across the caller's namespaces, and the answer names the one
+    it read."""
+    from server.auth.jwt import mint_token
+
+    personal = f"personal-{team.nonce}"
+    ana = mint_token(
+        subject=f"ana-{team.nonce}@example.com",
+        org=team.org,
+        namespaces=[personal, team.ns],
+        roles=["writer"],
+        ttl_seconds=900,
+        is_service_account=False,
+    )
+    window = team.around(ana, f"ana-{team.nonce}", namespace=personal)
+    assert window["found"] is True and window["namespace"] == team.ns
+    assert window["source"] == "conversation"
+    assert [t["ref"] for t in window["turns"]] == [f"session:ana-{team.nonce}#1"]
+    assert f"Ana's rollout window {team.nonce}" in window["turns"][0]["content"]
 
 
 def test_namespace_get_answers_own_and_the_change_time(team: _Team) -> None:

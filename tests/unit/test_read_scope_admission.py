@@ -627,7 +627,9 @@ async def test_the_review_badge_counts_are_cached_per_scope() -> None:
     conflicts_ops.reset_conflicts_count_cache()
     seen: list[ReadFilters] = []
 
-    async def count_review(org: str, namespace: str, *, scope: ReadFilters) -> tuple[int, int]:
+    async def count_review(
+        org: str, namespace: str, *, scope: ReadFilters, **_: Any
+    ) -> tuple[int, int]:
         seen.append(scope)
         return (7, 2) if scope is WHOLE_NAMESPACE else (1, 0)
 

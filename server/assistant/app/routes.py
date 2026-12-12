@@ -49,7 +49,7 @@ from server.identity.app.caller_home import default_namespace
 from server.identity.app.restricted_access import note_restricted_access
 from server.identity.app.traffic_class_registry import classify, classify_cached
 from server.observability import cost_accumulator, genai, sli
-from server.observability.budgets import effective_budget_ms
+from server.observability.budgets import ledger_budget_ms
 from server.observability.ledger import emit_agent_event
 from server.observability.run_context import set_ledger_run
 from server.observability.traffic_class import (
@@ -182,7 +182,7 @@ def _sli() -> tuple[str, int]:
     op = OPERATIONS_BY_NAME[runtime.ASSISTANT_OP]
     admin = op.required_role >= Role.ADMIN
     slo = sli.slo_class(op.name, writes=not op.read_only, admin=admin)
-    return slo, effective_budget_ms(op.name, op.budget_p99_ms)
+    return slo, ledger_budget_ms(op.name, op.budget_p99_ms)
 
 
 class _Held:

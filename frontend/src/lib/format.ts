@@ -184,6 +184,11 @@ export function timeOfDay(time: string): string {
   return fmt("time", { hour: "2-digit", minute: "2-digit" }).format(d);
 }
 
+/** A Unix time in seconds as the hour and minute of the person's own clock. */
+export function clockTime(seconds: number): string {
+  return fmt("clock", { hour: "numeric", minute: "2-digit" }).format(seconds * 1000);
+}
+
 /** Map agent sentinels to human-readable labels. `*` is the wildcard
  *  Loom uses for cross-agent search (SPA cross-agent listMemories,
  *  fan-out memory.search). `-` is the placeholder when a caller

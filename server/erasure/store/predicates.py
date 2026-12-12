@@ -25,6 +25,12 @@ NS_EQ = "namespace = {ns:String}"
 NS_IN = "namespace IN {ns:Array(String)}"
 
 
+def session_pred(column: str) -> str:
+    """One session's rows of a table that keys the session by `column`
+    (`scopes.SESSION_TABLES`)."""
+    return f"{NS_EQ} AND {column} = {{sid:String}}"
+
+
 ORG_NS = "org = {org:String} AND namespace = {ns:String}"
 # Every row a user wrote in the org, whatever the namespace (the knowledge plane).
 ORG_UID = "org = {org:String} AND user_id = {uid:String}"

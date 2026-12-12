@@ -16,8 +16,15 @@ from contextlib import contextmanager
 from typing import Any, get_args
 
 from server.code.domain.scope import current_code_scope
+from server.code.domain.units import LARGE_REPLY_TOOLS, RESULT_SIZE_HINT_CHARS
 from server.core.datetimes import utc_now as _now
 from server.core.ttl_cache import RECENT_USE_S, TtlCache
+from server.knowledge.domain.session_refs import (
+    CONVERSATIONS_HEADER,
+    MORE_TURNS,
+    reach_note,
+    turn_line_from_wire,
+)
 from server.knowledge.domain.synced_from import document_part, imported_line
 from server.memory.api.models_loom_search import SearchInput, SearchOutput
 from server.memory.api.models_search import MemorySearchInput
@@ -174,18 +181,16 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                 "scope, also the repository's docs and decisions. This is THE "
                 "search tool: call "
                 "it before answering any 'what do I / what did we decide / "
-                "have we discussed X' question.\n\n"
+                "why did we / have we discussed X' question.\n\n"
                 "**One call per question.** If the answer is in the response, "
                 "use it; if it is empty, fall through to native memory rather "
                 "than declaring 'nothing in Loom'. Re-call on a NEW question, "
                 "never on the same question in the same turn. Cite a knowledge "
                 "hit by its link when it has one, else by its `source_uri`.\n\n"
-                "**Paging.** `memory.candidates_total` is how many memories "
-                "matched; `memory.results` is the top of that list. When "
-                "`memory.next_page` is set AND the answer is not in hand (a "
-                "list, a count), call again with "
-                "`page` = `memory.next_page` to read the next slice. Stop when "
-                "next_page is empty or the answer is complete.\n\n"
+                "**Paging.** When `memory.next_page` is set AND the answer is "
+                "not in hand (a list, a count), call again with "
+                "`page` = `memory.next_page`; stop when it is empty or the "
+                "answer is complete.\n\n"
                 "Memory namespaces and readable trackers are selected server-side; "
                 "no namespace argument. Under a code scope, defect reports also "
                 "receive a duplicate verdict. Do NOT call for general "
@@ -200,6 +205,12 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                 "type": "object",
                 "properties": {
                     "query": {"type": "string"},
+                    "phrase": {
+                        "type": "string",
+                        "description": (
+                            "Exact phrase past-session turns must hold (an error string, a flag)."
+                        ),
+                    },
                     "top_k": {
                         "anyOf": [{"type": "integer"}, {"type": "string"}],
                         "default": 5,
@@ -615,6 +626,20 @@ def _with_loading_hints(descriptors: list[dict[str, Any]], requested: set[str]) 
             descriptor.setdefault("_meta", {})["anthropic/alwaysLoad"] = True
 
 
+def _with_result_size_hints(descriptors: list[dict[str, Any]]) -> None:
+    """Let a large reply reach the model inline instead of as a saved file.
+
+    Claude Code saves an MCP text result over 50,000 characters to a file unless
+    the tool's entry raises that limit; a capped reply plus its transport note
+    can pass 50,000.
+    """
+    for descriptor in descriptors:
+        if descriptor["name"] in LARGE_REPLY_TOOLS:
+            descriptor.setdefault("_meta", {})["anthropic/maxResultSizeChars"] = (
+                RESULT_SIZE_HINT_CHARS
+            )
+
+
 _COMPACT_CODING_GREP_OMITTED_ARGS = {
     "prioritize_patterns",
     "related_on_miss",
@@ -794,6 +819,7 @@ async def _tools_descriptor(
     _with_loading_hints(
         descriptors, _upfront_tools(settings.mcp_always_load_tools, toolset, profile)
     )
+    _with_result_size_hints(descriptors)
     # only the full profile sends output schemas
     schemas = ("inputSchema", "outputSchema") if profile == "full" else ("inputSchema",)
     for d in descriptors:
@@ -1101,6 +1127,27 @@ def _count_lines(
     ]
 
 
+def _conversation_lines(
+    section: dict[str, Any], hits: list[dict[str, Any]], arguments: dict[str, Any], home: str
+) -> list[str]:
+    """The past-session turns of the text: one line per hit under the header every surface
+    shows, then the call that reads more. With no hit, the section's `empty_note` when the
+    call asked for exact text (a `phrase` or the `verbatim` recipe), or when the note says
+    the caller's writer list limited the search: the agent could not tell either from an
+    empty answer. Otherwise nothing."""
+    if hits:
+        return [
+            "\n" + CONVERSATIONS_HEADER,
+            *("  " + turn_line_from_wire(h, home=home) for h in hits),
+            "  " + MORE_TURNS,
+        ]
+    note = str(section.get("empty_note") or "")
+    asked_exact = bool(arguments.get("phrase")) or arguments.get("recipe") == "verbatim"
+    if note and (asked_exact or reach_note(note)):
+        return [f"\nPast-session turns: {note}"]
+    return []
+
+
 def search_answer(
     payload: dict[str, Any], arguments: dict[str, Any], namespace: str, mcp_session_id: str
 ) -> dict[str, Any]:
@@ -1162,14 +1209,7 @@ def search_answer(
                 # An imported copy (an assigned source's upload or an MCP worker copy):
                 # how old its text may be, and the id that reads the current document.
                 lines.append(f"    {imported_line(synced, _now())}")
-    if conv_hits:
-        lines.append("\nConversation hits:")
-        for h in conv_hits[:top_k]:
-            raw = h.get("content") or h.get("content_excerpt") or ""
-            excerpt = raw.replace("\n", " ").strip()
-            thread = h.get("thread_id") or "-"
-            ts = h.get("ts") or h.get("created_at") or ""
-            lines.append(f"  - [thread={thread} {ts}] {excerpt[:200]}")
+    lines.extend(_conversation_lines(conv, conv_hits[:top_k], arguments, namespace))
     live_hits = (payload.get("live") or {}).get("results") or []
     if live_hits:
         lines.append("\nLive source hits:")
