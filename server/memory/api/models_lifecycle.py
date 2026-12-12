@@ -567,6 +567,9 @@ class _StackEntry(BaseModel):
     # Not on the wire: the document passage a knowledge entry is, for its read receipt
     # (the entry names the document's address, not its revision or the passage).
     _document: Any = PrivateAttr(default=None)
+    # Not on the wire: the scope label a printed line of a pinned or recent entry carries,
+    # such as `(this session only)`; "" for a row that applies everywhere.
+    _scope_label: str = PrivateAttr(default="")
 
     use_guidance: UseGuidance | None = None
     section: Literal["profile", "pinned", "recent_recall", "procedure", "knowledge"]

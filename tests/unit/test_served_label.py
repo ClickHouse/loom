@@ -233,14 +233,24 @@ def test_scope_labels() -> None:
 
 
 def test_label_precedence() -> None:
-    """Out of date wins over the scope, and the scope over undecided."""
+    """Out of date wins over the scope; an undecided row's label carries its scope, so the
+    legend still says to ask before acting on it, and the plugin's label lead reads it."""
     here = served_label.scope_label("session", here=True)
-    assert served_label.label("undecided", "assistant", scope=here) == here
+    elsewhere = served_label.scope_label("session", here=False, written="12 Dec")
+    assert served_label.label("decided", "", scope=here) == here
+    assert served_label.label("", "", scope="") == ""
+    said = served_label.label("undecided", "assistant", scope=here)
+    assert said == "(undecided, said=assistant, this session only)"
+    assert served_label.label("undecided", "", scope=elsewhere) == (
+        "(undecided, applies to: session of 12 Dec)"
+    )
     assert served_label.label("undecided", "", out_of_date="renamed", scope=here) == (
         "(out of date: renamed)"
     )
-    # No legend part: the words explain themselves.
+    # No legend part for the scope: the words explain themselves.
     assert served_label.legend([here]) == ""
+    assert served_label.legend([said]) == served_label.legend(["(undecided, said=assistant)"])
+    assert re.fullmatch(r"\((?:undecided|out of date:)[^()]*\)", said)
 
 
 def test_label_text_strips_parens_quotes_controls() -> None:

@@ -17,8 +17,8 @@ from server.memory.api.models_search import SEARCH_BODY_BUDGET_MAX
 from server.memory.app.read_receipts import note_memory, note_row
 from server.memory.app.search.request import apply_explain_default
 from server.memory.app.search.tiers import _reader_user_id
+from server.memory.app.search_tag_filter import RowTags, stamp_row_tags, tags_of_hit
 from server.memory.app.search_tag_filter import read_row_tags as _read_row_tags
-from server.memory.app.search_tag_filter import stamp_row_tags
 from server.memory.domain.cut_mark import LARGER_BUDGET_NEXT
 from server.memory.domain.decision_schema import is_whole_row
 from server.memory.domain.excerpt import EXCERPT_LIMIT, build_excerpt
@@ -227,13 +227,14 @@ async def _fill_hit_tags(
     or anchor row (dense, lexical, key-match, anchor, digest descent, tiers) selects the
     row's tags and stamps them on the hit (`_row_tags`). A fact hit without them, a row on
     a page parked without its tags, is point-read here in one statement over the served
-    keys only, and stamped when the read finds its key; chunk / digest / derived hits read
-    as []. Off (the default) this touches nothing, so a client that never asked sees its
-    payload unchanged. Fail-open: a failed read leaves [] on the gaps rather than failing
-    the search, and stamps nothing, so a scope check still sees the tags as unread
-    (`serve_line.drop_out_of_line`); `work["tags_unread"]` counts the fact hits whose tags
-    were not read (a failed read, or a key it missed); a parked page, which reports no
-    work, passes no `work`."""
+    keys only, and stamped when the read tells its row from another writer's under the key
+    (`tags_of_hit`); chunk / digest / derived hits read as []. Off (the default) this
+    touches nothing, so a client that never asked sees its payload unchanged. Fail-open: a
+    failed read leaves [] on the gaps rather than failing the search, and stamps nothing,
+    so a scope check still sees the tags as unread (`serve_line.drop_out_of_line`);
+    `work["tags_unread"]` counts the fact hits whose tags were not read (a failed read, or
+    a row it missed or could not tell apart); a parked page, which reports no work, passes
+    no `work`."""
     if not bool(getattr(input, "include_tags", False)) or not hits:
         return 0
     # A hit whose leg read the row's tags (`_row_tags`) needs no
@@ -248,7 +249,7 @@ async def _fill_hit_tags(
         # loom.shared holds no tags; a read by a governed hit's key would return other rows'
         and not getattr(h, "governed", None)
     ]
-    by_key: dict[tuple[str, str], list[str]] = {}
+    by_key: RowTags = {}
     if gaps:
         nss = sorted(
             {str(getattr(h, "namespace", "") or input.namespace) for h in gaps}
@@ -262,8 +263,7 @@ async def _fill_hit_tags(
             by_key = {}
         unread = 0
         for h in gaps:
-            ns = str(getattr(h, "namespace", "") or input.namespace)
-            got = by_key.get((ns, str(h.memory_key)))
+            got = tags_of_hit(h, by_key, input.namespace)
             if got is None:
                 unread += 1
             else:

@@ -18,6 +18,7 @@ from server.memory.api.models_search import _MemorySearchHit
 from server.memory.app.provenance import session_owner
 from server.memory.app.search_tag_filter import tagged_row_hit
 from server.memory.domain import fact_scope, served_label
+from server.memory.domain.context_block import is_tier0
 from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.request_repo import (
     current_request_branch,
@@ -52,19 +53,22 @@ def _get(hit: Any, name: str) -> Any:
 
 
 def _stored_row(hit: Any) -> tuple[Sequence[str] | None, str] | None:
-    """(tags, session id) of the memory row a hit serves, tags None when no read stamped
-    them (`_row_tags`: a leg, or the `include_tags` point read); None for a hit that serves
-    no memory row a scope can hold: a chunk, a digest or another derived hit, and a shared
-    copy (`loom.shared` holds no tags). A memory.for_file row (a dict) carries its own. A
-    search hit's wire `tags` are never read: a failed point read leaves them [], which
-    would serve the row as unscoped."""
+    """(tags, session id) of the memory row a hit serves, tags None when no read gave
+    them; None for a hit that serves no memory row a scope can hold: a chunk, a digest or
+    another derived hit, and a shared copy (`loom.shared` holds no tags). A search hit is
+    judged on the tags its scope label came from (`_scope_tags`: the head read's, fresher
+    than a leg's), else on the ones a leg or the `include_tags` point read stamped
+    (`_row_tags`). A memory.for_file row (a dict) carries its own. A search hit's wire
+    `tags` are never read: a failed point read leaves them [], which would serve the row
+    as unscoped."""
     if isinstance(hit, Mapping):
         return hit.get("tags"), str(hit.get("session_id") or "")
     if not tagged_row_hit(hit) or is_shared_row(hit) or getattr(hit, "governed", None):
         return None
+    tags = getattr(hit, "_scope_tags", None)
     identity = getattr(hit, "_row_identity", None)
     return (
-        getattr(hit, "_row_tags", None),
+        tags if tags is not None else getattr(hit, "_row_tags", None),
         identity[2] if identity else str(getattr(hit, "session_id", "") or ""),
     )
 
@@ -95,14 +99,24 @@ def drop_out_of_line(hits: list[Any], line: ServeLine, *, op: str, surface: str)
 def pack_hits(
     found: list[Any], taken_up: list[Any], line: ServeLine, *, top_k: int
 ) -> tuple[list[Any], list[Any]]:
-    """context.pack's memory hits on `line`, the home ones cut to `top_k`: the search
-    asked for a few more, so the hits left out do not leave the pack short."""
+    """context.pack's memory hits on `line`. The search asked for a few more, so the hits
+    left out do not leave the pack short, and the home hits are cut back to `top_k`, in
+    order. A computed, derived or observation row is not counted (`is_tier0`): the search
+    serves those on top of its `top_k` rows."""
     drop_out_of_line(found, line, op="context.pack", surface="context_pack")
     drop_out_of_line(taken_up, line, op="context.pack", surface="context_pack")
-    return found[:top_k], taken_up
+    kept: list[Any] = []
+    ranked = 0
+    for hit in found:
+        if is_tier0(hit):
+            kept.append(hit)
+        elif ranked < top_k:
+            kept.append(hit)
+            ranked += 1
+    return kept, taken_up
 
 
-async def drop_scoped_search(
+async def drop_off_line_search_hits(
     org: str, namespace: str, hits: list[Any], include_scoped: bool
 ) -> None:
     """`loom_search`'s memory hits, in place: the ones off the request's line leave
@@ -161,13 +175,18 @@ def mark_hits(hits: Sequence[_MemorySearchHit], line: ServeLine) -> None:
         )
 
 
+def line_scope_label(tags: Sequence[str]) -> str:
+    """The scope label a line of an automatic surface prints for a row with `tags`. An
+    automatic surface serves only rows on the request's line, so a session row is this
+    session's and a person row the caller's."""
+    scope, branch = fact_scope.wire_of(tags)
+    return served_label.scope_label(scope, here=True, branch=branch, owner_is_caller=True)
+
+
 def printed_scope_label(hit: Any) -> str:
-    """The scope label a line of an automatic surface prints: the one `mark_hits` set,
-    else that of the served row's tags. An automatic surface serves only rows on the
-    request's line, so a session row is this session's and a person row the caller's."""
+    """The scope label a line of an automatic surface prints for a hit: the one
+    `mark_hits` set, else that of the served row's tags (`line_scope_label`)."""
     if label := _get(hit, "fact_scope_label"):
         return str(label)
     row = getattr(hit, "row", None)
-    tags = row.tags if row is not None else _get(hit, "tags")
-    scope, branch = fact_scope.wire_of(tags or ())
-    return served_label.scope_label(scope, here=True, branch=branch, owner_is_caller=True)
+    return line_scope_label((row.tags if row is not None else _get(hit, "tags")) or ())

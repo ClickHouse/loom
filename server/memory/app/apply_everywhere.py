@@ -8,10 +8,12 @@ review rule, and writes the hash-only audit row. The write is conditional on the
 the answer was decided on (a change since, of the tags alone included, answers 409), and
 keeps the row's char cap. The version drops the scope tags and keeps the provenance
 (`fact_scope.kept_tags`). An undo writes the previous version's tags back, only while the
-two newest versions differ in their scope tags alone.
+two newest versions are live versions of one memory that differ in their scope tags alone.
 """
 
 from __future__ import annotations
+
+from typing import Literal
 
 import server.memory.store as memory_repo
 from server.auth.authz import row_reach
@@ -40,6 +42,9 @@ from server.memory.store.rows import MemoryRow
 from server.operations.base import Role
 
 _OP = "memory.apply_everywhere"
+
+# Why an undo writes nothing; "" when it writes.
+UndoRefusal = Literal["", "history_behind", "nothing_to_undo"]
 
 
 async def _resolve(input: MemoryApplyEverywhereInput) -> MemoryRow | None:
@@ -82,10 +87,12 @@ async def _resolve(input: MemoryApplyEverywhereInput) -> MemoryRow | None:
     )
 
 
-async def _undo_tags(head: MemoryRow) -> list[str] | str:
-    """The tags an undo writes back, or why there is no undo: the history's newest version
+async def _undo_tags(head: MemoryRow) -> tuple[list[str], UndoRefusal]:
+    """The tags an undo writes back, and why there is no undo: the history's newest version
     is not the head yet (`history_behind`), or the head is not an apply everywhere of the
-    version before it (`nothing_to_undo`). The two versions are read with the head's reach
+    version before it (`nothing_to_undo`). The history lists every version of the key under
+    the head's identity, a deleted memory's included, so the version before must be a live
+    version of the same memory. The two versions are read with the head's reach
     (`WHOLE_NAMESPACE`), not through memory.history, whose read scope, guards and audit are
     for the text it serves: an undo serves none."""
     # Under the Postgres authority, once ClickHouse holds the namespace's committed rows.
@@ -104,18 +111,20 @@ async def _undo_tags(head: MemoryRow) -> list[str] | str:
             scope=WHOLE_NAMESPACE,
         )
     if not rows or rows[0].version != head.version:
-        return "history_behind"
+        return [], "history_behind"
     newest, before = rows[0], rows[1] if len(rows) > 1 else None
     if (
         before is None
+        or before.tombstoned_at is not None
+        or before.memory_id != newest.memory_id
         or fact_scope.is_scoped(newest.tags)
         or not fact_scope.is_scoped(before.tags)
         or sorted(revised_tags(fact_scope.kept_tags(before.tags)))
         != sorted(revised_tags(newest.tags))
         or before.value != newest.value  # the stored text the content hash is taken of
     ):
-        return "nothing_to_undo"
-    return list(before.tags)
+        return [], "nothing_to_undo"
+    return list(before.tags), ""
 
 
 def _written(
@@ -167,9 +176,9 @@ async def handle_memory_apply_everywhere(
         fact_branch=branch,
     )
     if input.undo:
-        tags = await _undo_tags(head)
-        if isinstance(tags, str):
-            return unchanged.model_copy(update={"reason": tags})
+        tags, refused = await _undo_tags(head)
+        if refused:
+            return unchanged.model_copy(update={"reason": refused})
     elif fact_scope.is_scoped(head.tags):
         tags = fact_scope.kept_tags(head.tags)
     else:

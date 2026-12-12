@@ -42,7 +42,7 @@ from server.memory.app.loom_search.answer_first import TURNS_BESIDE_A_LEAD, Lead
 from server.memory.app.loom_search.repo_decisions import memory_with_repo_decisions
 from server.memory.app.loom_search.tracker_leg import TrackerSearchPlan, tracker_leg
 from server.memory.app.profile_search import search_profile
-from server.memory.app.serve_line import drop_scoped_search
+from server.memory.app.serve_line import drop_off_line_search_hits
 from server.memory.domain import code_change
 from server.memory.domain.context_block import keeps_served_place
 from server.memory.domain.cut_mark import marked
@@ -457,7 +457,7 @@ async def search_sections(
     section error would read as an empty filtered answer.
 
     The memory rows kept for a session, branch or person off the request's line are left
-    out unless `include_scoped` (`serve_line.drop_scoped_search`)."""
+    out unless `include_scoped` (`serve_line.drop_off_line_search_hits`)."""
     from server.auth.fanout import namespaces_to_search
     from server.knowledge.api.models_conversations import ConversationSearchInput
     from server.knowledge.api.models_knowledge import KnowledgeSearchInput
@@ -552,7 +552,7 @@ async def search_sections(
         if fatal is not None:
             raise fatal
         if not isinstance(mem_result, BaseException):
-            await drop_scoped_search(org, namespace, mem_result.results, include_scoped)
+            await drop_off_line_search_hits(org, namespace, mem_result.results, include_scoped)
 
         # The QA verdict leads when the question is a defect report.
         payload: dict[str, Any] = {

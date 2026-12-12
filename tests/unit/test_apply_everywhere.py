@@ -203,6 +203,26 @@ async def test_undo_refuses_after_edit(store: MemoryStore) -> None:
     assert len(store.versions) == written
 
 
+async def test_undo_refuses_a_memory_written_again_after_a_delete(store: MemoryStore) -> None:
+    """The history of a key lists a deleted memory's versions: a scoped note deleted and
+    then saved again without the scope was never applied everywhere, so an undo answers
+    `nothing_to_undo` and writes nothing."""
+    from server.memory.api.models_crud import MemoryDeleteInput
+    from server.memory.app.handlers import handle_memory_delete
+
+    deleted = await _seed(SCOPED)
+    gone = await handle_memory_delete(
+        MemoryDeleteInput(org=ORG, namespace=NS, agent="claude-code", memory_key=KEY)
+    )
+    assert gone.tombstoned
+    again = await _seed(["topic", "lineage:s1"])
+    assert again != deleted
+    written = len(store.versions)
+    out = await _apply(again, undo=True)
+    assert (out.applied, out.reason, out.scope_after) == (False, "nothing_to_undo", "everywhere")
+    assert len(store.versions) == written
+
+
 async def test_history_behind(store: MemoryStore, monkeypatch: pytest.MonkeyPatch) -> None:
     memory_id = await _seed(SCOPED)
     await _apply(memory_id)

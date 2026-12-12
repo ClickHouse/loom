@@ -115,6 +115,72 @@ def test_pack_drops_out_of_line_hits_and_cuts_to_top_k() -> None:
     assert _keys(kept_taken) == ["taken"]
 
 
+def _stub_pack_sections(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every pack section but the memories fails, which leaves it out."""
+    from tests.unit.checked_pack_fakes import install_pack_target
+
+    async def dead(*_: Any, **__: Any) -> Any:
+        raise RuntimeError("not in this test")
+
+    for target in (
+        "server.memory.app.working_memory.handle_working_memory_render",
+        "server.memory.app.stack.handle_memory_stack",
+        "server.memory.app.profile.handle_profile_render",
+        "server.memory.app.procedure.handle_procedure_match",
+        "server.knowledge.app.knowledge_search.handle_knowledge_search",
+        "server.knowledge.app.session_search.search",
+    ):
+        install_pack_target(monkeypatch, target, dead)
+
+
+async def test_task_pack_serves_top_k_facts_beside_a_computed_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The search serves its computed row on top of its `top_k` ranked rows, so the pack
+    counts only the ranked ones: a computed row takes no fact's place."""
+    from server.memory.api.models_context import ContextPackInput
+    from server.memory.api.models_search import MemorySearchOutput
+    from server.memory.app.context_pack import handle_context_pack
+
+    _stub_pack_sections(monkeypatch)
+    asked: list[int] = []
+
+    async def search(inp: Any) -> MemorySearchOutput:
+        asked.append(inp.top_k)
+        facts = [_hit(f"fact_{i}", []) for i in range(inp.top_k)]
+        return MemorySearchOutput(
+            results=[_hit("derived_aggregate", [], source="computed"), *facts],
+            embedding_model="fake",
+        )
+
+    monkeypatch.setattr("server.memory.app.search.handle_memory_search", search)
+    out = await handle_context_pack(
+        ContextPackInput(org="o", namespace="ns", agent="a", query="how many", top_k=5)
+    )
+    assert asked == [10]  # top_k and the room for the hits a pack drops
+    assert [key for _, key in out._served_rows] == [
+        "derived_aggregate",
+        *(f"fact_{i}" for i in range(5)),
+    ]
+
+
+def test_pack_judges_a_hit_on_its_head_tags() -> None:
+    """The head read is fresher than the leg's tags, and the label is judged on it: a pack
+    drops a hit whose head is another session's row though its leg read it unscoped, and
+    serves one an apply everywhere made unscoped though its leg still read the scope."""
+    restored = _hit("restored", [], "s-other")
+    attach_stage(restored, {"tags": ["scope:session"]})
+    applied = _hit("applied", ["scope:session"], "s-other")
+    attach_stage(applied, {"tags": []})
+    # No leg read its tags, the head did: judged on them, not left out as unread.
+    head_only = _hit("head_only", None, "s-abc")
+    attach_stage(head_only, {"tags": ["scope:session"]})
+    with degradations.unit():
+        kept, _ = serve_line.pack_hits([restored, applied, head_only], [], LINE, top_k=5)
+        assert degradations.current() == []
+    assert _keys(kept) == ["applied", "head_only"]
+
+
 async def test_stack_sql_has_line(monkeypatch: pytest.MonkeyPatch, on_line: ServeLine) -> None:
     from server.memory.api.models_lifecycle import MemoryStackInput
     from server.memory.app import stack
@@ -185,32 +251,124 @@ async def test_code_lessons_and_profile_drop_scoped() -> None:
     assert f"AND NOT {fact_scope.SCOPED_SQL}" in profile_sources.CURRENT_FACTS
 
 
-async def test_loom_search_include_scoped(on_line: ServeLine) -> None:
-    def hits() -> list[Any]:
+async def _loom_search(
+    monkeypatch: pytest.MonkeyPatch, hits: list[_MemorySearchHit], **more: Any
+) -> list[dict[str, Any]]:
+    """The memory results `search.query`'s fan-out serves when the memory search answers
+    `hits`, labelled on the request's line as the search labels them; every other leg
+    answers nothing."""
+    import server.memory.app.loom_search.fanout as fanout
+    from server.knowledge.api.models_knowledge import KnowledgeSearchOutput
+    from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
+    from tests.unit.checked_repo_search_fakes import install_repo_search
+
+    async def memory_leg(inp: MemorySearchInput, *, repo_namespace: str) -> MemorySearchOutput:
+        serve_line.mark_hits(hits, await serve_line.current_serve_line(inp.org, inp.namespace))
+        out = MemorySearchOutput(results=hits, embedding_model="fake", reader_instructions="")
+        out._settled_input = inp
+        return out
+
+    async def knowledge_leg(inp: Any, *, repo_namespace: str) -> KnowledgeSearchOutput:
+        return KnowledgeSearchOutput(results=[], embedding_model="fake")
+
+    async def nothing(*_: Any, **__: Any) -> list[Any]:
+        return []
+
+    async def conversations(*_: Any) -> Any:
+        from server.knowledge.api.models_conversations import ConversationSearchOutput
+
+        return ConversationSearchOutput(hits=[])
+
+    async def home(org: str, ns: str, scope: Any) -> tuple[list[str], list[str]]:
+        return [ns], []
+
+    async def every_hit(served: Any, *_: Any) -> Any:
+        return served
+
+    monkeypatch.setattr(fanout, "memory_with_repo_decisions", memory_leg)
+    install_repo_search(monkeypatch, knowledge_leg)
+    monkeypatch.setattr(fanout, "search_profile", nothing)
+    monkeypatch.setattr(fanout, "_conversation_leg", conversations)
+    monkeypatch.setattr(fanout, "tracker_leg", nothing)
+    monkeypatch.setattr(fanout, "served_hits", every_hit)
+    monkeypatch.setattr(fanout, "request_scope", lambda: None)
+    monkeypatch.setattr("server.auth.fanout.namespaces_to_search", home)
+    monkeypatch.setattr("server.memory.app.loom_search.answer_first.precision_floor", lambda: 0.0)
+    payload = await fanout.search_sections(
+        org="o",
+        namespace="ns",
+        agent="a",
+        query="which tests to skip",
+        top_k=5,
+        tags=[],
+        kinds_first=[],
+        namespace_scope="this",
+        recipe="",
+        bodies="excerpt",
+        page="",
+        explain=False,
+        repo_namespace="",
+        tracker_plan=None,
+        **more,
+    )
+    return list(payload["memory"]["results"])
+
+
+async def test_loom_search_include_scoped(
+    monkeypatch: pytest.MonkeyPatch, on_line: ServeLine
+) -> None:
+    """`search.query` leaves a memory off the request's line out of its memory results,
+    and serves it, labelled, when the call sets `include_scoped`."""
+
+    def hits() -> list[_MemorySearchHit]:
         return [
-            _hit("everywhere", []),
             _hit("own_session", ["scope:session"], "s-abc"),
-            _hit("other_session", ["scope:session"], "s-other"),
+            _hit("other_session", ["scope:session"], "s-other", created_at="2026-12-12T09:00"),
             # A document chunk holds no scope: it stays.
             _hit("chunk:doc#1", None, source="chunk"),
         ]
 
-    left_out = hits()
-    await serve_line.drop_scoped_search("o", "ns", left_out, include_scoped=False)
-    assert _keys(left_out) == ["everywhere", "own_session", "chunk:doc#1"]
-    asked = hits()
-    await serve_line.drop_scoped_search("o", "ns", asked, include_scoped=True)
-    assert _keys(asked) == _keys(hits())
+    served = await _loom_search(monkeypatch, hits())
+    assert _keys(served) == ["own_session", "chunk:doc#1"]
+    assert served[0]["fact_scope_label"] == "(this session only)"
+    asked = await _loom_search(monkeypatch, hits(), include_scoped=True)
+    assert _keys(asked) == ["own_session", "other_session", "chunk:doc#1"]
+    assert asked[1]["fact_scope_label"] == "(applies to: session of 12 Dec)"
 
 
-def test_loom_search_passes_include_scoped(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The handler hands the field to the fan-out, which drops after the memory leg."""
-    import inspect
+def test_search_query_hands_include_scoped_to_the_fanout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`POST /v1/search.query` passes `include_scoped` to the fan-out, false unless sent."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
 
-    from server.memory.app.loom_search import fanout, handler
+    from server.auth.fanout import Fanout
+    from server.memory.app.loom_search import handler
+    from server.settings import settings
+    from server.transport.http import build_router
 
-    assert "include_scoped=input.include_scoped" in inspect.getsource(handler.handle_search)
-    assert inspect.signature(fanout.search_sections).parameters["include_scoped"].default is False
+    calls: list[dict[str, Any]] = []
+
+    async def sections(**kw: Any) -> dict[str, Any]:
+        calls.append(kw)
+        return {name: {"results": []} for name in ("memory", "knowledge", "profile")}
+
+    async def fan(org: str, *_: object) -> Fanout:
+        return Fanout(org=org, namespaces=("ns",), cap=32)
+
+    monkeypatch.setattr(handler, "search_sections", sections)
+    monkeypatch.setattr("server.auth.fanout.resolve_fanout", fan)
+    monkeypatch.setattr(settings, "auth_required", False)
+    app = FastAPI()
+    app.include_router(build_router())
+    client = TestClient(app)
+    for body in ({}, {"include_scoped": True}):
+        r = client.post(
+            "/v1/search.query", json={"org": "o", "namespace": "ns", "query": "q", **body}
+        )
+        assert r.status_code == 200, r.text
+    assert [c["include_scoped"] for c in calls] == [False, True]
 
 
 def test_memory_search_keeps_and_labels() -> None:
@@ -328,6 +486,105 @@ async def test_list_and_get_label_person_rows(monkeypatch: pytest.MonkeyPatch) -
         session = await read(row(["scope:session"]))
         assert session["fact_scope"] == "session" and "fact_scope_label" not in session
         assert not {"fact_scope", "fact_branch", "fact_scope_label"} & set(await read(row([])))
+
+
+async def test_point_read_stamps_only_the_hits_own_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    """One key is often live under several writers. The `include_tags` read stamps a hit
+    with its own writer's tags, and a hit that names no writer only when every live row of
+    its key holds the same tags; else its tags stay unread and a pack leaves it out."""
+    from types import SimpleNamespace
+
+    from server.memory.app import search_tag_filter
+    from server.memory.app.search import payload
+
+    def row(session: str, key: str, tags: list[str], agent: str = "a") -> dict[str, Any]:
+        ident = {"agent": agent, "user_id": "-", "session_id": session}
+        return {"namespace": "ns", "memory_key": key, "tags": tags, **ident}
+
+    ch = RecordingCH().on(
+        "FROM loom.memory_embeddings FINAL",
+        [
+            row("s-abc", "k", []),
+            row("s-other", "k", ["scope:session"]),
+            row("s-1", "same", ["topic"]),
+            row("s-2", "same", ["topic"], agent="b"),
+        ],
+    )
+    monkeypatch.setattr(search_tag_filter, "get_client", lambda: ch)
+    own, nameless, same = _hit("k", None, "s-other"), _hit("k", None), _hit("same", None)
+    nameless._row_identity = same._row_identity = None
+    work: dict[str, int] = {}
+    request = SimpleNamespace(org="o", namespace="ns", include_tags=True)
+    await payload._fill_hit_tags([own, nameless, same], request, ["ns"], work=work)
+    (read,) = ch.calls
+    assert "GROUP BY namespace, agent, user_id, session_id, memory_key" in read.sql
+    assert (own._row_tags, nameless._row_tags, same._row_tags) == (
+        ("scope:session",),
+        None,
+        ("topic",),
+    )
+    assert work == {"tags_unread": 1}
+    kept, _ = serve_line.pack_hits([own, nameless, same], [], LINE, top_k=5)
+    assert _keys(kept) == ["same"]
+
+
+async def test_stack_entries_carry_their_scope_label(
+    monkeypatch: pytest.MonkeyPatch, on_line: ServeLine
+) -> None:
+    """A pinned or recent stack entry carries the label of its row's scope, which the
+    pack's `memory_stack` section prints as the memories section does."""
+    from server.memory.api.models_lifecycle import MemoryStackInput
+    from server.memory.app import stack
+
+    async def same_rows(_org: str, rows: list[Any]) -> tuple[list[Any], int]:
+        return rows, 0
+
+    async def no_guidance(_org: str, rows: list[Any]) -> tuple[list[Any], list[Any]]:
+        return [None] * len(rows), [None] * len(rows)
+
+    def stored(key: str, tags: list[str]) -> dict[str, Any]:
+        ident = {"memory_id": f"id-{key}", "session_id": "s-abc"}
+        return {"memory_key": key, "value": '"text"', "tags": tags, **ident}
+
+    monkeypatch.setattr(stack, "current_file_rows", same_rows)
+    monkeypatch.setattr(stack, "recall_guidance_with_events", no_guidance)
+    ch = (
+        RecordingCH(strict=False)
+        .on("AND pinned = 1", [stored("pin", ["scope:session"])])
+        .on("AND pinned = 0", [stored("recent", BRANCH_TAGS), stored("plain", [])])
+    )
+    input = MemoryStackInput(org="o", namespace="ns", agent="x")
+    fill = stack._StackFill(budget=4000)
+    await stack._stack_pinned(ch, input, fill)
+    await stack._stack_recent(ch, input, fill)
+    assert [(e.memory_key, e._scope_label) for e in fill.entries] == [
+        ("pin", "(this session only)"),
+        ("recent", "(branch feat/x only)"),
+        ("plain", ""),
+    ]
+
+
+def test_pack_prints_the_scope_of_stack_entries_and_taken_up_pins(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The `memory_stack` section and a taken-up namespace's pins print a scoped row's
+    label, as the memories section does."""
+    from tests.unit.test_context_pack_other_namespaces import _World
+    from tests.unit.test_context_pack_out_of_date import _memory, _pin, _stack
+
+    world = _World(monkeypatch)
+    pin = _pin("port", "Use port 8081 for now.", actor="human:me", event=None)
+    pin._scope_label = "(this session only)"
+    _stack(monkeypatch, pin)
+    world.take_up("team", rows=[_memory("team", "rules/flag", "Flag stays on.", tags=BRANCH_TAGS)])
+    out = world.pack()
+    assert out.sections["memory_stack"] == (
+        "- [pinned/port by=human:me] (this session only) Use port 8081 for now."
+    )
+    assert out.sections["other_namespaces"].endswith(
+        "- [memory:team/rules/flag by=human:lee date=2026-01-01] (branch feat/x only)"
+        " Flag stays on."
+    )
 
 
 def test_unknown_tags_drop_with_partial() -> None:

@@ -6,7 +6,7 @@ bracketed labels and code note), so a cut from the end never takes it. A section
 prints a label opens with one legend line naming each label it printed. Every legend part
 is a sentence that holds no "; " (the prompt-recall hook splits the legend there), has no
 final period and names its label word. A scope label (`scope_label`) explains itself and
-has no legend part.
+has no legend part; an undecided row's label names its scope inside the same parenthetical.
 """
 
 from __future__ import annotations
@@ -57,23 +57,24 @@ LEGEND_PARTS: Final[tuple[LegendPart, ...]] = (
 
 
 def label(stage: str, said_by: str, *, out_of_date: str = "", scope: str = "") -> str:
-    """The one parenthetical a line carries, or "". An out-of-date phrase wins, then the
-    row's scope label (`scope_label`), then undecided."""
+    """The one parenthetical a line carries, or "". An out-of-date phrase wins. Else an
+    undecided row's label carries the row's scope label (`scope_label`) after its own
+    words, `(undecided, this session only)`, so the legend still tells the reader to ask
+    before acting on it; a decided row's is its scope label alone."""
     if out_of_date:
         return f"(out of date: {out_of_date})"
-    if scope:
-        return scope
     if stage != "undecided":
-        return ""
-    return "(undecided, said=assistant)" if said_by == "assistant" else "(undecided)"
+        return scope
+    undecided = "(undecided, said=assistant" if said_by == "assistant" else "(undecided"
+    return f"{undecided}, {scope[1:]}" if scope else f"{undecided})"
 
 
 def line_label(
     stage: str, said_by: str, event: EventFlag | Mapping[str, Any] | None, *, scope: str = ""
 ) -> str:
     """The one parenthetical a line serving a memory prints: the out-of-date label when an
-    event makes the memory out of date (`event`, a flag or its dump), else its scope label
-    (`scope`), else its stage's label (`label`)."""
+    event makes the memory out of date (`event`, a flag or its dump), else the label of its
+    stage and its scope label (`scope`, `label`)."""
     return label(stage, said_by, out_of_date=phrase(event) if event else "", scope=scope)
 
 

@@ -2691,14 +2691,20 @@ person. Tags match as stored, case-sensitively.
   startup listing and another namespace's pins), in `memory.for_file`'s reads of the
   caller's, their other and the taken-up namespaces, and in the stack's pinned and recent
   reads. Over search hits it runs in Python (`serve_line.drop_out_of_line`): a pack asks
-  the search for five hits more (`OUT_OF_LINE_SLACK`) and cuts back to `top_k`, so the
-  hits it drops do not leave the section short; `loom_search` drops them unless the call
-  sets `include_scoped`. The code plane's lessons and the profile digest leave out every
+  the search for five hits more (`OUT_OF_LINE_SLACK`) and cuts its ranked hits back to
+  `top_k`, so the hits it drops do not leave the section short, and keeps the computed,
+  derived and observation rows the search serves on top of them
+  (`context_block.is_tier0`); `loom_search` drops them unless the call sets
+  `include_scoped`. The code plane's lessons and the profile digest leave out every
   scoped row (`SCOPED_SQL`). `in_line` and `in_line_sql` are twins checked on the same
   rows (`tests/unit/test_fact_scope.py`).
-- **Fail closed.** A hit whose row tags were not read (`_row_tags`, which a search leg or
-  the `include_tags` point read stamps) is left out, never served for want of them, and
-  the answer notes `fact_scope_unverified` as partial.
+- **Fail closed.** A search hit is judged on the tags its label is judged on: the head
+  read's, else the ones a search leg or the `include_tags` point read stamped
+  (`_row_tags`). The point read stamps a hit only from its own writer's row, or, for a hit
+  that names no writer, when every live row of the key holds the same tags
+  (`search_tag_filter.tags_of_hit`): one key is often live under several writers. A hit
+  whose tags were not read is left out, never served for want of them, and the answer
+  notes `fact_scope_unverified` as partial.
 - **Explicit reads.** `memory.search`, `memory.get`, `memory.list` and `loom_search` with
   `include_scoped` serve every row with `fact_scope`, `fact_branch` and
   `fact_scope_label` (`served_label.scope_label`, computed where the line is known:
@@ -2706,7 +2712,9 @@ person. Tags match as stored, case-sensitively.
   from and naming another person's row by the writer its head read gave, `person_label`
   on a person row, whose owner only the server can tell).
   The wire leaves the three fields out on a row that applies everywhere. A printed line
-  carries one label: out of date wins, then the scope, then undecided. `memory.list`
+  carries one label: out of date wins; an undecided row's label names its scope inside
+  it, `(undecided, this session only)`, so the legend still says to ask before acting on
+  it; a decided row's is its scope label alone. `memory.list`
   takes `applies` (`fact_scope.applies_sql`, positive `has` terms the `tags_skip` index
   can use) in its list and count reads.
 - **Apply everywhere.** `memory.apply_everywhere` (`server/memory/app/apply_everywhere.py`)
@@ -2719,7 +2727,8 @@ person. Tags match as stored, case-sensitively.
   (`fact_scope.kept_tags`).
   `undo` reads the two newest versions with the head's reach, not through
   `memory.history` (it serves no text), and writes the older one's tags back only while
-  they differ in scope tags alone. A row named by id is found through
+  both are live versions of one memory that differ in scope tags alone (the history of a
+  key also lists a deleted memory's versions). A row named by id is found through
   `namespace_for_id` with the writer role and by key through `row_reach`; a row the
   caller cannot write answers `not_found`, as a missing one does.
 - **Cost.** The line comes from request state and one SHA-256; the SQL surfaces add one

@@ -24,7 +24,7 @@ from server.memory.app.code_link_reads import guidance_code_states
 from server.memory.app.event_ref_reads import guidance_event_flags
 from server.memory.app.for_file import current_file_rows
 from server.memory.app.read_receipts import document_item, note_document, note_selected
-from server.memory.app.serve_line import current_serve_line
+from server.memory.app.serve_line import current_serve_line, line_scope_label
 from server.memory.app.stack_knowledge import StackKnowledge
 from server.memory.app.use_guidance import guidance_source_states, procedure_status_for_row
 from server.memory.domain import fact_scope, memory_stage, served_label
@@ -241,21 +241,21 @@ async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> N
         cost = _est_tokens(val)
         if not fill.fits(cost):
             break
-        fill.add(
-            _StackEntry(
-                section="pinned",
-                memory_key=r["memory_key"],
-                memory_type=str(r.get("memory_type") or ""),
-                value=val,
-                tokens=cost,
-                pinned=True,
-                recall_count=int(r.get("recall_count") or 0),
-                last_recalled_at=r.get("last_recalled_at"),
-                actor=str(r.get("actor") or ""),
-                use_guidance=use_guidance,
-                event=flag,
-            )
+        entry = _StackEntry(
+            section="pinned",
+            memory_key=r["memory_key"],
+            memory_type=str(r.get("memory_type") or ""),
+            value=val,
+            tokens=cost,
+            pinned=True,
+            recall_count=int(r.get("recall_count") or 0),
+            last_recalled_at=r.get("last_recalled_at"),
+            actor=str(r.get("actor") or ""),
+            use_guidance=use_guidance,
+            event=flag,
         )
+        entry._scope_label = line_scope_label(r.get("tags") or ())
+        fill.add(entry)
 
 
 async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> str:
@@ -328,20 +328,20 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
             break
         if not most_recent_excerpt:
             most_recent_excerpt = val[:200]
-        fill.add(
-            _StackEntry(
-                section="recent_recall",
-                memory_key=r["memory_key"],
-                memory_type=str(r.get("memory_type") or ""),
-                value=val,
-                tokens=cost,
-                recall_count=int(r.get("recall_count") or 0),
-                last_recalled_at=r.get("last_recalled_at"),
-                actor=str(r.get("actor") or ""),
-                use_guidance=use_guidance,
-                event=flag,
-            )
+        entry = _StackEntry(
+            section="recent_recall",
+            memory_key=r["memory_key"],
+            memory_type=str(r.get("memory_type") or ""),
+            value=val,
+            tokens=cost,
+            recall_count=int(r.get("recall_count") or 0),
+            last_recalled_at=r.get("last_recalled_at"),
+            actor=str(r.get("actor") or ""),
+            use_guidance=use_guidance,
+            event=flag,
         )
+        entry._scope_label = line_scope_label(r.get("tags") or ())
+        fill.add(entry)
     return most_recent_excerpt
 
 

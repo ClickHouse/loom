@@ -3,9 +3,9 @@ control plane.
 
 A request names its line of work with the `x-loom-lineage`, `x-loom-branch` and
 `x-loom-repo` headers, and its person is the session owner. The automatic surfaces (the
-startup pack, a pack's search, the memory stack) serve a scoped row only on its line; the
-explicit reads serve it with its label; `memory.apply_everywhere` and its undo write
-versions the history reads back.
+startup pack, a pack's search, the memory stack, `search.query`) serve a scoped row only on
+its line; the explicit reads, and `search.query` with `include_scoped`, serve it with its
+label; `memory.apply_everywhere` and its undo write versions the history reads back.
 """
 
 from __future__ import annotations
@@ -242,6 +242,25 @@ async def test_explicit_search_labels(client, me) -> None:
             client, "memory.list", _here(me, agent="*", session_id="*", applies=applies)
         )
         assert [e["memory_key"] for e in only["entries"]] == [key], applies
+
+
+async def test_loom_search_include_scoped(client, me) -> None:
+    """`search.query` serves a session memory on its own line, leaves it out on another
+    and serves it there, labelled, when the call sets `include_scoped`."""
+    text = "Point the integration tests at the staging cluster for this session"
+    await _set(client, me, "staging_tests", text, SESSION, session_id="sess-q1")
+    body = _here(me, query="integration tests staging cluster", namespace_scope="this")
+
+    async def found(line: dict[str, str], **more: Any) -> dict[str, dict[str, Any]]:
+        out = await _ok(client, "search.query", {**body, **more}, **line)
+        return {h["memory_key"]: h for h in out["memory"]["results"]}
+
+    here = (await found(_line("sess-q1")))["staging_tests"]
+    assert here["fact_scope_label"] == "(this session only)"
+    assert "staging_tests" not in await found(_line("sess-q2"))
+    asked = (await found(_line("sess-q2"), include_scoped=True))["staging_tests"]
+    assert asked["fact_scope"] == "session"
+    assert asked["fact_scope_label"].startswith("(applies to: session of ")
 
 
 async def test_apply_and_undo_history(client, me) -> None:

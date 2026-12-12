@@ -49,7 +49,12 @@ from server.memory.app.provenance import writer_actor
 from server.memory.app.read_receipts import document_item, hit_item, note_row, other_claims
 from server.memory.app.search import taken_up
 from server.memory.app.search.payload import _get_call
-from server.memory.app.serve_line import current_serve_line, pack_hits, printed_scope_label
+from server.memory.app.serve_line import (
+    current_serve_line,
+    line_scope_label,
+    pack_hits,
+    printed_scope_label,
+)
 from server.memory.app.stack import recall_guidance_with_events
 from server.memory.domain import code_change, memory_stage, served_label, session_change
 from server.memory.domain.context_layout import (
@@ -403,7 +408,7 @@ def _put_memory_stack(st: _PackState, out: MemoryStackOutput) -> None:
     receipts: list[Item | None] = []
     layers: list[str] = []
     guidance: list[UseGuidance | None] = []
-    labels: list[str] = []  # the out-of-date label each line prints, "" for none
+    labels: list[str] = []  # the label each line prints, "" for none
     writer_shown = False  # a labelled line is a teammate's (its flag names a writer)
     for entry in out.entries:
         layer = entry.section
@@ -418,9 +423,9 @@ def _put_memory_stack(st: _PackState, out: MemoryStackOutput) -> None:
         receipts.append(Item(MEMORY, *row) if row else getattr(entry, "_document", None))
         author = author_label([entry.actor]) if layer in STACK_ROW_LAYERS else ""
         cited = label_part(f"{layer}/{entry.memory_key}")
-        # A pinned or recent row is decided: only an event labels it.
+        # A pinned or recent row is decided: only an event or its scope labels it.
         event = getattr(entry, "event", None)
-        label = served_label.line_label("", "", event)
+        label = served_label.line_label("", "", event, scope=getattr(entry, "_scope_label", ""))
         labels.append(label)
         # Every stored line prints `by=`, the caller's own too: the flag says whose it is.
         writer_shown = writer_shown or bool(event and event.writer)
@@ -744,15 +749,15 @@ def _other_pins(
     room: int,
 ) -> PackedEvidence:
     """Another namespace's pinned rows as evidence lines of at most `room` characters,
-    in the order listed (newest first), each with its use guidance and, when out of
-    date, its label. Every line names its writer: none of them is in the `memories`
+    in the order listed (newest first), each with its use guidance and its label (out of
+    date, or its scope). Every line names its writer: none of them is in the `memories`
     section, where a line with no `by=` is the reader's own."""
     evidence = [
         EvidenceItem(
             citation=f"memory:{namespace}/{r.memory_key}",
             text=memory_stage.decided_value(_value_text(r.value)),
-            # A pin is decided: only an event labels it.
-            served_label=served_label.line_label("", "", flag),
+            # A pin is decided: only an event or its scope labels it.
+            served_label=served_label.line_label("", "", flag, scope=line_scope_label(r.tags)),
             source="fact",
             group=f"fact:{namespace}",
             temporal_anchor=(

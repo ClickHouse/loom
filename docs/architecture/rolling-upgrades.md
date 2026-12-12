@@ -4371,7 +4371,12 @@ full stop covers it.
      and the dashboard then narrows the rows N-1 listed by their tags itself. `fact_scope`,
      `fact_branch` and `fact_scope_label` come with every list entry and no reader asks
      for them by name, so no N-1 replica answers 422; an N-1 entry has none and the
-     dashboard reads the scope from its tags. A rollback changes no data.
+     dashboard reads the scope from its tags. N's structured profile sources leave scoped
+     rows out (`profile_sources.CURRENT_FACTS`), so the digest of the sources of a user
+     with scoped facts differs between the builds: while both builds' workers run, each
+     reads a profile the other built as behind and rebuilds it, at most once per cooldown
+     per such user, and each such profile is rebuilt once after the upgrade and once after
+     a rollback. Those profile versions aside, a rollback changes no data.
      `tests/unit/test_fact_scope_filter.py` and `tests/integration/test_capture_scope.py`
      check N's side, and the mixed-version gate does not check this rule
      ([scoped memories](memory-architecture.md#scoped-memories)).
