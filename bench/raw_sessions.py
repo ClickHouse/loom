@@ -30,6 +30,7 @@ import asyncio
 import base64
 import contextlib
 import csv
+import dataclasses
 import hashlib
 import json
 import math
@@ -52,9 +53,11 @@ import httpx
 from bench._gate import (
     DEFAULT_BAND_PP,
     DEFAULT_FAILURE_LIMIT,
+    FEW_CLUSTERS,
     GateResult,
     JudgeCalibration,
     WithheldResult,
+    _small_sample_line,
     band_from_null,
     flip_rate,
     majority_label,
@@ -219,6 +222,7 @@ class Question:
     gold_refs: frozenset[str]  # dataset refs of the turns that hold the answer
     abstention: bool
     payload: dict[str, Any]  # what the judge needs (the gold answer)
+    judge_calls: int = 1  # judge requests per answer (BEAM: one per rubric item)
 
 
 @dataclass(frozen=True)
@@ -245,10 +249,16 @@ class JudgeOut:
 class Adapter(Protocol):
     harness: str  # the harness file's name: "longmemeval"
     title: str  # "LongMemEval-S"
+    scale: str  # the dataset's scale ("500K" for BEAM), "" for a harness with one
     prefix: str  # item namespace prefix
     writer_agent: str
+    # Extract an item's sessions one at a time, in order (BEAM: a later turn group revises
+    # what an earlier one wrote). Such items start longest first.
     ingest_sequential: bool
-    questions_per_namespace: int
+    # "majority": one question per item, judged CORRECT or WRONG (LongMemEval).
+    # "score": many questions per item, each scored 0–1 (BEAM's rubric).
+    gate_kind: str
+    margin_pp: float | None  # the gate's default margin; None = descriptive only
     expectations: Mapping[str, str]
     command_args: str  # run-time flags every printed command carries ("--dataset <path>")
 
@@ -474,21 +484,22 @@ def item_estimate(
     item: DatasetItem, model: str, arms: Sequence[str], repeats: int, embed_model: str
 ) -> tuple[float, float]:
     """Low and high USD for one item: extraction priced from its characters (cached at
-    the low end), the loops at the planning range, two judgings of each gating answer."""
+    the low end), the loops at the planning range, the judge calls of every answer and
+    of the re-judged gating answers."""
     tokens_in = item.chars // CHARS_PER_TOKEN
     tokens_out = int(tokens_in * EXTRACTION_OUT_SHARE)
     low = extraction_cost_usd(model, tokens_in, tokens_out, int(tokens_in * CACHED_SHARE_LOW))
     high = extraction_cost_usd(model, tokens_in, tokens_out, 0)
     embed = embed_cost_usd(embed_model, tokens_in + tokens_out) if embed_model else 0.0
     per_question = len(item.questions) * repeats
-    loops = per_question * len(arms)
     loop_low = per_question * sum(
         (SHIPPED_LOOP_USD if a in SHIPPED_ARMS else LOOP_USD)[0] for a in arms
     )
     loop_high = per_question * sum(
         (SHIPPED_LOOP_USD if a in SHIPPED_ARMS else LOOP_USD)[1] for a in arms
     )
-    judges = loops + len(item.questions) * 2  # every answer, then the re-judge of repeat 1
+    # Every answer, then the re-judge of repeat 1 in the two gating arms.
+    judges = sum(q.judge_calls for q in item.questions) * (repeats * len(arms) + 2)
     return (
         low + embed + loop_low + judges * JUDGE_USD[0],
         high + embed + loop_high + judges * JUDGE_USD[1],
@@ -533,19 +544,25 @@ def build_plan(
             fc_high[i] = round(high, 4)
             fc_low += low
             fc_high_total += high
-    total_high = highs + CALIBRATION_HIGH_USD + fc_high_total
-    sessions = sum(len(by_id[i].write_bodies) for i in ids)
-    loops = sum(
-        len(by_id[i].questions) * len(item_arms(arms, i, samples)) * args.repeats for i in ids
-    )
-    extracting = min(EXTRACTIONS_IN_FLIGHT, args.concurrency * args.ingest_concurrency)
-    eta = sessions * EXTRACTION_S / extracting + loops * LOOP_S / args.model_concurrency
+    # A score gate takes no judge calibration (its correction is defined for labels).
+    calibration_high = CALIBRATION_HIGH_USD if adapter.gate_kind == "majority" else 0.0
+    total_high = highs + calibration_high + fc_high_total
+    sizes = [len(by_id[i].write_bodies) for i in ids]
+    if adapter.ingest_sequential:
+        eta = sequential_eta_s(sizes, args.concurrency)
+    else:
+        loops = sum(
+            len(by_id[i].questions) * len(item_arms(arms, i, samples)) * args.repeats for i in ids
+        )
+        extracting = min(EXTRACTIONS_IN_FLIGHT, args.concurrency * args.ingest_concurrency)
+        eta = sum(sizes) * EXTRACTION_S / extracting + loops * LOOP_S / args.model_concurrency
     # At most half the items: the other half runs under ingest load, the comparison.
     tail = min(int(args.latency_tail), len(ids) // 2)
     return {
         "schema": SCHEMA,
         "harness": adapter.harness,
         "stage": args.stage,
+        "scale": adapter.scale,
         "org": args.org,
         "git_commit": git_commit(),
         "model": args.model,
@@ -553,9 +570,12 @@ def build_plan(
         "full_context": bool(args.full_context),
         "gate": {
             "comparison": [GATE_B, GATE_A],
-            "margin_pp": float(args.gate_min_delta),
+            "kind": adapter.gate_kind,
+            "margin_pp": None if args.gate_min_delta is None else float(args.gate_min_delta),
             "repeats": int(args.repeats),
-            "few_clusters": 0,
+            # A score gate's items are clusters of questions: a verdict over fewer than
+            # FEW_CLUSTERS of them stands only when the sign-flip test confirms it.
+            "few_clusters": FEW_CLUSTERS if adapter.gate_kind == "score" else 0,
         },
         "descriptive": [
             pair
@@ -571,6 +591,7 @@ def build_plan(
         "latency_tail": int(args.latency_tail),
         "latency_tail_items": ids[-tail:] if tail else [],
         "items": ids,
+        "questions": {i: [q.qid for q in by_id[i].questions] for i in ids},
         "aa_items": aa_items,
         "listing_items": samples["listing_items"],
         "seed": int(args.seed),
@@ -582,13 +603,35 @@ def build_plan(
             "high": round(total_high, 2),
             "items_low": round(lows, 2),
             "items_high": round(highs, 2),
-            "calibration_high": CALIBRATION_HIGH_USD,
+            "calibration_high": calibration_high,
             "full_context_low": round(fc_low, 2),
             "full_context_high": round(fc_high_total, 2),
         },
         "eta_s": round(eta),
-        "max_spend_usd": round(total_high, 2),
+        # Up to the cent from the figures the run reserves, so the default cap holds every
+        # reservation (a plan with no calibration has no slack to absorb the rounding).
+        "max_spend_usd": math.ceil(
+            100 * (sum(item_high.values()) + calibration_high + sum(fc_high.values()))
+        )
+        / 100,
     }
+
+
+def sequential_eta_s(sizes: Sequence[int], concurrency: int) -> float:
+    """Wall time of items that extract their sessions one at a time, started longest
+    first `concurrency` at a time: each round lasts as long as its first, longest item."""
+    rounds = sorted(sizes, reverse=True)[:: max(1, concurrency)]
+    return EXTRACTION_S * sum(rounds)
+
+
+def schedule_line(stage: str, title: str, sizes: Sequence[int], concurrency: int) -> str:
+    """BEAM's chats extract their turn groups in order: how many chats, the longest, and
+    the wall time when they start longest first."""
+    eta = sequential_eta_s(sizes, concurrency)
+    return (
+        f"stage {stage} ({title}): {plural(len(sizes), 'chat')}, longest "
+        f"{max(sizes, default=0):,} groups, ETA {eta_text(eta)} at {concurrency} chats"
+    )
 
 
 def _limits_dict(limits: LoopLimits) -> dict[str, int]:
@@ -626,6 +669,7 @@ def write_plan(plan: Mapping[str, Any], path: Path) -> Path:
 # Flags a plan holds: the value each takes from the plan.
 PLAN_FLAGS: dict[str, Callable[[Mapping[str, Any]], Any]] = {
     "--stage": lambda p: p["stage"],
+    "--scale": lambda p: p["scale"],
     "--org": lambda p: p["org"],
     "--model": lambda p: p["model"],
     "--agent-arms": lambda p: [a for a in arms_of(p) if a not in (AA_ARM, LISTED_ARM)],
@@ -642,6 +686,7 @@ def given_plan_flags(args: argparse.Namespace) -> dict[str, Any]:
     """The plan-holding flags the command line set (argparse default None = unset)."""
     values = {
         "--stage": args.stage,
+        "--scale": getattr(args, "scale", None),
         "--org": args.org,
         "--model": args.model,
         "--agent-arms": args.agent_arms,
@@ -715,6 +760,8 @@ def _flag_text(value: Any) -> str:
         return ",".join(value)
     if isinstance(value, bool):
         return "on" if value else "off"
+    if value is None:  # a descriptive plan's margin
+        return "none"
     return str(value)
 
 
@@ -777,19 +824,34 @@ def dry_lines(
         "(embedder exempt)",
         f"items {len(plan['items'])}, repeats {plan['gate']['repeats']}; estimate "
         f"{usd(est['low'])}–{usd(est['high'])} (items {usd(est['items_low'])}–"
-        f"{usd(est['items_high'])}, calibration up to {usd(est['calibration_high'])}"
+        f"{usd(est['items_high'])}"
+        + (f", calibration up to {usd(est['calibration_high'])}" if est["calibration_high"] else "")
         + (
             f", full_context {usd(est['full_context_low'])}–{usd(est['full_context_high'])}"
             if plan["full_context"]
             else ""
         )
         + f"); ETA {eta_text(plan['eta_s'])}",
-        f"gate {GATE_B} − {GATE_A} ≥ {pp(plan['gate']['margin_pp'])} pp",
+        gate_plan_line(plan["gate"]),
         f"plan: {plan_path} sha256 {plan_sha256(plan)[:12]}…; ids in {ids_path.name}",
         INTERNAL_LINE,
         "next (paid; needs the owner's yes): " + next_command(adapter, base_url, plan_path, out),
     ]
     return lines
+
+
+def gate_plan_line(gate: Mapping[str, Any]) -> str:
+    """The pre-registered comparison as a dry run prints it."""
+    if gate["margin_pp"] is None:
+        line = f"descriptive: {GATE_B} − {GATE_A} (no margin, no verdict)"
+    else:
+        line = f"gate {GATE_B} − {GATE_A} ≥ {pp(gate['margin_pp'])} pp"
+    if gate["kind"] == "score":
+        line += (
+            "; mean score per question, resampled by item; under "
+            f"{gate['few_clusters']} items the sign-flip test confirms a verdict"
+        )
+    return line
 
 
 def eta_text(seconds: float) -> str:
@@ -867,6 +929,17 @@ def policy_lines(model: str) -> list[str]:
 
 
 @dataclass
+class Extraction:
+    """One item's extraction in flight: what the heartbeat names for a sequential ingest."""
+
+    number: int  # the item's place in the order extractions started, from 1
+    namespace: str
+    sessions: int
+    started: float  # time.monotonic()
+    done: int = 0
+
+
+@dataclass
 class Progress:
     """Counters the ingest and loop code move; the heartbeat prints them."""
 
@@ -879,6 +952,9 @@ class Progress:
     loops_done: int = 0
     loops_inflight: int = 0
     import_times: deque[float] = field(default_factory=lambda: deque(maxlen=100_000))
+    sequential: bool = False  # items extract their sessions in order (BEAM's chats)
+    extractions_started: int = 0
+    extracting: dict[str, Extraction] = field(default_factory=dict)  # namespace -> extraction
 
     def imports_per_s(self, now: float) -> float:
         while self.import_times and self.import_times[0] < now - 60:
@@ -1383,6 +1459,10 @@ async def _extract(
     Returns how many failed."""
     sem = asyncio.Semaphore(1 if run.adapter.ingest_sequential else run.ingest_concurrency)
     failed = 0
+    p = run.progress
+    p.extractions_started += 1
+    extraction = Extraction(p.extractions_started, ns, len(item.write_bodies), time.monotonic())
+    p.extracting[ns] = extraction
 
     async def write(body: dict[str, Any]) -> None:
         nonlocal failed
@@ -1397,7 +1477,8 @@ async def _extract(
                 return
             finally:
                 receipt["extraction_s"] += time.perf_counter() - start
-                run.progress.sessions_extracted += 1
+                p.sessions_extracted += 1
+                extraction.done += 1
         receipt["extraction_calls"] += 1
         receipt["segments"] += int(reply.get("segments") or 1)
         receipt["tokens_in"] += int(reply.get("tokens_in") or 0)
@@ -1411,7 +1492,10 @@ async def _extract(
             if key:
                 state.key_to_sessions.setdefault(key, set()).add(sid)
 
-    await asyncio.gather(*(write(b) for b in item.write_bodies))
+    try:
+        await asyncio.gather(*(write(b) for b in item.write_bodies))
+    finally:
+        del p.extracting[ns]
     return failed
 
 
@@ -1771,12 +1855,14 @@ async def _answer_item(
     if run.rejudge:
         again = [r for r in rows if r["repeat"] == 0 and r["arm"] in (GATE_A, GATE_B)]
         await asyncio.gather(
-            *(_judge_row(run, questions[r["question"]], r, field="rejudge_label") for r in again)
+            *(_judge_row(run, questions[r["question"]], r, rejudge=True) for r in again)
         )
     return list(rows)
 
 
-async def _judge_row(run: Run, q: Question, row: dict[str, Any], *, field: str = "label") -> None:
+async def _judge_row(run: Run, q: Question, row: dict[str, Any], *, rejudge: bool = False) -> None:
+    """Judge the row's answer: its label and score, or with `rejudge` a second reading
+    of them (`rejudge_label`, `rejudge_score`) for the judge flip rate."""
     if row["error"]:  # the loop failed: no answer to judge
         row["judge_error"] = row["error"]
         return
@@ -1787,11 +1873,11 @@ async def _judge_row(run: Run, q: Question, row: dict[str, Any], *, field: str =
         input_tokens=int(out.usage.get("prompt_tokens") or 0),
         output_tokens=int(out.usage.get("completion_tokens") or 0),
     )
-    row[field] = out.label
     row["judge_usd"] = round(row.get("judge_usd", 0.0) + cost, 6)
-    if field == "label":
-        row["score"] = out.score
-        row["judge_error"] = out.error
+    if rejudge:
+        row["rejudge_label"], row["rejudge_score"] = out.label, out.score
+    else:
+        row["label"], row["score"], row["judge_error"] = out.label, out.score, out.error
 
 
 @dataclass
@@ -2330,13 +2416,31 @@ def _returns_turns(call: Mapping[str, Any]) -> bool:
 # ---------------------------------------------------------------- gates and summaries
 
 
-def labels_by_item(rows: Iterable[Mapping[str, Any]], arm: str) -> dict[str, list[str]]:
-    """item -> the arm's labels in repeat order ("ERROR" for an unjudged answer)."""
-    out: dict[str, list[str]] = defaultdict(list)
+def outcomes(
+    rows: Iterable[Mapping[str, Any]], arm: str, kind: str = "majority"
+) -> dict[str, list[Any]]:
+    """question -> the arm's judged outcome per repeat, in repeat order: its labels under
+    the majority gate ("ERROR" for an unjudged answer), its scores under the score gate
+    (None for an unjudged answer). A LongMemEval question is its own item."""
+    out: dict[str, list[Any]] = defaultdict(list)
     for r in sorted(rows, key=lambda r: r["repeat"]):
         if r["arm"] == arm:
-            out[r["item"]].append(r["label"] or "ERROR")
+            out[r["question"]].append(r["score"] if kind == "score" else (r["label"] or "ERROR"))
     return dict(out)
+
+
+def accuracy(values: Mapping[str, Sequence[Any]], kind: str) -> float | None:
+    """An arm's figure over its questions: the share whose majority label is CORRECT, or
+    the mean of each question's mean score (a question with no judged score left out)."""
+    if kind == "score":
+        per_question = (mean(s for s in v if s is not None) for v in values.values())
+        return mean(m for m in per_question if m is not None)
+    return share(_majority_correct(v) for v in values.values())
+
+
+def plan_questions(plan: Mapping[str, Any], item_ids: Iterable[str]) -> list[str]:
+    """The questions of these items, in plan order: the units every comparison pairs."""
+    return [q for i in item_ids for q in plan["questions"][i]]
 
 
 def interval(g: Mapping[str, Any]) -> tuple[float, float, float]:
@@ -2351,6 +2455,11 @@ def _majority_correct(labels: Sequence[str]) -> bool:
     return majority_label(list(labels)) == "CORRECT"
 
 
+def _judged(value: Any) -> bool:
+    """A label or score the judge gave (a score of 0 is one)."""
+    return value is not None and value != ""
+
+
 def analyse(
     plan: Mapping[str, Any],
     items: Sequence[Mapping[str, Any]],
@@ -2358,16 +2467,21 @@ def analyse(
     fc_rows: Sequence[Mapping[str, Any]],
     *,
     calibration: Mapping[str, Any] | None,
-    questions_per_namespace: int = 1,
+    questions_per_namespace: float = 1,
     failure_limit: float = DEFAULT_FAILURE_LIMIT,
 ) -> dict[str, Any]:
     """Every figure the report prints, from the run's own files. Proofs come first: an
-    arm whose proof failed enters no comparison."""
+    arm whose proof failed enters no comparison. A comparison pairs questions: each
+    resamples with its item, and a broken item breaks every question it holds."""
     arms = arms_of(plan)
-    expected = list(plan["items"])
-    margin = float(plan["gate"]["margin_pp"])
-    broken = {i["item"]: i["broken"] for i in items if i["broken"]}
-    labels = {arm: labels_by_item(rows, arm) for arm in arms}
+    kind = plan["gate"]["kind"]
+    expected = plan_questions(plan, plan["items"])
+    item_of = {q: i for i in plan["items"] for q in plan["questions"][i]}
+    # A descriptive plan has no margin: its interval is read against 0, with no verdict.
+    margin = float(plan["gate"]["margin_pp"] or 0.0)
+    broken_items = {i["item"]: i["broken"] for i in items if i["broken"]}
+    broken = {q: broken_items[i] for q, i in item_of.items() if i in broken_items}
+    values = {arm: outcomes(rows, arm, kind) for arm in arms}
     cal = None
     if calibration:
         cal = JudgeCalibration(
@@ -2381,21 +2495,27 @@ def analyse(
     failed = {a: p["detail"] for a, p in proof.items() if not p["passed"]}
 
     def gate(a: str, b: str, keys: Sequence[str], **kw: Any) -> GateResult | WithheldResult | str:
-        """B − A on `keys`, or why it was withheld before any comparison."""
+        """B − A on the questions `keys`, or why it was withheld before any comparison."""
         for arm in (a, b):
             if arm not in arms:
                 return f"{arm} not planned"
             if arm in failed:
                 return f"proof_failed {arm} ({failed[arm]})"
-        wanted = set(keys)  # the gate reads every label it gets, so only these items'
-        return paired_gate(
-            {i: v for i, v in labels[a].items() if i in wanted},
-            {i: v for i, v in labels[b].items() if i in wanted},
+        wanted = set(keys)  # the gate reads every outcome it gets, so only these questions'
+        broken_here = {q: r for q, r in broken.items() if q in wanted}
+        compare: Callable[..., GateResult | WithheldResult] = paired_gate
+        if kind == "score":
+            compare = paired_score_gate
+            kw.pop("calibration", None)  # the correction is defined for labels only
+        return compare(
+            {q: v for q, v in values[a].items() if q in wanted},
+            {q: v for q, v in values[b].items() if q in wanted},
             expected=keys,
-            broken_a={i: r for i, r in broken.items() if i in wanted},
-            broken_b={i: r for i, r in broken.items() if i in wanted},
+            clusters=item_of,
+            broken_a=broken_here,
+            broken_b=broken_here,
             failure_limit=failure_limit,
-            confirm_few_clusters=0,
+            confirm_few_clusters=int(plan["gate"]["few_clusters"]),
             **kw,
         )
 
@@ -2403,37 +2523,43 @@ def analyse(
     band, band_note, aa = DEFAULT_BAND_PP, "band not measured at this n", None
     measured = DEFAULT_BAND_PP  # unscaled: the listing comparison runs on the A/A's n
     if AA_ARM in arms and plan["aa_items"]:
-        aa = gate(GATE_B, AA_ARM, plan["aa_items"], min_delta_pp=0.0)
+        aa = gate(GATE_B, AA_ARM, plan_questions(plan, plan["aa_items"]), min_delta_pp=0.0)
         if isinstance(aa, GateResult):
             measured = band_from_null(aa)
             band = round(measured * math.sqrt(aa.n / max(1, len(expected))), 2)
             band_note = f"A/A ±{measured:.1f} at n={aa.n}, scaled to n={len(expected)}"
     main = gate(GATE_A, GATE_B, expected, band_pp=band, min_delta_pp=margin, calibration=cal)
-    mean_gate: GateResult | WithheldResult | str = _reason(main)
+    # Under the score gate each question already enters as its mean over repeats.
+    mean_gate: GateResult | WithheldResult | str | None = (
+        _reason(main) if kind == "majority" else None
+    )
     unchanged: GateResult | WithheldResult | str = _reason(main)
     changed = {r["item"] for r in rows if r.get("store_changed")}
     if isinstance(main, GateResult):
-        means = {
-            arm: {k: [mean_labels(v)] for k, v in labels[arm].items()} for arm in (GATE_A, GATE_B)
-        }
-        mean_gate = paired_score_gate(
-            means[GATE_A],
-            means[GATE_B],
-            expected=expected,
-            broken_a=broken,
-            broken_b=broken,
-            band_pp=band,
-            min_delta_pp=margin,
-            failure_limit=failure_limit,
-        )
-        keep = [i for i in expected if i not in changed]
+        if kind == "majority":
+            means = {
+                arm: {k: [mean_labels(v)] for k, v in values[arm].items()}
+                for arm in (GATE_A, GATE_B)
+            }
+            mean_gate = paired_score_gate(
+                means[GATE_A],
+                means[GATE_B],
+                expected=expected,
+                broken_a=broken,
+                broken_b=broken,
+                band_pp=band,
+                min_delta_pp=margin,
+                failure_limit=failure_limit,
+            )
+        keep = [q for q in expected if item_of[q] not in changed]
         unchanged = gate(GATE_A, GATE_B, keep, band_pp=band, min_delta_pp=margin, calibration=cal)
     both_a = gate(GATE_A, "both", expected, band_pp=band, min_delta_pp=0.0)
     both_b = gate(GATE_B, "both", expected, band_pp=band, min_delta_pp=0.0)
     clearly = all(isinstance(g, GateResult) and g.lb_pp > 0 for g in (both_a, both_b))
     shipped_both = gate("both", "shipped", expected, band_pp=band, min_delta_pp=0.0)
     listing_ids = list(plan.get("listing_items") or [])
-    listed = gate("shipped", LISTED_ARM, listing_ids, band_pp=measured, min_delta_pp=0.0)
+    listing_questions = plan_questions(plan, listing_ids)
+    listed = gate("shipped", LISTED_ARM, listing_questions, band_pp=measured, min_delta_pp=0.0)
     rows_by_item: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
     for r in rows:
         rows_by_item[r["item"]].append(r)
@@ -2442,14 +2568,16 @@ def analyse(
         arm: arm_summary(arm, plan, item_by_id, rows_by_item, questions_per_namespace)
         for arm in arms
     }
-    gating = [v for arm in (GATE_A, GATE_B) for v in labels.get(arm, {}).values()]
-    rejudged = [r for r in rows if r.get("rejudge_label") and r.get("label")]
+    gating = [v for arm in (GATE_A, GATE_B) for v in values.get(arm, {}).values()]
+    first = "score" if kind == "score" else "label"
+    again = f"rejudge_{first}"
+    rejudged = [r for r in rows if _judged(r.get(again)) and _judged(r.get(first))]
     return {
         "proofs": proof,
         "band_pp": band,
         "band_note": band_note,
         "gate": _as_dict(main),
-        "mean_gate": _as_dict(mean_gate),
+        "mean_gate": None if mean_gate is None else _as_dict(mean_gate),
         "store_changed_share": len(changed) / max(1, len(rows_by_item)),
         "unchanged_gate": _as_dict(unchanged),
         "both_minus_extracted": _as_dict(both_a),
@@ -2458,14 +2586,15 @@ def analyse(
         "shipped_minus_both": _as_dict(shipped_both) if "shipped" in arms else None,
         "listing": _listing_comparison(plan, rows, listed, measured) if listing_ids else None,
         "aa": _as_dict(aa) if aa is not None else None,
-        "full_context": _full_context_comparison(labels.get(GATE_B, {}), fc_rows, broken),
+        "full_context": _full_context_comparison(values.get(GATE_B, {}), fc_rows, broken),
         "arms": stats,
         "per_type": per_type(rows, plan),
-        "loop_flip_rate": flip_rate(gating),
-        "judge_flip_rate": share(r["rejudge_label"] != r["label"] for r in rejudged),
+        # Two fractional scores of one question almost always differ: no flip rate.
+        "loop_flip_rate": flip_rate(gating) if kind == "majority" else None,
+        "judge_flip_rate": share(r[again] != r[first] for r in rejudged),
         "latency": latency(rows, plan),
         "break_even": break_even(stats, str(plan["model"])),
-        "broken": dict(Counter(broken.values())),
+        "broken": dict(Counter(broken_items.values())),
         "items_done": len(items),
     }
 
@@ -2530,21 +2659,23 @@ def arm_summary(
     plan: Mapping[str, Any],
     item_by_id: Mapping[str, Mapping[str, Any]],
     rows_by_item: Mapping[str, Sequence[Mapping[str, Any]]],
-    qpn: int,
+    qpn: float,
 ) -> dict[str, Any]:
     """The arm's row of the table, its decomposition and its cost per question. Cost
     figures come from items whose charge settled; the rest are counted as incomplete.
     The build is kept per namespace too (`_ns`): one build serves `qpn` questions."""
+    kind = plan["gate"]["kind"]
     arm_rows = [r for rs in rows_by_item.values() for r in rs if r["arm"] == arm]
-    by_item = labels_by_item(arm_rows, arm)
-    abst = {r["item"] for r in arm_rows if r["abstention"]}
+    values = outcomes(arm_rows, arm, kind)
+    abst = {r["question"] for r in arm_rows if r["abstention"]}
     tail = set(plan["latency_tail_items"])
     walls = [r["wall_s"] for r in arm_rows if r["item"] in tail] or [r["wall_s"] for r in arm_rows]
     both_builds = ("raw", "extracted")
     sides = {"extracted": ("extracted",), "both": both_builds}.get(
         arm, both_builds if arm in SHIPPED_ARMS else ("raw",)
     )
-    complete = [i for i in by_item if item_by_id[i]["construction"]["complete"]]
+    answered = dict.fromkeys(r["item"] for r in sorted(arm_rows, key=lambda r: r["repeat"]))
+    complete = [i for i in answered if item_by_id[i]["construction"]["complete"]]
     build_tok, build_usd, query_tok, query_usd, extraction, on_reads = [], [], [], [], [], 0
     for item_id in complete:
         c = item_by_id[item_id]["construction"]
@@ -2562,15 +2693,15 @@ def arm_summary(
     b_tok_ns, b_usd_ns = mean(build_tok) or 0.0, mean(build_usd) or 0.0
     b_tok, b_usd = b_tok_ns / qpn, b_usd_ns / qpn
     q_tok, q_usd = mean(query_tok) or 0.0, mean(query_usd) or 0.0
-    acc = share(_majority_correct(v) for v in by_item.values())
+    acc = accuracy(values, kind)
     kinds = Counter(r["evidence_by_kind"] for r in arm_rows if r["evidence_by_kind"])
     matches = Counter(
         r["first_search_gold_match"] for r in arm_rows if r["first_search_gold_match"]
     )
     return {
-        "items": len(by_item),
+        "items": len(answered),
         "acc": acc,
-        "abst": share(_majority_correct(v) for i, v in by_item.items() if i in abst),
+        "abst": accuracy({q: v for q, v in values.items() if q in abst}, kind),
         "calls": mean(r["calls"] for r in arm_rows),
         "turns": mean(r["turns"] for r in arm_rows),
         "in_tok": mean(r["in_tok"] for r in arm_rows),
@@ -2580,7 +2711,7 @@ def arm_summary(
         "build_tok_ns": b_tok_ns,
         "p50s": percentile(walls, 50),
         "p95s": percentile(walls, 95),
-        "incomplete_items": len(by_item) - len(complete),
+        "incomplete_items": len(answered) - len(complete),
         "survived": share(r["survived_construction"] for r in arm_rows),
         "gold_truncated": share(
             r["gold_truncated"] for r in arm_rows if r["survived_construction"] is not None
@@ -2588,9 +2719,7 @@ def arm_summary(
         "evidence_touched": share(r["evidence_touched"] for r in arm_rows),
         "first_search_gold": share(r["first_search_gold"] for r in arm_rows),
         "first_search_gold_match": {k: v / sum(matches.values()) for k, v in matches.items()},
-        "correct_given_reached": share(
-            r["label"] == "CORRECT" for r in arm_rows if r["evidence_touched"]
-        ),
+        "correct_given_reached": _given_reached(arm_rows, kind),
         "evidence_by_kind": {k: v / sum(kinds.values()) for k, v in kinds.items()},
         "tokens_per_question": b_tok + loop_tok + q_tok,
         "loop_tok": loop_tok + q_tok,
@@ -2607,6 +2736,15 @@ def arm_summary(
         else [0.0, 0.0, 0.0],
         **(shipped_summary(arm_rows) if arm in SHIPPED_ARMS else {}),
     }
+
+
+def _given_reached(rows: Sequence[Mapping[str, Any]], kind: str) -> float | None:
+    """Over the loops that touched the evidence: the share judged CORRECT, or their mean
+    score."""
+    reached = [r for r in rows if r["evidence_touched"]]
+    if kind == "score":
+        return mean(r["score"] for r in reached if r["score"] is not None)
+    return share(r["label"] == "CORRECT" for r in reached)
 
 
 def shipped_summary(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
@@ -2690,17 +2828,15 @@ def _utility(acc: float | None, build_usd_ns: float, query_usd: float, q: int) -
 def per_type(rows: Sequence[Mapping[str, Any]], plan: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Accuracy per question type (abstention questions also as their own group) for the
     gating arms, with the plan's expectation and whether it held."""
+    kind = plan["gate"]["kind"]
     groups: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
     for r in rows:
         groups[r["qtype"]].append(r)
-        if r["abstention"]:
+        if r["abstention"] and r["qtype"] != "abstention":  # BEAM names the type itself
             groups["abstention"].append(r)
     out = []
     for qtype in sorted(groups):
-        accs = {}
-        for arm in (GATE_B, GATE_A):
-            labels = labels_by_item(groups[qtype], arm)
-            accs[arm] = share(_majority_correct(v) for v in labels.values())
+        accs = {arm: accuracy(outcomes(groups[qtype], arm, kind), kind) for arm in (GATE_B, GATE_A)}
         expected = plan["expectations"].get(qtype, "")
         held = None
         if expected and None not in accs.values():
@@ -2793,11 +2929,12 @@ def report(record: Mapping[str, Any]) -> str:
     plan, a = record["plan"], record["analysis"]
     stage, arms = plan["stage"], arms_of(plan)
     fc_state = record.get("full_context") or {}
+    figure = "acc" if plan["gate"]["kind"] == "majority" else "score"  # BEAM: mean rubric score
     lines = [
         f"{record['title']} (n={len(plan['items'])}, repeats {plan['gate']['repeats']}, strong "
         f"reader {plan['model']}) | stage {stage} | plan {record['plan_sha256'][:6]}… "
         f"| org {plan['org']}",
-        f"{'arm':<16}{'acc':<7}{'abst':<7}{'calls':<7}{'turns':<7}{'in_tok':<9}{'cached':<9}"
+        f"{'arm':<16}{figure:<7}{'abst':<7}{'calls':<7}{'turns':<7}{'in_tok':<9}{'cached':<9}"
         f"{'out_tok':<9}{'build_tok':<11}{'primer+hook*':<14}{'p50s':<6}p95s",
     ]
     for arm in arms:
@@ -2924,19 +3061,27 @@ def _listing_line(listing: Mapping[str, Any], repeats: int) -> str:
 
 def _gate_lines(record: Mapping[str, Any]) -> list[str]:
     a, plan = record["analysis"], record["plan"]
-    g = a["gate"]
-    margin = f"margin {pp(plan['gate']['margin_pp'])} pp"
+    g, margin_pp = a["gate"], plan["gate"]["margin_pp"]
+    band = f"band ±{a['band_pp']:.1f} ({a['band_note']})"
     if g["verdict"] == "withheld":
         lines = [f"gate withheld: {g['reason']}"]
+    elif margin_pp is None:
+        lines = [
+            f"descriptive {GATE_B} − {GATE_A}: {_gate_text(g)} | {band} | no margin, no verdict"
+        ]
     else:
         cal = g.get("calibration")
         calibrated = f" calibrated (J {cal['youden']:.2f})" if cal else " uncalibrated"
-        flip = pct(a["loop_flip_rate"])
+        if plan["gate"]["kind"] == "score":
+            calibrated = ""  # a score has no label rates to correct
         lines = [
-            f"gate {GATE_B} − {GATE_A}: {_gate_text(g)}{calibrated} | {margin} | band "
-            f"±{a['band_pp']:.1f} ({a['band_note']}) | flip {flip} | verdict {g['verdict']}",
-            f"mean over repeats: {_gate_text(a['mean_gate'])}",
+            f"gate {GATE_B} − {GATE_A}: {_gate_text(g)}{calibrated} | margin {pp(margin_pp)} pp | "
+            f"{band} | flip {pct(a['loop_flip_rate'])} | verdict {g['verdict']}"
         ]
+        if g.get("small_sample"):
+            lines.append(_small_sample_line(g["small_sample"]).strip())
+        if a["mean_gate"] is not None:
+            lines.append(f"mean over repeats: {_gate_text(a['mean_gate'])}")
     if g["verdict"] != "withheld":
         lines.append(
             f"store changed during loops: {pct(a['store_changed_share'])} of items | gate on "
@@ -3030,7 +3175,9 @@ def _tail_lines(record: Mapping[str, Any]) -> list[str]:
 
 def _spend_line(record: Mapping[str, Any]) -> str:
     s = record["spend"]
-    parts = [f"items {usd(s['items_usd'])}", f"calibration {usd(s['calibration_usd'])}"]
+    parts = [f"items {usd(s['items_usd'])}"]
+    if record["plan"]["gate"]["kind"] == "majority":
+        parts.append(f"calibration {usd(s['calibration_usd'])}")
     if record["plan"]["full_context"]:
         parts.append(f"full_context {usd(s['full_context_usd'])}")
     if s["interrupted_usd"]:
@@ -3231,13 +3378,13 @@ def blind_export(
 ) -> int:
     """Pairs of gating-arm answers whose majority labels differ, for a person to grade
     blind: `blind_pairs.csv` and the arm order in `blind_key.json`. Returns the count."""
-    a, b = labels_by_item(rows, GATE_A), labels_by_item(rows, GATE_B)
+    a, b = outcomes(rows, GATE_A), outcomes(rows, GATE_B)
     discordant = sorted(
         i for i in a if i in b and _majority_correct(a[i]) != _majority_correct(b[i])
     )
     rng = random.Random(seed)
     picked = rng.sample(discordant, min(sample, len(discordant)))
-    answers = {(r["item"], r["arm"]): r["answer"] for r in rows if r["repeat"] == 0}
+    answers = {(r["question"], r["arm"]): r["answer"] for r in rows if r["repeat"] == 0}
     key: dict[str, Any] = {}
     with (out / "blind_pairs.csv").open("w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
@@ -3268,6 +3415,8 @@ def heartbeat_line(progress: Progress, ledger: SpendLedger, eta_s: float, now: f
     s = ledger.summary()
     money = f"{usd(s['spent_usd'])} spent, {usd(s['reserved_usd'])} reserved of {usd(s['cap_usd'])}"
     done = f"items done {progress.items_done}/{progress.items_total}"
+    if progress.sequential and progress.extracting:
+        return f"{_chat_line(progress, now)} | {done} | {money}"
     if progress.ingesting:
         return (
             f"ingest: {progress.ingesting} items in flight, {progress.sessions_extracted:,}/"
@@ -3279,6 +3428,21 @@ def heartbeat_line(progress: Progress, ledger: SpendLedger, eta_s: float, now: f
         f"loops: {progress.loops_inflight} in flight, {progress.loops_done:,}/"
         f"{progress.loops_total:,} done | {done} | {money} | eta {_duration(eta_s * left)}"
     )
+
+
+def _chat_line(progress: Progress, now: float) -> str:
+    """BEAM's ingest: the chat with the most groups left, the one the stage waits on
+    longest, so hours of extraction show a count that moves."""
+    e = max(progress.extracting.values(), key=lambda x: x.sessions - x.done)
+    elapsed = now - e.started
+    per_group = elapsed / e.done if e.done else EXTRACTION_S
+    line = (
+        f"ingest chat {e.number}/{progress.items_total} ({e.namespace[:12]}…): groups "
+        f"{e.done:,}/{e.sessions:,}, {_duration(elapsed)} elapsed, eta "
+        f"{_duration(per_group * (e.sessions - e.done))}"
+    )
+    others = len(progress.extracting) - 1
+    return line + (f", {plural(others, 'other chat')} extracting" if others else "")
 
 
 def _duration(seconds: float) -> str:
@@ -3580,12 +3744,13 @@ def agent_flag_refusals(args: argparse.Namespace, role_flags: Mapping[str, str])
     return lines
 
 
-def resolve_dry_args(args: argparse.Namespace) -> None:
-    """Defaults for the flags a plan holds, when --dry writes one."""
+def resolve_dry_args(args: argparse.Namespace, margin_pp: float | None) -> None:
+    """Defaults for the flags a plan holds, when --dry writes one. `margin_pp` is the
+    harness's gate margin (None: its comparison is descriptive)."""
     args.org = args.org or "dev"
     args.agent_arms = args.agent_arms or list(ARMS)
     args.repeats = DEFAULT_REPEATS if args.repeats is None else args.repeats
-    args.gate_min_delta = DEFAULT_MARGIN_PP if args.gate_min_delta is None else args.gate_min_delta
+    args.gate_min_delta = margin_pp if args.gate_min_delta is None else args.gate_min_delta
     args.aa = True if args.aa is None else args.aa
     args.listing_ab = bool(getattr(args, "listing_ab", None))
     args.full_context = (args.stage == "lme") if args.full_context is None else args.full_context
@@ -3596,7 +3761,7 @@ def dry_run(
     adapter: Adapter, items: Sequence[DatasetItem], args: argparse.Namespace, out: Path
 ) -> int:
     """Write the plan and its ids, print it and the paid command. No network."""
-    resolve_dry_args(args)
+    resolve_dry_args(args, adapter.margin_pp)
     plan = build_plan(adapter, items, args)
     plan_path = Path(args.plan_out) if args.plan_out else out / "plan.json"
     ids = write_plan(plan, plan_path)
@@ -3654,14 +3819,8 @@ async def run_stage(
     lines = check_plan(plan, given_plan_flags(args), plan_hashes(adapter, arms_of(plan)))
     seeded, seed_lines = seeded_spend(args.spent_before)
     lines += seed_lines
-    items = load_items(plan["items"], plan["org"])
-    missing = [i for i in plan["items"] if i not in items]
-    if missing:
-        lines.append(
-            f"plan: {len(missing)} planned items are not in the dataset "
-            f"({', '.join(missing[:3])}); "
-            "pass the --dataset the plan was written from"
-        )
+    items, item_lines = planned_items(plan, load_items(plan["items"], plan["org"]))
+    lines += item_lines
     if lines:
         return _refuse(lines)
     lowered = False
@@ -3712,6 +3871,33 @@ async def run_stage(
         run.tools = {arm: arm_tools(arm) for arm in run.arms if arm in ISOLATED_OPS}
         async with erase_on_exit(run.post_path, org=run.org, keep=args.keep_namespaces):
             return await _run_paid(run, opened, args, seeded, commit)
+
+
+def planned_items(
+    plan: Mapping[str, Any], loaded: Mapping[str, DatasetItem]
+) -> tuple[dict[str, DatasetItem], list[str]]:
+    """The plan's items, each with the plan's questions in the plan's order, and a
+    refusal line when the dataset lacks a planned item or question."""
+    missing = [i for i in plan["items"] if i not in loaded]
+    if missing:
+        return {}, [
+            f"plan: {len(missing)} planned items are not in the dataset "
+            f"({', '.join(missing[:3])}); pass the dataset the plan was written from"
+        ]
+    items, lost = {}, []
+    for item_id in plan["items"]:
+        item = loaded[item_id]
+        by_qid = {q.qid: q for q in item.questions}
+        planned = plan["questions"][item_id]
+        lost += [qid for qid in planned if qid not in by_qid]
+        kept = tuple(by_qid[qid] for qid in planned if qid in by_qid)
+        items[item_id] = dataclasses.replace(item, questions=kept)
+    if lost:
+        return {}, [
+            f"plan: {len(lost)} planned questions are not in the dataset "
+            f"({', '.join(lost[:3])}); pass the dataset the plan was written from"
+        ]
+    return items, []
 
 
 def _refuse(lines: Sequence[str]) -> int:
@@ -3777,6 +3963,11 @@ async def _run_paid(
             f"{usd(est['low'])}–{usd(est['high'])}, cap {usd(run.cap.usd)}, ETA "
             f"{eta_text(plan['eta_s'])} (planned at {plan['git_commit'][:12]})"
         )
+        if run.adapter.ingest_sequential:
+            sizes = [len(run.items[i].write_bodies) for i in todo]
+            beat = f"every {args.heartbeat:.0f} s" if args.heartbeat > 0 else "off"
+            line = schedule_line(plan["stage"], run.adapter.title, sizes, run.concurrency)
+            print(f"{line}; heartbeat {beat}")
         print(run.cap.line)
         print(f"resume after an interruption: {command}", flush=True)
         code = await _execute(run, args, todo)
@@ -3830,6 +4021,12 @@ async def _execute(run: Run, args: argparse.Namespace, todo: Sequence[str]) -> i
     p = run.progress
     p.items_total = len(plan["items"])
     p.items_done = p.items_total - len(todo)
+    p.extractions_started = p.items_done
+    p.sequential = run.adapter.ingest_sequential
+    if p.sequential:
+        # One extraction at a time per item: start the longest first, so no long item
+        # starts last and holds the stage open alone.
+        todo = sorted(todo, key=lambda i: len(run.items[i].write_bodies), reverse=True)
     p.sessions_total = sum(len(run.items[i].write_bodies) for i in todo)
     p.loops_total = sum(
         len(run.items[i].questions) * len(run.arms_for(i)) * run.repeats for i in todo
@@ -3839,7 +4036,7 @@ async def _execute(run: Run, args: argparse.Namespace, todo: Sequence[str]) -> i
         beat = asyncio.create_task(heartbeat(p, run.ledger, args.heartbeat, plan["eta_s"]))
     try:
         cal_path = out / "calibration.json"
-        if not cal_path.exists():
+        if plan["gate"]["kind"] == "majority" and not cal_path.exists():
             if not run.ledger.reserve(CALIBRATION_KEY, CALIBRATION_HIGH_USD):
                 run.spend_cap_stop = "calibration"
                 run.withheld.append(
@@ -3941,7 +4138,7 @@ def _finish(
         rows,
         fc_rows,
         calibration=calibration,
-        questions_per_namespace=run.adapter.questions_per_namespace,
+        questions_per_namespace=mean(len(qs) for qs in plan["questions"].values()) or 1,
         failure_limit=run.failure_limit,
     )
     spend = {
@@ -3991,7 +4188,7 @@ def _finish(
     print(text, end="")
     for line in run.withheld:
         print(line)
-    if args.blind_sample:
+    if args.blind_sample and plan["gate"]["kind"] == "majority":  # a person grades labels
         questions = {q.qid: q for it in run.items.values() for q in it.questions}
         blind_export(rows, questions, out, args.blind_sample, int(plan["seed"]))
     if code == 0 and analysis["gate"]["verdict"] == "withheld":

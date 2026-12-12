@@ -112,7 +112,8 @@ built from it is right.
   precision, read/write seconds, and a capacity curve under `--noise K`.
 - **`beam.py`** — BEAM: ten memory abilities on 128K–10M-token chats, graded
   with BEAM's rubric judge plus its event-ordering metric. `--fetch` pulls
-  chats; `--dry` runs with no network.
+  chats; `--dry` runs with no network. `--answerer agent` runs the
+  raw-sessions-versus-extracted agent study on the same chats.
 - **`musique.py`** — MuSiQue-Ans multi-hop QA (200-question sample):
   supporting-paragraph recall@k reported separately from fixed-reader EM/F1.
 - **`msc_dmr.py`** — Multi-Session Chat deep-memory retrieval, the public
