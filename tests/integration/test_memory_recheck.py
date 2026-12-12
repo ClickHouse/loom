@@ -121,6 +121,15 @@ async def test_a_passed_recheck_time_flags_the_row_and_a_future_one_does_not(ns:
     assert "recheck_due" not in hits[AHEAD]
     assert hits[AHEAD]["use_guidance"]["freshness"]["recheck"] == "not_due"
     assert "recheck_date_passed" not in hits[AHEAD]["use_guidance"]["reasons"]
+    # A search at another time says nothing of today's recheck state either.
+    past = await ns.call(
+        "memory.search",
+        query="Acme payments API requests support hours",
+        top_k=10,
+        known_as_of=_at(seconds=1),
+    )
+    found = {h["memory_key"]: h for h in past["results"]}
+    assert DUE in found and "recheck_due" not in found[DUE]
 
 
 @pytest.mark.asyncio

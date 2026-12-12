@@ -31,6 +31,12 @@ MAX_RECHECK_SECONDS = 10 * 365 * 86_400
 RECHECK_NOTE = " (recheck due)"
 # The statuses of a row a read still serves as current: only such a row is due.
 DUE_STATUSES = frozenset({"active", "conflicted"})
+# What `current` checks, as SQL over loom.memory (the worklist's `recheck_due` kind).
+CURRENT_SQL = (
+    "status IN ('active', 'conflicted') AND redacted_at IS NULL"
+    " AND (expires_at IS NULL OR expires_at > now())"
+    " AND (valid_to IS NULL OR valid_to > now())"
+)
 
 
 def state(recheck_at: Any, now: datetime) -> RecheckState:
@@ -41,15 +47,31 @@ def state(recheck_at: Any, now: datetime) -> RecheckState:
     return "due" if to_naive_utc(recheck_at) <= now else "not_due"
 
 
+def current(row: Any, now: datetime) -> bool:
+    """Whether `row` is still served as a current fact, the only kind that falls due: active
+    or conflicted, not redacted (a redacted head, an anonymized shell or the restore of a
+    redacted key, holds no text to check), not past its expiry or its `valid_to`."""
+
+    def passed(column: str) -> bool:
+        at = getattr(row, column, None)
+        return isinstance(at, datetime) and to_naive_utc(at) <= now
+
+    return (
+        getattr(row, "status", "active") in DUE_STATUSES
+        and getattr(row, "redacted_at", None) is None
+        and not passed("expires_at")
+        and not passed("valid_to")
+    )
+
+
 def read_fields(row: Any, now: datetime) -> dict[str, Any]:
     """What a read of `row` serves about its recheck time: the two columns and whether
-    the time has passed on a row still served as current (`recheck_due`)."""
+    the time has passed on a current row (`recheck_due`)."""
     recheck_at = getattr(row, "recheck_at", None)
     return {
         "recheck_at": recheck_at,
         "recheck_after_seconds": int(getattr(row, "recheck_after_seconds", 0) or 0),
-        "recheck_due": state(recheck_at, now) == "due"
-        and getattr(row, "status", "active") in DUE_STATUSES,
+        "recheck_due": state(recheck_at, now) == "due" and current(row, now),
     }
 
 
@@ -60,6 +82,14 @@ def names_recheck(request: Any) -> bool:
         or getattr(request, "recheck_at", None) is not None
         or getattr(request, "recheck_after_seconds", None) is not None
     )
+
+
+def changes(row: Any, request: Any, now: datetime) -> bool:
+    """Whether a write's own recheck fields change `row`'s columns: a request that names
+    none, or names what the row already holds, changes nothing."""
+    return names_recheck(request) and next_columns(
+        row, request, confirmed=False, now=now
+    ) != next_columns(row, confirmed=False, now=now)
 
 
 def next_columns(

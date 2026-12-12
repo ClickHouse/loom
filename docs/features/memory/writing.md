@@ -543,9 +543,14 @@ expiry, and `memory.update` refuses every revision of such a row.
 
 A recheck time never takes a row out of service. A row past its `valid_to` drops from
 search, and one past its expiry from every read, whatever its recheck time. A row that is
-no longer current (superseded, rejected, a duplicate) is never due. A `memory.set` whose
-value the store already holds under another key writes nothing there (`merged_into_key`,
-`noop`), so it sets no recheck time either: set it on the key that holds the value.
+no longer current is never due: superseded, rejected, a duplicate or a proposal, redacted,
+or past its expiry or its `valid_to`. Whether a row is due is a question about now: an
+answer for another time (`known_as_of`, `as_of`) says nothing of it, so `memory.get` and
+`memory.get_by_id` answer `recheck_due: false` there and a search hit carries none.
+Accepting a proposal attests its text, so it confirms the row as `memory.verify` does. A
+`memory.set` whose value the store already holds under another key writes nothing there
+(`merged_into_key`, `noop`), so it sets no recheck time either: set it on the key that
+holds the value.
 
 ## Importing from another memory system
 

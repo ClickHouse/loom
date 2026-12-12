@@ -37,6 +37,11 @@ from server.memory.domain.precedents import (
 log = logging.getLogger(__name__)
 
 
+def _has_recheck_time(m: Any) -> bool:
+    guidance = getattr(m, "use_guidance", None)
+    return guidance is not None and guidance.freshness.recheck != "not_set"
+
+
 # ---------------------------------------------------------------------------
 # Orchestration used by memory.ask. The repository is imported inside the
 # functions.
@@ -58,11 +63,14 @@ async def reuse(
     is recorded as a reuse (fire-and-forget) and, when `retrieved_at` is
     given, moves the row's retrieval time up to this retrieval: the window
     was just proven unchanged as of now, so the next ask can take the fast
-    path against marks older than now."""
+    path against marks older than now. A window row that carries a recheck time misses:
+    it falls due with no write, which the fast path would not see."""
     import asyncio
 
     from server.memory.store import ask_precedents as repo
 
+    if any(_has_recheck_time(m) for m in window):
+        return None
     try:
         prec = await repo.lookup(org, namespace, key)
         if prec is None:
@@ -153,11 +161,6 @@ async def fast_reuse(
     )
     await asyncio.sleep(0)
     return prec
-
-
-def _has_recheck_time(m: Any) -> bool:
-    guidance = getattr(m, "use_guidance", None)
-    return guidance is not None and guidance.freshness.recheck != "not_set"
 
 
 def schedule_store(

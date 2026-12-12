@@ -4195,11 +4195,12 @@ full stop covers it.
      on, and a writer sets it again after the rollout. Its ClickHouse copy keeps them
      only when an N-1 process publishes it (rule 2), so N's worklist, which reads
      ClickHouse, can list such a row as due until it is written again; a repeat
-     `memory.verify` by the same actor writes nothing there. N-1 keeps a `memory.ask`
-     precedent over a row that carries a recheck time, which N does not, so with
-     precedents on N can reuse such an answer without retrieval and without
-     `recheck_due` for up to `LOOM_MEMORY_ASK_PRECEDENTS_FAST_MAX_AGE_HOURS`. N-1's reads carry no `recheck_due` and its guidance never reads the
-     time; its worklist has no `recheck_due` kind and answers the name in
+     `memory.verify` by the same actor writes nothing there. N-1 stores and reuses a
+     `memory.ask` precedent over a row that carries a recheck time, which N does neither;
+     with precedents on, N's fast path, which reads no window, can serve such a precedent
+     without `recheck_due` for up to `LOOM_MEMORY_ASK_PRECEDENTS_FAST_MAX_AGE_HOURS` after
+     N-1 last reused it. N-1's reads carry no `recheck_due` and its guidance never reads
+     the time; its worklist has no `recheck_due` kind and answers the name in
      `unknown_kinds`. The use guidance reason `recheck_date_passed` and
      `freshness.recheck` are derived per read; a client built from a closed enum of
      reasons reads them once regenerated, and an older Rust client fails to parse a hit
