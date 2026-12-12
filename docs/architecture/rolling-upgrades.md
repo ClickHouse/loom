@@ -4195,11 +4195,10 @@ full stop covers it.
      version drops both columns from the head, so the row has no recheck time from then
      on, and a writer sets it again after the rollout. Its ClickHouse copy keeps them
      only when an N-1 process publishes it (rule 2), so N's worklist, which reads
-     ClickHouse, can list such a row as due until it is written again; a repeat
-     `memory.verify` by the same actor writes nothing there. An N-1 delivery worker
-     cannot publish a head N stored with either column: its insert check refuses the two
-     columns it does not know, so such a delivery fails each attempt and parks. Once N
-     serves alone, retry the parked deliveries
+     ClickHouse, can list such a row as due until it is written again. An N-1 delivery
+     worker cannot publish a head N stored with either column: its insert check refuses
+     the two columns it does not know, so such a delivery fails each attempt and parks.
+     Once N serves alone, retry the parked deliveries
      ([Postgres operations](../operations/postgres.md#what-the-boot-checks)). N-1 stores
      and reuses a `memory.ask` precedent over a row that carries a recheck time, which N
      does neither; with precedents on, N's fast path, which reads no window, can serve

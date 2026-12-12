@@ -305,14 +305,16 @@ def _attested(**over: Any) -> MemoryRow:
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("_auth")
-async def test_a_repeat_verify_that_moves_no_recheck_time_writes_nothing(
+async def test_a_repeat_verify_keeps_a_recheck_time_it_does_not_move(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # No recheck time, and a one-off date still ahead, which a confirmation keeps.
-    for row in (_attested(), _attested(recheck_at=_NOW + timedelta(days=1))):
+    for held in (_columns(None), _columns(_NOW + timedelta(days=1))):
+        row = _attested(**held)
         ch = _wire(monkeypatch, row)
         out = await mv.handle_memory_verify(MemoryVerifyInput(org="o", memory_id=row.memory_id))
-        assert out.found and not out.changed and ch.inserted == []
+        ((_, (new,)),) = ch.inserted
+        assert out.changed and {k: new[k] for k in held} == held
 
 
 @pytest.mark.asyncio
