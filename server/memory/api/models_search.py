@@ -653,6 +653,10 @@ class _MemorySearchHit(BaseModel):
     # Under `reviewed_only`: the review check passed this row on its current head. Never on
     # the wire and not parked: each page checks its rows again.
     _reviewed: bool = False
+    # The head's recheck time, and whether it was read: what `recheck_due` was set from,
+    # kept when a later step drops the hit's guidance (memory.ask's precedent check).
+    _recheck_at: datetime | None = None
+    _recheck_read: bool = False
 
     memory_key: str
     memory_type: MemoryType

@@ -726,6 +726,20 @@ def _search_payload(
     return payload
 
 
+def _recheck_fields(
+    recheck_after_seconds: int | None, recheck_at: datetime | None, clear_recheck: bool
+) -> dict[str, Any]:
+    """The recheck fields an update sends: only those set."""
+    out: dict[str, Any] = {}
+    if recheck_after_seconds is not None:
+        out["recheck_after_seconds"] = recheck_after_seconds
+    if recheck_at is not None:
+        out["recheck_at"] = recheck_at.isoformat()
+    if clear_recheck:
+        out["clear_recheck"] = True
+    return out
+
+
 def _parse_search_hit(r: dict[str, Any]) -> MemorySearchHit:
     """One wire hit → `MemorySearchHit`, every field the server may send;
     the `include_usage` counters stay None when absent."""
@@ -2176,6 +2190,9 @@ class MemoryClient:
         entities: Sequence[str] | None = None,
         relations: Sequence[tuple[str, str, str]] | None = None,
         revive: bool = False,
+        recheck_after_seconds: int | None = None,
+        recheck_at: datetime | None = None,
+        clear_recheck: bool = False,
     ) -> dict[str, Any]:
         """Update a memory's `value` by opaque memory_id. Preserves
         every other column (memory_type, identity, confidence, ...).
@@ -2195,7 +2212,9 @@ class MemoryClient:
         `relations`: the facts the new value states, as `set()` takes them.
         `entities`: the entities the new value names, as `set()` takes them
         (`[]` names none); unset, the row keeps its entities the new value
-        still names.
+        still names. `recheck_after_seconds` / `recheck_at` / `clear_recheck`:
+        the recheck time, as `set()` takes it; unset, a new value moves the
+        row's cadence forward.
         """
         payload: dict[str, Any] = {
             "org": self._agent.org,
@@ -2217,6 +2236,7 @@ class MemoryClient:
             payload["entities"] = list(entities)
         if relations:
             payload["relations"] = [list(f) for f in relations]
+        payload.update(_recheck_fields(recheck_after_seconds, recheck_at, clear_recheck))
         return await self._agent.transport.post(
             "/v1/memory.update_by_id",
             payload,
@@ -2241,6 +2261,9 @@ class MemoryClient:
         relations: Sequence[tuple[str, str, str]] | None = None,
         revive: bool = False,
         run_id: str | None = None,
+        recheck_after_seconds: int | None = None,
+        recheck_at: datetime | None = None,
+        clear_recheck: bool = False,
     ) -> dict[str, Any]:
         """Update a memory by key — the fact changed or got more specific.
         Resolves `memory_key` namespace-wide unless
@@ -2254,7 +2277,8 @@ class MemoryClient:
         (detail lists the candidate rows) or PRECONDITION_FAILED.
 
         `run_id` stamps the revision with a run; unset, the active
-        `run_scope`'s. `entities`: as `update_by_id()` takes them.
+        `run_scope`'s. `entities` and the recheck fields: as `update_by_id()`
+        takes them.
         """
         payload: dict[str, Any] = {
             "org": self._agent.org,
@@ -2287,6 +2311,7 @@ class MemoryClient:
         run_id = run_id or current_run_id()
         if run_id:
             payload["run_id"] = run_id
+        payload.update(_recheck_fields(recheck_after_seconds, recheck_at, clear_recheck))
         return await self._agent.transport.post("/v1/memory.update", payload)
 
     async def amend(

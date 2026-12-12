@@ -35,6 +35,7 @@ from server.memory.app.ask.pool import (
     _ground_and_cut,
     _inject_named_evidence,
     _mark_definitions,
+    _mark_recheck,
     _omitted_rows,
     _order_pool,
     _read_time,
@@ -304,6 +305,7 @@ async def _fill_pool(
     run.synth_pool = run.ranked[: run.window]
     # Before any answer is returned: a retrieval-only answer serves these hits.
     await _mark_definitions(run)
+    await _mark_recheck(run)
     return notes
 
 

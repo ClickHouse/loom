@@ -345,6 +345,7 @@ async def attach_search_guidance(
                 stage=hit.stage,
             )
             hit.recheck_due = recheck_due(hit.use_guidance)
+            hit._recheck_at, hit._recheck_read = row.get("recheck_at"), True
             if parked:
                 # Link state can change while the served memory revision stays the same.
                 hit.code_state = worst([hit.use_guidance.freshness.code])

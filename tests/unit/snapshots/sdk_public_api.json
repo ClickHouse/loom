@@ -3786,7 +3786,10 @@
           "entities",
           "relations",
           "revive",
-          "run_id"
+          "run_id",
+          "recheck_after_seconds",
+          "recheck_at",
+          "clear_recheck"
         ],
         "update_by_id": [
           "memory_id",
@@ -3797,7 +3800,10 @@
           "concepts",
           "entities",
           "relations",
-          "revive"
+          "revive",
+          "recheck_after_seconds",
+          "recheck_at",
+          "clear_recheck"
         ],
         "verify": [
           "memory_key",

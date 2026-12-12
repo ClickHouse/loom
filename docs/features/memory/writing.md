@@ -538,8 +538,9 @@ same value on `memory.set`, or a new value on `memory.set`, `memory.update` or
 still ahead. If the limit changed, write the new value: it supersedes the old one as any
 revision does, and the cadence starts again from it. A touch, a lock, a status change
 and a tags-only update leave the time as it is. A `read_only` lock refuses a recheck
-field: `memory.set` and `memory.pin` answer 423 with `refused_action` `expire`, as for an
-expiry, and `memory.update` refuses every revision of such a row.
+field that would change the row's time: `memory.set` and `memory.pin` answer 423 with
+`refused_action` `expire`, as for an expiry, and `memory.update` refuses every revision
+of such a row.
 
 A recheck time never takes a row out of service. A row past its `valid_to` drops from
 search, and one past its expiry from every read, whatever its recheck time. A row that is

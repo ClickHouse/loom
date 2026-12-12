@@ -12,7 +12,8 @@ from server.core.hashing import hash_text
 from server.memory.domain import proposal_review, trust
 from server.memory.domain.definition_disputes import State
 from server.memory.domain.provenance import SOURCE_CLASSES
-from server.memory.domain.recheck import DUE_STATUSES, RecheckState
+from server.memory.domain.recheck import RecheckState
+from server.memory.domain.recheck import current as recheck_current
 from server.memory.domain.recheck import state as recheck_state
 from server.memory.domain.redaction_lineage import is_content_hash
 
@@ -69,8 +70,8 @@ class GuidanceLifecycle(BaseModel):
 class GuidanceFreshness(BaseModel):
     source: SourceState
     code: CodeState
-    # The writer's recheck time: `due` once it has passed; left off the wire when the row
-    # has none.
+    # The writer's recheck time on a current row: `due` once it has passed; left off the
+    # wire when the row has none or is no longer current (`recheck.current`).
     recheck: RecheckState = "not_set"
 
     @model_serializer(mode="wrap")
@@ -164,8 +165,8 @@ def guidance_for_row(
     stage: str = "",
 ) -> UseGuidance:
     """Project facts selected for the served revision. A missing column has unknown coverage,
-    except `recheck_at`: a row without it has no recheck time. `stage` is the row's
-    `memory_stage` value: an undecided row's reasons say so."""
+    except `recheck_at`: a row without it, or that is no longer current, has no recheck
+    time. `stage` is the row's `memory_stage` value: an undecided row's reasons say so."""
     status = str(row.get("status") or row.get("status_text") or "unknown")
     origin = row.get("source_class")
     source = cast(Source, origin if origin in SOURCE_CLASSES else "unknown")
@@ -196,7 +197,7 @@ def guidance_for_row(
             SourceState, source_state if source_state in get_args(SourceState) else "unknown"
         ),
         code=cast(CodeState, code_state if code_state in get_args(CodeState) else "unknown"),
-        recheck=recheck_state(row.get("recheck_at"), naive_utc_now()),
+        recheck=_recheck(row, naive_utc_now()),
     )
     dispute_state = cast(Dispute, dispute if dispute in get_args(Dispute) else "unknown")
     if status == "conflicted":
@@ -206,14 +207,14 @@ def guidance_for_row(
     )
 
 
+def _recheck(row: Mapping[str, Any], now: Any) -> RecheckState:
+    """A current row's recheck state; a row that is not current reads as having none."""
+    return recheck_state(row.get("recheck_at"), now) if recheck_current(row, now) else "not_set"
+
+
 def recheck_due(guidance: UseGuidance | None) -> bool:
-    """Whether the guided row is past its writer's recheck time and still served as
-    current: a retired row is not due, whatever its time."""
-    return (
-        guidance is not None
-        and guidance.freshness.recheck == "due"
-        and guidance.lifecycle.status in DUE_STATUSES
-    )
+    """Whether the guided row is past its writer's recheck time: only a current row is."""
+    return guidance is not None and guidance.freshness.recheck == "due"
 
 
 def document_guidance(source_class: str, source_state: str = "") -> UseGuidance:
@@ -288,11 +289,7 @@ def _decided(
             "recheck_source",
             "code_recheck_needed",
         ),
-        (
-            freshness.recheck == "due" and status in DUE_STATUSES,
-            "recheck_source",
-            "recheck_date_passed",
-        ),
+        (freshness.recheck == "due", "recheck_source", "recheck_date_passed"),
         (lifecycle.review_requirement == "pending", "obtain_review", "review_pending"),
         (review == "stale", "obtain_review", "review_hash_mismatch"),
         (

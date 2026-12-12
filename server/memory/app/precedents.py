@@ -38,8 +38,8 @@ log = logging.getLogger(__name__)
 
 
 def _has_recheck_time(m: Any) -> bool:
-    guidance = getattr(m, "use_guidance", None)
-    return guidance is not None and guidance.freshness.recheck != "not_set"
+    """Whether a window row's head carries a recheck time, as its search or the ask read it."""
+    return getattr(m, "_recheck_at", None) is not None
 
 
 # ---------------------------------------------------------------------------

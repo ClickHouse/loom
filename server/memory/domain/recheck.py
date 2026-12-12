@@ -18,6 +18,7 @@ What a version writes (`next_columns`):
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import datetime, timedelta
 from typing import Any, Literal
 
@@ -47,18 +48,24 @@ def state(recheck_at: Any, now: datetime) -> RecheckState:
     return "due" if to_naive_utc(recheck_at) <= now else "not_due"
 
 
+def _field(row: Any, name: str) -> Any:
+    return row.get(name) if isinstance(row, Mapping) else getattr(row, name, None)
+
+
 def current(row: Any, now: datetime) -> bool:
-    """Whether `row` is still served as a current fact, the only kind that falls due: active
-    or conflicted, not redacted (a redacted head, an anonymized shell or the restore of a
-    redacted key, holds no text to check), not past its expiry or its `valid_to`."""
+    """Whether `row` (a row or a mapping of its columns) is still served as a current fact,
+    the only kind that falls due: active or conflicted, not redacted (a redacted head, an
+    anonymized shell or the restore of a redacted key, holds no text to check), not past
+    its expiry or its `valid_to`. A column the read did not select counts as unset."""
 
     def passed(column: str) -> bool:
-        at = getattr(row, column, None)
+        at = _field(row, column)
         return isinstance(at, datetime) and to_naive_utc(at) <= now
 
+    status = _field(row, "status") or _field(row, "status_text") or "active"
     return (
-        getattr(row, "status", "active") in DUE_STATUSES
-        and getattr(row, "redacted_at", None) is None
+        str(status) in DUE_STATUSES
+        and _field(row, "redacted_at") is None
         and not passed("expires_at")
         and not passed("valid_to")
     )
@@ -67,10 +74,10 @@ def current(row: Any, now: datetime) -> bool:
 def read_fields(row: Any, now: datetime) -> dict[str, Any]:
     """What a read of `row` serves about its recheck time: the two columns and whether
     the time has passed on a current row (`recheck_due`)."""
-    recheck_at = getattr(row, "recheck_at", None)
+    recheck_at = _field(row, "recheck_at")
     return {
         "recheck_at": recheck_at,
-        "recheck_after_seconds": int(getattr(row, "recheck_after_seconds", 0) or 0),
+        "recheck_after_seconds": int(_field(row, "recheck_after_seconds") or 0),
         "recheck_due": state(recheck_at, now) == "due" and current(row, now),
     }
 

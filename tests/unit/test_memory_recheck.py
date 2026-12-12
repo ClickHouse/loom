@@ -621,6 +621,7 @@ def test_an_answer_over_a_row_with_a_recheck_time_is_not_kept_as_a_precedent(
         version=3,
         use_guidance=guidance_for_row(row, code_state="not_applicable"),
     )
+    hit._recheck_at = recheck_at
     hit._row_identity = ("a", "-", "-")
     hit._row_content_sha256 = "c" * 64
     precedents.schedule_store(
@@ -736,6 +737,7 @@ async def test_a_precedent_is_not_reused_over_a_row_with_a_recheck_time(
         looked.clear()
         guided = guidance_for_row(_guidance_row(recheck_at=recheck_at), code_state="not_applicable")
         window = [_hit(version=3, use_guidance=guided)]
+        window[0]._recheck_at = recheck_at
         assert await precedents.reuse("k", org="o", namespace="ns", window=window) is None
         assert len(looked) == reads
 
@@ -764,3 +766,58 @@ def test_a_move_onto_a_read_only_key_is_refused_only_when_its_recheck_time_would
     )
     with pytest.raises(HTTPException):
         mw._guard_existing_row(held, move._destination_input(request, plain), "")
+
+
+def test_a_row_that_is_not_current_reads_as_having_no_recheck_time() -> None:
+    passed = _NOW - timedelta(days=1)
+    for over in ({"redacted_at": passed}, {"expires_at": passed}, {"valid_to": passed}):
+        guidance = guidance_for_row(
+            _guidance_row(recheck_at=passed, **over), code_state="not_applicable"
+        )
+        assert guidance.freshness.recheck == "not_set" and not recheck_due(guidance), over
+        assert "recheck_date_passed" not in guidance.reasons
+    # for_file rows name the status `status_text`.
+    row = _guidance_row(recheck_at=passed, status_text="active")
+    del row["status"]
+    assert recheck_due(guidance_for_row(row, code_state="not_applicable"))
+
+
+@pytest.mark.asyncio
+async def test_an_ask_reads_the_recheck_state_of_the_rows_its_own_legs_added(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.memory.app.ask import pool
+    from server.memory.app.precedents import _has_recheck_time
+    from server.memory.store import reads
+
+    passed = _NOW - timedelta(days=1)
+    asked: list[Any] = []
+
+    async def heads(keys: list[Any]) -> dict[Any, dict[str, Any]]:
+        asked.extend(keys)
+        return {k: {"status": "active", "recheck_at": passed} for k in keys}
+
+    monkeypatch.setattr(reads, "guidance_heads", heads)
+    monkeypatch.setattr("server.core.datetimes.naive_utc_now", lambda: _NOW)
+    searched = _hit(memory_key="searched", recheck_due=False)
+    searched._recheck_read = True  # the search read its head
+    injected = _hit(memory_key="injected")
+    injected._row_identity = ("a", "-", "-")
+    chunk = _hit(memory_key="chunk:s:1")  # no row identity: no head to read
+    run = SimpleNamespace(
+        search_input=SimpleNamespace(org="o", namespace="ns"), ranked=[searched, injected, chunk]
+    )
+    await pool._mark_recheck(run)
+    assert asked == [("o", "ns", "a", "-", "-", "injected")]
+    assert injected.recheck_due and injected._recheck_at == passed and _has_recheck_time(injected)
+    assert not searched.recheck_due and not chunk.recheck_due
+    assert due_keys(run.ranked, ["searched", "injected"]) == ["injected"]
+
+
+def test_a_hit_whose_guidance_was_dropped_still_keeps_the_precedent_check() -> None:
+    from server.memory.app.precedents import _has_recheck_time
+
+    hit = _hit(use_guidance=None)  # a whole body served under `bodies=unit` drops it
+    hit._recheck_at, hit._recheck_read = _NOW + timedelta(days=9), True
+    assert _has_recheck_time(hit)
+    assert not _has_recheck_time(_hit())
