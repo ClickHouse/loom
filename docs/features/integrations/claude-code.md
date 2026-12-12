@@ -196,12 +196,13 @@ failing run whose output was cut, and what a slow whole run of one test file cos
 memory, as listed above ([the test report](#the-test-report); `LOOM_TEST_REPORT=off`
 stops both).
 
-Where the code plane is on and `LOOM_MCP_CODE_SCOPE` is not off, Claude Code's
-SessionStart also writes `loom-mcp-project-<hash>.json` in the system temp directory
-(normally `/tmp/loom-mcp-project-<hash>.json` on Linux), mode 0600. It holds the
-checkout's absolute working directory, session ID, native client PID, parent PID,
-process name and OS process creation marker. It contains no credential or transcript.
-The MCP header helper uses it to find this client's checkout and code namespace. It
+Where the memory plane is on, or the code plane is on and `LOOM_MCP_CODE_SCOPE` is not
+off, Claude Code's SessionStart also writes `loom-mcp-project-<hash>.json` in the system
+temp directory (normally `/tmp/loom-mcp-project-<hash>.json` on Linux), mode 0600. It
+holds the checkout's absolute working directory, session ID, native client PID, parent
+PID, process name and OS process creation marker. It contains no credential or
+transcript. The MCP header helper uses it to find this client's checkout, its code
+namespace and its repository. It
 survives SessionEnd. A later Claude Code SessionStart checks a file that is over 12
 hours old, removes it once its client has exited and refreshes it while the client runs.
 This is best-effort cleanup, with no deletion deadline. Codex does not write or read
@@ -1013,7 +1014,8 @@ claude plugin install clickhouse-loom@loom \
   hints, which each name the other plane's tools, are off.
 - **Memory mode** sends no `code.*` request and lists no `loom_code_*` tool: no redirect
   of a read or grep, no code pointers, no blast radius, no test gate, and no
-  `X-Loom-Code-Scope` header. The file lookup covers your own namespace. A
+  `X-Loom-Code-Scope` header; the header helper names only the checkout's repository
+  (`X-Loom-Repo`). The file lookup covers your own namespace. A
   repository's team rules are found through its code index, so they need `both`.
 - **Every mode keeps the run ledger**: `run.begin` with the first prompt, `run.complete`
   with the last reply, and `cost.record_turns` with the token usage.
@@ -1081,6 +1083,15 @@ than its working directory. It sends:
 - `X-Loom-Tool-Loading: on-demand` for a `schema_profile=plugin` endpoint outside memory
   mode. The server then marks no tool schema to load up front. This header does not
   depend on checkout context or the presence of a Loom instruction block.
+- `X-Loom-Repo: repo:<id>` and `X-Loom-Client: claude-code` outside code mode, also with
+  `LOOM_MCP_CODE_SCOPE=off`: the repository of the project's checkout (the same
+  `repo:<id>` tag the hooks put on captures) and the client. The server leaves out of
+  the agent's memory searches and context packs the memories that the repository's
+  instruction file already carries for that client, as it does for the primer's pack,
+  the prompt recall and the file lookup, whose requests carry the same two headers.
+  Code mode lists no memory tool and sends neither. Codex's fixed entry names the
+  repository of its working directory, with `X-Loom-Client: codex`. A server that does
+  not read the two headers ignores them.
 
 The MCP header helper uses the latest SessionStart checkout directory, held with the
 session identifier, client PID, parent PID, process name and OS process creation marker
