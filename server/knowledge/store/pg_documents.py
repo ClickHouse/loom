@@ -324,13 +324,16 @@ async def heads(
             "(SELECT jsonb_object_agg(k, h.row->k) FROM unnest($4::text[]) AS f(k) WHERE h.row ? k)"
         )
         args.append(list(columns))
+    # The delivery of a head's version is one row by its primary key, and `settled` is
+    # read from it, never a condition of its scan: the owed queue's partial index cannot
+    # serve it. The organization is bound through a scalar subquery (`_owed_heads`).
     got = await pg.fetch(
         f"SELECT h.source_uri, {projection} AS row, "
-        "EXISTS (SELECT 1 FROM loom.knowledge_deliveries d "
+        "COALESCE((SELECT NOT d.settled FROM loom.knowledge_deliveries d "
         "WHERE (d.org, d.namespace, d.source_uri, d.version) = "
-        "(h.org, h.namespace, h.source_uri, h.version) AND NOT d.settled) AS owed "
-        "FROM loom.knowledge_heads h "
-        "WHERE h.org = $1 AND h.namespace = $2 AND h.source_uri = ANY($3::text[])",
+        "(h.org, h.namespace, h.source_uri, h.version)), false) AS owed "
+        "FROM loom.knowledge_heads h WHERE h.org = (SELECT $1::text) "
+        "AND h.namespace = $2 AND h.source_uri = ANY($3::text[])",
         *args,
     )
     return {str(r["source_uri"]): Head(decode_row(r["row"]), bool(r["owed"])) for r in got}
@@ -466,12 +469,14 @@ async def drop_unbacked(org: str, namespace: str, source_uri: str, version: int)
     whose published row ClickHouse no longer holds was erased by a build that keeps no
     heads, and must neither serve nor hold back the source's next write."""
     async with pg.transaction() as conn:
+        # `settled` is read from the source's deliveries, never a condition of their scan,
+        # and the organization is bound through a scalar subquery, as in `heads`.
         live = await conn.fetchval(
-            "DELETE FROM loom.knowledge_heads h WHERE h.org = $1 AND h.namespace = $2 "
-            "AND h.source_uri = $3 AND h.version = $4 AND NOT EXISTS "
-            "(SELECT 1 FROM loom.knowledge_deliveries d "
-            "WHERE (d.org, d.namespace, d.source_uri) = (h.org, h.namespace, h.source_uri) "
-            "AND NOT d.settled) RETURNING NOT h.deleted",
+            "DELETE FROM loom.knowledge_heads h WHERE h.org = (SELECT $1::text) "
+            "AND h.namespace = $2 AND h.source_uri = $3 AND h.version = $4 AND NOT COALESCE("
+            "(SELECT bool_or(NOT d.settled) FROM loom.knowledge_deliveries d "
+            "WHERE (d.org, d.namespace, d.source_uri) = (h.org, h.namespace, h.source_uri)), "
+            "false) RETURNING NOT h.deleted",
             org,
             namespace,
             source_uri,
@@ -639,8 +644,10 @@ async def owed_ending(org: str, namespace: str, suffix: str) -> Literal["parked"
 # decides, so an older delivery under a newer head is not named. Each match reads its
 # head's whole row for the actor, so a caller's bound also bounds the text read.
 #
-# The statement's shape, not the planner's row estimates, sets what it reads: the
-# deliveries of one range of addresses (`span`), then the head at each one's address.
+# The statement's shape, not the planner's row estimates, sets the order of the read and
+# keeps it off the owed queue's index: the deliveries of one range of addresses (`span`),
+# then the head at each one's address. Which index that leads with `org` serves each scan
+# is still priced.
 # - The head is a LATERAL subquery that its LIMIT keeps apart from the join, so no plan
 #   walks the namespace's heads and looks for a delivery of each.
 # - `settled` is tested in that subquery and never on the delivery scan, so the owed

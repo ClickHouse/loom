@@ -1739,10 +1739,16 @@ document rewritten or deleted in Postgres since leaves the listing, counted in
 The removal of an assigned source and its sync turn ask which of the source's copies
 have a newest commit that still waits on its publication (`pg_documents.owed_heads`,
 `owed_heads_at`; [removing an assigned source](document-sources.md#removing-an-assigned-source)).
-The statement's shape bounds that read, not the planner's statistics: it reads the
-deliveries of the source's range of addresses first and then the head at each one's
-address, and it tests `settled` after the delivery is read, so the owed queue's index,
-which holds every tenant's owed deliveries, cannot serve the scan.
+The statement's shape, not the planner's statistics, fixes the order of that read and
+keeps it off the owed queue's index: a head is looked up only after its delivery, at the
+delivery's address, and `settled` is tested after the delivery is read, so the index
+that holds every tenant's owed deliveries cannot serve the scan. The planner still
+chooses among the indexes that lead with the organization: with statistics taken while
+both tables were empty, a head lookup can read the organization's heads. The read of the
+heads at given addresses (`pg_documents.heads`, behind `get_one` and
+`get_many_by_uris`) and the removal of a head that owes nothing (`drop_unbacked`) keep
+`settled` off their delivery scan the same way: each reads it from the deliveries it
+finds by the head's key.
 
 An erasure's `pg_knowledge.delete` step, after `pg_memory.delete`, runs on a connection
 of its own in one transaction:
