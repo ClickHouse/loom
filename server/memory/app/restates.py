@@ -61,6 +61,9 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 AUDIT_EVENT: Final = "memory.restates_flagged"
+# How long a mark waits for each restater's key write lock: well under the lock's own wait,
+# since the write's answer waits for the mark (`_key_locks`).
+LOCK_WAIT_S: Final = 1.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -212,15 +215,20 @@ async def _key_locks(org: str, namespace: str, rows: list[dict[str, Any]]) -> As
     """The key write locks of `rows`, held over the mark and its audit row: a writer of a
     restater that takes its lock (the conflict resolver settling it, another probe's mark)
     writes it wholly before the mark's read or after its insert. Taken in lock-name order,
-    as `conflict_resolver._pair_locks` takes a pair's. A conditional write's probe already
-    holds its own key's lock, so two such marks can wait on each other until the lock's
-    wait ends; a lock not taken leaves the restaters unflagged."""
+    as `conflict_resolver._pair_locks` takes a pair's, each waited for at most
+    `LOCK_WAIT_S`. A conditional write's probe already holds its own key's lock, so a
+    writer that holds a restater's lock and waits for that key (the resolver settling the
+    restater against the replaced row) waits with it until one wait ends: the short wait
+    bounds what the write's answer pays, and a lock not taken leaves the restaters
+    unflagged."""
     keys = sorted(
         {key_identity(r) for r in rows}, key=lambda k: key_write_lock.lock_name(org, namespace, *k)
     )
     async with contextlib.AsyncExitStack() as stack:
         for k in keys:
-            await stack.enter_async_context(key_write_lock.key_write_locks.hold(org, namespace, *k))
+            await stack.enter_async_context(
+                key_write_lock.key_write_locks.hold(org, namespace, *k, wait_s=LOCK_WAIT_S)
+            )
         yield
 
 
@@ -307,6 +315,7 @@ async def _mark(probe: RestateProbe, kept: list[dict[str, Any]]) -> list[str]:
                         "value_sha256": f.value_sha256,
                         "was_conflicted": f.was_conflicted,
                         "version": f.version,
+                        "conflict_with": list(f.conflict_with),
                     }
                     for mid, f in marked.flagged.items()
                 ],
@@ -345,12 +354,20 @@ def _bulk_cap(state: _BulkWriteState) -> int:
     return max(int(settings.bulk_conflict_check_max_entries) if cap is None else cap, 0)
 
 
+def _bulk_policy(state: _BulkWriteState) -> str | None:
+    """The batch's conflict policy, from the namespace row it read; None when not read."""
+    return conflicts.policy_from(state.namespace_row) if state.namespace_row is not None else None
+
+
 def bulk_retired_texts(state: _BulkWriteState) -> list[tuple[str, str]]:
     """(memory key, replaced text) of each live searchable value the batch revises, once
     per key, at most the batch's conflict-check cap: the texts ride the batch's one embed
-    request. Empty for a batch that probes nothing (an append, a batch of proposals)."""
+    request. Empty for a batch that probes nothing (an append, a batch of proposals, a
+    batch under `append_only`)."""
     if state.strict_append or state.review:
         return []  # neither reaches `flag_bulk`
+    if _bulk_policy(state) == APPEND_ONLY_POLICY:
+        return []  # `flag_bulk` returns before its probes
     out: dict[str, str] = {}
     for idx, *_ in state.pending:
         row, (entry, serialized, *_rest) = state.memory_rows[idx], state.entry_metas[idx]
@@ -384,7 +401,7 @@ async def flag_bulk(
     At most the conflict-check cap of them, `bulk_conflict_check_concurrency` at a time;
     two marks that share a restater run one at a time (`_key_locks`). Returns how many ids
     were listed. Never raises."""
-    policy = conflicts.policy_from(state.namespace_row) if state.namespace_row is not None else None
+    policy = _bulk_policy(state)
     if policy == APPEND_ONLY_POLICY:
         return 0  # under append_only a write disputes no peer
     try:

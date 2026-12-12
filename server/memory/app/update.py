@@ -1178,12 +1178,12 @@ async def _embed_and_check(
     stage = memory_stage.stage_of(
         existing.memory_type, tags, person_attested=attested, pinned=existing.pinned
     )
-    live = probe and stage != "undecided" and existing.status in SERVED_STATUSES
+    embed_retired = probe and stage != "undecided" and existing.status in SERVED_STATUSES
     embedding, key_embedding, retired_vec = await _embed_value_and_key(
         embedder,
         _build_embed_text(serialized_value, memory_key=existing.memory_key),
         key_text,
-        restates.retired_text(existing, serialized_value) if live else "",
+        restates.retired_text(existing, serialized_value) if embed_retired else "",
     )
     conflict_result = await _update_conflict_check(
         input,
@@ -1214,7 +1214,8 @@ async def _write_revision(
     owed_ok: bool = False,
 ) -> MemoryUpdateByIdOutput:
     """The write half shared by memory.update_by_id and memory.update: lock, expiry/revive, hash
-    precondition, char cap, blacklist, one new version row, its audit row, embedding refresh.
+    precondition, char cap, blacklist, one new version row, its audit row, embedding refresh,
+    then same-key supersession and the restate probe of the value it replaced.
     `input` carries value / tags / concepts / entities / if_match_sha256 / char_limit / revive
     (and, for memory.update, confidence). `pipeline`: the revision is one nobody asked for
     (`revise_as_pipeline`), which may give the row's `files`; a caller's keeps them. With

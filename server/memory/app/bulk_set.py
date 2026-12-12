@@ -425,6 +425,20 @@ def _bulk_log_skips(state: _BulkWriteState) -> None:
         )
 
 
+async def _bulk_namespace_row(input: MemoryBulkSetInput, state: _BulkWriteState) -> None:
+    """The namespace's conflict row, read once when the call has rows to judge (an append
+    judges none), before the embed request: under `append_only` that request carries no
+    replaced text (`restates.bulk_retired_texts`). Later steps resolve from it, or read
+    their own when it is None."""
+    if state.memory_rows and not state.strict_append:
+        try:
+            state.namespace_row = await conflicts_store.namespace_write_row(
+                input.org, input.namespace, ch=get_client()
+            )
+        except Exception as e:  # noqa: BLE001 — each step reads its own instead
+            log.warning("bulk_set: namespace write config read failed: %s", e)
+
+
 async def _bulk_verdicts(
     input: MemoryBulkSetInput,
     state: _BulkWriteState,
@@ -445,15 +459,6 @@ async def _bulk_verdicts(
         state.generations = await pg_admission.catch_up(
             input.org, input.namespace, state.generations, current
         )
-    # The namespace's conflict row: read once when the call has rows to judge (an append
-    # judges none); later steps resolve from it, or read their own when it is None.
-    if state.memory_rows and not state.strict_append:
-        try:
-            state.namespace_row = await conflicts_store.namespace_write_row(
-                input.org, input.namespace, ch=get_client()
-            )
-        except Exception as e:  # noqa: BLE001 — each step reads its own instead
-            log.warning("bulk_set: namespace write config read failed: %s", e)
     verdicts = await _bulk_conflict_verdicts(
         input,
         state.memory_rows,
@@ -1711,6 +1716,7 @@ async def _bulk_phases(
         # Before the calls it pays for: a vector the coded table cannot take fails the batch.
         await codes_state.refuse_width("memory_embeddings", embedder.dim)
 
+    await _bulk_namespace_row(input, state)
     # The live values the batch revises ride its embed request, for the restate probe.
     retired = [] if dry_run else restates.bulk_retired_texts(state)
     emb_idx_of, value_vectors, entity_embeddings = await _bulk_embed_rows(
@@ -1805,7 +1811,8 @@ async def _bulk_follow_ups(
     clock: StageClock,
 ) -> None:
     """What a batch does once its rows are in: retirements, conflict marks and same-key
-    supersession, projections, row supersessions."""
+    supersession, projections, row supersessions, then the restate probe of the values it
+    replaced."""
     if state.strict_append:
         # Fresh episodic occurrences have no semantic or graph projections to settle.
         _bulk_record_write_metrics(state)

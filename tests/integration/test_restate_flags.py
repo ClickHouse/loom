@@ -200,6 +200,8 @@ async def test_a_replaced_value_flags_its_restater_and_not_an_unrelated_row(
         assert (item["memory_id"], item["was_conflicted"]) == (r_id, False)
         assert item["version"] == listed[r_id]["version"] == restater["version"]
         assert item["value_sha256"] == listed[r_id]["content_sha256"]
+        # What the Review queue compares to tell a later flag or unlink from this one.
+        assert item["conflict_with"] == listed[r_id]["conflict_with"] == restater["conflict_with"]
         assert R_VALUE not in json.dumps(audit) and S_VALUE not in json.dumps(audit)
 
         if not other_session:

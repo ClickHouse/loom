@@ -1134,11 +1134,13 @@ def judged_write(
 
 class FlaggedRestater(NamedTuple):
     """A restater `mark_restaters` wrote: the hash `conflicts.list` serves for its value,
-    whether it already awaited a decision against another row, and the version written."""
+    whether it already awaited a decision against another row, and the version and
+    `conflict_with` written."""
 
     value_sha256: str
     was_conflicted: bool
     version: int
+    conflict_with: tuple[str, ...]
 
 
 class MarkedRestaters(NamedTuple):
@@ -1183,17 +1185,14 @@ async def mark_restaters(
 
     def change(row: Any) -> dict[str, Any]:
         version = int(row.version) + 1
+        named = tuple(dict.fromkeys([*map(str, row.conflict_with), successor_id]))
         flagged[str(row.memory_id)] = FlaggedRestater(
             sha256_value_json(memory_repo.stored_value_text(row)),
             row.status == "conflicted",
             version,
+            named,
         )
-        named = [*map(str, row.conflict_with), successor_id]
-        return {
-            "status": "conflicted",
-            "conflict_with": list(dict.fromkeys(named)),
-            "version": version,
-        }
+        return {"status": "conflicted", "conflict_with": list(named), "version": version}
 
     written = await memory_repo.write_versions_by_ids(
         org,

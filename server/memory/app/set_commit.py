@@ -1152,8 +1152,9 @@ async def _set_after_write(
     """Phase 13 of memory.set: after-write work on the inserted row, then the answer.
 
     Post-insert projections (audit, supersession, entities — _set_post_insert), then the
-    stated relations and the follow, with a long value's verbatim chunks written beside
-    them; then the write tick and the response.
+    stated relations and the follow, with a long value's verbatim chunks and the restate
+    probe of the value it replaced (`restates.after_set`) run beside them; then the write
+    tick and the response.
     """
     from server.memory.app import set_chunks as _set_chunks
     from server.observability import degradations as _degradations

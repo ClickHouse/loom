@@ -1892,13 +1892,15 @@ describe("ReviewQueue", () => {
   describe("a row that restates a replaced value", () => {
     const SUCCESSOR = "s-0000000000000000";
     const OTHER = "x-0000000000000000";
+    // Epoch-nanosecond versions, as the server writes them: a later write's lands at + 1.
+    const FLAG_VERSION = 1765000000000000000;
     const restater = (conflictWith: string[]): ConflictRow => ({
       ...conflict("deploy_schedule_note"),
-      version: 7,
+      version: FLAG_VERSION,
       content_sha256: "a".repeat(64),
       conflict_with: conflictWith,
     });
-    const flagged = (wasConflicted: boolean) =>
+    const flagged = (wasConflicted: boolean, conflictWith: string[]) =>
       restatesFrom([
         {
           ts: "2026-11-01T10:00:00Z",
@@ -1913,7 +1915,8 @@ describe("ReviewQueue", () => {
               {
                 memory_id: "id-deploy_schedule_note",
                 value_sha256: "a".repeat(64),
-                version: 7,
+                version: FLAG_VERSION,
+                conflict_with: conflictWith,
                 was_conflicted: wasConflicted,
               },
             ],
@@ -1928,7 +1931,7 @@ describe("ReviewQueue", () => {
 
     it("a restating row names the replaced key and offers only allow and contract, sent with no peer_id", async () => {
       vi.mocked(listConflicts).mockResolvedValue({ rows: [restater([SUCCESSOR])], next_before_version: null });
-      vi.mocked(useRestates).mockReturnValue(flagged(false));
+      vi.mocked(useRestates).mockReturnValue(flagged(false, [SUCCESSOR]));
       vi.mocked(resolveConflict).mockReset().mockResolvedValue({ resolved: true, affected_memory_ids: [] });
       vi.mocked(getMemoryById).mockResolvedValue({
         found: true,
@@ -1967,7 +1970,7 @@ describe("ReviewQueue", () => {
         rows: [restater([OTHER, SUCCESSOR])],
         next_before_version: null,
       });
-      vi.mocked(useRestates).mockReturnValue(flagged(true));
+      vi.mocked(useRestates).mockReturnValue(flagged(true, [OTHER, SUCCESSOR]));
       seed("ns-a", "admin");
       render(<ReviewQueue />);
       const line = await screen.findByText(/This memory also restates the replaced value of/, {}, WAIT);
@@ -1981,12 +1984,13 @@ describe("ReviewQueue", () => {
     });
 
     it("a restater flagged again by a later write shows that write as side B, not the replacing row", async () => {
-      // Written since its restate flag (version 8 > 7), it names the replacing row first.
+      // Flagged against OTHER at the restate flag's version + 1, which a JSON number does not
+      // tell from the flag's; it names the replacing row first.
       vi.mocked(listConflicts).mockResolvedValue({
-        rows: [{ ...restater([SUCCESSOR, OTHER]), version: 8 }],
+        rows: [{ ...restater([SUCCESSOR, OTHER]), version: FLAG_VERSION + 1 }],
         next_before_version: null,
       });
-      vi.mocked(useRestates).mockReturnValue(flagged(false));
+      vi.mocked(useRestates).mockReturnValue(flagged(false, [SUCCESSOR]));
       vi.mocked(getMemoryById).mockImplementation(async (_org, id) => ({
         found: true,
         memory_id: id,

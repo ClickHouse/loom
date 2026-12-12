@@ -639,17 +639,25 @@ def test_decided_write_unchanged(monkeypatch) -> None:
 _REVISED_ID = "44444444-4444-4444-4444-444444444444"
 
 
-async def _bulk_revision(monkeypatch, *, dry_run: bool = False):
+async def _bulk_revision(monkeypatch, *, dry_run: bool = False, policy: str = ""):
     """A batch that revises `user_favorite_color` and writes the new key `user_dog_name`
-    over the bulk stubs: the embedder's requests and the restate probes it ran."""
+    over the bulk stubs, under the namespace's `policy` (the default when empty): the
+    embedder's requests and the restate probes it ran."""
     import json
 
     from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry
     from server.memory.app import restates
     from server.memory.app.extract import handler as mem_extract
+    from server.memory.store import conflicts as conflicts_store
     from tests.unit.bulk_stubs import BatchEmbedder, StubCH, no_delete_in_flight, wire_stubs
 
     no_delete_in_flight(monkeypatch)
+    if policy:
+
+        async def namespace_row(*_: Any, **__: Any) -> dict[str, Any]:
+            return {"default_conflict_policy": policy}
+
+        monkeypatch.setattr(conflicts_store, "namespace_write_row", namespace_row)
     ch = StubCH(
         lookup_rows=[
             {
@@ -703,5 +711,14 @@ async def test_a_batch_revision_embeds_the_replaced_value_in_the_batch_request(
 async def test_a_dry_run_batch_embeds_no_replaced_value(monkeypatch) -> None:
     embedder, probes = await _bulk_revision(monkeypatch, dry_run=True)
     (batch,) = embedder.batches  # the values and keys the verdicts are reached on
+    assert len(batch) == 4 and all("red" not in text for text in batch)
+    assert probes == []
+
+
+async def test_an_append_only_batch_embeds_no_replaced_value(monkeypatch) -> None:
+    # The namespace row is read before the embed request, so its policy keeps the replaced
+    # text out of it.
+    embedder, probes = await _bulk_revision(monkeypatch, policy="append_only")
+    (batch,) = embedder.batches
     assert len(batch) == 4 and all("red" not in text for text in batch)
     assert probes == []

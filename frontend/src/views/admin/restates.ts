@@ -16,8 +16,8 @@ export interface RestateEntry {
   successorKey: string;
   /** The restater's content hash when it was flagged (`conflicts.list`'s `content_sha256`). */
   restaterSha: string;
-  /** The version the flag wrote. */
-  version: number;
+  /** The restater's `conflict_with` as the flag wrote it. */
+  conflictWith: string[];
   /** The restater awaited another decision when it was flagged. */
   wasConflicted: boolean;
 }
@@ -29,7 +29,7 @@ export const NO_RESTATES: Restates = new Map();
 
 /** Each restater's newest flag, from audit rows newest first. Only `flagged` items are
  *  read: an `already` item was flagged before, by an ordinary conflict or an earlier
- *  replacement. An item without its version or prior state is skipped. */
+ *  replacement. An item without its `conflict_with` or prior state is skipped. */
 export function restatesFrom(events: AuditEntry[]): Restates {
   const out: Restates = new Map();
   for (const event of events) {
@@ -40,11 +40,12 @@ export function restatesFrom(events: AuditEntry[]): Restates {
     if (typeof successorId !== "string" || typeof successorKey !== "string" || !Array.isArray(flagged)) continue;
     for (const item of flagged as unknown[]) {
       if (!item || typeof item !== "object") continue;
-      const { memory_id, value_sha256, version, was_conflicted } = item as Record<string, unknown>;
+      const { memory_id, value_sha256, conflict_with, was_conflicted } = item as Record<string, unknown>;
       if (
         typeof memory_id !== "string" ||
         typeof value_sha256 !== "string" ||
-        typeof version !== "number" ||
+        !Array.isArray(conflict_with) ||
+        !conflict_with.every((id) => typeof id === "string") ||
         typeof was_conflicted !== "boolean" ||
         out.has(memory_id)
       ) {
@@ -54,7 +55,7 @@ export function restatesFrom(events: AuditEntry[]): Restates {
         successorId,
         successorKey,
         restaterSha: value_sha256,
-        version,
+        conflictWith: conflict_with,
         wasConflicted: was_conflicted,
       });
     }
@@ -72,12 +73,15 @@ export function restateNoteOf(row: ConflictRow, restates: Restates): RestateEntr
 }
 
 /** The flag of a row whose one open conflict, as far as the page shows, is that it
- *  restates a replaced value: it awaited no other decision when flagged, nothing wrote it
- *  since, and no loaded row it names names it back (a resolve would write that row too).
- *  Null otherwise. */
+ *  restates a replaced value: it awaited no other decision when flagged, its
+ *  `conflict_with` is still the one the flag wrote (a later flag adds an id, a resolver
+ *  unlink removes one), and no loaded row it names names it back (a resolve would write
+ *  that row too). Null otherwise. A later flag against a row it already names leaves
+ *  `conflict_with` as it was and shows only when that row is loaded. The version cannot
+ *  tell: read as a JSON number, an epoch-nanosecond version loses the + 1 of a later write. */
 export function restateOf(row: ConflictRow, restates: Restates, rows: ConflictRow[]): RestateEntry | null {
   const entry = restateNoteOf(row, restates);
-  if (!entry || entry.wasConflicted || row.version !== entry.version) return null;
+  if (!entry || entry.wasConflicted || !sameIds(row.conflict_with, entry.conflictWith)) return null;
   const namedBack = rows.some(
     (p) =>
       p.memory_id !== row.memory_id &&
@@ -85,6 +89,10 @@ export function restateOf(row: ConflictRow, restates: Restates, rows: ConflictRo
       p.conflict_with.includes(row.memory_id),
   );
   return namedBack ? null : entry;
+}
+
+function sameIds(a: string[], b: string[]): boolean {
+  return a.length === b.length && a.every((id, i) => id === b[i]);
 }
 
 /** The namespace's restate flags, read once per visit and reload. A reload keeps the

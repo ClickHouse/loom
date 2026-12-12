@@ -366,18 +366,19 @@ async def test_a_settled_active_restater_is_flagged_again(table: _Table) -> None
     assert (table.rows[R].status, table.rows[R].conflict_with) == ("conflicted", [S])
 
 
-async def test_mark_restaters_records_was_conflicted_and_the_version_it_wrote(
+async def test_mark_restaters_records_the_prior_state_and_what_it_wrote(
     table: _Table,
 ) -> None:
-    table.change(X, status="conflicted", conflict_with=["bbbbbbbb-0000-0000-0000-000000000009"])
+    other = "bbbbbbbb-0000-0000-0000-000000000009"
+    table.change(X, status="conflicted", conflict_with=[other])
     table.change(X, version=7)
     marked = await _mark(table, R, X)
     assert marked.flagged == {
-        R: cf.FlaggedRestater(sha256_value_json(table.rows[R].value_text), False, 4),
-        X: cf.FlaggedRestater(sha256_value_json(table.rows[X].value_text), True, 8),
+        R: cf.FlaggedRestater(sha256_value_json(table.rows[R].value_text), False, 4, (S,)),
+        X: cf.FlaggedRestater(sha256_value_json(table.rows[X].value_text), True, 8, (other, S)),
     }
     assert {str(v["memory_id"]): v["version"] for v in table.written} == {R: 4, X: 8}
-    assert table.rows[X].conflict_with == ["bbbbbbbb-0000-0000-0000-000000000009", S]
+    assert table.rows[X].conflict_with == [other, S]
 
 
 async def test_a_mark_waits_for_a_writer_that_holds_the_restaters_key_lock(
@@ -398,6 +399,26 @@ async def test_a_mark_waits_for_a_writer_that_holds_the_restaters_key_lock(
     assert await flagging == [R]
     assert (table.rows[R].status, table.rows[R].conflict_with) == ("conflicted", [S])
     assert table.rows[R].version == 5
+
+
+async def test_a_restaters_lock_held_past_the_marks_wait_leaves_it_unflagged(
+    table: _Table, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A writer that keeps R's key lock (the resolver settling R against the replaced row,
+    while waiting for that row's key, which the conditional write whose probe this is
+    holds) costs the probe `LOCK_WAIT_S`, not the lock's own wait: R stays unflagged."""
+    monkeypatch.setattr(restates, "LOCK_WAIT_S", 0.05)
+    r = table.rows[R]
+    degradations.begin()
+    async with key_write_lock.key_write_locks.hold(
+        "acme", "ops", r.agent, r.user_id, r.session_id, r.memory_key
+    ):
+        # Well inside the fixture's 5 s lock wait.
+        flagged = await asyncio.wait_for(restates.flag_restaters(_probe(table)), timeout=2.0)
+    assert flagged == []
+    (noted,) = degradations.current()
+    assert noted.startswith("memory.update_by_id: restates_unflagged (PRECONDITION_FAILED")
+    assert table.written == [] and table.audit == []
 
 
 # ---- the probe
@@ -513,6 +534,7 @@ async def test_the_audit_row_names_ids_and_hashes_never_a_value(table: _Table) -
                 "value_sha256": conflicts_ops._sha256(table.rows[R].value_text),
                 "was_conflicted": True,
                 "version": 4,
+                "conflict_with": [X, S],
             }
         ],
         "already": [{"memory_id": X, "memory_key": "release_branch_rule", **identity}],
@@ -585,9 +607,17 @@ def test_bulk_retired_texts_takes_each_revised_live_searchable_key_once_capped()
     assert restates.bulk_retired_texts(_batch(conflict_check_cap=0)) == []
 
 
-@pytest.mark.parametrize("kind", ["strict_append", "review"])
-def test_bulk_retired_texts_is_empty_for_strict_append_and_review(kind: str) -> None:
-    assert restates.bulk_retired_texts(_batch(**{kind: True})) == []
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"strict_append": True},
+        {"review": True},
+        {"namespace_row": {"default_conflict_policy": "append_only"}},
+    ],
+    ids=["strict_append", "review", "append_only"],
+)
+def test_bulk_retired_texts_is_empty_for_a_batch_that_probes_nothing(over: dict[str, Any]) -> None:
+    assert restates.bulk_retired_texts(_batch(**over)) == []
 
 
 # ---- a batch's probes (`flag_bulk`)
