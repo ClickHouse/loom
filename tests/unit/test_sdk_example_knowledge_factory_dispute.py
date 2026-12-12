@@ -1025,6 +1025,18 @@ async def test_reach_lists_the_readers_operations_of_the_case_per_transport(
             (ACROSS, "AUTH_INSUFFICIENT")
         ], transport
 
+    # A dispute read answered 503 is read again: the stage passes, and the operation
+    # keeps the code of the call that got no answer.
+    with monkeypatch.context() as patch:
+        loom = fresh(kf, patch)
+        loom.script[(REOPEN, DISPUTES, 1)] = coded(503, "PROJECTION_BEHIND")
+        code, result = await run_case(kf, tmp_path / "behind.json")
+    assert code == 0 and stage(result, REOPEN)["status"] == "passed"
+    behind = [call for call in loom.ops(DISPUTES) if call["stage"] == REOPEN][0]
+    assert behind["subject"] == REPORTER
+    held = [f for f in result["reach"]["http"]["operations"] if not f["answered"]]
+    assert held == [{"op": DISPUTES, "answered": False, "code": "PROJECTION_BEHIND"}]
+
 
 @pytest.mark.parametrize("op,field", [(SEARCH, "rerank"), (ACROSS, "recipe")])
 async def test_a_search_whose_answer_names_a_sent_field_as_ignored_ends_the_stage_unavailable(

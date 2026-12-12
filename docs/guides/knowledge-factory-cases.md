@@ -461,8 +461,10 @@ The result's `reach` lists what the reporter's token called in the three stages.
 `run.begin`, `run.complete` and `run.reliance`. With `--transport mcp`, under `mcp`:
 `memory.definitions.disputes` with the tool `loom_op` and `search.query` with the tool
 `loom_search`. Each names `dispute` as its stage, the first to call. An operation Loom
-refuses reads `answered: false` with its code, and its stage fails. No call of the
-reviewer or the curator is listed.
+refuses reads `answered: false` with its code, and its stage fails. A dispute read that
+answers 503 is read again and its stage can pass: `memory.definitions.disputes` then
+still reads `answered: false` with that code. No call of the reviewer or the curator is
+listed.
 
 ### What the dispute result holds
 
