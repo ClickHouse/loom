@@ -433,6 +433,26 @@ def _ts_routes(text: str) -> object:
     )
 
 
+def _routes(path: str) -> Callable[[str], object]:
+    """The route facets of a C# or PHP file. The parse is kept per text, as in `_edges`, so
+    the pairs `walk_cost` judges time the route walk alone."""
+    parsed: dict[str, object] = {}
+
+    def walk(text: str) -> object:
+        from server.code.app.index.ingest_parse import _lane_module, parse_for_ingest
+        from server.settings import settings
+
+        if text not in parsed:
+            settings.code_parse_timeout_s = 600  # the walk's child process only
+            pf, err = parse_for_ingest(path, text.encode())
+            assert pf is not None and pf.tree is not None, err
+            parsed[text] = pf
+        pf = parsed[text]
+        return _lane_module(pf.lang).facets(pf)  # type: ignore[attr-defined]
+
+    return walk
+
+
 def _inline_templates(n: int) -> str:
     return "".join(f"@Component({{template:`<a-b{i}>`}})class A{i}{{}}\n" for i in range(n // 40))
 
@@ -609,6 +629,45 @@ WALKS: list[tuple[str, Callable[[str], object], Callable[[int], str]]] = [
             + "a" * (n // 2)
             + "')\nclass C {\n"
             + _run("", "@Get('a') a(){}\n")(n // 2)
+        ),
+    ),
+    # a receiver chain is read once, not again from each call on it
+    (
+        "csharp-map-group-chain",
+        _routes("Program.cs"),
+        lambda n: "app" + '.MapGroup("/a")' * (n // 15) + '.MapGet("/x", h);\n',
+    ),
+    (
+        "csharp-chained-maps",
+        _routes("Program.cs"),
+        lambda n: "app" + '.MapGet("/a", h)' * (n // 16),
+    ),
+    (
+        "csharp-controller-actions",
+        _routes("Api/AController.cs"),
+        lambda n: (
+            '[Route("api/[controller]/[action]")]\nclass AController {\n'
+            + _numbered('[HttpGet("a")] void M{}() {{ }}\n')(n)
+            + "}\n"
+        ),
+    ),
+    (
+        "php-route-prefix-chain",
+        _routes("routes/web.php"),
+        lambda n: "<?php\nRoute::prefix('a')" + "->prefix('a')" * (n // 13) + "->get('/x', h);\n",
+    ),
+    (
+        "php-chained-gets",
+        _routes("routes/web.php"),
+        lambda n: "<?php\n$router" + "->get('/a', h)" * (n // 14),
+    ),
+    (
+        "php-route-annotations",
+        _routes("src/A.php"),
+        lambda n: (
+            "<?php\nclass A {\n/**\n"
+            + ' * @Route("/a", methods={"GET"})\n' * (n // 34)
+            + " */\npublic function m() {}\n}\n"
         ),
     ),
     ("python-unclosed-add-url-rule", _py_routes, _run("", "a.add_url_rule('a'")),

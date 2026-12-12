@@ -1,6 +1,7 @@
 """The walk the grammar lanes outside the stamp share (`lane_tree.LaneWalk`), read through
 the C# lane: iterative over any depth, into ERROR nodes, with file-scoped `::` names, the
-comment run above a declaration as its doc, and a bare word that names a local as no site."""
+comment run above a declaration as its doc, and a bare word that names a local as no site.
+And the route facets the C# and PHP route modules collect (`lane_tree.RouteFacets`)."""
 
 from __future__ import annotations
 
@@ -8,7 +9,14 @@ import pytest
 
 pytest.importorskip("tree_sitter_c_sharp")
 
-from server.code.domain.extract.lane_tree import MAX_DOC, MAX_SIGNATURE, squash
+from server.code.domain.extract.lane_tree import (
+    MAX_DOC,
+    MAX_ROUTE_NAME,
+    MAX_SIGNATURE,
+    RouteFacets,
+    route_join,
+    squash,
+)
 from server.code.domain.extract.lang_csharp import parse_csharp, reference_sites
 
 
@@ -114,3 +122,29 @@ local();
     # a field is a member, not a local; a local function captures the locals declared before
     # it, and its own parameters are not locals of the method around it
     assert sites == [("Step", "bare"), ("Hooks", "bare"), ("Step", "bare"), ("own", "bare")]
+
+
+def test_route_facets_normalise_and_dedupe() -> None:
+    routes = RouteFacets()
+    routes.add("get", "api//invoices/{id:int}/", 4, 1.0)
+    routes.add("get", "api/invoices/{id:int}", 4, 1.0)  # the same name on the same line
+    routes.add("GET", "/api/invoices/{id}", 9, 1.0)  # on another line: another facet
+    routes.add("post", "~/health", 5, 1.0)
+    routes.add("delete", "/files/{**rest}/{name?}/{page=1}", 6, 1.0)
+    routes.add("put", "/orders/{id<\\d{3}>}/{code:regex(^[a-z]{{2}}$)}", 7, 0.9)
+    routes.add("any", "", 8, 1.0)
+    routes.add("get", "/open/{unclosed", 10, 1.0)
+    assert [(f.kind, f.name, f.ordinal, f.line, f.confidence) for f in routes.facets] == [
+        ("http_route", "GET /api/invoices/{id}", 1, 4, 1.0),
+        ("http_route", "GET /api/invoices/{id}", 2, 9, 1.0),
+        ("http_route", "POST /health", 3, 5, 1.0),
+        ("http_route", "DELETE /files/{rest}/{name}/{page}", 4, 6, 1.0),
+        ("http_route", "PUT /orders/{id}/{code}", 5, 7, 0.9),
+        ("http_route", "ANY /", 6, 8, 1.0),
+        ("http_route", "GET /open/{unclosed", 7, 10, 1.0),
+    ]
+    # a prefix and a path join with one slash, and a long path's name is cut
+    routes.add("get", route_join("/api/", "/v1"), 11, 1.0)
+    assert routes.facets[-1].name == "GET /api/v1"
+    routes.add("get", "/" + "a" * 1000, 12, 1.0)
+    assert len(routes.facets[-1].name) == MAX_ROUTE_NAME

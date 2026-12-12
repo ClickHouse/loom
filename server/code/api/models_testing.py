@@ -327,7 +327,8 @@ class CodeTestsForInput(_CodeIdentity):
     hint's numeric code is its own name (`62`). SQL inside TypeScript, Python, Go and
     shell files adds `dialect`, `table_read`, `table_write`; the file facts `http_route`
     (`GET /users/:id`, at the handler) and `env_var` (`DATABASE_URL`, at the read) cover
-    TypeScript / JavaScript / Python."""
+    TypeScript / JavaScript / Python, and `http_route` also C# (ASP.NET Core) and PHP
+    (Laravel, Symfony)."""
 
     # {kind, name} per facet (kinds above; an unknown kind or an empty name is refused);
     # duplicates are dropped.
