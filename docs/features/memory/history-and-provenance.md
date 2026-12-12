@@ -179,7 +179,10 @@ async with Agent(org="acme", namespace="support", agent="auditor") as agent:
 
 Each row also says what the revision meant in time. `valid_from` is when its content
 starts to hold, and `valid_basis` says where that time came from: the stated start, the
-time the text anchors to, or the key's first write. `valid_to` is the stated end.
+time the text anchors to, or the key's first write. A revision with no stated start
+whose anchor and first write fall on or after its end held from an unknown time:
+`valid_from` is null, and `valid_basis` says where it would have come from. `valid_to`
+is the stated end.
 `retired_at` is when the retirement a revision records took effect, null on a delete
 and on a later write of a retired key, and `amend` marks a correction bounded to its own span. `held_for` is the record-time period the revision stood for:
 `start` is when it was recorded and `end` is when the next listed revision was, null

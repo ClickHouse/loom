@@ -31,11 +31,11 @@ page.
 its stated `valid_at` when it has one, else the event date it carries, else the time of
 the key's first write, each stand-in only when it is before the version's `valid_to`. A
 version with no stated start whose event date and first write fall on or after its
-`valid_to` held from an unknown time until that end, and answers with a null
-`valid_from`. Send both to
-ask what Loom believed at `known_as_of` about the date `as_of`. `version` cannot be
-combined with either. `stated_dates_only: true` makes an `as_of` read count only versions
-with a stated `valid_at`.
+`valid_to` held from an unknown time until that end: it answers back to the start of the
+nearest older version whose start is known, with a null `valid_from`. Send both to ask
+what Loom believed at `known_as_of` about the date `as_of`. `version` cannot be combined
+with either. `stated_dates_only: true` makes an `as_of` read count only versions with a
+stated `valid_at`.
 
 ```bash
 curl -s -X POST "$LOOM_BASE_URL/v1/memory.get" \
@@ -93,8 +93,8 @@ January the span 5 to 15 January is amended to B:
 | 3 January       | 21 January                     | A                       |
 | 17 January      | 21 January                     | A                       |
 
-When the span ends after the current text's start, that start moves to the end of the
-span: here the current text states `valid_at` 15 January after the amend, and the
+When the span ends after the current text's start, or the current text held from an
+unknown time until its end, that start moves to the end of the span: here the current text states `valid_at` 15 January after the amend, and the
 version recorded on 10 January still answers for the dates before the span. A span that
 ends at or before the current text's start leaves it alone. A second correction inside
 the first answers for its own span, and the first answers around it. A redacted

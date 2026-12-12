@@ -252,9 +252,9 @@ def test_a_fact_that_ended_with_no_start_holds_until_its_end() -> None:
 
 def test_an_ended_revision_reaches_back_only_to_the_keys_first_write() -> None:
     """A revision that ended with no start, of a key first written before that end,
-    holds from the key's first write: it does not answer for dates before anything Loom
-    knew of the key, nor before an older version's stated start. Fails when an anchor on
-    or after the end makes the revision hold from an unknown time."""
+    holds from the key's first write. Fails when the anchor on the end is taken as the
+    start: the revision then never answers before its end, and the older version answers
+    at day 12."""
     older = Row(k(10), "A", created_at=day(10), valid_at=day(5))
     ended = Row(k(20), "B", created_at=day(10), temporal_anchor=day(15), valid_to=day(15))
     assert world_start(ended) == (
@@ -267,6 +267,25 @@ def test_an_ended_revision_reaches_back_only_to_the_keys_first_write() -> None:
         "B",
         "ended",
     ]
+
+
+def test_a_revision_with_no_known_start_answers_back_to_the_start_it_revised() -> None:
+    """A revision that held from an unknown time, of a key first written after its end,
+    answers back to the start of the nearest older version whose start is known, never
+    before it: Loom knew nothing of the key's content earlier. Fails when the unknown
+    start lets the revision answer every date before its end, ahead of the older
+    version's stated start."""
+    older = Row(k(20), "A", created_at=day(20), valid_at=day(5))
+    ended = Row(k(21), "B", created_at=day(20), temporal_anchor=day(15), valid_to=day(15))
+    assert [text(ask([older, ended], k(22), day(d))) for d in (2, 7, 12, 15)] == [
+        "no_recorded_assertion",
+        "B",
+        "B",
+        "ended",
+    ]
+    assert ask([older, ended], k(22), day(7)).valid_from is None
+    # With no older version, it answers at any date before its end.
+    assert text(ask([ended], k(22), day(2))) == "B"
 
 
 def test_a_correction_of_an_ended_head_answers_inside_its_span() -> None:

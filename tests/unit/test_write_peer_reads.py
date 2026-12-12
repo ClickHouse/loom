@@ -402,9 +402,10 @@ async def test_a_bulk_fact_that_ended_with_no_start_is_dated_by_its_end(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The conflict check orders a new fact against its peers by date, and keeps a peer
-    dated after it. A fact that ended with no start is dated by its end, so a fact said to
-    have ended does not retire a peer that started after that end. Fails when it reaches
-    the check undated, which falls back to arrival order."""
+    dated after it. A fact that ended with no start is dated a second before its end, so
+    a fact said to have ended does not retire a peer that started at or after that end,
+    the fact that replaced it among them. Fails when it reaches the check undated, which
+    falls back to arrival order."""
     from datetime import datetime
 
     from server.memory.app import bulk_set
@@ -420,9 +421,7 @@ async def test_a_bulk_fact_that_ended_with_no_start_is_dated_by_its_end(
 
     monkeypatch.setattr(conflicts, "check_on_commit", check)
     monkeypatch.setattr(bulk_set, "_type_floor", no_floor)
-    put = SimpleNamespace(
-        org="o", namespace="n", agent="bot", user_id="-", run_id="-", valid_at=None
-    )
+    put = SimpleNamespace(org="o", namespace="n", agent="bot", user_id="-", run_id="-")
     entry = SimpleNamespace(
         memory_type="semantic", memory_key="k0", valid_at=None, valid_to=datetime(2026, 3, 1)
     )
@@ -435,4 +434,4 @@ async def test_a_bulk_fact_that_ended_with_no_start_is_dated_by_its_end(
         floors={},
         ns_row=None,
     )
-    assert seen == [datetime(2026, 3, 1)]
+    assert seen == [datetime(2026, 2, 28, 23, 59, 59)]

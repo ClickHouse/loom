@@ -46,6 +46,7 @@ from server.memory.app.high_fence import fence_high, fenced_once_committed
 from server.memory.app.set_entities import declared_entities
 from server.memory.app.triple_projections import project_stated_relations
 from server.memory.app.write_fence import lift_above_deletes, lift_after_insert
+from server.memory.domain.conflicts import conflict_date
 from server.memory.domain.embed_text import embedding_texts
 from server.memory.domain.memory_types import is_definition
 from server.memory.domain.webhook_events import EventType
@@ -753,7 +754,9 @@ async def _set_conflict_verdict(
             new_embedding=embedding,
             new_run_id=input.run_id,
             new_user_id=input.user_id,
-            new_valid_at=getattr(input, "valid_at", None),
+            new_valid_at=conflict_date(
+                getattr(input, "valid_at", None), getattr(input, "valid_to", None)
+            ),
             **check_kwargs,
         )
     # The rows the verdict was reached against ride the response so the caller can act on

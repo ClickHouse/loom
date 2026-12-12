@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field, replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from server.memory.domain.memory_types import DEFINITION
@@ -366,6 +366,16 @@ def _as_datetime(v: Any) -> datetime | None:
     if isinstance(v, datetime):
         return v.replace(tzinfo=None) if v.tzinfo is not None else v
     return None
+
+
+def conflict_date(valid_at: datetime | None, valid_to: datetime | None) -> datetime | None:
+    """The date a new fact is ordered against its peers by (`later_valid_peers`): its
+    start; else, for a fact that ended with no start, a second before its end, so a peer
+    that started at that end (the fact that replaced it) is later and never retired by
+    it."""
+    if valid_at is not None or valid_to is None:
+        return valid_at
+    return valid_to - timedelta(seconds=1)
 
 
 def later_valid_peers(

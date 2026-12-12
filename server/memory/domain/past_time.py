@@ -10,8 +10,9 @@ or before V decides: it answers while V is before its end, and after its end the
 is that the content had ended, so an older version never resumes. A version that starts
 after V is skipped, so the version it replaced still answers for the dates before it. A
 version with no stated start whose anchor and first write are not before its end held
-from an unknown time until that end. A
-bounded correction (`source_trace` starting `amend:`) decides only inside its own span.
+from an unknown time until that end, and answers back to the start of the nearest older
+version whose start is known. A bounded correction (`source_trace` starting `amend:`)
+decides only inside its own span.
 
 Pure: no I/O, and no store type. A caller passes rows of any type with the columns of
 `HeldVersion`.
@@ -125,6 +126,18 @@ def start_before_end[T: datetime](start: T | None, end: datetime | None) -> T | 
     """`start`, or None when it is not before `end`."""
     if start is None or end is None or as_aware_utc(start) < as_aware_utc(end):
         return start
+    return None
+
+
+def _known_start_below(older: Sequence[HeldVersion]) -> datetime | None:
+    """How far back a version that held from an unknown time answers: to the start of
+    the nearest older version, not a correction, whose start is known; with none, to
+    any date before its end."""
+    for row in older:
+        if not is_correction(row.source_trace):
+            start = world_start(row)[0]
+            if start is not None:
+                return start
     return None
 
 
@@ -251,13 +264,15 @@ def decide[R: HeldVersion](
         return state(head, last_delete)
 
     asked = as_aware_utc(world)
-    for row in live:
+    for i, row in enumerate(live):
         start = world_start(row)[0]
         end = None if row.valid_to is None else as_aware_utc(row.valid_to)
         if is_correction(row.source_trace):
             if end is not None and (start is None or start <= asked) and asked < end:
                 return state(row, last_delete)
             continue
+        if start is None:
+            start = _known_start_below(live[i + 1 :])
         if start is not None and start > asked:
             continue
         if end is not None and asked >= end:

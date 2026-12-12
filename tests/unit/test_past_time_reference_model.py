@@ -218,14 +218,20 @@ def _model(
     head: Row | None = None
     said: tuple[str, Row] | None = None  # what the key says about `asked` so far
     last_delete: int | None = None
+    known: datetime | None = None  # the newest known start among the versions so far
     for row in seen:
         if row.tombstoned_at is not None:
-            head, said, last_delete = None, None, row.version
+            head, said, last_delete, known = None, None, row.version, None
             continue
         head = row
         if asked is None:
             continue
         start = start_of(row)[0]
+        if not row.source_trace.startswith("amend:"):
+            if start == datetime.min:
+                start = known or datetime.min  # unknown: back to the start it revised
+            else:
+                known = start
         if row.source_trace.startswith("amend:"):
             if row.valid_to is not None and start <= asked < row.valid_to:
                 said = ("holds", row)
