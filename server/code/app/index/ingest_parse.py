@@ -523,8 +523,8 @@ def _lane_module(lang: str) -> Any:
     """The lane module of a `LANE_UNIT_LANGS` lane: `parse_*`, `reference_sites`,
     `SITE_RULES`, `CHUNK_OPTIONS`, `TOP_LEVEL_UNIT` for a lane whose top-level code binds
     from the file, `wanted_paths` / `resolve_imports` for a lane with imports, and `facets`
-    for one with facet rows. A language outside `LANE_UNIT_LANGS` raises `KeyError`: every
-    caller asks for a member."""
+    for one with facet rows. A language outside `LANE_UNIT_LANGS` raises `KeyError`; every
+    caller checks `lang in LANE_UNIT_LANGS` first."""
     return importlib.import_module(f"server.code.domain.extract.{_LANE_MODULES[lang]}")
 
 

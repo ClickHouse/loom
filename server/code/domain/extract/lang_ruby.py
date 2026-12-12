@@ -14,6 +14,7 @@ from collections import deque
 from typing import Any
 
 from server.code.domain.extract import bounded_parse
+from server.code.domain.extract.lane_tree import squash
 from server.code.domain.extract.lane_units import OwnedSite, SiteRule, ancestor_dirs, dotted_scope
 from server.code.domain.extract.lang_code_islands import CodeSqlUnits, IslandGrammar, code_sql_units
 from server.code.domain.extract.lang_shell_islands import PLACEHOLDER
@@ -198,10 +199,6 @@ def _parser() -> Any:
     return tree_sitter.Parser(tree_sitter.Language(tree_sitter_ruby.language()))
 
 
-def _squash(text: str) -> str:
-    return " ".join(text.split())
-
-
 def _const_parts(node: Any, source: bytes) -> tuple[list[str], bool]:
     """(segments, rooted) of the constant `A::B` / `::A` that `node` names; ([], False) for
     any other expression."""
@@ -243,7 +240,7 @@ def _doc_before(siblings: list[Any], i: int, source: bytes) -> str:
 
 def _params(node: Any, source: bytes) -> str:
     p = node.child_by_field_name("parameters")
-    return _squash(node_text(p, source)) if p is not None else "()"
+    return squash(node_text(p, source)) if p is not None else "()"
 
 
 def _string_literal(call: Any, source: bytes) -> str:
@@ -468,7 +465,7 @@ class _Reader:
         sup = node.child_by_field_name("superclass")
         sig = f"{node.type} {node_text(name_node, self.source)}"
         if sup is not None and sup.named_children:
-            sig += f" < {_squash(node_text(sup.named_children[0], self.source))}"
+            sig += f" < {squash(node_text(sup.named_children[0], self.source))}"
         kind = KIND_CLASS if node.type == "class" else KIND_MODULE
         self._add(f"{self.scope}::{'::'.join(inner)}", parts[-1], kind, sig, node, doc)
         return inner, False, _CLASS

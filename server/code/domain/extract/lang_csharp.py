@@ -137,6 +137,8 @@ class _CsWalk(LaneWalk):
             return self._function(node, frame, t)
         if t in _PROPERTIES:
             return self._property(node, frame, t)
+        if t == "delegate_declaration":
+            return self._delegate(node, frame)
         if t == "invocation_expression":
             self._call(node.child_by_field_name("function"), frame)
         elif t == "object_creation_expression":
@@ -152,12 +154,6 @@ class _CsWalk(LaneWalk):
             local = node.child_by_field_name(_LOCALS[t])
             if local is not None and local.type == "identifier" and self.in_body(frame):
                 frame.locals.add(self.text(local))
-        elif t == "delegate_declaration":
-            name = node.child_by_field_name("name")
-            if name is not None:
-                sig = f"delegate {self.text(name)}"
-                self.declare(node, self.text(name), KIND_TYPE, frame, signature=sig)
-            return SKIP
         elif t in ("using_directive", "comment"):
             return SKIP
         return None
@@ -172,6 +168,16 @@ class _CsWalk(LaneWalk):
         type_name = self.text(name)
         sig = f"{' '.join(words)} {type_name}"
         return self.declare(node, type_name, kind, frame, signature=sig, doc=self.doc_above(node))
+
+    def _delegate(self, node: Any, frame: Frame) -> Skip:
+        """A delegate is a `type`. The walk does not descend: its parameters are not locals
+        of the code around it."""
+        name = node.child_by_field_name("name")
+        if name is not None:
+            type_name = self.text(name)
+            sig = f"delegate {type_name}"
+            self.declare(node, type_name, KIND_TYPE, frame, signature=sig, doc=self.doc_above(node))
+        return SKIP
 
     def _function(self, node: Any, frame: Frame, t: str) -> Frame | None:
         if t == "operator_declaration":

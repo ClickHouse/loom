@@ -193,6 +193,21 @@ def test_doc_comment_and_return_type() -> None:
     assert (total.doc_comment, total.return_type) == ("// The total.", "Task<decimal>")
     assert by_qn["src.Billing.Invoice::Invoice::Doubled"].return_type == "decimal"
     assert by_qn["src.Billing.Invoice::Invoice::Invoice"].return_type == ""
+    # a top-level local function's comment run sits beside its `global_statement` wrapper
+    program = b"""app.Run();
+
+// Health probe
+static string Health() => "ok";
+
+/// <summary>Handles a code.</summary>
+public delegate void Handler(int code);
+"""
+    pf = parse_csharp("Program.cs", program)
+    assert not pf.tree.root_node.has_error
+    assert {s.qualified_name: s.doc_comment for s in pf.symbols} == {
+        "root.Program::Health": "// Health probe",
+        "root.Program::Handler": "/// <summary>Handles a code.</summary>",
+    }
     # the attribute lines are the declaration's: its span starts on them
     attributed = b"class C\n{\n    [HttpGet]\n    [Obsolete]\n    public void Get() { }\n}\n"
     get = next(s for s in parse_csharp("C.cs", attributed).symbols if s.name == "Get")

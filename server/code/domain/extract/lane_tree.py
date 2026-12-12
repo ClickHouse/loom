@@ -58,7 +58,8 @@ class LaneWalk:
         self.scope = dotted_scope(pf.path)
         self.symbols: list[Symbol] = []
         self.sites: list[OwnedSite] = []
-        # the named siblings of the node `visit` reads, and its index among them
+        # the named siblings of the node `visit` reads, or of the wrapper it starts, and its
+        # index among them
         self._siblings: Sequence[Any] = ()
         self._index = 0
 
@@ -74,7 +75,12 @@ class LaneWalk:
                 continue
             inner = got if isinstance(got, Frame) else frame
             kids = node.named_children
-            stack.extend((kids[i], inner, kids, i) for i in range(len(kids) - 1, -1, -1))
+            if len(kids) == 1 and kids[0].start_byte == node.start_byte:
+                # a wrapper that starts with its only child (C#'s `global_statement`) leaves
+                # the child in its place, beside the comment run above both
+                stack.append((kids[0], inner, self._siblings, self._index))
+            else:
+                stack.extend((kids[i], inner, kids, i) for i in range(len(kids) - 1, -1, -1))
         return self
 
     def visit(self, node: Any, frame: Frame) -> Frame | Skip | None:
@@ -131,7 +137,8 @@ class LaneWalk:
         """The run of comments that ends on the line above `node`, the node `visit` reads,
         joined and cut at `MAX_DOC`; a blank line breaks the run, and a comment after code
         on its line is not in it. Read from the sibling list: a node's own
-        `prev_named_sibling` walks its parent's children from the first."""
+        `prev_named_sibling` walks its parent's children from the first. A node that is the
+        only child of a wrapper starting where it starts reads the run above the wrapper."""
         parts: list[str] = []
         expect = node.start_point[0] - 1
         j = self._index - 1
