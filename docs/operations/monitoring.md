@@ -798,9 +798,9 @@ that passes the endpoint's checks records one span with
 | `loom.call.caller_type`                                | Declared `agent`, `plugin`, `sdk` or `cli`; `worker` on a worker pass                  |
 | `loom.call.outcome`                                    | `success`, `refusal`, `error` or `timeout`, the same on both transports                |
 | `loom.call.hook_name`, `loom.call.hook_event`          | The plugin hook script and host event that made the call                               |
+| `loom.call.client`                                     | Declared client, any identifier (the plugins send `claude-code` and `codex`)           |
 | `loom.prompt.conversation_id`, `loom.prompt.prompt_id` | Supplied conversation and turn                                                         |
 | `gen_ai.conversation.id`                               | The supplied conversation, under its OpenTelemetry GenAI name                          |
-| `loom.call.client`                                     | Declared client, any identifier (the plugins send `claude-code` and `codex`)           |
 | `loom.prompt.tool_call_id`                             | Supplied tool-call correlation                                                         |
 | `loom.benchmark.run_id`, `.case_id`, `.variant`        | Supplied evaluator correlation                                                         |
 

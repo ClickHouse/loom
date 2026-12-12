@@ -217,6 +217,18 @@ async def test_concurrent_misses_of_one_entry_share_one_build(store):
     assert runs == 1, "a later call is served by the cache"
 
 
+async def test_a_built_answer_has_the_shape_a_stored_one_has(store):
+    cache = _cache()
+    at = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
+
+    async def build() -> dict[str, Any]:
+        return {"as_of": at, "counts": {1: 3}, "pair": ("a", 1)}
+
+    built = await cache.get_or_build("acme", "repo", {"x": 1}, commit=SHA, build=build)
+    assert built == {"as_of": str(at), "counts": {"1": 3}, "pair": ["a", 1]}
+    assert await cache.get_or_build("acme", "repo", {"x": 1}, commit=SHA, build=build) == built
+
+
 async def test_a_failed_build_raises_in_every_waiter_and_the_next_call_builds_again(store):
     cache = _cache()
     runs = 0

@@ -741,7 +741,9 @@ work again, on any replica.
   payload version is a new key; a read also filters on the commit, so a row is never
   served for another one. The entry is correct for as long as it exists, and the table's
   7-day TTL only bounds space. A payload over `LOOM_CODE_SEARCH_MEMO_MAX_PAYLOAD_BYTES`
-  stays in the process cache.
+  stays in the process cache. Each caller gets a fresh object parsed from the payload's
+  canonical JSON, whether the call built it or found it stored, so a datetime arrives as
+  its string and a tuple as a list on both paths.
 - **Failure.** A failed read or write of the table costs one rebuild, never the request.
   Concurrent misses of one entry in a process share one build (`get_or_build`), which a
   caller's cancellation does not stop. A build that noted a degradation, or called

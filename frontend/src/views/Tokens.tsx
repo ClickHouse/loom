@@ -1404,7 +1404,11 @@ function ClientConnect({ client, token, mcpUrl }: { client: ClientId; token: str
                 Then append these tables to <code>~/.codex/config.toml</code>: <code>codex mcp add</code> sets no output
                 limit, and without one Codex cuts a long Loom reply.
               </div>
-              <CodeBlock text={codexToolTables().trimStart()} label="Copy tables" ariaLabel="Copy output limits" />
+              <CodeBlock
+                text={codexToolTables().trimStart()}
+                label="Copy tables"
+                ariaLabel="Copy tables of output limits"
+              />
             </>
           )}
         </div>
