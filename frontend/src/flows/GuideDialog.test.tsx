@@ -5,12 +5,19 @@ import userEvent from "@testing-library/user-event";
 import { act, render, screen, fireEvent, waitFor, within } from "../test/rtl";
 import { GuideDialog } from "./GuideDialog";
 import * as api from "../api";
+import { useStore } from "../lib/state";
 import { toast } from "../components/Toast";
 import { axeViolations } from "../test/axe";
 
 vi.mock("../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api")>();
-  return { ...actual, getNamespaceGuide: vi.fn(), saveNamespaceGuide: vi.fn(), guideHistory: vi.fn() };
+  return {
+    ...actual,
+    getNamespaceGuide: vi.fn(),
+    saveNamespaceGuide: vi.fn(),
+    guideHistory: vi.fn(),
+    getNamespace: vi.fn(),
+  };
 });
 vi.mock("../components/Toast", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../components/Toast")>();
@@ -72,7 +79,9 @@ async function confirmRestore() {
 }
 
 beforeEach(() => {
+  useStore.setState({ whoami: null });
   vi.mocked(toast).mockReset();
+  vi.mocked(api.getNamespace).mockReset().mockResolvedValue(null);
   vi.mocked(api.getNamespaceGuide).mockReset().mockResolvedValue(GUIDE);
   vi.mocked(api.saveNamespaceGuide).mockReset();
   vi.mocked(api.guideHistory).mockReset().mockResolvedValue([]);
@@ -406,5 +415,101 @@ describe("GuideDialog", () => {
     await userEvent.click(restore);
     expect(api.getNamespaceGuide).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("dialog", { name: "Restore revision 2" })).toBeNull();
+  });
+});
+
+describe("GuideDialog under a namespace's review rule", () => {
+  // A token made for an agent that holds the writer role.
+  const SERVICE_ACCOUNT: api.WhoAmI = {
+    authenticated: true,
+    subject: "sa:release-bot",
+    org: "o",
+    roles: ["USER"],
+    is_service_account: true,
+  };
+  const NEEDS_A_PERSON = "This namespace requires independent review: a person saves the guide.";
+  const row = (review_policy?: string): api.NamespaceInfo => ({
+    namespace: "billing",
+    owner_email: "owner@example.com",
+    description: "",
+    tags: [],
+    active: true,
+    consolidation_enabled: false,
+    conflict_threshold: null,
+    review_policy,
+    created_at: "",
+    updated_at: "",
+  });
+
+  // Fails when Edit or Restore takes a press the server would refuse, or says another reason.
+  it("offers no edit where the save would be refused", async () => {
+    useStore.setState({ whoami: SERVICE_ACCOUNT });
+    vi.mocked(api.getNamespace).mockResolvedValue(row("independent"));
+    await openHistory();
+    const edit = screen.getByRole("button", { name: "Edit" });
+    expect(edit).toHaveAttribute("aria-disabled", "true");
+    expect(edit).toHaveAccessibleDescription(NEEDS_A_PERSON);
+    await userEvent.click(edit);
+    expect(screen.queryByLabelText("Guide (Markdown)")).toBeNull();
+    const restore = await screen.findByRole("button", { name: "Restore revision 2" });
+    expect(restore).toHaveAccessibleDescription(NEEDS_A_PERSON);
+    await userEvent.click(restore);
+    expect(screen.queryByRole("dialog", { name: "Restore revision 2" })).toBeNull();
+    // The row is read once, as the dialog opens, and only the guide shown was read.
+    expect(api.getNamespace).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(api.getNamespace).mock.calls[0][0]).toEqual({ org: "o", namespace: "billing" });
+    expect(api.getNamespaceGuide).toHaveBeenCalledTimes(1);
+    expect(api.saveNamespaceGuide).not.toHaveBeenCalled();
+  });
+
+  // Fails when a draft, or a namespace with no guide yet, opens the editor before the rule is known.
+  it.each<[string, Partial<Parameters<typeof GuideDialog>[0]>, api.NamespaceGuide]>([
+    ["a draft", { initialContent: "Keys: acct/<id>/tier" }, GUIDE],
+    ["a namespace with no guide", { startEditing: true }, { ...GUIDE, found: false, revision: 0, content: "" }],
+  ])("opens no editor on %s where the save would be refused", async (_what, props, guide) => {
+    useStore.setState({ whoami: SERVICE_ACCOUNT });
+    // A stored word this dashboard does not set reads as on.
+    vi.mocked(api.getNamespace).mockResolvedValue(row("two_person"));
+    vi.mocked(api.getNamespaceGuide).mockResolvedValue(guide);
+    render(
+      <GuideDialog open onOpenChange={() => {}} org="o" namespace="billing" canEdit onSaved={() => {}} {...props} />,
+    );
+    const edit = await screen.findByRole("button", { name: guide.found ? "Edit" : "Write the guide" });
+    expect(edit).toHaveAccessibleDescription(NEEDS_A_PERSON);
+    expect(screen.queryByLabelText("Guide (Markdown)")).toBeNull();
+  });
+
+  // Fails when a rule that is off, or a read that failed, takes Edit from a caller the
+  // server may let save: a failed read leaves the server to refuse.
+  it.each<[string, () => Promise<api.NamespaceInfo | null>]>([
+    ["is off", async () => row("off")],
+    ["is not served", async () => row()],
+    ["could not be read", async () => Promise.reject(new Error("lost"))],
+  ])("leaves Edit to a service account when the rule %s", async (_what, read) => {
+    useStore.setState({ whoami: SERVICE_ACCOUNT });
+    vi.mocked(api.getNamespace).mockImplementation(read);
+    open(true);
+    const edit = await screen.findByRole("button", { name: "Edit" });
+    expect(edit).not.toHaveAttribute("aria-disabled");
+    await userEvent.click(edit);
+    expect(screen.getByLabelText("Guide (Markdown)")).toBeInTheDocument();
+  });
+
+  // Fails when a person's dialog makes the added read.
+  it("a person's dialog reads no namespace row", async () => {
+    useStore.setState({ whoami: { ...SERVICE_ACCOUNT, subject: "me@example.com", is_service_account: false } });
+    open(true);
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    expect(screen.getByLabelText("Guide (Markdown)")).toBeInTheDocument();
+    expect(api.getNamespace).not.toHaveBeenCalled();
+  });
+
+  // Fails when a caller who is offered no edit is read the row an edit would need.
+  it("a reader's dialog reads no namespace row", async () => {
+    useStore.setState({ whoami: SERVICE_ACCOUNT });
+    open(false);
+    expect(await screen.findByText("Keys: acct/<id>/plan")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
+    expect(api.getNamespace).not.toHaveBeenCalled();
   });
 });

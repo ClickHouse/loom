@@ -45,35 +45,60 @@ async def delete_miss(
 
 
 async def namespaces_to_build(
-    days: int, limit: int, *, refused: Sequence[str], ch: _CHClient | None = None
-) -> list[tuple[str, str]]:
+    days: int,
+    limit: int,
+    *,
+    refused: Sequence[str],
+    last: Sequence[str] = (),
+    ch: _CHClient | None = None,
+) -> tuple[list[tuple[str, str]], int]:
     """The (org, namespace) pairs with a miss in the last `days` days or whose latest
-    finished build still holds a gap, at most `limit`, those with the most misses first.
-    A namespace whose misses left the window gets passes until an empty build replaces
-    its gaps, and then drops out. The `refused` orgs' namespaces wait and take no slot."""
+    finished build still holds a gap, at most `limit`, and how many qualify in all. The ones
+    never built come first, the most asked of them first, then the ones whose latest build
+    is oldest, so when more than `limit` qualify, each still gets a turn. A namespace whose
+    misses left the window gets passes until an empty build replaces its gaps, and then
+    drops out. The `refused` orgs' namespaces wait and take no slot; the `last` orgs' come
+    after every other namespace."""
     params: dict[str, Any] = {"days": days, "lim": limit}
     left_out = org_registry.ch_refused_sql("org", refused, params)
+    # ifNull: with join_use_nulls a namespace never built reads NULL, which sorts last.
+    order = (
+        "ifNull(latest.last_build, 0), candidates.misses DESC, candidates.org, candidates.namespace"
+    )
+    if last:
+        # True for an org not in `last`, so DESC puts those first.
+        not_last = org_registry.ch_refused_sql("candidates.org", last, params, "last")
+        order = f"({not_last.removeprefix(' AND ')}) DESC, {order}"
     rows = await (ch or _default_client()).query_all(
         f"""
-        SELECT org, namespace, sum(n) AS misses
-        FROM (
-            SELECT org, namespace, count() AS n FROM {MISSES}
-            WHERE ts > now() - toIntervalDay({{days:UInt32}}){left_out}
+        WITH latest AS (
+            SELECT org, namespace, max(build) AS last_build FROM {GAPS} WHERE gap_id = ''
             GROUP BY org, namespace
-            UNION ALL
-            SELECT DISTINCT org, namespace, toUInt64(0) AS n FROM {GAPS}
-            WHERE gap_id != ''{left_out} AND (org, namespace, build) IN (
-                SELECT org, namespace, max(build) FROM {GAPS} WHERE gap_id = ''
-                GROUP BY org, namespace
-            )
         )
-        GROUP BY org, namespace
-        ORDER BY misses DESC, org, namespace
+        SELECT candidates.org AS org, candidates.namespace AS namespace,
+               count() OVER () AS total
+        FROM (
+            SELECT org, namespace, sum(n) AS misses
+            FROM (
+                SELECT org, namespace, count() AS n FROM {MISSES}
+                WHERE ts > now() - toIntervalDay({{days:UInt32}}){left_out}
+                GROUP BY org, namespace
+                UNION ALL
+                SELECT DISTINCT org, namespace, toUInt64(0) AS n FROM {GAPS}
+                WHERE gap_id != ''{left_out}
+                  AND (org, namespace, build) IN (SELECT org, namespace, last_build FROM latest)
+            )
+            GROUP BY org, namespace
+        ) AS candidates
+        LEFT JOIN latest
+            ON candidates.org = latest.org AND candidates.namespace = latest.namespace
+        ORDER BY {order}
         LIMIT {{lim:UInt32}}
         """,
         params,
     )
-    return [(str(r["org"]), str(r["namespace"])) for r in rows]
+    total = int(rows[0]["total"]) if rows else 0
+    return [(str(r["org"]), str(r["namespace"])) for r in rows], total
 
 
 async def seconds_since_last_build(*, ch: _CHClient | None = None) -> int | None:
@@ -220,11 +245,18 @@ async def gap_heads(org: str, namespace: str, gap_ids: list[str]) -> dict[str, s
     return {str(r["gap_id"]): str(r["head"]) for r in rows}
 
 
-async def draft_queries(org: str, namespace: str, queries: list[str], min_askers: int) -> list[str]:
+async def draft_queries(
+    org: str, namespace: str, queries: list[str], min_askers: int
+) -> list[tuple[str, int, int]]:
+    """Each of `queries` that at least `min_askers` distinct people asked in the days a
+    count reads, in question order: (the normalized question, its distinct askers, those
+    of them with a miss recorded under the mirror rule)."""
     rows = await _default_client().query_all(
-        f"SELECT normalized FROM {MISSES} WHERE org = {{org:String}} AND namespace = {{ns:String}} "
+        "SELECT normalized, uniqExact(asker) AS askers, "
+        "uniqExactIf(asker, recorded_rule = 1) AS marked_askers "
+        f"FROM {MISSES} WHERE org = {{org:String}} AND namespace = {{ns:String}} "
         "AND normalized IN {queries:Array(String)} AND ts > now() - toIntervalDay({days:UInt32}) "
-        "GROUP BY normalized HAVING uniqExact(asker) >= {k:UInt32} ORDER BY normalized",
+        "GROUP BY normalized HAVING askers >= {k:UInt32} ORDER BY normalized",
         params={
             "org": org,
             "ns": namespace,
@@ -233,4 +265,4 @@ async def draft_queries(org: str, namespace: str, queries: list[str], min_askers
             "k": min_askers,
         },
     )
-    return [str(r["normalized"]) for r in rows]
+    return [(str(r["normalized"]), int(r["askers"]), int(r["marked_askers"])) for r in rows]

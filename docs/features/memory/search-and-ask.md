@@ -137,7 +137,9 @@ namespace reranker (a reranker is a model call, so only one the request names ru
 | `render="reader"`                                              | Also return the hits as `memory.ask` reads them (`reader_block`).                                                                                 |
 
 `entity_filter` accepts at most 64 names before deduplication. Canonical aliases
-expand the filter to at most 256 names. A full page of 257 distinct aliases or a
+expand the filter to at most 256 names, and so do the other spellings of a name that
+the namespace holds (`repo` for `repos`, a stored `toma` for `Tomas`; see [looking a name up](../entity-graph.md#looking-a-name-up)). Like an
+alias, such a spelling counts in the share of filter names that sets a row's boost. A full page of 257 distinct aliases or a
 larger combined filter returns 422 `VECTOR_INPUT_TOO_LARGE`; aliases are never
 truncated. Entity-summary seeds use the ordered distinct union of that filter,
 query handles and query tokens found in the summary vocabulary. The 257th distinct
@@ -271,6 +273,11 @@ A request that combines the field with `as_of`, `known_as_of`, `recent_first`,
 depends on the filter checks that list. `loom memory-search --reviewed-only` sends
 `bodies: "full"` with the field, checks that list, prints no hit and exits 1 when the
 field is in it.
+
+`search.query` and `context.pack` take the field too: each runs this search with it and
+names the sections it did not search or left out
+([`loom_search`](../unified-search.md#reviewed-rows-only),
+[`context.pack`](../unified-search.md#a-pack-of-reviewed-rows-only)).
 
 ### Kinds
 
@@ -522,7 +529,7 @@ When the retrieved memories hold a definition whose name another definition of t
 namespace also holds, the answering model is told to state each definition it is given
 and to prefer none. It is given the other definitions the hit's
 `use_guidance.definition_dispute` lists (at most three, each cut at 600 characters), each
-under its own key, marked as disputed, as an alternative for another team or product, or
+under its own key, marked as disputed, as an alternative for another team, product or period, or
 as applying too, is told when that list is incomplete, and is told that a later date does
 not make one definition replace another. The same holds for a `conflicted` definition
 and for one that could not be compared, which includes every definition a token narrowed

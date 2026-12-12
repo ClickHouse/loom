@@ -28,7 +28,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mappin
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Literal
+from typing import Any
 from uuid import UUID
 
 from server.core import cell as cell_state
@@ -56,11 +56,8 @@ _PLACE_LOCK = 0x6C726F70  # "lrop"
 # `_PLACE_LOCK`, `_DIRECTORY_LOCK` and any cell row's lock.
 _NAME_LOCK = 0x6C726F6E  # "lron"
 
-# The org states and origins this build writes. Only `active`: the release before this one
-# has no gate, so a state it would serve wrongly waits for a later release
-# (docs/architecture/rolling-upgrades.md, rule 3).
-OrgState = Literal["active"]
-ACTIVE: OrgState = "active"
+ACTIVE: org_names.OrgState = "active"
+SUSPENDED: org_names.OrgState = "suspended"
 
 _pool: Any = None
 _opening = asyncio.Lock()

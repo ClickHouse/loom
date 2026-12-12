@@ -163,9 +163,7 @@ describe("Inspector lists", () => {
     }));
     const view = mount({ selection: { kind: "edge", parent: "logical", child: "mergetree" } });
     // Both directions: 24 rows.
-    await waitFor(() => expect(screen.getByRole("button", { name: "Show all 24" })).toBeInTheDocument(), {
-      timeout: 2000,
-    });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Show all 24" })).toBeInTheDocument());
     const list = () => screen.getAllByRole("listitem").filter((li) => li.textContent?.includes("mentions"));
     expect(list()).toHaveLength(20);
     await userEvent.click(screen.getByRole("button", { name: "Show all 24" }));
@@ -174,7 +172,7 @@ describe("Inspector lists", () => {
     await waitFor(() => expect(list()[20].contains(document.activeElement)).toBe(true));
     // Another edge starts capped again.
     view.rerender(inspector({ selection: { kind: "edge", parent: "logical", child: "keeper" } }));
-    await waitFor(() => expect(screen.getByText(/keeper-0/)).toBeInTheDocument(), { timeout: 2000 });
+    await waitFor(() => expect(screen.getByText(/keeper-0/)).toBeInTheDocument());
     expect(list()).toHaveLength(20);
     expect(screen.getByRole("button", { name: "Show all 24" })).toBeInTheDocument();
     expect(error.mock.calls.filter((c) => String(c[0]).includes("same key"))).toEqual([]);
@@ -183,10 +181,66 @@ describe("Inspector lists", () => {
   });
 });
 
+// A source row of a deleted memory is named in words: the struck key alone reads the same
+// for a superseded row.
+describe("Inspector sources", () => {
+  const fact = (sources: { memory_key: string; status: string }[], stale: boolean) => ({
+    subject: "mergetree",
+    relation: "uses",
+    object: "keeper",
+    co_occur: 1,
+    provenance: "",
+    last_seen: "",
+    stale,
+    source_keys: sources.map((s) => s.memory_key),
+    sources,
+  });
+  const serve = (rows: unknown[]) =>
+    vi.mocked(listFacts).mockImplementation(async () => ({ rows, truncated: false }) as never);
+
+  it("labels a deleted source beside its key, and no other source", async () => {
+    serve([
+      fact(
+        [
+          { memory_key: "notes/gone", status: "deleted" },
+          { memory_key: "notes/kept", status: "active" },
+        ],
+        false,
+      ),
+    ]);
+    const { container } = mount();
+    const gone = await screen.findByRole("button", { name: "Open notes/gone (deleted)" });
+    expect(gone.nextElementSibling).toHaveTextContent(/^deleted$/);
+    expect(screen.getByRole("button", { name: "Open notes/kept (active)" }).nextElementSibling).toBeNull();
+    expect(screen.getAllByText("deleted")).toHaveLength(1);
+    expect(await axeViolations(container)).toEqual([]);
+    vi.mocked(listFacts).mockImplementation(async () => facts as never);
+  });
+
+  it("counts the deleted sources of a stale fact, and says nothing of them when there are none", async () => {
+    serve([
+      fact(
+        [
+          { memory_key: "notes/gone", status: "deleted" },
+          { memory_key: "notes/old", status: "superseded" },
+        ],
+        true,
+      ),
+    ]);
+    const view = mount();
+    expect(await screen.findByText(/stale — 2 source rows, none active · 1 deleted/)).toBeInTheDocument();
+    serve([fact([{ memory_key: "notes/old", status: "superseded" }], true)]);
+    view.rerender(inspector({ selection: { kind: "node", entity: "keeper" } }));
+    const line = await screen.findByText(/stale — 1 source row, none active/);
+    expect(line).not.toHaveTextContent("deleted");
+    vi.mocked(listFacts).mockImplementation(async () => facts as never);
+  });
+});
+
 describe("Inspector hints", () => {
   it("says how each typed fact was found, in the words its badge uses", async () => {
     mount();
-    const about = await screen.findByRole("button", { name: "About Typed facts" }, { timeout: 2000 });
+    const about = await screen.findByRole("button", { name: "About Typed facts" });
     act(() => about.focus());
     expect(await screen.findByRole("tooltip")).toHaveTextContent(
       "with how each was found (extracted, inferred or from a facet), when it was last seen and the source rows behind it.",
@@ -199,12 +253,12 @@ describe("Inspector failed reads", () => {
     vi.mocked(listFacts).mockRejectedValueOnce(new Error("down"));
     vi.mocked(searchMemory).mockRejectedValueOnce(new Error("down"));
     mount();
-    expect(await screen.findByText("Couldn't load the facts", {}, { timeout: 2000 })).toBeInTheDocument();
+    expect(await screen.findByText("Couldn't load the facts")).toBeInTheDocument();
     expect(screen.getByText("Couldn't load the memories")).toBeInTheDocument();
     expect(screen.queryByText(/No typed fact names this entity/)).toBeNull();
     const before = vi.mocked(listFacts).mock.calls.length;
     screen.getAllByRole("button", { name: "Retry" })[0].click();
-    await waitFor(() => expect(vi.mocked(listFacts).mock.calls.length).toBeGreaterThan(before), { timeout: 2000 });
+    await waitFor(() => expect(vi.mocked(listFacts).mock.calls.length).toBeGreaterThan(before));
     await waitFor(() => expect(screen.queryByText("Couldn't load the facts")).toBeNull());
   });
 
@@ -212,14 +266,14 @@ describe("Inspector failed reads", () => {
     const before = vi.mocked(listFacts).mock.calls.length;
     const view = mount();
     // This mount's own read, settled, before the switch.
-    await waitFor(() => expect(vi.mocked(listFacts).mock.calls.length).toBeGreaterThan(before), { timeout: 2000 });
+    await waitFor(() => expect(vi.mocked(listFacts).mock.calls.length).toBeGreaterThan(before));
     expect(vi.mocked(listFacts).mock.calls.at(-1)?.[0]).toMatchObject({ namespace: "bench" });
     expect(await screen.findByText(/No typed fact names this entity/)).toBeInTheDocument();
     const read = vi.mocked(listFacts).mock.calls.length;
     view.rerender(inspector({ identity: { ...identity, namespace: "other" } }));
     // The last namespace's answer goes; the panel reads the new one.
     await waitFor(() => expect(screen.queryByText(/No typed fact names this entity/)).toBeNull());
-    await waitFor(() => expect(vi.mocked(listFacts).mock.calls.length).toBeGreaterThan(read), { timeout: 2000 });
+    await waitFor(() => expect(vi.mocked(listFacts).mock.calls.length).toBeGreaterThan(read));
     expect(vi.mocked(listFacts).mock.calls.at(-1)?.[0]).toMatchObject({ namespace: "other" });
   });
 
@@ -232,16 +286,16 @@ describe("Inspector failed reads", () => {
     );
     const before = vi.mocked(listFacts).mock.calls.length;
     const view = mount();
-    await waitFor(() => expect(vi.mocked(listFacts).mock.calls.length).toBe(before + 1), { timeout: 2000 });
+    await waitFor(() => expect(vi.mocked(listFacts).mock.calls.length).toBe(before + 1));
     view.rerender(inspector({ model: { ...model, nodes: new Map(model.nodes) } }));
-    expect(await screen.findByText(/No typed fact names this entity/, {}, { timeout: 2000 })).toBeInTheDocument();
+    expect(await screen.findByText(/No typed fact names this entity/)).toBeInTheDocument();
     expect(screen.queryByText("Loading facts")).toBeNull();
   });
 
   it("keeps a failed read's error when an Expand or a re-walk hands it a new model for the same selection", async () => {
     vi.mocked(listFacts).mockRejectedValueOnce(new Error("down"));
     const view = mount();
-    expect(await screen.findByText("Couldn't load the facts", {}, { timeout: 2000 })).toBeInTheDocument();
+    expect(await screen.findByText("Couldn't load the facts")).toBeInTheDocument();
     view.rerender(inspector({ model: { ...model, nodes: new Map(model.nodes) } }));
     // Past the panel's 250 ms beat before a read, so a read it started would have begun.
     await new Promise((r) => setTimeout(r, 300));

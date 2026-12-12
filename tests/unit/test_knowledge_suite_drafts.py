@@ -630,6 +630,8 @@ def test_only_get_and_the_origin_read_of_a_publish_select_draft_text(
         "required": 0,
         "memory_keys": ["billing/refunds"],
         "memory_key_prefixes": [],
+        "source_uris": [],
+        "source_uri_prefixes": [],
         "case_kinds": ["expect"],
         "cases": domain.canonical([{**_case(), "withdrawn": "", "origin": []}]),
         "written_by": "human:lead@example.com",

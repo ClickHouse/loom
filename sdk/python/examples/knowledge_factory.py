@@ -1,20 +1,26 @@
 """Run the knowledge factory loop against a disposable Loom deployment with three tokens:
 a weekly report fails on an outdated definition, the reporter files a problem report
 against the revision it read, a writer records its investigation as a correction and
-closes it with a change plan that cites the source document, an administrator accepts
-the plan by its hash, which publishes the definition, and resolves the report with the
-published revision, and a fresh run is served the published definition and passes on
-other numbers.
+closes it with a change plan that cites the source document, the source document
+changes and the accept of that plan is refused as stale, the writer's next attempt cites
+the changed document, an administrator accepts that plan by its hash, which publishes
+the definition once, and resolves the report with the published revision, and a fresh
+run is served the published definition and passes on other numbers.
 
     python knowledge_factory.py run --result kf-result.json
     python knowledge_factory.py cleanup --result kf-result.json --accept-org-cache-loss
 
 `run --case NAME` runs another case than this loop: `run --help` lists each case with
-its stages, and docs/guides/knowledge-factory-cases.md describes them.
+its stages, and docs/guides/knowledge-factory-cases.md describes them. `run --transport
+mcp` also repeats the fresh run over MCP, by operation name, with the reporter's token,
+and in the case `dispute` reads the dispute and searches the name over MCP. `run --stage
+NAME` adds an opt-in stage of the case after its own stages, and may be repeated.
 
 The reporter, the curator, the reviewer and the grader are scripted and no call is
 answered by a model: a pass shows that Loom keeps its contract, not that an agent reasons
-well. The inputs, the result document and the limits are in
+well. A pass of this loop reads `qualified: true`: an approval did not outlive the
+evidence it named, and a second accept of the applied plan published nothing. The
+inputs, the result document and the limits are in
 docs/guides/knowledge-factory-workflow.md. Exit codes: 0 passed, 1 failed, 3 the
 operator's setup is not ready, 4 the deployment lacks an op or a request field.
 """
@@ -44,13 +50,17 @@ MODE = "deterministic"
 REVIEWER, CURATOR, REPORTER = "reviewer", "curator", "reporter"
 ROLES = (REVIEWER, CURATOR, REPORTER)
 AGENTS = {role: f"kf-{role}" for role in ROLES}
-# One attempt per call: a write that is not idempotent is never resent.
+# One attempt per call: a call that reached its handler is never resent, so a write that
+# is not idempotent is stored once. A call answered 429 is the one the SDK sends again
+# (`pacing`): the rate limiter, or a server process at one of its in-flight limits,
+# answers before the handler runs, so nothing was written, and the SDK waits the time
+# the refusal names, inside its bound for one call.
 OPTIONS: dict[str, Any] = {
     "auto_run": False,
     "mentor_brief": False,
     "coalesce_sets": False,
     "retry": {"max_attempts": 1},
-    "pacing": False,
+    "pacing": True,
 }
 FIXTURE = Path(__file__).resolve().parent / "knowledge_factory_fixture"
 FIXTURE_FILES = (
@@ -69,6 +79,7 @@ PERSONAL_KEY = "preference/percent-format"
 NOTE_KEY = "note/column-names"
 REVIEWER_NOTE_KEY = "note/reporting-week"
 SOURCE_URI = "urn:loom:example:kf:data-dictionary"
+SOURCE_TITLE = "Data dictionary"
 QUESTION = "What is an active account?"
 GOAL = "Prepare the weekly account report"
 # What the reporter saw, in run 1's reflection and in its report: not the fix, so no
@@ -149,6 +160,7 @@ NEEDS: dict[str, list[str]] = {
     "memory.promote": ["memory_key", "approved_sha256", "rationale"],
     "memory.definitions.list": [],
     "memory.lineage": ["memory_key", "scope"],
+    "memory.history": ["memory_key"],
     "knowledge.upsert": ["source_uri", "title", "content"],
     "knowledge.get": ["source_uri"],
     "knowledge.reports.submit": [
@@ -212,23 +224,70 @@ STAGES = (
     "run_2",
     "evidence",
 )
+# The transports `run --transport` takes. Every case runs over HTTP; with `mcp` the
+# default loop also runs the stage of the file beside the entry that holds the MCP
+# client, after `evidence`: the fresh run repeated over MCP. The case `dispute` also
+# reads its dispute and searches its name over MCP in three of its stages.
+HTTP, MCP = "http", "mcp"
+TRANSPORTS = (HTTP, MCP)
+MCP_MODULE, MCP_STAGE = "knowledge_factory_mcp.py", "mcp_run"
+# The stages whose calls with the reporter's token the result's `reach` lists for HTTP:
+# the fresh run of the default loop, and the three stages of the case `dispute`.
+REACH_STAGES = ("run_2", "dispute", "resolution", "reopen")
 
 
 @dataclass(frozen=True)
 class Case:
     """One case `run --case` takes: what it does in one line, its stages in run order,
-    the file beside the entry that holds its stages, '' when the entry does, and the
-    flags `run` takes with this case alone, each with its line of help."""
+    the file beside the entry that holds its stages, '' when the entry does, the flags
+    `run` takes with this case alone, each with its line of help, and the stages
+    `run --stage` adds to it, in run order: each with the name the flag takes, its line
+    of help and the file beside the entry that holds it."""
 
     line: str
     stages: tuple[str, ...]
     module: str = ""
     flags: tuple[tuple[str, str], ...] = ()
+    opt_in: tuple[tuple[str, str, str], ...] = ()
 
 
 DEFAULT_CASE = "correction"
 CASES: dict[str, Case] = {
-    DEFAULT_CASE: Case("a correction through report, review and publication", STAGES),
+    DEFAULT_CASE: Case(
+        "a correction through report, review and publication",
+        STAGES,
+        opt_in=(
+            (
+                "use-guidance",
+                "check the use guidance on what a search serves, and show a person's review"
+                " changing a note's step",
+                "knowledge_factory_stage_use_guidance.py",
+            ),
+            (
+                "stewardship",
+                "assign a steward to the corrected definition and record a dated review"
+                " of its text",
+                "knowledge_factory_stage_stewardship.py",
+            ),
+            (
+                "skill",
+                "publish a skill revision and read the receipt of a session that fetched it",
+                "knowledge_factory_stage_skill.py",
+            ),
+            (
+                "required-suite",
+                "show a required suite holding a proposal's acceptance until its exact text"
+                " has passing results",
+                "knowledge_factory_stage_required_suite.py",
+            ),
+            # The last: it leaves the policy on, so no stage writes after it.
+            (
+                "review-policy",
+                "turn the review policy on and show the server holding a service account's writes",
+                "knowledge_factory_stage_review_policy.py",
+            ),
+        ),
+    ),
     "two-source": Case(
         "a report that needs two collections, with a third outside the reply's audience",
         ("preflight", "setup", "report_run", "wider_reply"),
@@ -240,9 +299,33 @@ CASES: dict[str, Case] = {
             ),
         ),
     ),
+    "dispute": Case(
+        "two definitions of one name that disagree, an allow of both and an edit after it",
+        ("preflight", "setup", "dispute", "resolution", "reopen"),
+        "knowledge_factory_dispute.py",
+    ),
 }
 LOOP = f"--case {DEFAULT_CASE}"
 TWO_SOURCE = "--case two-source"
+DISPUTE = "--case dispute"
+OVER_MCP = f"--transport {MCP}"
+
+
+def opt_in_of(case: str, typed: list[str]) -> list[str]:
+    """The opt-in stages of `case` among the names `typed`, each once, in the order the
+    registry holds them: the order of the flags never changes the run order."""
+    return [name for name, _, _ in CASES[case].opt_in if name in typed]
+
+
+def stages_of(case: str, transport: str, selected: list[str] | None = None) -> tuple[str, ...]:
+    """The stages of a run of `case` in run order: the case's own, for the default loop
+    over MCP the repeat of the fresh run after them, and then the `selected` opt-in
+    stages. Every opt-in stage runs after the case's last stage, so the case's own
+    stages read the same in every selection."""
+    stages = CASES[case].stages
+    if (case, transport) == (DEFAULT_CASE, MCP):
+        stages = (*stages, MCP_STAGE)
+    return (*stages, *(selected or ()))
 
 
 def _entry(kind: str, by: str = "", gates: bool = True, needs: str = "") -> dict[str, Any]:
@@ -256,8 +339,11 @@ def _entry(kind: str, by: str = "", gates: bool = True, needs: str = "") -> dict
 # names, and otherwise names that flag, or the word for what is not built. An entry
 # gains a flag in the change that adds its calls and checks. Only entries of the
 # default loop gate. The investigation is a recorded correction that its stopped host
-# opens again, so `curation_pass` and `interrupted_pass_retry` are the loop's; the
-# loop sends no source edit before the accept and no second accept.
+# opens again, so `curation_pass` and `interrupted_pass_retry` are the loop's. The loop
+# edits the source document before an accept and accepts the applied plan a second
+# time, so `stale_source_refusal` and `duplicate_publication_guard` are too. `mcp_path`,
+# `review_policy`, `skills`, `stewardship`, `required_suite` and `use_guidance` each name
+# a flag of the default loop that is no case's.
 COVERAGE: dict[str, dict[str, Any]] = {
     "run_1": _entry("stage", LOOP),
     "report": _entry("stage", LOOP),
@@ -271,33 +357,50 @@ COVERAGE: dict[str, dict[str, Any]] = {
     "revision_receipts": _entry("criterion", LOOP),
     "repeated_report": _entry("criterion", LOOP),
     "interrupted_pass_retry": _entry("criterion", LOOP),
-    "stale_source_refusal": _entry("criterion", needs="source_edit_before_accept"),
-    "duplicate_publication_guard": _entry("criterion", needs="second_accept"),
+    "stale_source_refusal": _entry("criterion", LOOP),
+    "duplicate_publication_guard": _entry("criterion", LOOP),
     "real_agent_run": _entry("criterion", gates=False, needs="agent_runner"),
-    "mcp_path": _entry("criterion", gates=False, needs="mcp_client"),
+    "mcp_path": _entry("criterion", OVER_MCP, gates=False),
     "two_source_report": _entry("criterion", TWO_SOURCE, gates=False),
-    "skills": _entry("extension", gates=False, needs="skill_stage"),
-    "stewardship": _entry("extension", gates=False, needs="stewardship_stage"),
+    "review_policy": _entry("criterion", "--stage review-policy", gates=False),
+    "skills": _entry("extension", "--stage skill", gates=False),
+    "stewardship": _entry("extension", "--stage stewardship", gates=False),
     "source_schema_check": _entry("extension", gates=False, needs="registered_database_source"),
-    "required_suite": _entry("extension", gates=False, needs="required_suite_stage"),
+    "required_suite": _entry("extension", "--stage required-suite", gates=False),
     "audience": _entry("extension", TWO_SOURCE, gates=False),
-    "disputes": _entry("extension", gates=False, needs="dispute_case"),
-    "use_guidance": _entry("extension", gates=False, needs="use_guidance_stage"),
+    "disputes": _entry("extension", DISPUTE, gates=False),
+    "use_guidance": _entry("extension", "--stage use-guidance", gates=False),
 }
 
 
-def coverage(case: str, stages: list[str]) -> dict[str, dict[str, Any]]:
-    """The result's `coverage` for a run of `case` with the opt-in `stages`: an entry
-    reads exercised when the selection includes its flag, and otherwise carries
-    `needs`, its flag or the word for what is not built."""
+def coverage(case: str, stages: list[str], transport: str = HTTP) -> dict[str, dict[str, Any]]:
+    """The result's `coverage` for a run of `case` with the opt-in `stages` over
+    `transport`: an entry reads exercised when the selection includes its flag, and
+    otherwise carries `needs`, its flag or the word for what is not built. A flag that
+    is no case's is a flag of the default loop: in a run of another case it selects
+    nothing, and its entry needs the loop."""
     selection = {f"--case {case}", *(f"--stage {name}" for name in stages)}
+    if case == DEFAULT_CASE:
+        selection.add(f"--transport {transport}")
     out: dict[str, dict[str, Any]] = {}
     for name, entry in COVERAGE.items():
-        exercised = entry.get("by") in selection
+        by = entry.get("by", "")
+        exercised = by in selection
         out[name] = {"kind": entry["kind"], "exercised": exercised}
         out[name]["gates_qualified"] = entry["gates_qualified"]
         if not exercised:
-            out[name]["needs"] = entry.get("by") or entry["needs"]
+            of_the_loop = by and not by.startswith("--case ") and case != DEFAULT_CASE
+            out[name]["needs"] = LOOP if of_the_loop else by or entry["needs"]
+    return out
+
+
+def merged(*needs: dict[str, list[str]]) -> dict[str, list[str]]:
+    """The ops of several lists of needs, each with every field one of them names."""
+    out: dict[str, list[str]] = {}
+    for found in needs:
+        for op, fields in found.items():
+            held = out.setdefault(op, [])
+            held += [name for name in fields if name not in held]
     return out
 
 
@@ -380,21 +483,25 @@ def classify(status: int, detail: dict[str, Any]) -> str:
 class Held:
     """What a later stage needs from an earlier one."""
 
-    # Setup: the hash and the promotion of revision 1, and the source document.
+    # Setup: the hash and the promotion of revision 1.
     first_sha256: str = ""
     first_event: str = ""
+    # Setup, then review: the id of the source document, which its edit replaces.
     doc_id: Any = None
     # Setup, then publication: the version of the shared copy the last promotion wrote.
     copy: str = ""
-    # Report: its id, and what the reviewer hands the curator: the target and the id.
+    # Report: its id, the request it was filed with, and what the reviewer hands the
+    # curator: the target and the id.
     report_id: str = ""
+    filing: dict[str, Any] = field(default_factory=dict)
     handoff: dict[str, Any] = field(default_factory=dict)
-    # Investigation: the definition's list entry before the correction, the revision of
-    # the document the curator read, the correction's inputs and the row its plan revises.
+    # Investigation: the definition's list entry before the correction, the correction's
+    # inputs and the row its plan revises.
     listed_before: dict[str, Any] = field(default_factory=dict)
-    document_revision: Any = None
     inputs: list[str] = field(default_factory=list)
     target: dict[str, Any] = field(default_factory=dict)
+    # Investigation, then review: the revision of the document the curator last read.
+    document_revision: Any = None
     # Investigation, then review and publication: each attempt of the correction in
     # order, with its id and its plan's hash and state as last read.
     attempts: list[dict[str, str]] = field(default_factory=list)
@@ -477,11 +584,12 @@ def weekly_report(
     return {"status": "produced", "report": report}
 
 
-def governed_definition(found: dict[str, Any]) -> dict[str, Any] | None:
-    """The definition a search served, taken only from a first result marked governed."""
+def governed_definition(found: dict[str, Any], key: str = DEFINITION_KEY) -> dict[str, Any] | None:
+    """The definition `key` a search served, taken only from a first result marked
+    governed."""
     results = found.get("results") or []
     first = results[0] if results else {}
-    if first.get("governed") is not True or first.get("memory_key") != DEFINITION_KEY:
+    if first.get("governed") is not True or first.get("memory_key") != key:
         return None
     try:
         value = json.loads(first.get("content_excerpt") or "")
@@ -553,15 +661,15 @@ def served_revision(got: dict[str, Any], namespace: str, key: str) -> dict[str, 
     return "not_recorded"
 
 
-def copy_version(found: dict[str, Any], approved: dict[str, Any]) -> str:
-    """The version of the definition's hit in a search of the shared scope with the term
-    leg off, where the hit holds the approved text: a number in the answer, kept as
-    decimal text. The version is the hit's search document's, which a promotion writes
+def copy_version(found: dict[str, Any], approved: dict[str, Any], key: str = DEFINITION_KEY) -> str:
+    """The version of the hit of the definition `key` in a search of the shared scope
+    with the term leg off, where the hit holds the approved text: a number in the answer,
+    kept as decimal text. The version is the hit's search document's, which a promotion writes
     at the copy's version, and the text is the copy's. The two are read apart, so the
     approved text can come with the version of an earlier promotion's search document.
     Empty when no hit holds the approved text at a version."""
     for hit in found.get("results") or []:
-        if hit.get("memory_key") != DEFINITION_KEY or not hit.get("version"):
+        if hit.get("memory_key") != key or not hit.get("version"):
             continue
         try:
             value = json.loads(hit.get("content_excerpt") or "")
@@ -605,7 +713,8 @@ def new_result(args: argparse.Namespace, run_id: str) -> dict[str, Any]:
         "status": "running",
         "qualified": False if args.case == DEFAULT_CASE else None,
         "case": args.case,
-        "stages_selected": [],
+        "transport": args.transport,
+        "stages_selected": list(args.stage),
         "run": {
             "id": run_id,
             "marker": MARKER + run_id,
@@ -615,11 +724,16 @@ def new_result(args: argparse.Namespace, run_id: str) -> dict[str, Any]:
             "reporter_namespace": args.reporter_namespace,
             "subjects": {},
         },
-        "stages": [{"stage": name, "status": "not_run"} for name in CASES[args.case].stages],
+        "stages": [
+            {"stage": name, "status": "not_run"}
+            for name in stages_of(args.case, args.transport, args.stage)
+        ],
         "runs": {},
+        # What the reporter's token reached on each transport, written where a call is sent.
+        "reach": {"role": REPORTER},
         "links": [],
         "observations": {},
-        "coverage": coverage(args.case, []),
+        "coverage": coverage(args.case, args.stage, args.transport),
         "checks": [],
         "ids": {},
         "cleanup": "not_run",
@@ -723,11 +837,18 @@ async def collections(
 
 class Factory:
     """One run: the three clients, the result document and what a later stage needs
-    from an earlier one. A case's module takes what it needs from the run it is given:
-    it imports neither the entry nor another module."""
+    from an earlier one. A module beside the entry takes what it needs from the run it
+    is given, the loop's reporter, its reads of a served revision and its keys among
+    them: it imports neither the entry nor another module, and holds no second copy."""
 
     Stop = Stop
     Answer = Answer
+    weekly_report = staticmethod(weekly_report)
+    governed_definition = staticmethod(governed_definition)
+    served_revision = staticmethod(served_revision)
+    revision = staticmethod(revision)
+    DEFINITION_KEY, PROCEDURE_KEY, PERSONAL_KEY = DEFINITION_KEY, PROCEDURE_KEY, PERSONAL_KEY
+    QUESTION, GOAL, AGENTS = QUESTION, GOAL, AGENTS
 
     def __init__(
         self,
@@ -735,6 +856,8 @@ class Factory:
         fixture: dict[str, Any],
         misses: list[dict[str, str]],
         module: ModuleType | None = None,
+        mcp: ModuleType | None = None,
+        opt_in: dict[str, ModuleType] | None = None,
     ) -> None:
         self.args = args
         self.fixture = fixture
@@ -742,6 +865,19 @@ class Factory:
         # The module of a case whose stages are not the entry's, and what the run probes.
         self.module = module
         self.needs = NEEDS if module is None else {**SHARED_NEEDS, **module.NEEDS}
+        # The module that holds the MCP client, with `--transport mcp`. `mcp_session`
+        # opens a session of a role for a stage and is None over HTTP: a stage of
+        # another module that has an MCP half uses it and imports nothing. The MCP
+        # module's ops are probed only in a run that runs its stage.
+        self.mcp = mcp
+        self.mcp_session = self.open_session if mcp is not None else None
+        self.sessions = 0
+        if mcp is not None and MCP_STAGE in stages_of(args.case, args.transport):
+            self.needs = merged(self.needs, mcp.NEEDS)
+        # The module of each selected opt-in stage, by the stage's name: its ops are
+        # probed with the case's, and a stage that is not selected has no module here.
+        self.opt_in = opt_in or {}
+        self.needs = merged(self.needs, *(held.NEEDS for held in self.opt_in.values()))
         self.run_id = secrets.token_hex(4)
         self.result = new_result(args, self.run_id)
         self.team, self.own = args.team_namespace, args.reporter_namespace
@@ -793,7 +929,30 @@ class Factory:
         else:
             answer = Answer(got.data, got.status, request_id=got.request_id)
         self.entry().setdefault("request_ids", []).append(answer.request_id)
+        if role == REPORTER and self.stage in REACH_STAGES:
+            self.reached(HTTP, op, answer)
         return answer
+
+    def reached(self, transport: str, op: str, answer: Answer, tool: str = "") -> None:
+        """Record in the result's `reach` how one call with the reporter's token ended
+        on `transport`, through `tool` over MCP. An operation is listed once, in the
+        order of its first call, and reads answered while every call of it ended as an
+        answer: otherwise it keeps the code of the first call that did not."""
+        held = self.result["reach"].setdefault(transport, {"stage": self.stage, "operations": []})
+        entry = next((found for found in held["operations"] if found["op"] == op), None)
+        if entry is None:
+            entry = {"op": op, **({"tool": tool} if tool else {}), "answered": True}
+            held["operations"].append(entry)
+        if answer.status != 200 and entry["answered"]:
+            entry.update(answered=False, code=answer.code)
+
+    async def open_session(self, role: str, stage: str) -> Any:
+        """A new MCP session of `role` for `stage`, with a client of its own. Its id is
+        the run's, numbered by the sessions the run has opened, so no two share one."""
+        assert self.mcp is not None
+        self.sessions += 1
+        session_id = f"kf-{self.run_id}-{stage}-{self.sessions}"
+        return await self.mcp.open_session(self, role, session_id)
 
     def accepted(self, answer: Answer, what: str) -> dict[str, Any]:
         """The body of an answer that must be a success."""
@@ -867,9 +1026,9 @@ class Factory:
         """Every collection `role` lists, by name."""
         return await collections(lambda fields: self.call(role, "collection.list", **fields))
 
-    async def definition(self, role: str) -> dict[str, Any]:
-        """The namespace-wide definition row, as `role` reads it by key."""
-        return await self.call(role, "memory.get", agent="-", memory_key=DEFINITION_KEY)
+    async def definition(self, role: str, *, key: str = DEFINITION_KEY) -> dict[str, Any]:
+        """The namespace-wide definition row `key`, as `role` reads it."""
+        return await self.call(role, "memory.get", agent="-", memory_key=key)
 
     async def visible(
         self, role: str, what: str, done: Callable[[dict[str, Any]], bool], **fields: Any
@@ -881,22 +1040,25 @@ class Factory:
             raise Stop("failed", f"not_visible_in_time: {what} as the {role} reads it")
         return dict(row)
 
-    async def definition_until(self, role: str, sha256: str) -> dict[str, Any]:
-        """The definition row once `role` reads the text another token wrote."""
-        fields = {"agent": "-", "memory_key": DEFINITION_KEY}
+    async def definition_until(
+        self, role: str, sha256: str, *, key: str = DEFINITION_KEY
+    ) -> dict[str, Any]:
+        """The definition row `key` once `role` reads the text another token wrote."""
+        fields = {"agent": "-", "memory_key": key}
         return await self.visible(
             role, "the definition", lambda got: got.get("content_sha256") == sha256, **fields
         )
 
-    async def listed(self) -> dict[str, Any]:
-        """The definition's entry in the reviewer's definitions list: verdict and lapse."""
+    async def listed(self, *, key: str = DEFINITION_KEY) -> dict[str, Any]:
+        """The entry of the definition `key` in the reviewer's definitions list: verdict
+        and lapse."""
         got = await self.call(REVIEWER, "memory.definitions.list")
-        rows = [d for d in got.get("definitions") or [] if d.get("memory_key") == DEFINITION_KEY]
+        rows = [d for d in got.get("definitions") or [] if d.get("memory_key") == key]
         return dict(rows[0]) if rows else {}
 
-    async def lineage(self) -> dict[str, Any]:
+    async def lineage(self, *, key: str = DEFINITION_KEY) -> dict[str, Any]:
         return await self.call(
-            REVIEWER, "memory.lineage", agent="-", memory_key=DEFINITION_KEY, scope="shared"
+            REVIEWER, "memory.lineage", agent="-", memory_key=key, scope="shared"
         )
 
     async def search(self, query: str = QUESTION, label_run: str = "") -> Answer:
@@ -907,7 +1069,9 @@ class Factory:
         self.accepted(answer, "memory.search as reporter")
         return answer
 
-    async def shared_copy(self, approved: dict[str, Any]) -> dict[str, Any]:
+    async def shared_copy(
+        self, approved: dict[str, Any], *, key: str = DEFINITION_KEY, question: str = QUESTION
+    ) -> dict[str, Any]:
         """The shared copy the promotion of `approved` wrote, as the reviewer's search
         of the shared scope serves it: the row a governed hit is served from, at a
         version of its own. A promotion writes the copy and then its search document,
@@ -916,13 +1080,13 @@ class Factory:
         a later promotion always writes, and the run stops when the wait is spent."""
         earlier = self.held.copy
         got, _, seen = await self.until(
-            lambda: self.call(REVIEWER, "memory.search", query=QUESTION, **COPY),
-            lambda got: copy_version(got, approved) not in ("", earlier),
+            lambda: self.call(REVIEWER, "memory.search", query=question, **COPY),
+            lambda got: copy_version(got, approved, key) not in ("", earlier),
         )
         if not seen:
             raise Stop("failed", "not_visible_in_time: the shared copy as the reviewer reads it")
-        self.held.copy = copy_version(got, approved)
-        names = {"kind": "memory", "namespace": self.team, "key": DEFINITION_KEY}
+        self.held.copy = copy_version(got, approved, key)
+        names = {"kind": "memory", "namespace": self.team, "key": key}
         return {**names, "version": self.held.copy, "read": COPY_READ}
 
     async def audit_actor(self, event_type: str, request_id: str) -> Any:
@@ -941,7 +1105,9 @@ class Factory:
             return "not_recorded"
         return {"actor": row(got)["actor"], "held_by": "loom", "read": "audit.list"}
 
-    async def publish(self, sha256: str, rationale: str) -> tuple[str, str]:
+    async def publish(
+        self, sha256: str, rationale: str, *, key: str = DEFINITION_KEY
+    ) -> tuple[str, str]:
         """Approve the text with hash `sha256` in one `memory.promote`. The op is not
         idempotent, so a call that got no usable answer is never resent: the definitions
         list, the source row and the lineage, read until they show the promotion or the
@@ -951,7 +1117,7 @@ class Factory:
             REVIEWER,
             "memory.promote",
             agent="-",
-            memory_key=DEFINITION_KEY,
+            memory_key=key,
             approved_sha256=sha256,
             rationale=rationale,
         )
@@ -961,7 +1127,11 @@ class Factory:
             return str(done["promotion_event"]), answer.request_id
 
         async def read() -> tuple[dict[str, Any], ...]:
-            return await self.listed(), await self.definition(REVIEWER), await self.lineage()
+            return (
+                await self.listed(key=key),
+                await self.definition(REVIEWER, key=key),
+                await self.lineage(key=key),
+            )
 
         def published(got: tuple[dict[str, Any], ...]) -> bool:
             entry, row, lineage = got
@@ -1148,10 +1318,13 @@ class Factory:
 
     # ---- stage 1: setup --------------------------------------------------------------
 
-    async def register(self, role: str, namespace: str) -> Answer:
+    async def register(self, role: str, namespace: str, **more: Any) -> Answer:
+        """One registration of `namespace` with the run's marker, and `more` beside it.
+        A registration replaces the stored tags, so a stage that sets a field of the
+        namespace sends it through here: `cleanup` reads the marker from the tags."""
         about = {"owner_email": OWNER, "kind": "memory", "tags": [self.result["run"]["marker"]]}
         about["description"] = "Knowledge factory example run"
-        return await self.send(role, "namespace.register", namespace=namespace, **about)
+        return await self.send(role, "namespace.register", namespace=namespace, **about, **more)
 
     async def check_marker(self, role: str, namespace: str) -> None:
         """Record that `role` reads the namespace it registered with the run's marker."""
@@ -1211,7 +1384,7 @@ class Factory:
         verdict = entry.get("verdict")
         self.check("definition_revision_1_published", verdict == "governed", str(verdict))
         document = self.fixture["data-dictionary.md"]
-        source = {"source_uri": SOURCE_URI, "title": "Data dictionary", "content": document}
+        source = {"source_uri": SOURCE_URI, "title": SOURCE_TITLE, "content": document}
         published = await self.call(REVIEWER, "knowledge.upsert", **source)
         self.check("source_document_published", bool(published.get("doc_id")))
         added = await self.call(
@@ -1275,17 +1448,23 @@ class Factory:
         self.entry()["revision"] = await self.recorded(name, run_id)
 
     async def served(
-        self, name: str, run_id: str, approved: dict[str, Any]
+        self,
+        name: str,
+        run_id: str,
+        approved: dict[str, Any],
+        *,
+        key: str = DEFINITION_KEY,
+        question: str = QUESTION,
     ) -> tuple[dict[str, Any], dict[str, Any] | None]:
         """Search until the first result is the governed definition with the approved
         text: the promotion was another token's write. Returns what the read carried
         and the definition the reporter may use."""
         answer, waited, equal = await self.until(
-            lambda: self.search(label_run=run_id),
-            lambda answer: governed_definition(answer.data) == approved,
+            lambda: self.search(question, label_run=run_id),
+            lambda answer: governed_definition(answer.data, key) == approved,
         )
         got = answer.data
-        definition = governed_definition(got)
+        definition = governed_definition(got, key)
         served = {
             "governed": definition is not None,
             "term_leg": got.get("term_leg"),
@@ -1301,7 +1480,9 @@ class Factory:
         self.check(f"{name}_served_text_equals_approved", equal, other)
         return served, definition
 
-    async def recorded(self, name: str, run_id: str) -> dict[str, Any] | str:
+    async def recorded(
+        self, name: str, run_id: str, *, key: str = DEFINITION_KEY
+    ) -> dict[str, Any] | str:
         """The revision of the definition the closed run was served, as `run.reliance`
         lists it, with one line printed for each item of the report. The governed hit
         carries no revision: Loom keeps the one it served as a read receipt, written
@@ -1312,7 +1493,7 @@ class Factory:
         `not_recorded` when that is no version, and fails."""
 
         def named(got: dict[str, Any]) -> dict[str, Any] | str:
-            return served_revision(got, self.team, DEFINITION_KEY)
+            return served_revision(got, self.team, key)
 
         def copy_served(got: dict[str, Any]) -> bool:
             found = named(got)
@@ -1416,6 +1597,7 @@ class Factory:
             "problem": PROBLEM,
             "evidence": cited,
         }
+        self.held.filing = filing
         filed = await self.call(REPORTER, "knowledge.reports.submit", **filing)
         named = {"report_id": str(filed.get("report_id") or "")}
         opened = (filed.get("state"), filed.get("version")) == ("open", 1)
@@ -1574,6 +1756,7 @@ class Factory:
     async def review(self) -> None:
         await self.review_plan()
         await self.review_next_attempt()
+        await self.review_source_edit()
         await self.review_proposal()
         await self.review_note()
         await self.review_own_proposal()
@@ -1620,7 +1803,7 @@ class Factory:
         closes with the amended text. An accept names the plan it approved: the
         reviewer's accept of the rejected plan is refused with its state, and its
         accept of the new plan with the first plan's hash with the current hash."""
-        held, curation = self.held, self.fixture["curation.json"]
+        held = self.held
         first = held.attempts[0]
         cancelled = await self.call(
             CURATOR,
@@ -1632,18 +1815,11 @@ class Factory:
         held.attempts[0] = rejected
         named = rejected == {**first, "plan_state": "rejected"}
         self.check("first_plan_rejected_by_its_author", named, rejected["plan_state"])
-        opened = await self.call(CURATOR, "knowledge.corrections.open", inputs=held.inputs)
-        correction_id = str((opened.get("correction") or {}).get("correction_id") or "")
-        inspected = await self.inspected(correction_id)
-        closed = await self.planned(correction_id, curation["amended"])
-        waits, detail = awaits_review(closed)
-        second = attempt_of(closed)
-        held.attempts.append(second)
-        self.result["ids"]["correction_ids"].append(second["correction_id"])
-        new = opened.get("resumed") is False and second["plan_sha256"] != first["plan_sha256"]
-        amended = plan_item(closed).get("proposed") == curation["amended"]
+        _, _, made, detail = await self.amended_attempt()
+        second = held.attempts[-1]
+        other = second["plan_sha256"] != first["plan_sha256"]
         name = "next_attempt_awaits_review_with_the_amended_text"
-        self.check(name, new and inspected and waits and amended, detail)
+        self.check(name, made and other, detail)
         accept = {"correction_id": first["correction_id"], "approved_sha256": first["plan_sha256"]}
         stale = await self.send(REVIEWER, "knowledge.corrections.apply", **accept)
         refused = stale.status == 409 and stale.code == "PRECONDITION_FAILED"
@@ -1656,7 +1832,101 @@ class Factory:
         earlier = await self.send(REVIEWER, "knowledge.corrections.apply", **accept)
         name = "accept_with_the_first_hash_refused_with_the_current_hash"
         self.superseded(name, earlier, second["plan_sha256"])
+
+    async def amended_attempt(self) -> tuple[dict[str, Any], dict[str, Any], bool, str]:
+        """The curator's next attempt: the same inputs opened again, the stage that names
+        what it inspected, and a close with the amended text. Returns the correction as
+        the open and as the close answered it, whether the attempt is a new one whose
+        inputs Loom read and whose plan awaits review with that text, and what the plan
+        reads otherwise."""
+        held, amended = self.held, self.fixture["curation.json"]["amended"]
+        opened = await self.call(CURATOR, "knowledge.corrections.open", inputs=held.inputs)
+        correction = dict(opened.get("correction") or {})
+        correction_id = str(correction.get("correction_id") or "")
+        inspected = await self.inspected(correction_id)
+        closed = await self.planned(correction_id, amended)
+        waits, detail = awaits_review(closed)
+        attempt = attempt_of(closed)
+        held.attempts.append(attempt)
+        self.result["ids"]["correction_ids"].append(attempt["correction_id"])
+        new = opened.get("resumed") is False
+        text = plan_item(closed).get("proposed") == amended
+        return correction, closed, new and inspected and waits and text, detail
+
+    async def review_source_edit(self) -> None:
+        """An approval covers the evidence its plan named and nothing later. The
+        reviewer, who published the source document, publishes it again with one more
+        sentence, and the curator reads the revision the edit made. The reviewer's
+        accept of the plan that awaits review, which cites the revision before it, is
+        refused and stores the plan `stale`. A stale plan is final: the curator opens
+        the same inputs again and closes with the same text, cited at the new revision."""
+        held, curation = self.held, self.fixture["curation.json"]
+        document = self.fixture["data-dictionary.md"].rstrip("\n")
+        content = f"{document}\n\n{curation['source_addition']}\n"
+        source = {"source_uri": SOURCE_URI, "title": SOURCE_TITLE, "content": content}
+        edited = await self.call(REVIEWER, "knowledge.upsert", **source)
+        cited = held.document_revision
+        read, _, seen = await self.until(
+            lambda: self.call(CURATOR, "knowledge.get", source_uri=SOURCE_URI),
+            lambda got: is_found(got) and got.get("revision") != cited,
+        )
+        if not seen:
+            what = "the edited source document as the curator reads it"
+            raise Stop("failed", f"not_visible_in_time: {what}")
+        text = read.get("content") or ""
+        holds = curation["supporting_sentence"] in text and curation["source_addition"] in text
+        same = read.get("doc_id") == edited.get("doc_id")
+        self.check("source_document_edited", holds and same)
+        held.doc_id, held.document_revision = read.get("doc_id"), read.get("revision")
+        self.result["ids"]["doc_id"] = held.doc_id
+        await self.stale_accept()
+        opened, closed, made, detail = await self.amended_attempt()
+        kept = {found.get("kind"): found for found in opened.get("inputs") or []}
+        read_again = kept.get("document", {}).get("revision") == held.document_revision
+        citations = plan_item(closed).get("citations") or []
+        cites = [found.get("version") for found in citations] == [held.document_revision]
+        name = "next_attempt_cites_the_new_source_revision"
+        self.check(name, made and read_again and cites, detail)
         self.entry()["corrections"] = list(held.attempts)
+
+    async def stale_accept(self) -> None:
+        """The reviewer's accept of the plan whose cited revision the edit superseded,
+        with the plan's own hash. It must be refused, and the plan then reads `stale`
+        while the definition is as it was. An accept that got no usable answer is not
+        sent again: the plan's state, read until it is final or the wait is spent, says
+        whether the server refused it. A plan that was published stops the run."""
+        held = self.held
+        waiting = held.attempts[-1]
+        named = {"correction_id": waiting["correction_id"]}
+        answer = await self.send(
+            REVIEWER, "knowledge.corrections.apply", approved_sha256=waiting["plan_sha256"], **named
+        )
+
+        async def read() -> dict[str, Any]:
+            got = await self.call(REVIEWER, "knowledge.corrections.get", **named)
+            return dict(got.get("correction") or {})
+
+        correction: dict[str, Any] = {}
+        refused = answer.status == 409 and answer.code == "PRECONDITION_FAILED"
+        if answer.status != 200 and not answer.refused:
+            correction = await self.shown(
+                read, lambda got: got.get("plan_state") in ("stale", "applied")
+            )
+            refused = correction.get("plan_state") == "stale"
+        name = "accept_after_the_source_edit_refused"
+        if not self.check(name, refused, answer.text, answer.request_id):
+            detail = "the accept after the source edit was not refused"
+            raise Stop("failed", detail, answer.request_id)
+        correction = correction or await read()
+        stale = attempt_of(correction)
+        held.attempts[-1] = stale
+        row, entry = await self.definition(REVIEWER), await self.listed()
+        unchanged = row.get("content_sha256") == held.first_sha256 and entry == held.listed_before
+        name = "plan_reads_stale_and_the_definition_is_unchanged"
+        self.check(name, stale["plan_state"] == "stale" and unchanged, stale["plan_state"])
+        # The reason is the server's word for the item, kept as it reads: no check names it.
+        outcomes = [o for o in correction.get("outcomes") or [] if o.get("item") == PLAN_ITEM]
+        self.entry()["stale_reason"] = str(outcomes[0].get("reason") or "") if outcomes else ""
 
     async def proposal(self, key: str) -> dict[str, Any]:
         """The entry of `key` in the reviewer's list of proposals; empty when absent."""
@@ -1815,11 +2085,13 @@ class Factory:
 
     async def publication(self) -> None:
         """The reviewer reads the plan that awaits review, compares its item with the
-        text it accepts and accepts the hash of that read, once: the hash a refusal
-        carried is never sent back unseen. The accept publishes the definition as the
+        text it accepts and accepts the hash of that read: the hash a refusal carried
+        is never sent back unseen. The accept publishes the definition as the
         reviewer's own write, with the correction as its trace, and promotes it. The
-        reviewer then resolves the report with the revision it published. The last
-        read is of the shared copy the accept's promotion wrote."""
+        same accept sent a second time must publish nothing. The reviewer then
+        resolves the report with the revision it published, and the audit log, read
+        once it shows that resolution, holds one publication. The last read is of the
+        shared copy the accept's promotion wrote."""
         held = self.held
         amended = self.fixture["curation.json"]["amended"]
         correction_id = held.attempts[-1]["correction_id"]
@@ -1850,16 +2122,102 @@ class Factory:
         held.published = published
         self.entry().update(revision=published, correction=held.attempts[-1])
         self.result["ids"]["promotion_events"].append(held.event)
-        resolved = await self.call(
+        second = await self.second_accept(str(plan["plan_sha256"]), outcomes)
+        resolve = await self.send(
             REVIEWER,
             "knowledge.reports.update",
             report_id=held.report_id,
             action="resolve",
             resolution_revision=published["version"],
         )
+        resolved = self.accepted(resolve, "knowledge.reports.update as reviewer")
         closed = resolved.get("state") == "resolved"
         self.check("report_resolved_with_the_published_revision", closed)
+        await self.one_publication_audited(resolve.request_id, second)
         self.entry()["copy"] = await self.shared_copy(amended)
+
+    async def publication_reads(
+        self, version: str = ""
+    ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        """What the accept published, each as the reviewer reads it: the definition's
+        version and hash, the promotion its lineage names, the rows of its history and
+        the applied plan's outcomes; and the citations of the plan's item. With
+        `version`, the history is read until it lists that version: it may show a
+        write later than `memory.get` serves the row."""
+        names = ("version_text", "content_sha256")
+        fields = {"agent": "-", "memory_key": DEFINITION_KEY}
+
+        def rows(got: dict[str, Any]) -> list[dict[str, Any]]:
+            return [{name: found.get(name) for name in names} for found in got.get("rows") or []]
+
+        history = await self.shown(
+            lambda: self.call(REVIEWER, "memory.history", **fields),
+            lambda got: not version or version in [found["version_text"] for found in rows(got)],
+        )
+        row, lineage = await self.definition(REVIEWER), await self.lineage()
+        applied = {"correction_id": self.held.attempts[-1]["correction_id"]}
+        got = await self.call(REVIEWER, "knowledge.corrections.get", **applied)
+        correction = got.get("correction") or {}
+        read = {
+            "row": {name: row.get(name) for name in names},
+            "promotion_event": lineage.get("promotion_event"),
+            "history": rows(history),
+            "outcomes": correction.get("outcomes") or [],
+        }
+        return read, list(plan_item(correction).get("citations") or [])
+
+    async def second_accept(self, sha256: str, first: list[dict[str, Any]]) -> Answer:
+        """Accept the applied plan a second time with the same hash: the one publication
+        the example repeats on purpose. It must publish nothing: the call is refused with
+        the plan's state, or answers the outcomes of the first accept (`first`), and
+        the definition's row, its promotion, its history and the plan's outcomes read
+        after it as they did before. A second accept that got no usable answer is
+        settled by those reads and is not sent a third time."""
+        held = self.held
+        before, citations = await self.publication_reads(held.published["version"])
+        cited = [(found.get("version"), found.get("verdict")) for found in citations]
+        name = "published_plan_cites_the_updated_source"
+        self.check(name, cited == [(held.document_revision, "found")])
+        answer = await self.send(
+            REVIEWER,
+            "knowledge.corrections.apply",
+            correction_id=held.attempts[-1]["correction_id"],
+            approved_sha256=sha256,
+        )
+        if answer.refused:
+            stated = answer.status == 409 and answer.code == "PRECONDITION_FAILED"
+            stated = stated and answer.detail.get("plan_state") == "applied"
+            ended = {"state": "refused", "status": answer.status, "code": answer.code}
+        elif answer.status == 200:
+            stated = (answer.data.get("outcomes") or []) == first
+            ended = {"state": "answered_as_the_first" if stated else "answered_otherwise"}
+        else:
+            stated, ended = True, {"state": "no_usable_answer"}
+        after, _ = await self.publication_reads()
+        name = "second_accept_publishes_nothing"
+        self.check(name, stated and after == before, answer.text, answer.request_id)
+        self.entry()["second_accept"] = ended
+        return answer
+
+    async def one_publication_audited(self, resolved: str, second: Answer) -> None:
+        """The audit log holds one row for each accept the server answered with a
+        success, each naming the reviewer: the first accept's, and the second's only
+        where it answered the first's outcomes. The log is read once it shows the
+        report's resolution `resolved`, a write later than both accepts, so a row that
+        is absent is not a row that lags."""
+        shown = await self.audit_actor("knowledge.reports.update", resolved) != "not_recorded"
+        got = await self.call(REVIEWER, "audit.list", event_type="knowledge.corrections.apply")
+        rows = got.get("rows") or []
+        ids = [row.get("request_id") for row in rows]
+        needed = {self.held.accept_request_id}
+        # An accept with no usable answer may have been answered with a success.
+        possible = {second.request_id} if not second.refused else set()
+        if second.status == 200:
+            needed |= possible
+        once = len(ids) == len(set(ids)) and needed <= set(ids) <= needed | possible
+        named = {row.get("actor") for row in rows} <= {self.subjects[REVIEWER]}
+        name = "audit_log_holds_one_publication"
+        self.check(name, shown and once and named, f"{len(rows)} row(s)")
 
     async def published_row(self, outcome: dict[str, Any], trace: str) -> dict[str, Any]:
         """The checks of the row the accept published, each read until it shows the
@@ -1985,7 +2343,7 @@ class Factory:
     async def run(self) -> None:
         """Run the stages in order; a stage that fails stops the run."""
         try:
-            for name in CASES[self.args.case].stages:
+            for name in stages_of(self.args.case, self.args.transport, self.args.stage):
                 entry = self.entry(name)
                 self.stage = name
                 await self.run_stage(name, entry)
@@ -2002,12 +2360,15 @@ class Factory:
 
     async def run_stage(self, name: str, entry: dict[str, Any]) -> None:
         """Run the entry's own stage for `preflight` and for every stage of the default
-        case, and otherwise the coroutine of that name in the case's module."""
+        case, and otherwise the coroutine of that name in the case's module, in the MCP
+        module for its stage, or in the module of an opt-in stage, where a dash of the
+        flag's spelling is an underscore."""
+        holder = self.opt_in.get(name) or (self.mcp if name == MCP_STAGE else self.module)
         try:
-            if self.module is None or name == STAGES[0]:
+            if holder is None or name == STAGES[0]:
                 await getattr(self, name)()
             else:
-                await getattr(self.module, name)(self)
+                await getattr(holder, name.replace("-", "_"))(self)
         except Stop as stop:
             entry.update(status=stop.status, detail=stop.detail)
             if stop.request_id:
@@ -2051,7 +2412,12 @@ async def run(args: argparse.Namespace) -> int:
         if refused:
             say(f"{Path(__file__).name} run: error: {refused}")
             return 2
-    factory = Factory(args, fixture, misses, module)
+    # The MCP client is loaded once, before preflight, and only for a run over MCP.
+    mcp = sibling(MCP_MODULE) if args.transport == MCP else None
+    # An opt-in stage is loaded only when it is selected.
+    files = {name: file_name for name, _, file_name in CASES[args.case].opt_in}
+    opt_in = {name: sibling(files[name]) for name in args.stage}
+    factory = Factory(args, fixture, misses, module, mcp, opt_in)
     result = factory.result
     try:
         await factory.run()
@@ -2418,6 +2784,7 @@ def arguments(argv: list[str] | None = None) -> argparse.Namespace:
     runner.epilog = "cases:\n" + "\n".join(
         f"  {name}: {case.line}\n    stages: {', '.join(case.stages)}"
         + "".join(f"\n    {flag} NAME: {text}" for flag, text in case.flags)
+        + "".join(f"\n    --stage {stage}: {text}" for stage, text, _ in case.opt_in)
         for name, case in CASES.items()
     )
     # No environment variable: a selection left in a shell would change a later run.
@@ -2427,6 +2794,15 @@ def arguments(argv: list[str] | None = None) -> argparse.Namespace:
         for flag, text in case.flags:
             note = f"with --case {name}: {text}"
             runner.add_argument(flag, default="", metavar="NAME", help=note)
+    # No environment variable either, and no `choices`: argparse would print the word.
+    over = (
+        f"{HTTP} unless given; {MCP} also repeats the fresh run of --case {DEFAULT_CASE} over"
+        f" MCP, and reads the dispute of {DISPUTE} over MCP"
+    )
+    runner.add_argument("--transport", default=HTTP, help=over)
+    # No environment variable and no `choices`, as for the case and the transport.
+    added = "an opt-in stage of the case, run after its own stages; may be repeated"
+    runner.add_argument("--stage", action="append", default=[], metavar="NAME", help=added)
     runner.add_argument("--org", default=os.environ.get("LOOM_ORG", ""), help="a disposable org")
     for name in ("team", "reporter"):
         variable = f"LOOM_{name.upper()}_NAMESPACE"
@@ -2449,10 +2825,21 @@ def arguments(argv: list[str] | None = None) -> argparse.Namespace:
     if args.command == "run" and args.case not in CASES:
         # The names are the registry's: the word typed may be a token.
         parser.error("argument --case: not a case; valid: " + ", ".join(CASES))
+    if args.command == "run" and args.transport not in TRANSPORTS:
+        parser.error("argument --transport: not a transport; valid: " + ", ".join(TRANSPORTS))
     for name, case in CASES.items() if args.command == "run" else ():
         for flag, _ in case.flags:
             if getattr(args, flag_name(flag)) and args.case != name:
                 parser.error(f"argument {flag}: taken only with --case {name}")
+    if args.command == "run":
+        selected = opt_in_of(args.case, args.stage)
+        if set(args.stage) - set(selected):
+            # The names are the registry's, as for a case: the word typed may be a token.
+            valid = ", ".join(name for name, _, _ in CASES[args.case].opt_in)
+            refused = f"not a stage of the case {args.case}; valid: {valid}"
+            none = f"the case {args.case} has no opt-in stage"
+            parser.error(f"argument --stage: {refused if valid else none}")
+        args.stage = selected
     return args
 
 

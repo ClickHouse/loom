@@ -29,7 +29,6 @@ vi.mock("../lib/sharedReads", async (importOriginal) => {
   return { ...actual, sharedMine: (...args: unknown[]) => sharedMine(...args) };
 });
 
-const WAIT = { timeout: 3000 };
 const FIRST = "This namespace";
 const SECOND = "This and the ones you took up";
 const TODAYS = { top_k: 50, explain: true, legs: ["memory"] };
@@ -75,11 +74,11 @@ const answer = (more: Record<string, unknown> = {}) => ({
 // Click UI's Select opens its options in a popover dialog, the last one open.
 async function options() {
   await userEvent.click(screen.getByLabelText("Recall scope"));
-  return (await screen.findAllByRole("dialog", undefined, WAIT)).at(-1) as HTMLElement;
+  return (await screen.findAllByRole("dialog")).at(-1) as HTMLElement;
 }
 
 async function pick(label: string) {
-  await userEvent.click(await within(await options()).findByText(label, undefined, WAIT));
+  await userEvent.click(await within(await options()).findByText(label));
 }
 
 function ask(text = "deploy") {
@@ -87,17 +86,17 @@ function ask(text = "deploy") {
 }
 
 async function scores() {
-  return screen.findByRole("table", { name: "Recall scores" }, WAIT);
+  return screen.findByRole("table", { name: "Recall scores" });
 }
 
 async function region() {
-  return screen.findByRole("region", { name: "From namespaces you took up" }, WAIT);
+  return screen.findByRole("region", { name: "From namespaces you took up" });
 }
 
-/** The arguments of a search call, without the abort signal. */
+/** The arguments of a search call, without the abort signal and the request id listener. */
 function sent(call: number) {
   const [identity, query, opts] = searchMemory.mock.calls[call];
-  const { signal: _signal, ...rest } = opts;
+  const { signal: _signal, onRequestId: _heard, ...rest } = opts;
   return { identity, query, opts: rest };
 }
 
@@ -145,9 +144,9 @@ describe("Recall Lab: the scope picker", () => {
     await scores();
     const keywordRead = listMemories.mock.calls[0];
     await pick(SECOND);
-    await waitFor(() => expect(searchMemory).toHaveBeenCalledTimes(2), WAIT);
+    await waitFor(() => expect(searchMemory).toHaveBeenCalledTimes(2));
     expect(sent(1)).toEqual({ ...sent(0), opts: { ...TODAYS, namespace_scope: "taken_up" } });
-    await waitFor(() => expect(listMemories).toHaveBeenCalledTimes(2), WAIT);
+    await waitFor(() => expect(listMemories).toHaveBeenCalledTimes(2));
     const { signal: _a, ...first } = keywordRead[2];
     const { signal: _b, ...second } = listMemories.mock.calls[1][2];
     expect([listMemories.mock.calls[1][0], listMemories.mock.calls[1][1], second]).toEqual([
@@ -225,11 +224,11 @@ describe("Recall Lab: the scope picker", () => {
   it("with no namespace taken up the value is disabled and says why", async () => {
     sharedMine.mockResolvedValue([mine("ns", { in_sessions: true }), mine("team", { in_sessions: false })]);
     const { container } = render(<RecallLab />);
-    const why = await screen.findByText("You have taken up no other namespace", undefined, WAIT);
+    const why = await screen.findByText("You have taken up no other namespace");
     expect(screen.getByLabelText("Recall scope")).toHaveAttribute("aria-describedby", why.id);
     expect(await axeViolations(container)).toEqual([]);
     expect(sharedMine).toHaveBeenCalledWith("dev");
-    const second = (await within(await options()).findByText(SECOND, undefined, WAIT)).closest("[data-disabled]");
+    const second = (await within(await options()).findByText(SECOND)).closest("[data-disabled]");
     expect(second).not.toBeNull();
     await userEvent.click(second as HTMLElement);
     expect(screen.getByLabelText("Recall scope")).toHaveTextContent(FIRST);
@@ -246,7 +245,7 @@ describe("Recall Lab: the scope picker", () => {
     await pick(SECOND);
     expect(screen.getByLabelText("Recall scope")).toHaveTextContent(SECOND);
     answerMine([mine("ns", { in_sessions: true }), mine("team", { in_sessions: false })]);
-    await waitFor(() => expect(screen.getByLabelText("Recall scope")).toHaveTextContent(FIRST), WAIT);
+    await waitFor(() => expect(screen.getByLabelText("Recall scope")).toHaveTextContent(FIRST));
     expect(screen.getByText("You have taken up no other namespace")).toBeInTheDocument();
   });
 
@@ -255,7 +254,7 @@ describe("Recall Lab: the scope picker", () => {
     sharedMine.mockResolvedValue([mine("ns"), mine("team", { in_sessions: null })]);
     searchMemory.mockResolvedValue(answer());
     const first = render(<RecallLab />);
-    await waitFor(() => expect(sharedMine).toHaveBeenCalled(), WAIT);
+    await waitFor(() => expect(sharedMine).toHaveBeenCalled());
     await pick(SECOND);
     expect(screen.getByLabelText("Recall scope")).toHaveTextContent(SECOND);
     expect(screen.queryByText("You have taken up no other namespace")).toBeNull();
@@ -263,7 +262,7 @@ describe("Recall Lab: the scope picker", () => {
 
     sharedMine.mockRejectedValue(new Error("list_mine failed"));
     render(<RecallLab />);
-    await waitFor(() => expect(sharedMine).toHaveBeenCalledTimes(2), WAIT);
+    await waitFor(() => expect(sharedMine).toHaveBeenCalledTimes(2));
     await pick(SECOND);
     expect(screen.getByLabelText("Recall scope")).toHaveTextContent(SECOND);
     expect(screen.queryByText("You have taken up no other namespace")).toBeNull();
@@ -441,11 +440,11 @@ describe("Recall Lab: the scope picker", () => {
     render(<RecallLab />);
     await pick(SECOND);
     ask();
-    const notice = await screen.findByText(/This server does not take that scope/, undefined, WAIT);
+    const notice = await screen.findByText(/This server does not take that scope/);
     expect(notice).toHaveTextContent("Input should be 'this' or 'all_mine'");
     expect(notice).toHaveTextContent("req-7");
     expect(screen.getByLabelText("Recall scope")).toHaveTextContent(FIRST);
-    await waitFor(() => expect(searchMemory).toHaveBeenCalledTimes(2), WAIT);
+    await waitFor(() => expect(searchMemory).toHaveBeenCalledTimes(2));
     expect(sent(0).opts).toEqual({ ...TODAYS, namespace_scope: "taken_up" });
     expect(sent(1).opts).toEqual(TODAYS);
     expect(within(await scores()).getByRole("button", { name: "deploy_note" })).toBeInTheDocument();
@@ -453,7 +452,7 @@ describe("Recall Lab: the scope picker", () => {
     expect(screen.queryByRole("region", { name: "From namespaces you took up" })).toBeNull();
     // The notice stays through a new query and leaves at the next change of the picker.
     ask("deploy lane");
-    await waitFor(() => expect(searchMemory).toHaveBeenCalledTimes(3), WAIT);
+    await waitFor(() => expect(searchMemory).toHaveBeenCalledTimes(3));
     expect(screen.getByText(/This server does not take that scope/)).toBeInTheDocument();
     await pick(SECOND);
     expect(screen.queryByText(/This server does not take that scope/)).toBeNull();
@@ -492,7 +491,7 @@ describe("Recall Lab: the scope picker", () => {
     render(<RecallLab />);
     await pick(SECOND);
     ask();
-    await waitFor(() => expect(searchMemory).toHaveBeenCalledTimes(1), WAIT);
+    await waitFor(() => expect(searchMemory).toHaveBeenCalledTimes(1));
     await pick(FIRST);
     expect(within(await scores()).getByRole("button", { name: "home_only" })).toBeInTheDocument();
     land(answer({ results: [hit("late_row")], taken_up_results: [theirs("deploy/day", "team", "ana@example.com")] }));
@@ -517,7 +516,7 @@ describe("Recall Lab: the scope picker", () => {
     useStore.setState({ identity: { org: "dev", namespace: "other", agent: "loom-ui" } });
     await waitFor(() => expect(screen.queryByRole("region", { name: "From namespaces you took up" })).toBeNull());
     expect(screen.getByLabelText("Recall scope")).toHaveTextContent(SECOND);
-    await waitFor(() => expect(searchMemory).toHaveBeenCalledTimes(2), WAIT);
+    await waitFor(() => expect(searchMemory).toHaveBeenCalledTimes(2));
     expect(sent(1).opts).toEqual({ ...TODAYS, namespace_scope: "taken_up" });
   });
 
@@ -526,12 +525,10 @@ describe("Recall Lab: the scope picker", () => {
     window.history.replaceState(null, "", "/recall?known_as_of=2030-01-01T09:00:00Z");
     render(<RecallLab />);
     expect(screen.getByText("A search at another time reads this namespace alone")).toBeInTheDocument();
-    expect(
-      (await within(await options()).findByText(SECOND, undefined, WAIT)).closest("[data-disabled]"),
-    ).not.toBeNull();
+    expect((await within(await options()).findByText(SECOND)).closest("[data-disabled]")).not.toBeNull();
     await userEvent.keyboard("{Escape}");
     ask();
-    await waitFor(() => expect(searchMemory).toHaveBeenCalled(), WAIT);
+    await waitFor(() => expect(searchMemory).toHaveBeenCalled());
     expect(sent(0).opts.namespace_scope).toBeUndefined();
   });
 });

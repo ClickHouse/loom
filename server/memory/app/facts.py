@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Collection, Mapping
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -29,13 +29,15 @@ from server.memory.api.models_facts import (
     _RelatedEntity,
     _TraversalNode,
 )
+from server.memory.domain.graph_quality import entity_spellings
+from server.memory.store import entity_type_rows, fact_relations
 from server.memory.store.fact_graph import (
     _HUB_DEGREE_SQL,
-    STRONGEST_PROVENANCE_SQL,
     _edge_set_sql,
+    _path_frontier_sql,
     _traverse_hop_sql,
 )
-from server.observability import degradations
+from server.observability import degradations, metrics
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -69,64 +71,74 @@ def _dated[T: BaseModel](out: T, input: Any) -> T:
 
 
 async def handle_facts_list(input: FactsListInput) -> FactsListOutput:
-    return _dated(await _facts_list(input), input)
+    """The relations of a namespace. A relation is listed only while a live row's
+    current value states it (`store.graph_support`), once the relink pass has gone past
+    the namespace; inside the replication window after the namespace's last graph write
+    the read is sequential, as a walk."""
+    out = await _reads_own_graph_writes(
+        "facts.list", input.org, input.namespace, lambda: _facts_list(input)
+    )
+    return _dated(out, input)
 
 
-async def _facts_list(input: FactsListInput) -> FactsListOutput:
-    ch = get_client()
-    where = [
-        "org = {org:String}",
-        "namespace = {ns:String}",
-    ]
-    params: dict[str, Any] = {
-        "org": input.org,
-        "ns": input.namespace,
-        "lim": input.limit + 1,
-    }
-    # `entity` is a convenience that ORs across subject + object.
-    # When set, it overrides subject/object so the caller can't
-    # accidentally write a contradictory filter set.
-    # A name with no canonical form is no node: nothing can match it.
-    if input.entity is not None:
-        if not (ent := _stored_spellings(input.entity)):
-            return FactsListOutput(rows=[])
-        where.append("(subject IN {ent:Array(String)} OR object IN {ent:Array(String)})")
-        params["ent"] = ent
-    else:
-        if input.subject is not None:
-            if not (subj := _stored_spellings(input.subject)):
-                return FactsListOutput(rows=[])
-            where.append("subject IN {subj:Array(String)}")
-            params["subj"] = subj
-        if input.object is not None:
-            if not (obj := _stored_spellings(input.object)):
-                return FactsListOutput(rows=[])
-            where.append("object IN {obj:Array(String)}")
-            params["obj"] = obj
-    if input.relation is not None:
-        where.append("relation = {rel:String}")
-        # Stored relations went through canonicalize_verb + canonical_relation
-        # at write time ("works_at" -> "work_at"); a read that only lowercases
-        # can NEVER match an inflected predicate. Reads and writes must share
-        # one predicate space, so apply the same normalization here.
-        params["rel"] = _query_relation(input.relation)
-    # min_co_occur compares against the read-time sum, so it must live
-    # in HAVING: in WHERE, ClickHouse resolves `co_occur` to the SELECT
-    # alias (an aggregate) and rejects the query with ILLEGAL_AGGREGATION.
-    # The HAVING must reference the alias, not repeat sum(co_occur) —
-    # alias substitution would nest the aggregate (also ILLEGAL_AGGREGATION).
-    having = ""
-    if input.min_co_occur > 1:
-        having = "HAVING co_occur >= {min_co:UInt32}"
-        params["min_co"] = int(input.min_co_occur)
-    if input.as_of is not None:
+async def _reads_own_graph_writes[T](
+    op: str, org: str, namespace: str, read: Callable[[], Awaitable[T]]
+) -> T:
+    """`read()` after the namespace's graph projections in flight, with sequential
+    consistency inside the replication window after its last graph write, as a walk
+    reads. A read never fails on the marks: unread, it reads at once."""
+    from server.core.ch import sequential_reads, sequential_reads_active
+    from server.memory.store import read_your_writes_enabled
+
+    settling = False
+    try:
+        wrote, started = await _after_own_projections(org, namespace)
+        window = timedelta(seconds=float(settings.ch_read_your_writes_window_s))
+        settling = wrote is not None and started - wrote < window
+    except Exception as e:  # noqa: BLE001 — a graph read never fails on the graph marks
+        degradations.partial(op, "graph_marks_unread", e)
+        log.warning("%s: graph marks unread (%s); reading now", op, e)
+    if settling and read_your_writes_enabled() and not sequential_reads_active():
+        with sequential_reads():
+            return await read()
+    return await read()
+
+
+def _list_filters(input: FactsListInput) -> tuple[list[str], dict[str, Any], str] | None:
+    """(the predicates over a relation's raw rows, their parameters, the test of its
+    summed rows) of a `facts.list`, or None when a name it filters by has no canonical
+    form: such a name is no node, and nothing can match it."""
+    where = ["org = {org:String}", "namespace = {ns:String}"]
+    params: dict[str, Any] = {"org": input.org, "ns": input.namespace, "lim": input.limit + 1}
+    # `entity` ORs across subject and object. When set, it overrides them, so the caller
+    # cannot write a contradictory filter set. A name matches every spelling a stored
+    # node can have for it (`entity_spellings`): "repos" finds "repo", "Tomas" a row an
+    # older version stored as "toma".
+    names = (
+        {"ent": input.entity}
+        if input.entity is not None
+        else {"subj": input.subject, "obj": input.object}
+    )
+    column = {"subj": "subject", "obj": "object"}
+    for name, raw in names.items():
+        if raw is None:
+            continue
+        if not (spellings := entity_spellings(raw)):
+            return None
+        params[name] = spellings
         where.append(
-            "(valid_from IS NULL OR valid_from <= {as_of:DateTime}) "
-            "AND (valid_to IS NULL OR valid_to >= {as_of:DateTime})"
+            "(subject IN {ent:Array(String)} OR object IN {ent:Array(String)})"
+            if name == "ent"
+            else f"{column[name]} IN {{{name}:Array(String)}}"
         )
+    if input.relation is not None:
+        # Stored relations went through canonicalize_verb and canonical_relation at
+        # write time ("works_at" -> "work_at"), so the read normalizes the same way.
+        where.append("relation = {rel:String}")
+        params["rel"] = _query_relation(input.relation)
+    where.append(fact_relations.interval_sql(past=input.as_of is not None))
+    if input.as_of is not None:
         params["as_of"] = input.as_of
-    else:
-        where.append("(valid_to IS NULL OR valid_to >= now())")
     if input.provenance:
         # An empty provenance reads as inferred.
         tiers: set[str] = set(input.provenance)
@@ -134,52 +146,69 @@ async def _facts_list(input: FactsListInput) -> FactsListOutput:
             tiers.add("")
         where.append("provenance IN {prov:Array(String)}")
         params["prov"] = sorted(tiers)
+    having = ""
+    if input.min_co_occur > 1:
+        having = "HAVING co_occur >= {min_co:UInt32}"
+        params["min_co"] = int(input.min_co_occur)
+    return where, params, having
 
-    order_clause = (
-        "ORDER BY co_occur DESC, last_seen DESC"
-        if input.sort_by == "co_occur"
-        else "ORDER BY last_seen DESC, co_occur DESC"
-    )
 
-    # entity_triples is plain MergeTree: every observation lands as its own row (co_occur=1
-    # per insert; the engine never collapses them), so the per-triple total is computed at
-    # read time via sum() + GROUP BY. The aggregation has to stay read-time: valid_from /
-    # valid_to vary per row, and the validity filter must apply to the raw rows before the sum.
-    sql = f"""
-        SELECT
-            subject, relation, object,
-            sum(co_occur) AS co_occur,
-            max(last_seen) AS last_seen,
-            -- The strongest tier behind the aggregated triple.
-            -- Not `AS provenance`: with the provenance filter in WHERE the
-            -- analyzer resolves the alias into the aggregate (code 184).
-            {STRONGEST_PROVENANCE_SQL} AS provenance_tier
-        FROM loom.entity_triples
-        WHERE {" AND ".join(where)}
-        GROUP BY subject, relation, object
-        {having}
-        {order_clause}
-        LIMIT {{lim:UInt32}}
-    """
-    rows = await ch.query_all(sql, params=params)
+async def _facts_list(input: FactsListInput) -> FactsListOutput:
+    filters = _list_filters(input)
+    if filters is None:
+        return FactsListOutput(rows=[])
+    where, params, having = filters
+    ch = get_client()
+    supported = await _needs_support(input.org, input.namespace)
+    cut_short = False
+    if supported:
+        named = (input.entity, input.subject, input.object, input.relation)
+        first, second = fact_relations.list_statements(
+            where,
+            having=having,
+            sort_by=input.sort_by,
+            past=input.as_of is not None,
+            named=any(name is not None for name in named),
+        )
+        rows = await _supported_rows(ch, "facts.list", first, second, params)
+        # A read of the whole namespace that is still short found fewer supported
+        # relations than a page among the candidates it may test: what it found is
+        # served as a truncated answer.
+        cut_short = any(r.get("short") for r in rows)
+        rows = [r for r in rows if r.get("ok", True)]
+    else:
+        sql = fact_relations.list_sql(where, having=having, sort_by=input.sort_by)
+        rows = await ch.query_all(sql, params=params)
     has_more = len(rows) > input.limit
     page = rows[: input.limit]
 
+    types = await _types_of(
+        ch, input, {str(r[side]) for r in page for side in ("subject", "object")}, op="facts.list"
+    )
     sources: dict[tuple[str, str, str], list[str]] = {}
     if (input.include_sources or input.include_source_status) and page:
-        sources = await _source_keys_for(ch, input, page)
+        # A relation read under the support test carries the keys of the rows behind
+        # it; one no row link is read for is listed by the keys that name it.
+        keyed = [r for r in page if not supported or r.get("facet_only")]
+        sources = await _source_keys_for(ch, input, keyed) if keyed else {}
+        for r in page:
+            if supported and not r.get("facet_only"):
+                sources[_triple_of(r)] = [str(k) for k in r.get("source_keys") or []]
     status_of: dict[str, str] = {}
     if input.include_source_status and sources:
         status_of = await _source_statuses_for(ch, input, sources)
 
     def _row(r: dict[str, Any]) -> FactRow:
-        key = (str(r["subject"]), str(r["relation"]), str(r["object"]))
+        key = _triple_of(r)
         keys = sources.get(key, [])
         refs = (
             [SourceRef(memory_key=k, status=status_of.get(k, "")) for k in keys]
             if input.include_source_status
             else []
         )
+        # A relation the support test served has a row behind it. Only one served on its
+        # interval alone can be open with no live row.
+        unbacked = not supported or bool(r.get("facet_only"))
         return FactRow(
             provenance=str(r.get("provenance_tier") or ""),
             subject=key[0],
@@ -187,35 +216,28 @@ async def _facts_list(input: FactsListInput) -> FactsListOutput:
             object=key[2],
             co_occur=int(r["co_occur"]),
             last_seen=r["last_seen"],
+            subject_type=types.get(key[0], ""),
+            object_type=types.get(key[2], ""),
             source_keys=keys if input.include_sources else [],
             sources=refs,
-            stale=triple_is_stale([ref.status for ref in refs]),
+            stale=unbacked and triple_is_stale([ref.status for ref in refs]),
         )
 
-    return FactsListOutput(rows=[_row(r) for r in page], truncated=has_more)
+    return FactsListOutput(rows=[_row(r) for r in page], truncated=has_more or cut_short)
+
+
+def _triple_of(r: Mapping[str, Any]) -> tuple[str, str, str]:
+    return (str(r["subject"]), str(r["relation"]), str(r["object"]))
 
 
 async def _source_keys_for(
     ch: Any, input: FactsListInput, page: list[dict[str, Any]]
 ) -> dict[tuple[str, str, str], list[str]]:
-    """Source-key fan-out: one query joining the page's triples to
-    `entity_triple_memories`, bounded to 10 keys per triple. Read without FINAL (GROUP BY
-    the plain table) this read's bytes fell 1.6-2.1x but wall rose 1-3 ms and the ten keys
-    served at the cap changed on 25/200 calls, so the streaming merge stays: wall time
-    matters more than bytes here."""
-    triple_tuples = [(str(r["subject"]), str(r["relation"]), str(r["object"])) for r in page]
+    """The keys that name each relation of `page`, at most `graph_support.SOURCE_KEYS` a
+    relation, in one read (`fact_relations.KEY_SOURCES_SQL`)."""
+    triple_tuples = [_triple_of(r) for r in page]
     src_rows = await ch.query_all(
-        """
-        SELECT subject, relation, object,
-               groupArray(10)(memory_key) AS source_keys
-        FROM loom.entity_triple_memories FINAL
-        WHERE org = {org:String}
-          AND namespace = {ns:String}
-          AND subject IN {subjects:Array(String)}
-          AND relation IN {relations:Array(String)}
-          AND object IN {objects:Array(String)}
-        GROUP BY subject, relation, object
-        """,
+        fact_relations.KEY_SOURCES_SQL,
         params={
             "org": input.org,
             "ns": input.namespace,
@@ -224,31 +246,20 @@ async def _source_keys_for(
             "objects": list({t[2] for t in triple_tuples}),
         },
     )
-    return {
-        (str(r["subject"]), str(r["relation"]), str(r["object"])): list(r.get("source_keys") or [])
-        for r in src_rows
-    }
+    return {_triple_of(r): list(r.get("source_keys") or []) for r in src_rows}
 
 
 async def _source_statuses_for(
     ch: Any, input: FactsListInput, sources: dict[tuple[str, str, str], list[str]]
 ) -> dict[str, str]:
-    """The rows behind the triples, by status. A triple `facts.list` returned is open; when
-    every row behind it is superseded the planes disagree (a shape that shows up as multi-hop
-    recall misses)."""
+    """The rows behind the relations, by status. A relation listed before the support
+    test applies to its namespace can be open while every row behind it is deleted or
+    superseded: its sources then say so, and the relation is `stale`."""
     all_keys = sorted({k for ks in sources.values() for k in ks})
     if not all_keys:
         return {}
     st_rows = await ch.query_all(
-        """
-        SELECT memory_key,
-               groupUniqArray(if(tombstoned_at IS NOT NULL, 'deleted', status)) AS statuses
-        FROM loom.memory_embeddings FINAL
-        WHERE org = {org:String}
-          AND namespace = {ns:String}
-          AND memory_key IN {keys:Array(String)}
-        GROUP BY memory_key
-        """,
+        fact_relations.SOURCE_STATUSES_SQL,
         params={"org": input.org, "ns": input.namespace, "keys": all_keys},
     )
     return {str(r["memory_key"]): source_status(list(r.get("statuses") or [])) for r in st_rows}
@@ -281,8 +292,13 @@ def triple_is_stale(statuses: list[str]) -> bool:
 
 async def handle_facts_related(input: FactsRelatedInput) -> FactsRelatedOutput:
     """Return the entities that co-occur with `input.entity` via any
-    relation, ranked by total co_occur (DESC)."""
-    return _dated(await _facts_related(input), input)
+    relation, ranked by total co_occur (DESC). Read as `facts.list` is: a relation
+    counts only while a live row's current value states it, and the read is sequential
+    inside the replication window after the namespace's last graph write."""
+    out = await _reads_own_graph_writes(
+        "facts.related", input.org, input.namespace, lambda: _facts_related(input)
+    )
+    return _dated(out, input)
 
 
 async def _facts_related(input: FactsRelatedInput) -> FactsRelatedOutput:
@@ -295,11 +311,10 @@ async def _facts_related(input: FactsRelatedInput) -> FactsRelatedOutput:
     "acme EMPLOYS alice" (alice is object).
     """
 
-    spellings = _stored_spellings(input.entity)
+    spellings = entity_spellings(input.entity)
     if not spellings:
         return FactsRelatedOutput(entity="", related=[])  # no canonical form, no node
     ch = get_client()
-    validity_predicate = ""
     params: dict[str, Any] = {
         "org": input.org,
         "ns": input.namespace,
@@ -307,45 +322,17 @@ async def _facts_related(input: FactsRelatedInput) -> FactsRelatedOutput:
         "lim": input.top_k * 2,  # widen so we can collapse role=both
     }
     if input.as_of is not None:
-        validity_predicate = """
-              AND (valid_from IS NULL OR valid_from <= {as_of:DateTime})
-              AND (valid_to IS NULL OR valid_to >= {as_of:DateTime})
-        """
         params["as_of"] = input.as_of
+    past = input.as_of is not None
+    if await _needs_support(input.org, input.namespace):
+        first, second = fact_relations.related_statements(past=past)
+        rows = await _supported_rows(ch, "facts.related", first, second, params)
     else:
-        validity_predicate = """
-              AND (valid_to IS NULL OR valid_to >= now())
-        """
-    rows = await ch.query_all(
-        f"""
-        SELECT neighbor, role, sum(co_occur) AS co_occur
-        FROM (
-            SELECT object AS neighbor, 'object' AS role, sum(co_occur) AS co_occur
-            FROM loom.entity_triples
-            WHERE org = {{org:String}}
-              AND namespace = {{ns:String}}
-              AND subject IN {{ent:Array(String)}}
-              {validity_predicate}
-            GROUP BY object
-            UNION ALL
-            SELECT subject AS neighbor, 'subject' AS role, sum(co_occur) AS co_occur
-            FROM loom.entity_triples
-            WHERE org = {{org:String}}
-              AND namespace = {{ns:String}}
-              AND object IN {{ent:Array(String)}}
-              {validity_predicate}
-            GROUP BY subject
-        )
-        WHERE neighbor NOT IN {{ent:Array(String)}}
-        GROUP BY neighbor, role
-        ORDER BY co_occur DESC
-        LIMIT {{lim:UInt32}}
-        """,
-        params=params,
-    )
+        rows = await ch.query_all(fact_relations.related_sql(past=past), params=params)
     # Collapse the two role rows per neighbor: if `alice→acme` AND
     # `acme→alice` both exist, role='both' on a single row with the
-    # summed co_occur.
+    # summed co_occur. The sums are ranked here, equal ones by name: the rows
+    # arrive in the order of their own sums, not of the neighbour's.
     by_neighbor: dict[str, dict[str, Any]] = {}
     for r in rows:
         n = str(r["neighbor"])
@@ -359,10 +346,61 @@ async def _facts_related(input: FactsRelatedInput) -> FactsRelatedOutput:
             _RelatedEntity(entity=n, co_occur=info["co_occur"], role=info["role"])
             for n, info in by_neighbor.items()
         ),
-        key=lambda x: -x.co_occur,
+        key=lambda x: (-x.co_occur, x.entity),
     )[: input.top_k]
 
-    return FactsRelatedOutput(entity=spellings[0], related=related)
+    # The type of the entity returned: another spelling can be another entity ("mar").
+    types = await _types_of(ch, input, spellings[:1], op="facts.related")
+    return FactsRelatedOutput(
+        entity=spellings[0], entity_type=types.get(spellings[0], ""), related=related
+    )
+
+
+async def _types_of(ch: Any, input: Any, entities: Collection[str], *, op: str) -> dict[str, str]:
+    """The type of each of `entities` that has one (`entity_type_rows.entity_types`); no
+    read when the namespace accepts no entity type, and none when a read fails."""
+    from server.identity.app.namespace_ontology import load_ontology
+
+    if not entities:
+        return {}
+    try:
+        ontology = await load_ontology(input.org, input.namespace)
+        if not any(e.kind == "entity_type" for e in ontology):
+            return {}
+        return await entity_type_rows.entity_types(
+            ch, org=input.org, namespace=input.namespace, entities=entities
+        )
+    except Exception as e:  # noqa: BLE001 — a type labels a fact; the read answers without it
+        degradations.partial(op, "entity_types_unread", e)
+        log.warning("%s: entity types unread (%s); answering without them", op, e)
+        return {}
+
+
+async def _needs_support(org: str, namespace: str) -> bool:
+    """Whether a graph read serves a pair or a relation only while a row stands behind
+    it (`store.graph_support`): once a sweep of the relink pass that keys the
+    namespace's links has gone past it. Before that the namespace reads every open
+    fact. Raises when the pass's cursor cannot be read: the read fails, as on any
+    failed statement."""
+    from server.memory.app import graph_support
+
+    return await graph_support.applies(org, namespace)
+
+
+async def _supported_rows(
+    ch: Any, op: str, windowed: str, whole: str, params: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """The rows of one hop, one path frontier, one page of relations or the neighbours
+    of one entity under the support test. `windowed` tests only the facts the read can
+    keep (`store.graph_support.window_sql`, `store.fact_relations.list_sql`,
+    `store.fact_relations.related_window_sql`) and is the answer unless a row is
+    `short`: supported facts may then lie past the window, and the read is made again by
+    `whole`. Those second reads are counted (`loom.memory.graph.support_rereads`)."""
+    rows: list[dict[str, Any]] = await ch.query_all(windowed, params=params)
+    if any(r.get("short") for r in rows):
+        metrics.record_graph_support_reread(op=op)
+        rows = await ch.query_all(whole, params=params)
+    return rows
 
 
 async def _after_own_projections(org: str, ns: str) -> tuple[datetime | None, datetime]:
@@ -470,16 +508,19 @@ async def handle_facts_traverse(input: FactsTraverseInput) -> FactsTraverseOutpu
 
 
 async def _handle_facts_traverse_uncached(input: FactsTraverseInput) -> FactsTraverseOutput:
-    """N-hop entity graph walk, one bounded ClickHouse query per hop.
+    """N-hop entity graph walk, one bounded ClickHouse query per hop; a hop under the
+    support test whose window cannot answer is read a second time (`_supported_rows`).
 
     The walk trims BEFORE it expands. Each hop sends the current frontier (at most
     `top_k_per_hop` entities per parent of the previous hop) as an IN list, aggregates the
     bidirectional edge set per (src, dst) pair, drops anything already visited, and keeps the
     top-K strongest pairs per parent with `LIMIT K BY src`. Only those K children become the
-    next frontier, so a hop-h frontier has at most K^h entities and the whole walk at most
-    `max_nodes` rows. A single WITH RECURSIVE CTE that expands every qualifying neighbour and
-    trims afterwards returns tens of thousands of nodes for a two-hop walk from a hub, and
-    exceeds the ClickHouse memory limit at three hops on a graph of ~1.7M edges.
+    next frontier, so a hop-h frontier has at most K^h entities per spelling of the seed
+    (the first frontier is the seed's spellings, `entity_spellings`: at most three) and the
+    whole walk at most `max_nodes` rows. A single WITH RECURSIVE CTE that expands every
+    qualifying neighbour and trims afterwards returns tens of thousands of nodes for a
+    two-hop walk from a hub, and exceeds the ClickHouse memory limit at three hops on a
+    graph of ~1.7M edges.
 
     entity_edges is plain MergeTree holding one raw row per observation
     (the write path inserts co_occur=1 each time; the engine never
@@ -495,28 +536,34 @@ async def _handle_facts_traverse_uncached(input: FactsTraverseInput) -> FactsTra
     the shortest chain the walk found and a reader can draw the result as
     a tree.
     """
-    from server.memory.domain.graph_quality import canonical_entity_text
-
     ch = get_client()
     # The seed is canonicalised the way the WRITE path stores entities (articles and
     # possessives stripped, head noun singularised, first person -> "user"), exactly as
     # facts.path does: a bare lower() would make "Alice's" and "The user" miss the rows
     # written for "alice" and "user", and memory.ask's expansion step passes seeds in the
-    # question's own words.
+    # question's own words. The walk leaves from every spelling a node can have for it.
     raw = input.seed_entity.strip().lower()
-    seed = canonical_entity_text(input.seed_entity) or raw
+    spellings = entity_spellings(input.seed_entity) or [raw]
     params: dict[str, Any] = {
         "org": input.org,
         "ns": input.namespace,
         "top_k_per_hop": int(input.top_k_per_hop),
         "min_co": int(input.min_co_occur),
     }
+    typed = bool(input.labeled or input.relations)
     if input.as_of is not None:
+        params["as_of"] = input.as_of
+    if typed:
+        # A relation's interval is half-open, as `facts.list` reads it.
+        interval = fact_relations.interval_sql(past=input.as_of is not None)
+        validity_predicate = f"""
+                  AND {interval}
+        """
+    elif input.as_of is not None:
         validity_predicate = """
                   AND (valid_from IS NULL OR valid_from <= {as_of:DateTime})
                   AND (valid_to IS NULL OR valid_to >= {as_of:DateTime})
         """
-        params["as_of"] = input.as_of
     else:
         validity_predicate = """
                   AND (valid_to IS NULL OR valid_to >= now())
@@ -531,22 +578,28 @@ async def _handle_facts_traverse_uncached(input: FactsTraverseInput) -> FactsTra
         # inflected verb (`works_at` is stored `work_at`).
         params["rels"] = [_query_relation(r) for r in input.relations if r.strip()]
         relation_predicate = "AND relation IN {rels:Array(String)}"
-    sql = _traverse_hop_sql(
-        typed=bool(input.labeled or input.relations),
-        relation_predicate=relation_predicate,
-        validity_predicate=validity_predicate,
-        rank_by=_rank_by_for(input),
-    )
+    supported = await _needs_support(input.org, input.namespace)
+    hop: dict[str, Any] = {
+        "typed": typed,
+        "relation_predicate": relation_predicate,
+        "validity_predicate": validity_predicate,
+        "rank_by": _rank_by_for(input),
+        "supported": supported,
+        "past": input.as_of is not None,
+    }
+    sql = _traverse_hop_sql(**hop)
+    windowed = _traverse_hop_sql(**hop, windowed=True) if supported else ""
 
     async def _hop(frontier: list[str], visited: list[str]) -> list[dict[str, Any]]:
-        return await ch.query_all(
-            sql, params={**params, "frontier": list(frontier), "visited": list(visited)}
-        )
+        at = {**params, "frontier": list(frontier), "visited": list(visited)}
+        if supported:
+            return await _supported_rows(ch, "facts.traverse", windowed, sql, at)
+        return await ch.query_all(sql, params=at)
 
     hub_degree, hub_share = _hub_policy_for(input)
     seed, nodes, truncated, hubs = await _walk(
         _hop,
-        seed_variants=_seed_variants(seed, raw),
+        seed_spellings=spellings,
         max_hops=int(input.max_hops),
         max_nodes=int(input.max_nodes),
         hub_fn=(
@@ -630,29 +683,6 @@ def _hub_lookup(ch: Any, org: str, namespace: str, hub_degree: int, hub_share: f
     return _hubs
 
 
-def _stored_spellings(raw: str) -> list[str]:
-    """The spellings a stored node can have for `raw`, canonical first: the form every
-    writer stores, then `raw` lowered, which a "commit:" or "error:" concept facet row can
-    still hold. Empty for a name with no canonical form."""
-    from server.memory.domain.graph_quality import canonical_entity_text
-
-    node = canonical_entity_text(raw)
-    return list(dict.fromkeys((node, raw.strip().lower()))) if node else []
-
-
-def _seed_variants(seed: str, raw: str) -> list[str]:
-    """A graph may hold the entity under its raw or plural/singular spelling; "pr" in the
-    taxonomy is "prs" in the edges. Canonical form first, then the cheap
-    variants; the walk starts from the first that has an edge."""
-    out = [seed]
-    plural = seed + "s" if not seed.endswith("s") else ""
-    singular = seed[:-1] if seed.endswith("s") and len(seed) > 3 else ""
-    for v in (raw, plural, singular):
-        if v and v not in out:
-            out.append(v)
-    return out
-
-
 def _new_nodes(rows: list[dict[str, Any]], *, seen: Mapping[str, float]) -> list[dict[str, Any]]:
     """One row per entity a hop reached for the first time: the strongest
     edge that reached it wins, strongest first, name as the tie-break."""
@@ -670,33 +700,31 @@ def _new_nodes(rows: list[dict[str, Any]], *, seen: Mapping[str, float]) -> list
 async def _walk(
     hop_fn: Any,
     *,
-    seed_variants: list[str],
+    seed_spellings: list[str],
     max_hops: int,
     max_nodes: int,
     hub_fn: Any = None,
 ) -> tuple[str, list[Any], bool, list[str]]:
-    """The hop loop of facts.traverse: probe the seed spellings, then expand
-    frontier by frontier until max_hops, an empty frontier, or the node
-    ceiling. Returns (seed walked, nodes ordered by hop then weight,
-    truncated, hubs).
+    """The hop loop of facts.traverse: the first hop leaves from every spelling of the
+    seed at once (each one a parent, none of them reported as a node), then the walk
+    expands frontier by frontier until max_hops, an empty frontier, or the node ceiling.
+    Returns (the seed: the first spelling with an edge, else the first; nodes ordered by
+    hop then weight; truncated; hubs). A path starts at the spelling its first edge is
+    stored on, which is another entity when two names share a spelling ("mars", "mar").
 
     `hub_fn`, when given, takes the hop's new (entity, via_co_occur) pairs and names which
     are hubs, with every node's degree; hubs are reported like any other node but leave the
     frontier, so the walk does not continue through them. The seed is never asked about: the
     caller chose it. None = every node expands."""
 
-    seed = seed_variants[0]
-    rows: list[dict[str, Any]] = []
-    for v in seed_variants:
-        rows = await hop_fn([v], [v])
-        if rows:
-            seed = v
-            break
+    rows: list[dict[str, Any]] = await hop_fn(list(seed_spellings), list(seed_spellings))
+    with_edges = {str(r["src"]) for r in rows}
+    seed = next((s for s in seed_spellings if s in with_edges), seed_spellings[0])
     nodes: list[Any] = []
     hubs: list[str] = []
-    visited: list[str] = [seed]
-    weight_of: dict[str, float] = {seed: 1.0}
-    path_of: dict[str, list[str]] = {seed: [seed]}
+    visited: list[str] = list(seed_spellings)
+    weight_of: dict[str, float] = dict.fromkeys(seed_spellings, 1.0)
+    path_of: dict[str, list[str]] = {s: [s] for s in seed_spellings}
     hop = 1
     capped = False
     while True:
@@ -793,13 +821,21 @@ async def _facts_path(input: FactsPathInput) -> FactsPathOutput:
     Validity mirrors facts.traverse exactly: `as_of` = interval containment;
     default = edges whose valid_to is open or in the future. Both entities are
     canonicalised the way the write path stores them (canonical_entity_text),
-    so "Alice's" finds "alice" and "error:Timeouts" finds "error:timeouts".
-    """
-    from server.memory.domain import graph_path as gp
-    from server.memory.domain.graph_quality import canonical_entity_text
+    so "Alice's" finds "alice" and "error:Timeouts" finds "error:timeouts", and each
+    side starts from every spelling a stored node can have for its name
+    (`entity_spellings`): "repos" leaves from "repo" too, "Tomas" from a stored "toma".
+    `path` names the stored nodes, so it can start or end in such a spelling. Two names
+    with one canonical form are one entity, a zero-hop path; two that only offer each
+    other as a spelling ("Mars", "Mar") are two, each searched from its own form.
 
-    a_text = canonical_entity_text(input.entity_a) or input.entity_a.strip().lower()
-    b_text = canonical_entity_text(input.entity_b) or input.entity_b.strip().lower()
+    A path over co-occurrence pairs crosses a pair only while a row stands behind it,
+    as a walk follows it (`store.graph_support`), now and with `as_of`. Every path,
+    typed or not, reads with sequential consistency inside the replication window after
+    the namespace's last graph write, as a walk does.
+    """
+    a_spellings = entity_spellings(input.entity_a) or [input.entity_a.strip().lower()]
+    b_spellings = entity_spellings(input.entity_b) or [input.entity_b.strip().lower()]
+    a_text, b_text = a_spellings[0], b_spellings[0]
     if a_text == b_text:
         return FactsPathOutput(
             entity_a=a_text,
@@ -811,11 +847,23 @@ async def _facts_path(input: FactsPathInput) -> FactsPathOutput:
             truncated=False,
         )
 
-    try:
-        await _after_own_projections(input.org, input.namespace)
-    except Exception as e:  # noqa: BLE001 — a path never fails on the graph marks
-        degradations.partial("facts.path", "graph_marks_unread", e)
-        log.warning("facts.path: graph marks unread (%s); walking now", e)
+    return await _reads_own_graph_writes(
+        "facts.path",
+        input.org,
+        input.namespace,
+        lambda: _path_search(input, a_spellings, b_spellings),
+    )
+
+
+async def _path_search(
+    input: FactsPathInput, a_spellings: list[str], b_spellings: list[str]
+) -> FactsPathOutput:
+    """The search of `_facts_path` between two different entities, each given as the
+    spellings a stored node can have for its name, the canonical form first."""
+    from server.memory.domain import graph_path as gp
+
+    a_text, b_text = a_spellings[0], b_spellings[0]
+
     ch = get_client()
     params: dict[str, Any] = {
         "org": input.org,
@@ -838,45 +886,36 @@ async def _facts_path(input: FactsPathInput) -> FactsPathOutput:
     if input.relations:
         params["rels"] = [_query_relation(r) for r in input.relations if r.strip()]
         relation_predicate = "AND relation IN {rels:Array(String)}"
+    supported = not typed and await _needs_support(input.org, input.namespace)
+    past = input.as_of is not None
     edge_union = _edge_set_sql(
-        typed=typed, relation_predicate=relation_predicate, validity_predicate=validity_predicate
+        typed=typed,
+        relation_predicate=relation_predicate,
+        validity_predicate=validity_predicate,
+        open_ended=supported and past,
     )
-    # One frontier: neighbours of every entity in {frontier}, one row per
-    # (src, dst[, relation, direction]) pair with the pair's observation total
-    # and its validity envelope, trimmed to top-k per src by that total.
-    # `degree` is the untrimmed count so the caller can tell a trim happened.
-    frontier_sql = f"""
-    SELECT src, dst, relation, direction, pair_co_occur, valid_from, valid_to, degree
-    FROM (
-        SELECT src, dst, relation, direction, pair_co_occur, valid_from, valid_to,
-               row_number() OVER (PARTITION BY src ORDER BY pair_co_occur DESC, dst) AS rn,
-               count() OVER (PARTITION BY src) AS degree
-        FROM (
-            SELECT src, dst, relation, direction,
-                   toUInt32(sum(co_occur)) AS pair_co_occur,
-                   min(valid_from) AS valid_from,
-                   if(countIf(valid_to IS NULL) > 0, NULL, max(valid_to)) AS valid_to
-            FROM (
-{edge_union}
-            )
-            WHERE src IN {{frontier:Array(String)}}
-            GROUP BY src, dst, relation, direction
-            HAVING pair_co_occur >= {{min_co:UInt32}}
-        )
+    frontier_sql = _path_frontier_sql(edge_union, supported=supported, past=past)
+    windowed = (
+        _path_frontier_sql(edge_union, supported=True, past=past, windowed=True)
+        if supported
+        else ""
     )
-    WHERE rn <= {{top_k_per_hop:UInt32}}
-    ORDER BY src, rn
-    """
 
-    a = gp.Side(root=a_text)
-    b = gp.Side(root=b_text)
+    # A spelling both names can have ("mars" and "mar" each offer the other) belongs to
+    # neither side: the ends are two entities, and only the stored edges can join them.
+    a = gp.Side(root=a_text, spellings=tuple(s for s in a_spellings[1:] if s not in b_spellings))
+    b = gp.Side(root=b_text, spellings=tuple(s for s in b_spellings[1:] if s not in a_spellings))
     trimmed = False
     hops_explored = 0
     while a.depth + b.depth < int(input.max_hops):
         side = gp.pick_side(a, b)
         if not side.frontier:
             break
-        rows = await ch.query_all(frontier_sql, params={**params, "frontier": list(side.frontier)})
+        at = {**params, "frontier": list(side.frontier)}
+        if supported:
+            rows = await _supported_rows(ch, "facts.path", windowed, frontier_sql, at)
+        else:
+            rows = await ch.query_all(frontier_sql, params=at)
         if any(int(r.get("degree") or 0) > int(input.top_k_per_hop) for r in rows):
             trimmed = True
         new = gp.absorb(side, rows)

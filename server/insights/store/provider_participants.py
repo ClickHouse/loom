@@ -172,7 +172,7 @@ async def record_retirement(proof: RetirementProof, *, ch: _CHClient | None = No
     }
     if not proof.evidence:
         # Every other retirement writes the row it always wrote, so a schema without
-        # migration 189 still takes it.
+        # migration 199 still takes it.
         await (ch or _default_client()).insert(TABLE, [row])
         return
     # The census is the whole proof of this retirement: never insert the row without it.

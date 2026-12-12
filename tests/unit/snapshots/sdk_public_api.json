@@ -905,6 +905,10 @@
             "query": [
               "body",
               "options"
+            ],
+            "sql_access": [
+              "body",
+              "options"
             ]
           }
         },
@@ -1181,6 +1185,14 @@
               "options"
             ],
             "source_worker_assign": [
+              "body",
+              "options"
+            ],
+            "source_worker_assign_preview": [
+              "body",
+              "options"
+            ],
+            "source_worker_capabilities": [
               "body",
               "options"
             ],
@@ -1487,6 +1499,10 @@
               "options"
             ],
             "inspect": [
+              "body",
+              "options"
+            ],
+            "instructions_sync": [
               "body",
               "options"
             ],
@@ -2690,6 +2706,7 @@
           "only_sections",
           "include_decisions",
           "namespace_scope",
+          "reviewed_only",
           "user_id",
           "session_id",
           "run_id",
@@ -3055,7 +3072,10 @@
           "limit",
           "sort_by",
           "include_sources",
-          "min_co_occur"
+          "min_co_occur",
+          "as_of",
+          "include_source_status",
+          "provenance"
         ],
         "path": [
           "entity_a",
@@ -3069,7 +3089,8 @@
         ],
         "related": [
           "entity",
-          "top_k"
+          "top_k",
+          "as_of"
         ],
         "traverse": [
           "seed_entity",

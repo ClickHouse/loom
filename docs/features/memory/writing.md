@@ -86,7 +86,7 @@ only. The full table is in [memory concepts](../../concepts/memory.md).
 | `next`             | A hint naming the call to make, such as `memory.update(memory_key=...)` on a conflict.                                                                                                                                                                                                                  |
 | `noop`             | True when nothing was written: a merge or a dry run.                                                                                                                                                                                                                                                    |
 | `merged_into_key`  | On a merge, the key that already holds the fact. Your key holds no row.                                                                                                                                                                                                                                 |
-| `advisories`       | Value-shape advice.                                                                                                                                                                                                                                                                                     |
+| `advisories`       | What the writer should know about the write, one line each: value-shape advice, and `review_required: ...` when [the review rule](#the-review-rule) stored the write as a proposal.                                                                                                                     |
 | `degraded`         | What this write fell back on or left out (a provider, a store read or a gate), each `source: effect (kind)`, or the advisory `memory.search: namespace_over_scan_ceiling` ([search cost per tenant](../../architecture/failure-and-recovery.md#search-cost-per-tenant)); absent when nothing was noted. |
 
 - `dry_run=true` runs the full check and writes nothing: no row, embedding or audit hash.
@@ -107,6 +107,10 @@ only. The full table is in [memory concepts](../../concepts/memory.md).
   passing results for that hash with `knowledge.suites.submit_results`, the same entry is
   written. A pinned or locked key is reported as such first. `memory.append_batch`
   leaves nothing out: it answers 409 `CHECKS_REQUIRED` for the whole call.
+- Under [the review rule](#the-review-rule), a batch from a writer who is not a person
+  answers each entry on its own: `proposed` lists the keys stored as a proposal and
+  `skipped_review_required` the keys that hold a fact, whose results have `version: 0`
+  and `conflict_verdict: review_required`.
 
 ## The checks, in order
 
@@ -121,9 +125,11 @@ The first refusal ends the call.
    `BLACKLISTED`, see [refusal](./conflicts-and-refusal.md#refusal-the-blacklist)).
 4. **Content-hash precondition.** `if_match_sha256` (409 `PRECONDITION_FAILED`).
 5. **Conflict verdict** against active peers of the same type.
-6. **Independent review**, at the commit, in a namespace whose `review_policy` is
-   `independent` ([the review rule](#the-review-rule)): new shared text from a writer
-   who is not a person answers 403 `AUTH_INSUFFICIENT` with `reason: "review_required"`.
+6. **Independent review**, in a namespace whose `review_policy` is `independent`
+   ([the review rule](#the-review-rule)), for a writer who is not a person. After the
+   precondition, a `memory.set` over a key that holds a fact answers 409
+   `KEY_HOLDS_FACT`; a new key is stored as a proposal. At the commit, new shared text
+   on any other route answers 403 `AUTH_INSUFFICIENT` with `reason: "review_required"`.
 7. **Required regression suite**, at the commit. New text under a key a
    [required suite](../regression-suites.md#require-passing-results) covers needs
    satisfied checks for that exact text (409 `CHECKS_REQUIRED`); a write that stores no
@@ -146,9 +152,9 @@ id, content hash, actor, source class, verdict; never the value). See
 ### The review rule
 
 A namespace whose `review_policy` is `independent`
-([registering a namespace](../namespaces-and-sharing.md#registering-a-namespace)) takes
-new shared memory only from a person. The rule is off by default, and with it off no
-write is refused by it.
+([registering a namespace](../namespaces-and-sharing.md#registering-a-namespace)) serves
+new shared memory only once a person wrote or accepted it. The rule is off by default,
+and with it off no write is changed or refused by it.
 
 - **Who is covered.** The writer of the request: a service account, a pipeline, a
   `loom` command and a call with no identity are not a person. A job a person's request
@@ -159,20 +165,96 @@ write is refused by it.
   `session_id`, status `active` or `conflicted`, not deleted. A write under a `user_id`
   or a `session_id` is stored as before, and so is a proposal (`proposed: true`), which
   serves nothing until a person accepts it.
-- **What is refused.** New served text: `memory.set` of a new key or a changed value,
-  `memory.bulk_set`, an extraction a service account started, `memory.update_by_id` that
-  changes the value, and `memory.restore`. The call answers 403 `AUTH_INSUFFICIENT` with
-  `reason: "review_required"` and this message, and stores nothing of its batch:
-  "This namespace requires independent review: a service account or a pipeline cannot
-  change shared memory here. Prepare a correction for an admin to accept, or have a
-  person make the change."
+- **What `memory.set` answers.** A covered write is stored as a proposal, as a write
+  that sends `proposed: true` is:
+  - A key that holds no accepted fact: the row is stored with `status: "proposed"` and
+    is served once an admin accepts it ([proposals](#proposals)). The answer's
+    `advisories` begin with the line "review_required: This namespace requires
+    independent review: the write is stored as a proposal and is served after an admin
+    accepts it." A client matches the line by its code, the text before the first
+    colon. A second write of the key revises the same proposal.
+  - A key that holds an accepted fact under any identity of the namespace: 409
+    `KEY_HOLDS_FACT` with the message "The key holds an accepted fact and this
+    namespace requires independent review. Prepare a correction
+    (`knowledge.corrections.open`) for an admin to accept." The fact is unchanged. A
+    lock, a pin and a failed `if_match_sha256` are answered first.
+  - A restatement of the value the key serves, or of a row marked a duplicate of
+    another, is stored as with the rule off, with no advisory. A restatement of a
+    pending proposal stays a proposal.
+  - A `merge` or a `duplicate` verdict answers as with the rule off, with no advisory:
+    neither adds served text.
+  - `dry_run=true` answers the same and stores nothing: the 409 over a fact, else the
+    verdict with the advisory line and an empty `status`.
+  - `citations` go with a write that sends `proposed: true` itself, as in any
+    namespace.
+- **What `memory.bulk_set` answers.** Each entry on its own, after the checks every
+  batch runs first (an unchanged restatement, a pinned or locked key, the blacklist):
+  - An entry over a key that holds an accepted fact is not written: its result has
+    `version: 0` and `conflict_verdict: review_required`, and
+    `skipped_review_required` lists the key.
+  - Every other entry is stored as a proposal and its key is listed in `proposed`. The
+    conflict check runs for it: a `merge` stores nothing, a `duplicate` is stored as a
+    duplicate and is not in `proposed`, and a contradiction is recorded on the proposal
+    alone, for the admin who accepts it. The entry answers `conflict` and its key is
+    also in `conflicted`, in a `newest_wins` namespace too: a proposal replaces no
+    fact.
+  - A [required regression suite](../regression-suites.md#require-passing-results)
+    holds no entry of the batch: a proposal is not served, and the suite is met when an
+    admin accepts it ([proposals](#proposals)).
+  - The batch changes no row but its own: it retires, supersedes and flags no other
+    row, links no value update (`value_updates_linked` is 0), and its proposals are
+    not announced to webhooks.
+  - `dry_run=true` answers the same lists and stores nothing.
+- **What an extraction and an import answer.** Both write through the bulk write:
+  [extraction](./extraction.md#under-the-review-rule) lists the proposals in `proposed` and
+  the skipped keys in `refused`, and an
+  [import](#importing-from-another-memory-system) answers `written` with the reason
+  `proposed`, or `refused` with the reason `review_required`.
+- **What is refused whole.** New served text on any other route:
+  `memory.update_by_id` that changes the value, `memory.restore`, `memory.move`, whose
+  old key would serve nothing while its new key waited as a proposal, and
+  `memory.append_batch`, which never splits a request. The call answers 403
+  `AUTH_INSUFFICIENT` with `reason: "review_required"` and this message, and stores
+  nothing of its batch: "This namespace requires independent review: a service account
+  or a pipeline cannot change shared memory here. Prepare a correction for an admin to
+  accept, or have a person make the change."
+- **What is refused before any write.** An op that decides what the shared scope serves
+  answers the same 403 to a writer who is not a person and writes nothing:
+  `memory.promote`, `learnings.review` with `decision: "promote"`, `conflicts.resolve`
+  when the row or a peer it settles is shared, `namespace.guide_set`,
+  `namespace.rollback`, `namespace.restore` into a namespace that exists, and
+  `memory.consolidate` with no `user_id`, whatever its `session_id`: a merge reads every
+  session and writes its summary under none. A dry run of `namespace.rollback` and of
+  `memory.consolidate` is refused too.
 - **What is not.** A rewrite that keeps the text its key serves: a pin, a usage count, an
-  expiry, a lock, a `conflicted` mark, a supersession, a delete.
+  expiry, a lock, a `conflicted` mark, a supersession, a delete. A demotion and a
+  delete stay allowed: they remove shared content and add none. Documents, skills and
+  rows under a `user_id` or a `session_id` are outside the rule.
 
-The rule is read at every commit by a writer who is not a person and is never cached, so
-a write that begins after the rule was turned on is refused through every replica. When
+Every route that can add content to the shared scope, and what it answers a writer who
+is not a person where the rule is on:
+
+| Route                                                                                                                                                                                                                                                              | Answer                                                                                                                                 |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `memory.set`, `memory.pin` with a value, `memory.import_curated`, `decision.record`, `decision.outcome`, `procedure.add`, `procedure.evolve`, `procedure.revise`, `procedure.fork`, `profile.set`, `profile.append`, `profile.replace`, `run.complete`             | Stored as a proposal; 409 `KEY_HOLDS_FACT` over a key that holds an accepted fact.                                                     |
+| `memory.bulk_set`, `memory.import`, `memory.set_from_messages`, `memory.extraction_retry_mine`                                                                                                                                                                     | Each entry on its own: a proposal, or skipped over a key that holds an accepted fact.                                                  |
+| `memory.update`, `memory.update_by_id`, `memory.amend`, `memory.append_batch`, `memory.move`, `memory.restore`, `memory.copy_to`, `memory.cross_promote`, `memory.consolidate_apply`, `memory.dedup_resolve`, `memory.resolve_orphan_duplicates`, `observe.record` | 403 `review_required` when the write would serve new shared text; nothing of its batch is stored.                                      |
+| `memory.promote`, `learnings.review` with `decision: "promote"`                                                                                                                                                                                                    | 403 `review_required`; the shared tier is unchanged and the candidate stays pending.                                                   |
+| `conflicts.resolve`, `conflicts.bulk_accept`                                                                                                                                                                                                                       | 403 `review_required` when the row or a peer it settles is shared; `conflicts.bulk_accept` answers the pair `failed` with the message. |
+| `namespace.guide_set`, `namespace.tune_apply` for a guide draft                                                                                                                                                                                                    | 403 `review_required` with "This namespace requires independent review: a person saves the guide."; the draft answers `failed`.        |
+| `namespace.rollback`, `namespace.restore` into a namespace that exists, `memory.consolidate` with no `user_id`                                                                                                                                                     | 403 `review_required`; a dry run is refused too.                                                                                       |
+
+A background pass that the rule refuses counts the refusal as `review_required` in its
+result and goes on to its next row: the code-link pass that follows a rename.
+
+The rule is read at every write by a writer who is not a person and is never cached, so
+a write that begins after the rule was turned on is not served through any replica. When
 the rule cannot be read, such a write answers 503 `OVERLOADED` with `retry_after_s: 1`
-and stores nothing, whether the rule is on or off; a person's write is stored.
+and stores nothing, whether the rule is on or off; a person's write is stored. A
+`conflicts.bulk_accept` pair and a `namespace.tune_apply` guide draft answer `failed` in
+place of the 503: the pair with a reason that says to
+[send it again](./conflicts-and-refusal.md#resolving-conflicts), the draft with
+`code: "OVERLOADED"` and the 503's message in `detail`.
 
 ## Racing writers: `if_match_sha256`
 
@@ -247,7 +329,7 @@ key then answers `conflict_verdict: "conflict"`, `peers[0].memory_key:
 | `memory.update`       | Resolves `memory_key` across the namespace when no identity is given (`"-"` counts as none, and `"*"` for `agent`). One live row: updated. None: `updated=false, reason="not_found"`. Several: 409 `AMBIGUOUS_KEY` with `candidates`. Runs the conflict check and keeps a pin. An expired row answers 409 `EXPIRED` unless `revive=true`.                                                                                                                                                           |
 | `memory.update_by_id` | One row by `(org, memory_id)`. The namespace is resolved and checked before the read; a refusal answers `updated=false`, not 403.                                                                                                                                                                                                                                                                                                                                                                   |
 | `memory.delete`       | Writes a tombstone, looking past the caller's identity for the key (`found=false` when no live row exists). `memory.delete_version` instead reads only the caller's exact identity (a concrete agent) and, under the key's write lock, deletes only the version it names, else `tombstoned=false, reason="version_changed"`. Consolidated summaries lose the row: retired when no source survives, else `conflicted`. Permanent refusal blocks restoration and later intake of the removed content. |
-| `memory.move`         | Renames a key, carrying value, type, tags, entities, validity and provenance. The source becomes a redirect (`canonical_key`, `follow=true`) or, with `keep_redirect=false`, a tombstone. See [optimize a namespace](../../guides/optimize-namespace.md).                                                                                                                                                                                                                                           |
+| `memory.move`         | Renames a key, carrying value, type, tags, entities, validity and provenance. The source becomes a redirect (`canonical_key`, `follow=true`) or, with `keep_redirect=false`, a tombstone. The new row is not checked for duplicates or conflicts against the fact it renames. See [optimize a namespace](../../guides/optimize-namespace.md).                                                                                                                                                       |
 | `memory.lock`         | `read_only` refuses value, expiry and deletion changes; `no_delete` refuses tombstone, redact, clear and consolidation. Both refuse `memory.reject` (423 `LOCKED`); a negative-outcome quarantine leaves a locked row as it is, while its negatives keep counting. A writer may lock or tighten (`until`, `ttl_seconds`); `memory.unlock` is admin. `locked=false, reason="not_found"` is not a lock.                                                                                               |
 | `memory.apply`        | A `target` (keys, a filter, a search or previewed `rows`; filter and search need `limit` ≤ 1,000), an `action` (`delete`, `expire`, `lock`, `label`, `demote`), a `reason`, `dry_run` on by default; a write takes `rows` alone. Each row goes through the single-row path; refusals come back as `refused` rows. Idempotent. Refuses `agent="*"`, and an unknown key inside `target` or an action block with a 422 ([unknown fields](../../reference/http-api.md#unknown-and-removed-fields)).     |
 
@@ -487,12 +569,12 @@ extraction path (`LOOM_MEMORY_EXTRACT_VALUE_UPDATES`) never runs for an import.
 Each result carries the entry's `index`, its `key`, an `outcome` and, when the entry was
 not plainly written, a `reason`:
 
-| `outcome` | `reason`                                                                                                                                                                                                                                                                                                     |
-| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `written` | Empty, `duplicate` or `conflicted` (the status the conflict check stored the row with), or `refines`: under `newest_wins` the item retired the live memories it updates.                                                                                                                                     |
-| `held`    | `merge` (the same fact after canonicalisation) or `identity_duplicate` (the same text under another key, named in `held_by`); nothing is written or reinforced.                                                                                                                                              |
-| `skipped` | `unchanged`, `sensitivity_kept`, `deleted`, `superseded`, `rejected`, `proposed`, `revised` (the key holds other text: a correction, or an expiry anonymized it), `repeated` (an earlier entry of the request with the same text was written) or `unknown` (logged: a status the import does not recognise). |
-| `refused` | `blacklist`, `pinned` or `locked` (only when the key is pinned or locked between the import's read and its write), `pinned_peer` (too close to a pinned memory) or `checks_required` (a required regression suite holds the text).                                                                           |
+| `outcome` | `reason`                                                                                                                                                                                                                                                                                                                                                                                          |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `written` | Empty, `duplicate` or `conflicted` (the status the conflict check stored the row with), `refines` (under `newest_wins` the item retired the live memories it updates), or `proposed`: under [the review rule](#the-review-rule) the item is stored as a proposal, whatever its verdict.                                                                                                           |
+| `held`    | `merge` (the same fact after canonicalisation) or `identity_duplicate` (the same text under another key, named in `held_by`); nothing is written or reinforced.                                                                                                                                                                                                                                   |
+| `skipped` | `unchanged`, `sensitivity_kept`, `deleted`, `superseded`, `rejected`, `proposed`, `revised` (the key holds other text: a correction, or an expiry anonymized it), `repeated` (an earlier entry of the request with the same text was written) or `unknown` (logged: a status the import does not recognise).                                                                                      |
+| `refused` | `blacklist`, `pinned` or `locked` (only when the key is pinned or locked between the import's read and its write), `pinned_peer` (too close to a pinned memory), `checks_required` (a required regression suite holds the text) or `review_required` (under [the review rule](#the-review-rule) the key holds an accepted fact, which an import by a writer who is not a person leaves as it is). |
 
 An entry refused as `checks_required` carries `content_sha256`: its key is one a
 [required regression suite](../../architecture/regression-suites.md#a-batch-write) covers,

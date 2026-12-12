@@ -29,6 +29,7 @@ import {
   deepLinkNamespace,
   isCollectionName,
   isMemoryNamespace,
+  landableClaims,
   landingTarget,
   needsMemoryNamespace,
   needsNamespace,
@@ -80,6 +81,7 @@ import {
 
 import { reloadPage } from "./lib/navigation";
 import { endSession, lostReason, sessionEndedNote, whoamiWhenReady } from "./lib/session";
+import { takeWorkerConnectReturn } from "./lib/workerConnect";
 
 onSignInRejected(endSession);
 // A call carries only the token of the person whose page this is.
@@ -113,6 +115,9 @@ const CodeView = lazy(() => VIEW_LOADERS.code().then((m) => ({ default: m.CodeVi
 const Setup = lazy(() => VIEW_LOADERS.setup().then((m) => ({ default: m.Setup })));
 const ConnectedAccounts = lazy(() =>
   VIEW_LOADERS["connected-accounts"]().then((m) => ({ default: m.ConnectedAccounts })),
+);
+const WorkerConnectCallback = lazy(() =>
+  VIEW_LOADERS["worker-connect"]().then((m) => ({ default: m.WorkerConnectCallback })),
 );
 const Tasks = lazy(() => VIEW_LOADERS.tasks().then((m) => ({ default: m.Tasks })));
 const ReviewQueue = lazy(() => VIEW_LOADERS["admin:review_queue"]().then((m) => ({ default: m.ReviewQueue })));
@@ -189,6 +194,9 @@ export default function App() {
   // Back and Forward do not count: they restore the place the entry remembers (below).
   // A navigation also moves the focus to the new page's h1 and says where it went.
   const navSeq = useStore((s) => s.navSeq);
+  // What a source worker profile's authorization server returned leaves the address in
+  // the first effect, before any effect below sends a request that would carry it.
+  useEffect(takeWorkerConnectReturn, []);
   useEffect(() => {
     if (navSeq === 0) return;
     mainRef.current?.scrollTo({ top: 0, behavior: "auto" });
@@ -506,7 +514,10 @@ export default function App() {
         // first (`reachAtBoot`). Loaded on demand, as `collectionPlaces` is: only such a boot
         // needs it, and a failed load leaves the link as the claims and grants decided.
         const savedUnreached =
-          !!known && !!saved && !isCollectionName(saved) && !reachableNamespaces(claims, known).has(saved);
+          !!known &&
+          !!saved &&
+          !isCollectionName(saved) &&
+          !reachableNamespaces(landableClaims(claims, known), known).has(saved);
         if (known && hasPlatformAdminClaim(w) && !readable && (linked !== null || savedUnreached)) {
           readable = await import("./lib/platformReach").then(
             (m) => m.reachAtBoot(effectiveOrg, linked, savedUnreached ? saved : null),
@@ -523,7 +534,7 @@ export default function App() {
         const denied = linked !== null && !readable && !collectionLink ? linked : null;
         const opened = readable ? linked : null;
         const pick = opened ?? saved;
-        const reach = opened ? [opened] : claims;
+        const reach = opened ? [opened] : membershipRead ? landableClaims(claims, mine) : claims;
         // URL routing: an explicit path (e.g. /memories) always wins — the landing rule decides a
         // view only for the bare root. A deep link keeps its view; its namespace is the
         // default-namespace chain's answer, else the first reachable namespace of the
@@ -768,7 +779,8 @@ export function ViewSwitch({ view }: { view: ReturnType<typeof useStore.getState
   const denied = useStore((s) => s.deniedNamespace);
   // A link to a namespace the account cannot read shows that, never the view: on the
   // namespace under it the view would read data the link did not ask for.
-  if (denied && view !== "connected-accounts") return <NamespaceNoAccess namespace={denied} />;
+  if (denied && view !== "connected-accounts" && view !== "worker-connect")
+    return <NamespaceNoAccess namespace={denied} />;
   // A view that reads the memory plane never mounts on a code or tracker namespace, or on
   // no namespace — it would fire memory.* reads the token cannot make against a namespace
   // that holds no memories. One empty state, one place, says what the namespace is and
@@ -809,6 +821,8 @@ export function ViewSwitch({ view }: { view: ReturnType<typeof useStore.getState
       return <Setup />;
     case "connected-accounts":
       return <ConnectedAccounts />;
+    case "worker-connect":
+      return <WorkerConnectCallback />;
     case "tasks":
       return <Tasks />; // task inbox board
     case "admin:review_queue":

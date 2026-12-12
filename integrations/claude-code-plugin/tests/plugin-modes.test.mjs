@@ -16,6 +16,7 @@ import {
   promptPointersMode,
   promptPointersSetting,
   promptRecallMode,
+  recordSessions,
   unknownRecallValue,
 } from "../lib/loom-client.mjs";
 import { LISTED, runSession } from "./mode-session.mjs";
@@ -84,6 +85,7 @@ const MEMORY = [
   "memory.for_file",
   "memory.set_from_messages",
   "namespace.audit",
+  "namespace.get",
   "observe.crystallize",
   "observe.record",
   "session.brief_save",
@@ -191,6 +193,22 @@ test("the recall's mode: first unless set, on for every on-word, off for the res
   assert.equal(unknownRecallValue(option("x".repeat(200))), "x".repeat(24));
   // The prompt's context off rules every mode out.
   assert.equal(promptRecallMode({ LOOM_PROMPT_RECALL: "yes", LOOM_PROMPT_CONTEXT: "off" }), "off");
+});
+
+test("record_sessions: LOOM_RECORD_SESSIONS, then the plugin option, then ~/.loom/config.json; off when none is set", () => {
+  const option = (v) => ({ CLAUDE_PLUGIN_OPTION_RECORD_SESSIONS: v });
+  const file = { record_sessions: true };
+  assert.equal(recordSessions({}, {}), false);
+  assert.equal(recordSessions({}, file), true);
+  // Only a JSON true in the file turns it on.
+  assert.equal(recordSessions({}, { record_sessions: "true" }), false);
+  assert.equal(recordSessions(option("true"), {}), true);
+  assert.equal(recordSessions(option("false"), file), false);
+  // `loom install --record-sessions` writes the variable, which outranks the option's default.
+  assert.equal(recordSessions({ ...option("false"), LOOM_RECORD_SESSIONS: "true" }, {}), true);
+  assert.equal(recordSessions({ ...option("true"), LOOM_RECORD_SESSIONS: "off" }, file), false);
+  // A blank variable is unset and leaves the option in force.
+  assert.equal(recordSessions({ ...option("true"), LOOM_RECORD_SESSIONS: " " }, {}), true);
 });
 
 /** The memory rows the session's hooks read by key, each as its key names it under the repository, sorted: the reads start together. */

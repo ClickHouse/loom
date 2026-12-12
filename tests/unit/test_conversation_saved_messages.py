@@ -30,6 +30,15 @@ def _saved_write_leases(monkeypatch):
     held_leases(monkeypatch)
 
 
+@pytest.fixture(autouse=True)
+def _every_session(monkeypatch):
+    """These tests are not about session reach: the caller reads every session."""
+    from server.knowledge.app import conversations as app
+    from tests.unit.session_reach_fakes import every_session
+
+    monkeypatch.setattr(app, "session_reach", every_session)
+
+
 _TS = datetime(2026, 1, 1)
 
 

@@ -177,7 +177,9 @@ curl -sX POST "$LOOM/v1/memory.set" \
   Tokens come from `loom mint-token`, the dashboard, a sign-up route or OAuth;
   see [Tokens and grants](../guides/tokens-and-grants.md).
 - **Identity.** `org`, `namespace` and `agent` travel in the body; `user_id`
-  and `session_id` default to `"-"`. The token decides which of them the caller
+  and `session_id` default to `"-"`. On `memory.set`, `memory.get` and the other ops
+  that write or address a memory by its identity, an empty `user_id` or `session_id` is
+  the same as leaving it out. The token decides which of them the caller
   may address. `code.*` and `tracker.*` ops default `org` and `namespace` to the
   deployment's code or tracker plane when the body omits them, and a token call's
   blank or `"-"` org is the token's own. On a single-user server, a call with no token
@@ -268,6 +270,8 @@ each gate and the handler do.
 | request   | `X-Request-Id`                                        | Your request id, 1 to 64 letters, digits, `.`, `_` or `-`; echoed back and stamped on every ledger row and ClickHouse query of the call. A fresh UUID when absent or of any other form.                                                                                                      |
 | request   | `X-Loom-On-Behalf-Of: <subject>`                      | Act as another subject. Honoured only for a token whose subject is in `LOOM_TRUSTED_CALLERS`; the real caller is recorded as `impersonated_by`.                                                                                                                                              |
 | request   | `X-Loom-Run-Id: <run_id>`                             | Label the call's ledger rows with a run without filtering the read. A body `run_id` on a read filters to that run's rows instead.                                                                                                                                                            |
+| request   | `X-Loom-Repo: repo:<10 hex>`                          | The repository the call works in, as the coding-agent plugins tag it: a memory search, `context.pack` and `memory.for_file` leave out the memories an instruction file there already carries at their current text. Any other value names none.                                              |
+| request   | `X-Loom-Client: claude-code\|codex`                   | The coding-agent client, with `X-Loom-Repo`: a memory is left out only for a client that loads the file holding it. Without it, only what both clients load is left out.                                                                                                                     |
 | request   | `X-Loom-Call-Origin` and the other invocation headers | Optional caller metadata (origin, caller type, hook, conversation, prompt, tool call, benchmark ids) for the call's trace; see [Loom call observations](../operations/monitoring.md#loom-call-observations). A supplied `traceparent` parents the request span; the call span links to both. |
 | response  | `X-Request-Id`                                        | Quote it in a bug report; the SDK errors carry it as `request_id` / `requestId`.                                                                                                                                                                                                             |
 | response  | `X-Schema-Version`                                    | The data-plane schema version.                                                                                                                                                                                                                                                               |
@@ -549,10 +553,13 @@ reads `knowledge.suites.get`, `knowledge.suites.list` and
 | subject      | (verified token org, credential, op class)                  | `LOOM_RATELIMIT_SUBJECT_FRACTION` × the org limit (default 1.0); the credential is the token's issuer for an end user's token, and a trusted caller has no subject bucket                                                                                                                                                                                                                     |
 | trust domain | (verified token org, trust of an agent's subject, op class) | `source.worker.poll` and `source.worker.write` only, for a service account's token whose subject is `sa:<trust>:<agent>`: the org limit divided by the trust domains of the org that made an attempt in that class in the last minute, never under one token of burst. One active domain has the whole org limit; no setting and no override, the share follows the org limit                 |
 
-- The limits are deployment-wide targets: each process holds the limit divided by
-  the live serving replicas in `loom.instances` (at least `LOOM_REPLICA_COUNT`, which
-  is also the count while those rows cannot be read), further divided by
-  `LOOM_WEB_WORKERS` unless the web workers share one bucket file (`LOOM_RATELIMIT_SHARED`).
+- The rates are deployment-wide targets: each process's bucket refills at the rate
+  divided by the live serving replicas in `loom.instances` (at least
+  `LOOM_REPLICA_COUNT`, which is also the count while those rows cannot be read),
+  further divided by `LOOM_WEB_WORKERS` unless the web workers share one bucket file
+  (`LOOM_RATELIMIT_SHARED`). Each keeps the configured burst; `skill.delete` divides its
+  burst the same way, never under one token
+  ([replicas](../operations/replicas.md#rate-limits)).
 - The org, subject and trust-domain buckets are drawn as soon as the token is verified
   and the body parsed, before authorization reads anything; the namespace and actor
   buckets after authorization. A call refused before its handler starts gets its org

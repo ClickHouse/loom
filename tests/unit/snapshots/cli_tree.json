@@ -4683,7 +4683,8 @@
                 "server_url",
                 "token",
                 "name",
-                "full"
+                "full",
+                "accept_absent"
                ]
               }
              ],
@@ -4794,6 +4795,21 @@
                "required": false,
                "help": "List every document, not only those changed since the last sync",
                "metavar": null
+              },
+              {
+               "option_strings": [
+                "--accept-absent"
+               ],
+               "dest": "accept_absent",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Run a full turn that may retire every document the source no longer lists. Use after `loom knowledge source list` shows a held retirement you have checked.",
+               "metavar": null
               }
              ]
             },
@@ -4833,7 +4849,8 @@
                 "item",
                 "changed_since",
                 "max_documents",
-                "paused"
+                "paused",
+                "dry_run"
                ]
               }
              ],
@@ -5081,6 +5098,21 @@
                "type": null,
                "required": false,
                "help": "Keep the assignment and stop its sync",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--dry-run"
+               ],
+               "dest": "dry_run",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Preview the assignment and write nothing",
                "metavar": null
               }
              ]
@@ -6858,6 +6890,179 @@
               }
              ]
             },
+            "worker-capabilities": {
+             "prog": "loom knowledge source worker-capabilities",
+             "usage": null,
+             "description": "Show what the server behind your own worker account supports (knowledge.source.worker_capabilities; experimental; answered only to a call that declares session protection). A call declares at a terminal, or with LOOM_SESSION_PROTECTION=v1.",
+             "epilog": null,
+             "formatter_class": "argparse:HelpFormatter",
+             "add_help": true,
+             "allow_abbrev": true,
+             "defaults": {
+              "func": "server.cli.knowledge_source:_cmd_worker_capabilities"
+             },
+             "groups": [
+              {
+               "title": "positional arguments",
+               "description": null,
+               "dests": []
+              },
+              {
+               "title": "options",
+               "description": null,
+               "dests": [
+                "help",
+                "namespace",
+                "org",
+                "server_url",
+                "token",
+                "worker_id",
+                "profile_digest",
+                "connection_id",
+                "json"
+               ]
+              }
+             ],
+             "mutually_exclusive": [],
+             "arguments": [
+              {
+               "option_strings": [
+                "-h",
+                "--help"
+               ],
+               "dest": "help",
+               "action": "_HelpAction",
+               "default": "==SUPPRESS==",
+               "const": null,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "show this help message and exit",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--namespace"
+               ],
+               "dest": "namespace",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The collection (namespace)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--org"
+               ],
+               "dest": "org",
+               "action": "_StoreAction",
+               "default": "",
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Default: the token's org",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--server-url"
+               ],
+               "dest": "server_url",
+               "action": "_StoreAction",
+               "default": "http://localhost:7777",
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Server URL (default: $LOOM_BASE_URL, ~/.loom/config.json url, http://localhost:7777)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--token"
+               ],
+               "dest": "token",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "JWT (default: $LOOM_API_KEY, ~/.loom/token)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--worker-id"
+               ],
+               "dest": "worker_id",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The profile's worker ID",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--profile-digest"
+               ],
+               "dest": "profile_digest",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The profile's digest",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--connection-id"
+               ],
+               "dest": "connection_id",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "Your worker account's ID",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--json"
+               ],
+               "dest": "json",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Print the answer as JSON",
+               "metavar": null
+              }
+             ]
+            },
             "worker-link": {
              "prog": "loom knowledge source worker-link",
              "usage": null,
@@ -7281,6 +7486,147 @@
               }
              ]
             },
+            "worker-connect": {
+             "prog": "loom knowledge source worker-connect",
+             "usage": null,
+             "description": "Print where to connect your own account, for each profile a person authorizes (knowledge.source.worker_accounts; experimental; answered only to a call that declares session protection). A call declares at a terminal, or with LOOM_SESSION_PROTECTION=v1.",
+             "epilog": null,
+             "formatter_class": "argparse:HelpFormatter",
+             "add_help": true,
+             "allow_abbrev": true,
+             "defaults": {
+              "func": "server.cli.knowledge_source:_cmd_worker_connect"
+             },
+             "groups": [
+              {
+               "title": "positional arguments",
+               "description": null,
+               "dests": []
+              },
+              {
+               "title": "options",
+               "description": null,
+               "dests": [
+                "help",
+                "namespace",
+                "org",
+                "server_url",
+                "token",
+                "limit",
+                "after_json"
+               ]
+              }
+             ],
+             "mutually_exclusive": [],
+             "arguments": [
+              {
+               "option_strings": [
+                "-h",
+                "--help"
+               ],
+               "dest": "help",
+               "action": "_HelpAction",
+               "default": "==SUPPRESS==",
+               "const": null,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "show this help message and exit",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--namespace"
+               ],
+               "dest": "namespace",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The collection (namespace)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--org"
+               ],
+               "dest": "org",
+               "action": "_StoreAction",
+               "default": "",
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Default: the token's org",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--server-url"
+               ],
+               "dest": "server_url",
+               "action": "_StoreAction",
+               "default": "http://localhost:7777",
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Server URL (default: $LOOM_BASE_URL, ~/.loom/config.json url, http://localhost:7777)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--token"
+               ],
+               "dest": "token",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "JWT (default: $LOOM_API_KEY, ~/.loom/token)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--limit"
+               ],
+               "dest": "limit",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "builtins:int",
+               "required": false,
+               "help": "Profiles per page, 1-50; 20 by default",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--after-json"
+               ],
+               "dest": "after_json",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The previous page's next_page, as JSON",
+               "metavar": null
+              }
+             ]
+            },
             "live": {
              "prog": "loom knowledge source live",
              "usage": null,
@@ -7626,9 +7972,11 @@
             "worker-preview": "loom knowledge source worker-preview",
             "worker-register": "loom knowledge source worker-register",
             "worker-resources": "loom knowledge source worker-resources",
+            "worker-capabilities": "loom knowledge source worker-capabilities",
             "worker-link": "loom knowledge source worker-link",
             "worker-unlink": "loom knowledge source worker-unlink",
             "worker-disconnect": "loom knowledge source worker-disconnect",
+            "worker-connect": "loom knowledge source worker-connect",
             "live": "loom knowledge source live",
             "search": "loom knowledge source search"
            },
@@ -7704,6 +8052,11 @@
              "metavar": "worker-resources"
             },
             {
+             "dest": "worker-capabilities",
+             "help": "Show what the server behind your own worker account supports (knowledge.source.worker_capabilities; experimental; answered only to a call that declares session protection). A call declares at a terminal, or with LOOM_SESSION_PROTECTION=v1.",
+             "metavar": "worker-capabilities"
+            },
+            {
              "dest": "worker-link",
              "help": "Link your own enrolled worker account to a team worker source, to read it live (knowledge.source.worker_link; experimental; answered only to a call that declares session protection). A call declares at a terminal, or with LOOM_SESSION_PROTECTION=v1.",
              "metavar": "worker-link"
@@ -7717,6 +8070,11 @@
              "dest": "worker-disconnect",
              "help": "Disconnect your own worker accounts on a profile; stored copies are kept (knowledge.source.worker_disconnect; experimental; answered only to a call that declares session protection). A call declares at a terminal, or with LOOM_SESSION_PROTECTION=v1.",
              "metavar": "worker-disconnect"
+            },
+            {
+             "dest": "worker-connect",
+             "help": "Print where to connect your own account, for each profile a person authorizes (knowledge.source.worker_accounts; experimental; answered only to a call that declares session protection). A call declares at a terminal, or with LOOM_SESSION_PROTECTION=v1.",
+             "metavar": "worker-connect"
             },
             {
              "dest": "live",
@@ -16619,7 +16977,7 @@
        "nargs": null,
        "type": "server.cli.hygiene:_utc_instant",
        "required": false,
-       "help": "Re-verify the completed sagas whose census ran at or after this time, not the failed ones (UTC unless it names an offset): after a rollout, the erasures the previous build ran, and any erasure whose census a read receipt landed after. Three things are counted: their orphan row links (entity_triple_rows and entity_edge_rows rows whose memory has no live row and no row written since the census), the read receipts that landed after the census (a namespace's stamped before the second the census finished in, a user's stamped up to the second the erasure was recorded in) and the shared_versions rows of the scope stamped before that second, which a build without the table left; --resume deletes them",
+       "help": "Re-verify the completed sagas whose census ran at or after this time, not the failed ones (UTC unless it names an offset): after a rollout, the erasures the previous build ran, and any erasure whose census a read receipt landed after. Three things are counted: their orphan row links (entity_triple_rows, entity_edge_rows, entity_type_rows and memory_event_refs rows whose memory has no live row and no row written since the census), the read receipts that landed after the census (a namespace's stamped before the second the census finished in, a user's stamped up to the second the erasure was recorded in) and the shared_versions rows of the scope stamped before that second, which a build without the table left; --resume deletes them",
        "metavar": "ISO_TIMESTAMP"
       },
       {
@@ -16726,6 +17084,7 @@
         "restored",
         "point",
         "allow_live",
+        "json",
         "dry_run",
         "dry_run"
        ]
@@ -16804,6 +17163,21 @@
        "type": null,
        "required": false,
        "help": "run although a worker reported a pass within two workers-lease terms (LOOM_SUPERVISOR_LEASE_TTL_S, a minute by default); refused on a cell (LOOM_CELL), where the org stop wait does not cover this command's publishes",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--json"
+       ],
+       "dest": "json",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "print each step's start, end, seconds and rows as one JSON object on stdout, and the report on stderr",
        "metavar": null
       },
       {
@@ -21596,7 +21970,8 @@
         "name",
         "toolset",
         "dry_run",
-        "force"
+        "force",
+        "record_sessions"
        ]
       }
      ],
@@ -21734,6 +22109,22 @@
        "type": null,
        "required": false,
        "help": "claude-code: add the user-scope MCP entry even when the loom plugin is installed (it mounts the server itself; both = every tool listed twice).",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--record-sessions",
+        "--no-record-sessions"
+       ],
+       "dest": "record_sessions",
+       "action": "BooleanOptionalAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "Keep full session transcripts in a namespace that is yours alone (record_sessions). claude-code: set in the plugin's option and its settings env; codex: set in ~/.loom/config.json. Unset, Codex asks on a terminal and Claude Code asks at `claude plugin install`.",
        "metavar": null
       }
      ]
@@ -23652,7 +24043,7 @@
     },
     {
      "dest": "proposals",
-     "help": "List a namespace's pending proposals, read one whole, and accept or reject by the hash of the text that was read (`loom proposals --help`).",
+     "help": "List a namespace's pending proposals, read one whole, accept or reject by the hash of the text that was read, and read or set the namespace's review rule (`loom proposals --help`).",
      "metavar": "proposals"
     },
     {

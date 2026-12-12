@@ -47,7 +47,18 @@ _TITLE_CHARS, _LINK_CHARS, _MODIFIED_CHARS = 4096, 2048, 40
 # How often a line about a claim that got no turn is logged again.
 _CLAIM_LOG_EVERY_S = 86_400
 
-_COUNTS = ("listed", "uploaded", "unchanged", "too_large", "failed", "over_cap", "over_budget")
+_COUNTS = (
+    "listed",
+    "uploaded",
+    "unchanged",
+    "too_large",
+    "failed",
+    "over_cap",
+    "over_budget",
+    # The copies a full listing that completed no longer names, all of them: the server
+    # measures that total against the share of a source one turn may retire.
+    "absent",
+)
 # What a put may answer besides `stored`; each is a count of the same name.
 _PUT_COUNTED = frozenset({"unchanged", "too_large", "over_cap", "over_budget"})
 # A reader's codes that concern one document: it is counted and the turn goes on.
@@ -67,8 +78,11 @@ _TURN_ERRORS = frozenset(
         "internal",
     }
 )
-# A put the server refused for the one document it carries.
-_ONE_PUT = frozenset({"SOURCE_ADDRESS_TAKEN", "VALIDATION_FAILED"})
+# A put the server refused for the one document it carries: the address is taken, the
+# document is invalid, or a required regression suite holds its text until results for
+# it are recorded. The document is counted failed, the turn goes on, and it is sent
+# again when a listing names it: the next full listing at the latest.
+_ONE_PUT = frozenset({"CHECKS_REQUIRED", "SOURCE_ADDRESS_TAKEN", "VALIDATION_FAILED"})
 # A put longer than the server, or a limiter in front of it, takes in one request.
 _PUT_TOO_LARGE = "PAYLOAD_TOO_LARGE"
 
@@ -234,6 +248,9 @@ class _Turn:
         # After the first `over_cap` no new address is sent; after the first
         # `over_budget`, no put.
         self._at_cap = self._over_budget = False
+        # Whether the server holds the turn's `absent` observations: it retires none of
+        # them, so no further one is sent.
+        self._absent_held = False
         # Every copy the source holds, once the turn has read them all.
         self._whole: dict[str, _Copy] | None = None
 
@@ -316,6 +333,8 @@ class _Turn:
         retired = answer.get("retired")
         if type(retired) is int:
             self._retired += retired
+        held = answer.get("absent_held")
+        self._absent_held = self._absent_held or (type(held) is int and held > 0)
 
     async def _page(self, observations: list[tuple[str, str]], checkpoint: str) -> None:
         """Commit `observations`, OBSERVATIONS_PER_COMMIT a commit, and `checkpoint` with
@@ -442,7 +461,12 @@ class _Turn:
                 for held in sorted(copies)
                 if held not in seen and held not in self._excluded
             ]
+            # Declared on every commit from here on, the last one included: one commit
+            # carries OBSERVATIONS_PER_COMMIT at most and cannot show the turn's size.
+            self._counts["absent"] = len(absent)
             for start in range(0, len(absent), OBSERVATIONS_PER_COMMIT):
+                if self._absent_held:
+                    break  # the server retires none of them until a person accepts
                 if self._now() >= self._deadline:
                     return "partial"
                 await self._commit(

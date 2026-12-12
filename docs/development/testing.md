@@ -161,7 +161,10 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   no time field (`READS`), with the files under `tests/snapshots/write_statement_shapes/`:
   after a change to one of those statements, run `make write-shapes` against a server
   from the changed tree under the ClickHouse storage authority, and commit the rewritten
-  files with the change.
+  files with the change. Give that server the default code namespace CI's server has
+  (`LOOM_CODE_ORG`, `LOOM_CODE_NAMESPACE` and `LOOM_CODE_REPO` in
+  `.github/workflows/ci.yml`): without one, `memory.search` sends no code-link read and
+  its file loses that line.
 - `tests/integration/test_document_object_store_live.py` also needs an S3-compatible store
   in `LOOM_TEST_S3_ENDPOINT` (CI runs a local one, see `.github/workflows/ci.yml`) and
   skips without it.
@@ -238,15 +241,32 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   `destructive` stops merges, runs `OPTIMIZE` or deletes whole scopes, `provider` needs a
   real embedder or LLM and skips on the fakes, `recovery` drives a failure and the path
   back from it.
+- **The oldest release.** The parts run on the release `latest` names. The
+  `integration-oldest` job starts the newest patch release of the oldest minor Loom runs
+  on ([ClickHouse requirements](../operations/deployment.md#clickhouse-requirements)),
+  migrates it from empty, boots the server with a numbered part's settings and runs
+  `pytest tests/integration -m oldest_clickhouse`. It starts no reference extractor,
+  end-user issuer or S3 store, so a marked file needs none of them.
+  `bash dev/clickhouse_release.sh oldest` prints that image; it reads the minor from
+  `MIN_VERSION` in `server/core/schema/preflight.py`. Mark a file
+  `pytestmark = pytest.mark.oldest_clickhouse` when it asserts something ClickHouse
+  answers differently by release: what a projection or an index holds after a delete or
+  a merge, a statement, setting or grant an older release refuses, a plan, a measured
+  read. A file that only names a release in a comment is not marked, and a marked file
+  still runs in its part. To reproduce a failure, start that image with
+  `LOOM_CLICKHOUSE_IMAGE` set for `dev/ci_start_clickhouse.sh`, migrate it and run the
+  marked cases against a server on it. The job does not run `make schema-check`:
+  `schemas/schema.sql` is dumped on the release `latest` names, and the oldest release
+  lacks a table setting and a codec that dump names, so its own dump differs.
 - **Parts.** `LOOM_TEST_SHARD=k/n` collects only the test files of the k-th of n parts. A
   part holds whole files, so a module fixture is built in one part only. Files are dealt
   by the seconds `tests/shard_weights.json` records for each, and a file it does not list
   by its count of test functions times the recorded seconds per test function, or one
   second each when nothing is recorded for the suite (`tests/_shards.py`). The committed
   weights list unit and integration files, so a file added since the last refresh is the
-  one dealt by its test count. CI splits the suite into six parts, each on its own stack,
+  one dealt by its test count. CI splits the suite into eight parts, each on its own stack,
   beside the isolation gates part; a failure in part k reproduces with
-  `LOOM_TEST_SHARD=k/6 make test-integration`. The Postgres storage profile runs in four
+  `LOOM_TEST_SHARD=k/8 make test-integration`. The Postgres storage profile runs in four
   parts the same way, dealt by `tests/shard_weights_postgres.json`
   (`LOOM_TEST_SHARD_WEIGHTS` names it), since its files take other seconds under the
   Postgres authority than in the integration parts. A part splits the files pytest is
@@ -262,8 +282,13 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   seconds of a file no report names (so a merge without a part's report keeps that part's
   files' weights), and no entry for a file that no longer exists. The job runs after a failed part and
   does not run in a cancelled run. To refresh the weights, download the `shard-weights`
-  artifact of a run on `main` in which every part finished and commit its files under
-  `tests/`.
+  artifact of a run on `main`, or on the branch that adds the files, in which every part
+  finished and commit its files under `tests/`. When no recent run finished every
+  integration part, merge run by run. For each run, oldest first, run the command over
+  the `junit-integration-k` reports of the parts that finished, so each file takes the
+  seconds of the newest run that measured it. A part cancelled at its limit can leave a
+  report that stops inside a file. Then run it over the newest run's `junit-unit-k`
+  reports, in its `coverage-unit-k` artifacts.
 - **Failure diagnostics.** A failing test's report carries its last 25 Loom requests
   (method, URL, status, `X-Request-Id`, latency) with JWTs, bearer tokens and secrets
   redacted, so the matching server log line can be found by request id.
@@ -273,7 +298,10 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   `LOOM_IT_KEEP_ROWS=1` keeps the rows for debugging. A test that writes a source
   registry row for a source worker names its org to the `worker_source_org` fixture, which
   deletes those rows when the test ends: `loom reconcile` refuses a deployment that holds
-  one, and the restore drills run before the purge.
+  one, and the restore drills run before the purge. A connected source row a test writes
+  by hand carries a connection id of its own, minted as an account's is
+  (`connected_accounts._next_connection`): the reconcile's connected-account cleanup stops
+  on any other.
 
 ### Against Loom Lite
 
@@ -490,7 +518,7 @@ repository access (`permissions: contents: read`).
 
 | Job                    | Runs                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `clickhouse`           | resolves the ClickHouse release `dev/clickhouse_release.sh` names, so `unit`, `schema-check` and `integration` test the same one                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `clickhouse`           | resolves the ClickHouse release `dev/clickhouse_release.sh` names, so `unit`, `schema-check` and `integration` test the same one, and the newest patch release of the oldest minor Loom runs on, for `integration-oldest`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `lint`                 | `ruff check`, `ruff format --check`, the `--check` of `sdk_py_gen.py`, `sdk_py_client_gen.py`, `sdk_py_admin_gen.py`, `agent_plugin_sync.py`, `standalone_skills.py`, `served_skills.py`, `settings_reference.py`, `settings_schema.py`, `docs_reference.py` and `op_reach_census.py`, `mypy --strict` on the SDK, the mypy ratchet, the function-length and secret gates                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `unit`                 | `pytest tests/unit` in six parts (`LOOM_TEST_SHARD`), each on its own runner, in random order on every core with coverage                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `unit-coverage`        | the parts' coverage combined (floor 40%) and the per-module floors, then `pytest bench` and the generic integration sample (`integrations/generic/test.sh`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
@@ -503,6 +531,7 @@ repository access (`permissions: contents: read`).
 | `frontend-vitest`      | vitest (unit, component, axe), in parts on separate runners                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `frontend-e2e`         | Playwright, in parts on separate runners                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `integration`          | parts, each with its own ClickHouse, migrations, reference extractor and booted server (fake providers, workers off): the numbered parts split `pytest tests/integration` (`LOOM_TEST_SHARD`), the isolation gates part the provider staging tests, the auth-on gates (a second server, with the assistant on its offline provider), the usage meter's cases (a third, enforcing the history policy) and `pytest tests/analyzer`                                                                                                                                                                                                                                                                                                                                                     |
+| `integration-oldest`   | a ClickHouse of the oldest release Loom runs on, migrated from empty, a booted server in the posture of a numbered `integration` part, and `pytest tests/integration -m oldest_clickhouse`: the cases whose behaviour depends on the ClickHouse release                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `shard-weights`        | after the `unit`, `integration` and `integration-postgres` jobs, also when one failed, and not in a cancelled run: merges the unit and integration parts' JUnit reports into `tests/shard_weights.json` and the Postgres 18 storage parts' into `tests/shard_weights_postgres.json`, and uploads both as the `shard-weights` artifact, the seconds per test file, to commit when the parts drift apart                                                                                                                                                                                                                                                                                                                                                                               |
 | `integration-postgres` | separate storage and authenticated-isolation profiles on Postgres 16 and 18 with a synchronous standby and `LOOM_STORAGE_AUTHORITY=postgres`. Storage covers memory, knowledge, idempotency, erasure, restored ids and durability in four parts (`LOOM_TEST_SHARD`, dealt by `tests/shard_weights_postgres.json`), each followed by the whole-database restore drills over its own database; the first part also runs the durability drills on private physical standbys. Isolation covers the auth-on gates. Every integration test that needs a Postgres runs in one of the job's pytest steps, and `tests/unit/test_storage_profile_census.py` fails when one is left out. Each job uses its own stores and keeps the 90-minute job limit ([Postgres](../operations/postgres.md)) |
 | `mixed-version`        | `scripts/gates/mixed_version.py`, twice: builds N-1 and N side by side on one ClickHouse. First N-1 is `HEAD~1` (on a pull request the first parent of its merge commit, the branch it targets as the merge was made; on a push the previous commit) and boots first. Then N-1 is a published release that starts on the schema N created (`--schema-from-head`): it serves beside N; creating its own schema, and N migrating it, are not checked                                                                                                                                                                                                                                                                                                                                   |

@@ -1,13 +1,15 @@
 // The `knowledge.source.*` client, imported from here rather than through the `api.ts`
 // barrel (as `api/tasks.ts`): a re-export there adds bytes to the boot chunk, and only the
 // repository card's Sources facet and its dialogs call these.
-import { post } from "../api";
+import { LONG_CALL_MS, post } from "../api";
 import type { Identity, RequestOpts } from "../api";
 import type {
+  AccessRule,
   KnowledgeSourceAddResult,
   KnowledgeSourceCheckResult,
   KnowledgeSourceDetail,
   KnowledgeSourceList,
+  KnowledgeSourcePauseResult,
   KnowledgeSourceProbe,
   KnowledgeSourceRemoveResult,
   KnowledgeSourceRotateResult,
@@ -63,6 +65,12 @@ export function updateKnowledgeSource(
   opts: RequestOpts = {},
 ): Promise<KnowledgeSourceUpdateResult> {
   return post("/v1/knowledge.source.update", { ...changes, org: id.org, namespace: id.namespace, name }, opts.signal);
+}
+
+/** Pause or resume a worker source: `paused` is the one change the request names, since
+ *  the server refuses it beside any other. */
+export function pauseSource(id: Ns, name: string, paused: boolean): Promise<KnowledgeSourcePauseResult> {
+  return post("/v1/knowledge.source.update", { org: id.org, namespace: id.namespace, name, paused });
 }
 
 export async function listKnowledgeSources(id: Ns, opts: RequestOpts = {}): Promise<KnowledgeSourceList> {
@@ -134,4 +142,198 @@ export async function syncKnowledgeSourceNow(
     name,
     full,
   });
+}
+
+/** A worker source as its preview and its registration take it. `replaces`: the id of the
+ *  caller's own source of this name whose selection the request replaces; every other
+ *  field but `selection` is then that source's own. */
+export interface WorkerSourceSetupBody {
+  name: string;
+  worker_id: string;
+  profile_digest: string;
+  connection_id: string;
+  mode: "live" | "snapshot" | "selected_refresh";
+  /** Seconds between refreshes of a `selected_refresh` source; null for another mode. */
+  interval_seconds: number | null;
+  team_access: boolean;
+  /** The exact resources the source reads, in order. */
+  selection: { type: "resource"; id: string }[];
+  replaces: string;
+}
+
+/** What a preview answers: with `ok`, what the source reads and keeps, the proof a
+ *  registration sends back (`fingerprint`, `evidence`, usable until `expires_at`, Unix
+ *  seconds) and what a replacement changes. Any other status carries nothing else. */
+export interface WorkerSourcePreview {
+  status: string;
+  reader_policy?: string | null;
+  stores_copy?: boolean | null;
+  disclosure?: string | null;
+  selected?: number | null;
+  fingerprint?: string | null;
+  evidence?: string | null;
+  expires_at?: number | null;
+  /** Resources the new selection adds, drops and shares with the held one. */
+  adds?: number | null;
+  removes?: number | null;
+  keeps?: number | null;
+  /** Whether each member who linked the source must link it again. */
+  team_links_end?: boolean | null;
+  /** Stored copies the new selection does not hold, which the next turn removes. */
+  retiring?: number | null;
+}
+
+export interface WorkerSourceRegistered {
+  status: string;
+  source_id?: string | null;
+  name?: string | null;
+  /** What a replacement does to the stored copies: `retiring`, `kept` or `none`. */
+  copies?: string | null;
+  retiring?: number | null;
+}
+
+/** Check a worker source's selection through the caller's own account; nothing is
+ *  written. The server proves access to each resource inside the call, which outlasts the
+ *  default bound for a large selection, so the call takes the long one, and the caller's
+ *  signal still cancels it. */
+export function previewWorkerSource(
+  id: Ns,
+  setup: WorkerSourceSetupBody,
+  opts: RequestOpts = {},
+): Promise<WorkerSourcePreview> {
+  const bound = AbortSignal.timeout(LONG_CALL_MS);
+  return post(
+    "/v1/knowledge.source.worker_preview",
+    { org: id.org, namespace: id.namespace, ...setup },
+    opts.signal ? AbortSignal.any([opts.signal, bound]) : bound,
+  );
+}
+
+/** Register the worker source a preview showed, with that preview's proof. */
+export function registerWorkerSource(
+  id: Ns,
+  setup: WorkerSourceSetupBody,
+  fingerprint: string,
+  evidence: string,
+): Promise<WorkerSourceRegistered> {
+  return post("/v1/knowledge.source.worker_register", {
+    org: id.org,
+    namespace: id.namespace,
+    ...setup,
+    fingerprint,
+    evidence,
+  });
+}
+
+/** A source's assignment to a worker subject, as the assignment and its preview take it:
+ *  the whole assignment is sent each time, and the server changes the stored one to it. */
+export interface SourceAssignment {
+  name: string;
+  worker_subject: string;
+  reader: string;
+  ref: string;
+  generation: number;
+  profile_digest: string;
+  /** `selected`: the items are the documents; `listed`: the one item is a container. */
+  selection: string;
+  changed_since: boolean;
+  items: { id: string }[];
+  max_documents: number;
+  paused: boolean;
+}
+
+/** What an assignment would do: whether it makes or changes the source, who reads the
+ *  copies, whether a copy is stored, whether later matches are included and how many
+ *  items it names. */
+export interface AssignmentPreview {
+  name: string;
+  source_id: string;
+  created: boolean;
+  changed: boolean;
+  access_rule: AccessRule;
+  stores_copy: boolean;
+  includes_later_matches: boolean;
+  item_count: number;
+}
+
+export interface AssignmentSaved {
+  name: string;
+  source_id: string;
+  created: boolean;
+  changed: boolean;
+}
+
+/** Preview an assignment with the assignment's own checks; nothing is written. */
+export function previewAssignment(
+  id: Ns,
+  assignment: SourceAssignment,
+  opts: RequestOpts = {},
+): Promise<AssignmentPreview> {
+  return post(
+    "/v1/knowledge.source.worker_assign_preview",
+    { org: id.org, namespace: id.namespace, ...assignment },
+    opts.signal,
+  );
+}
+
+/** Send a source's whole assignment; only the subject that assigned it is answered. */
+export function assignSource(id: Ns, assignment: SourceAssignment): Promise<AssignmentSaved> {
+  return post("/v1/knowledge.source.worker_assign", { org: id.org, namespace: id.namespace, ...assignment });
+}
+
+/** Position in a collection's ordered worker profile list: an answer's `next_page`. */
+export interface WorkerProfileCursor {
+  worker_id: string;
+  profile_digest: string;
+}
+
+/** One approved worker profile with the caller's own account on it: ids only. */
+export interface WorkerAccountChoice {
+  worker_id: string;
+  profile_digest: string;
+  approved_modes: string[];
+  approved_team_access: boolean;
+  /** Who creates an account on the profile; a server that does not say reads as `operator`. */
+  authorization?: "person" | "operator";
+  account_linked: boolean;
+  connection_id?: string | null;
+  /** Exact decimal text; "0" when the caller has no account. */
+  connection_generation: string;
+}
+
+export interface WorkerAccountsPage {
+  status: "ok" | "denied" | "unavailable";
+  profiles?: WorkerAccountChoice[];
+  next_page?: WorkerProfileCursor | null;
+}
+
+export interface WorkerDisconnectResult {
+  status: "ok" | "denied" | "overloaded" | "unavailable";
+  credential?: "deleted" | "kept" | "pending" | "none";
+}
+
+/** The worker profiles a collection approves, with the caller's own account on each. */
+export function listWorkerAccounts(
+  org: string,
+  namespace: string,
+  page: { limit: number; after?: WorkerProfileCursor | null },
+  opts: RequestOpts = {},
+): Promise<WorkerAccountsPage> {
+  const body = { org, namespace, limit: page.limit, ...(page.after ? { after: page.after } : {}) };
+  return post("/v1/knowledge.source.worker_accounts", body, opts.signal);
+}
+
+/** Disconnect the caller's own accounts on one profile of a collection. */
+export function disconnectWorkerAccount(
+  org: string,
+  namespace: string,
+  workerId: string,
+  profileDigest: string,
+  opts: RequestOpts = {},
+): Promise<WorkerDisconnectResult> {
+  return post(
+    "/v1/knowledge.source.worker_disconnect",
+    { org, namespace, worker_id: workerId, profile_digest: profileDigest },
+    opts.signal,
+  );
 }

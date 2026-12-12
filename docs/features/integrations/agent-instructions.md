@@ -237,6 +237,18 @@ told to the person and not reported):
   optional.
 - `run_id` names a run only when that run is filed in the report's namespace.
 
+Knowledge that is missing is reported from the search that did not find it:
+
+- A search that found nothing usable shows `Request id: <id>` in its text and
+  `request_id` in its result ([which results carry
+  it](mcp-clients.md#a-search-that-found-nothing-usable)).
+- When the person confirms the knowledge should exist, the agent files a report:
+  `knowledge.reports.submit` with `kind: "missing"`, the `problem`, the namespace the
+  search read, and `search` holding that `request_id`, the `op` and the `abstain_code`,
+  `term_leg` and `retrieval_risk` the result showed. For `loom_search` the op is
+  `search.query` and the fields are the memory section's.
+- The agent sends no query text in `search`.
+
 A report changes nothing: the namespace's admins review it. The agent still saves what
 the person stated as their own fact with `loom_memory_set`, and a personal preference
 files no report. The answer carries `report_id`, which the agent tells the person, who
@@ -247,6 +259,57 @@ skill the [MCP transport serves](../../reference/mcp.md#skills) carry the same r
 The block has no line for it: every session would pay for an act few sessions make.
 What a report checks, its states and who reads it are in
 [knowledge reports](../../architecture/knowledge-reports.md).
+
+## Proposing a correction to shared knowledge
+
+An agent prepares a [correction](../../architecture/corrections.md) when a person or a
+report says a shared fact is wrong, the fact is not the agent's own, and a shared
+document of the namespace states the right value. A correction is the record of that
+investigation and ends with a change plan; it changes no memory and no document. No
+toolset lists its ops, so the agent runs each through `loom_op`, with `writer` on the
+namespace and on a connection that routes writes:
+
+1. `knowledge.corrections.open` names what is in doubt in `inputs`: `report:<report_id>`,
+   `memory:<memory_id>` or `document:<source URI>`. The same inputs opened again return
+   the same record, so a session that stopped resumes it.
+2. `knowledge.corrections.checkpoint` records one stage of the work with the references
+   it read in `inspected`. Loom reads each under the agent's token and keeps the revision
+   read.
+3. `knowledge.corrections.close` ends the correction with a `result`. The result
+   `awaiting_review` carries the `plan`: each item revises one row at the version the
+   agent read, or adds a row under a key that holds none.
+
+An item needs evidence of what is right: a quote the
+[citation check](../knowledge.md#checking-a-quote) finds in a shared document of the
+namespace, or a report among its `supports`. A failed run or a reflection alone is
+refused with 422 `unsupported`, and the correction stays open
+([checks at submission](../../architecture/corrections.md#checks-at-submission)).
+
+Nothing in a plan is served until it is accepted. A person who administers the namespace
+and did not prepare the plan accepts it with `loom corrections accept`, over HTTP,
+through an SDK or from the dashboard's [Review queue](../dashboard.md#the-review-queue),
+never over MCP ([who accepts](../../architecture/corrections.md#who-accepts)). The agent
+tells the person the answer's `correction_id`.
+
+Where the namespace requires independent review
+([the review rule](../memory/writing.md#the-review-rule)), a service account's write to
+shared memory waits for a person or is refused:
+
+- `memory.set` under a key that holds no accepted fact is stored as a proposal. The
+  answer has `status: "proposed"` and its `advisories` begin with a line whose code is
+  `review_required`. The fact is recalled once an admin accepts it, and a second write
+  of the key revises the same proposal, so the agent does not write it again under
+  another key.
+- `memory.set` under a key that holds an accepted fact answers 409 `KEY_HOLDS_FACT` and
+  changes nothing: the way forward is a correction.
+- A batch, an extraction and an import answer each entry on its own: a proposal, or
+  skipped over a key that holds an accepted fact.
+- Any other op that would serve new shared text answers 403 `AUTH_INSUFFICIENT` with
+  `reason: "review_required"` and stores nothing.
+
+The plugins' `loom-memory` skill, its standalone and served copies and the guide
+`mentor.guide` serves say how to read the proposed receipt; the `loom-mentor` skill and
+the guide name the three calls. The block has no line for either.
 
 ## Related
 

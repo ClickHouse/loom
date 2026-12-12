@@ -174,15 +174,13 @@ async def test_a_namespace_whose_misses_left_the_window_gets_an_empty_build() ->
     assert await heads() == ["what is arr"]
 
     # The live build still lists the namespace, and its pass writes an empty build.
-    assert (org, NS) in await gaps_store.namespaces_to_build(
-        gaps_store.MISS_DAYS, 10_000, refused=()
-    )
+    pairs, _ = await gaps_store.namespaces_to_build(gaps_store.MISS_DAYS, 10_000, refused=())
+    assert (org, NS) in pairs
     assert await worker.build_namespace(org, NS) == 0
     assert await heads() == []
     # Its latest build holds no gap now, so later passes leave it alone.
-    assert (org, NS) not in await gaps_store.namespaces_to_build(
-        gaps_store.MISS_DAYS, 10_000, refused=()
-    )
+    pairs, _ = await gaps_store.namespaces_to_build(gaps_store.MISS_DAYS, 10_000, refused=())
+    assert (org, NS) not in pairs
 
 
 async def test_a_suspended_orgs_namespaces_take_no_build_slot() -> None:
@@ -198,10 +196,12 @@ async def test_a_suspended_orgs_namespaces_take_no_build_slot() -> None:
     marker = {**base, "gap_id": "", "head": "", "samples": [], "askers": 0, "asks": 0}
     await gaps_store.insert_build([gap, marker])
 
-    pairs = await gaps_store.namespaces_to_build(gaps_store.MISS_DAYS, 10_000, refused=[held, kept])
+    pairs, _ = await gaps_store.namespaces_to_build(
+        gaps_store.MISS_DAYS, 10_000, refused=[held, kept]
+    )
     assert (active, NS) in pairs
     assert (held, NS) not in pairs and (kept, NS) not in pairs
-    every = await gaps_store.namespaces_to_build(gaps_store.MISS_DAYS, 10_000, refused=())
+    every, _ = await gaps_store.namespaces_to_build(gaps_store.MISS_DAYS, 10_000, refused=())
     assert {(active, NS), (held, NS), (kept, NS)} <= set(every)
 
 
@@ -264,6 +264,7 @@ async def test_a_recording_stores_every_column_and_an_open_erasure_stops_it() ->
         "user_id": "-",
         "asker": "alice",
         "normalized": "what is arr",
+        "recorded_rule": 1,
     }
 
     async def insert(normalized: str) -> None:

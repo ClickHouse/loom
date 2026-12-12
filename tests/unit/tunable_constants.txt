@@ -249,7 +249,6 @@ server/code/workers/graph_stats.py::_CARD_READ_BATCH
 server/code/workers/pr_history.py::_BUDGET_FRACTION
 server/code/workers/summary.py::_BATCH
 server/core/ch.py::_FENCE_MAX_S
-server/core/ch.py::_MEMORY_LIMIT_EXCEEDED
 server/core/ch.py::_OVERLOADED_LOG_EVERY_S
 server/core/ch.py::_POOL_TIMEOUTS_TOTAL
 server/core/ch.py::_QUERY_TAG_MAX

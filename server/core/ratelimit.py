@@ -1,17 +1,16 @@
 """Per-(namespace, op-class) token bucket rate limiter.
 
-Configured caps target the deployment-wide rate; each replica's cap is
-`configured / replicas`, where replicas is the hosts with a live serving
-`loom.instances` row (`replica_count()`), floored at LOOM_REPLICA_COUNT. That
-correction is approximate — a runaway tenant can hit each replica fresh, so
-aggregate burst can be up to N× the per-replica burst.
+Configured caps target the deployment-wide rate; each replica's bucket refills at
+`configured rate / replicas`, where replicas is the hosts with a live serving
+`loom.instances` row (`replica_count()`), floored at LOOM_REPLICA_COUNT, and keeps the
+configured capacity (`_scale_for_replicas`).
 
 Within one replica the web workers share one table: a
 memory-mapped file under /tmp holds the buckets for every process of a
 `uvicorn --workers N` server, so a keep-alive client pinned to one worker
-sees the whole per-replica cap, not 1/N of it. When the table cannot be
+sees the whole per-replica rate, not 1/N of it. When the table cannot be
 opened, or the server runs one worker, buckets live in this process and
-the cap is divided by the worker count;
+the rate is divided by the worker count too;
 `/v1/health` reports which (`ratelimit.backend`).
 
 Bucket fill is per host on purpose: it refills in seconds, and a ClickHouse
@@ -104,12 +103,13 @@ _EXACT_KEY_READS: frozenset[str] = frozenset(
 # which the write-shaped knowledge.add bucket (burst 10) would refuse, and a read burst
 # would then refuse the namespace's next write. knowledge.inspect and
 # knowledge.schema_checks.list stay in knowledge.add: each reads the whole namespace, so
-# the tight bucket bounds it. Every op named here is `read_only` except six that change
+# the tight bucket bounds it. Every op named here is `read_only` except seven that change
 # nothing and read above the viewer floor: the three knowledge.suites reads (admin),
-# knowledge.corrections.get and knowledge.corrections.list (writer), and
+# knowledge.corrections.get and knowledge.corrections.list (writer),
 # knowledge.source.worker_resources, which reads at the writer floor; a person pages and
 # searches an account several times in a row, and the worker channel's four slots bound
-# each call.
+# each call; and knowledge.source.worker_assign_preview (admin), so a dialog that
+# previews before each save leaves the bucket the assignment itself draws on full.
 _KNOWLEDGE_READS: frozenset[str] = frozenset(
     {
         "knowledge.corrections.get",
@@ -128,6 +128,8 @@ _KNOWLEDGE_READS: frozenset[str] = frozenset(
         "knowledge.source.live",
         "knowledge.source.parse_links",
         "knowledge.source.worker_accounts",
+        "knowledge.source.worker_assign_preview",
+        "knowledge.source.worker_capabilities",
         "knowledge.source.worker_resources",
         "knowledge.suites.get",
         "knowledge.suites.list",
@@ -212,6 +214,11 @@ DEFAULT_ORG_LIMITS: dict[str, Limit] = {
 # workers that each poll every ten minutes.
 DEFAULT_ORG_LIMITS["source.worker.poll"] = Limit(capacity=200, rate=40)
 DEFAULT_ORG_LIMITS["source.worker.write"] = Limit(capacity=200, rate=20)
+
+# A `skill.delete` queues a rewrite of the one table that holds every org's skills and
+# answers before the rewrite runs, so no in-flight cap bounds a burst of them: each
+# replica's copy of its buckets divides the capacity as well as the rate.
+_DIVIDED_CAPACITY = frozenset({"skill.delete"})
 
 # Per-actor tier: one verified token subject cannot spend a
 # namespace's whole budget on its own. Keyed per (namespace, actor, op-class)
@@ -356,19 +363,22 @@ def _scale_for_class(limit: Limit, traffic_class: str) -> Limit:
     return Limit(capacity=max(1.0, limit.capacity * frac), rate=limit.rate * frac)
 
 
-def _scale_for_replicas(base: Limit, *, shared: bool = False) -> Limit:
-    """Divide a deployment-wide cap by the processes that hold separate copies
-    of it: replicas × web workers with per-process buckets, replicas alone
-    when the workers share one table.
+def _scale_for_replicas(base: Limit, op_class: str, *, shared: bool = False) -> Limit:
+    """Divide a deployment-wide rate by the processes that hold separate copies
+    of the bucket: replicas × web workers with per-process buckets, replicas
+    alone when the workers share one table.
 
-    Floored at the configured cap (n>=1) so a misconfig doesn't open the throttle,
-    and the burst at one request.
+    Each copy keeps the configured capacity: requests reach the copies at random,
+    and a divided burst would refuse a caller inside its rate. A class in
+    `_DIVIDED_CAPACITY` divides the capacity too, never under one token.
     """
     n = effective_divisor(shared=shared)
     if n == 1:
         return base
-    # A request costs one token: a share below one would refuse every request.
-    return Limit(capacity=max(1.0, base.capacity / n), rate=base.rate / n)
+    capacity = base.capacity
+    if op_class in _DIVIDED_CAPACITY:
+        capacity = max(1.0, capacity / n)
+    return Limit(capacity=capacity, rate=base.rate / n)
 
 
 class TokenBucket:
@@ -440,15 +450,15 @@ def replica_count() -> int:
 
 def effective_replicas() -> int:
     """Processes sharing the deployment-wide cap: replicas × uvicorn workers
-    per replica. Each process with its own buckets caps at
-    configured / this."""
+    per replica. Each process with its own buckets refills at the configured
+    rate / this."""
     from server.settings import settings as _s
 
     return replica_count() * max(1, int(_s.web_workers))
 
 
 def effective_divisor(*, shared: bool) -> int:
-    """What one bucket's cap is divided by: the replica count when the
+    """What one bucket's rate is divided by: the replica count when the
     replica's workers share a table, every process otherwise."""
     return replica_count() if shared else effective_replicas()
 
@@ -616,7 +626,7 @@ class Limiter:
         return self._store() is not None
 
     def backend_status(self) -> dict[str, object]:
-        """For /v1/health: which backend holds the buckets and what one cap is divided by."""
+        """For /v1/health: which backend holds the buckets and what one rate is divided by."""
         store = self._store()
         out: dict[str, object] = {
             "backend": "shared" if store is not None else "per-process",
@@ -643,7 +653,9 @@ class Limiter:
                 DEFAULT_LIMITS["default"],
             )
         )
-        return _scale_for_class(_scale_for_replicas(base, shared=self.shared_active), traffic_class)
+        return _scale_for_class(
+            _scale_for_replicas(base, op_class, shared=self.shared_active), traffic_class
+        )
 
     def _org_limit_for(self, org: str, op_class: str, traffic_class: str = "") -> Limit:
         ov = self._org_overrides.get((org, op_class))
@@ -655,7 +667,9 @@ class Limiter:
                 DEFAULT_ORG_LIMITS["default"],
             )
         )
-        return _scale_for_class(_scale_for_replicas(base, shared=self.shared_active), traffic_class)
+        return _scale_for_class(
+            _scale_for_replicas(base, op_class, shared=self.shared_active), traffic_class
+        )
 
     def _actor_limit_for(
         self, namespace: str, actor: str, op_class: str, traffic_class: str = ""
@@ -667,7 +681,7 @@ class Limiter:
         ov = self._actor_overrides.get((namespace, actor, op_class))
         if ov is not None:
             return _scale_for_class(
-                _scale_for_replicas(ov, shared=self.shared_active), traffic_class
+                _scale_for_replicas(ov, op_class, shared=self.shared_active), traffic_class
             )
         frac = actor_fraction()
         if frac >= 1.0:
@@ -1074,19 +1088,20 @@ class Limiter:
         *,
         skip: int = 0,
     ) -> None:
-        """Resize the live bucket(s) an override reaches: the base key and every
-        class-suffixed key on it, sized as a fresh bucket would be: the
-        replica share of the override, times a carved-out class's fraction.
-        `skip` leading key elements (the org) are not part of what the
-        override names."""
+        """Resize the live bucket(s) an override reaches: the base key, which ends
+        with the op class, and every class-suffixed key on it, sized as a fresh
+        bucket would be: the replica share of the override, times a carved-out
+        class's fraction. `skip` leading key elements (the org) are not part of
+        what the override names."""
         self._follow_divisor()
+        share = _scale_for_replicas(limit, op_class=base[-1], shared=self.shared_active)
         for full_key, existing in buckets.items():
             key = full_key[skip:]
             if key[: len(base)] != base or len(key) > len(base) + 1:
                 continue
             cls = key[len(base)] if len(key) > len(base) else ""
             # As a fresh bucket would be: the replica share, then the class's.
-            scaled = _scale_for_class(_scale_for_replicas(limit, shared=self.shared_active), cls)
+            scaled = _scale_for_class(share, cls)
             existing.capacity = scaled.capacity
             existing.rate = scaled.rate
             existing.tokens = min(existing.tokens, scaled.capacity)

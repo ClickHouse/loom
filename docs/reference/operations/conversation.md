@@ -33,8 +33,10 @@ Log one chat turn (role + content) to a thread.
 | --- | --- | --- |
 | `msg_id` | `str` | The message id: the one sent, or the content hash the server derived. |
 | `ts` | `datetime` | Server time of this call; the message's timestamp when it was written. |
-| `stored` | `bool` | False when recording is off or the turn was removed while embedding ran. |
-| `reason` | `Literal['', 'duplicate', 'logging_disabled', 'deleted']` | "" (written), "duplicate" (this msg_id already landed; stored=True), "logging_disabled" or "deleted" (stored=False). |
+| `stored` | `bool` | False when recording is off, a new import is older than the namespace's retention, or the turn was deleted, before this call or while it ran. |
+| `reason` | `Literal['', 'duplicate', 'logging_disabled', 'deleted']` | "" (written), "duplicate" (this msg_id already landed and is live; stored=True), "logging_disabled" or "deleted" (stored=False). |
+| `indexed` | `bool` | True when the turn holds a search vector after this call (written now, or already there on a duplicate); false when it is not stored or has none. |
+| `not_indexed` | `Literal['', 'embed_failed', 'high_sensitivity', 'role']` | "embed_failed": no vector under the current embedder (the embed raised or did not finish; a re-sent conversation.import within retention embeds it); "high_sensitivity" or "role" (system or tool turn): never embedded; "" otherwise. |
 
 ## `conversation.compact`
 
@@ -162,8 +164,10 @@ Historical turn import payload (keeps `conversation.append` wire-unchanged).
 | --- | --- | --- |
 | `msg_id` | `str` | The message id: the one sent, or the content hash the server derived. |
 | `ts` | `datetime` | Server time of this call; the message's timestamp when it was written. |
-| `stored` | `bool` | False when recording is off or the turn was removed while embedding ran. |
-| `reason` | `Literal['', 'duplicate', 'logging_disabled', 'deleted']` | "" (written), "duplicate" (this msg_id already landed; stored=True), "logging_disabled" or "deleted" (stored=False). |
+| `stored` | `bool` | False when recording is off, a new import is older than the namespace's retention, or the turn was deleted, before this call or while it ran. |
+| `reason` | `Literal['', 'duplicate', 'logging_disabled', 'deleted']` | "" (written), "duplicate" (this msg_id already landed and is live; stored=True), "logging_disabled" or "deleted" (stored=False). |
+| `indexed` | `bool` | True when the turn holds a search vector after this call (written now, or already there on a duplicate); false when it is not stored or has none. |
+| `not_indexed` | `Literal['', 'embed_failed', 'high_sensitivity', 'role']` | "embed_failed": no vector under the current embedder (the embed raised or did not finish; a re-sent conversation.import within retention embeds it); "high_sensitivity" or "role" (system or tool turn): never embedded; "" otherwise. |
 
 ## `conversation.list`
 
@@ -303,7 +307,7 @@ Hybrid search over only the messages one user saved with conversation.save_messa
 
 Toggle whether this namespace records conversation transcripts.
 
-`POST /v1/conversation.set_logging` · MCP `loom_conversation_set_logging` · role `admin` · idempotent · audited · not listed under the MCP `all` toolset
+`POST /v1/conversation.set_logging` · MCP `loom_conversation_set_logging` · role `writer` · idempotent · audited · not listed under the MCP `all` toolset
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -315,6 +319,7 @@ Toggle whether this namespace records conversation transcripts.
 | --- | --- | --- |
 | `namespace` | `str` | The namespace the op reads or writes. |
 | `enabled` | `bool` | The logging switch as it now stands. |
+| `set_at` | `int` | When this call changed the switch, in epoch milliseconds (`namespace.get`'s `conversation_logging_set_at`). |
 
 ## `conversation.threads`
 

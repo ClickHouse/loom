@@ -10,6 +10,10 @@ Under the Lite harness (`LOOM_IT_LITE=1`, set by `tests/integration/_lite_server
 a test marked `lite_differs(reason)` skips with its reason: it needs what Loom Lite does
 not have by design.
 
+A file marked `oldest_clickhouse` asserts behaviour that depends on the ClickHouse
+release. It runs in the ordinary parts, and CI's `integration-oldest` job runs it once
+more (`-m oldest_clickhouse`) on the oldest release Loom runs on.
+
 Prerequisites: an unset LOOM_BASE_URL skips the suite; a set but unhealthy
 one fails it, because a configured server that does not answer is a broken
 environment, not a missing one. ClickHouse is reached only at an explicit
@@ -28,6 +32,11 @@ Without LOOM_CH_HOST there is no store to purge from, and the run warns.
 A source registry row written for a source worker is deleted when its test
 ends (`worker_source_org`): `loom reconcile` refuses a deployment that holds
 one, and the restore drills run before the purge.
+
+Every async test and fixture runs on one event loop (pyproject.toml). A test that
+leaves this process's Postgres pool or ClickHouse client on another loop (one
+`asyncio.run` opened) fails at its teardown, and that state is forgotten: a later
+`pg.close_pool()` on the shared loop would refuse while it is held.
 """
 
 from __future__ import annotations
@@ -44,6 +53,7 @@ import httpx
 import pytest
 import pytest_asyncio
 
+from tests import _loop_state
 from tests.integration._redact import redact
 from tests.integration._resources import (
     NO_CH_TARGET,
@@ -86,6 +96,11 @@ def pytest_configure(config: pytest.Config) -> None:
         "lite_zero_server_uuid: starts a second Loom process on the store, whose "
         "session-protection proof refuses while the engine reports a zero serverUUID(); "
         "skips under the Lite harness while it does",
+    )
+    config.addinivalue_line(
+        "markers",
+        "oldest_clickhouse: asserts behaviour that depends on the ClickHouse release; "
+        "CI runs it once more on the oldest release Loom runs on",
     )
 
 
@@ -306,6 +321,25 @@ def isolated_retirement_gate() -> Iterator[None]:
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(retirement, "_gate", retirement.RetirementGate())
         yield
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _ch_connected_on() -> Iterator[_loop_state.Connected]:
+    with _loop_state.ch_connects_recorded() as connected:
+        yield connected
+
+
+@pytest.fixture(autouse=True)
+def _store_state_on_the_shared_loop(
+    _shared_loop: asyncio.AbstractEventLoop, _ch_connected_on: _loop_state.Connected
+) -> Iterator[None]:
+    """Fail a test that leaves this process's Postgres pool or ClickHouse client on an
+    event loop of its own (`asyncio.run`, a private loop), and forget that state, so the
+    tests after it do not fail on it instead (`tests/_loop_state.py`). No autouse fixture
+    takes `monkeypatch`, so what a test patched is put back before it reads."""
+    yield
+    if forgotten := _loop_state.forget_state_off(_shared_loop, _ch_connected_on):
+        pytest.fail(forgotten, pytrace=False)
 
 
 @pytest.fixture(autouse=True)

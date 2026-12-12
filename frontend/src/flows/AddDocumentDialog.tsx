@@ -5,10 +5,13 @@ import { Tabs } from "@clickhouse/click-ui/Tabs";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import { addKnowledge, cancelIngestion, type CollectionEntry, type Identity, type IngestCancelResult } from "../api";
+import { type SuiteHold, SuiteHoldNotice, suiteHold } from "../components/SuiteHoldNotice";
 import { toast, toastError } from "../components/Toast";
 import { displayLink } from "../lib/displayLink";
 import { humanizeError, toastCommitted } from "../lib/errorWords";
 import { isPublicationPending } from "../lib/errors";
+import { useStore } from "../lib/state";
+import { useOpReason } from "../lib/useOpReason";
 import { DropZone } from "../components/ui/DropZone";
 import { Modal, ModalFooter } from "../components/ui/Modal";
 import { TabTrigger } from "../components/ui/TabTrigger";
@@ -137,6 +140,9 @@ export function AddDocumentDialog({
   const [busy, setBusy] = useState<IngestPhase | "save" | null>(null);
   const [step, setStep] = useState("");
   const [error, setError] = useState<string | null>(null);
+  // The pasted text a required regression suite refused. Typing leaves its notice; each
+  // Add starts without it, and it is drawn on the Paste tab when no error line is.
+  const [hold, setHold] = useState<SuiteHold | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
   const folderRef = useRef<HTMLInputElement | null>(null);
   const following = useRef<AbortController | null>(null);
@@ -213,6 +219,7 @@ export function AddDocumentDialog({
     setSourceLink("");
     setAllowPartial(false);
     setError(null);
+    setHold(null);
     setBusy(null);
     setStep("");
     setJobId(null);
@@ -393,13 +400,19 @@ export function AddDocumentDialog({
         closeAdded();
         return;
       }
-      setError(humanizeError(e));
+      // A suite's hold is drawn above the buttons in place of the error line, and the form
+      // keeps what was typed: the same text is added once results exist for its hash.
+      const refused = suiteHold(e);
+      setHold(refused);
+      if (!refused) setError(humanizeError(e));
       setBusy(null);
     }
   };
 
   const onSubmit = async () => {
     if (!canSubmit) return;
+    // A submit starts without the last one's hold, so a second refusal is a new alert.
+    setHold(null);
     // The server's rule for a link it stores, checked before anything is sent.
     if (sourceLink.trim() && !displayLink(sourceLink.trim())) {
       setError("Source link: an https link with a host and no user name, such as https://wiki.example.com/page.");
@@ -634,6 +647,11 @@ export function AddDocumentDialog({
             />
             <IngestProgress step={step} />
             {error && <Alert role="alert" state="danger" text={error} />}
+            {/* The hold is the pasted text's: a file's job words its own in the line above, and
+                an error line is drawn alone. */}
+            {hold && !error && mode === "paste" && (
+              <PastedTextHold hold={hold} namespace={identity.namespace} retry={replaceMode ? "save" : "add"} />
+            )}
           </div>
           <ModalFooter>
             <Button type="secondary" htmlType="button" disabled={held} onClick={() => close(false)}>
@@ -658,6 +676,16 @@ export function AddDocumentDialog({
       )}
     </Modal>
   );
+}
+
+/** A suite's hold on the pasted text. Who is told to record results and offered the suite's
+ *  page: an administrator of the place the document goes to, when the pages show that
+ *  place. Mounted with the hold, so a dialog that meets none reads no role. */
+function PastedTextHold({ hold, namespace, retry }: { hold: SuiteHold; namespace: string; retry: "save" | "add" }) {
+  const pageNamespace = useStore((s) => s.identity?.namespace);
+  const reason = useOpReason("knowledge.suites.get", namespace);
+  const elsewhere = !!pageNamespace && namespace !== pageNamespace;
+  return <SuiteHoldNotice hold={hold} admin={!elsewhere && reason === null} retry={retry} />;
 }
 
 /** What a Stop came to: a running job only stops before it publishes, and one that ended

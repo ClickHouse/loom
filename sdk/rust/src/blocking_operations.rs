@@ -289,6 +289,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::MemoryForFileOutput>, crate::CallFailure> {
         self.call("memory.for_file", &request, options)
     }
+    /// Call `memory.instructions_sync`.
+    pub fn memory_instructions_sync(
+        &self,
+        request: crate::InstructionsSyncInput,
+    ) -> Result<crate::InstructionsSyncOutput, crate::Error> {
+        self.memory_instructions_sync_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `memory.instructions_sync` with per-request options and metadata.
+    pub fn memory_instructions_sync_with_options(
+        &self,
+        request: crate::InstructionsSyncInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::InstructionsSyncOutput>, crate::CallFailure> {
+        self.call("memory.instructions_sync", &request, options)
+    }
     /// Call `memory.search`.
     pub fn memory_search(
         &self,
@@ -2165,6 +2182,29 @@ impl crate::blocking::Client {
     {
         self.call("knowledge.source.worker_assign", &request, options)
     }
+    /// Call `knowledge.source.worker_assign_preview`.
+    pub fn knowledge_source_worker_assign_preview(
+        &self,
+        request: crate::KnowledgeSourceWorkerAssignPreviewInput,
+    ) -> Result<crate::KnowledgeSourceWorkerAssignPreviewOutput, crate::Error> {
+        self.knowledge_source_worker_assign_preview_with_options(
+            request,
+            crate::CallOptions::default(),
+        )
+        .map(|result| result.data)
+        .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.source.worker_assign_preview` with per-request options and metadata.
+    pub fn knowledge_source_worker_assign_preview_with_options(
+        &self,
+        request: crate::KnowledgeSourceWorkerAssignPreviewInput,
+        options: crate::CallOptions,
+    ) -> Result<
+        crate::CallResult<crate::KnowledgeSourceWorkerAssignPreviewOutput>,
+        crate::CallFailure,
+    > {
+        self.call("knowledge.source.worker_assign_preview", &request, options)
+    }
     /// Call `knowledge.source.live`.
     pub fn knowledge_source_live(
         &self,
@@ -2300,6 +2340,26 @@ impl crate::blocking::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::WorkerDisconnectOutput>, crate::CallFailure> {
         self.call("knowledge.source.worker_disconnect", &request, options)
+    }
+    /// Call `knowledge.source.worker_capabilities`.
+    pub fn knowledge_source_worker_capabilities(
+        &self,
+        request: crate::WorkerCapabilitiesInput,
+    ) -> Result<crate::WorkerCapabilitiesOutput, crate::Error> {
+        self.knowledge_source_worker_capabilities_with_options(
+            request,
+            crate::CallOptions::default(),
+        )
+        .map(|result| result.data)
+        .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.source.worker_capabilities` with per-request options and metadata.
+    pub fn knowledge_source_worker_capabilities_with_options(
+        &self,
+        request: crate::WorkerCapabilitiesInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::WorkerCapabilitiesOutput>, crate::CallFailure> {
+        self.call("knowledge.source.worker_capabilities", &request, options)
     }
     /// Call `knowledge.source.worker_resources`.
     pub fn knowledge_source_worker_resources(
@@ -3749,6 +3809,23 @@ impl crate::blocking::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::InsightsCatalogOutput>, crate::CallFailure> {
         self.call("insights.catalog", &request, options)
+    }
+    /// Call `insights.sql_access`.
+    pub fn insights_sql_access(
+        &self,
+        request: crate::InsightsSqlAccessInput,
+    ) -> Result<crate::InsightsSqlAccessOutput, crate::Error> {
+        self.insights_sql_access_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `insights.sql_access` with per-request options and metadata.
+    pub fn insights_sql_access_with_options(
+        &self,
+        request: crate::InsightsSqlAccessInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::InsightsSqlAccessOutput>, crate::CallFailure> {
+        self.call("insights.sql_access", &request, options)
     }
     /// Call `assistant.ask`.
     pub fn assistant_ask(

@@ -13,7 +13,8 @@
 //     re-asking once the cache is older than RECORDING_TTL_MS, so the
 //     owner turning it back on is picked up;
 //   - the SessionStart primer states the truth, from the cache or one
-//     `namespace.get`.
+//     `namespace.get`, and its notices read the same answer: whether the
+//     session's token owns the namespace (`namespaceStateFrom`).
 //
 // Pure helpers plus two tiny file reads/writes; every failure reads as
 // "unknown", and unknown sends the turns.
@@ -35,9 +36,55 @@ export function readRecording(serverUrl, org, namespace, { now = Date.now(), ttl
   return c.on;
 }
 
-export function writeRecording(serverUrl, org, namespace, on, { now = Date.now(), tmp } = {}) {
+/** Cache the switch, and with it what `namespace.get` said of ownership and
+ *  of the switch's history (`namespaceStateFrom`). The flusher knows only the
+ *  switch, and its entry leaves `own_known` false. */
+export function writeRecording(
+  serverUrl,
+  org,
+  namespace,
+  on,
+  {
+    own = false,
+    ownKnown = false,
+    ownWithPersonalToken = false,
+    setAt = 0,
+    neverSet = false,
+    now = Date.now(),
+    tmp,
+  } = {},
+) {
   if (typeof on !== "boolean") return;
-  writeJsonFile(recordingCachePath(serverUrl, org, namespace, tmp), { ts: now, on });
+  writeJsonFile(recordingCachePath(serverUrl, org, namespace, tmp), {
+    ts: now,
+    on,
+    own,
+    own_known: ownKnown,
+    own_with_personal_token: ownWithPersonalToken,
+    set_at: setAt,
+    never_set: neverSet,
+  });
+}
+
+/** The namespace state of a cache younger than `ttlMs`, or null. Only an
+ *  entry written from `namespace.get` answers: one the flusher rewrote with
+ *  the switch alone would hide the ownership every notice reads. */
+export function readNamespaceState(
+  serverUrl,
+  org,
+  namespace,
+  { now = Date.now(), ttlMs = RECORDING_TTL_MS, tmp } = {},
+) {
+  const c = readJsonFile(recordingCachePath(serverUrl, org, namespace, tmp), null);
+  if (!c || c.own_known !== true || typeof c.on !== "boolean" || !(now - Number(c.ts) < ttlMs)) return null;
+  return {
+    on: c.on,
+    own: c.own === true,
+    ownKnown: true,
+    ownWithPersonalToken: c.own_with_personal_token === true,
+    setAt: Number(c.set_at) || 0,
+    neverSet: c.never_set === true,
+  };
 }
 
 /** What a batch of `conversation.append` replies says about the switch:
@@ -60,8 +107,98 @@ export function recordingFromNamespace(body) {
   return typeof v === "boolean" ? v : null;
 }
 
-/** The primer's conversation line for a known or unknown switch. */
-export function recordingPrimerLine(on, namespace) {
+/** What a `namespace.get` reply says for this session, or null without one:
+ *  `on`, the switch (null when unknown); `own`, whether the token's person
+ *  owns the namespace; `ownKnown`, whether the server said (an older one
+ *  answers no `own`, and no notice that reads it shows);
+ *  `ownWithPersonalToken`, whether a personal token would own it where this
+ *  token, which writes as itself, does not; `setAt`, when the switch last
+ *  changed (epoch ms, 0 when no change was stored); `neverSet`, whether
+ *  nobody ever set the switch of this own namespace (false from an older
+ *  server). Only `neverSet` lets `record_sessions` turn recording on: a
+ *  `setAt` of 0 alone may be a turn-off the previous build made. */
+export function namespaceStateFrom(body) {
+  if (!body || body.found !== true) return null;
+  return {
+    on: recordingFromNamespace(body),
+    own: body.own === true,
+    ownKnown: typeof body.own === "boolean",
+    ownWithPersonalToken: body.own_with_personal_token === true,
+    setAt: Number(body.conversation_logging_set_at) || 0,
+    neverSet: body.logging_never_set === true,
+  };
+}
+
+/** The session-start notices a namespace state calls for (lib/attention.mjs
+ *  `Notice`). Each one reads `own`, so a server that does not answer it
+ *  (`ownKnown` false) shows none.
+ *
+ *  - A shared namespace that records everyone's sessions tells each member
+ *    once, and again after each new turn-on (`version` is the change time).
+ *  - A token that writes as itself in its creator's own namespace, with
+ *    recording off, finds only the sessions it wrote there: it is told once
+ *    how to find all of the person's, and once more when `record_sessions`
+ *    is turned on, which needs that token too. With recording on it reads
+ *    every session, and the notice would be false.
+ *  - `record_sessions` in a shared namespace changes nothing: said once. */
+export function namespaceNotices(state, { namespace, recordSessions = false }) {
+  const notices = [];
+  if (!state?.ownKnown || state.own) return notices;
+  if (!state.ownWithPersonalToken && state.on === true) {
+    // Recording since before the change time was stored: no "now".
+    const since = state.setAt > 0 ? " now" : "";
+    notices.push({
+      priority: 1,
+      key: "x8",
+      once: true,
+      version: state.setAt,
+      text:
+        `Loom: ${namespace}${since} records everyone's coding sessions (prompts and text ` +
+        "replies, secrets removed), and its members can search them.",
+    });
+  }
+  if (state.ownWithPersonalToken && state.on === false) {
+    notices.push({
+      priority: 2,
+      key: "personal-token",
+      once: true,
+      version: recordSessions ? 2 : 1,
+      text:
+        `Loom: this token writes as itself, so in ${namespace} it finds only the ` +
+        'sessions it wrote. Create a "My coding agent" token (Settings → Tokens) ' +
+        "and use it here to find all of yours." +
+        (recordSessions ? " record_sessions needs it too." : ""),
+    });
+  }
+  if (!state.ownWithPersonalToken && recordSessions) {
+    notices.push({
+      priority: 2,
+      key: "record-sessions-scope",
+      once: true,
+      text:
+        "Loom: record_sessions turns recording on only in a namespace you own; " +
+        `${namespace}'s recording is set by its admin.`,
+    });
+  }
+  return notices;
+}
+
+// How the agent stops recording in an own namespace when the user asks:
+// `conversation.set_logging` is in no toolset. In a shared namespace the call
+// would be refused, so nothing says it there.
+const STOP_CALL =
+  'If the user asks to stop, call loom_op {"op": "conversation.set_logging", "arguments": {"enabled": false}}.';
+
+/** The stop line for a session whose primer prints no recording line (a
+ *  toolset that lists no conversation tool): an own namespace that records
+ *  still tells the agent how to stop. "" otherwise. */
+export function recordingStopLine(state, namespace) {
+  return state?.own === true && state?.on === true ? `# Loom: recording is on for ${namespace}. ${STOP_CALL}` : "";
+}
+
+/** The primer's conversation line for a known or unknown switch. In an own
+ *  namespace with recording on, it ends with how to stop it when asked. */
+export function recordingPrimerLine(on, namespace, { own = false } = {}) {
   const dont = "Do NOT call loom_conversation_create / loom_conversation_append yourself";
   if (on === false) {
     return (
@@ -71,9 +208,10 @@ export function recordingPrimerLine(on, namespace) {
     );
   }
   if (on === true) {
+    const stop = own ? ` ${STOP_CALL}` : "";
     return (
       "# Loom: conversation logging is automatic (handled by the Stop hook). " +
-      `${dont} — doing so would duplicate every turn.`
+      `${dont} — doing so would duplicate every turn.${stop}`
     );
   }
   return (

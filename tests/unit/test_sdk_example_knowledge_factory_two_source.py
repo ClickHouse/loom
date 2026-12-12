@@ -609,21 +609,26 @@ async def test_a_run_of_another_case_reads_the_loop_entries_not_exercised_and_qu
             assert entry["gates_qualified"] is False, name
             exercised.append(name)
             continue
-        needs = "--case correction" if "by" in declared else declared["needs"]
+        by = declared.get("by", "")
+        # An entry of another case names that case, and a flag of the loop names the loop.
+        loop = "--case correction" if by else declared["needs"]
+        needs = by if by.startswith("--case ") else loop
         assert entry == {**entry, "exercised": False, "needs": needs}, name
     assert exercised == ["two_source_report", "audience"]
     assert kf.COVERAGE["two_source_report"]["kind"] == "criterion"
     assert any(e.get("needs") == "--case correction" for e in result["coverage"].values())
     assert result["qualified"] is None and kf.qualified({**result, "status": "passed"}) is None
     *_, counted, said = capsys.readouterr().err.splitlines()
-    assert counted == "2 of 24 coverage entries exercised"
+    assert counted == "2 of 25 coverage entries exercised"
     assert said == f"case two-source: {ended}; qualified is read from a default run"
 
 
 def test_an_entry_names_a_flag_only_when_the_registry_has_that_case_or_stage(
     kf: ModuleType,
 ) -> None:
-    flags = {f"--case {name}" for name in kf.CASES}
+    flags = {f"--case {name}" for name in kf.CASES} | {f"--transport {kf.MCP}"}
+    flags |= {f"--stage {stage}" for case in kf.CASES.values() for stage, _, _ in case.opt_in}
+    assert kf.MCP in kf.TRANSPORTS and kf.COVERAGE["mcp_path"]["by"] == "--transport mcp"
     for name, entry in kf.COVERAGE.items():
         # One of the two: the flag that runs its checks, or the word for what is not built.
         assert ("by" in entry) != ("needs" in entry), name
@@ -634,6 +639,29 @@ def test_an_entry_names_a_flag_only_when_the_registry_has_that_case_or_stage(
     # Every stage of a case with a module is a coroutine of that module, preflight aside.
     module = kf.sibling(MODULE)
     assert all(callable(getattr(module, name)) for name in kf.CASES[CASE].stages[1:])
+
+
+async def test_a_case_without_an_mcp_stage_takes_the_transport_and_sends_nothing_over_mcp(
+    kf: ModuleType, server: TwoSourceLoom, tmp_path: Path
+) -> None:
+    code, result = await run_case(kf, tmp_path / "result.json", "--transport", "mcp")
+    plain = json.loads((kf.FIXTURE / EXPECTED[CASE]).read_text())["result"]
+    # The result says which transport was asked for, and is otherwise the case's own.
+    assert code == 0 and result["transport"] == "mcp" and not server.posts
+    assert comparable(result, CASE) == {**plain, "transport": "mcp"}
+    assert [entry["stage"] for entry in result["stages"]] == STAGES
+    assert result["reach"] == {"role": "reporter"}
+    # The entry of the MCP stage is the default loop's, as every entry of that loop is.
+    assert result["coverage"]["mcp_path"] == {
+        "kind": "criterion",
+        "exercised": False,
+        "gates_qualified": False,
+        "needs": "--case correction",
+    }
+    # Preflight asked for nothing the MCP stage alone needs.
+    assert kf.stages_of(CASE, kf.MCP) == kf.CASES[CASE].stages
+    assert kf.stages_of(kf.DEFAULT_CASE, kf.MCP) == (*kf.STAGES, "mcp_run")
+    assert kf.stages_of(kf.DEFAULT_CASE, kf.HTTP) == kf.STAGES
 
 
 async def test_a_case_that_does_not_exist_is_refused_with_the_valid_names(
@@ -647,7 +675,7 @@ async def test_a_case_that_does_not_exist_is_refused_with_the_valid_names(
     printed = capsys.readouterr()
     assert stopped.value.code == 2 and not server.calls and not path.exists()
     assert printed.err.splitlines()[-1].endswith(
-        "argument --case: not a case; valid: correction, two-source"
+        "argument --case: not a case; valid: correction, two-source, dispute"
     )
     # The word typed may be a token: no stream holds it.
     assert typed not in printed.err + printed.out

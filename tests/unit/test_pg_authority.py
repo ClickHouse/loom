@@ -263,6 +263,32 @@ def test_a_set_gap_never_clears_a_change_to_one_of_its_peers() -> None:
     assert not check([far])
 
 
+def test_a_moves_set_gap_clears_a_commit_to_the_key_it_renames() -> None:
+    """The destination write of a move stands for the row under the renamed key, so a
+    commit to that key inside the reach leaves its verdict standing; for any other
+    write the same row is a peer."""
+    from server.memory.app import conflicts
+
+    old = _row("old")
+    pg_admission.remember(identity_key(old), 1, [1.0, 0.0])
+
+    def gap_check() -> Any:
+        return pg_admission.set_gap_check(
+            memory_type="semantic",
+            memory_key="mine",
+            embedding=[1.0, 0.0],
+            reach=0.3,
+            peer_ids=set(),
+            user_id="-",
+        )
+
+    with conflicts.renaming("old"):
+        of_the_move = gap_check()
+    # The keys are read when the check is built.
+    assert of_the_move([old])
+    assert not gap_check()([old])
+
+
 def test_a_set_gap_for_a_named_user_ignores_another_users_unpinned_row() -> None:
     """Another user's row is no peer of the write, so committing it inside the reach
     leaves the verdict standing; the same row is a peer of a write with no user."""
@@ -2528,7 +2554,7 @@ async def test_a_tier_row_the_authority_no_longer_serves_is_left_out_and_counted
     inp = SimpleNamespace(
         org="o", namespace="n", top_k=5, run_id="", anchor_first=2, recent_first=0
     )
-    out, stale = await tiers._prepend_tier([], inp, "anchor_first", {})
+    out, stale = await tiers._prepend_tier([], inp, "anchor_first", {}, work={})
     assert [h.memory_key for h in out] == ["kept"] and stale == 1
 
 
@@ -3029,13 +3055,13 @@ async def test_a_tier_does_not_count_again_a_key_the_page_dropped(
     # every tier row is checked; `newer` is served, `dropped` is refused and not counted
     # again, by this tier or the next.
     skip = {("n", "a", "u", "s", "dropped"): 7, ("n", "a", "u", "s", "newer"): 6}
-    out, stale = await tiers._prepend_recent([], inp, skip)
+    out, stale = await tiers._prepend_recent([], inp, skip, work={})
     assert [h.memory_key for h in out] == ["newer", "kept"] and stale == 0
     assert checked == ["dropped", "newer", "kept"]
     skip.pop(("n", "a", "u", "s", "dropped"))
-    _, first = await tiers._prepend_recent([], inp, skip)
+    _, first = await tiers._prepend_recent([], inp, skip, work={})
     _, second = await tiers._prepend_anchor(
-        [], SimpleNamespace(**{**vars(inp), "anchor_first": 3}), skip
+        [], SimpleNamespace(**{**vars(inp), "anchor_first": 3}), skip, work={}
     )
     assert (first, second) == (1, 0)
 
@@ -6528,7 +6554,7 @@ async def test_a_tier_whose_check_fails_is_left_out(monkeypatch: pytest.MonkeyPa
     degradations.begin()
     hits = [SimpleNamespace(memory_key="h")]
     got, stale = await tiers._prepend_tier(
-        hits, SimpleNamespace(anchor_first=1, org="o", namespace="n"), "anchor_first", {}
+        hits, SimpleNamespace(anchor_first=1, org="o", namespace="n"), "anchor_first", {}, work={}
     )
     assert checked and got == hits and stale == 0
     assert degradations.current() == [
@@ -8319,6 +8345,46 @@ async def test_absorb_rejoins_a_gap_row_only_for_a_write_it_could_be_a_peer_of(
 
     assert await peers("bob") == []
     assert await peers("-") == ["hers"]
+
+
+async def test_absorb_leaves_out_a_commit_to_the_key_a_move_renames(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A commit to the renamed key at distance 0 does not join the peers of the move's
+    destination write, which would merge into it; it joins those of any other write."""
+    from server.memory.app import conflicts
+
+    old = _row("old", value="Prefers aisle seats", run_id="-", valid_at=None)
+    pg_admission.remember(identity_key(old), 1, [1.0, 0.0])
+
+    async def gap(*_a: object) -> tuple[int, list[dict[str, object]]]:
+        return 7, [old]
+
+    async def measure(*_a: object) -> list[list[float] | None]:
+        return [[1.0, 0.0]]
+
+    monkeypatch.setattr(pg_admission, "_gap", gap)
+    monkeypatch.setattr(pg_admission, "_measure", measure)
+
+    async def peers() -> list[str]:
+        out = await pg_admission.absorb(
+            captured={},
+            moved={},
+            org="o",
+            namespace="n",
+            memory_type="semantic",
+            memory_key="mine",
+            embedding=[1.0, 0.0],
+            max_distance=0.3,
+            peers=[],
+            user_id="-",
+        )
+        assert out is not None
+        return [str(r["memory_key"]) for r in out[1]]
+
+    with conflicts.renaming("old"):
+        assert await peers() == []
+    assert await peers() == ["old"]
 
 
 def test_the_publisher_wait_timeout_outlasts_two_waits_under_the_default_settings() -> None:

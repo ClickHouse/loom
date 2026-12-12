@@ -124,9 +124,18 @@ export async function searchMemory(
     known_as_of?: string;
     as_of?: string;
     stated_dates_only?: boolean;
+    // Only rows a person other than their writer attested at their current content. Sent
+    // only when true; a server that does not know the field answers unfiltered hits and
+    // names it in `ignored_args`.
+    reviewed_only?: boolean;
+    // Hears the answer's `X-Request-Id` ("" without the header), which a report of this
+    // search names.
+    onRequestId?: (id: string) => void;
   } & RequestOpts = {},
 ): Promise<{
   results: SearchHit[];
+  /** The request fields the server did not know and left out of the search. */
+  ignored_args?: string[];
   /** `namespace_scope: "taken_up"` only: up to three hits of the namespaces the caller
    *  took up, each with its `namespace` and `author`. A server one release behind refuses
    *  the scope, so it sends none. */
@@ -149,7 +158,11 @@ export async function searchMemory(
   // threshold — surface it so weak hits aren't shown as confident answers.
   abstain?: boolean;
   abstain_reason?: string;
+  /** Why the search abstained, as a code; "" when it did not. */
+  abstain_code?: string;
   retrieval_risk?: string;
+  /** What the term leg did. */
+  term_leg?: string;
 }> {
   const body: Record<string, unknown> = {
     // Operator browse: span every agent's memories by default (an explicit
@@ -181,7 +194,10 @@ export async function searchMemory(
   if (opts.known_as_of) body["known_as_of"] = opts.known_as_of;
   if (opts.as_of) body["as_of"] = opts.as_of;
   if (opts.stated_dates_only) body["stated_dates_only"] = true;
-  return post("/v1/memory.search", body, opts.signal);
+  if (opts.reviewed_only) body["reviewed_only"] = true;
+  return opts.onRequestId
+    ? post("/v1/memory.search", body, opts.signal, { onRequestId: opts.onRequestId })
+    : post("/v1/memory.search", body, opts.signal);
 }
 
 /** One past search, as recorded in `loom.search_trace_log`. */

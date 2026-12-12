@@ -25,8 +25,13 @@ extracted memory, and a brief never competes with facts in recall.
 `conversation.append` and `conversation.import` store a turn only when the namespace
 has conversation logging on. The switch (`conversation_logging_enabled` on
 `loom.namespaces`) is off by default and fails closed: a namespace with no row is not
-recorded. The owner turns it on with `conversation.set_logging(enabled=true)` (admin) or
-the **Record conversations** switch on the dashboard's Conversations page.
+recorded. It is turned on with `conversation.set_logging(enabled=true)` or the **Record
+conversations** switch on the dashboard's Conversations page: by an admin of the namespace,
+or by a writer in a namespace that is their own (a personal namespace, or one named after
+them). A coding-agent plugin with `record_sessions` on turns it on once in such a
+namespace, unless someone already set the switch. In a shared namespace the dashboard asks
+an admin to confirm before recording starts, since every member can then read every
+session.
 
 When logging is off the call is accepted and nothing is kept: the response says
 `stored: false, reason: "logging_disabled"`. A client cannot override the owner's choice.
@@ -44,7 +49,8 @@ the first append; `conversation.create` only attaches a `title`, `metadata` or `
 up front.
 
 - **Idempotent on `msg_id`.** A turn whose `(thread_id, msg_id)` already landed is not
-  written again (`reason: "duplicate"`). Without a `msg_id` the server derives one from
+  written again (`reason: "duplicate"`), and one deleted since is not written back
+  (`stored: false, reason: "deleted"`). Without a `msg_id` the server derives one from
   a hash of the thread, role and content, so a client that re-logs a turn does not
   double the transcript.
 - **User and assistant turns are embedded**, up to their first 2,048 characters,
@@ -53,8 +59,16 @@ up front.
   those. `system` and `tool` turns stay in the transcript unindexed, except a
   compaction's summary.
 - **The embed is fail-open.** A failed embed still stores the turn, with the error
-  recorded on its embedding row. Nothing retries it: the turn stays out of vector
-  search and is found only by the substring fallback.
+  recorded on its embedding row. The turn stays out of vector search and is found only
+  by the substring fallback until a re-sent `conversation.import` of the same turn,
+  within the namespace's retention, embeds it again; a re-sent `conversation.append`
+  does not.
+- **The reply says whether the turn is searchable by vector.** `indexed` is true when
+  the turn holds a search vector after the call, written now or already there on a
+  duplicate; a duplicate is judged on the stored turn, not the re-sent text. A stored
+  turn without one names why in `not_indexed`: `embed_failed` (no vector under the
+  current embedder: the embed raised or did not finish), `high_sensitivity` or `role`
+  (a `system` or `tool` turn). A turn that is not stored is never `indexed`.
 - **A turn that reads as high is not embedded.** A turn whose text holds a high shape (a
   pasted API key, a `password=` assignment, a card number, an SSN or a stated PIN) is
   stored as written but gets no embedding row, and its text is never sent to the embedder.

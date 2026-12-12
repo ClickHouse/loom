@@ -198,6 +198,8 @@ _FILL_INERT = frozenset(
         "_namespace_worklist",
         # days sets two bound parameters, the first day and the row limit.
         "_namespace_findings_history",
+        # The input is the org and the namespace alone, both bound parameters.
+        "sql_access",
     }
 )
 
@@ -261,6 +263,7 @@ HANDLER_MODULES = (
     ("agents", "server.insights.app.agents"),
     ("memory_for_file", "server.memory.app.for_file"),
     ("memory_proposals", "server.memory.app.proposals_ops"),
+    ("sql_access", "server.insights.app.sql_access"),
 )
 
 
@@ -464,6 +467,9 @@ _HANDLER_ROWS = rows_by_substring(
                 "total": 1,
             }
         ],
+        # insights.sql_access: one SQL user covers the namespace, so the read of its
+        # views renders after the scope read.
+        "FROM loom.sql_access FINAL": [{"user_name": "bi", "scope": "namespace", "at": _DT}],
         # namespace.findings_history: one stored day, so the answer builds a code and a
         # day from the row.
         "FROM loom.namespace_finding_counts FINAL": [
@@ -535,12 +541,27 @@ def _memory_ops_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
 
 async def _conversations(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
+    from server.knowledge.domain.session_reach import NamespaceReach, Reach
     from server.knowledge.store import conversations as R
 
     f = c["filters"]
+    # A shared namespace with recording off, with a retention window when filtered.
+    reach = Reach(
+        me="human:a@x.io",
+        mine=("human:a@x.io",),
+        by_ns={NS: NamespaceReach(NS, False, False, False, 1_700_000_000 if f else 0, "")},
+    )
+    await R.session_reach_rows(ORG, [NS], ch=ch)
     await R.fetch_thread(ORG, NS, AGENT, "t1", ch=ch)
     await R.list_thread(
-        ORG, NS, AGENT, "t1", run_id="r1" if f else None, after=(_DT, "m1") if f else None, ch=ch
+        ORG,
+        NS,
+        AGENT,
+        "t1",
+        run_id="r1" if f else None,
+        after=(_DT, "m1") if f else None,
+        reach=reach,
+        ch=ch,
     )
     await R.search_substring(
         ORG,
@@ -551,13 +572,14 @@ async def _conversations(ch: RecordingCH, c: dict[str, Any]) -> None:
         thread_id="t1" if f else None,
         role="user" if f else None,
         run_id="r1" if f else None,
+        reach=reach,
         ch=ch,
     )
-    await R.count_thread_msgs(ORG, NS, AGENT, "t1", ch=ch)
+    await R.count_thread_msgs(ORG, NS, AGENT, "t1", reach=reach, ch=ch)
     # Saved-message search under a token pinned to one user.
     pinned = ReadFilters(scope="own_user", user_id="u1", session_id=None)
     await R.search_substring(
-        ORG, NS, AGENT, "deploy", scope=pinned, user_id="u1", saved_only=f, ch=ch
+        ORG, NS, AGENT, "deploy", scope=pinned, user_id="u1", saved_only=f, reach=reach, ch=ch
     )
     await R.message_exists(ORG, NS, AGENT, "t1", "m1", live_only=f, ch=ch)
     await R.message_state(ORG, NS, AGENT, "t1", "m1", user_id="u1", ch=ch)
@@ -583,6 +605,7 @@ async def _conversations(ch: RecordingCH, c: dict[str, Any]) -> None:
         user_id="u1",
         conversation_id="t1" if f else None,
         role="user" if f else None,
+        reach=reach,
         ch=ch,
     )
     await R.saved_message_ids(
@@ -1139,7 +1162,7 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
         "max_dist": 0.5,
         "dim": len(SMALL_VEC),
     }
-    await ch.query_all(conflict_candidates._peer_candidates_sql(), params={**_peer, "k": 32})
+    await ch.query_all(conflict_candidates._peer_candidates_sql(32), params={**_peer, "k": 32})
     await ch.query_all(
         conflict_candidates._PEER_ROWS_SQL, params={**_peer, "ids": [(AGENT, "-", "-", "k2")]}
     )
@@ -1150,6 +1173,11 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
     scoped = dict(_peer)
     await CF._peer_rows_joined(ch, scoped, scope_and(one_user, scoped, "m"))
     await CF._foreign_pinned_rows(ch, dict(_peer), one_user)
+    # A move's destination write: the same reads, the key it renames left out.
+    renamed = {**_peer, "renamed_key": "k0"}
+    await CF.nearest_peer_rows(ch, dict(renamed))
+    await CF._peer_rows_joined(ch, renamed, conflict_candidates.not_renamed_key(renamed, "m"))
+    await CF._foreign_pinned_rows(ch, dict(renamed), one_user)
     await CF.check_against_shared(
         org=ORG, namespace=NS, target_key="k1", memory_type="preference", embedding=SMALL_VEC
     )
@@ -1205,6 +1233,32 @@ async def _list_score(ch: RecordingCH, c: dict[str, Any]) -> None:
         inp,
         TagFilter(("ops", "infra"), "folded_all") if w else None,
         {"include_duplicates": w, "include_superseded": w, "include_proposed": w},
+        {"ref_states": None, "id_prefix": ""},
+    )
+
+
+async def _list_instruction_filters(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """memory.list's instruction-file filters: the refs probe `instruction_state` makes, and
+    the id predicates it (`state`, a refs subquery) and `marker` add to the page, the counts
+    and the score order."""
+    from server.memory.api.models_crud import MemoryListInput
+    from server.memory.app.query import MemoryIdFilter, _list_by_score
+    from server.memory.store import instructions as refs_store
+    from server.memory.store.reads import Identity, count_by_namespace, list_by_namespace
+
+    await refs_store.any_memory_in_state(ORG, NS, ["present", "kept"], ch=ch)
+    ids: MemoryIdFilter = {
+        "ref_states": ["present", "kept"] if c["state"] else None,
+        "id_prefix": "00000000-0000" if c["marker"] else "",
+    }
+    every = Identity(org=ORG, namespace=NS, agent="*", user_id="*", session_id="*")
+    await list_by_namespace(every, scope=WHOLE_NAMESPACE, preview=True, limit=101, ch=ch, **ids)
+    await count_by_namespace(every, scope=WHOLE_NAMESPACE, ch=ch, **ids)
+    await _list_by_score(
+        MemoryListInput(org=ORG, namespace=NS, agent="*", sort_by="score"),
+        None,
+        {"include_duplicates": False, "include_superseded": False, "include_proposed": False},
+        ids,
     )
 
 
@@ -1579,6 +1633,7 @@ async def _invites_repo(ch: RecordingCH, c: dict[str, Any]) -> None:
     await namespaces_repo.holds_login_email(ORG, "a@example.com", ch=ch)
     await namespaces_repo.active_kind(ORG, NS, ch=ch)
     await namespaces_repo.login_emails(ORG, ["ann", "bea"], ch=ch)
+    await namespaces_repo.logging_ever_set(ORG, NS, ch=ch)
 
 
 async def _mentor_evidence(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1709,10 +1764,118 @@ async def _facts_source_status(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
 
 
+async def _facts_pair_support(
+    ch: RecordingCH, c: dict[str, Any], *, windowed: bool = False
+) -> None:
+    """A hop of `facts.traverse` and a frontier of `facts.path` over co-occurrence pairs
+    in a namespace the relink pass has gone past: each pair is tested against the rows
+    its links name by their sort key, now and at a past time, under each ranking of a
+    hop."""
+    from server.memory.store.fact_graph import (
+        _edge_set_sql,
+        _path_frontier_sql,
+        _traverse_hop_sql,
+    )
+
+    now = "AND (valid_to IS NULL OR valid_to >= now())"
+    then = (
+        "AND (valid_from IS NULL OR valid_from <= {as_of:DateTime})"
+        " AND (valid_to IS NULL OR valid_to >= {as_of:DateTime})"
+    )
+    params = {"org": ORG, "ns": NS, "top_k_per_hop": 5, "min_co": 1, "frontier": ["alice"]}
+    for validity, past in ((now, False), (then, True)):
+        at = {**params, "as_of": _dt.datetime(2026, 1, 1)} if past else params
+        for rank_by in ("co_occur", "specificity"):
+            hop = _traverse_hop_sql(
+                typed=False,
+                relation_predicate="",
+                validity_predicate=validity,
+                rank_by=rank_by,
+                supported=True,
+                past=past,
+                windowed=windowed,
+            )
+            await ch.query_all(hop, params={**at, "visited": ["alice"]})
+        edges = _edge_set_sql(
+            typed=False, relation_predicate="", validity_predicate=validity, open_ended=past
+        )
+        frontier = _path_frontier_sql(edges, supported=True, past=past, windowed=windowed)
+        await ch.query_all(frontier, params=at)
+
+
+async def _facts_pair_support_windowed(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The same hop and frontier as a walk and a path send them first: only each
+    parent's first pairs in rank order are tested, and a row says when that may not be
+    the answer of the statements above."""
+    await _facts_pair_support(ch, c, windowed=True)
+
+
+async def _facts_relation_support(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """`facts.list`, `facts.related` and a labeled hop of `facts.traverse` in a namespace
+    the relink pass has gone past: each relation is tested against the rows its links
+    name, now and at a past time, with every candidate tested and with a window."""
+    from server.memory.store import fact_relations
+    from server.memory.store.fact_graph import _traverse_hop_sql
+
+    params = {"org": ORG, "ns": NS, "lim": 51, "ent": ["alice"], "subj": ["alice"]}
+    hop = {"top_k_per_hop": 5, "min_co": 1, "frontier": ["alice"], "visited": ["alice"]}
+    for past in (False, True):
+        at = {**params, "as_of": _dt.datetime(2026, 1, 1)} if past else params
+        interval = fact_relations.interval_sql(past=past)
+        where = ["org = {org:String}", "namespace = {ns:String}", interval]
+        page = {"having": "", "sort_by": "co_occur", "past": past}
+        for named in (False, True):
+            names = [*where, "subject IN {subj:Array(String)}"] if named else where
+            for sql in fact_relations.list_statements(names, **page, named=named):
+                await ch.query_all(sql, params=at)
+        for sql in fact_relations.related_statements(past=past):
+            await ch.query_all(sql, params=at)
+        for rank_by, windowed in (("co_occur", False), ("co_occur", True), ("cosine", True)):
+            walked = _traverse_hop_sql(
+                typed=True,
+                relation_predicate="",
+                validity_predicate=f"AND {interval}",
+                rank_by=rank_by,
+                supported=True,
+                past=past,
+                windowed=windowed,
+            )
+            await ch.query_all(walked, params={**at, **hop})
+
+
+async def _live_triple_holders(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The row links of a triple joined to the live rows they name, each with the
+    sort key a link carried to the row's current value is written with."""
+    from server.memory.app import graph_holders
+
+    await graph_holders.live_holders(ORG, NS, [("alice", "know", "bob")], ch=ch, rows=[_UUID])
+
+
+async def _restored_pair_link_rows(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The rows a drop of pair links reads after its DELETE, with the sort key the
+    links it writes back name each row by."""
+    from server.memory.app import edge_links
+
+    scope = types.SimpleNamespace(org=ORG, namespace=NS)
+    await edge_links._restore_kept_links(
+        scope, [(_UUID, "0" * 64, "alice", "bob")], set(), [], ch=ch
+    )
+
+
+async def _rows_along_retirements(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The rows a follow reads along a chain of retirements, with the sort key a
+    successor's link names its winner by."""
+    from server.memory.app import triple_follow
+
+    scope = types.SimpleNamespace(org=ORG, namespace=NS)
+    await triple_follow._rows_along_chains(scope, [_UUID], ch=ch)
+
+
 async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The statements of `server.memory.store.curator`. The status read of the harmed ids,
     the stale code links and the citation read are statements of other modules."""
     from server.memory.store import curator as store
+    from server.memory.store import worklist
 
     await store.proposal_queue(ORG, NS, ch=ch)
     await store.proposals_filed(ORG, NS, ch=ch)
@@ -1728,6 +1891,8 @@ async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.shown_chars(ORG, NS, [{"id": pin, "version": 1}], ch=ch)
     await store.citing_rows(ORG, NS, statuses=("active",), limit=20, ch=ch)
     await store.cited_evidence(ORG, NS, [{"id": pin, "version": 1}], ch=ch)
+    # The worklist's ranking with the facts whose cited document changed among its kinds.
+    await worklist.ranked(ORG, NS, _DT.date(), 20, scope=WHOLE_NAMESPACE, evidence_ids=[pin], ch=ch)
     await store.served_days(ORG, NS, window_days=7, min_days=3, limit=20, ch=ch)
     await store.served_days_of(ORG, NS, [pin], window_days=7, ch=ch)
     await store.unpinned_ids(ORG, NS, [pin], statuses=("active",), ch=ch)
@@ -1747,12 +1912,25 @@ async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _report_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """A namespace's open reports: the count by kind, then the targets they are about;
-    then what the reports on one of the namespace's own items state."""
+    then what the reports on one of the namespace's own items state; then the open
+    requests on a dispute's claims, for a maintainer and for one reporter."""
     from server.knowledge.store import reports as store
 
     await store.open_counts(ORG, NS, ch=ch)
     await store.open_on_targets(ORG, NS, 20, ch=ch)
     await store.item_report_refs(ORG, NS, "memory", "k1", limit=501, ch=ch)
+    claims = [("k1", "a" * 64), ("k2", "b" * 64)]
+    await store.open_on_memory_claims(ORG, NS, claims, reporter=None, per_claim=21, ch=ch)
+    await store.open_on_memory_claims(ORG, NS, claims, reporter="alice", per_claim=21, ch=ch)
+
+
+async def _waiting_corrections(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The worklist's corrections that stopped or whose plan waits: the namespace's, as
+    an admin lists them, then one opener's."""
+    from server.knowledge.store import corrections as store
+
+    await store.waiting_corrections(ORG, NS, opened_by=None, limit=20, ch=ch)
+    await store.waiting_corrections(ORG, NS, opened_by="human:alice", limit=20, ch=ch)
 
 
 async def _copy_rules(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1876,6 +2054,9 @@ async def _definition_draft_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await gaps.gap_heads(ORG, NS, ["gap"])
     await learnings.pending_curator_drafts(ORG, NS, limit=20, ch=ch)
     await learnings.pending_curator_drafts(ORG, NS, limit=20, candidate_ids=[_UUID], ch=ch)
+    # The worklist's drafts that wait: their count, then the oldest of them without text.
+    await learnings.open_curator_drafts(ORG, NS, limit=20, ch=ch)
+    await learnings.open_curator_draft_rows(ORG, NS, limit=20, ch=ch)
     await query_history.find(ORG, NS, "metrics", ch=ch)
     await query_history.list_sources(ORG, NS, 10, ch=ch)
     await query_history.active_after(_UUID, 10, refused=["held"], ch=ch)
@@ -1903,6 +2084,7 @@ async def _curator_question_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     await gaps.latest_gaps(ORG, NS, limit=20, ch=ch)
     await gaps.namespaces_to_build(7, 10, refused=["held"], ch=ch)
+    await gaps.namespaces_to_build(7, 10, refused=["held"], last=["off"], ch=ch)
     await documents.shared_document_exists(ORG, NS, ch=ch)
     query = HybridSearchQuery(
         org=ORG,
@@ -2136,9 +2318,13 @@ async def _suite_results(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     await suites.heads_with_ids(ORG, NS, ch=ch)
     await suites.heads_with_ids(ORG, NS, "billing", ch=ch)
-    await suite_results.sets_for(ORG, NS, "billing/refunds", "billing", "a" * 64, 2, ch=ch)
+    await suite_results.sets_for(
+        ORG, NS, "billing/refunds", "billing", "a" * 64, 2, target_kind="memory", ch=ch
+    )
     await suites.selections(ORG, NS, ch=ch)
-    await suite_results.newest_counts(ORG, NS, ["billing/refunds", "billing/plans/pro"], ch=ch)
+    await suite_results.newest_counts(
+        ORG, NS, ["billing/refunds", "billing/plans/pro"], target_kind="memory", ch=ch
+    )
 
 
 async def _suite_drafts(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -2315,6 +2501,47 @@ def cases() -> list[Case]:
     out.append(Case("curator_status", "server.memory.store.curator", _curator_reads, {}))
     out.append(Case("facts_source_status", "server.memory.app.facts", _facts_source_status, {}))
     out.append(
+        Case("facts_pair_support", "server.memory.store.fact_graph", _facts_pair_support, {})
+    )
+    out.append(
+        Case(
+            "facts_pair_support_windowed",
+            "server.memory.store.fact_graph",
+            _facts_pair_support_windowed,
+            {},
+        )
+    )
+    out.append(
+        Case(
+            "facts_relation_support",
+            "server.memory.store.fact_relations",
+            _facts_relation_support,
+            {},
+        )
+    )
+    out.extend(
+        [
+            Case(
+                "live_triple_holders",
+                "server.memory.app.graph_holders",
+                _live_triple_holders,
+                {},
+            ),
+            Case(
+                "restored_pair_link_rows",
+                "server.memory.app.edge_links",
+                _restored_pair_link_rows,
+                {},
+            ),
+            Case(
+                "rows_along_retirements",
+                "server.memory.app.triple_follow",
+                _rows_along_retirements,
+                {},
+            ),
+        ]
+    )
+    out.append(
         Case(
             "report_counts",
             "server.knowledge.store.reports",
@@ -2322,6 +2549,14 @@ def cases() -> list[Case]:
             {},
             # The count is an aggregate that unpacks exactly one row.
             rows=lambda sql, params: [{}],
+        )
+    )
+    out.append(
+        Case(
+            "waiting_corrections",
+            "server.knowledge.store.corrections",
+            _waiting_corrections,
+            {},
         )
     )
     out.append(Case("copy_rules", "server.memory.store.copy_rules", _copy_rules, {}))
@@ -2405,6 +2640,14 @@ def cases() -> list[Case]:
             "server.memory.app.query",
             _list_score,
             {"wildcard": (False, True)},
+        )
+    )
+    out.append(
+        Case(
+            "memory_list_instruction_filters",
+            "server.memory.app.query",
+            _list_instruction_filters,
+            {"state": (False, True), "marker": (False, True)},
         )
     )
     out += [

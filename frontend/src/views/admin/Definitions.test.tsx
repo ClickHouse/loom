@@ -1,9 +1,10 @@
-import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MyNamespaceEntry } from "../../api";
 import {
   allowBoth,
+  confirmDisagreement,
   declareAppliesTo,
   listDefinitionDisputes,
   listDefinitions,
@@ -14,6 +15,8 @@ import {
   type DefinitionEntry,
   type DefinitionList,
 } from "../../api/definitions";
+import { removeAllowlist } from "../../api/review";
+import { confirmAction } from "../../components/ConfirmDialog";
 import { ApiError } from "../../lib/errors";
 import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
 import { useStore } from "../../lib/state";
@@ -21,14 +24,20 @@ import { axeViolations } from "../../test/axe";
 import { must } from "../../test/must";
 import { DefinitionsPanel } from "./Definitions";
 
-// The four calls are stand-ins; the limit and the error class are the module's own.
+// The five calls are stand-ins; the limit and the error class are the module's own.
 vi.mock("../../api/definitions", async (original) => ({
   ...(await original<typeof import("../../api/definitions")>()),
   listDefinitions: vi.fn(),
   listDefinitionDisputes: vi.fn(),
   declareAppliesTo: vi.fn(),
   allowBoth: vi.fn(),
+  confirmDisagreement: vi.fn(),
 }));
+vi.mock("../../api/review", async (original) => ({
+  ...(await original<typeof import("../../api/review")>()),
+  removeAllowlist: vi.fn(),
+}));
+vi.mock("../../components/ConfirmDialog", () => ({ confirmAction: vi.fn(async () => true) }));
 // A table of 120 rows drawn three times outlasts the default on a busy runner.
 vi.setConfig({ testTimeout: 30_000 });
 
@@ -714,6 +723,47 @@ describe("DefinitionsPanel: what a differing definition applies to", () => {
       within(card("definition/active-user-finance")).getByText("Applies to: team Finance · product Cloud"),
     ).toBeInTheDocument();
     expect(within(card("definition/churn")).getByText("Applies to: not declared")).toBeInTheDocument();
+    expect(within(section()).queryByText(/^Reason: /)).toBeNull();
+  });
+
+  it("shows the period a definition applies in, with the reason under it", async () => {
+    const ended = { ...BARE, applies_to: { effective_to: "2024-12-31", note: "Replaced by the 90-day window." } };
+    const since = { ...OTHER, applies_to: { team: "Sales", effective_from: "2025-01-01", effective_to: "2025-12-31" } };
+    await showDiffering([{ ...OPEN, claims: [ended, since], state: "alternatives" }]);
+    expect(within(card("definition/churn")).getByText("Applies to: to 2024-12-31")).toBeInTheDocument();
+    expect(within(card("definition/churn")).getByText("Reason: Replaced by the 90-day window.")).toBeInTheDocument();
+    expect(
+      within(card("definition/churn-sales")).getByText("Applies to: team Sales · from 2025-01-01 · to 2025-12-31"),
+    ).toBeInTheDocument();
+    expect(within(card("definition/churn-sales")).queryByText(/^Reason: /)).toBeNull();
+    // A reason alone declares no scope.
+    cleanup();
+    await showDiffering([{ ...OPEN, claims: [{ ...BARE, applies_to: { note: "Why." } }, OTHER] }]);
+    expect(within(card("definition/churn")).getByText("Applies to: not declared")).toBeInTheDocument();
+    expect(within(card("definition/churn")).getByText("Reason: Why.")).toBeInTheDocument();
+  });
+
+  it("shows Scope not valid", async () => {
+    // As the server answers a scope it does not accept: flagged, with nothing declared.
+    const broken = { ...BARE, applies_to: {}, applies_to_invalid: true };
+    await showDiffering([{ ...OPEN, claims: [broken, OTHER] }]);
+    expect(within(card("definition/churn")).getByText("Scope not valid")).toBeInTheDocument();
+    expect(within(card("definition/churn")).queryByText(/^Applies to: /)).toBeNull();
+    expect(within(card("definition/churn-sales")).getByText("Applies to: team Sales")).toBeInTheDocument();
+    // The dialog opens empty and says that a save replaces what is stored.
+    const dialog = await openDialog("definition/churn");
+    expect(
+      within(dialog).getByText(
+        "The scope stored on this definition is not valid and is not shown. Saving replaces it.",
+      ),
+    ).toBeInTheDocument();
+    const fields = ["Team", "Product", "From", "To", "Reason"].map((label) => within(dialog).getByLabelText(label));
+    expect(fields.map((f) => (f as HTMLInputElement).value)).toEqual(["", "", "", "", ""]);
+    expect(await axeViolations(dialog)).toEqual([]);
+    // A claim the server accepts shows no such notice.
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(within(await openDialog("definition/churn-sales")).queryByText(/is not valid/)).toBeNull();
   });
 
   it("draws the names that need review first, each with its badge", async () => {
@@ -768,11 +818,99 @@ describe("DefinitionsPanel: what a differing definition applies to", () => {
     expect(vi.mocked(declareAppliesTo).mock.calls[0]).toEqual([
       expect.objectContaining({ org: "acme", namespace: "team" }),
       OTHER,
-      { team: "Field sales", product: "Cloud" },
+      { team: "Field sales", product: "Cloud", effective_from: "", effective_to: "", note: "" },
     ]);
     expect(await within(section()).findByText("Applies to: team Field sales")).toBeInTheDocument();
     expect(listDefinitionDisputes).toHaveBeenCalledTimes(2);
     expect(listDefinitions).toHaveBeenCalledTimes(2);
+  });
+
+  it("saves a period and a reason, and keeps team and product", async () => {
+    vi.mocked(declareAppliesTo).mockResolvedValue(undefined);
+    const dated = {
+      ...OTHER,
+      applies_to: { team: "Sales", product: "Cloud", effective_from: "2024-01-01", note: "Sales counts renewals." },
+    };
+    await showDiffering([{ ...OPEN, claims: [BARE, dated] }]);
+    const dialog = await openDialog("definition/churn-sales");
+    expect(
+      within(dialog).getByText(/or both give periods that share no day\. Leave a field empty/),
+    ).toBeInTheDocument();
+    const from = within(dialog).getByLabelText("From");
+    const to = within(dialog).getByLabelText("To");
+    const reason = within(dialog).getByLabelText("Reason");
+    // The fields start on what the definition declares.
+    expect([from, to, reason].map((f) => (f as HTMLInputElement).value)).toEqual([
+      "2024-01-01",
+      "",
+      "Sales counts renewals.",
+    ]);
+    expect(from).toHaveAttribute("type", "date");
+    expect(to).toHaveAttribute("type", "date");
+    fireEvent.change(to, { target: { value: "2024-12-31" } });
+    await userEvent.clear(reason);
+    await userEvent.type(reason, "  Replaced by the 90-day window. ");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(declareAppliesTo).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(declareAppliesTo).mock.calls[0]).toEqual([
+      expect.objectContaining({ org: "acme", namespace: "team" }),
+      dated,
+      {
+        team: "Sales",
+        product: "Cloud",
+        effective_from: "2024-01-01",
+        effective_to: "2024-12-31",
+        note: "Replaced by the 90-day window.",
+      },
+    ]);
+  });
+
+  it("refuses an end before its start", async () => {
+    await showDiffering([OPEN]);
+    const dialog = await openDialog("definition/churn");
+    const from = within(dialog).getByLabelText("From");
+    const to = within(dialog).getByLabelText("To");
+    fireEvent.change(from, { target: { value: "2025-01-02" } });
+    fireEvent.change(to, { target: { value: "2025-01-01" } });
+    expect(to).toHaveAccessibleDescription("The end date is before the start date.");
+    expect(from).toHaveAttribute("aria-invalid", "true");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    expect(declareAppliesTo).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    // One day is a period: the same day on both ends is saved.
+    vi.mocked(declareAppliesTo).mockResolvedValue(undefined);
+    fireEvent.change(to, { target: { value: "2025-01-02" } });
+    expect(to).not.toHaveAttribute("aria-invalid");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(declareAppliesTo).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(declareAppliesTo).mock.calls[0][2]).toEqual({
+      team: "",
+      product: "",
+      effective_from: "2025-01-02",
+      effective_to: "2025-01-02",
+      note: "",
+    });
+  });
+
+  it("refuses a reason longer than the server reads", async () => {
+    await showDiffering([OPEN]);
+    const dialog = await openDialog("definition/churn");
+    const reason = within(dialog).getByLabelText("Reason");
+    await userEvent.click(reason);
+    await userEvent.paste("r".repeat(501));
+    expect(reason).toHaveAccessibleDescription("Use at most 500 characters.");
+    expect(reason).toHaveAttribute("aria-invalid", "true");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    expect(declareAppliesTo).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    // One character fewer is saved.
+    vi.mocked(declareAppliesTo).mockResolvedValue(undefined);
+    await userEvent.type(reason, "{Backspace}");
+    expect(reason).not.toHaveAttribute("aria-invalid");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(declareAppliesTo).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(declareAppliesTo).mock.calls[0][2]).toMatchObject({ note: "r".repeat(500) });
   });
 
   it("says before Save that a governed definition stops being governed, and nothing for one that is not shared", async () => {
@@ -868,7 +1006,13 @@ describe("DefinitionsPanel: what a differing definition applies to", () => {
     expect(team).not.toHaveAttribute("aria-invalid");
     await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
     await waitFor(() => expect(declareAppliesTo).toHaveBeenCalledTimes(1));
-    expect(vi.mocked(declareAppliesTo).mock.calls[0][2]).toEqual({ team: "T".repeat(64), product: "" });
+    expect(vi.mocked(declareAppliesTo).mock.calls[0][2]).toEqual({
+      team: "T".repeat(64),
+      product: "",
+      effective_from: "",
+      effective_to: "",
+      note: "",
+    });
   });
 
   it("keeps the control in view for a reader below writer, unavailable with the reason", async () => {
@@ -885,6 +1029,12 @@ describe("DefinitionsPanel: what a differing definition applies to", () => {
   it("has no axe violation with the dialog open", async () => {
     await showDiffering([SCOPED, OPEN], answer([entry("definition/active-user", "Active user")]));
     const dialog = await openDialog("definition/active-user");
+    expect(await axeViolations(dialog)).toEqual([]);
+    // With a period refused and a reason too long, each error named on its field.
+    fireEvent.change(within(dialog).getByLabelText("From"), { target: { value: "2025-01-02" } });
+    fireEvent.change(within(dialog).getByLabelText("To"), { target: { value: "2025-01-01" } });
+    await userEvent.click(within(dialog).getByLabelText("Reason"));
+    await userEvent.paste("r".repeat(501));
     expect(await axeViolations(dialog)).toEqual([]);
   });
 });
@@ -1056,6 +1206,372 @@ describe("DefinitionsPanel: two definitions an admin allows", () => {
     expect(await axeViolations(container)).toEqual([]);
     const dialog = await openDialog();
     await userEvent.click(within(dialog).getByRole("button", { name: "Allow both" }));
+    expect(await axeViolations(dialog)).toEqual([]);
+  });
+});
+
+describe("DefinitionsPanel: a definition's source and problem reports", () => {
+  const section = () => screen.getByRole("region", { name: "Names with definitions that differ" });
+  // A memory version is a nanosecond timestamp, above 2^53: as a number it reads ...456800.
+  const VERSION = "1796308329123456789";
+  const SHA = "b".repeat(64);
+  const CHANGED =
+    "This item changed since it was read. Nothing was filed: close this, read the item again, then report what is wrong with it.";
+  const report = (id: string, kind: string, state: string) => ({
+    report_id: id,
+    kind,
+    state,
+    updated_at: "2026-09-20 00:00:00",
+  });
+  const CHURN_A: DefinitionClaim = {
+    ...claim("definition/churn", "Churn", "Cancelled."),
+    content_sha256: SHA,
+    actor: "human:ana",
+    source_class: "imported",
+    source_resource_id: "handbook/metrics.md",
+    reports: [report("r-1", "incorrect", "open"), report("r-2", "outdated", "needs_evidence")],
+    reports_incomplete: false,
+  };
+  // As a server one release behind sends it: no writer, no source, no reports.
+  const CHURN_B = claim("definition/churn-sales", "churn", "Did not renew.");
+  const OPEN: DefinitionDispute = { names: ["churn"], claims: [CHURN_A, CHURN_B], state: "suspected" };
+  const cardOf = (key: string) => must(within(section()).getByText(key).closest("li"), `the definition ${key}`);
+
+  async function showDiffering(disputes: DefinitionDispute[], over: Partial<DefinitionDisputes> = {}) {
+    vi.mocked(listDefinitionDisputes).mockResolvedValue(differing({ disputes, ...over }));
+    vi.mocked(listDefinitions).mockResolvedValueOnce(answer([]));
+    const view = render(<DefinitionsPanel listReason={null} />);
+    await within(section()).findByText(/^Compared: definitions saved for the whole namespace/);
+    return view;
+  }
+
+  /** Answers memory.get with the row at `sha` and the submit with a filed report; returns
+   *  the calls as [op, body], each body without the client's own `consumer` label. */
+  function serve(sha: string) {
+    const calls: Array<[string, Record<string, unknown>]> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init: RequestInit) => {
+        const op = String(url).split("/v1/")[1];
+        const { consumer: _, ...body } = JSON.parse(String(init.body));
+        calls.push([op, body]);
+        const row = {
+          found: true,
+          agent: "-",
+          user_id: "-",
+          session_id: "-",
+          version: 1796308329123456800,
+          version_text: VERSION,
+          content_sha256: sha,
+        };
+        return Response.json(op === "memory.get" ? row : { report_id: "r-9", state: "open", version: 1 });
+      }),
+    );
+    return calls;
+  }
+
+  async function openReport(key: string) {
+    await userEvent.click(within(cardOf(key)).getByRole("button", { name: `Report a problem…: ${key}` }));
+    return screen.findByRole("dialog", { name: /^Report a problem/ });
+  }
+
+  it("shows a claim's writer and source and the caller's open reports", async () => {
+    await showDiffering([OPEN]);
+    const first = cardOf("definition/churn");
+    expect(first).toHaveTextContent("Written by human:ana · imported");
+    expect(first).toHaveTextContent("Source: handbook/metrics.md");
+    // Plain text: stored text is offered as no link.
+    expect(within(first).queryByRole("link")).toBeNull();
+    const chips = within(within(first).getByRole("list", { name: "Open problem reports" })).getAllByRole("listitem");
+    expect(chips.map((c) => c.textContent)).toEqual(["Incorrect · Open", "Outdated · Needs evidence"]);
+    // A claim from a server that sends none shows neither line and no chip.
+    const second = cardOf("definition/churn-sales");
+    expect(second).not.toHaveTextContent("Written by");
+    expect(second).not.toHaveTextContent("Source:");
+    expect(within(second).queryByRole("list", { name: "Open problem reports" })).toBeNull();
+  });
+
+  it("shows a kind and a state this build does not know as sent, and more reports when the list was cut", async () => {
+    const cut = { ...CHURN_A, reports: [report("r-1", "ambiguous", "escalated")], reports_incomplete: true };
+    await showDiffering([{ ...OPEN, claims: [cut, CHURN_B] }]);
+    const chips = within(cardOf("definition/churn")).getByRole("list", { name: "Open problem reports" });
+    expect(
+      within(chips)
+        .getAllByRole("listitem")
+        .map((c) => c.textContent),
+    ).toEqual(["ambiguous · escalated", "More reports"]);
+  });
+
+  it("says reports could not be read, with a retry", async () => {
+    await showDiffering([{ ...OPEN, claims: [{ ...CHURN_A, reports: [] }, CHURN_B] }], { reports_unread: true });
+    expect(within(section()).getByText("Problem reports could not be read.")).toBeInTheDocument();
+    vi.mocked(listDefinitionDisputes).mockResolvedValue(differing({ disputes: [OPEN] }));
+    await userEvent.click(within(section()).getByRole("button", { name: "Read them again" }));
+    await waitFor(() => expect(within(section()).queryByText("Problem reports could not be read.")).toBeNull());
+    expect(listDefinitionDisputes).toHaveBeenCalledTimes(2);
+    expect(within(cardOf("definition/churn")).getByRole("list", { name: "Open problem reports" })).toBeInTheDocument();
+  });
+
+  // Fails when the version passes through a number (1796308329123456789 would be sent as
+  // 1796308329123456800), or when the report names the agent the page is signed in as.
+  it("files a report with the row's version text and hash under the claim's identity, and reads the names again", async () => {
+    const calls = serve(SHA);
+    await showDiffering([OPEN]);
+    const dialog = await openReport("definition/churn");
+    await userEvent.click(await within(dialog).findByRole("radio", { name: "Incorrect" }));
+    await userEvent.type(within(dialog).getByLabelText("What is wrong (required)"), "Churn counts downgrades too.");
+    await userEvent.click(within(dialog).getByRole("button", { name: "File report" }));
+    expect(await within(dialog).findByText("Problem report filed")).toBeVisible();
+    expect(calls).toEqual([
+      [
+        "memory.get",
+        expect.objectContaining({ org: "acme", namespace: "team", agent: "-", memory_key: "definition/churn" }),
+      ],
+      [
+        "knowledge.reports.submit",
+        {
+          org: "acme",
+          namespace: "team",
+          kind: "incorrect",
+          target_kind: "memory",
+          target_key: "definition/churn",
+          agent: "-",
+          user_id: "-",
+          session_id: "-",
+          target_version: VERSION,
+          target_sha256: SHA,
+          problem: "Churn counts downgrades too.",
+        },
+      ],
+    ]);
+    expect(listDefinitionDisputes).toHaveBeenCalledTimes(1);
+    await userEvent.click(must(within(dialog).getAllByRole("button", { name: "Close" }).at(-1), "the footer's Close"));
+    await waitFor(() => expect(listDefinitionDisputes).toHaveBeenCalledTimes(2));
+  });
+
+  it("files nothing when the definition changed since the list was read, and reads the names again", async () => {
+    const calls = serve("c".repeat(64));
+    await showDiffering([OPEN]);
+    const dialog = await openReport("definition/churn");
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(CHANGED);
+    await userEvent.click(within(dialog).getByRole("radio", { name: "Incorrect" }));
+    await userEvent.type(within(dialog).getByLabelText("What is wrong (required)"), "Churn counts downgrades too.");
+    const file = within(dialog).getByRole("button", { name: "File report" });
+    expect(file).toHaveAttribute("aria-disabled", "true");
+    expect(file).toHaveAccessibleDescription(CHANGED);
+    await userEvent.click(file);
+    expect(calls.map(([op]) => op)).toEqual(["memory.get"]);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(listDefinitionDisputes).toHaveBeenCalledTimes(2));
+  });
+
+  it("keeps the report button in view for a viewer, unavailable with the reason", async () => {
+    signIn("viewer");
+    vi.mocked(listDefinitionDisputes).mockResolvedValue(differing({ disputes: [OPEN] }));
+    render(<DefinitionsPanel listReason={NEEDS_ADMIN} />);
+    const control = await screen.findByRole("button", { name: "Report a problem…: definition/churn" });
+    expect(control).toHaveAttribute("aria-disabled", "true");
+    expect(control).toHaveAccessibleDescription("Needs writer on team. An admin of it can grant that.");
+    await userEvent.click(control);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("has no axe violation with the reports shown and the dialog open", async () => {
+    serve(SHA);
+    const { container } = await showDiffering([OPEN], { reports_unread: true });
+    expect(await axeViolations(container)).toEqual([]);
+    const dialog = await openReport("definition/churn");
+    await within(dialog).findByRole("radio", { name: "Incorrect" });
+    expect(await axeViolations(dialog)).toEqual([]);
+  });
+});
+
+describe("DefinitionsPanel: a disagreement an admin confirms", () => {
+  const section = () => screen.getByRole("region", { name: "Names with definitions that differ" });
+  const CHURN_A = { ...claim("definition/churn", "Churn", "Cancelled."), content_sha256: "b".repeat(64) };
+  const CHURN_B = claim("definition/churn-sales", "churn", "Did not renew.");
+  const OPEN: DefinitionDispute = { names: ["churn"], claims: [CHURN_A, CHURN_B], state: "suspected" };
+  const confirmation = (current: boolean) => ({
+    memory_key_a: "definition/churn",
+    memory_key_b: "definition/churn-sales",
+    confirmed_at: "2026-09-20 00:00:00",
+    confirmed_by: "human:ana",
+    reason: "Two teams count different windows",
+    current,
+  });
+  const CONFIRMED: DefinitionDispute = { ...OPEN, state: "confirmed", confirmations: [confirmation(true)] };
+  const WITHDRAW = "Withdraw the confirmation of definition/churn and definition/churn-sales";
+
+  async function showDiffering(disputes: DefinitionDispute[], onAllowed?: () => void) {
+    vi.mocked(listDefinitionDisputes).mockResolvedValue(differing({ disputes }));
+    vi.mocked(listDefinitions).mockResolvedValueOnce(answer([]));
+    const view = render(<DefinitionsPanel listReason={null} onAllowed={onAllowed} />);
+    await within(section()).findByText(/^Compared: definitions saved for the whole namespace/);
+    return view;
+  }
+  async function openDialog(names = "churn") {
+    await userEvent.click(within(section()).getByRole("button", { name: `Confirm disagreement… ${names}` }));
+    return screen.findByRole("dialog", { name: "Confirm the disagreement" });
+  }
+  async function confirm(dialog: HTMLElement, reason = "Two teams count different windows") {
+    await userEvent.type(within(dialog).getByLabelText("Reason"), reason);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Confirm disagreement" }));
+  }
+
+  it("confirms a disagreement with a reason and both hashes, and reads the names again", async () => {
+    vi.mocked(confirmDisagreement).mockResolvedValue(true);
+    const onAllowed = vi.fn();
+    await showDiffering([OPEN], onAllowed);
+    const dialog = await openDialog();
+    expect(dialog).toHaveTextContent("definition/churn");
+    expect(dialog).toHaveTextContent("definition/churn-sales");
+    vi.mocked(listDefinitionDisputes).mockResolvedValue(differing({ disputes: [CONFIRMED] }));
+    await confirm(dialog, "  Two teams count different windows ");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(vi.mocked(confirmDisagreement).mock.calls).toEqual([
+      [
+        expect.objectContaining({ org: "acme", namespace: "team" }),
+        CHURN_A,
+        CHURN_B,
+        "Two teams count different windows",
+      ],
+    ]);
+    expect(allowBoth).not.toHaveBeenCalled();
+    // A confirmation allows nothing: the host hears of no allowed pair.
+    expect(onAllowed).not.toHaveBeenCalled();
+    const panel = await within(section()).findByRole("region", { name: "churn" });
+    expect(await within(panel).findByRole("button", { name: WITHDRAW })).toBeEnabled();
+    expect(within(panel).queryByText("Disputed")).toBeNull();
+    expect(listDefinitionDisputes).toHaveBeenCalledTimes(2);
+  });
+
+  it("asks for a reason before it sends anything", async () => {
+    await showDiffering([OPEN]);
+    const dialog = await openDialog();
+    const reason = within(dialog).getByLabelText("Reason");
+    await userEvent.type(reason, "   ");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Confirm disagreement" }));
+    expect(reason).toHaveAccessibleDescription("Say why they disagree.");
+    expect(reason).toHaveAttribute("aria-invalid", "true");
+    expect(confirmDisagreement).not.toHaveBeenCalled();
+  });
+
+  it("says nothing was recorded when the server answers resolved false, and reads the names again", async () => {
+    vi.mocked(confirmDisagreement).mockResolvedValue(false);
+    await showDiffering([OPEN]);
+    const dialog = await openDialog();
+    await confirm(dialog);
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(/^Not recorded: /);
+    await waitFor(() => expect(listDefinitionDisputes).toHaveBeenCalledTimes(2));
+    expect(within(dialog).getByLabelText("Reason")).toHaveValue("Two teams count different windows");
+    expect(within(dialog).getByRole("button", { name: "Confirm disagreement" })).toBeEnabled();
+  });
+
+  it("says a definition changed on a 409, and reads the names again", async () => {
+    vi.mocked(confirmDisagreement).mockRejectedValue(new ApiError({ status: 409, code: "PRECONDITION_FAILED" }));
+    await showDiffering([OPEN]);
+    const dialog = await openDialog();
+    await confirm(dialog);
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      "A definition changed after the list was read, so nothing was recorded. Close this and decide on the text as it reads now.",
+    );
+    await waitFor(() => expect(listDefinitionDisputes).toHaveBeenCalledTimes(2));
+  });
+
+  it("stays open with the server's reason on any other failure, and reads nothing again", async () => {
+    vi.mocked(confirmDisagreement).mockRejectedValue(new ApiError({ status: 503 }));
+    await showDiffering([OPEN]);
+    const dialog = await openDialog();
+    await confirm(dialog);
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(/^Couldn't record it: /);
+    expect(listDefinitionDisputes).toHaveBeenCalledTimes(1);
+    expect(within(dialog).getByLabelText("Reason")).toHaveValue("Two teams count different windows");
+  });
+
+  it("shows Disagreement confirmed and withdraws it", async () => {
+    vi.mocked(removeAllowlist).mockResolvedValue({ removed: true });
+    await showDiffering([CONFIRMED]);
+    const panel = within(section()).getByRole("region", { name: "churn" });
+    expect(within(panel).queryByText("Disputed")).toBeNull();
+    expect(panel).toHaveTextContent(
+      /Disagreement confirmed\. Confirmed by human:ana .*: Two teams count different windows/,
+    );
+    // A confirmed name still takes the decision that both apply, and no second confirmation.
+    expect(within(panel).getByRole("button", { name: "Allow both… churn" })).toBeEnabled();
+    expect(within(panel).queryByRole("button", { name: /^Confirm disagreement…/ })).toBeNull();
+
+    // Declined: nothing is removed.
+    vi.mocked(confirmAction).mockResolvedValueOnce(false);
+    await userEvent.click(within(panel).getByRole("button", { name: WITHDRAW }));
+    await waitFor(() => expect(confirmAction).toHaveBeenCalledTimes(1));
+    expect(removeAllowlist).not.toHaveBeenCalled();
+
+    vi.mocked(listDefinitionDisputes).mockResolvedValue(differing({ disputes: [OPEN] }));
+    await userEvent.click(within(panel).getByRole("button", { name: WITHDRAW }));
+    await waitFor(() => expect(listDefinitionDisputes).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(removeAllowlist).mock.calls).toEqual([
+      [{ org: "acme", namespace: "team" }, "definition/churn", "definition/churn-sales"],
+    ]);
+    expect(await within(section()).findByText("Disputed")).toBeInTheDocument();
+  });
+
+  it("draws confirmed names after those that need review, and before the settled ones", async () => {
+    const allowed = { names: ["arr"], claims: [CHURN_A, CHURN_B], state: "allowed" };
+    await showDiffering([allowed, { ...CONFIRMED, names: ["mrr"] }, OPEN]);
+    const panels = within(section()).getAllByRole("region");
+    expect(panels.map((p) => p.getAttribute("aria-label"))).toEqual(["churn", "mrr", "arr"]);
+  });
+
+  it("says a name changed since it was confirmed, and offers both decisions again", async () => {
+    await showDiffering([{ ...OPEN, confirmations: [confirmation(false)] }]);
+    const panel = within(section()).getByRole("region", { name: "churn" });
+    expect(within(panel).getByText("Disputed")).toBeInTheDocument();
+    expect(panel).toHaveTextContent(
+      /Changed since it was confirmed\. Confirmed by human:ana .*: Two teams count different windows/,
+    );
+    expect(panel).not.toHaveTextContent("Disagreement confirmed");
+    expect(within(panel).getByRole("button", { name: "Allow both… churn" })).toBeEnabled();
+    expect(within(panel).getByRole("button", { name: "Confirm disagreement… churn" })).toBeEnabled();
+    expect(within(panel).getByRole("button", { name: WITHDRAW })).toBeEnabled();
+  });
+
+  it("names the pair of a confirmation on a name more than two definitions hold", async () => {
+    const [first, second, third] = ACTIVE_USER.claims;
+    const pair = { ...confirmation(true), memory_key_a: first.memory_key, memory_key_b: second.memory_key };
+    await showDiffering([{ names: ["active user"], claims: [first, second, third], confirmations: [pair] }]);
+    const panel = within(section()).getByRole("region", { name: "active user" });
+    expect(panel).toHaveTextContent(
+      "Disagreement confirmed (definition/active-user, definition/active-user-finance). Confirmed by",
+    );
+    // Only a name of exactly two definitions takes the decision here.
+    expect(within(panel).queryByRole("button", { name: /^Confirm disagreement…/ })).toBeNull();
+  });
+
+  it("keeps the confirm and withdraw controls in view below admin, unavailable with the reason", async () => {
+    signIn("writer");
+    vi.mocked(listDefinitionDisputes).mockResolvedValue(
+      differing({ disputes: [{ ...OPEN, confirmations: [confirmation(false)] }] }),
+    );
+    render(<DefinitionsPanel listReason={NEEDS_ADMIN} />);
+    for (const name of ["Confirm disagreement… churn", WITHDRAW]) {
+      const control = await screen.findByRole("button", { name });
+      expect(control).toHaveAttribute("aria-disabled", "true");
+      expect(control).toHaveAccessibleDescription(NEEDS_ADMIN);
+      await userEvent.click(control);
+    }
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(confirmAction).not.toHaveBeenCalled();
+    expect(removeAllowlist).not.toHaveBeenCalled();
+  });
+
+  it("has no axe violation with the dialog open and a confirmation shown", async () => {
+    const { container } = await showDiffering([
+      { ...OPEN, confirmations: [confirmation(false)] },
+      { ...CONFIRMED, names: ["mrr"] },
+    ]);
+    expect(await axeViolations(container)).toEqual([]);
+    const dialog = await openDialog();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Confirm disagreement" }));
     expect(await axeViolations(dialog)).toEqual([]);
   });
 });

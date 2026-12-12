@@ -7,7 +7,7 @@ import hashlib
 import json
 import logging
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, cast
 
@@ -39,9 +39,19 @@ class PassResult:
     suggested: int = 0
     # memories whose text was brought up to a rename their links followed
     renamed: int = 0
+    # revisions the namespace's review rule refused: the text stays, and nothing of it
+    # is left due
+    review_required: int = 0
     # ranges that changed too many files to read whole for a definition renamed as it
     # moved: it is looked for in the files that hold its lines
     wide_ranges: int = 0
+    # PR and issue refs written from memories' text (`server.memory.app.event_refs`)
+    event_refs: int = 0
+    # memories whose refs took the head's `updated_at` as when their text was written: no
+    # version of that text is in the history
+    event_written_fallback: int = 0
+    # memories gone or tombstoned whose refs the ref sweep deleted
+    event_refs_dropped: int = 0
     errors: list[str] = field(default_factory=list)
     # legs left alone because this host has no mirror of their repository, each with why
     skipped: list[str] = field(default_factory=list)
@@ -54,7 +64,11 @@ class PassResult:
             "rechecked": self.rechecked,
             "suggested": self.suggested,
             "renamed": self.renamed,
+            "review_required": self.review_required,
             "wide_ranges": self.wide_ranges,
+            "event_refs": self.event_refs,
+            "event_written_fallback": self.event_written_fallback,
+            "event_refs_dropped": self.event_refs_dropped,
             "skipped": self.skipped[:5],
             "errors": len(self.errors),
         }
@@ -500,6 +514,13 @@ class RepoReads:
     async def defs(self, commit: str, path: str, qualified_name: str) -> list[Definition]:
         f = await self.at(commit, path)
         return [d for d in f.defs if d.qualified_name == qualified_name] if f else []
+
+
+def is_observation(row: Mapping[str, Any]) -> bool:
+    """Whether `row` (a memory head or a link) is of a raw tool observation: any memory
+    whose key starts `obs:`, as `observe.record` writes it. It is never linked and names
+    no PR or issue."""
+    return str(row["memory_key"]).startswith("obs:")
 
 
 def claim_of(value: Any) -> str | None:
