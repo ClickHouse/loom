@@ -311,8 +311,10 @@ class KnowledgeSourceWorkerPutInput(BaseModel):
         max_length=MAX_ITEM_ID_BYTES,
         description=f"The host's id of the document, at most {MAX_ITEM_ID_BYTES} bytes.",
     )
+    # Not empty: a copy uploaded with no revision is one no later turn can tell by revision.
     revision: str = Field(
         ...,
+        min_length=1,
         max_length=MAX_ITEM_ID_BYTES,
         description=f"The host's revision of the document, at most {MAX_ITEM_ID_BYTES} bytes.",
     )

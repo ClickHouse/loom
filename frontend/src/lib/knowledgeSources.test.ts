@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   accessRuleWords,
+  CAPABILITY_ROWS,
+  capabilityWord,
   copiesWords,
   copiesWithheld,
   outsideBound,
@@ -1064,5 +1066,32 @@ describe("syncRequestWords", () => {
     expect(syncRequestWords({ ...out, enabled: false })).toBe(
       "Requested. Sync is off on this deployment: nothing runs until it is on.",
     );
+  });
+});
+
+describe("capabilityWord", () => {
+  // Fails when a word reads as another, when a value the dashboard cannot place (a later
+  // server's word, an absent key, a word that names an object member) reads as support, or
+  // when the panel's rows change their order.
+  it("each capability word has its text and an unknown one reads Not known", () => {
+    expect(capabilityWord("supported")).toEqual({ text: "Yes", tone: "ok" });
+    expect(capabilityWord("unsupported")).toEqual({ text: "No", tone: "muted" });
+    expect(capabilityWord("unknown")).toEqual({ text: "Not known", tone: "muted" });
+    for (const value of ["partial", "Supported", "toString", "", null, undefined, true, 1])
+      expect(capabilityWord(value)).toEqual({ text: "Not known", tone: "muted" });
+    expect(CAPABILITY_ROWS.map((row) => row.key)).toEqual([
+      "listing",
+      "search",
+      "revisions",
+      "subscriptions",
+      "list_changes",
+      "complete_enumeration",
+      "removal_evidence",
+      "document_permissions",
+    ]);
+    for (const row of CAPABILITY_ROWS) {
+      expect(row.label).not.toBe("");
+      expect(row.sentence.endsWith(".")).toBe(true);
+    }
   });
 });

@@ -5,10 +5,11 @@
  * (for the namespace in view): a reader sees them. An admin manages the shared-credential
  * sources, and a writer manages the sources they added from their own connected account.
  * A worker source is paused, resumed, refreshed and retired from its row; the owner of a
- * registered one edits its selection there, and the subject that assigned one edits its
- * assignment there. Where the server answers a member's own
- * worker accounts, the Library's open section shows "Worker accounts"; whatever they
- * answer, it says once how a connection the person started there ended.
+ * registered one edits its selection there and opens what the server behind its account
+ * supports, and the subject that assigned one edits its assignment there. Where the server
+ * answers a member's own worker accounts, the Library's open section shows "Worker
+ * accounts"; whatever they answer, it says once how a connection the person started there
+ * ended.
  * Read once when the card is opened (a folded card asks nothing) or the Library's place
  * view opens, the read deciding whether its button shows; the dialogs load on first
  * use. The counts are information only: nothing waits for a person to confirm a row.
@@ -18,7 +19,12 @@ import { createPortal } from "react-dom";
 import { Badge, type BadgeState } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Link } from "@clickhouse/click-ui/Link";
-import { listKnowledgeSources, listWorkerAccounts, syncKnowledgeSourceNow } from "../api/knowledgeSources";
+import {
+  listKnowledgeSources,
+  listWorkerAccounts,
+  syncKnowledgeSourceNow,
+  type WorkerAccountIds,
+} from "../api/knowledgeSources";
 import { setViewParam, urlParam, useStore } from "../lib/state";
 import { ExternalLink } from "../components/ui/ExternalLink";
 import { ApiError } from "../lib/errors";
@@ -92,6 +98,9 @@ const PauseSourceDialog = lazy(() =>
 );
 const WorkerAccountsDialog = lazy(() =>
   import("../flows/WorkerAccounts").then((m) => ({ default: m.WorkerAccountsDialog })),
+);
+const WorkerCapabilitiesDialog = lazy(() =>
+  import("../flows/WorkerCapabilities").then((m) => ({ default: m.WorkerCapabilitiesDialog })),
 );
 const WorkerSourceEditDialog = lazy(() =>
   import("../flows/WorkerSourceEdit").then((m) => ({ default: m.WorkerSourceEditDialog })),
@@ -384,6 +393,8 @@ function ScopedSourcesList({
   // a server without the op and a failed read all hide it without a message.
   const [accountsEntry, setAccountsEntry] = useState(false);
   const [accountsOpen, setAccountsOpen] = useState(false);
+  // The account of a registered worker source whose server's capabilities are open.
+  const [supports, setSupports] = useState<WorkerAccountIds | null>(null);
   const id = { org, namespace };
   const reload = () => {
     // A fresh read shows the source's current state, so the connection hint has done its job.
@@ -472,11 +483,27 @@ function ScopedSourcesList({
         platformAdmin: hasPlatformAdminClaim(whoami),
         closed,
       });
-      return disable(
-        offered
-          .filter(({ action }) => action !== "edit-assignment" || !previewUnserved)
-          .map(({ action, reason }) => ({ ...item[action], reason })),
-      );
+      const shown = offered.filter(({ action }) => action !== "edit-assignment" || !previewUnserved);
+      const items: RowMenuItem[] = shown.map(({ action, reason }) => ({ ...item[action], reason }));
+      // What the server behind a registration's account supports: a read, not an action on
+      // the source, so `sourceActions` does not list it. The entry carries the connection
+      // only for its owner, and an assigned source reads through no account of the caller's.
+      const account = isAssignedSource(s) ? null : s.worker;
+      if (account?.worker_id && account.profile_digest && account.connection_id) {
+        const ids = {
+          workerId: account.worker_id,
+          profileDigest: account.profile_digest,
+          connectionId: account.connection_id,
+        };
+        // Before Retire, which stays last.
+        const last = shown.findIndex(({ action }) => action === "retire");
+        items.splice(last < 0 ? items.length : last, 0, {
+          label: "What this server supports",
+          icon: "info-in-circle",
+          onSelect: () => setSupports(ids),
+        });
+      }
+      return disable(items);
     }
     // The namespace's admin may check, sync or retire another person's connected source; only
     // its owner edits its items or manages its connection.
@@ -640,6 +667,11 @@ function ScopedSourcesList({
       {accountsOpen && (
         <Suspense fallback={null}>
           <WorkerAccountsDialog org={org} namespace={namespace} onClose={() => setAccountsOpen(false)} />
+        </Suspense>
+      )}
+      {supports && (
+        <Suspense fallback={null}>
+          <WorkerCapabilitiesDialog org={org} namespace={namespace} {...supports} onClose={() => setSupports(null)} />
         </Suspense>
       )}
       {details && (

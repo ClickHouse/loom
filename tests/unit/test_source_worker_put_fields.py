@@ -85,6 +85,19 @@ def test_more_than_32_tags_or_a_tag_over_64_characters_is_refused(
     assert library.writes == writes
 
 
+def test_an_upload_names_a_revision(world: ops._World, library: ops._Library) -> None:
+    """Fails when an upload with an empty revision is stored: no later turn could tell
+    its copy by revision, so every one would compare it by hash alone."""
+    world.assign()
+    claim = ops._claim().claim
+    assert ops._put(claim, ops._upload("page-0")).status == "stored"  # the sentinel
+    writes = library.writes
+    with pytest.raises(pydantic.ValidationError):
+        ops._put(claim, ops._upload(revision=""))
+    assert library.writes == writes
+    assert ops._put(claim, ops._upload(revision="1")).status == "stored"
+
+
 def test_a_date_outside_the_range_is_not_stored_and_the_document_is(
     world: ops._World, library: ops._Library
 ) -> None:

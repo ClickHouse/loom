@@ -738,6 +738,19 @@ resources, which may still leave some out. A caller in a declared session sends 
 fields to `knowledge.source.worker_capabilities`; the rule for each word is in
 [what a server supports](../architecture/mcp-source-worker-boundary.md#what-a-server-supports).
 
+In the dashboard, **What this server supports** opens the same answer in two places: on
+a connected account in the **Worker accounts** dialog, which is where to read it before
+choosing how a source is read, and in the row menu of a source worker's registration,
+for its owner alone. A source assigned to a worker subject has no such item. The panel
+lists the eight keys, each with one sentence and one of three words: **Yes** for
+`supported`, **No** for `unsupported` and **Not known** for `unknown`, and for any word
+the dashboard does not know. It asks each time it opens and keeps no answer. An answer
+other than `ok` shows one sentence and no key: "Not available for this account" for
+`denied`, "This server's answer could not be read." for `unsupported`, and the worker's
+status for the rest, with **Try again** after `overloaded`, `timeout` or a failed
+request. A server that does not serve the operation reads "This server does not report
+what it supports." The panel only reports: it hides no mode and no control.
+
 ### Changing a source worker's selection
 
 The owner of a source worker's registration changes which resources it holds and keeps
@@ -990,7 +1003,9 @@ document id, revision and link in its metadata, and the worker subject that uplo
 as `source_worker_subject`. An imported document is never mined into memories. `put`
 answers `stored`, `unchanged`, `too_large` (a text over 4,000,000 bytes), `over_cap`
 or `over_budget`, and 409 `SOURCE_ADDRESS_TAKEN` when a document the source does not
-own is at the document's address.
+own is at the document's address. Every upload names the host's revision of the
+document: an empty `revision` is refused with 422 `VALIDATION_FAILED`, since a later
+turn could tell such a copy only by its hash.
 
 A commit's `observations` report documents the host no longer serves: `gone`, `denied`
 or `absent`. Loom retires those copies before it records the commit, and the answer's
