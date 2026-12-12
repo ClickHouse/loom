@@ -19,6 +19,15 @@ def everyone(*namespaces: str) -> Reach:
     )
 
 
+def mine_only(namespace: str, me: str = "w-me") -> Reach:
+    """The reach in a namespace that is not the caller's own and records no conversations:
+    only the turns `me` wrote."""
+    ns = NamespaceReach(
+        namespace, everyone=False, own=False, recording=False, not_before_s=0, owner_email=""
+    )
+    return Reach(me=me, mine=(me,), by_ns={namespace: ns})
+
+
 async def every_session(_org: str, namespaces: list[str]) -> Reach:
     """`session_reach` that reads every session in each namespace asked for."""
     return everyone(*namespaces)

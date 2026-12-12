@@ -32,6 +32,7 @@ from server.observability import degradations
 from server.settings import settings
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl, run
+from tests.unit.session_reach_fakes import every_session
 
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -689,6 +690,7 @@ async def test_a_listed_row_carries_the_source_its_trace_states(
     ch = _pending(*rows)
     threads = RecordingCH().on("FROM loom.conversations", [{"thread_id": "t-kept"}])
     threads.install(monkeypatch)
+    monkeypatch.setattr("server.knowledge.app.conversations.session_reach", every_session)
     out = await listing(ch, graded={})
     assert {p.memory_key: p.source.model_dump() for p in out.proposals if p.source} == {
         "kept": {

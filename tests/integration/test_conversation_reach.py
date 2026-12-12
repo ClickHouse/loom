@@ -2,9 +2,10 @@
 off, each member reads only the sessions they wrote; with recording on, every session.
 
 Two people write a turn each while recording is on, then an admin turns it off. The
-second member's conversation search, thread list, thread read, ref read and `memory.recall`
-then hold no turn of the first member's, and the same reads find both once recording is on again (the
-positive control, so an empty answer cannot pass by accident)."""
+second member's conversation search, thread list, thread read, ref read and
+`memory.recall` then hold no turn of the first member's, nor does a memory's provenance
+call the first member's conversation live, and the same reads find both once recording
+is on again (the positive control, so an empty answer cannot pass by accident)."""
 
 from __future__ import annotations
 
@@ -106,6 +107,11 @@ class _Team:
         assert r.status_code == 200, r.text[:300]
         return dict(r.json())
 
+    def source_open(self, token: str, key: str) -> bool:
+        out = self.ok(token, "memory.provenance", {"agent": "a", "memory_key": key})
+        assert out["found"], out
+        return bool(out["thread_exists"])
+
     def recalled(self, token: str) -> set[str]:
         out = self.ok(token, "memory.recall", {"agent": "*", "query": f"rollout {self.nonce}"})
         return {t["session_id"] for t in out["turns"]}
@@ -187,6 +193,19 @@ def test_a_ref_is_read_in_the_callers_other_namespace_and_names_it(team: _Team) 
     assert window["source"] == "conversation"
     assert [t["ref"] for t in window["turns"]] == [f"session:ana-{team.nonce}#1"]
     assert f"Ana's rollout window {team.nonce}" in window["turns"][0]["content"]
+
+
+def test_provenance_calls_a_thread_live_only_in_reach(team: _Team) -> None:
+    """Fails when `memory.provenance` calls a conversation live that `conversation.get`
+    answers as missing for the caller: with recording off, Ben opens none of Ana's
+    threads, while Ana still opens hers."""
+    ana, source = f"ana-{team.nonce}", f"source_{team.nonce}"
+    body = {"agent": "a", "memory_key": source, "value": "Tuesday"}
+    team.ok(team.ana, "memory.set", {**body, "source_trace": f"conversation:{ana}"})
+    assert team.source_open(team.ben, source) is True
+    team.recording(False)
+    assert team.source_open(team.ben, source) is False
+    assert team.source_open(team.ana, source) is True
 
 
 def test_namespace_get_answers_own_and_the_change_time(team: _Team) -> None:
