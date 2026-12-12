@@ -13,6 +13,7 @@ from typing import Any
 
 import httpx
 import pytest
+from loom.transport import Transport
 
 from server.operations.registry import OPERATIONS_BY_NAME
 from tests.knowledge_factory_example import OVERLAYS, comparable, load_example, overlaid
@@ -38,7 +39,9 @@ from tests.knowledge_factory_scripted import (
     misses,
     not_routed,
     patched_example,
+    rate_limited,
     read,
+    recorded_waits,
     run,
     scripted_server,
     session_run,
@@ -441,8 +444,15 @@ async def test_a_tool_result_with_the_error_flag_is_read_as_a_refusal_with_its_c
         ),
         (lambda: coded(503, "BACKEND_UNAVAILABLE"), "503 BACKEND_UNAVAILABLE"),
         (lambda: coded(401, "AUTH_INVALID"), "AUTH_INVALID"),
+        (lambda: error_frame(-32000, code="RATE_LIMITED", status=429), "RATE_LIMITED"),
     ],
-    ids=["no data", "a 503 in the data", "a 503 of the operation", "a 401 of the operation"],
+    ids=[
+        "no data",
+        "a 503 in the data",
+        "a 503 of the operation",
+        "a 401 of the operation",
+        "the limiter's code in the data",
+    ],
 )
 @pytest.mark.parametrize("op", WRITES)
 async def test_a_json_rpc_error_frame_is_no_usable_answer_and_its_write_is_not_resent(
@@ -470,6 +480,84 @@ async def test_a_json_rpc_error_frame_is_no_usable_answer_and_its_write_is_not_r
     assert (read_as.status, read_as.code, read_as.refused) == (0, "X", False)
     assert mcp.framed(kf, {"result": []}).code == "INVALID_RESPONSE"
     assert mcp.framed(kf, {"result": {"a": 1}}).data == {"a": 1}
+
+
+# ---- a call the rate limiter refused ------------------------------------------------------
+
+
+def expected_over_mcp(kf: ModuleType) -> dict[str, Any]:
+    """The comparable result of a passing run with `--transport mcp`."""
+    expected = json.loads((kf.FIXTURE / "expected.json").read_text())["result"]
+    name = OVERLAYS[kf.DEFAULT_CASE]["--transport mcp"]
+    return dict(overlaid(expected, json.loads((kf.FIXTURE / name).read_text())["result"]))
+
+
+@pytest.mark.parametrize(
+    "refused,wait",
+    [
+        (lambda: rate_limited(2), 2.0),
+        (lambda: tool_refusal("RATE_LIMITED", retry_after_s=2), 2.0),
+        (lambda: tool_refusal("RATE_LIMITED"), 1.0),
+    ],
+    ids=["with its status", "without a status", "without a wait"],
+)
+@pytest.mark.parametrize("op", [SUBMIT, GET], ids=["a write", "a read"])
+async def test_a_tool_call_a_rate_limit_refused_is_sent_again_after_the_wait_it_names(
+    kf: ModuleType,
+    server: ScriptedLoom,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    op: str,
+    refused: Made,
+    wait: float,
+) -> None:
+    # Fails for a session that takes the refusal as the call's answer: the stage ends
+    # with `RATE_LIMITED` and `reach` reads the operation as not answered.
+    server.script[(STAGE, op, 1)] = refused()
+    waits = recorded_waits(monkeypatch)
+    code, result = await run_mcp(kf, tmp_path / "result.json")
+    # The wait changed no stage, check or count the result holds, `reach` included.
+    assert code == 0 and comparable(result) == expected_over_mcp(kf)
+    assert waits == [wait]
+    # The refused call ran nothing and the same call followed it, as a new request.
+    first, again = staged(server, op)[:2]
+    assert (again["body"], again["tool"]) == (first["body"], first["tool"])
+    assert len(server.state["reports"]) == 1
+
+
+async def test_a_post_to_the_mcp_endpoint_a_rate_limit_refused_is_sent_again(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Fails for a client that reports the 429 at once: the stage ends `429 RATE_LIMITED`
+    # at its first tool call, which follows `initialize`.
+    server.script[(STAGE, MCP_PATH, 2)] = rate_limited(2)
+    waits = recorded_waits(monkeypatch)
+    code, result = await run_mcp(kf, tmp_path / "result.json")
+    assert code == 0 and comparable(result) == expected_over_mcp(kf)
+    assert waits == [2.0]
+    refused, again = [post for post in server.posts if post["stage"] == STAGE][1:3]
+    assert again["envelope"] == refused["envelope"] and len(staged(server, BEGIN)) == 1
+
+
+async def test_a_rate_limit_that_outlasts_the_waits_fails_the_mcp_stage_with_the_refusal(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Fails for a session that waits without a bound: the report is sent until the
+    # script ends, and the stage passes.
+    for call in range(1, 60):
+        server.script[(STAGE, SUBMIT, call)] = rate_limited()
+    waits = recorded_waits(monkeypatch)
+    code, result = await run_mcp(kf, tmp_path / "result.json")
+    entry = stage(result, STAGE)
+    assert code == 1 and entry["status"] == "failed"
+    assert entry["detail"] == f"{SUBMIT} over MCP as reporter: 429 RATE_LIMITED"
+    # One second a wait, as each refusal names, up to the bound the SDK keeps for one
+    # call over HTTP: the refusal is then the call's answer, as it came.
+    assert waits == [1.0] * int(Transport.DEFAULT_RATELIMIT_MAX_WAIT_S)
+    assert len(staged(server, SUBMIT)) == len(waits) + 1
+    last = reached(result, "mcp")[-1]
+    assert last == {"op": SUBMIT, "tool": "loom_op", "answered": False, "code": "RATE_LIMITED"}
+    assert len(server.state["reports"]) == 1
 
 
 async def test_an_answer_without_its_empty_fields_is_read_as_the_http_answer_is(

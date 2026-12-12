@@ -623,6 +623,11 @@ On each surface:
   `term_leg` `complete` and no governed hit. `governed` is on a hit only when true.
 - **After a 409 on an accept, read the plan again.** Never send `current_sha256` back
   unseen: it names a plan the approver has not read.
+- **A call a rate limit refuses is sent again** after the wait the refusal names, for
+  up to 15 seconds of waits a call. Loom answers 429 `RATE_LIMITED`, over MCP a tool
+  result with that code, before the call runs, so the refused call wrote nothing. A
+  refusal that outlasts the waits fails its stage. No other refusal, and no call that
+  got no usable answer, is sent again.
 - **A publication that gets no usable answer is settled by reads**, never by sending it
   again: no response, a 5xx, or a 2xx whose body is not the server's JSON. After the
   first `memory.promote` the example reads the definitions list, the source row and
