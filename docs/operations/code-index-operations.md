@@ -1649,20 +1649,23 @@ module that fails the tier again, from the base of the window it failed in, unti
 builds, whether or not the branch has moved. The unreachable modules of that pass run
 again with it, so the pass that builds it records them `unavailable` instead of clearing
 the tier. A failing `module` record that no retry key names clears `scip_commit_go`
-(detail `module failure`), so the next passes run every module until one finishes. A
-delta refused from a retried module's base holds that module's run only: the window's
-modules still run and the watermark moves on. Each refused run is held at its target; a
-pass with several holds runs the rest. A held module is still owed, and the
+(detail `module failure`), so the next passes run every module until one finishes. The
+cleared commit is kept first (`scip_commit_go_deleted_since`), since a full Go run lists
+no deletion: the full run, in that pass or a later one, retires the Go files the branch
+deleted since that commit. A delta refused from a retried module's base holds that
+module's run only: the window's modules still run and the watermark moves on. Each
+refused run is held at its target; a pass with several holds runs the rest. A held module is still owed, and the
 unreachable modules of its pass stay owed with it, running again on every pass until it
 builds. The watermark moves past the changes of a module the pass did not build (failed,
 unreachable or held), so each changed Go file of that module that holds compiler rows
-(in a full run, each file of the module that does) is marked stale, as a skipped document
-is, and answers name it in `scip_stale_files`. The mark ends when a delta of the module
-applies the file, or when a later run from the same base builds the module (a retry,
-including one whose window reverted the change). A window that changes a module's own
-`go.mod` or `go.sum` builds the module and applies every file of it, even with no Go file
-changed, since a dependency's version can move any of its edges. An unreachable module that no failed or
-held module keeps owed is not retried, so once its dependency can be fetched, the files
+(in a full run, or when the window changed the module's own `go.mod` or `go.sum`, each
+file of the module that does) is marked stale, as a skipped document is, and answers name
+it in `scip_stale_files`. The mark ends when a delta of the module applies the file, or
+when a later run from the same base builds the module (a retry, including one whose window
+reverted the change). A window that changes a module's own `go.mod` or `go.sum` builds the
+module and applies every file of it, even with no Go file changed, since a dependency's
+version can move any of its edges. An unreachable module that no failed or held module
+keeps owed is not retried, so once its dependency can be fetched, the files
 it left marked stay so until each changes again or a full run of the tier applies it.
 The next pass runs in full once the watermark is gone:
 `DELETE FROM loom.code_index_state WHERE org = '<org>' AND namespace = '<namespace>' AND state_key = 'scip_commit_go'`.
@@ -1687,9 +1690,7 @@ writes after the batch reads stale by its row's age. No window from the batch's 
 lists that file, so the next native pass indexes every module, as a first run does, once a
 file was written after the batch, the branch moved past it or a module is owed a retry, and
 retires the Go files the branch deleted since the batch's commit; until then it leaves the
-batch's watermark as it is. A failing `module` record that clears the batch's watermark
-keeps its commit first (`scip_commit_go_deleted_since`), so a pass that stops before the
-full run still leaves those deletions to the next one. In such a full run a module this host cannot build, such as one
+batch's watermark as it is. In such a full run a module this host cannot build, such as one
 whose private dependency only the uploading producer can fetch, has every file with
 compiler rows marked stale until its next batch applies. Feed one entry's Go tier from one
 source to avoid both: when a producer uploads it, name the entry's tiers in `scip_producer`

@@ -30,8 +30,8 @@ pass runs it again from that base until it builds, whether or not the branch mov
 a module noted `unavailable` runs again when a window changes it, or with a module
 that failed or was held beside it. A module failure that no retry key names clears the
 watermark, so every module runs until a run gets as far as naming the modules that
-failed; the commit of an upload's watermark it clears is kept first (`DELETED_SINCE`),
-so a later full run still retires the Go files the branch deleted since. Each refused
+failed; the commit it clears is kept first (`DELETED_SINCE`), so the full run, in that
+pass or a later one, still retires the Go files the branch deleted since. Each refused
 delta holds the run it came from (a retry's base, or the window's), and a pass runs the
 runs that are not held. A held module is still owed. Every pass
 writes the record its own modules give, whatever record it finds (`_record_pass`): a
@@ -111,8 +111,8 @@ PRODUCER = "go"
 WATERMARK = "scip_commit_go"
 # module dir -> the base of the window it failed in ("" for a full run), as JSON
 RETRY = f"{WATERMARK}_retry"
-# the commits of the upload watermarks a module failure cleared, as a JSON list: the Go
-# files the branch deleted since each are still to retire (`_retire_deleted`)
+# the commits of the watermarks a module failure cleared, as a JSON list: the Go files the
+# branch deleted since each are still to retire (`_retire_deleted`)
 DELETED_SINCE = f"{WATERMARK}_deleted_since"
 _MODULE_FILES = ("go.mod", "go.sum")
 # A mark `_mark_unbuilt` writes holds this and the base of the run that did not build the
@@ -186,6 +186,13 @@ def module_files(paths: Iterable[str], module_dirs: list[str], modules: set[str]
     `modules`; pure, sorted, deduplicated."""
     dirs = _longest_first(module_dirs)
     return sorted({p for p in paths if owns_path("go", p) and _module_of(p, dirs) in modules})
+
+
+def _module_file_changed(module: str, changed: set[str]) -> bool:
+    """Whether `changed` holds the module's own `go.mod` or `go.sum`, which can move any
+    edge of it: `run_go_monorepo_delta.sh` then indexes every file of the module."""
+    prefix = "" if module == "." else f"{module}/"
+    return any(prefix + name in changed for name in _MODULE_FILES)
 
 
 def _longest_first(module_dirs: list[str]) -> list[str]:
@@ -335,28 +342,31 @@ async def _uploaded(repo: CodeRepo, cfg: RepoConfig, scip_commit: str) -> tuple[
     return True, bool(await repo.paths_written_after(*key, limit=1))
 
 
-async def _deleted_since(repo: CodeRepo, cfg: RepoConfig) -> list[str]:
-    """The commits whose window's Go deletions a cleared watermark still owes
-    (`DELETED_SINCE`)."""
+async def _kept_commits(repo: CodeRepo, cfg: RepoConfig) -> list[str]:
+    """The commits `DELETED_SINCE` holds: the bases of the windows whose Go deletions a
+    cleared watermark still owes."""
     raw = await repo.get_state(cfg.org, cfg.namespace, DELETED_SINCE)
     try:
-        owed = json.loads(raw) if raw else []
+        kept = json.loads(raw) if raw else []
     except ValueError:
         return []
-    return sorted({str(c) for c in owed if c}) if isinstance(owed, list) else []
+    return sorted({str(c) for c in kept if c}) if isinstance(kept, list) else []
 
 
 async def _clear_for_module_failure(
-    repo: CodeRepo, cfg: RepoConfig, scip_commit: str, owed: list[str], deleted_since: list[str]
-) -> None:
-    """Clear the watermark for a module failure that no retry key names, so a run that
-    stops before it names a module runs in full again. An upload's commit among
-    `deleted_since` is kept first (`DELETED_SINCE`): the full run from the cleared
-    watermark still retires that window's deletions, also in a later pass."""
-    if deleted_since != owed:
-        await repo.set_state(cfg.org, cfg.namespace, DELETED_SINCE, json.dumps(deleted_since))
-    if scip_commit:
-        await repo.set_state(cfg.org, cfg.namespace, WATERMARK, "", detail="module failure")
+    repo: CodeRepo, cfg: RepoConfig, scip_commit: str, kept: list[str]
+) -> list[str]:
+    """Clear the watermark `scip_commit` for a module failure that no retry key names, so a
+    run that stops before it names a module runs in full again, and return the commits
+    `DELETED_SINCE` holds then. The watermark's commit is added there first: a full run
+    lists no deletion, and the one from the cleared watermark, in this pass or a later
+    one, still retires those the branch made since."""
+    if not scip_commit:
+        return kept
+    kept = sorted({*kept, scip_commit})
+    await repo.set_state(cfg.org, cfg.namespace, DELETED_SINCE, json.dumps(kept))
+    await repo.set_state(cfg.org, cfg.namespace, WATERMARK, "", detail="module failure")
+    return kept
 
 
 async def _retire_deleted(
@@ -365,8 +375,8 @@ async def _retire_deleted(
     """Tombstone the compiler rows of the Go files `base..target` deletes, if `base` is a
     commit before it. A full run lists no deletion (`run_go_monorepo_delta.sh` takes them
     in window mode only), and a pass that runs in full from an upload's watermark still
-    owes that window's. A base this checkout does not hold leaves them, as a full run after
-    a cleared watermark does."""
+    owes that window's. A base this checkout does not hold leaves them, as the full run
+    after a base the checkout lacks (`restart_full`) does."""
     from server.code.app.index.scip_delta import ScipDelta, apply_delta
 
     if not base or base == target:
@@ -386,13 +396,14 @@ async def _retire_deleted(
 
 
 async def _retire_owed(
-    repo: CodeRepo, cfg: RepoConfig, checkout: Path, bases: list[str], target: str, *, owed: bool
+    repo: CodeRepo, cfg: RepoConfig, checkout: Path, kept: list[str], uploaded: str, target: str
 ) -> None:
-    """Retire the Go deletions of the window from each of `bases` to `target`, then drop
-    the commits a cleared watermark kept (`owed`): no later pass owes them."""
-    for base in bases:
+    """Retire the Go deletions of the window to `target` from each commit `DELETED_SINCE`
+    holds (`kept`) and from an upload's watermark (`uploaded`, "" for none), then empty
+    the key: no later pass owes them."""
+    for base in sorted({*kept, uploaded} - {""}):
         await _retire_deleted(repo, cfg, checkout, base, target)
-    if owed:
+    if kept:
         await repo.set_state(cfg.org, cfg.namespace, DELETED_SINCE, "")
 
 
@@ -409,15 +420,15 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
     scip_commit = await repo.get_state(cfg.org, cfg.namespace, WATERMARK) or ""
     retry = await _retry(repo, cfg)
     uploaded, written = await _uploaded(repo, cfg, scip_commit)
-    # A full run from an upload's watermark still retires the deletions of its window, as
-    # does one from a watermark a module failure cleared while it owed them.
-    owed = await _deleted_since(repo, cfg)
-    deleted_since = sorted({*owed, scip_commit} if uploaded else owed)
+    # A full run lists no deletion: one from an upload's watermark still retires its
+    # window's, and so does one from a watermark a module failure cleared (`_retire_owed`).
+    deleted_from = scip_commit if uploaded else ""
+    kept = await _kept_commits(repo, cfg)
     if not retry and await _unnamed_module_failure(repo, cfg):
         # A module failure kept from before failed modules were retried names no module:
         # every module runs again, whether or not the branch has moved.
-        await _clear_for_module_failure(repo, cfg, scip_commit, owed, deleted_since)
-        scip_commit, owed = "", deleted_since
+        kept = await _clear_for_module_failure(repo, cfg, scip_commit, kept)
+        scip_commit = ""
     elif target == scip_commit and not retry and not written:
         if not uploaded:  # an upload's batch vouches only for the modules it holds
             await restamp_current(repo, cfg, PRODUCER, WATERMARK, target, stamp)
@@ -456,7 +467,7 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
         timeout_s=fetch_s,
     )
     retry = await _known_retry(repo, cfg, checkout, retry)
-    await _retire_owed(repo, cfg, checkout, deleted_since, target, owed=bool(owed))
+    await _retire_owed(repo, cfg, checkout, kept, deleted_from, target)
 
     # base -> the modules to run from it; [] is every module. A module still to retry
     # runs from the base it failed at, which covers any later window that touched it.
@@ -634,18 +645,23 @@ async def _mark_unbuilt(
 ) -> None:
     """Mark stale (`SCIP_STALE_PREFIX`) the Go files of `modules`, which the run from
     `base` did not build, that the tier holds rows for and the run changed (in a full
-    run, every one). The watermark moves to `target` past those changes while the rows
-    still describe the module's last build. A delta of the module that applies a file
-    empties its mark (`apply_delta`), and so does a later run from `base` that builds the
-    module (`_end_unbuilt`). A file with no rows has no edge to read as current, and a
-    mark in force stands: a skipped document's mark ends only when its file is applied."""
+    run, or for a module whose own `go.mod` or `go.sum` it changed, every one). The
+    watermark moves to `target` past those changes while the rows still describe the
+    module's last build. A delta of the module that applies a file empties its mark
+    (`apply_delta`), and so does a later run from `base` that builds the module
+    (`_end_unbuilt`). A file with no rows has no edge to read as current, and a mark in
+    force stands: a skipped document's mark ends only when its file is applied."""
     dirs = await _module_dirs(checkout)
+    whole = modules  # the modules whose every file with rows is marked
+    to_mark: set[str] = set()
     if base:
-        changed = module_files(await _changed_paths(checkout, base, target), dirs, modules)
-        to_mark = set(await repo.scip_covered_paths(cfg.org, cfg.namespace, changed))
-    else:
+        changed = set(await _changed_paths(checkout, base, target))
+        whole = {m for m in modules if _module_file_changed(m, changed)}
+        paths = module_files(changed, dirs, modules - whole)
+        to_mark = set(await repo.scip_covered_paths(cfg.org, cfg.namespace, paths))
+    if whole:
         live = await repo.live_scip_paths(cfg.org, cfg.namespace)
-        to_mark = set(module_files(live, dirs, modules))
+        to_mark |= set(module_files(live, dirs, whole))
     if to_mark:
         # a skipped document's mark this read missed would be overwritten with an unbuilt
         # one, which the module's next build ends before any delta applies the file

@@ -681,6 +681,55 @@ def test_a_nested_modules_go_mod_rebuilds_that_module_alone(tmp_path: Path) -> N
     [("svc[old]", "svco"), ("svc*", "svc-new"), ("svc?", "svcs"), ("a\\b", "ab"), (":svc", "svc")],
     ids=["brackets", "star", "question mark", "backslash", "leading colon"],
 )
+def test_a_module_file_is_matched_literally_in_its_window(
+    tmp_path: Path, module: str, sibling: str
+) -> None:
+    """The module file is named by its directory as written: a change to the sibling's
+    `go.mod`, which the directory read as a pattern would match, builds no other module,
+    and one to the module's own builds it."""
+    w = _Window(tmp_path, "go")
+    for d in (module, sibling):
+        (w.repo / d / "pkg").mkdir(parents=True)
+        (w.repo / d / "go.mod").write_text("module example.com/m\n")
+        (w.repo / d / "pkg" / "x.go").write_text("package pkg\n")
+    w.base = _commit(w.repo, "add the modules")
+    out = tmp_path / "out" / f"{module}.json"
+
+    (w.repo / sibling / "go.mod").write_text("module example.com/m\n\ngo 1.22\n")
+    head = _commit(w.repo, f"edit {sibling}/go.mod")
+    w.run(head, ["pkg/x.go"])
+    assert not out.exists(), w.output
+
+    (w.repo / module / "go.mod").write_text("module example.com/m\n\ngo 1.22\n")
+    w.base, head = head, _commit(w.repo, f"edit {module}/go.mod")
+    w.run(head, ["pkg/x.go"])
+    assert out.exists(), w.output
+    delta = json.loads(out.read_text())
+    assert [f["path"] for f in delta["files"]] == [f"{module}/pkg/x.go"]
+
+
+def test_a_go_window_whose_module_files_cannot_be_diffed_fails_the_run(tmp_path: Path) -> None:
+    """A git failure reading the module files fails the run: read as no change, the module
+    would be skipped and the worker would move its watermark past the window."""
+    w = _Window(tmp_path, "go")
+    _write_index(w.index, [w.path("a")])
+    proc = subprocess.run(
+        ["bash", str(w.script), str(w.repo), w.base, "f" * 40],
+        env=w.env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode != 0
+    assert "git diff of its module files failed" in proc.stderr, proc.stdout + proc.stderr
+    assert not w.delta.exists()
+
+
+@pytest.mark.parametrize(
+    ("module", "sibling"),
+    [("svc[old]", "svco"), ("svc*", "svc-new"), ("svc?", "svcs"), ("a\\b", "ab"), (":svc", "svc")],
+    ids=["brackets", "star", "question mark", "backslash", "leading colon"],
+)
 def test_a_module_directory_is_matched_literally_in_its_window(
     tmp_path: Path, module: str, sibling: str
 ) -> None:

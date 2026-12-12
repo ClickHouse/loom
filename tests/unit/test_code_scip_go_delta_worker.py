@@ -778,9 +778,14 @@ async def test_a_module_that_cannot_be_fetched_runs_again_with_a_module_that_fai
 
 
 async def _marking_pass(
-    monkeypatch, tmp_path: Path, state: dict[str, str], svc: str, rows: set[str]
+    monkeypatch,
+    tmp_path: Path,
+    state: dict[str, str],
+    svc: str,
+    rows: set[str],
+    changed: list[str] | None = None,
 ) -> tuple[AsyncMock, list[str]]:
-    """One pass over `lib`, `svc` and `svc/sub` that changed `_CHANGED`, the tier holding
+    """One pass over `lib`, `svc` and `svc/sub` that changed `changed` (`_CHANGED`), the tier holding
     compiler rows for `rows` and its marks in `state`; `svc` builds (`ok`), has no Go
     change in its window (`unchanged`), fails (`broken`), cannot fetch a dependency
     (`unavailable`) or is a retry from `a` whose run is held (`held`). The repository,
@@ -825,7 +830,7 @@ async def _marking_pass(
     monkeypatch.setattr(w, "_run_harness", fake_harness)
     monkeypatch.setattr(w, "refusal_held", held)
     monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=["lib", "svc", "svc/sub"]))
-    monkeypatch.setattr(w, "_changed_paths", AsyncMock(return_value=_CHANGED))
+    monkeypatch.setattr(w, "_changed_paths", AsyncMock(return_value=changed or _CHANGED))
     repo = _stateful_repo(state)
     repo.consistent = []
     repo.scip_covered_paths.side_effect = covered
@@ -847,21 +852,30 @@ def _marks(state: dict[str, str]) -> dict[str, str]:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("svc", ["broken", "unavailable", "held"])
+@pytest.mark.parametrize("module_file", ["", "svc/go.sum", "svc/go.mod", "svc/pkg/go.sum"], ids=str)
 async def test_a_module_the_pass_did_not_build_keeps_its_changed_files_stale(
-    monkeypatch, tmp_path: Path, svc: str
+    monkeypatch, tmp_path: Path, svc: str, module_file: str
 ) -> None:
     """The watermark moves past `svc`'s changes without its delta: each changed Go file
     of `svc` with compiler rows is marked stale with its run's base, before the watermark
     is written. `svc/new.go` has no rows (no edge to read as current), `svc/kept.go`
-    did not change, `svc/sub` is its own module, and the modules that built mark nothing."""
+    did not change, `svc/sub` is its own module, and the modules that built mark nothing.
+    A change to `svc`'s own `go.mod` or `go.sum` can move any edge of it, so then every
+    file of `svc` with rows is marked; a `go.sum` Go does not read is not `svc`'s own."""
     state = {"git_head": "c" * 40, "scip_commit_go": "b" * 40}
     if svc == "held":
         state["scip_commit_go_retry"] = json.dumps({"svc": "a" * 40})
     rows = {"lib/a.go", "svc/old.go", "svc/kept.go", "svc/sub/x.go", "src/a.cpp"}
-    repo, writes = await _marking_pass(monkeypatch, tmp_path, state, svc, rows)
+    changed = [p for p in _CHANGED if p != "svc/go.sum"] + ([module_file] if module_file else [])
+    repo, writes = await _marking_pass(monkeypatch, tmp_path, state, svc, rows, changed)
     assert repo.consistent and all(repo.consistent)
     base = "a" * 40 if svc == "held" else "b" * 40
-    assert _marks(state) == {"scip_stale:go:svc/old.go": f"unbuilt:{base}"}
+    marked = (
+        ["svc/old.go", "svc/kept.go"]
+        if module_file in ("svc/go.sum", "svc/go.mod")
+        else ["svc/old.go"]
+    )
+    assert _marks(state) == {f"scip_stale:go:{p}": f"unbuilt:{base}" for p in marked}
     assert writes.index("scip_stale:go:svc/old.go") < writes.index("scip_commit_go")
     assert state["scip_commit_go"] == "c" * 40
 
@@ -1666,20 +1680,21 @@ async def test_a_native_pass_after_an_upload_s_batch_indexes_every_module(
 
 
 @pytest.mark.asyncio
-async def test_a_pass_that_stops_after_clearing_an_upload_s_watermark_still_owes_its_deletions(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+@pytest.mark.parametrize("detail", ["batch-1", ""], ids=["upload", "native"])
+async def test_a_pass_that_stops_after_clearing_the_watermark_still_owes_its_deletions(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, detail: str
 ) -> None:
-    """A module failure that no retry key names clears the watermark before the full run,
-    and the commit of the upload's batch it clears is kept first. A pass that stops before
-    it retires that window's deletions (here the fetch fails, which also replaces the
-    module record) leaves them to the next pass, which runs in full from the cleared
-    watermark and retires them."""
+    """A module failure that no retry key names clears the watermark, an upload's or a
+    native pass's, before the full run, and the commit it clears is kept first: a full Go
+    run lists no deletion. A pass that stops before it retires that window's deletions
+    (here the fetch fails, which also replaces the module record) leaves them to the next
+    pass, which runs in full from the cleared watermark and retires them."""
     from server.code.domain.index import tier_health
 
     t0 = datetime(2026, 1, 1, tzinfo=UTC)
     record = tier_health.failed(None, "go", "TierDegraded: a: scip-go failed:", t0)
     state = {"git_head": _T, w.WATERMARK: _B, "tier_health:go": record.to_json()}
-    repo = _stateful_repo(state, details={w.WATERMARK: "batch-1"})
+    repo = _stateful_repo(state, details={w.WATERMARK: detail})
     repo.paths_written_after.return_value = []
     built: list[tuple[str, list[str]]] = []
 
@@ -1688,7 +1703,7 @@ async def test_a_pass_that_stops_after_clearing_an_upload_s_watermark_still_owes
         return Unmasked(b"done a\n")
 
     async def changed(co, base, head, *, deleted_only: bool = False) -> list[str]:
-        assert (base, head, deleted_only) == (_B, _T, True)  # only the batch's window
+        assert (base, head, deleted_only) == (_B, _T, True)  # only the cleared window
         return ["a/gone.go"]
 
     applied = AsyncMock()
@@ -1712,21 +1727,26 @@ async def test_a_pass_that_stops_after_clearing_an_upload_s_watermark_still_owes
 
 
 @pytest.mark.asyncio
-async def test_a_batch_after_a_cleared_watermark_retires_the_deletions_of_both_windows(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+@pytest.mark.parametrize("detail", ["batch-2", ""], ids=["upload", "native"])
+async def test_a_watermark_written_after_a_clear_still_retires_the_kept_deletions(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, detail: str
 ) -> None:
-    """A batch can write the watermark again while a cleared one still owes the deletions
-    since an earlier batch (`DELETED_SINCE`): the full run past the new batch retires the
-    window from each commit, and then no pass owes them."""
+    """A writer can set the watermark again while a cleared one still owes the deletions
+    since its commit (`DELETED_SINCE`): a batch, or a build one release behind that runs in
+    full from the cleared watermark and lists none. The next pass that moves the watermark
+    retires the window from each kept commit, and from the batch's in its full run, and
+    then no pass owes them."""
     older = "o" * 40
     _host(monkeypatch, tmp_path)
     state = {"git_head": _T, w.WATERMARK: _B, w.DELETED_SINCE: json.dumps([older])}
-    repo = _stateful_repo(state, details={w.WATERMARK: "batch-2"})
+    repo = _stateful_repo(state, details={w.WATERMARK: detail})
     repo.paths_written_after.return_value = []
     windows: list[tuple[str, str]] = []
 
     async def changed(co, base, head, *, deleted_only: bool = False) -> list[str]:
-        assert deleted_only
+        if not deleted_only:  # the native watermark's window
+            assert (base, head) == (_B, _T)
+            return ["a/x.go"]
         windows.append((base, head))
         return [f"a/gone-{base[0]}.go"]
 
@@ -1738,9 +1758,10 @@ async def test_a_batch_after_a_cleared_watermark_retires_the_deletions_of_both_w
     monkeypatch.setattr(w, "_changed_paths", changed)
     monkeypatch.setattr("server.code.app.index.scip_delta.apply_delta", applied)
     await w._run_repo(repo, _Cfg(git_branch=""), w.CodeScipGoDeltaResult())
-    assert sorted(windows) == [(_B, _T), (older, _T)]
+    retired = [(_B, _T), (older, _T)] if detail else [(older, _T)]
+    assert sorted(windows) == retired
     deletions = sorted(c.args[3].deleted_files[0] for c in applied.await_args_list)
-    assert deletions == ["a/gone-b.go", "a/gone-o.go"]
+    assert deletions == [f"a/gone-{base[0]}.go" for base, _ in retired]
     assert state[w.DELETED_SINCE] == "" and state[w.WATERMARK] == _T
 
 
