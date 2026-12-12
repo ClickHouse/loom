@@ -93,12 +93,13 @@ class Config:
 
 @dataclass(frozen=True)
 class Target:
-    """A client's target as read: why it gets no block (`skip`, "" when it gets one)
-    and how it drifts."""
+    """A client's target as read: its generated block (None also when its markers do not
+    parse), why it gets no block (`skip`, "" when it gets one) and how it drifts."""
 
     client: str
     path: str
     text: str | None
+    block: SyncBlock | None
     skip: str
     drift: tuple[Drift, ...]
 
@@ -300,8 +301,9 @@ def contains(text: str, body: str) -> bool:
 
 
 def has_text(text: str) -> bool:
-    """Whether the text outside HTML comments and its generated block is not blank:
-    the plugin's `hasText`, for which a CLAUDE.md holding only a copy is empty."""
+    """Whether the text outside HTML comments and outside its generated block is not
+    blank: the plugin's `hasText` applied to the file without the copy, so a CLAUDE.md
+    that holds only a copy reads as empty."""
     rest = _outside(text)
     return rest is None or any(part.strip() for part in HTML_COMMENT_RE.split(rest))
 
@@ -350,20 +352,17 @@ def _orphan(client: str, clients: tuple[str, ...]) -> str:
 def target_drift(
     client: str,
     text: str | None,
+    block: SyncBlock | None,
     *,
     source: str,
     body: str | None,
     skip_reason: str,
     clients: tuple[str, ...],
 ) -> list[Drift]:
-    """How `text`, `client`'s target, drifts from the source rendered to `body` (None:
-    the source is missing). A block where `client` is not one of `clients` ("" for a file
-    that is no client's target) is an orphan, and one where `skip_reason` says the client
-    reads the source is redundant."""
-    try:
-        block = parse_sync(text) if text is not None else None
-    except SyncRefused:
-        return [Drift("malformed", MALFORMED)]
+    """How `text`, `client`'s target, and `block`, its generated block (`parse_sync`), drift
+    from the source rendered to `body` (None: the source is missing). A block where
+    `client` is not one of `clients` ("" for a file that is no client's target) is an
+    orphan, and one where `skip_reason` says the client reads the source is redundant."""
     if client not in clients:
         return [Drift("orphan", _orphan(client, clients))] if block else []
     if body is None:
@@ -409,15 +408,22 @@ def targets(
     files: Mapping[str, str], source: str, body: str | None, clients: tuple[str, ...]
 ) -> list[Target]:
     """Every client's target, in `CLIENTS` order, from `files` (repository path to text,
-    `READ_PATHS` at least; a missing file has no key)."""
+    `READ_PATHS` at least; a missing file has no key). Markers that do not parse are
+    malformed in the target of a client in `clients`; any other file only quotes them."""
     out: list[Target] = []
     for client, path in CLIENTS.items():
         text = files.get(path)
+        try:
+            block = parse_sync(text) if text is not None else None
+        except SyncRefused:
+            malformed = (Drift("malformed", MALFORMED),) if client in clients else ()
+            out.append(Target(client, path, text, None, "", malformed))
+            continue
         skip = ""
         if body is not None and client in clients:
             skip = double_load(client, files, source, body)
         drift = target_drift(
-            client, text, source=source, body=body, skip_reason=skip, clients=clients
+            client, text, block, source=source, body=body, skip_reason=skip, clients=clients
         )
-        out.append(Target(client, path, text, skip, tuple(drift)))
+        out.append(Target(client, path, text, block, skip, tuple(drift)))
     return out

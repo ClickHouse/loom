@@ -13,7 +13,8 @@ heuristic re-reading of the repo. Pure functions here take text and a tree;
 A copy `loom instructions sync` generated is checked against its source at the same
 head (`instruction_sync`): a hand edit, a source changed since, a client the
 repository's `.loom/instructions.toml` no longer names. Its references are the
-source's, so only the source reports them.
+source's, so only the source reports them. A file that only quotes the markers holds
+no copy.
 """
 
 from __future__ import annotations
@@ -333,7 +334,8 @@ async def lint_repo(
             continue
         text = texts[path] = _decoded(raw)
         # A generated copy's references are its source's, reported there once.
-        linted = _without_copy(text)
+        block = _copy_block(path, text)
+        linted = sync.blanked(text, block) if block else text
         resolved: dict[str, bool] | None = None
         if symbols and repo is not None:
             resolved = {}
@@ -347,9 +349,9 @@ async def lint_repo(
         reports.append(report)
     by_path = {r.path: r for r in reports}
     for path, drift in (await _sync_drift(cfg, head, tree, texts)).items():
-        if files and path not in files:
-            continue
         named = by_path.get(path)
+        if (files and path not in files) or (named and named.skipped):
+            continue  # an unread file's drift is unknown, and its report says why
         if named is None:
             # A configured target missing from the tree, or a file the lint did not read.
             reports.append(named := FileReport(path=path, tokens=0, refs=0))
@@ -361,21 +363,25 @@ def _decoded(raw: bytes) -> str:
     return raw.decode("utf-8", errors="replace").removeprefix(sync.BOM)
 
 
-def _without_copy(text: str) -> str:
-    """`text` with the lines of its generated block emptied."""
+def _copy_block(path: str, text: str) -> sync.SyncBlock | None:
+    """The block `loom instructions sync` generated in `path`, None when it holds none. Only
+    an instruction file holds one, and markers that do not parse hold none: a configured
+    target reports them as malformed (`sync.targets`), and any other file quotes them."""
+    if not is_instruction_file(path):
+        return None
     try:
-        block = sync.parse_sync(text)
+        return sync.parse_sync(text)
     except sync.SyncRefused:
-        return text
-    return sync.blanked(text, block) if block else text
+        return None
 
 
 async def _sync_drift(
     cfg: Any, head: str, tree: set[str], texts: dict[str, str]
 ) -> dict[str, list[sync.Drift]]:
     """The drift of every copy `loom instructions sync` generated, by path, at `head`:
-    each client `.loom/instructions.toml` names, and any other read file holding a
-    generated block. `texts` holds the files the lint read; any other is read here."""
+    each client `.loom/instructions.toml` names, and any other instruction file the lint
+    read that holds a generated block. `texts` holds the files the lint read; any other is
+    read here."""
     from server.code.app.index import gitrepo
 
     async def read(path: str) -> str | None:
@@ -396,7 +402,8 @@ async def _sync_drift(
         return {sync.CONFIG_PATH: [sync.Drift("malformed", str(e))]}
     source = config.source if config else sync.DEFAULT_SOURCE
     clients = config.clients if config else ()
-    source_text = await read(source)
+    # With no client the source is copied nowhere: only an orphaned block can drift.
+    source_text = await read(source) if clients else None
     try:
         body = sync.render(source, source_text)[0] if source_text is not None else None
     except sync.SyncRefused as e:
@@ -404,11 +411,12 @@ async def _sync_drift(
     files = {path: text for path in sync.READ_PATHS if (text := await read(path)) is not None}
     drift = {t.path: list(t.drift) for t in sync.targets(files, source, body, clients) if t.drift}
     for path, text in texts.items():
-        if path not in sync.CLIENTS.values() and path != source:
-            if found := sync.target_drift(
-                "", text, source=source, body=body, skip_reason="", clients=clients
-            ):
-                drift[path] = found
+        if path in sync.CLIENTS.values() or path == source:
+            continue
+        if block := _copy_block(path, text):
+            drift[path] = sync.target_drift(
+                "", text, block, source=source, body=body, skip_reason="", clients=clients
+            )
     return drift
 
 
@@ -423,9 +431,10 @@ def render_report(report: LintReport, *, stale_only: bool = False) -> str:
             continue
         if f.skipped:
             lines.append(f"  {f.path}  (not linted: {f.skipped})")
-            continue
-        drift = f", {len(f.drift)} drift" if f.drift else ""
-        lines.append(f"  {f.path}  ({f.tokens:,} tok, {f.refs} refs, {len(f.stale)} stale{drift})")
+        else:
+            drift = f", {len(f.drift)} drift" if f.drift else ""
+            counts = f"{f.tokens:,} tok, {f.refs} refs, {len(f.stale)} stale{drift}"
+            lines.append(f"  {f.path}  ({counts})")
         for finding in f.stale:
             where = f":{finding.ref.line}" if finding.ref.line else ""
             tag = " [code block]" if finding.ref.in_code_block else ""

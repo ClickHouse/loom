@@ -174,7 +174,7 @@ def _plan(
     target: sync.Target, bom: bool, source: str, body: str | None, clients: tuple[str, ...]
 ) -> FilePlan | None:
     """What a run does to one target; None for a file that is not one and holds no block."""
-    text, kinds = target.text, {d.kind for d in target.drift}
+    text, block, kinds = target.text, target.block, {d.kind for d in target.drift}
     if target.client not in clients and not kinds:
         return None
     plan = FilePlan(
@@ -183,7 +183,6 @@ def _plan(
     if "malformed" in kinds:
         plan.refusal = f"{target.path}: {target.drift[0].message}"
         return plan
-    block = sync.parse_sync(text) if text else None
     if text and block and kinds & {"orphan", "redundant"}:
         rest = "" if target.client == "cursor" else sync.without_span(text, block.start, block.end)
         # A file left with only blank lines held nothing but the block: it is deleted.
@@ -252,7 +251,8 @@ def _sync(args: argparse.Namespace) -> int:
         raise sync.SyncRefused(
             f"nothing configured; name the clients with --client ({', '.join(sync.CLIENTS)})"
         )
-    text, _ = read_target(root, wanted.source)
+    # With no client the source is copied nowhere: only an orphaned block can drift.
+    text = read_target(root, wanted.source)[0] if wanted.clients else None
     body, notes = sync.render(wanted.source, text) if text is not None else (None, [])
     if body is None and mode != "check":
         raise sync.SyncRefused(

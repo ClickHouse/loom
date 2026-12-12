@@ -228,7 +228,9 @@ result. Where such a file holds text, Claude Code skips the repository's `AGENTS
 `--check` writes nothing. It names each copy that drifted, with the source to edit and the
 command to run: a block edited by hand, a source changed since, a block above Loom's setup
 block or a lesson line, a block for a client `.loom/instructions.toml` does not name, and a
-copy a client would read twice. Run it in CI, where a teammate without Loom who edits a
+copy a client would read twice. Markers that do not form one whole block are reported
+only in a target `.loom/instructions.toml` names: any other file, such as a page that
+describes them, only quotes them. Run it in CI, where a teammate without Loom who edits a
 copy gets that line:
 
 ```bash

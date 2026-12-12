@@ -25,6 +25,7 @@ from server.code.app.index.instructions_lint import (
     suggest_paths,
 )
 from server.code.domain.index import instruction_sync as sync
+from server.settings import settings
 from tests.unit.code_fixtures import repo_config
 
 TREE = {
@@ -171,6 +172,11 @@ CONFIG = '# Written by loom instructions sync.\nclients = ["copilot", "gemini"]\
 COPILOT = ".github/copilot-instructions.md"
 CURSOR = ".cursor/rules/loom-sync.mdc"
 RUN = "Run: loom instructions sync --apply"
+SETUP = (
+    "<!-- loom:start (managed by Loom setup: edits here are overwritten) -->\n\n## Loom\n\n"
+    "- Use the index.\n\n<!-- loom:end -->"
+)
+QUOTED = f"A copy opens with a `{sync.SYNC_PREFIX}` line; edit its source.\n"
 
 
 def _copy(body: str = RULES) -> str:
@@ -206,6 +212,16 @@ def _repo(tmp_path: Path, **files: str) -> Any:
 
 def _drift(report: LintReport) -> dict[str, list[tuple[str, str]]]:
     return {f.path: [(d.kind, d.message) for d in f.drift] for f in report.files if f.drift}
+
+
+def _lint_exit(monkeypatch: pytest.MonkeyPatch, cfg: Any, *, fail_on_stale: bool) -> int:
+    """`loom code lint-instructions` over `cfg`: the exit code."""
+    monkeypatch.setattr(code_maintenance, "_repo_cfg", lambda args: cfg)
+    monkeypatch.setattr(code_maintenance, "_local_entry", lambda entry: entry)
+    args = argparse.Namespace(
+        symbols=False, file=[], glob=[], json=False, all=False, fail_on_stale=fail_on_stale
+    )
+    return asyncio.run(code_maintenance._lint_instructions(args))
 
 
 def test_lint_repo_reads_config_and_source_at_head(tmp_path: Path) -> None:
@@ -294,10 +310,52 @@ def test_fail_on_stale_exits_1_on_drift(
     clean = "# Rules\n\nRead src/Core/Settings.cpp."
     files = {"AGENTS.md": f"{clean}\n", COPILOT: _copy(clean), "GEMINI.md": _copy("Older.")}
     cfg = _repo(tmp_path, **files)
-    monkeypatch.setattr(code_maintenance, "_repo_cfg", lambda args: cfg)
-    monkeypatch.setattr(code_maintenance, "_local_entry", lambda entry: entry)
-    args = argparse.Namespace(
-        symbols=False, file=[], glob=[], json=False, all=False, fail_on_stale=fail_on_stale
-    )
-    assert asyncio.run(code_maintenance._lint_instructions(args)) == code
+    assert _lint_exit(monkeypatch, cfg, fail_on_stale=fail_on_stale) == code
     assert "    - drift stale: stale (AGENTS.md changed since" in capsys.readouterr().out
+
+
+def test_a_repository_without_a_config_has_no_drift(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The AGENTS.md Codex setup writes into a repository without one holds only the setup
+    # block, which renders to nothing; with no client configured it is not rendered.
+    cfg = _commit(tmp_path, {"AGENTS.md": f"{SETUP}\n", "CLAUDE.md": f"# Mine\n\n{QUOTED}"})
+    assert asyncio.run(lint_repo(cfg)).drift_count == 0
+    assert _lint_exit(monkeypatch, cfg, fail_on_stale=True) == 0
+
+
+def test_only_an_instruction_file_holds_a_copy_and_quoting_the_markers_is_no_drift(
+    tmp_path: Path,
+) -> None:
+    example = f"# The format\n\n```markdown\n{_copy()}```\n"
+    files = {
+        COPILOT: _copy(),
+        "GEMINI.md": _copy(),
+        "docs/format.md": example,
+        "docs/mention.md": QUOTED,
+        ".claude/rules/sync.md": QUOTED,
+        ".claude/rules/copied.md": f"# Copied\n\n{_copy()}",
+    }
+    report = asyncio.run(lint_repo(_repo(tmp_path, **files), globs=["docs/*.md"]))
+    orphan = "a generated block in a file that is no client's target. Delete it"
+    assert _drift(report) == {".claude/rules/copied.md": [("orphan", orphan)]}
+    # A page's example is its own text, so its references are linted there.
+    stale = {f.path: [x.ref.value for x in f.stale] for f in report.files if f.stale}
+    assert stale == {"AGENTS.md": ["src/Gone/away.cpp"], "docs/format.md": ["src/Gone/away.cpp"]}
+
+
+def test_a_target_over_the_cap_is_not_linted_and_has_no_drift(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _repo(tmp_path, **{COPILOT: _copy(), "GEMINI.md": _copy() + "\nFiller.\n" * 100})
+    monkeypatch.setattr(settings, "code_ingest_max_file_bytes", len(_copy()) + 10)
+    report = asyncio.run(lint_repo(cfg))
+    gemini = next(f for f in report.files if f.path == "GEMINI.md")
+    assert (gemini.skipped, gemini.drift, report.drift_count) == (
+        "over code_ingest_max_file_bytes",
+        [],
+        0,
+    )
+    assert "  GEMINI.md  (not linted: over code_ingest_max_file_bytes)" in render_report(
+        report
+    ).split("\n")

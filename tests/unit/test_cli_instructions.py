@@ -45,6 +45,7 @@ CURSOR_FILE = (
 )
 RUN = "Run: loom instructions sync --apply"
 BOM = b"\xef\xbb\xbf"
+QUOTED = f"# Mine\n\nA copy opens with a `{sync.SYNC_PREFIX}` line.\n"
 
 
 @pytest.fixture
@@ -632,11 +633,13 @@ def test_check_finds_a_stale_copy_after_the_source_changes(
 def test_check_without_config_passes_unless_a_block_is_orphaned(
     repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert _sync(capsys, "--check") == (
-        0,
-        "nothing configured: .loom/instructions.toml names no client\n",
-        "",
-    )
+    nothing = (0, "nothing configured: .loom/instructions.toml names no client\n", "")
+    assert _sync(capsys, "--check") == nothing
+    # With no client the source is not rendered: the AGENTS.md Codex setup writes into a
+    # repository without one holds only the setup block, which renders to nothing.
+    _write(repo, "AGENTS.md", f"{SETUP}\n")
+    _write(repo, "CLAUDE.md", QUOTED)
+    assert _sync(capsys, "--check") == nothing
     _write(repo, "GEMINI.md", f"{BLOCK}\n")
     code, out, _ = _sync(capsys, "--check")
     assert code == 1
@@ -644,9 +647,24 @@ def test_check_without_config_passes_unless_a_block_is_orphaned(
         "GEMINI.md: a generated block that .loom/instructions.toml does not name. Delete it, "
         "or add the client: loom instructions sync --client gemini --apply"
     )
+    _write(repo, "AGENTS.md", SOURCE)
     _write(repo, ".loom/instructions.toml", 'clients = ["copilot"]\n')
     assert (
         _sync(capsys, "--check")[1]
         .splitlines()[1]
         .endswith("loom instructions sync --client copilot,gemini --apply")
+    )
+
+
+def test_a_file_no_client_is_written_to_may_quote_the_markers(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _write(repo, "CLAUDE.md", QUOTED)
+    assert _sync(capsys, "--client", "copilot", "--apply")[0] == 0
+    assert (repo / COPILOT).read_text() == f"{BLOCK}\n"
+    assert (repo / "CLAUDE.md").read_text() == QUOTED
+    assert _sync(capsys, "--check") == (
+        0,
+        f"instruction copies match AGENTS.md (sha256:{DIGEST})\n",
+        "",
     )
