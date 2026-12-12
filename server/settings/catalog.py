@@ -1696,8 +1696,8 @@ class CodeSettings(BaseModel):
     code_embed_recovery_idle_interval_seconds: int = 120
     # The pending scan reads above a version watermark; once per this many
     # seconds it scans from version 0 to catch late rows. 0 = always from 0.
-    # Also the longest an org whose key the provider refused (401) waits before it
-    # is asked again (its default when this is 0).
+    # Also the longest an org whose key the provider refused (401, Gemini's 400
+    # API_KEY_INVALID) waits before it is asked again (its default when this is 0).
     code_embed_recovery_full_scan_seconds: int = 1800
     # Embed attempts per stub before it is poisoned (`embed_failed_at` set) and skipped.
     code_embed_max_attempts: int = 8
@@ -5453,8 +5453,9 @@ class ProviderSettings(ModelSettings):
     )
     # Seconds a background job leaves the work of an identity the gateway refused (an
     # answer listed under "refused") before it calls for it again; 0 calls again at once.
-    # The memory embedding worker leaves a writer's memories as long when the embedding
-    # provider refuses the key (401), with no embedding attempt spent.
+    # The memory embedding worker leaves an identity's memories as long when the
+    # embedding provider refuses the key (a 401 outside the bearer mode, or Gemini's
+    # 400 API_KEY_INVALID), with no embedding attempt spent.
     inference_refusal_cooldown_seconds: float = Field(600.0, ge=0)
     # Seconds between each process's reads of the orgs whose model calls are
     # switched off (loom.org_model_calls) and of the operators' extraction
