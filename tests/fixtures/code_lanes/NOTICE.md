@@ -31,6 +31,7 @@ bats test, a Jinja template, a platform-suffixed Go file), so don't reformat or
 | vue/ | synthetic single-file components and a composable | — |
 | proto/, thrift/, helm/ | synthetic | — |
 | lua/ | synthetic: a vector module and a menu scene that requires it | — |
+| csharp/ | synthetic: a ledger with an abstract base, an interface, a record, an ASP.NET Core controller and top-level statements | — |
 | ruby/ | synthetic: a ledger gem with a mixin, a subclass, singleton methods, requires, a rake task and ActiveRecord SQL | — |
 | rust/synthetic/ | synthetic: a trait and its impl, a declarative macro, an async function | — |
 | sql/views/ | synthetic: a ClickHouse table, a materialized view into its rollup, a view and a CTE | — |

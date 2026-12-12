@@ -1,6 +1,6 @@
 """code.coverage names each language's tier and the source languages a namespace holds
-only as text, from the stored rows: a Python file is read at the fast tier, and the
-Elixir, Dart and C# files the index read as text are listed in `text_languages` by the
+only as text, from the stored rows: a Python and a C# file are read at the fast tier, and
+the Elixir and Dart files the index read as text are listed in `text_languages` by the
 `text_exts` count published with the coverage row, which a second reader takes from that
 row."""
 
@@ -55,11 +55,12 @@ async def test_coverage_names_tiers_and_text_languages(
     out = await index_status.handle_code_coverage(CodeCoverageInput(org=org, namespace=ns))
     by_lang = {row.lang: row for row in out.languages}
     assert by_lang["python"].tier == "fast" and by_lang["python"].symbols_treesitter >= 1
-    assert by_lang["text"].tier == "text_search_only" and by_lang["text"].files == 7
+    # the C# lane reads the class and its method
+    assert by_lang["csharp"].tier == "fast" and by_lang["csharp"].symbols_treesitter == 2
+    assert by_lang["text"].tier == "text_search_only" and by_lang["text"].files == 6
     want = [
         ("Elixir", [".ex", ".exs"], 3, "text_search_only", ""),
         ("Dart", [".dart"], 2, "text_search_only", ""),
-        ("C#", [".cs"], 1, "text_search_only", ""),  # this build has no C# lane
     ]
     got = [(t.name, t.extensions, t.files, t.tier, t.next_step) for t in out.text_languages]
     assert got == want
