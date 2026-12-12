@@ -3,10 +3,7 @@
 Configured caps target the deployment-wide rate; each replica's bucket refills at
 `configured rate / replicas`, where replicas is the hosts with a live serving
 `loom.instances` row (`replica_count()`), floored at LOOM_REPLICA_COUNT, and keeps the
-configured capacity. A load balancer deals requests to replicas at random, so a divided
-capacity would leave each copy a few tokens and refuse a caller inside its rate. The
-sustained rate holds across replicas; the aggregate burst is up to N× the configured
-capacity, once, before the refill rate bounds it.
+configured capacity (`_scale_for_replicas`).
 
 Within one replica the web workers share one table: a
 memory-mapped file under /tmp holds the buckets for every process of a
@@ -216,6 +213,11 @@ DEFAULT_ORG_LIMITS: dict[str, Limit] = {
 DEFAULT_ORG_LIMITS["source.worker.poll"] = Limit(capacity=200, rate=40)
 DEFAULT_ORG_LIMITS["source.worker.write"] = Limit(capacity=200, rate=20)
 
+# A `skill.delete` queues a rewrite of the one table that holds every org's skills and
+# answers before the rewrite runs, so no in-flight cap bounds a burst of them: each
+# replica's copy of its buckets divides the capacity as well as the rate.
+_DIVIDED_CAPACITY = frozenset({"skill.delete"})
+
 # Per-actor tier: one verified token subject cannot spend a
 # namespace's whole budget on its own. Keyed per (namespace, actor, op-class)
 # — a service token that legitimately spans many namespaces keeps a budget in
@@ -359,18 +361,22 @@ def _scale_for_class(limit: Limit, traffic_class: str) -> Limit:
     return Limit(capacity=max(1.0, limit.capacity * frac), rate=limit.rate * frac)
 
 
-def _scale_for_replicas(base: Limit, *, shared: bool = False) -> Limit:
+def _scale_for_replicas(base: Limit, op_class: str, *, shared: bool = False) -> Limit:
     """Divide a deployment-wide rate by the processes that hold separate copies
     of the bucket: replicas × web workers with per-process buckets, replicas
     alone when the workers share one table.
 
     Each copy keeps the configured capacity: requests reach the copies at random,
-    and a divided burst would refuse a caller inside its rate.
+    and a divided burst would refuse a caller inside its rate. A class in
+    `_DIVIDED_CAPACITY` divides the capacity too, never under one token.
     """
     n = effective_divisor(shared=shared)
     if n == 1:
         return base
-    return Limit(capacity=base.capacity, rate=base.rate / n)
+    capacity = base.capacity
+    if op_class in _DIVIDED_CAPACITY:
+        capacity = max(1.0, capacity / n)
+    return Limit(capacity=capacity, rate=base.rate / n)
 
 
 class TokenBucket:
@@ -645,7 +651,9 @@ class Limiter:
                 DEFAULT_LIMITS["default"],
             )
         )
-        return _scale_for_class(_scale_for_replicas(base, shared=self.shared_active), traffic_class)
+        return _scale_for_class(
+            _scale_for_replicas(base, op_class, shared=self.shared_active), traffic_class
+        )
 
     def _org_limit_for(self, org: str, op_class: str, traffic_class: str = "") -> Limit:
         ov = self._org_overrides.get((org, op_class))
@@ -657,7 +665,9 @@ class Limiter:
                 DEFAULT_ORG_LIMITS["default"],
             )
         )
-        return _scale_for_class(_scale_for_replicas(base, shared=self.shared_active), traffic_class)
+        return _scale_for_class(
+            _scale_for_replicas(base, op_class, shared=self.shared_active), traffic_class
+        )
 
     def _actor_limit_for(
         self, namespace: str, actor: str, op_class: str, traffic_class: str = ""
@@ -669,7 +679,7 @@ class Limiter:
         ov = self._actor_overrides.get((namespace, actor, op_class))
         if ov is not None:
             return _scale_for_class(
-                _scale_for_replicas(ov, shared=self.shared_active), traffic_class
+                _scale_for_replicas(ov, op_class, shared=self.shared_active), traffic_class
             )
         frac = actor_fraction()
         if frac >= 1.0:
@@ -1076,19 +1086,20 @@ class Limiter:
         *,
         skip: int = 0,
     ) -> None:
-        """Resize the live bucket(s) an override reaches: the base key and every
-        class-suffixed key on it, sized as a fresh bucket would be: the
-        replica share of the override, times a carved-out class's fraction.
-        `skip` leading key elements (the org) are not part of what the
-        override names."""
+        """Resize the live bucket(s) an override reaches: the base key, which ends
+        with the op class, and every class-suffixed key on it, sized as a fresh
+        bucket would be: the replica share of the override, times a carved-out
+        class's fraction. `skip` leading key elements (the org) are not part of
+        what the override names."""
         self._follow_divisor()
+        share = _scale_for_replicas(limit, op_class=base[-1], shared=self.shared_active)
         for full_key, existing in buckets.items():
             key = full_key[skip:]
             if key[: len(base)] != base or len(key) > len(base) + 1:
                 continue
             cls = key[len(base)] if len(key) > len(base) else ""
             # As a fresh bucket would be: the replica share, then the class's.
-            scaled = _scale_for_class(_scale_for_replicas(limit, shared=self.shared_active), cls)
+            scaled = _scale_for_class(share, cls)
             existing.capacity = scaled.capacity
             existing.rate = scaled.rate
             existing.tokens = min(existing.tokens, scaled.capacity)

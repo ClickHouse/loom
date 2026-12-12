@@ -380,10 +380,10 @@ These are the namespace-tier defaults (`DEFAULT_LIMITS`, `op_class_for`):
 
 - **Per replica.** Buckets live in the process or host. Each replica's bucket refills at
   the rate divided by the hosts with a live serving `loom.instances` row, so the
-  replicas' sum approximates the rate. It keeps the whole capacity, since requests reach
-  the replicas at random ([replicas](../operations/replicas.md#rate-limits)).
-  `LOOM_REPLICA_COUNT` is the floor of that count, and the count while the rows cannot
-  be read.
+  replicas' sum approximates the rate. It keeps the whole capacity, except
+  `skill.delete`'s, which is divided too
+  ([replicas](../operations/replicas.md#rate-limits)). `LOOM_REPLICA_COUNT` is the floor
+  of that count, and the count while the rows cannot be read.
 - **Within a host.** With `LOOM_WEB_WORKERS > 1`, processes share one bucket table in a
   memory-mapped file (`LOOM_RATELIMIT_SHARED=auto`, `LOOM_RATELIMIT_SHARED_PATH`,
   `LOOM_RATELIMIT_SHARED_SLOTS`). `/v1/health` reports `ratelimit.backend`.

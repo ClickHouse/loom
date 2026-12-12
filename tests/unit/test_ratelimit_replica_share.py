@@ -1,16 +1,12 @@
-"""Each replica's copy of a bucket under a load balancer that deals requests at random.
-
-Every replica holds its own copy of a namespace's bucket. The copy refills at the
-configured rate divided by the replica count and keeps the configured capacity: a
-divided capacity leaves each copy a few tokens at fifty replicas, and the random gaps
-between one replica's requests then refuse a namespace that stays inside its limit.
-"""
+"""Each replica's copy of a bucket when a load balancer deals requests at random."""
 
 from __future__ import annotations
 
 import random
 
-from server.core.ratelimit import DEFAULT_LIMITS, Limiter, TokenBucket
+import pytest
+
+from server.core.ratelimit import DEFAULT_LIMITS, Limit, Limiter, TokenBucket
 from tests.unit.clock_fake import ManualClock
 
 
@@ -42,3 +38,18 @@ def test_a_namespace_at_its_limit_is_admitted_across_randomly_dealt_replicas(
         sent += 1
         admitted += rng.choice(replicas).try_acquire()
     assert admitted / sent >= 0.99
+
+
+@pytest.mark.parametrize(("replicas", "burst"), [(5, 2), (50, 1)])
+def test_a_skill_delete_divides_its_capacity_too(
+    settings_override, replicas: int, burst: int
+) -> None:
+    """Each delete queues a rewrite of the one skills table: a replica's copy holds its
+    share of the 10-delete burst, never under one."""
+    settings_override(replica_count=replicas, web_workers=1, ratelimit_shared="off")
+    lim = Limiter(clock=ManualClock())
+    allowed = [lim.check("ns", "skill.delete", org="o").allowed for _ in range(burst + 1)]
+    assert allowed == [True] * burst + [False]
+    assert lim._org_limit_for("o", "skill.delete").capacity == max(1, 30 / replicas)
+    lim.set_namespace_limit("ns", "skill.delete", Limit(capacity=20, rate=1))
+    assert lim._ns_buckets[("o", "ns", "skill.delete")].capacity == max(1, 20 / replicas)

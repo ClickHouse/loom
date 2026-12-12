@@ -6941,7 +6941,7 @@
             "off"
           ],
           "type": "string",
-          "description": "Share rate buckets across one server's web workers via a memory-mapped file, so a keep-alive client pinned to one worker sees the full cap. auto = when web_workers > 1; on = always; off = per-process buckets divided by replicas × workers."
+          "description": "Share rate buckets across one server's web workers via a memory-mapped file, so a keep-alive client pinned to one worker sees the full rate. auto = when web_workers > 1; on = always; off = per-process buckets whose rate is divided by replicas × workers."
         },
         "ratelimit_shared_path": {
           "default": "",
@@ -7060,7 +7060,7 @@
           "default": 1,
           "minimum": 1,
           "type": "integer",
-          "description": "The rate limiter divides every bucket's rate by the deployment's replica count so the replicas' sum matches the target (approximate, not cluster-strict); each replica keeps the whole capacity. The count is the hosts with a live serving loom.instances row; this is its floor, and the count while those rows cannot be read."
+          "description": "The rate limiter divides every bucket's rate by the deployment's replica count so the replicas' sum matches the target (approximate, not cluster-strict); each replica keeps the whole capacity, except skill.delete's, which is divided too. The count is the hosts with a live serving loom.instances row; this is its floor, and the count while those rows cannot be read."
         },
         "require_real_providers": {
           "default": false,

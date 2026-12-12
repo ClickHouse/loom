@@ -196,8 +196,8 @@ def test_live_buckets_follow_a_replica_joining(monkeypatch: pytest.MonkeyPatch) 
 def test_a_one_request_limit_stays_usable_when_a_replica_joins(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any, shared: str
 ) -> None:
-    """Halved, a 1/1 limit would hold half a token and refuse every request
-    forever; it keeps a one-request burst, refilled at the halved rate."""
+    """A 1/1 limit keeps its one-request burst when a replica joins, refilled at
+    half the rate."""
     now = [1000.0]
     monkeypatch.setattr(settings, "ratelimit_shared", shared)
     monkeypatch.setattr(settings, "ratelimit_shared_path", str(tmp_path / "rl"))
