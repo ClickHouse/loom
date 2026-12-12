@@ -94,8 +94,13 @@ async function main() {
     // before the answer finds a begin to ask again. loom-record keeps it in the hook
     // and starts this script in a detached process on a job file. That process asks
     // only what it finds kept: a begin sent after a SessionEnd has asked it and closed
-    // the run would open the run again.
-    const kept = process.argv[4] ? readRunState(sessionId) : keepRunBegin(payload, () => scope, { view });
+    // the run would open the run again. A prompt that is only a switch begins nothing,
+    // so the goal is the person's next prompt (Claude Code's launcher blocks it first).
+    const kept = process.argv[4]
+      ? readRunState(sessionId)
+      : sw.kind && !sw.rest
+        ? null
+        : keepRunBegin(payload, () => scope, { view });
     if (!kept?.attempted || !kept.body || kept.refused) {
       scheduleExit(0);
       return;

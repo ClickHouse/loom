@@ -109,7 +109,10 @@ export function writeDurable(file, value, { rename = fs.renameSync } = {}) {
 
 /** Read, change and write `file`: `change(value or null)` gives the new
  *  value. An unreadable record is never written: `{ok: false, value: null}`.
- *  No lock: every writer merges, so a lost race loses no span. */
+ *  No lock, and the later of two overlapping writers wins: a session's
+ *  writers (its prompt hook, the Stop scripts that note line spans) rarely
+ *  overlap, and a line span lost that way is found again while its line is
+ *  still in a window. */
 export function updateDurable(file, change) {
   const got = readDurable(file);
   if (got.state === "unreadable") return { ok: false, value: null };

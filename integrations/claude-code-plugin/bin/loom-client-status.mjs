@@ -281,15 +281,16 @@ if (process.env.LOOM_HOOK_NO_MAIN !== "1") {
         root,
         serverUrl: asked.serverUrl,
       },
-      // The option reaches hooks alone: the one the last SessionStart saved
-      // stands in for it, below the variable as for the hooks. Code mode has
-      // no recall for the setting to turn off.
+      // Under Codex, a Loom hook it has not run since its neighbours did.
       trust: fixed
         ? untrustedHooks({
             client: "codex",
             wiring: JSON.parse(readFileSync(new URL("../hooks/hooks.json", import.meta.url), "utf8")),
           })
         : null,
+      // The option reaches hooks alone: the one the last SessionStart saved
+      // stands in for it, below the variable as for the hooks. Code mode has
+      // no recall for the setting to turn off.
       unknownRecall:
         mode === "code"
           ? ""

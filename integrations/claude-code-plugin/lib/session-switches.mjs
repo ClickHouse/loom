@@ -23,7 +23,15 @@ import crypto from "node:crypto";
 
 import { compose } from "./attention.mjs";
 import { durablePath, updateDurable } from "./durable-state.mjs";
-import { capSpans, keepCloses, newRecord, offholdPath, sessionView, writeOffhold } from "./session-lineage.mjs";
+import {
+  capSpans,
+  keepCloses,
+  mergeSpans,
+  newRecord,
+  offholdPath,
+  sessionView,
+  writeOffhold,
+} from "./session-lineage.mjs";
 import { removeFile } from "./tmp-state.mjs";
 
 /** The normalized switch words (lowercase, runs of spaces and hyphens folded
@@ -103,7 +111,7 @@ const TEXTS = {
     "Loom: back on the record from this prompt. Nothing from the time this session was off is sent, now or later.",
   "T-ON-NOOP": () => "Loom: back on the record; nothing changed (it was not off).",
   "T-ON-FAIL": () =>
-    "Loom: still off the record: Loom could not record the switch in ~/.loom/state; nothing changed. Check that it is writable, then type `loom: on-record` again.",
+    "Loom: still off the record: Loom could not record the switch; nothing changed. Check that ~/.loom/state and the temp directory are writable, then type `loom: on-record` again.",
   "T-STILL": () => "Loom: still off the record; `loom: on-record` resumes.",
   "T-STILL-NR": () => "Loom: still off the record; recall is paused anyway. `loom: on-record` resumes.",
   "T-NR": () => "Loom: recall and file context skipped for this prompt; memories shown earlier stay in context.",
@@ -240,15 +248,12 @@ function nearMiss(norm) {
 export function parseSwitch(prompt) {
   const none = { kind: null, typed: "", rest: "", skill: false };
   const text = String(prompt ?? "").slice(0, PROMPT_READ_MAX);
-  if (text.trimStart().startsWith("<task-notification>")) return none;
-  const lines = text.split(/\r?\n/);
-  const at = lines.findIndex((l) => l.trim());
-  if (at < 0) return none;
-  const line = lines[at].trim();
-  const after = lines
-    .slice(at + 1)
-    .join("\n")
-    .trim();
+  // Only the first non-blank line is read until it names a switch: most
+  // prompts, and most rows a send filters, do not.
+  const start = text.search(/\S/);
+  if (start < 0 || text.startsWith("<task-notification>", start)) return none;
+  const end = text.indexOf("\n", start);
+  const line = text.slice(start, end < 0 ? text.length : end).trim();
   let arg;
   let skill = false;
   let m = /^loom\s*:\s*(.*)$/i.exec(line);
@@ -257,6 +262,13 @@ export function parseSwitch(prompt) {
     arg = m[1] ?? "help";
     skill = true;
   } else return none;
+  const after =
+    end < 0
+      ? ""
+      : text
+          .slice(end + 1)
+          .replace(/\r\n/g, "\n")
+          .trim();
   // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what it removes
   const typed = arg.replace(/["'`\u0000-\u001f\u007f]/g, "").slice(0, 40);
   const word = /^(off-record|on-record|no-recall)(?:\s+(.*))?$/i.exec(arg);
@@ -405,6 +417,14 @@ function userText(o) {
 
 const isSummary = (o) => o?.isCompactSummary === true || o?.type === "compacted";
 
+/** Whether a raw transcript row can hold the person's switch: not a
+ *  subagent's prompt (`isSidechain`), which the model wrote, nor text the
+ *  client injected (`isMeta`, such as a skill's body). Such a row that reads
+ *  as a switch is still dropped, but never starts or ends a span. */
+export function personRow(o) {
+  return !o?.isSidechain && !o?.isMeta;
+}
+
 /** `keptTurns`' rules over raw transcript rows: whole rows dropped, none
  *  rewritten, every switch row dropped. */
 export function keptObjs(objs, view) {
@@ -415,7 +435,7 @@ export function keptObjs(objs, view) {
     const text = userText(o);
     const ms = turnMs(o);
     if (text !== null) {
-      const kind = parseSwitch(text).kind;
+      const kind = personRow(o) ? parseSwitch(text).kind : null;
       if (kind === "off-record") lineOff = lineEver = true;
       else if (kind === "on-record") lineOff = false;
       if (kind || isSwitchRow(text)) continue;
@@ -448,7 +468,8 @@ export function noteLineSpans(sessionId, turns, view, { env = process.env } = {}
   const open = found.some(([, e]) => e === null);
   const done = updateDurable(durablePath("sessions", sessionId, { env }), (rec) => {
     const base = rec ?? newRecord({ session_id: sessionId }, Date.now(), "");
-    const spans = capSpans([...base.spans, ...found]);
+    // One span per start: Codex runs two Stop scripts that find the same line at once.
+    const spans = mergeSpans(base.spans, found);
     return { ...base, spans, closes: keepCloses(base.closes ?? [], spans), ever_off: true, off: base.off || open };
   });
   return done.ok ? sessionView(sessionId, { env }) : view;
@@ -504,8 +525,10 @@ export function applyPromptSwitch(
       : nr?.turn === "next" && sw.kind === null
         ? { turn: key, at_ms: now }
         : null;
+  // At every prompt, before its switch: a no-recall bound to an earlier
+  // prompt is cleared, and a pending one is bound to a prompt with no switch.
+  if (sid && noRecall && !view.unreadable) write(() => ({ no_recall: noRecall }));
   if (!sid || !sw.kind) {
-    if (sid && noRecall && !view.unreadable) write(() => ({ no_recall: noRecall }));
     const agent = view.off && !holdsMcp(client) ? A_OFF : "";
     return { sw, view, person: "", agent, block: false, stripped: payload };
   }
@@ -538,18 +561,15 @@ export function applyPromptSwitch(
         closes: keepCloses([...(rec?.closes ?? []), [now, restKey(sw.rest)]], spans),
         no_recall: CLEARED,
       }));
-      if (done) removeFile(offholdPath(sid));
-      outcome = done ? "T-ON" : "T-ON-FAIL";
+      // An offhold that cannot be removed still holds the session off.
+      outcome = done && removeFile(offholdPath(sid)) ? "T-ON" : "T-ON-FAIL";
     }
   } else if (sw.kind === "no-recall") {
     if (view.off) outcome = "T-STILL-NR";
     else if (write(() => ({ no_recall: { turn: sw.rest ? key : "next", at_ms: now } })))
       outcome = sw.rest ? "T-NR" : "T-NR-NEXT";
     else outcome = sw.rest ? "T-NR-PART" : "T-NR-FAIL";
-  } else {
-    if (noRecall) write(() => ({ no_recall: noRecall }));
-    outcome = sw.kind === "help" ? "T-HELP" : "T-REFUSE";
-  }
+  } else outcome = sw.kind === "help" ? "T-HELP" : "T-REFUSE";
   const state = view.unreadable
     ? "off the record because ~/.loom/state cannot be read"
     : view.off

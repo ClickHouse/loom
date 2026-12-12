@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 
 import { RECORDERS, WAITED, matchesTool, waitedScripts } from "../hooks/loom-record.mjs";
 import { READ_LOOKUP_TIMEOUT_MS } from "../lib/file-context.mjs";
+import { isLoomTool } from "../lib/mentor-hint.mjs";
 import { parsePayload } from "../lib/loom-client.mjs";
 import { hostStarts } from "./hook-if.mjs";
 
@@ -313,7 +314,13 @@ test("the Codex hooks.json carries only the fields Codex's strict parser accepts
 });
 
 test("Loom MCP tools are matched by the hold", () => {
-  for (const tool of ["mcp__plugin_clickhouse-loom_loom__loom_memory_set", "mcp__loom__loom_search"]) {
+  // Every server isLoomTool takes, also one registered under another name.
+  for (const tool of [
+    "mcp__plugin_clickhouse-loom_loom__loom_memory_set",
+    "mcp__loom__loom_search",
+    "mcp__loom-prod__loom_search",
+  ]) {
+    assert.ok(isLoomTool(tool), tool);
     assert.deepEqual(wired("PreToolUse", tool), ["loom-tool-hold"], tool);
   }
   for (const tool of ["mcp__github__create_issue", "Read", "Bash"]) {

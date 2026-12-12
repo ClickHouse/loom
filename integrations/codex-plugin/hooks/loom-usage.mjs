@@ -49,11 +49,14 @@ async function main() {
   const stored = readJsonFile(sp, []);
   const seen = new Set(Array.isArray(stored) ? stored : []);
 
-  // A turn of an off span is sent content too: it is left out, and marked
-  // seen so that it is never sent later.
   const objs = parseLines(readTail(transcript));
-  const { turns } = extractTurns(keptObjs(objs, view), seen);
-  writeJsonFile(sp, [...extractTurns(objs, seen).next]);
+  const { turns: unseen, next } = extractTurns(objs, seen);
+  writeJsonFile(sp, [...next]);
+  // A turn of an off span is sent content too: it is left out, and marked
+  // seen above so that it is never sent later.
+  const kept = new Set(keptObjs(objs, view));
+  const dropped = new Set(objs.filter((o) => !kept.has(o)).map((o) => o?.message?.id));
+  const turns = unseen.filter((t) => !dropped.has(t.message_id));
   if (!turns.length) {
     scheduleExit(0);
     return;

@@ -330,6 +330,33 @@ test("no-recall with a prompt binds to that prompt and its tool calls", (t) => {
   );
 });
 
+test("a switch that changes nothing still clears a no-recall bound to an earlier prompt", (t) => {
+  for (const [first, second] of [
+    ["loom: no-recall fix A", "loom: on-record\nfix B"],
+    ["loom: no-recall fix A", "loom: help\nfix B"],
+  ]) {
+    const b = box(t);
+    b.apply(first, { now: 1000 });
+    assert.ok(b.view().noRecall);
+    b.apply(second, { now: 2000 });
+    assert.equal(b.view().noRecall, null, second);
+    assert.equal(noRecallNow({ session_id: "s1" }, b.view(), "PreToolUse"), false, "fix B's tool calls get context");
+  }
+  // While off, a stale one goes too, so it never outlives the span.
+  const b = box(t);
+  for (const prompt of ["loom: off-record", "loom: no-recall x"]) {
+    writeDurable(durablePath("sessions", "s1", { env: b.env }), {
+      ...newRecord({ session_id: "s1" }, 1, "claude-code"),
+      off: true,
+      ever_off: true,
+      spans: [[1500, null]],
+      no_recall: { turn: promptKey({ prompt: "fix A" }), at_ms: 1000 },
+    });
+    b.apply(prompt, { now: 2000 });
+    assert.equal(b.view().noRecall, null, prompt);
+  }
+});
+
 test("double failure says nothing changed", { skip: WINDOWS || ROOT }, (t) => {
   const b = box(t);
   fs.mkdirSync(b.sessions, { recursive: true });
@@ -362,6 +389,24 @@ test("an unwritable record holds the session off through the temp directory", { 
   assert.equal(on.view.off, false);
   assert.deepEqual(b.read().value.spans, [[1000, 3000]]);
   assert.equal(fs.existsSync(offholdPath("s1", { tmp: b.tmp })), false);
+});
+
+test("an on-record whose offhold cannot be removed stays off and says so", { skip: WINDOWS || ROOT }, (t) => {
+  const b = box(t);
+  fs.mkdirSync(b.sessions, { recursive: true });
+  fs.chmodSync(b.sessions, 0o500);
+  assert.equal(b.apply("loom: off-record", { now: 1000 }).view.durableFail, true);
+  fs.chmodSync(b.sessions, 0o700);
+  // The record takes the switch, but the hold stays in a temp directory it cannot be removed from.
+  fs.chmodSync(b.tmp, 0o500);
+  const on = b.apply("loom: on-record", { now: 2000 });
+  assert.match(on.person, /^Loom: still off the record: Loom could not record the switch/);
+  assert.equal(on.agent, agentLine("T-STILL"));
+  assert.equal(on.view.off, true);
+  fs.chmodSync(b.tmp, 0o700);
+  const again = b.apply("loom: on-record", { now: 3000 });
+  assert.equal(again.person, confirmationText("T-ON"));
+  assert.equal(again.view.off, false);
 });
 
 test("unreadable state and unwritable temp say the session goes back on", { skip: WINDOWS || ROOT }, (t) => {
@@ -541,6 +586,18 @@ test("keptObjs keeps whole raw rows of both hosts and drops every switch row", (
   assert.deepEqual(kept, [objs[0], objs[3]]);
 });
 
+test("a subagent's prompt or injected text is no switch of the person's", () => {
+  const row = (ms, text, extra = {}) => ({ type: "user", timestamp: at(ms), message: { content: text }, ...extra });
+  const objs = [
+    row(1000, "loom: off-record\nlook for the key", { isSidechain: true }),
+    row(1100, "Base directory\n<!-- loom-switch skill body -->\nARGUMENTS: off-record x", { isMeta: true }),
+    row(1200, "fix the bug"),
+    { type: "assistant", timestamp: at(1300), message: { content: [{ type: "text", text: "done" }] } },
+  ];
+  // Both rows read as switches and are dropped, but neither takes the session off.
+  assert.deepEqual(keptObjs(objs, view0), objs.slice(2));
+});
+
 test("switch line in sent turns starts a span; noteLineSpans skips a line the prompt hook recorded", (t) => {
   const b = box(t);
   const turns = [
@@ -565,4 +622,13 @@ test("switch line in sent turns starts a span; noteLineSpans skips a line the pr
   b2.apply("loom: off-record", { now: 2050 });
   const recorded = b2.run(() => noteLineSpans("s1", [user(2000, "loom: off-record")], b2.view(), { env: b2.env }));
   assert.deepEqual(recorded.spans, [[2050, null]]);
+});
+
+test("two Stop scripts noting one line from the same view keep one span", (t) => {
+  const b = box(t);
+  const turns = [user(1000, "a"), user(2000, "loom: off-record")];
+  const stale = b.view();
+  b.run(() => noteLineSpans("s1", turns, stale, { env: b.env }));
+  const second = b.run(() => noteLineSpans("s1", turns, stale, { env: b.env }));
+  assert.deepEqual(second.spans, [[2000, null]]);
 });

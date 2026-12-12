@@ -68,7 +68,7 @@ import {
   scheduleExit,
 } from "../lib/loom-client.mjs";
 import { codeLookup, packPayload, pickAsked, PROMPT_TIMEOUT_MS } from "../lib/prompt-pack.mjs";
-import { noRecallNow, offView } from "../lib/session-switches.mjs";
+import { noRecallNow, offView, stripSwitch } from "../lib/session-switches.mjs";
 import { testReportOn } from "../lib/test-report.mjs";
 
 const ENABLED = planeEnabled("memory") && promptContextOn() && testReportOn();
@@ -108,7 +108,8 @@ async function main() {
     scheduleExit(0);
     return;
   }
-  const prompt = String(payload.prompt || "");
+  // Under Codex and the generic wiring the payload still holds the switch line.
+  const prompt = stripSwitch(String(payload.prompt || ""));
   if (!payload.session_id || !pickAsked(codeLookup(prompt, token), token)) {
     scheduleExit(0);
     return;

@@ -14,7 +14,7 @@ import { processIdentity, publishProject } from "../lib/mcp-project.mjs";
 import { OFF_GOAL, offAllows } from "../lib/off-record-gate.mjs";
 import { newRecord } from "../lib/session-lineage.mjs";
 import { A_OFF, agentLine, confirmationText } from "../lib/session-switches.mjs";
-import { hostEnv } from "./host-env.mjs";
+import { hostEnv, withEnv } from "./host-env.mjs";
 import { runSession } from "./mode-session.mjs";
 import { switchesShown } from "./shown-notices.mjs";
 
@@ -154,44 +154,90 @@ test("an off-record prompt sends nothing it typed, from the prompt on", async ()
   assert.ok(codex.promptContext.startsWith(agentLine("T-OFF")), codex.promptContext);
 });
 
-/** Run the Codex plugin's switch hook on `prompt` in a fresh home. */
-function codexSwitch(t, prompt) {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-codex-switch-")));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  return new Promise((resolve) => {
-    const child = spawn(
-      process.execPath,
-      [path.join(CODEX, "hooks", "loom-session-switch.mjs"), "UserPromptSubmit", "codex"],
-      {
-        cwd: dir,
-        env: hostEnv({
-          PATH: process.env.PATH,
-          HOME: dir,
-          TMPDIR: dir,
-          LOOM_BASE_URL: "http://127.0.0.1:9",
-          LOOM_API_KEY: TOKEN,
-        }),
-      },
+test("a Codex prompt's lookups never carry its switch line", async () => {
+  for (const line of ["loom: on-record", "loom: help", "loom: offrecrd"]) {
+    const codex = await runSession({ codex: true, owned: false, prompt: `${line}\nFix f1 in src/app.py.` });
+    // The prompt's code pointers and recall; the start's own context.pack asks no prompt.
+    const lookups = codex.requests.filter(
+      (r) => ["code.search", "context.pack"].includes(r.op) && r.raw.includes("Fix f1"),
     );
+    assert.deepEqual(lookups.map((r) => r.op).sort(), ["code.search", "context.pack"], line);
+    for (const r of lookups) assert.equal(r.raw.includes(line), false, `${line}: ${r.op} carried the switch line`);
+  }
+});
+
+/** A fresh directory, the home and temp directory of the hooks a test starts. */
+function scratch(t) {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-off-hook-")));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+/** Start one hook, `argv` its script and arguments, in `dir` with `payload` on stdin; resolves to its stdout. */
+function hook(argv, dir, payload, url = "http://127.0.0.1:9") {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, argv, {
+      cwd: dir,
+      env: hostEnv({ PATH: process.env.PATH, HOME: dir, TMPDIR: dir, LOOM_BASE_URL: url, LOOM_API_KEY: TOKEN }),
+    });
     let out = "";
     child.stdout.on("data", (c) => (out += c));
-    child.on("close", () => resolve(out ? JSON.parse(out).hookSpecificOutput.additionalContext : ""));
-    child.stdin.end(JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: "cx1", cwd: dir, prompt }));
+    child.on("close", () => resolve(out));
+    child.stdin.end(JSON.stringify({ cwd: dir, ...payload }));
   });
 }
 
+/** What the switch hook started as `argv` tells the agent at `prompt`. */
+async function switchAnswer(argv, dir, prompt) {
+  const out = await hook(argv, dir, { hook_event_name: "UserPromptSubmit", session_id: "cx1", prompt });
+  return out ? JSON.parse(out).hookSpecificOutput.additionalContext : "";
+}
+
+const CODEX_SWITCH = [path.join(CODEX, "hooks", "loom-session-switch.mjs"), "UserPromptSubmit", "codex"];
+const ONLY = "The user's prompt is only a Loom switch. Reply with this line, word for word, and nothing else: ";
+const FIRST = "Start your reply with this line, word for word, then answer the rest of the prompt: ";
+
 test("codex switch output pins both leads", async (t) => {
+  const codexSwitch = (prompt) => switchAnswer(CODEX_SWITCH, scratch(t), prompt);
   const tOff = confirmationText("T-OFF", { client: "codex", holdsMcp: false });
-  const only = "The user's prompt is only a Loom switch. Reply with this line, word for word, and nothing else: ";
-  const first = "Start your reply with this line, word for word, then answer the rest of the prompt: ";
-  assert.equal(await codexSwitch(t, "loom: off-record"), `${agentLine("T-OFF")}\n${only}${tOff}`);
-  assert.equal(await codexSwitch(t, "loom: off-record\nfix the bug"), `${agentLine("T-OFF")}\n${first}${tOff}`);
+  assert.equal(await codexSwitch("loom: off-record"), `${agentLine("T-OFF")}\n${ONLY}${tOff}`);
+  assert.equal(await codexSwitch("loom: off-record\nfix the bug"), `${agentLine("T-OFF")}\n${FIRST}${tOff}`);
   assert.equal(
-    await codexSwitch(t, "loom: no-recall fix the bug"),
-    `${agentLine("T-NR")}\n${first}${confirmationText("T-NR")}`,
+    await codexSwitch("loom: no-recall fix the bug"),
+    `${agentLine("T-NR")}\n${FIRST}${confirmationText("T-NR")}`,
   );
-  assert.equal(await codexSwitch(t, "loom: help"), `${only}${confirmationText("T-HELP", { state: "on the record" })}`);
-  assert.equal(await codexSwitch(t, "fix the bug"), "");
+  assert.equal(await codexSwitch("loom: help"), `${ONLY}${confirmationText("T-HELP", { state: "on the record" })}`);
+  assert.equal(await codexSwitch("fix the bug"), "");
+});
+
+test("the generic wiring's switch holds no tools, so every off prompt tells the agent", async (t) => {
+  const { command } = json(path.join(PLUGIN, "hooks", "hooks.generic.json")).events.on_user_prompt_switch;
+  const argv = command
+    .split(" ")
+    .slice(2)
+    .map((a) => a.replace("${LOOM_PLUGIN_DIR}", PLUGIN));
+  const dir = scratch(t);
+  const tOff = confirmationText("T-OFF", { client: "generic", holdsMcp: false });
+  assert.equal(await switchAnswer(argv, dir, "loom: off-record"), `${agentLine("T-OFF")}\n${ONLY}${tOff}`);
+  assert.equal(await switchAnswer(argv, dir, "fix the bug"), A_OFF);
+});
+
+test("a prompt that is only a switch begins no run, and the next prompt is the goal", async (t) => {
+  const dir = scratch(t);
+  const loom = await recorder(t);
+  const run = (prompt) =>
+    hook(
+      [path.join(CODEX, "hooks", "loom-run.mjs"), "UserPromptSubmit", "codex"],
+      dir,
+      { hook_event_name: "UserPromptSubmit", session_id: "cx1", prompt },
+      loom.url,
+    );
+  for (const prompt of ["loom: help", "loom: no-recall", "loom: on-record"]) await run(prompt);
+  assert.deepEqual(loom.requests, []);
+  await run("fix the bug");
+  const begins = loom.requests.filter((r) => r.url === "/v1/run.begin");
+  assert.equal(begins.length, 1);
+  assert.equal(JSON.parse(begins[0].raw).goal, "fix the bug");
 });
 
 /** A fake server that records every request. */
@@ -215,20 +261,8 @@ async function recorder(t) {
 }
 
 function startHook(dir, url, payload, client = []) {
-  return new Promise((resolve) => {
-    const child = spawn(
-      process.execPath,
-      [path.join(PLUGIN, "hooks", "loom-session-start.mjs"), "SessionStart", ...client],
-      {
-        cwd: dir,
-        env: hostEnv({ PATH: process.env.PATH, HOME: dir, TMPDIR: dir, LOOM_BASE_URL: url, LOOM_API_KEY: TOKEN }),
-      },
-    );
-    let out = "";
-    child.stdout.on("data", (c) => (out += c));
-    child.on("close", () => resolve(out));
-    child.stdin.end(JSON.stringify({ hook_event_name: "SessionStart", cwd: dir, ...payload }));
-  });
+  const argv = [path.join(PLUGIN, "hooks", "loom-session-start.mjs"), "SessionStart", ...client];
+  return hook(argv, dir, { hook_event_name: "SessionStart", ...payload }, url);
 }
 
 test("clear carries off and sends nothing; a session that was on starts as usual", async (t) => {
@@ -243,8 +277,13 @@ test("clear carries off and sends nothing; a session that was on starts as usual
     ever_off: true,
     spans: [[1, null]],
   });
-  // The client process's context file names the session it ran before the /clear.
-  assert.ok(publishProject({ cwd: dir, session_id: "before" }, { client: processIdentity(process.pid), tmp: dir }));
+  // The client process's context file names the session it ran before the
+  // /clear, under the home the hook gets: on Windows its name holds that home.
+  const client = processIdentity(process.pid);
+  const published = withEnv({ HOME: dir, USERPROFILE: dir }, () =>
+    publishProject({ cwd: dir, session_id: "before" }, { client, tmp: dir }),
+  );
+  assert.ok(published);
   const out = await startHook(dir, loom.url, { session_id: "after", source: "clear" }, ["codex"]);
   assert.match(out, /still off the record after \/clear/);
   assert.match(out, /do not call Loom tools/);
