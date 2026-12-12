@@ -2164,6 +2164,24 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `UNKNOWN_ARGUMENT` for the three names; the mixed-version gate does not check this
      rule.
 
+     The same holds for **the search a report with no target names** (`search` on
+     `knowledge.reports.submit` and `knowledge.reports.get`; migration
+     `192_knowledge_report_search.sql` adds the `search` column): an N-1 write of a
+     report that holds a search (a take, a link, added evidence) would store the next
+     version without it. So while any live replica, in every deployment sharing the
+     database, has a schema version below 192, or no heartbeat has been read, N answers
+     a submit that sends `search` with 503 and `retry_after_s` 30, before it reads the
+     read record; a submit with no `search` and a repeat of a filed report are not held
+     ([knowledge reports](knowledge-reports.md#rolling-upgrades)). N-1 has no field for
+     the search: it files the report without it and names `search` in `ignored_args`,
+     and a repeat that reaches N returns that report with no search, since a search is
+     stored only with the first filing. After a rollback N-1's `knowledge.reports.get`
+     serves a report without its search, and an N-1 write of that report stores the
+     version without the column, so the search is gone once N serves again.
+     `test_an_older_replica_blocks_a_search_reference` in
+     `tests/unit/test_knowledge_reports.py` checks the gate and that N-1 answers no
+     `UNKNOWN_ARGUMENT` for the name; the mixed-version gate does not check this rule.
+
 122. **Corrections** (`loom.corrections`, migration `150_corrections.sql`): N-1 has no
      op, no reader and no erasure step for the table. So while any live replica, in every
      deployment sharing the database, has a schema version below 150, or no heartbeat has
@@ -3753,10 +3771,10 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      names none, outside the assistant toolset), so both reach such a row on both builds.
      Under an empty session alone `memory.get`, `memory.delete` and `memory.unpin` still
      reach the row, since they look the key up under any agent and session of the same
-     user, and so do `procedure.locate` and `procedure.record_run`, which read their
-     procedure through `memory.get`; `procedure.evolve` and `procedure.revise` read it the
-     same way and answer `INTERNAL_ERROR`, since their write looks under `'-'`, and the
-     other ops do not reach it. An observation stored under an empty user or session is not
+     user, and so do `procedure.locate`, `procedure.record_run`, `procedure.evolve` and
+     `procedure.revise`, which read their procedure through `memory.get`; an evolve or a
+     revision writes the row it read, which stays under the empty session, and the other
+     ops do not reach it. An observation stored under an empty user or session is not
      marked ready by an `observe.crystallize` that sends `""`; the extraction worker
      distills it only where a buffer threshold is set (`LOOM_OBSERVE_EXTRACT_BUFFER_CHARS`,
      off by default), once its session holds `LOOM_OBSERVE_EXTRACT_BUFFER_MIN_OBSERVATIONS`
@@ -3765,13 +3783,15 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      such a row on both builds, and `memory.changes` and `memory.clear` match a `user_id`
      as sent on both, so an empty one there names the rows stored under the empty string. A
      correction plan N-1 stored with `""` in a target keeps it. N serves the item with
-     `readers: user` and publishes none of it. An `add` item, and an item that changes a
+     `readers: user` and publishes it only when it is a `procedure` item whose row is
+     stored under an empty session alone. An `add` item, and an item that changes a
      row stored under an empty user, make an accept through N store the plan `stale`
      (`target_changed`, or `target_not_found` for a `procedure` item), since the item was
-     checked as one user's row and N would write it under `'-'`. An item that changes a row
-     stored under an empty session alone is not published either: N finds the row, and the
-     item's write, which looks under `'-'`, fails, so a `revise` item is recorded `refused`
-     (`PRECONDITION_FAILED`) and a `procedure` item ends the accept with `INTERNAL_ERROR`.
+     checked as one user's row and N would write it under `'-'`. N finds a row stored
+     under an empty session alone. A `revise` item of it is not published either: its
+     write, which looks under `'-'`, fails and is recorded `refused`
+     (`PRECONDITION_FAILED`). A `procedure` item is published: its revision writes the row
+     it read, which stays under the empty session.
      The same `close` sent again through N answers 409 `state` where its request sent the
      `""`, in an `add` or a `procedure` target; a plan whose every `""` came from a row a
      `revise` names is answered as stored. The next attempt is checked under `'-'`, so a
@@ -3779,8 +3799,8 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      (`PRECONDITION_FAILED`).
      After a rollback N-1 addresses the empty string again, and a row N stored for such a
      request is read by a request that leaves the field out.
-     `tests/unit/test_update_identity_sentinels.py` and
-     `tests/unit/test_correction_plan.py` check N's side,
+     `tests/unit/test_update_identity_sentinels.py`, `tests/unit/test_correction_plan.py`
+     and `tests/unit/test_procedure_found_identity.py` check N's side,
      `tests/integration/test_identity_sentinels.py` checks the rows stored under the empty
      string, and the mixed-version gate does not check this rule.
 199. **A row link names its row's key** (migration `191_graph_link_row_key.sql`, the

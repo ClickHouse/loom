@@ -268,6 +268,11 @@ deleted
 The open section is in the address, so a reload and a copied link show it:
 `/library?namespace=<namespace>&sources=open`. A switch of namespace closes it.
 
+Where the server answers a member's own source worker accounts, the open section shows
+**Worker accounts**: the worker profiles the collection approves, with **Connect my
+account** and **Disconnect** for the member's account on each
+([document sources](knowledge.md#document-sources)).
+
 Above the rows the section says how many of the place's sources assigned to a worker
 subject were not verified for more than a day, and how many lost their copies to the age
 bound this week; the line is absent when both are zero. A silent source's row says for
@@ -1061,9 +1066,57 @@ server's counts, flags and sentences and adds none of its own.
   the report in the Review queue's Reports tab, and the reports the revision resolved.
 - **Harm labels are not in the table**: they are counted against the key, not a version.
 
+Two revisions that each have a recorded version can be compared. Each row has a checkbox,
+and with two ticked **Compare**, beside the window, opens a **Comparison** panel under the
+table. The panel reads `run.compare_revisions` for the window and the run namespaces of
+the listing and prints the server's figures and sentences, which
+[comparing two revisions](runs.md#comparing-two-revisions) defines; it computes none.
+
+- **The baseline is the older revision**: the one named by the lower version, whichever
+  was ticked first. The other is **Compared**. A revision is named by its lowest version
+  that no other listed revision holds: the record can hold one version under two
+  contents, and the operation refuses a version that two revisions hold. With two ticked,
+  the other checkboxes are unavailable until one is cleared. A revision with no recorded
+  version cannot be ticked, and neither can one whose every version another listed
+  revision also holds. A listing with fewer than two revisions that have a recorded
+  version has no checkbox and no button, and says what a comparison needs.
+- **The table** has a column for each side and a row for each figure: the runs, those
+  that passed, failed and are ungraded, the pass share with its interval, for a memory
+  the runs by reliance, the median and the 90th percentile duration, the runs with no
+  duration, the agent execution cost with its turns, and the runs with a known and with
+  an unknown cost.
+- **Missing data is said in words, never as zero**: a side with no graded run reads "no
+  graded run" and has no interval, a side with no known cost reads "unknown", and a side
+  with no duration reads "no duration recorded".
+- **Under the table** stand the server's statement, the runs that were served both
+  revisions, the runs the filters left out, and the work the cost does not include.
+- **Filters** are chips for the agents, environments, models and clients of the two
+  sides' runs, each with its runs on either side. Pressing a chip reads again for the
+  runs with that value, and **Clear filters** takes every chip off. The chips stay those
+  of the unfiltered comparison, so a filter can always be taken off again. A field whose
+  values differ between the sides shown carries the badge **Differs between the sides**.
+- **Regression suites** shows to an administrator of the namespace, for a memory: each
+  suite revision that holds a
+  [result set for either content](runs.md#suite-result-sets-of-the-two-contents), the
+  suite's name as a link to its page. At most 50 suite revisions are listed, and a line
+  says when more hold a set. A side the suite holds no set for reads "no set under this
+  revision's stored hash".
+- **The panel states an association, not a cause**: the server's note says so above the
+  figures. It names no winner, draws no difference between the columns and ranks neither
+  side.
+
+Another window closes the panel, since its answer was read for the earlier one, and
+keeps a ticked revision the new listing still names by the same version. A comparison
+the server refuses as too wide shows the refusal in the panel. The window stays, so a
+shorter one can be chosen; the filters stay when a comparison of the pair had already
+answered, and a first comparison that is refused has none.
+
 A read that has no record in the table may still have happened, and the section says so
 under it. A server that does not serve `run.revision_runs`, as a replica of the earlier
-build during a [rolling upgrade](../architecture/rolling-upgrades.md), shows no section.
+build during a [rolling upgrade](../architecture/rolling-upgrades.md), shows no section;
+one that does not serve `run.compare_revisions` answers the first press of **Compare**
+with a line saying that it cannot compare revisions, and the section then draws no
+checkbox and no button.
 
 ### Ask AI
 
@@ -1614,7 +1667,9 @@ admin, and for anyone else the reports they filed (under the heading **Reports y
 filed** where the dashboard knows the caller is below admin). It opens on the reports that are open, taken or waiting for evidence, and
 filters by state and by kind; an admin also filters to the reports assigned to them. A
 row opens the report in a dialog: the item and the revision it is about,
-whether that item changed or went away since, the reporter's words, the evidence, the
+whether that item changed or went away since, the reporter's words, the
+[search that found nothing usable](../architecture/knowledge-reports.md#the-search-a-report-names)
+as its caller reported it when the report names one, the evidence, the
 related reports and what a maintainer decided. `/admin/review_queue?tab=reports&report=<id>`
 opens one report, and `/admin/review_queue?tab=reports&key=<target key>`, the key
 percent-encoded, lists the reports about one memory or document. A report that does not
@@ -2147,6 +2202,8 @@ routes serve the dashboard; they are not an integration surface.
 - `run.revision_runs`: the [Served revisions](#served-revisions) section reads it when it
   is opened, with the viewer role on the item's namespace and on each other namespace
   whose runs it names.
+- `run.compare_revisions`: the section's **Compare** button reads it, with the same role
+  on the same namespaces.
 - The caller API's `/v1/me/*` routes (the namespace default, sharing summary, service accounts) and
   `/v1/admin/*` routes (worker status) are HTTP endpoints outside the operation registry.
 

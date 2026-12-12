@@ -713,6 +713,19 @@ profile that is not provisioned read alike.
   to `<the deployment's public address>/worker-connect/callback`, a dashboard address.
   The page there posts what the authorization server returned to the finish route with
   the person's token. Neither route nor that address opens a trace span.
+- **The dashboard page.** The dashboard takes `state`, `code` and `error` out of the
+  address in its first effect, before any request of its own leaves, and leaves the bare
+  path there. It keeps the values in memory for that page load alone, in no browser
+  store, cookie or history state, and posts them once: `{state, error}` when the address
+  held an `error`, else `{state, code}`. An address with no `state`, with neither a
+  `code` nor an `error`, or with a `state` or a `code` past the route's bounds is not
+  posted. For `connected`, `declined` and `unavailable` the page is replaced with the
+  Library of the answered collection, its Sources section open, where the result is
+  said once; `expired`, an answer with no collection and a failed request end on the
+  page. The values go with the page: a person whose sign-in loads the dashboard again
+  starts the connection again. The dashboard's own scripts and styles are requested
+  before any script runs, so the referrer of those requests carries the address, as the
+  authorization server sent it, to the dashboard's own origin.
 
 `POST /v1/worker-connect/finish` takes the caller's bearer token, the cookie and
 `{state, code}`, or `{state, error}` for a declined consent. Any other body answers 400
@@ -1032,7 +1045,15 @@ is not complete, and "No resource matches." for an empty page; `--json` prints t
 answer. The ids are what `--resource` takes. `worker-disconnect --namespace
 <ns> --worker-id <id> --profile-digest <digest>` prints one sentence for its `credential`
 word instead, one more when sources that read through the account keep stored copies,
-and also exits 1 for `pending`, so a script runs it again. `loom knowledge source live
+and also exits 1 for `pending`, so a script runs it again. `worker-connect --namespace
+<ns>` reads one page of `knowledge.source.worker_accounts`, with the paging flags
+`worker-accounts` takes, and calls nothing else: a connection is started in the browser
+that will finish it, where the start sets its cookie. It prints a line for each profile
+of the page whose `authorization` is `person`: the worker id, the profile digest,
+`connected` or `not connected`, and the `connect_url`, joined to the server URL when
+the answer's address is relative, tab-separated. Standard error says "No profile on
+this page lets a person connect their own account." for a page with none, and `more:
+--after-json <cursor>` when another page follows. `loom knowledge source live
 --name <source> --resource <id>` calls `knowledge.source.live` and prints the document in
 words: its status, title and link, an empty line and the text; `--json` prints the
 answer. It writes nothing to disk.
