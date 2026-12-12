@@ -9,7 +9,13 @@ seo:
 
 Mem0 keeps user, session and agent memory for assistants and agents, and it ships a Claude Code plugin, a Cursor integration, a hosted MCP server and skills for coding assistants. ClickHouse Loom is the server to run when a lesson has to stay attached to indexed code and agents share it under separate credentials. ClickHouse makes ClickHouse Loom.
 
-It does not rank the two. Facts below cite the source they came from. The [comparison hub](compare-coding-agent-memory.md) covers the other tools on the same terms.
+## Short answer
+
+Use ClickHouse Loom when several coding agents share one codebase and a lesson has to stay linked to the code. Use Mem0 when the memory lives inside an application you ship, or when you want the library, the self-hosted server, or the managed platform its README describes. This page is ClickHouse Loom's own documentation. Mem0's facts below cite the source they came from. The [comparison hub](compare-coding-agent-memory.md) covers the other tools on the same terms.
+
+## Measured results
+
+On all 500 LongMemEval-S questions, a fixed `gpt-5` reader answered 92.0% correctly from Loom's top 200 memories, and evidence recall@30 was 98.6%. On LoCoMo categories 1–4, Loom's own `memory.ask` answered 89.6% (an external `gpt-4.1-mini` reader scored 79.7% on the same questions). These are Loom's own runs, not a comparison against Mem0. Methods and artifacts are on the [benchmark results](../benchmarks/results.md#longmemeval-s) page ([LoCoMo](../benchmarks/results.md#locomo-conversational-qa)).
 
 ## What differs
 
