@@ -3,7 +3,7 @@
 `projection` keeps a new build's read tokens, verify preconditions and
 attestations interchangeable with the previous build's while a fleet
 upgrades; `complete` (flip after every node runs the new build) hashes the
-full persisted value.
+value a read serves (`served_row_value`).
 """
 
 import json
@@ -83,14 +83,18 @@ def test_scalar_row_hashes_raw_text_in_both_modes():
     assert row_content_hash(row) == served_content_sha256("plain text")
 
 
-def test_complete_mode_hashes_full_value():
+def test_complete_mode_hashes_the_value_a_read_serves():
+    # `complete` hashes what the row serves (`served_row_value`): the JSON column's
+    # object with its strings as the stored text spells them. A null or empty member
+    # has no leaf in the column, so it is not part of the served value or the token.
     value = {"title": "hello", "note": None, "tags": [], "meta": {}}
     row = _row(value)
     from server.settings import settings
 
     settings.memory_content_hash_mode = "complete"
-    assert row_content_hash(row) == served_content_sha256(value)
-    assert row_content_hash(row) != _old_build_served_hash(value)
+    assert served_row_value(row) == {"title": "hello", "tags": []}
+    assert row_content_hash(row) == served_content_sha256(served_row_value(row))
+    assert row_content_hash(row) != served_content_sha256(value)
 
 
 @pytest.mark.parametrize(
@@ -225,17 +229,17 @@ def test_projection_helpers_agree_for_rendered_and_trivial_objects():
         assert (
             content_sha256_of(served) == row_content_hash(row) == live_sha256("", json.dumps(value))
         )
-    # complete mode: the surfaces agree on the hash of the row's full persisted value
+    # complete mode: every surface agrees on the hash of the value the row serves
+    # (the served object, not the raw written one). content_sha256_of hashes what it is
+    # given, so it binds the row's token over the served value.
     from server.settings import settings
 
     settings.memory_content_hash_mode = "complete"
     for value in cases:
         row = _row(value)
         persisted = served_row_value(row)
-        assert content_sha256_of(parse_memory_value(row["value"])) == served_content_sha256(
-            persisted
-        )
         assert row_content_hash(row) == served_content_sha256(persisted)
+        assert content_sha256_of(persisted) == served_content_sha256(persisted)
 
 
 def test_projection_dotted_key_hashes_clickhouse_rendering_not_literal():
@@ -287,10 +291,13 @@ def test_projection_dotted_trivial_rendering_falls_back_to_full_text():
     assert row_content_hash(row) == served_content_sha256({"a.b": None})
 
 
-def test_complete_mode_dotted_key_hashes_full_value():
+def test_complete_mode_dotted_key_hashes_the_served_rendering():
+    # ClickHouse nests a dotted key in the JSON column, and a read serves the nested
+    # object (the leaves of the text's flat key name one path), so `complete` hashes
+    # that rendering, never the literal dotted key of the stored text.
     row = _row({"a.b": 1}, value_json='{"a":{"b":1}}')
     from server.settings import settings
 
     settings.memory_content_hash_mode = "complete"
-    assert row_content_hash(row) == served_content_sha256({"a.b": 1})
-    assert row_content_hash(row) != served_content_sha256({"a": {"b": 1}})
+    assert row_content_hash(row) == served_content_sha256({"a": {"b": 1}})
+    assert row_content_hash(row) != served_content_sha256({"a.b": 1})

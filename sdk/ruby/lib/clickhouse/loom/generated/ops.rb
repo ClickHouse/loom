@@ -293,6 +293,7 @@ module ClickHouse
         "memory.import_curated" => OpSpec.new("memory.import_curated", "memory", "import_curated", false, false, "writer", "experimental", %w[org namespace content source_uri heading_level extra_tags].freeze, %w[org namespace content].freeze),
         "memory.import_evidence" => OpSpec.new("memory.import_evidence", "memory", "import_evidence", false, false, "writer", "stable", %w[org namespace agent user_id chunks digests source_trace].freeze, %w[org namespace agent].freeze),
         "memory.inspect" => OpSpec.new("memory.inspect", "memory", "inspect_", true, true, "viewer", "experimental", %w[org namespace subject id sample_limit window_seconds].freeze, %w[org namespace subject id].freeze),
+        "memory.instructions_plan" => OpSpec.new("memory.instructions_plan", "memory", "instructions_plan", true, true, "viewer", "experimental", %w[org namespaces optional_namespaces include_taken_up repo files target_path client memory_ids limit count_only user_id].freeze, %w[org repo].freeze),
         "memory.instructions_sync" => OpSpec.new("memory.instructions_sync", "memory", "instructions_sync", true, false, "viewer", "experimental", %w[org repo repo_name commit committed_at markers declined kept undeclined namespaces optional_namespaces include_taken_up].freeze, %w[org repo].freeze),
         "memory.keys" => OpSpec.new("memory.keys", "memory", "keys", true, true, "viewer", "experimental", %w[org namespace limit].freeze, %w[org namespace].freeze),
         "memory.lineage" => OpSpec.new("memory.lineage", "memory", "lineage", true, true, "viewer", "experimental", %w[org namespace agent user_id session_id run_id memory_key scope candidate_match_window_s].freeze, %w[org namespace agent memory_key].freeze),
@@ -2455,6 +2456,13 @@ module ClickHouse
         # Required: org, namespace, subject, id.
         def inspect_(body = nil, request_options: nil, **fields)
           call_op("memory.inspect", body, fields, request_options)
+        end
+
+        # `memory.instructions_plan` (viewer, read-only, experimental).
+        # Plan the rules from Loom for one instruction file of a repository.
+        # Required: org, repo.
+        def instructions_plan(body = nil, request_options: nil, **fields)
+          call_op("memory.instructions_plan", body, fields, request_options)
         end
 
         # `memory.instructions_sync` (viewer, writes, Idempotency-Key, experimental).

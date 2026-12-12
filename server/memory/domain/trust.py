@@ -188,7 +188,8 @@ def _row_value(row: Any) -> Any:
 def row_content_hash(row: Any) -> str:
     """The canonical hash of the value a row serves under the current mode — the one a read
     token, verify's precondition and an attestation must agree on. `complete` hashes the
-    full persisted value; `projection` hashes the row's `value_json` column — the exact
+    value the row serves (`served_row_value`); `projection` hashes the row's `value_json`
+    column — the exact
     text the previous build's `SERVED_VALUE` served (the `len > 2` rule
     reproduces its text fallback for scalar rows, so those hash their raw text in both
     builds)."""
