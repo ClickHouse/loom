@@ -137,11 +137,11 @@ async def promote_candidate(
         source = await memory_repo.get_by_key(
             identity, key, scope=WHOLE_NAMESPACE, fresh=True, strong=True
         )
-        if (
-            source is not None
-            and out.memory_id
-            and (source.memory_id != out.memory_id or source.version != out.version)
+        if source is not None and (
+            not out.memory_id or source.memory_id != out.memory_id or source.version != out.version
         ):
+            # A write that stored no row returns no memory id (a noop or merge), so
+            # the re-read cannot be proved to be the written revision: bind nothing.
             raise PreconditionFailedError(
                 "the definition changed while its review ran; the approval was not bound"
             )

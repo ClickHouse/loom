@@ -162,6 +162,27 @@ def head(value: Any) -> MemoryRow:
     )
 
 
+async def test_a_write_that_returns_no_memory_id_refuses_the_promotion(
+    review: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A write that stored no row (noop or merge) returns no memory id, so the re-read
+    cannot be checked against the written revision: the promotion refuses instead of
+    binding a later revision's served hash to this draft."""
+    from types import SimpleNamespace
+
+    older = {**VALUE, "body": "A writer's own revision."}
+    review["head"] = head(older)
+    review["copy"] = {"value": json.dumps(older), "tombstoned_at": None}
+
+    async def no_id(*a: Any, **kw: Any) -> Any:
+        return SimpleNamespace(memory_id="", version=0)
+
+    monkeypatch.setattr(write, "handle_memory_set", no_id)
+    with pytest.raises(PreconditionFailedError, match="changed while its review ran"):
+        await learnings.handle_learnings_review(request())
+    assert not review["promotions"]
+
+
 async def test_concurrent_rename_does_not_replace_new_term_at_selected_key(review: Any) -> None:
     renamed = {**VALUE, "term": "MRR"}
     review.update(
