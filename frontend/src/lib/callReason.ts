@@ -48,6 +48,8 @@ export const PAGE_OP_MIN_ROLE = {
   "run.revision_runs": "viewer",
   "run.compare_revisions": "viewer",
   "grants.list": "viewer",
+  // The SQL read access line of the namespace settings dialog and of a namespace row's menu.
+  "insights.sql_access": "viewer",
   "learnings.list": "viewer",
   "policy.decisions": "viewer",
   "consolidations.list": "viewer",

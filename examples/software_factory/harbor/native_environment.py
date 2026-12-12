@@ -48,9 +48,27 @@ def agent_settings(protocol: dict, slot: dict) -> str:
     return settings
 
 
+def plugin_env(protocol: dict, slot: dict) -> dict[str, str]:
+    """The Loom plugin's settings for a corrections attempt. The plugin brings its own
+    MCP entry, so the task declares none. No LOOM_SESSION_END_WAIT: Claude Code cuts a
+    waiting SessionEnd hook off, and the detached sender is what the drain waits for."""
+    binding = binding_for(protocol, slot)
+    if not slot["plugin"]:
+        return {}
+    env = {
+        "LOOM_BASE_URL": protocol["loom_url"],
+        "LOOM_API_KEY": "${" + token_variable(slot["order"]) + "}",
+        "LOOM_ORG": binding["org"],
+        "LOOM_NAMESPACE": binding["memory_namespace"],
+    }
+    if not slot["session_memory"]:
+        env["LOOM_SESSION_MEMORY"] = "off"
+    return env
+
+
 def mcp_settings(protocol: dict, slot: dict) -> str:
     binding = binding_for(protocol, slot)
-    if slot["mode"] == "baseline":
+    if slot["mode"] == "baseline" or protocol.get("study") == "corrections":
         return ""
     headers = {
         "Authorization": "Bearer ${" + token_variable(slot["order"]) + "}",

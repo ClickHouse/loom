@@ -447,6 +447,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "sdk_example",
     ),
+    "insights.sql_access": (
+        "sdk_method",
+        "dashboard",
+    ),
     "instance.bundle.get_part": (
         "sdk_method",
         "dashboard",
