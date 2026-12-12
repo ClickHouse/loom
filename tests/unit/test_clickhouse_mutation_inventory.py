@@ -6,11 +6,16 @@ import re
 from collections import Counter
 from pathlib import Path
 
+from server.erasure.store.mutations import LIGHTWEIGHT_PURGE_TABLES
+from tests.unit.schema_ddl import ddl, tables
+
 _MUTATION_RE = re.compile(
     r"ALTER\s+TABLE\s+loom\.(?P<table>[A-Za-z_]+)\s+"
     r"(?P<operation>UPDATE|DELETE|DROP\s+PARTITION)\b",
     re.MULTILINE,
 )
+_LIGHTWEIGHT_DELETE_RE = re.compile(r"DELETE\s+FROM\s+loom\.(?P<table>[A-Za-z_]+)\b")
+_PROJECTION_RE = re.compile(r"^\s+PROJECTION \w+$", re.MULTILINE)
 
 
 # Every statically visible ALTER UPDATE/DELETE/DROP PARTITION in server/*.py must be
@@ -97,6 +102,11 @@ _EXPECTED_MUTATIONS = Counter(
         # The repair's operator queue, narrow by failure id: one UPDATE resolves, one
         # abandons a failure no retry can repair, one carries a failed replay's closes.
         ("server/memory/app/projection_failures.py", "memory_projection_failures", "UPDATE"): 3,
+        # A row's edge links, by link and by the values of rows with the entities each
+        # keeps, after the write's response. The table carries the `by_fact` projection,
+        # so the delete is a mutation and not a lightweight delete
+        # (test_no_lightweight_delete_names_a_table_that_carries_a_projection).
+        ("server/memory/store/edge_row_links.py", "entity_edge_rows", "DELETE"): 2,
         # skill.delete removes text an administrator asked to remove; not waited on.
         ("server/identity/store/skills.py", "skills", "DELETE"): 1,
         # Not a mutation: an erasure drops whole partitions of the index table, because
@@ -121,3 +131,23 @@ def test_clickhouse_mutation_inventory_is_classified() -> None:
             observed[(rel, match.group("table"), match.group("operation"))] += 1
 
     assert observed == _EXPECTED_MUTATIONS
+
+
+def test_no_lightweight_delete_names_a_table_that_carries_a_projection() -> None:
+    # A lightweight delete keeps the rows in their part behind a mask, and ClickHouse
+    # 26.4 builds the projection of a masked part with the masked rows in it: a read
+    # ClickHouse answers from the projection then returns deleted rows. Fails when a
+    # statement under server/ sends `DELETE FROM` to a table whose dump declares a
+    # projection, or when an erasure may purge one with a lightweight delete: such a
+    # table is deleted from with `ALTER TABLE … DELETE`, which rewrites the part and
+    # its projection without the rows.
+    projected = {table for table in tables() if _PROJECTION_RE.search(ddl(table))}
+    assert {"entity_edge_rows", "entity_triple_rows"} <= projected
+    lightweight = {
+        (path.as_posix(), match.group("table"))
+        for path in Path("server").rglob("*.py")
+        for match in _LIGHTWEIGHT_DELETE_RE.finditer(path.read_text())
+    }
+    assert lightweight, "the scan found no lightweight delete"
+    assert sorted(hit for hit in lightweight if hit[1] in projected) == []
+    assert sorted(projected & {t.removeprefix("loom.") for t in LIGHTWEIGHT_PURGE_TABLES}) == []

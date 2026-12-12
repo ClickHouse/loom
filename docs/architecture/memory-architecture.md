@@ -916,6 +916,24 @@ reads no projection, so a link supports while any stored copy carries its row's 
 user's erasure removes key links by key name, and a pair's edge with them when no other
 key name links the pair: no walk reaches that pair until a new value names it.
 
+A delete of row links is the mutation `ALTER TABLE … DELETE` on both link tables: the
+drop of the pairs a row stopped naming (`server/memory/store/edge_row_links.py`) and an
+erasure (`server/erasure/store/steps_graph.py`). The mutation writes each part that
+holds a matching link again without it and builds that part's `by_fact` projection from
+the links left, so a read by fact answers no deleted link on any supported ClickHouse
+release. Loom sends no lightweight `DELETE FROM` to a table that carries a projection
+(`tests/unit/test_clickhouse_mutation_inventory.py`). A lightweight delete keeps the
+link in its part behind a mask. ClickHouse 26.4 and 26.7 build the projection of a
+masked part with the masked links in it, and a later delete that matches only masked
+links of a part does not write the part again; 26.8 to 26.11 leave them out. The
+mutation reads what the lightweight delete reads under the table's
+`lightweight_mutation_projection_mode = 'rebuild'`, every column of each part that
+holds a matching link: on one part of 1,000,000 links, either statement read 1,000,000
+rows to delete the 4,500 links of 100 rows. A link that a lightweight delete removed on
+ClickHouse 26.4 or 26.7 stays in the projection until its part is written again: by a
+merge, by a delete that matches a stored link of the part, or by
+`OPTIMIZE TABLE loom.entity_edge_rows FINAL`.
+
 So a delete, an expiry at the second it passes, a rejection, a supersession and an ended
 validity stop a row's pairs with the statements those writes already issue, a pair
 another live row names stays, a restored row's pairs return, and a revision's pairs are

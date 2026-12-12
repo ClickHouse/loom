@@ -1765,6 +1765,20 @@ instance transfer's stored bundle and older versions.
   table's size, and the op's rate class bounds how many a namespace queues
   ([what a delete costs](skills.md#a-delete)).
 
+- **A drop of a row's pair links** deletes from `loom.entity_edge_rows` with
+  `ALTER TABLE loom.entity_edge_rows DELETE`, by link or by the values of its rows with
+  the entities each keeps (`server/memory/store/edge_row_links.py`). It runs after the
+  write's response and waits for every replica (`mutations_sync = 2`): the drop reads
+  and writes links next. The table carries the `by_fact` projection, so the delete is a
+  mutation and not a lightweight `DELETE FROM`: it writes each part that holds a
+  matching link again, with its projection, without the link
+  ([rows that hold facts](memory-architecture.md#rows-that-hold-facts)). No statement
+  sends a lightweight delete to a table that carries a projection, and
+  `LIGHTWEIGHT_PURGE_TABLES` names none
+  (`tests/unit/test_clickhouse_mutation_inventory.py`): a lightweight delete keeps a row
+  in its part behind a mask, and ClickHouse 26.4 builds the projection of a masked part
+  with the masked rows in it.
+
 - **Instance transfers** remove a transfer's stored bundle with a lightweight
   `DELETE FROM loom.instance_transfer_parts` by transfer id, and its row's older versions
   with one on `loom.instance_transfers` below a version
