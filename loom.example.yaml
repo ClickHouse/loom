@@ -5444,6 +5444,11 @@ settings:
   # stride, picked by a hash of their source_uri; the report states the cap. [live]
   # namespace_tune_document_sample: 50
 
+  # Seconds namespace.tune waits for the model that drafts entity types
+  # (`draft_entity_types`); past it namespace.tune drafts no entity type and lists the
+  # timeout in `skipped`. [live]
+  # namespace_tune_types_timeout_s: 20.0
+
   # Seconds a namespace's accepted ontology (entity types, verbs and their cardinality)
   # is cached for the extractor, the triple writer and the facts reads' entity types.
   # [live]

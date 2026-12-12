@@ -1797,6 +1797,7 @@ Namespace registration, write marks, bench-namespace GC and instance transfers.
 | `LOOM_NAMESPACE_AUDIT_INDEX_ROW_SCAN_CAP` | `int` | `20000` | live | Most live rows the namespace audit's value scan reads (it is O(total value bytes)); above it that check is skipped and says so. |
 | `LOOM_NAMESPACE_REPORT_HASH_MAX_BYTES` | `int` | `65536` | live | Largest value (bytes) namespace.audit, namespace.validate, memory.inspect and curator.status read to cite a row's content hash; a larger row gets none. 0 = no hash. |
 | `LOOM_NAMESPACE_TUNE_DOCUMENT_SAMPLE` | `int` | `50` | live | Most live documents namespace.tune re-chunks in process to judge the chunk size and stride, picked by a hash of their source_uri; the report states the cap. |
+| `LOOM_NAMESPACE_TUNE_TYPES_TIMEOUT_S` | `float` | `20.0` | live | Seconds namespace.tune waits for the model that drafts entity types (`draft_entity_types`); past it namespace.tune drafts no entity type and lists the timeout in `skipped`. |
 | `LOOM_NAMESPACE_ONTOLOGY_CARDINALITY_TTL_S` | `float` | `60.0` | live | Seconds a namespace's accepted ontology (entity types, verbs and their cardinality) is cached for the extractor, the triple writer and the facts reads' entity types. |
 | `LOOM_NAMESPACE_TAXONOMY_TTL_S` | `float` | `300.0` | live | Seconds a namespace's taxonomy is reused: one is four FINAL scans of the namespace (about 20 MB per open on a large namespace) and changes only when the namespace does. |
 
