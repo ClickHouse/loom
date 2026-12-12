@@ -388,3 +388,154 @@ async def test_a_reference_names_only_what_the_whole_namespace_is_served(team: _
             got["resolution_agent"],
             got["resolution_revision"],
         ) == ("memory", "refunds/policy", "cli", fact["version_text"])
+
+
+async def test_the_fold_matches_the_reports_filed(team: _Team) -> None:
+    """Reports by two people, in two runs and in none, about two versions of a memory and
+    one document, and one about nothing. The fold's rows and counts are the ones the
+    flat list read whole gives, each row's revision filter lists the reports the row
+    counted, a caller below admin folds only their own, and a cut fold says so."""
+    ann, ben = team.token("ann", "writer"), team.token("ben", "writer")
+    admin = team.token("mia", "admin")
+    uri = "docs/pricing.md"
+    key = {"agent": "cli", "memory_key": "pricing/plan"}
+    await team.paced()
+    try:
+        for run_id in ("r1", "r2"):
+            await team.call(ann, "run.begin", agent="cli", run_id=run_id, goal="Quote the plan.")
+        await team.call(
+            ann, "knowledge.add", source_uri=uri, title="Pricing", content="The plan is $10."
+        )
+        doc = await team.call(ann, "knowledge.get", source_uri=uri)
+        on_memory = {"agent": "cli", "target_kind": "memory", "target_key": "pricing/plan"}
+        on_document = {
+            "agent": "cli",
+            "target_kind": "document",
+            "target_key": uri,
+            "target_doc_id": doc["doc_id"],
+        }
+
+        async def file(token: str, kind: str, problem: str, **body: Any) -> str:
+            filed = await team.call(
+                token, "knowledge.reports.submit", kind=kind, problem=problem, **body
+            )
+            return str(filed["report_id"])
+
+        await team.call(ann, "memory.set", **key, value="The plan is $10 a month.")
+        first = (await team.call(ann, "memory.get", **key))["version_text"]
+        await file(ann, "outdated", "It is $20 now.", run_id="r1", **on_memory)
+        await file(ann, "incorrect", "It was never $10.", run_id="r2", **on_memory)
+        await file(ben, "outdated", "It is $20 now.", run_id="r1", **on_memory)
+        await team.call(ann, "memory.set", **key, value="The plan is $15 a month.")
+        second = (await team.call(ann, "memory.get", **key))["version_text"]
+        assert second != first
+        await file(ben, "outdated", "It is $20 now, not $15.", **on_memory)
+        await file(ann, "outdated", "The page is old.", **on_document)
+        await file(ben, "outdated", "The page is old.", run_id="r2", **on_document)
+        await file(ben, "missing", "No refunds page.", agent="cli")
+    finally:
+        await team.paced(clear=True)
+
+    out = await team.call(admin, "knowledge.reports.list", group_by=["target"], limit=200)
+    assert (out["reports"], out["truncated"]) == ([], False)
+    assert "ignored_args" not in out
+    flat = (await team.call(admin, "knowledge.reports.list", limit=200))["reports"]
+    assert len(flat) == 7
+
+    # The same fold made from the flat list read whole, a report's run from its get.
+    expected: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for row in flat:
+        if not row["target_kind"]:
+            continue
+        group = expected.setdefault(
+            (row["target_kind"], row["target_key"], row["target_version_text"]),
+            {"reports": 0, "reporters": set(), "runs": set(), "last": ""},
+        )
+        group["reports"] += 1
+        group["reporters"].add(row["reporter"])
+        group["runs"].add((await team.report(admin, row["report_id"]))["run_id"])
+        group["last"] = max(group["last"], row["created_at"])
+    got = {(t["target_kind"], t["target_key"], t["target_version_text"]): t for t in out["targets"]}
+    assert (
+        set(got)
+        == set(expected)
+        == {
+            ("memory", "pricing/plan", first),
+            ("memory", "pricing/plan", second),
+            ("document", uri, str(doc["revision"])),
+        }
+    )
+    assert len(out["targets"]) == 3
+    for group, counted in expected.items():
+        row = got[group]
+        assert row["report_count"] == counted["reports"], group
+        assert row["reporter_count"] == len(counted["reporters"]), group
+        assert row["run_count"] == len(counted["runs"] - {""}), group
+        assert row["last_reported_at"] == counted["last"], group
+    assert [
+        (row["report_count"], row["reporter_count"], row["run_count"])
+        for row in (got[("memory", "pricing/plan", v)] for v in (first, second))
+    ] == [(3, 2, 2), (1, 1, 0)]
+    assert got[("document", uri, str(doc["revision"]))]["run_count"] == 1
+    # The reported revision last comes first; a memory row names its identity tuple and
+    # a document none; a version above 2^53 is exact as text.
+    assert [t["last_reported_at"] for t in out["targets"]] == sorted(
+        (t["last_reported_at"] for t in out["targets"]), reverse=True
+    )
+    identity = ("target_agent", "target_user_id", "target_session_id")
+    for (kind, _, version), row in got.items():
+        assert tuple(row[part] for part in identity) == (
+            ("cli", "-", "-") if kind == "memory" else ("", "", "")
+        )
+        assert str(row["target_version"]) == version
+        # No word and no name of a report.
+        assert not {"problem", "reason", "reporter", "assignee", "report_id"} & set(row)
+
+    # The list a row opens holds the reports the row counted.
+    for (kind, target_key, version), row in got.items():
+        opened = await team.call(
+            admin,
+            "knowledge.reports.list",
+            target_kind=kind,
+            target_key=target_key,
+            target_version=version,
+            limit=200,
+        )
+        assert len(opened["reports"]) == row["report_count"], (kind, version)
+        assert {r["target_version_text"] for r in opened["reports"]} == {version}
+
+    # A caller below admin folds the reports they filed and no other.
+    for token in (ben, team.token("ben", "viewer")):
+        own = await team.call(token, "knowledge.reports.list", group_by=["target"])
+        assert {
+            (t["target_kind"], t["target_version_text"]): (
+                t["report_count"],
+                t["reporter_count"],
+                t["run_count"],
+            )
+            for t in own["targets"]
+        } == {
+            ("memory", first): (1, 1, 1),
+            ("memory", second): (1, 1, 0),
+            ("document", str(doc["revision"])): (1, 1, 1),
+        }
+        named = await team.call(
+            token, "knowledge.reports.list", group_by=["target"], reporter=team.name("ann")
+        )
+        assert (named["targets"], named["truncated"]) == ([], False)
+
+    # One row more than the limit: a cut fold says so, and holds the newest.
+    cut = await team.call(admin, "knowledge.reports.list", group_by=["target"], limit=2)
+    assert (cut["targets"], cut["truncated"]) == (out["targets"][:2], True)
+    # The filters narrow the fold as they narrow the list.
+    incorrect = await team.call(
+        admin, "knowledge.reports.list", group_by=["target"], kinds=["incorrect"]
+    )
+    assert [
+        (t["target_version_text"], t["report_count"], t["reporter_count"], t["run_count"])
+        for t in incorrect["targets"]
+    ] == [(first, 1, 1, 1)]
+    # Another fold, and a revision with no item, are refused.
+    for body in ({"group_by": ["reporter"]}, {"target_version": 3}, {"target_version": "x"}):
+        refused = await team.send(admin, "knowledge.reports.list", **body)
+        assert refused.status_code == 422, (body, refused.text[:300])

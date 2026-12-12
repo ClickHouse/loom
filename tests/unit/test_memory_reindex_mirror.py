@@ -8,7 +8,7 @@ drop its attestation, a default `invalid_at` would un-retire it."""
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -50,6 +50,8 @@ class _CH:
             ]
         if "max(version) AS ev" in sql:
             return []  # no embedding row of the key yet
+        if "AS created_at_s" in sql:  # the reindex page read
+            return [{**r, "created_at_s": int(_at(r).timestamp())} for r in self.rows]
         return self.rows
 
     async def insert(self, table: str, rows: list[dict[str, Any]], settings: Any = None) -> None:
@@ -57,6 +59,10 @@ class _CH:
 
     async def execute(self, sql: str, params: dict[str, Any] | None = None) -> None:
         self.sql.append(sql)  # the late-row BM25 statements
+
+
+def _at(r: dict[str, Any]) -> datetime:
+    return r["created_at"].replace(tzinfo=UTC)
 
 
 class _Embedder:
@@ -175,8 +181,11 @@ def test_the_read_skips_high_sensitivity_rows_and_current_keys_unless_forced(
         assert "m.sensitivity != 'high'" in sql
         assert "m.memory_type NOT IN {unsearchable:Array(String)}" in sql
         assert "LIMIT {lim:UInt32}" in sql
-    assert "m.memory_key NOT IN" in plain and "embedding_model = {model:String}" in plain
-    assert "m.memory_key NOT IN" not in forced
+    # By the whole identity: one key is often written per user.
+    assert "(m.agent, m.user_id, m.session_id, m.memory_key) NOT IN" in plain
+    assert "embedding_model = {model:String}" in plain
+    assert "AND embedding_dim > 0" in plain  # a stub, waiting or marked failed, has no vector
+    assert "m.memory_key) NOT IN" not in forced
     assert ch.params[0]["model"] == "fake-model" and ch.params[0]["lim"] == 200
     assert ch.params[0]["unsearchable"] == ["episodic", "profile"]
     assert ch.inserted == []

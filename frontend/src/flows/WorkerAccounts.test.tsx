@@ -11,12 +11,14 @@ import { WorkerAccountsDialog } from "./WorkerAccounts";
 const api = vi.hoisted(() => ({
   listWorkerAccounts: vi.fn(),
   disconnectWorkerAccount: vi.fn(),
+  workerCapabilities: vi.fn(),
   startWorkerConnect: vi.fn(),
   goToConnectionConsent: vi.fn(),
 }));
 vi.mock("../api/knowledgeSources", () => ({
   listWorkerAccounts: api.listWorkerAccounts,
   disconnectWorkerAccount: api.disconnectWorkerAccount,
+  workerCapabilities: api.workerCapabilities,
 }));
 vi.mock("../api/connections", () => ({ startWorkerConnect: api.startWorkerConnect }));
 vi.mock("../lib/navigation", () => ({ goToConnectionConsent: api.goToConnectionConsent }));
@@ -272,6 +274,38 @@ describe("the Worker accounts dialog", () => {
       { limit: 20, after: cursor },
       expect.anything(),
     );
+  });
+
+  // Fails when a connected account offers no way to what its server supports, when the
+  // panel asks about another account than the row's, or when a row with no account, or
+  // with an account the server names no connection for, offers it.
+  it("the panel opens from the account and from the source", async () => {
+    const connection = "9a1b2c3d-4e5f-4a6b-8c7d-0e1f2a3b4c5d";
+    api.listWorkerAccounts.mockResolvedValue(
+      page([
+        profile("a1"),
+        profile("c3", { account_linked: true, connection_id: connection, connection_generation: "2" }),
+        profile("d4", { account_linked: true, connection_id: null }),
+      ]),
+    );
+    api.workerCapabilities.mockResolvedValue({ status: "denied" });
+    open();
+    const item = await row("c3");
+    expect(screen.getAllByRole("button", { name: "What this server supports" })).toHaveLength(1);
+    await userEvent.click(within(item).getByRole("button", { name: "What this server supports" }));
+    const panel = await screen.findByRole("dialog", { name: "What this server supports" });
+    expect(await within(panel).findByText("Not available for this account")).toBeInTheDocument();
+    expect(api.workerCapabilities).toHaveBeenCalledTimes(1);
+    expect(api.workerCapabilities).toHaveBeenCalledWith(
+      "acme",
+      "docs",
+      { workerId: WORKER, profileDigest: digest("c3"), connectionId: connection },
+      expect.anything(),
+    );
+    // Closing the panel leaves the accounts dialog open.
+    await userEvent.click(within(panel).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "What this server supports" })).toBeNull());
+    expect(screen.getByRole("dialog", { name: "Worker accounts" })).toBeInTheDocument();
   });
 
   it("closing the dialog tells the list", async () => {

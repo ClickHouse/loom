@@ -958,13 +958,22 @@ async def _recorded_close_states(
 
 
 async def repair_intervals(
-    input: Any, triples: list[dict[str, Any]], *, ch: Any, at: datetime, on_fly: bool = False
+    input: Any,
+    triples: list[dict[str, Any]],
+    *,
+    ch: Any,
+    at: datetime,
+    on_fly: bool = False,
+    unheld: frozenset[tuple[str, str, str]] = frozenset(),
 ) -> list[IntervalRepair]:
     """Close the triples and edges the new `triples` contradict on a single-valued
     relation, as of their arrival `at`; no memory row retires. Returns the repairs
     made. `on_fly`: read the triples with pending mutations applied, for a caller whose
-    own closes may still be queued (a follow, an Undo)."""
-    repairs = await _repair_contradictory_triples(input, triples, at=at, ch=ch, on_fly=on_fly)
+    own closes may still be queued (a follow, an Undo). `unheld`: stored values left out
+    of the judgment, because no live row holds them (a deleted row's value stays open)."""
+    repairs = await _repair_contradictory_triples(
+        input, triples, at=at, ch=ch, on_fly=on_fly, unheld=unheld
+    )
     if repairs:
         try:
             await _repair_contradictory_edges(input, repairs, ch=ch)
@@ -1543,6 +1552,12 @@ async def open_triples_among(
     return {(r["subject"], r["relation"], r["object"]) for r in rows}
 
 
+# The repair read without the values a caller found no live row holding.
+_HELD_ONLY = """  AND (subject, relation, object)
+              NOT IN {unheld:Array(Tuple(String, String, String))}
+        """
+
+
 def _repair_read_settings(on_fly: bool) -> str:
     # A close still queued would read as an open value, and a current one at that.
     return "SETTINGS select_sequential_consistency = 1" + (
@@ -1557,6 +1572,7 @@ async def _repair_contradictory_triples(
     ch: Any,
     at: datetime,
     on_fly: bool = False,
+    unheld: frozenset[tuple[str, str, str]] = frozenset(),
 ) -> list[IntervalRepair]:
     """Close open intervals contradicted by new single-valued triples.
 
@@ -1565,7 +1581,8 @@ async def _repair_contradictory_triples(
     `seen_at` arrived at `at`, this write's arrival. An older value closes when the
     newer starts, a late-arriving older value closes the new row, and every close
     stamps `invalid_at` (the second of `at`) so the supersession axis records when
-    loom learned it.
+    loom learned it. The stored values in `unheld` are not read: they close nothing
+    and are not closed.
     """
 
     from server.identity.app.namespace_ontology import load_relation_cardinality
@@ -1605,6 +1622,7 @@ async def _repair_contradictory_triples(
           AND relation IN {relations:Array(String)}
           AND (valid_to IS NULL OR invalid_at = {at:DateTime})
         """
+        + (_HELD_ONLY if unheld else "")
         + _repair_read_settings(on_fly),
         params={
             "org": input.org,
@@ -1612,6 +1630,7 @@ async def _repair_contradictory_triples(
             "subjects": subjects,
             "relations": relations,
             "at": second,
+            **({"unheld": sorted(unheld)} if unheld else {}),
         },
     )
 

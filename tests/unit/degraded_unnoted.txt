@@ -358,6 +358,8 @@ server/memory/app/extract/handler.py::_set_record_from_messages::2              
 server/memory/app/extract/handler.py::_source_evidence_ids::1                          write
 server/memory/app/finding_counts.py::_bounded::1                                       logged_only_nonanswer  # the curator pass's finding reports: the stored row names the report in `rules_skipped`, and the pass notes a failed leg
 server/memory/app/fix_records.py::activity_of::1                                       write
+server/memory/app/graph_settle.py::_settle::1                                          write
+server/memory/app/graph_settle.py::hold_again::1                                       write
 server/memory/app/graph_write_marks.py::_end::1                                        write
 server/memory/app/graph_write_marks.py::_record_write::1                               write
 server/memory/app/graph_write_marks.py::flush_now::1                                   write

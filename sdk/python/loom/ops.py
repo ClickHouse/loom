@@ -15171,6 +15171,8 @@ class KnowledgeReportsListInput(TypedDict, total=False):
     reporter: NotRequired[str]
     assigned_to_me: NotRequired[bool]
     filed_by_me: NotRequired[bool]
+    target_version: NotRequired[Union[int, str, None]]
+    group_by: NotRequired[list[Literal["target"]]]
     limit: NotRequired[int]
 
 
@@ -15187,11 +15189,14 @@ class KnowledgeReportsListBody(TypedDict, total=False):
     reporter: NotRequired[str]
     assigned_to_me: NotRequired[bool]
     filed_by_me: NotRequired[bool]
+    target_version: NotRequired[Union[int, str, None]]
+    group_by: NotRequired[list[Literal["target"]]]
     limit: NotRequired[int]
 
 
 class KnowledgeReportsListOutput(TypedDict, total=False):
     reports: NotRequired[list["KnowledgeReport"]]
+    targets: NotRequired[list["KnowledgeReportTarget"]]
     truncated: NotRequired[bool]
 
 
@@ -15208,6 +15213,22 @@ class KnowledgeReport(TypedDict, total=False):
     assignee: NotRequired[str]
     created_at: Required[str]  # date-time as ISO-8601 text
     updated_at: Required[str]  # date-time as ISO-8601 text
+
+
+class KnowledgeReportTarget(TypedDict, total=False):
+    "One reported revision: how many reports name it, from how many reporters and runs,"
+
+    target_kind: Required[Literal["memory", "document"]]
+    target_key: NotRequired[str]
+    target_version: NotRequired[int]
+    target_version_text: NotRequired[str]
+    target_agent: NotRequired[str]
+    target_user_id: NotRequired[str]
+    target_session_id: NotRequired[str]
+    report_count: Required[int]
+    reporter_count: Required[int]
+    run_count: Required[int]
+    last_reported_at: Required[str]  # date-time as ISO-8601 text
 
 
 class KnowledgeReportsSubmitInput(TypedDict, total=False):
@@ -21736,6 +21757,7 @@ class MemoryReindexInput(TypedDict, total=False):
     namespace: Required[str]
     limit: NotRequired[int]
     force: NotRequired[bool]
+    cursor: NotRequired[Optional[str]]
 
 
 class MemoryReindexBody(TypedDict, total=False):
@@ -21743,10 +21765,13 @@ class MemoryReindexBody(TypedDict, total=False):
     namespace: NotRequired[str]
     limit: NotRequired[int]
     force: NotRequired[bool]
+    cursor: NotRequired[Optional[str]]
 
 
 class MemoryReindexOutput(TypedDict, total=False):
     processed: Required[int]
+    left_out: NotRequired[int]
+    next_cursor: NotRequired[Optional[str]]
     skipped_already_current: Required[int]
     target_model: Required[str]
     target_dim: Required[int]
