@@ -4107,6 +4107,24 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::InsightsCatalogOutput>, crate::CallFailure> {
         self.call("insights.catalog", &request, options).await
     }
+    /// Call `insights.sql_access`.
+    pub async fn insights_sql_access(
+        &self,
+        request: crate::InsightsSqlAccessInput,
+    ) -> Result<crate::InsightsSqlAccessOutput, crate::Error> {
+        self.insights_sql_access_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `insights.sql_access` with per-request options and metadata.
+    pub async fn insights_sql_access_with_options(
+        &self,
+        request: crate::InsightsSqlAccessInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::InsightsSqlAccessOutput>, crate::CallFailure> {
+        self.call("insights.sql_access", &request, options).await
+    }
     /// Call `assistant.ask`.
     pub async fn assistant_ask(
         &self,

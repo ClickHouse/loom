@@ -488,6 +488,22 @@ checked on the namespace's own chunks and its size on disk and in memory, or why
 searches are ranked by brute force. A failed build offers **Build index** again. A viewer
 sees the method and the state; an admin of the namespace changes them.
 
+For every kind of namespace, the dialog's **SQL read access** line says who reads the
+namespace through the [SQL views](../reference/sql-surface.md#who-can-see-a-grant):
+"SQL read access: none", or the count of SQL users and the views they hold, as in
+"SQL read access: 3 SQL users (memories, runs)". Opened, it shows the server's sentence
+and a row for each grant: the SQL user's name, its views, whether the grant names the
+namespace, every namespace of the organization or the whole deployment, and when it was
+last changed. The line is read-only: an operator grants and revokes with
+`loom sql-access`. A member who does not administer the namespace opens the same line
+from **SQL read access** in the namespace's row menu on Namespaces in your org, and
+sees the grants with no names. Where the users' views were not read, where nobody holds
+a view, where the namespace is restricted and where the list stops at 500 users, the
+line shows the server's sentence. A read that fails says that SQL read access could not
+be read, with the server's message. A server that does not serve the operation shows no
+line in the settings, and the dialog the row menu opens says that the server does not
+report SQL read access.
+
 The Library's **Find a passage** names, beside the count of passages, the method that
 ranked their vector leg: **HNSW index**, **Brute force** or both. Where a namespace with
 an index was ranked by brute force it says why in words, such as "index building" or
@@ -2292,6 +2308,8 @@ routes serve the dashboard; they are not an integration surface.
   whose runs it names.
 - `run.compare_revisions`: the section's **Compare** button reads it, with the same role
   on the same namespaces.
+- `insights.sql_access`: the **SQL read access** line of a namespace's settings and of
+  its row menu reads it, with the viewer role on the namespace.
 - The caller API's `/v1/me/*` routes (the namespace default, sharing summary, service accounts) and
   `/v1/admin/*` routes (worker status) are HTTP endpoints outside the operation registry.
 

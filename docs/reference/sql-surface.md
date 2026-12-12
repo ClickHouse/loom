@@ -328,6 +328,45 @@ loom sql-access revoke --user acme_bi
   `revoke` writes them again, and a later user of the same name with `SELECT` on the views
   would read them.
 
+### Who can see a grant
+
+[`insights.sql_access`](operations/insights.md#insightssql_access) (role `viewer`) lists
+the SQL users whose grant covers one namespace, so the members of a namespace can see
+that it is read through the views. `loom sql-access list` prints every grant of the
+deployment and is the operator's.
+
+```bash
+loom call insights.sql_access org=acme namespace=alice-home
+```
+
+- Each entry of `grants` is one SQL user: the `views` it holds, by their short names; how
+  its grant covers the namespace (`scope`: `namespace` for a row that names it,
+  `organization` for `*` over the org, `deployment` for `--all`), the widest when several
+  of its rows cover it; and `updated_at`, when that row was last written.
+- A caller with `admin` on the namespace reads each `user`. Any other member reads
+  `user: null`: that a grant exists, its views and its scope.
+- No entry names another namespace the user reads, and the answer lists no user whose
+  grant does not cover the namespace asked about.
+- A restricted namespace answers `restricted: true` and no grant, whatever scope row
+  names it: the views leave it out. A namespace that only the server's repository
+  configuration restricts is still served by the views, so its grants are listed and
+  `restricted_in_configuration_only` is true.
+- The answer lists at most 500 SQL users, by name, and sets `truncated` when more are
+  granted.
+- `statement` says the answer in a sentence, the same on the command line and in the
+  dashboard, as in `1 SQL user is granted this namespace and reads it through runs.`
+- The server reads the users' views from `system.grants` as `LOOM_CH_USER`. Where
+  ClickHouse refuses that read, every entry has `views: null` and `views_unread` is true,
+  never an empty list: grant the read with the second statement
+  [below](#the-two-profiles-and-an-upgrade). A user that holds no view is listed with
+  `views: []` and reads nothing.
+- After `loom sql-access revoke` the user's rows cover nothing and the list is empty.
+- A token narrowed to one user or session is refused, as is a caller with no role on the
+  namespace.
+
+The dashboard shows the same answer on the **SQL read access** line of a namespace's
+settings and of its row menu ([the dashboard](../features/dashboard.md#the-pages)).
+
 ### The two profiles and an upgrade
 
 Every `grant` puts its user on `loom_sql_surface_views`, and creates and alters both
