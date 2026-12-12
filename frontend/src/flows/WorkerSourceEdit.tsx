@@ -1,11 +1,11 @@
 /**
  * Editing the selection of a registered worker source, from its row in the Sources list.
  * The dialog reads the source as the server answers its owner, takes the resource ids one a
- * line, and sends everything else back as it was answered. Nothing is saved without a
- * preview of exactly the selection shown: the preview's counts, its copies sentence and its
- * team sentence are the server's, and a save sends the previewed request again with the
- * preview's proof. The ids stay in this component's state. Loaded on first use, behind
- * `lazy()`.
+ * line or picked from the account's list, and sends everything else back as it was
+ * answered. Nothing is saved without a preview of exactly the selection shown: the
+ * preview's counts, its copies sentence and its team sentence are the server's, and a save
+ * sends the previewed request again with the preview's proof. The ids stay in this
+ * component's state. Loaded on first use, behind `lazy()`.
  */
 import { useEffect, useId, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
@@ -14,6 +14,7 @@ import {
   inspectKnowledgeSource,
   previewWorkerSource,
   registerWorkerSource,
+  type WorkerAccountIds,
   type WorkerSourcePreview,
   type WorkerSourceSetupBody,
 } from "../api/knowledgeSources";
@@ -30,10 +31,11 @@ import {
 } from "../lib/knowledgeSources";
 import { workerStatusWords } from "../lib/workerStatusWords";
 import { DialogFrame, ErrorNote } from "./TaskDialogFrame";
+import { WorkerResourcePicker } from "./WorkerResourcePicker";
 
 // The most resources the server takes in one selection. The checks made here (this bound, a
 // repeated id, an empty list) only save a round trip the server would refuse.
-const MAX_RESOURCES = 240;
+export const MAX_RESOURCES = 240;
 
 const CHECKING = "Checking access to each resource. This can take a few minutes for a large selection.";
 const UNREADABLE = "The selection could not be read. Try again.";
@@ -46,7 +48,7 @@ const SELECTION_ONLY =
 /** What the server answered the source's owner: the request a replacement sends back
  *  unchanged but for its selection, the stored ids in their order, and how it reads. */
 interface Held {
-  setup: Omit<WorkerSourceSetupBody, "selection">;
+  setup: Omit<WorkerSourceSetupBody, "selection"> & { replaces: string };
   ids: string[];
   mode: string;
   copy: string;
@@ -110,7 +112,7 @@ function idsOf(text: string): string[] {
 }
 
 /** What is wrong with a selection the server would refuse whole; "" when nothing is. */
-function problemWith(ids: string[]): string {
+export function resourceProblem(ids: string[]): string {
   if (ids.length === 0) return "List at least one resource id.";
   if (ids.length > MAX_RESOURCES) return `A source reads at most ${MAX_RESOURCES} resources: this lists ${ids.length}.`;
   const seen = new Set<string>();
@@ -157,6 +159,75 @@ function refusalLines(status: string): string[] {
 
 const expired = (shown: Shown) => shown.expiresAt !== null && Date.now() >= shown.expiresAt * 1000;
 
+/**
+ * A worker source's selection as one list of ids, shown twice: as lines to type in, and as
+ * ticks in the account's list. Either changes the dialog's list, which is what its preview
+ * sends.
+ */
+export function WorkerResourceField({
+  org,
+  namespace,
+  account,
+  ids,
+  onChange,
+  disabled = false,
+  problem = "",
+  hint = "",
+}: {
+  org: string;
+  namespace: string;
+  /** The person's own account the dialog previews with. */
+  account: WorkerAccountIds;
+  /** The dialog's selection, in order. */
+  ids: string[];
+  onChange: (ids: string[]) => void;
+  /** The dialog is checking or saving the selection. */
+  disabled?: boolean;
+  /** What is wrong with the selection; "" when nothing is. */
+  problem?: string;
+  /** A line under the field while nothing is wrong with it. */
+  hint?: string;
+}) {
+  const hintId = useId();
+  // What is typed is kept while it names the dialog's ids: a blank line, or a space before
+  // an id, is not an id yet. A tick, or a selection the dialog reads, writes the lines anew.
+  const [text, setText] = useState("");
+  const typed = idsOf(text);
+  const shown = typed.length === ids.length && typed.every((id, n) => id === ids[n]) ? text : ids.join("\n");
+  return (
+    <div className="space-y-2">
+      <div>
+        <TextAreaField
+          label="Resource ids"
+          rows={10}
+          spellCheck={false}
+          value={shown}
+          onChange={(value: string) => {
+            setText(value);
+            onChange(idsOf(value));
+          }}
+          disabled={disabled}
+          {...(problem ? fieldError(hintId, problem) : hint ? { "aria-describedby": hintId } : {})}
+        />
+        {!problem && hint && (
+          <p id={hintId} className="mt-1 text-xs text-text-muted">
+            {hint}
+          </p>
+        )}
+      </div>
+      <WorkerResourcePicker
+        org={org}
+        namespace={namespace}
+        account={account}
+        picked={ids}
+        onChange={onChange}
+        max={MAX_RESOURCES}
+        disabled={disabled}
+      />
+    </div>
+  );
+}
+
 export function WorkerSourceEditDialog({
   open,
   onOpenChange,
@@ -178,10 +249,10 @@ export function WorkerSourceEditDialog({
   onSaved: () => void;
 }) {
   const mounted = useMounted();
-  const hintId = useId();
   const [nonce, setNonce] = useState(0);
   const [read, setRead] = useState<Read>({ kind: "loading" });
-  const [text, setText] = useState("");
+  // The one selection: the field shows it as lines, the picker as ticks, the preview sends it.
+  const [ids, setIds] = useState<string[]>([]);
   const [phase, setPhase] = useState<"idle" | "checking" | "saving">("idle");
   const [shown, setShown] = useState<Shown | null>(null);
   // Why the last preview or save changed nothing, or how a call failed.
@@ -196,7 +267,7 @@ export function WorkerSourceEditDialog({
         const detail = await inspectKnowledgeSource({ org, namespace }, name, { signal });
         if (!live()) return;
         const held = heldOf(detail, noun);
-        if (held) setText(held.ids.join("\n"));
+        if (held) setIds(held.ids);
         setRead(held ? { kind: "ready", held } : { kind: "unreadable" });
       } catch (e) {
         if (live()) setRead({ kind: "failed", error: humanizeError(e, { read: true }) });
@@ -219,13 +290,12 @@ export function WorkerSourceEditDialog({
   }, [shown]);
 
   const held = read.kind === "ready" ? read.held : null;
-  const ids = idsOf(text);
-  const problem = held ? problemWith(ids) : "";
+  const problem = held ? resourceProblem(ids) : "";
   const unchanged = !!held && ids.length === held.ids.length && ids.every((id, n) => id === held.ids[n]);
   const previewable = !!held && phase === "idle" && !problem && !unchanged;
 
-  const edit = (value: string) => {
-    setText(value);
+  const edit = (next: string[]) => {
+    setIds(next);
     // The preview was of another selection than the one now shown.
     setShown(null);
     setRefused([]);
@@ -354,22 +424,20 @@ export function WorkerSourceEditDialog({
             <MetaRow label="Mode">{held.mode}</MetaRow>
             {held.copy && <MetaRow label="Copies">{held.copy}</MetaRow>}
           </MetaList>
-          <div>
-            <TextAreaField
-              label="Resource ids"
-              rows={10}
-              spellCheck={false}
-              value={text}
-              onChange={edit}
-              disabled={phase !== "idle"}
-              {...(problem ? fieldError(hintId, problem) : unchanged ? { "aria-describedby": hintId } : {})}
-            />
-            {!problem && unchanged && (
-              <p id={hintId} className="mt-1 text-xs text-text-muted">
-                Nothing changed
-              </p>
-            )}
-          </div>
+          <WorkerResourceField
+            org={org}
+            namespace={namespace}
+            account={{
+              workerId: held.setup.worker_id,
+              profileDigest: held.setup.profile_digest,
+              connectionId: held.setup.connection_id,
+            }}
+            ids={ids}
+            onChange={edit}
+            disabled={phase !== "idle"}
+            problem={problem}
+            hint={unchanged ? "Nothing changed" : ""}
+          />
           {phase === "checking" && <Loading layout="inline" label={CHECKING} />}
           {/* Mounted before it has text, so the preview is announced when it arrives. */}
           <div role="status" className="space-y-1 text-sm">

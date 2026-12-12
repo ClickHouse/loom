@@ -1531,6 +1531,37 @@ describe("SourcesList", () => {
       panel.remove();
     });
 
+    // Fails when a connected account offers a registration the server refuses the caller,
+    // or withholds it from a caller this section lets add a source.
+    it.each([
+      [true, 1],
+      [false, 0],
+    ])("a connected account offers Add a source where the section does: %s", async (manageable, offered) => {
+      sources.listKnowledgeSources.mockResolvedValue(LISTED);
+      sources.listWorkerAccounts.mockResolvedValue({
+        status: "ok",
+        profiles: [
+          {
+            worker_id: "6f1c9a52-3d0e-4c1b-9a7e-2b8f4d5e6a10",
+            profile_digest: "c3".repeat(32),
+            approved_modes: ["live"],
+            approved_team_access: false,
+            authorization: "person",
+            account_linked: true,
+            connection_id: "9a1b2c3d-4e5f-4a6b-8c7d-0e1f2a3b4c5d",
+            connection_generation: "1",
+          },
+        ],
+      });
+      history.replaceState(null, "", "/library?namespace=docs&sources=open");
+      const panel = section(manageable);
+      await userEvent.click(await within(panel).findByRole("button", { name: "Worker accounts" }));
+      const dialog = await screen.findByRole("dialog", { name: "Worker accounts" });
+      expect(await within(dialog).findByRole("button", { name: "Disconnect" })).toBeInTheDocument();
+      expect(within(dialog).queryAllByRole("button", { name: "Add a source" })).toHaveLength(offered);
+      panel.remove();
+    });
+
     // Fails when the sentence goes with the list that first read it: the list starts again
     // when the caller's role arrives, after the key left the address.
     it("the returned answer outlives the caller's role arriving", async () => {

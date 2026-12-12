@@ -1102,11 +1102,19 @@ function configProblems(f: SourceForm): string[] {
   }
 }
 
+/** What is wrong with a source's name as typed; "" when the server takes it as
+ *  `normalisedName` sends it. */
+export function sourceNameProblem(name: string): string {
+  return NAME_RE.test(normalisedName(name))
+    ? ""
+    : "Name: 2-32 lower-case letters, digits, - or _, starting with a letter.";
+}
+
 /** What keeps the form from being checked, one line each; [] when it can be. */
 export function sourceFormProblems(f: SourceForm): string[] {
   const problems: string[] = [];
-  if (!NAME_RE.test(normalisedName(f.name)))
-    problems.push("Name: 2-32 lower-case letters, digits, - or _, starting with a letter.");
+  const name = sourceNameProblem(f.name);
+  if (name) problems.push(name);
   problems.push(...configProblems(f));
   if (f.credentialMode === "shared" && !f.credential.trim()) problems.push(KIND_FORM[f.kind].noCredential);
   return problems;
