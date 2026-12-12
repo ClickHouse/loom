@@ -404,3 +404,20 @@ async def test_checks_against_bound_pairs_make_the_same_number_of_statements(
     edited, judged = await statements((lisbon, "f" * 64))
     assert (flagged, judged) == ("conflict", "conflict")
     assert edited == no_pair
+
+
+def test_an_ended_fact_with_no_start_is_dated_a_second_before_its_end() -> None:
+    """`memory.set` and `memory.bulk_set` order a new fact against its peers by this date:
+    its start, else, for a fact that ended with no start, a second before its end, so the
+    fact that replaced it at that end is later. Fails when such a fact is undated, or
+    dated at its end, where a successor dated at that end is not later."""
+    end = datetime(2026, 3, 1)
+    assert conflict_rules.conflict_date(datetime(2025, 1, 1), end) == datetime(2025, 1, 1)
+    assert conflict_rules.conflict_date(None, end) == datetime(2026, 2, 28, 23, 59, 59)
+    assert conflict_rules.conflict_date(None, None) is None
+    successor = ConflictPeer(
+        memory_id="p", memory_key="k", similarity=0.9, pinned=False, canonical="v", valid_at=end
+    )
+    assert conflict_rules.later_valid_peers(
+        [successor], conflict_rules.conflict_date(None, end)
+    ) == [successor]
