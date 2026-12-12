@@ -1377,8 +1377,8 @@ async def issue_tokens(
     issued) gets nothing; that is read from ClickHouse, not this process's
     snapshot, and a failed read raises so the caller puts the credential back.
     `generation` is the refresh token's place in its session's rotations. An org the
-    registry does not admit gets nothing (`OrgSuspendedGrantError`, or invalid_grant for
-    one missing where it is required): these grants mint with no call the gate checks."""
+    registry does not admit gets nothing (`_refuse_unadmitted_org`): these grants mint with
+    no call the gate checks."""
     from server.auth.device import DEVICE_CLIENT_ID
     from server.auth.login import roles_at_issue
     from server.auth.revocation import subjects_revoked

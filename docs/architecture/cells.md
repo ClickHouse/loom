@@ -1829,7 +1829,7 @@ would then refuse its reactivation too.
   `ORG_SUSPENDED`, a worker pass takes none of the org's items, and the
   authorization-code, refresh and device grants of `/oauth/token`, which mint with no call
   the gate checks, answer 403 `access_denied` before they mint. A refresh is refused before
-  it calls the identity provider and puts its token back, so the session refreshes again
+  it calls the identity provider, and its token is put back, so the session refreshes again
   once the org is active. A process refuses it within one sync interval and one cell-state
   read, and every org once its view is older than the stale bound.
 - **The release.** The build before the one that writes a suspension already refuses every
