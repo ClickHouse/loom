@@ -7148,6 +7148,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "inbox.register": 800,
     "insights.catalog": 20,
     "insights.query": 2000,
+    # Three bounded reads: the org's restricted rows, the scope rows that cover the
+    # namespace and the listed users' grants.
+    "insights.sql_access": 300,
     # A ledger row or two, a part one 4 MiB insert or read; a delete adds a lease and two
     # lightweight DELETEs. An import parses its map and reads the orgs its keys name, in a
     # thread (about 1.2 s at the 1,000,000-character cap).

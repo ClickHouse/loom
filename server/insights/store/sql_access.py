@@ -45,6 +45,26 @@ async def grants(*, ch: _CHClient | None = None) -> list[dict[str, Any]]:
     )
 
 
+async def covering(
+    org: str, namespace: str, *, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """The SQL users a granted scope row lets read `namespace` of `org`, by
+    name, each once: `scope` is the widest of its covering rows (the row names
+    the namespace, every namespace of the org, or the whole deployment) and
+    `at` when that row was written. One user more than an answer lists, so
+    the caller can say the list stops. No other namespace of a user is read."""
+    ch = ch or _default_client()
+    return await ch.query_all(
+        "SELECT user_name, multiIf(max(org = '*'), 'deployment', "
+        "max(namespace = '*'), 'organization', 'namespace') AS scope, "
+        "argMax(updated_at, (org = '*', namespace = '*')) AS at "
+        "FROM loom.sql_access FINAL "
+        "WHERE granted AND org IN ({org:String}, '*') AND namespace IN ({ns:String}, '*') "
+        "GROUP BY user_name ORDER BY user_name LIMIT {n:UInt32}",
+        params={"org": org, "ns": namespace, "n": surface.LISTED_USERS + 1},
+    )
+
+
 async def restricted(org: str, *, ch: _CHClient | None = None) -> set[tuple[str, str]]:
     """The namespaces of `org` (every org for ALL) the directory or the code
     registry classifies restricted; the views leave out the same."""
