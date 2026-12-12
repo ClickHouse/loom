@@ -196,6 +196,7 @@ def test_a_provider_that_refuses_every_request_fails_the_call_after_one_probe(
     "kind",
     [
         "refused key",
+        "gemini refused key",
         "403",
         "outage",
         "timeout",
@@ -212,11 +213,12 @@ def test_a_failure_not_about_a_text_fails_the_call(monkeypatch: Any, kind: str) 
 
     from server.embedding._provider import MalformedEmbedding
     from server.llm import customer
-    from tests.unit.test_code_embed_credentials import _status
+    from tests.unit.test_code_embed_credentials import _gemini_bad_key, _status
     from tests.unit.test_memory_reindex_mirror import _run_with
 
     error = {
         "refused key": _status(401),
+        "gemini refused key": _gemini_bad_key(),  # a 400, but about the key: no split, no probe
         "403": _status(403),
         "outage": _status(503),
         "timeout": httpx.ReadTimeout("slow"),

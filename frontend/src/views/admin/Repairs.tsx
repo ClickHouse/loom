@@ -31,8 +31,8 @@ export function RepairsPanel({ unavailable = null }: { unavailable?: string | nu
   const identity = useIdentity();
   const [busy, setBusy] = useState(false);
   // Where the last re-embed run stopped, so the next one goes on below it, past any memory
-  // the provider refused.
-  const reembedFrom = useRef<{ scope: string; cursor: string } | null>(null);
+  // the provider refused. The panel is mounted per org and namespace (its key in Health).
+  const reembedFrom = useRef<string | null>(null);
   const [adapter, setAdapter] = useState("");
   const [asOf, setAsOf] = useState("");
   // What the last rollback preview said a required regression suite holds; null when none.
@@ -90,10 +90,8 @@ export function RepairsPanel({ unavailable = null }: { unavailable?: string | nu
         confirmLabel: "Re-embed",
       });
       if (!ok) return;
-      const scope = `${identity.org}/${identity.namespace}`;
-      const from = reembedFrom.current?.scope === scope ? reembedFrom.current.cursor : undefined;
-      const r = await reembedMemories(identity, from);
-      reembedFrom.current = r.next_cursor ? { scope, cursor: r.next_cursor } : null;
+      const r = await reembedMemories(identity, reembedFrom.current ?? undefined);
+      reembedFrom.current = r.next_cursor;
       if (!r.processed && !r.left_out && !r.next_cursor)
         return toast(`No memory here needs re-embedding with ${r.target_model}.`, "info");
       const refused = r.left_out ? `; left out ${r.left_out} that ${r.target_model} does not take` : "";
