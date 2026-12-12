@@ -514,7 +514,10 @@ export default function App() {
         // first (`reachAtBoot`). Loaded on demand, as `collectionPlaces` is: only such a boot
         // needs it, and a failed load leaves the link as the claims and grants decided.
         const savedUnreached =
-          !!known && !!saved && !isCollectionName(saved) && !reachableNamespaces(claims, known).has(saved);
+          !!known &&
+          !!saved &&
+          !isCollectionName(saved) &&
+          !reachableNamespaces(landableClaims(claims, known), known).has(saved);
         if (known && hasPlatformAdminClaim(w) && !readable && (linked !== null || savedUnreached)) {
           readable = await import("./lib/platformReach").then(
             (m) => m.reachAtBoot(effectiveOrg, linked, savedUnreached ? saved : null),

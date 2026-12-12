@@ -582,6 +582,28 @@ describe("boot order", () => {
     expect(useStore.getState().identity?.namespace).toBe("joined");
   });
 
+  it("lands on no claim list_mine leaves out: a soft-deleted namespace a sign-in names for its take-back", async () => {
+    localStorage.setItem("loom_namespace_v1", "vault");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        const path = url
+          .replace(/^https?:\/\/[^/]+/, "")
+          .split("?")[0]
+          .replace("/v1/", "");
+        if (path === "whoami")
+          return json({ authenticated: true, subject: "alice", org: ORG, namespaces: [NS, "vault"], roles: ["ADMIN"] });
+        if (path === "namespace.list_mine") return json({ ...GENERIC, rows: MINE });
+        return json(GENERIC);
+      }),
+    );
+    render(<App />);
+    await until(() => useStore.getState().myNamespaces !== null);
+    await settle();
+    expect(useStore.getState().identity?.namespace).toBe(NS);
+  });
+
   it("opens the Library on a code namespace, reading only the collections it lists", async () => {
     const CODE = "code-repo";
     localStorage.setItem("loom_token_v1", jwt({ sub: "alice", org: ORG, namespaces: [CODE], roles: ["ADMIN"] }));

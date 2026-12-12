@@ -266,8 +266,8 @@ async def _org_admin(subject: str, org: str) -> bool:
 async def widen_with_restricted_grants(subject: str, org: str, namespaces: list[str]) -> list[str]:
     """`namespaces` (the person's own, first — their order is
     the read priority) followed by every restricted namespace in `org` the
-    subject holds an active, unrevoked direct grant on, active, or soft-deleted
-    with the grant at admin; sorted, deduplicated.
+    subject holds a live direct grant on: a live namespace at any role, a soft-deleted
+    one at admin; sorted, deduplicated.
     Only restricted rows are added — see the module docstring. A failed read
     leaves the set as it was: a login must never fail on this lookup, and
     the owned namespaces alone are the safe fallback."""
