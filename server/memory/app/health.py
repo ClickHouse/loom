@@ -8,15 +8,27 @@ to the summed loom.memory_usage_totals and to loom.memory_served_daily's last
 in that window to their keys. A row counts as read on its own recall credit or a served row
 in that window on any live copy of its key: a read lands on one copy of the key only (the
 newest inside the reader's scope), which may not be an active one.
+
+Beside the scan it counts the out-of-date memories, those naming a PR or issue as
+unfinished that merged or closed since, and the coverage of the repositories they name
+(`staleness.event_*`, `event_ref_reads.event_staleness`); `events_only` reports those
+alone.
 """
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from typing import Any
 
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.memory.api.models_admin import MemoryHealthInput, MemoryHealthOutput
+from server.memory.app.event_ref_reads import event_staleness
+from server.memory.domain.request_repo import current_request_repo
+from server.observability import degradations
+
+log = logging.getLogger(__name__)
 
 _LIVE = """
     SELECT m.memory_id AS memory_id, m.memory_key AS memory_key,
@@ -208,19 +220,39 @@ def staleness(rows: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-async def handle_memory_health(input: MemoryHealthInput) -> MemoryHealthOutput:
+async def _live_rows(input: MemoryHealthInput) -> list[dict[str, Any]]:
+    """The live rows joined to their usage; none with `events_only`."""
     from datetime import timedelta
 
+    if input.events_only:
+        return []
     # The served rows' `day` is the UTC date the server wrote; the cutoff is bound in it
     # too, whatever the ClickHouse server's own zone.
     since = naive_utc_now().date() - timedelta(days=input.silent_after_days)
     rows = await get_client().query_all(
         _LIVE, {"org": input.org, "ns": input.namespace, "since": since}
     )
-    return MemoryHealthOutput(
-        **summarise(
-            [dict(r) for r in rows],
-            silent_after_days=input.silent_after_days,
-            top_k=input.top_k,
-        )
+    return [dict(r) for r in rows]
+
+
+async def _event_fields(org: str, namespace: str) -> dict[str, Any]:
+    """The `staleness.event_*` fields: the out-of-date memories and the coverage of the
+    repositories they name, the request's X-Loom-Repo repository first. {} (every field
+    at its default) when they cannot be read, noted as `events_unread`."""
+    repo = current_request_repo()
+    try:
+        found = await event_staleness(org, namespace, repo_tag=f"repo:{repo}" if repo else "")
+    except Exception as e:  # noqa: BLE001 — the event fields are one part of the report
+        degradations.partial("memory.health", "events_unread", e)
+        log.debug("out-of-date memories unread: %s", e)
+        return {}
+    return found._asdict()
+
+
+async def handle_memory_health(input: MemoryHealthInput) -> MemoryHealthOutput:
+    rows, events = await asyncio.gather(
+        _live_rows(input), _event_fields(input.org, input.namespace)
     )
+    report = summarise(rows, silent_after_days=input.silent_after_days, top_k=input.top_k)
+    report["staleness"].update(events)
+    return MemoryHealthOutput(**report)

@@ -226,6 +226,19 @@ the same pattern, a `grants.revoke`. With the workers off, none acts on a restor
 before that removal is issued. Stop the process and start the deployment as usual once
 they are issued.
 
+Token revocations, signing keys and bots live in ClickHouse under either authority, so a
+restore of ClickHouse loses those written after the backup: a revoked token, a disabled or
+replaced bot and a retired key work again, and so do the tokens a subject cutoff (an SSO
+adopt, an admin revoke, an org admin removal) or a SCIM deactivation ended. With sign-in on,
+once every process has stopped and before the restore, record them with the deployment's
+configuration as [step 2 of restoring Lite](#restoring-lite) does:
+`loom revoke-token --list --json`, `loom signing-key list` and `loom bot list`. After the
+restore, before the deployment serves, issue each again by its `kind`, as steps 3 and 4
+there do: `loom revoke-token`, `loom bot disable` or the bot's last `loom bot create`, and
+`loom signing-key retire` from the command line, then each other cutoff, SCIM deactivation
+and org admin removal through the server started with its workers off on an address no
+client is configured for, as above.
+
 ## Verifying the audit log after a restore
 
 `python dev/verify_audit_chain.py [--org X] [--ts-since YYYY-MM-DD] [--json]` recomputes

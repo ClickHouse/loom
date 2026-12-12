@@ -297,6 +297,9 @@ Without it, the new pods stop at their preflight:
 
 ## Upgrade procedure
 
+Upgrading to the first release after 1.4 does not roll: it is
+[a full stop](#the-full-stop-from-14), which replaces the deploy of steps 3 and 4.
+
 1. Read the release's [GitHub Release](https://github.com/ClickHouse/loom/releases) notes
    for operator steps (new settings, backfills a deployment must run) and the
    client-visible wire changes.
@@ -724,11 +727,287 @@ Without it, the new pods stop at their preflight:
     and the migration that gives each such row its hint runs once, before the newer
     build serves: a row an older build stores after it has no hint
     ([rolling upgrades](../architecture/rolling-upgrades.md), rule 185). From v1.4.1 or
-    older, upgrade to v1.4.2 first.
+    older, upgrade to v1.4.2 first, except by [the full stop](#the-full-stop-from-14).
 
 While a migration applies, the old build keeps serving: every migration is additive.
 The rules that let the two builds serve side by side are in
 [rolling upgrades](../architecture/rolling-upgrades.md).
+
+## The full stop from 1.4
+
+Upgrading from 1.4 to the first release after it stops every process of the old build before
+any process of the new one starts, under the ClickHouse authority and the Postgres authority
+alike. A patch carries no migration, so every 1.4 build, v1.4.0 to v1.4.2, ends at migration
+119, the `schema_version` its processes write into `loom.instances`, and the release after
+the line starts at 120. The new build's first boot applies the migrations, as on any
+upgrade. The rolling-upgrade
+[rules](../architecture/rolling-upgrades.md#the-first-release-after-14-needs-a-full-stop)
+spread some changes over several releases, and that release ships them whole, so a 1.4
+process serving beside it would read tables the new build no longer writes. Nothing serves
+from the stop until the first new process is ready. Later releases roll again.
+
+The full stop starts from any 1.4 build. Step 22 of the upgrade procedure, which asks a
+deployment of the Postgres authority to start from v1.4.2, does not apply to it: that step
+guards against rows a v1.4.1 or older process stores after its migration, none runs then,
+and the rollback below returns to a backup taken before it. From a release before 1.4,
+upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which runs the
+[memory writer fence cutover](#memory-writer-fence-cutover) these steps leave out.
+
+1. While the old build serves, run steps 1 and 2 of the
+   [upgrade procedure](#upgrade-procedure).
+2. Pause the scheduled jobs and maintenance commands that run `loom` (cron jobs, CI,
+   scripts), and keep the old image from starting again.
+3. Stop every process of the old build, each with its grace period so it drains:
+   - **Helm**, with release `loom` in namespace `loom`: scale the web Deployment to zero,
+     and with `workers.enabled` the workers Deployment too (a 1.4 chart runs the workers as
+     a Deployment). With the analytics export on, suspend it and delete its Jobs: a running
+     export reads the tables the new build migrates, for up to three hours, and step 6
+     exports again the days the stop skips. With `autoscaling.enabled` the HPA leaves a
+     Deployment at zero alone, and the upgrade sets it back to `minReplicas`.
+
+     ```bash
+     kubectl -n loom scale deploy/loom --replicas=0
+     # With workers.enabled:
+     kubectl -n loom scale deploy/loom-workers --replicas=0
+     # With analyticsExport.enabled:
+     kubectl -n loom patch cronjob loom-analytics-export -p '{"spec":{"suspend":true}}'
+     kubectl -n loom delete job -l app.kubernetes.io/instance=loom,app.kubernetes.io/component=analytics-export
+
+     # Then:
+     kubectl -n loom get pods -l 'app.kubernetes.io/instance=loom,app.kubernetes.io/component in (web,workers,analytics-export)'
+     ```
+
+     The last command lists no pod once every one has exited, within
+     `terminationGracePeriodSeconds` (95 s by default).
+
+   - **The installer**:
+
+     ```bash
+     docker compose --project-directory "${LOOM_INSTALL_DIR:-$HOME/.loom}" stop loom
+     ```
+
+     With `compose.yaml` from a checkout, `docker compose stop loom` there.
+
+   - **The zero-downtime pair**: build the target for the idle colour while the old one
+     serves, as step 4 does across a
+     [memory writer fence cutover](#memory-writer-fence-cutover), then stop `loom-proxy` and
+     both colours' web and workers containers (`docker stop -t 75`).
+   - **A router**: stop its `loom router serve` replicas with the cells.
+   - Any other Loom process on the same ClickHouse, such as a server run from a checkout.
+4. Confirm that nothing of the old build runs. Every server and workers process beats into
+   `loom.instances` every `LOOM_INSTANCE_HEARTBEAT_SECONDS` (10 s by default) and marks its
+   row stopped as it exits; a row not renewed for three beats is not live. Three beats after
+   the last stop this answers no row. Its interval is three default beats: with another
+   `LOOM_INSTANCE_HEARTBEAT_SECONDS`, write three times that value there.
+
+   ```sql
+   SELECT host, label, build_commit, schema_version
+   FROM loom.instances
+   WHERE stopped = 0 AND heartbeat_at > now64(3) - INTERVAL 30 SECOND
+   ```
+
+   Under the Postgres authority, every Loom process names its sessions
+   `loom-participant/<id>`, a `loom` command's included, and a build without those names
+   uses `loom`. This answers no row once they are all gone:
+
+   ```sql
+   SELECT pid, usename, application_name
+   FROM pg_stat_activity
+   WHERE datname = current_database()
+     AND (application_name LIKE 'loom-participant/%' OR application_name = 'loom')
+   ```
+
+   A router's sessions on the directory's database (`LOOM_ROUTER_PG_DSN`) are named
+   `loom-router`: run the same check there for that name.
+
+5. Take a backup of ClickHouse, of Postgres under the Postgres authority, and of a router's
+   directory database (`LOOM_ROUTER_PG_DSN`)
+   ([backup and recovery](./backup-and-recovery.md)). A rollback restores them.
+6. Start the new build. Under the Postgres authority, first run the lock check of step 3 of
+   the upgrade procedure until it lists no holder. A router runs `loom router migrate` and
+   starts on the new build before the cells ([the org registry](#the-org-registry)). If the
+   first boot fails or stalls, never start the old build to take the new one out, as step 3
+   of the upgrade procedure does on a rolling upgrade: the old build would serve on a partly
+   migrated schema. Stop the new build as rollback step 2 does, then start it again once the
+   cause is fixed, or roll back (below).
+   - **Helm**: `helm upgrade` with the new `image.tag`, `--wait` and a `--timeout` above the
+     startup budget (15 minutes), and never with `--atomic` or a deploy tool's automatic
+     rollback: like a `helm rollback`, they start old pods on that schema. The upgrade
+     scales the web Deployment back and replaces the workers Deployment with a StatefulSet
+     whose pods each get a claim: first set what
+     [the chart's workers StatefulSet](#the-charts-workers-statefulset) asks for. Then
+     resume the analytics export:
+     `kubectl -n loom patch cronjob loom-analytics-export -p '{"spec":{"suspend":false}}'`.
+     Export again, with `--day`, each day whose run step 3 deleted or whose scheduled time
+     passed more than an hour before this resume: the CronJob skips a run that misses its
+     start window (`startingDeadlineSeconds`) and does not run it later
+     ([analytics export](./analytics-export.md#on-kubernetes)).
+   - **The installer**: run the new release's installer. With `compose.yaml`,
+     `docker compose up -d` with the new `LOOM_VERSION`.
+   - **The zero-downtime pair**: `./redeploy.sh --target-commit <full sha>`. With `:7777`
+     free it starts only the new colour, then the proxy pointed at it. Run
+     `./redeploy.sh --rollback` only after the restore of a rollback (below): it starts the
+     old colour.
+7. Wait for `/v1/health` to report `status: ok` and an empty `schema.pending`, resume what
+   step 2 paused, and run the steps after step 4 of the upgrade procedure that apply. A step
+   that waits for the newer build to serve alone runs now.
+
+A rollback returns the stores to step 5's backups. Every write the new build accepted is
+lost, and every removal it made comes back: a `memory.delete` or `memory.clear`, a
+`blacklist.add`, an erasure, a `grants.revoke`, a token revocation, a subject cutoff (a bot
+disable or replace, an SSO adopt, an admin revoke, an org admin removal), a SCIM
+deactivation, a signing key's retirement, and the connections and crawl sources owners
+removed. 1.4 has no org suspension, so an org the new build suspended serves again. Starting
+the old build on the new build's schema is not a rollback for this upgrade: the release's
+migrations change tables 1.4 reads, and the rules that let an older build serve on a newer
+schema do not hold across it. To roll back:
+
+1. While the new build still serves, record the removals made since step 5 of the full stop,
+   to issue them again, as
+   [step 1 of restoring Lite](./backup-and-recovery.md#restoring-lite) does.
+2. Pause the jobs and keep the new image from starting, as step 2 of the full stop does,
+   then stop every process of the new build as its step 3 does, except on Helm and the pair:
+   - **Helm**: the new chart runs the workers as a StatefulSet. Scale the web Deployment to
+     zero, delete the StatefulSet without its pods and claims, then its pods, and stop the
+     analytics export as step 3 of the full stop does. Orphaning keeps the claims, so the
+     new build's next start finds its mirrors; a scale-down would delete them
+     ([the workers' claims](./kubernetes.md#the-workers-claims)). Rollback step 4 keeps them
+     or frees their disks.
+
+     ```bash
+     kubectl -n loom scale deploy/loom --replicas=0
+     # With workers.enabled:
+     kubectl -n loom delete statefulset loom-workers --cascade=orphan
+     kubectl -n loom delete pod -l app.kubernetes.io/instance=loom,app.kubernetes.io/component=workers
+
+     # Then:
+     kubectl -n loom get pods -l 'app.kubernetes.io/instance=loom,app.kubernetes.io/component in (web,workers,analytics-export)'
+     ```
+
+     The last command lists no pod once every one has exited, within
+     `terminationGracePeriodSeconds` (95 s by default); start rollback step 3 only then.
+
+   - **The zero-downtime pair**: stop only the new colour's web and workers containers
+     (`docker stop -t 75 loom-<new colour> loom-<new colour>-workers`) and leave
+     `loom-proxy` running: `./redeploy.sh --rollback` reloads it.
+3. With every process stopped, as the checks of step 4 of the full stop confirm, and with
+   sign-in on, record with the new build the token revocations, the signing keys and the
+   bots: `loom revoke-token --list --json`, `loom signing-key list` and `loom bot list`
+   ([after a restore](./backup-and-recovery.md#connected-account-authority-after-a-restore)),
+   and keep the output until the server below has issued them again. Restore the backups of
+   step 5 of the full stop. Run every command after that with the old build:
+   - For cells behind a router, start the 1.4 router on its restored directory before any
+     cell. For each cell, close it if it is open (`loom cell limit --cell <cell> --closed`)
+     and run `loom cell restore --cell <cell>` with the router operator credential, as
+     [step 3 of restoring one store](./backup-and-recovery.md#restoring-one-store) does: it
+     checks the cell's stores against the directory and copies its placements back.
+   - End the connected-account authority the backups bring back:
+     `python dev/restore_connected_accounts.py`, then the same with `--apply`, under either
+     authority, since `loom reconcile`, which runs it after a restore of one store, refuses
+     `--restored both`.
+   - Start the server with its workers off (`LOOM_BACKGROUND_WORKERS=off`) on an address no
+     client uses, issue again what rollback steps 1 and 3 recorded, as
+     [after a restore](./backup-and-recovery.md#connected-account-authority-after-a-restore)
+     says, and stop it. 1.4 has no org admin removal: send an `org_admin` row as a `scim`
+     row is sent, by `POST /v1/admin/revoke_subject` with `issued_before` set to now.
+
+   Each path runs those commands so:
+   - **Helm**: each in a Job made from the web pod's spec, as
+     [restoring one store](./backup-and-recovery.md#restoring-one-store) runs the reconcile:
+     the record while the release is on the new build, the rest after a `helm upgrade` to
+     the old release's chart, `image.tag` and values, with the restored services' hosts if
+     the restore made new ones, and with
+     `--set replicaCount=0 --set workers.replicaCount=0 --set autoscaling.enabled=false`, so
+     no pod starts. `loom cell limit` and `loom cell restore` also need
+     `LOOM_ROUTER_OPERATOR_TOKEN`, as there: pass its Secret and key after the command. With
+     no command, the Job runs the server, which the Service does not select:
+
+     ```bash
+     # job NAME [COMMAND [SECRET KEY]]: the web pod's spec with its workers off, plus
+     # LOOM_ROUTER_OPERATOR_TOKEN from KEY of SECRET if given; no COMMAND runs the server.
+     job() {
+       kubectl -n loom get deploy/loom -o json | jq --arg name "$1" --arg cmd "${2-}" \
+           --arg secret "${3-}" --arg key "${4-}" '
+         {apiVersion: "batch/v1", kind: "Job", metadata: {name: $name}, spec: {
+           backoffLimit: 0, template: {metadata: {labels: (.spec.selector.matchLabels
+             | .["app.kubernetes.io/component"] = "reconcile")},
+           spec: (.spec.template.spec | .restartPolicy = "Never" | .containers |= [.[0]
+             | del(.livenessProbe, .readinessProbe, .startupProbe)
+             | .env = ([(.env // [])[] | select(.name != "LOOM_BACKGROUND_WORKERS")]
+                 + [{name: "LOOM_BACKGROUND_WORKERS", value: "off"}])
+             | if $secret == "" then . else .env += [{name: "LOOM_ROUTER_OPERATOR_TOKEN",
+                 valueFrom: {secretKeyRef: {name: $secret, key: $key}}}] end
+             | if $cmd == "" then . else .command = ["sh", "-c", $cmd] end])}}}' \
+         | kubectl -n loom apply -f -
+     }
+     job loom-rollback-record 'loom revoke-token --list --json && loom signing-key list && loom bot list'
+     kubectl -n loom logs -f --pod-running-timeout=10m job/loom-rollback-record
+     kubectl -n loom wait --for=condition=complete --timeout=10s job/loom-rollback-record
+     kubectl -n loom logs job/loom-rollback-record > rollback-record.txt
+     # After the restore and the helm upgrade to the old release, for each cell:
+     job loom-cell-restore 'loom cell restore --cell <cell>' <operator-secret> <key>
+     kubectl -n loom logs -f --pod-running-timeout=10m job/loom-cell-restore
+     # Then:
+     job loom-rollback-cleanup 'python dev/restore_connected_accounts.py'
+     kubectl -n loom logs -f --pod-running-timeout=10m job/loom-rollback-cleanup
+     job loom-rollback-serve
+     kubectl -n loom port-forward job/loom-rollback-serve 7799:7777
+     ```
+
+     Follow each Job and delete it once it is done, as the reconcile Job's notes there say,
+     before a second run under its name, such as the cleanup's with `--apply`. Deleting the
+     record's Job deletes its log: save it to `rollback-record.txt` first, once the `wait`
+     shows the Job complete. The server answers on `localhost:7799` until it is deleted
+     (`kubectl -n loom delete job loom-rollback-serve`).
+
+   - **The installer**: the record runs in the new image, before the old installer, and
+     exits non-zero if one listing fails:
+
+     ```bash
+     dir=${LOOM_INSTALL_DIR:-$HOME/.loom}
+     docker compose --project-directory "$dir" run --rm --no-deps -T loom \
+       sh -c 'loom revoke-token --list --json && loom signing-key list && loom bot list' \
+       > rollback-record.txt
+     ```
+
+     After the restore, follow
+     [downgrading an installer install](#downgrading-an-installer-install), with
+     `LOOM_SKIP_START=1` in front of `sh`, so the old installer writes its stack files and
+     starts nothing. The old image ships `dev/`: run the cleanup with
+     `docker compose --project-directory "$dir" run --rm --no-deps loom python dev/restore_connected_accounts.py`.
+     For the server, add `LOOM_BACKGROUND_WORKERS=off` and a `LOOM_PORT` no client uses to
+     `.env`, in place of any `LOOM_PORT` line there, and run
+     `docker compose --project-directory "$dir" up -d`. With `compose.yaml` from a checkout,
+     run the same in the old release's checkout, with its `LOOM_VERSION` in `.env`.
+
+   - **The zero-downtime pair**: in the checkout, run the record in the new colour's image,
+     saved to `rollback-record.txt` as on the installer, and the cleanup in the old
+     colour's, as `redeploy.sh` starts a colour:
+
+     ```bash
+     LOOM_COLOUR=<colour> LOOM_COLOUR_PORT=<its port> docker compose -p loom-<colour> \
+       --env-file .env -f dev/docker-compose.colour.yml run --rm --no-deps -T loom <command>
+     ```
+
+     For the server, `docker start loom-<old colour>`: that web container runs with its
+     workers off, on a loopback port the proxy does not point at.
+
+4. Start the old build. On Helm, run the `helm upgrade` of rollback step 3 again without its
+   three `--set` overrides, then resume the analytics export and export again the days it
+   skipped, as step 6 of the full stop does. The old chart's workers keep their cache on pod
+   storage, so the claims that rollback step 2 kept stay unused until a later upgrade's
+   StatefulSet adopts them. To free their disks (`workers.claim.size` each), delete them:
+   `kubectl -n loom delete pvc -l app.kubernetes.io/instance=loom,app.kubernetes.io/component=workers`.
+   That frees the disks only on a StorageClass with `reclaimPolicy: Delete`. With `Retain`,
+   the released volumes keep the mirrors and the transfer scratch, which nothing sweeps,
+   until they and their disks are deleted too
+   ([the workers' claims](./kubernetes.md#the-workers-claims)). On the installer, put back
+   the `.env` lines rollback step 3 changed and run
+   `docker compose --project-directory "$dir" up -d`. On the pair,
+   `./redeploy.sh --rollback` starts the stopped old colour. Once it serves, reopen each
+   cell that rollback step 3 closed (`loom cell limit --cell <cell> --open`, on Helm in a
+   `job` with the operator Secret), and resume what rollback step 2 paused, on the old
+   image.
 
 ## Proposals stored as active rows
 
@@ -911,6 +1190,9 @@ change no row: each of these steps is a person's call through an operation, with
 audit.
 
 ## Rollback
+
+From the first release after 1.4 back to 1.4, roll back as
+[the full stop](#the-full-stop-from-14) says: restore the backup taken during the stop.
 
 Redeploy the previous image; with the pair, `./redeploy.sh --rollback`. Before rolling
 back to a build without the document vector index, turn the index off and wait until
@@ -1136,6 +1418,10 @@ is given back into `.env`. To go
 back on both, restore a backup taken before the upgrade.
 
 ## What stays the same across an upgrade
+
+Across the upgrade to the first release after 1.4, [a full stop](#the-full-stop-from-14),
+the previous build neither runs on the new schema nor serves beside the new build: the first
+and last rows below do not hold there.
 
 | Across an upgrade                           | What holds                                                                                                          | Enforced by                               |
 | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- |

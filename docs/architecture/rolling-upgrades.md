@@ -19,6 +19,25 @@ participants can remain live. ClickHouse-authority recovery uses the verified
 deployment's ClickHouse checks. Neither path treats an unknown authority as empty.
 See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline).
 
+## The first release after 1.4 needs a full stop
+
+The upgrade from 1.4 to the first release after it stops every process of the old build
+before the new build boots. A patch carries no migration, so every 1.4 build ends at
+migration 119, and the release after the line starts at 120. The new build's migrations run
+at its first boot under the migration lock, as on every upgrade, and the upgrades after it
+roll under the rules below again. This holds under the ClickHouse authority and the Postgres
+authority alike, from any 1.4 build: rule 185 asks for v1.4.2 only against rows an older
+process stores after its migration, and none runs then. The steps are in
+[the full stop from 1.4](../operations/upgrades.md#the-full-stop-from-14).
+
+The rules spread a change over several releases so that N-1 can serve beside N: a new
+table's writers in one release, its readers in the next, the old table's drop after that.
+The first release after 1.4 ships such changes whole, with no release between them to carry
+their earlier halves, so a 1.4 process serving beside it would read tables the new build no
+longer writes or has dropped. One short stop takes the place of those release boundaries. A
+rule below that names a step for a later release stays as written: for this one upgrade the
+full stop covers it.
+
 ## The rules
 
 1. **Migrations are additive** and run at boot under the migration lock. N-1 keeps

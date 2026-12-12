@@ -69,14 +69,25 @@ def namespace_for_tags(org: str, tags: list[str]) -> str:
     return ""
 
 
+def trunk_entries(org: str) -> dict[str, RepoConfig]:
+    """`repo:` tag -> the trunk entry of the org's repository it names, for the tag of
+    every entry's own remote (a fork's too), in one pass over one registry snapshot.
+    Where two repositories share a remote, the first configured entry's decides."""
+    entries = [cfg for cfg in configured_repos() if cfg.org == org]
+    members: dict[str, list[RepoConfig]] = {}
+    for cfg in entries:
+        members.setdefault(cfg.repo, []).append(cfg)
+    trunks = {repo: repo_members(org, repo, group)[0] for repo, group in members.items()}
+    by_tag: dict[str, RepoConfig] = {}
+    for cfg in entries:
+        by_tag.setdefault(repo_tag(cfg.git_remote or cfg.repo), trunks[cfg.repo])
+    return by_tag
+
+
 def entry_for_tag(org: str, tag: str) -> RepoConfig | None:
     """The trunk entry of the repository a `repo:` tag names; None when none is
     configured."""
-    entries = configured_repos()
-    for cfg in entries:
-        if cfg.org == org and repo_tag(cfg.git_remote or cfg.repo) == tag:
-            return repo_members(org, cfg.repo, entries)[0]  # cfg is a member: never empty
-    return None
+    return trunk_entries(org).get(tag)
 
 
 def code_namespaces() -> list[str]:
@@ -542,6 +553,12 @@ async def git_heads(ch: Any | None = None) -> dict[tuple[str, str], str]:
     """(org, code namespace) -> its indexed head, for every namespace that has one, in
     one read."""
     return (await CodeRepo(ch).state_values_for_keys(["git_head"]))["git_head"]
+
+
+async def item_states(org: str, ns: str, numbers: list[int]) -> dict[int, list[dict[str, Any]]]:
+    """number -> the PR-history mirror's rows of that PR or issue in the trunk `ns`, as
+    they are now (`CodeRepo.item_states`); a number the mirror does not hold is absent."""
+    return await CodeRepo().item_states(org, ns, numbers)
 
 
 _CURSOR_NS = "memory_code_links"

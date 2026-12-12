@@ -1226,6 +1226,12 @@ type ErasureStepResult = wire.ErasureStepResult
 // EventCoverage is a model used by Loom operations.
 type EventCoverage = wire.EventCoverage
 
+// EventRef is a model used by Loom operations.
+type EventRef = wire.EventRef
+
+// EventStaleSample is a model used by Loom operations.
+type EventStaleSample = wire.EventStaleSample
+
 // EvidenceChunk is a model used by Loom operations.
 type EvidenceChunk = wire.EvidenceChunk
 

@@ -85,6 +85,7 @@ from bench._gate import (
 )
 from bench.judges import achat, is_claude
 from bench.raw_sessions import (
+    DEFAULT_MARGIN_PP,
     JUDGE_USD,
     DatasetItem,
     JudgeOut,
@@ -2078,7 +2079,9 @@ class LmeAdapter:
     prefix: str = "lme"
     writer_agent: str = LME_WRITER
     ingest_sequential: bool = False
-    questions_per_namespace: int = 1
+    scale: str = ""
+    gate_kind: str = "majority"
+    margin_pp: float | None = DEFAULT_MARGIN_PP
     expectations: Mapping[str, str] = field(default_factory=lambda: dict(LME_EXPECTATIONS))
     command_args: str = ""
 

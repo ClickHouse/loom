@@ -474,8 +474,13 @@ with who verified each and when
 ([the worklist](../namespaces-and-sharing.md#the-worklist)).
 
 - An edit does not clear an attestation; it makes it `stale` until someone re-verifies.
-- `revoke=true` clears it. Re-verifying an unchanged row by the same actor is a no-op
-  (`changed=false`).
+- `revoke=true` clears it; revoking a row with no attestation writes nothing
+  (`changed=false`). Every attestation writes a version dated now, a repeat by the same
+  actor on an unchanged row too, so a "still true" after a PR merges keeps a memory that
+  names it ([memories made stale by an event](../../architecture/memory-architecture.md#memories-made-stale-by-an-event)).
+- Without sign-in, a call with no `actor` attests as `human:you` only when it is the
+  single user's own HTTP call from this machine; otherwise (over MCP, or on a server with
+  no single user) it is refused with 422, and an agent passes `actor: "process:you"`.
 - The `human:` prefix comes from the token, so an agent cannot mark its own write human.
   The body's `actor` is read only in dev mode without auth. On a single-user server only
   this machine reaches, the one `human:` actor is `human:you`, named or by default, and

@@ -861,6 +861,12 @@ The links are read where the code is:
 - `namespace.validate` lists memories whose code changed, was not found again or is
   gone, in the repositories the caller may read, and the edits that bring a memory's
   text up to a rename its link followed.
+- A memory that calls a PR or issue unfinished ("waiting on #4127") is out of date once
+  the item merges or closes after the text was written, until its writer rewrites it or
+  keeps it with `memory.verify`. `memory.get` serves each PR and issue the text names as
+  `events`, with its state; `namespace.validate` lists the out-of-date memories as
+  `event_stale` and `memory.health` counts them, in the repositories the caller may read
+  ([memories made stale by an event](../architecture/memory-architecture.md#memories-made-stale-by-an-event)).
 
 A memory with no link carries no link state: a read marks it `unlinked` when its text
 names a file by its path, and serves it without a label otherwise. `namespace.validate`
