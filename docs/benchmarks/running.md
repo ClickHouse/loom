@@ -928,12 +928,16 @@ and answers one of three outcomes:
 | `agent_error` | A non-zero exit, no output, an output `parse_reply` refuses, or more than 1 MiB of output, at which the command is ended. | A broken run, not a wrong answer |
 | `over_budget` | No reply within `max_seconds`: the process group gets the termination signal and, 2 seconds later, the kill signal.       | A failed task, not a broken run  |
 
-A reply is complete when the command has exited and its output has ended. Whatever the
-outcome, the process group is killed before the call returns, so no process of the command
-outlives it. The result names the program (the base name of the first argument, never the
-arguments), the seconds the run took and, for the two failures, why: the detail ends with
-the last 2,000 characters of standard error, with every token replaced by `***`. Process
-groups and signals are POSIX: the module runs on Linux and macOS.
+A reply is complete when the command's first process has exited and its standard output
+and standard error have ended. A command whose first process exits while a process it
+started still holds either open is not complete: the task runs until `max_seconds` and is
+`over_budget`, so a command ends what it started before it exits. Whatever the outcome,
+the process group is killed before the call returns, so no process of the group outlives
+it; a process that left the group is not ended. The result names the program (the base
+name of the first argument, never the arguments), the seconds the run took and, for the
+two failures, why: the detail ends with the last 2,000 characters of standard error, with
+every token replaced by `***`. Process groups and signals are POSIX: the module runs on
+Linux and macOS.
 
 ### The run label
 

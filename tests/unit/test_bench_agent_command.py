@@ -243,6 +243,19 @@ async def test_the_token_is_nowhere_in_the_request_or_the_arguments(tmp_path: Pa
     assert result.outcome == "agent_error" and "no output" in result.detail
 
 
+async def test_a_request_that_cannot_be_encoded_is_refused_before_the_command_starts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def start(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("the command was started")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", start)
+    # A lone surrogate, which a JSON case file can hold, has no UTF-8 encoding.
+    request = build_request({"case_id": "c1", "request": "\ud83d"}, None, BUDGET)
+    with pytest.raises(UnicodeEncodeError):
+        await run_command(_py(PRINT_ARGUMENT, "{}"), request, dict(os.environ), 30)
+
+
 async def test_an_empty_command_is_refused_and_a_missing_program_is_an_agent_error(
     tmp_path: Path,
 ) -> None:
@@ -270,6 +283,23 @@ async def test_a_command_that_exits_non_zero_is_an_agent_error() -> None:
     assert result.program == Path(sys.executable).name
 
 
+async def test_a_token_cut_by_the_kept_end_of_standard_error_is_not_in_the_detail() -> None:
+    # A command that prints its token on every retry: the kept end of standard error
+    # starts inside one, and replacing the whole ones leaves it under 2,000 characters.
+    script = (
+        "import os, sys\n"
+        "sys.stderr.write((os.environ['LOOM_API_KEY'] + '\\n') * 1000 + 'y' * 7)\n"
+        "sys.exit(3)\n"
+    )
+    env = child_environment(os.environ, [], AGENT, BASE_URL, ORG)
+    result = await run_command(_py(script), REQUEST, env, 30, secrets=[AGENT])
+
+    assert result.outcome == "agent_error"
+    assert AGENT[-8:] not in result.detail
+    *lines, last = result.detail.removeprefix("exit status 3: ").split("\n")
+    assert set(lines) == {"***"} and last == "y" * 7
+
+
 NOT_THE_CONTRACT = {
     "empty output": "",
     "text before the JSON": "Here is the answer:\n" + json.dumps(_reply()),
@@ -281,6 +311,7 @@ NOT_THE_CONTRACT = {
     ),
     "a nested configuration": json.dumps(_reply(configuration={"reader": {"kind": "model"}})),
     "another contract number": json.dumps(_reply(contract=2)),
+    "a document nested too deep": "[" * 100_000,
 }
 
 
@@ -584,6 +615,16 @@ async def test_the_shipped_agent_reads_a_label_and_never_a_position() -> None:
         "frozen": None,
     }
     assert [item["key"] for item in reply["relied_on"]] == ["rollout", "owner"]
+
+
+async def test_the_shipped_agent_reads_a_served_text_nested_too_deep_as_lines() -> None:
+    deep = {"memory_key": "deep", "content_excerpt": "[" * 100_000 + "\nnorvale window: 14 days"}
+    served = Served({"memory.search": {"results": [deep]}, "knowledge.search": {"results": []}})
+    request = build_request(_task("norvale window"), _endpoint(), BUDGET)
+    reply = await run_agent(request, served.post, AGENT)
+
+    assert reply["answer"]["parts"] == {"norvale window": "14 days"}
+    assert [item["key"] for item in reply["relied_on"]] == ["deep"]
 
 
 async def test_the_shipped_agent_stops_at_max_calls() -> None:

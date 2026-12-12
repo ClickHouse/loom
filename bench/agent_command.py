@@ -162,7 +162,7 @@ def parse_reply(text: str) -> dict[str, Any]:
         raise ReplyError("no output")
     try:
         document = json.loads(text)
-    except ValueError:
+    except (ValueError, RecursionError):  # RecursionError: a document nested too deep
         raise ReplyError("the output is not one JSON document") from None
     if not isinstance(document, dict):
         raise ReplyError("the output is not a JSON object")
@@ -271,6 +271,7 @@ async def run_command(
     `env` as its whole environment. `secrets` are the caller's tokens and the
     agent's: a command line or a request that holds one raises `ValueError`
     before anything runs, and each is replaced in the kept end of standard error.
+    A request with no UTF-8 encoding raises `ValueError` before anything runs too.
     At `max_seconds` the group gets the termination signal and, `grace_seconds`
     later, the kill signal. Whatever the outcome, the group is killed before the
     function returns.
@@ -285,6 +286,7 @@ async def run_command(
             raise ValueError("the agent command holds a token: a token is never an argument")
         if secret in payload:
             raise ValueError("the request holds a token: a token is never in a document")
+    stdin_bytes = payload.encode()  # raises here, before the command starts
 
     program = os.path.basename(argv[0])
     started = time.monotonic()
@@ -303,15 +305,18 @@ async def run_command(
     assert process.stdin and process.stdout and process.stderr
 
     output, errors = bytearray(), bytearray()
-    # Wide enough that a token cut by the window's start falls outside the kept characters.
-    tail_bytes = 4 * (STDERR_TAIL_CHARS + max((len(secret) for secret in held), default=0))
+    # The window's start can cut a token, which is then not replaced: the window is wider
+    # than the kept characters by the longest token, and that margin is dropped after the
+    # whole tokens are replaced.
+    longest = max((len(secret) for secret in held), default=0)
+    tail_bytes = 4 * (STDERR_TAIL_CHARS + longest)
     # `wait()` answers once the command has exited and its three pipes have ended.
     ended = asyncio.ensure_future(process.wait())
     reading = asyncio.ensure_future(_read_capped(process.stdout, output, MAX_OUTPUT_BYTES))
     tasks = [
         ended,
         reading,
-        asyncio.ensure_future(_feed(process.stdin, payload.encode())),
+        asyncio.ensure_future(_feed(process.stdin, stdin_bytes)),
         asyncio.ensure_future(_read_tail(process.stderr, errors, tail_bytes)),
     ]
     over_budget = False
@@ -341,7 +346,10 @@ async def run_command(
 
     seconds = time.monotonic() - started
     flooded = len(output) > MAX_OUTPUT_BYTES
-    stderr_end = _redacted(errors.decode("utf-8", "replace"), held)[-STDERR_TAIL_CHARS:]
+    stderr_text = _redacted(errors.decode("utf-8", "replace"), held)
+    if len(errors) == tail_bytes:  # a full window: its start may be the end of a token
+        stderr_text = stderr_text[longest:]
+    stderr_end = stderr_text[-STDERR_TAIL_CHARS:]
 
     def failed(outcome: str, why: str) -> CommandResult:
         detail = f"{why}: {stderr_end}" if stderr_end else why

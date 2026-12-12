@@ -134,7 +134,7 @@ def candidates(text: str) -> Iterator[tuple[str, str]]:
     """Every `(label, value)` a served text states, in the order it states them."""
     try:
         parsed = json.loads(text)
-    except ValueError:
+    except (ValueError, RecursionError):  # RecursionError: a text nested too deep
         parsed = None
     if not isinstance(parsed, dict):
         yield from _lines(text)

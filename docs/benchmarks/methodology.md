@@ -499,8 +499,9 @@ Harnesses post through `bench/_http.py` (`post` / `apost` return the response,
 | any other status ≥ 400, or the last 429 / 5xx | raises `httpx.HTTPStatusError` with the start of the body                                                      |
 | transport error                               | propagates; a harness that rides out a restart keeps its own loop                                              |
 
-Each takes `headers`, sent with the request. The bearer header comes from `token` alone: a
-key that is `authorization` in any letter case raises `ValueError`.
+`post`, `apost`, `post_json` and `apost_json` take `headers`, sent with the request. The
+bearer header comes from `token` alone: a key that is `authorization` in any letter case
+raises `ValueError`.
 
 ## Sources of bias
 
