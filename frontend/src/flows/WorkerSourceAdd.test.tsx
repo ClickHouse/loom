@@ -265,7 +265,8 @@ describe("WorkerSourceAddDialog", () => {
   });
 
   // Fails when the dialog words who reads or what is kept by itself, drops the server's
-  // sentence, or lets a source be added before the person saw them.
+  // sentence, or lets a source be added before the person saw them or without the server
+  // stating both.
   it("the preview shows who reads and whether a copy is kept", async () => {
     const answer = vi.fn<Handler>(() => previewed());
     serve({ preview: answer });
@@ -297,6 +298,21 @@ describe("WorkerSourceAddDialog", () => {
     expect(screen.getByText("Loom stores a copy of each resource.")).toBeInTheDocument();
     expect(screen.getByText("Kept and shared.")).toBeInTheDocument();
     expect(screen.queryByText(DISCLOSURE)).toBeNull();
+    expect(button("Add source")).not.toBeDisabled();
+
+    // An answer that leaves either unsaid, or says it in a word this dashboard has no
+    // sentence for, is shown and cannot be added.
+    answer.mockImplementation(() => previewed({ reader_policy: "everyone" }));
+    await preview();
+    expect(screen.getByText("This server states a rule this dashboard does not know.")).toBeInTheDocument();
+    expect(button("Add source")).toBeDisabled();
+    answer.mockImplementation(() => previewed({ stores_copy: null }));
+    await preview();
+    expect(screen.getByText("Only you, through your own account.")).toBeInTheDocument();
+    expect(screen.getByText("This server does not say whether a copy is kept.")).toBeInTheDocument();
+    expect(button("Add source")).toBeDisabled();
+    fireEvent.click(button("Add source"));
+    expect(sent(REGISTER)).toEqual([]);
   });
 
   // Fails when Add source could register a preview of other values than the fields show.
@@ -386,6 +402,27 @@ describe("WorkerSourceAddDialog", () => {
     expect(onOpenChange).not.toHaveBeenCalled();
   });
 
+  // Fails when a save that Loom was too busy to make reads as the worker's refusal, as one
+  // that is tried again by itself, or costs the person the preview they can send again.
+  it("a busy save says to try again and keeps the preview", async () => {
+    const save = vi.fn<Handler>(() => ({ status: "overloaded" }));
+    serve({ preview: () => previewed(), register: save });
+    const { onAdded, onOpenChange } = open();
+    fill("wiki", "page/x");
+    await preview();
+    fireEvent.click(button("Add source"));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Loom was busy and changed nothing: try again.");
+    expect(screen.getByText("Only you, through your own account.")).toBeInTheDocument();
+    expect(onAdded).not.toHaveBeenCalled();
+    expect(onOpenChange).not.toHaveBeenCalled();
+    save.mockImplementation(() => ({ status: "ok", name: "wiki" }));
+    fireEvent.click(button("Add source"));
+    await waitFor(() => expect(onAdded).toHaveBeenCalledTimes(1));
+    expect(sent(REGISTER)).toHaveLength(2);
+    expect(sent(REGISTER)[1]).toEqual(sent(REGISTER)[0]);
+    expect(sent(PREVIEW)).toHaveLength(1);
+  });
+
   // Fails when a preview past its expiry can still be sent: on the timer, or at a click
   // that lands before the timer ran.
   it("an expired preview cannot be saved", async () => {
@@ -450,7 +487,8 @@ describe("WorkerSourceAddDialog", () => {
     for (const [status, words] of [
       ["denied", "Access was denied at the source"],
       ["unavailable", "The source worker is unavailable"],
-      ["overloaded", "The source worker is busy: it is tried again"],
+      // Nothing repeats a preview but the person.
+      ["overloaded", "The source worker is busy: try again."],
       ["timeout", "The source worker did not answer in time"],
       // A word this dashboard does not know is shown as sent.
       ["quarantined", "quarantined"],

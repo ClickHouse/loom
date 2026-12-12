@@ -130,9 +130,11 @@ export function WorkerResourcePicker({
   );
 
   const more = !!end?.next;
+  // A page that was refused or failed removes Show more, as the last page does.
+  const offersMore = more && !said && !error;
   const markShown = useLastPageFocus({
     loading: reading,
-    more,
+    more: offersMore,
     rows: () =>
       Array.from(list.current?.querySelectorAll<HTMLElement>('[role="checkbox"]') ?? []).map((box, n) => [
         rows[n]?.id ?? "",
@@ -191,18 +193,20 @@ export function WorkerResourcePicker({
               {rows.map((row, n) => {
                 const ticked = picked.includes(row.id);
                 const idLine = `${rowId}-${n}`;
+                // The source worker answers a resource that has no title with its id as the title.
+                const titled = row.title !== "" && row.title !== row.id;
                 return (
                   <li key={row.id}>
                     <Checkbox
-                      label={row.title || row.id}
+                      label={titled ? row.title : row.id}
                       checked={ticked}
                       disabled={disabled || (full && !ticked)}
-                      aria-describedby={row.title ? idLine : undefined}
+                      aria-describedby={titled ? idLine : undefined}
                       onCheckedChange={(checked) =>
                         onChange(checked === true ? [...picked, row.id] : picked.filter((id) => id !== row.id))
                       }
                     />
-                    {row.title && (
+                    {titled && (
                       <code id={idLine} className="ml-6 block break-all font-mono text-xs text-text-muted">
                         {row.id}
                       </code>
@@ -220,8 +224,16 @@ export function WorkerResourcePicker({
           )}
           {error && <ErrorNote>{error}</ErrorNote>}
           {(said?.retry || error) && (
-            // The same page again: a new object asks for it.
-            <Button type="secondary" htmlType="button" onClick={() => setAsk({ ...ask })}>
+            <Button
+              type="secondary"
+              htmlType="button"
+              onClick={() => {
+                // The button leaves with the answer it repeats: the search box takes the focus.
+                search.current?.focus();
+                // The same page again: a new object asks for it.
+                setAsk({ ...ask });
+              }}
+            >
               Try again
             </Button>
           )}
@@ -230,7 +242,7 @@ export function WorkerResourcePicker({
               {ask.query ? "No resource matches." : "This account lists no resources."}
             </p>
           )}
-          {more && !said && !error && (
+          {offersMore && (
             <BusyButton
               type="secondary"
               htmlType="button"

@@ -754,13 +754,18 @@ row's, so the dialog asks for:
 "Members of the collection, each through their own linked account."), whether Loom
 stores a copy of each resource, the server's sentence on what the mode reads and keeps,
 how many resources are selected and the time the preview holds until. **Add source**
-registers the previewed source, and the Sources list is read again. A change to any
-field discards the preview, and so does its expiry or a `stale` answer: "The preview no
-longer holds: preview again." `name_taken` reads "A source already has this name: choose
-another." When the registration's answer is lost, the dialog says the source may have
-been added and the Sources list is read again, which shows whether it was. A deployment
-that keeps no worker copies answers `unavailable` for the two copying modes. A server
-that does not serve the preview closes the dialog and offers **Add a source** no more.
+registers the previewed source, and the Sources list is read again. It stays off for a
+preview that does not say who reads the source or whether a copy is kept, or that says
+either in a word the dashboard has no sentence for. A change to any field discards the
+preview, and so does its expiry or a `stale` answer: "The preview no longer holds:
+preview again." `name_taken` reads "A source already has this name: choose another."
+`overloaded` is repeated by the person, never by the dialog: it reads "The source worker
+is busy: try again." at the preview and "Loom was busy and changed nothing: try again."
+at the registration, which keeps the preview. When the registration's answer is lost,
+the dialog says the source may have been added and the Sources list is read again, which
+shows whether it was. A deployment that keeps no worker copies answers `unavailable` for
+the two copying modes. A server that does not serve the preview closes the dialog and
+offers **Add a source** no more.
 
 From a terminal, the preview and the registration are two commands that take the same
 fields ([command line](../architecture/mcp-source-worker-boundary.md#command-line)):

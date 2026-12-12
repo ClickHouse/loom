@@ -35,7 +35,7 @@ import { WorkerResourcePicker } from "./WorkerResourcePicker";
 
 // The most resources the server takes in one selection. The checks made here (this bound, a
 // repeated id, an empty list) only save a round trip the server would refuse.
-export const MAX_RESOURCES = 240;
+const MAX_RESOURCES = 240;
 
 const CHECKING = "Checking access to each resource. This can take a few minutes for a large selection.";
 const UNREADABLE = "The selection could not be read. Try again.";
@@ -157,7 +157,23 @@ function refusalLines(status: string): string[] {
   return status === "denied" ? [workerStatusWords(status), SELECTION_ONLY] : [workerStatusWords(status)];
 }
 
-const expired = (shown: Shown) => shown.expiresAt !== null && Date.now() >= shown.expiresAt * 1000;
+/** Whether the clock passed `expiresAt`, Unix seconds; null never expires. */
+export const expired = (expiresAt: number | null) => expiresAt !== null && Date.now() >= expiresAt * 1000;
+
+/** Checks each second whether the clock passed `expiresAt` and calls `onExpire` when it
+ *  has: the dialog that holds the preview discards it there. A save checks `expired`
+ *  itself, for a click that lands before the timer ran. */
+export function usePreviewExpiry(expiresAt: number | null, onExpire: () => void): void {
+  const expire = useRef(onExpire);
+  expire.current = onExpire;
+  useEffect(() => {
+    if (expiresAt === null) return;
+    const timer = setInterval(() => {
+      if (expired(expiresAt)) expire.current();
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [expiresAt]);
+}
 
 /**
  * A worker source's selection as one list of ids, shown twice: as lines to type in, and as
@@ -281,13 +297,7 @@ export function WorkerSourceEditDialog({
     setShown(null);
     setRefused([workerStatusWords("stale")]);
   };
-  useEffect(() => {
-    if (!shown || shown.expiresAt === null) return;
-    const timer = setInterval(() => {
-      if (expired(shown)) expire();
-    }, 1000);
-    return () => clearInterval(timer);
-  }, [shown]);
+  usePreviewExpiry(shown?.expiresAt ?? null, expire);
 
   const held = read.kind === "ready" ? read.held : null;
   const problem = held ? resourceProblem(ids) : "";
@@ -334,7 +344,7 @@ export function WorkerSourceEditDialog({
 
   const save = async () => {
     if (!shown || phase !== "idle") return;
-    if (expired(shown)) {
+    if (expired(shown.expiresAt)) {
       expire();
       return;
     }

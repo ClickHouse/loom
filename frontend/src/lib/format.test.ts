@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   _formatterCacheSize,
   absoluteTime,
+  clockTime,
   dayLabel,
   daysLeftToRestore,
   formatBytesShort,
@@ -88,6 +89,17 @@ describe("date formatters are built once", () => {
       dayLabel("2025-01-03T10:00:00Z");
       relativeTime("2019-06-01T00:00:00Z");
     }
+    expect(_formatterCacheSize()).toBe(n);
+  });
+
+  // Fails when a time given in seconds is read as milliseconds, or when each render of a
+  // held preview builds a formatter.
+  it("clockTime reads Unix seconds and reuses its formatter", () => {
+    const at = 1_790_000_000;
+    const clock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+    expect(clockTime(at)).toBe(clock.format(at * 1000));
+    const n = _formatterCacheSize();
+    for (let i = 1; i < 50; i++) expect(clockTime(at + i * 60)).toBe(clock.format((at + i * 60) * 1000));
     expect(_formatterCacheSize()).toBe(n);
   });
 });

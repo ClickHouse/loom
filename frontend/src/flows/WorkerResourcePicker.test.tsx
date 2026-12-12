@@ -35,6 +35,8 @@ const SENT = {
 const TIDES = { id: "doc:4f2a", title: "Tide tables" };
 const ROTA = { id: "doc:91c0", title: "Lamp room rota" };
 const UNTITLED = { id: "doc:77aa", title: "" };
+// The source worker answers a resource that has no title with its id as the title.
+const ID_TITLED = { id: "doc:88bb", title: "doc:88bb" };
 
 type Answer = (body: Record<string, unknown>, signal?: AbortSignal) => unknown;
 
@@ -111,12 +113,15 @@ describe("WorkerResourcePicker", () => {
     expect(await screen.findByText("Loading resources")).toBeInTheDocument();
     expect(box()).not.toBeDisabled();
     expect(typed()).not.toBeDisabled();
-    await act(async () => answer(page([TIDES, ROTA, UNTITLED])));
+    await act(async () => answer(page([TIDES, ROTA, UNTITLED, ID_TITLED])));
     expect(await tick("Tide tables")).toBeChecked();
     expect(await tick("Lamp room rota")).not.toBeChecked();
-    // The id sits under its title, and a resource without a title is named by its id.
+    // The id sits under its title, and a resource without a title is named by its id, once.
     expect(await tick("Tide tables")).toHaveAccessibleDescription("doc:4f2a");
     expect(await tick("doc:77aa")).not.toBeChecked();
+    expect(await tick("doc:77aa")).not.toHaveAccessibleDescription();
+    expect(await tick("doc:88bb")).not.toHaveAccessibleDescription();
+    expect(screen.getAllByText("doc:88bb")).toHaveLength(1);
     expect(screen.queryByText("Loading resources")).toBeNull();
     expect(await axeViolations(document.body)).toEqual([]);
   });
@@ -328,12 +333,19 @@ describe("WorkerResourcePicker", () => {
     mount();
     pick();
     await tick("Tide tables");
-    fireEvent.click(screen.getByRole("button", { name: "Show more" }));
+    const more = screen.getByRole("button", { name: "Show more" });
+    more.focus();
+    fireEvent.click(more);
     expect(await screen.findByText("The source worker is busy: try again.")).toBeInTheDocument();
-    expect(await tick("Tide tables")).toBeInTheDocument();
+    // The button the refusal removed held the focus: the last row shown takes it.
+    expect(await tick("Tide tables")).toHaveFocus();
     second.mockImplementation(() => page([ROTA]));
-    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    const again = screen.getByRole("button", { name: "Try again" });
+    again.focus();
+    fireEvent.click(again);
     expect(await tick("Lamp room rota")).toBeInTheDocument();
+    // Try again leaves with the answer it repeats: the search box holds the focus.
+    expect(box()).toHaveFocus();
     expect(sent().map((body) => (body as { cursor?: string }).cursor)).toEqual([undefined, "c-2", "c-2"]);
     // A refusal that is not the worker being busy ends the listing: no row stays under it.
     second.mockImplementation(() => ({ status: "denied", items: [] }));

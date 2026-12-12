@@ -24,12 +24,13 @@ import { toast } from "../components/Toast";
 import { ChoiceGroup, fieldError, Loading, MetaList, MetaRow } from "../components/ui";
 import { humanizeError } from "../lib/errorWords";
 import { writeWarning } from "../lib/errors";
+import { clockTime } from "../lib/format";
 import { useMounted } from "../lib/hooks";
 import { normalisedName, sourceNameProblem } from "../lib/knowledgeSources";
 import { isOpAbsent } from "../lib/opAbsent";
-import { workerStatusWords } from "../lib/workerStatusWords";
+import { workerAccountStatusWords, workerCapabilityStatusWords, workerStatusWords } from "../lib/workerStatusWords";
 import { DialogFrame, ErrorNote } from "./TaskDialogFrame";
-import { resourceProblem, WorkerResourceField } from "./WorkerSourceEdit";
+import { expired, resourceProblem, usePreviewExpiry, WorkerResourceField } from "./WorkerSourceEdit";
 
 type Mode = WorkerSourceSetupBody["mode"];
 
@@ -66,6 +67,9 @@ interface Shown {
   evidence: string;
   /** Unix seconds after which the server refuses the proof; null when it named none. */
   expiresAt: number | null;
+  /** The answer says who reads and whether a copy is kept, in words this dashboard has:
+   *  Add source waits for both. */
+  stated: boolean;
   reads: string;
   copy: string;
   disclosure: string;
@@ -77,37 +81,35 @@ interface Shown {
 function shownOf(setup: WorkerSourceSetupBody, out: WorkerSourcePreview): Shown | null {
   const { fingerprint, evidence } = out;
   if (out.status !== "ok" || !fingerprint || !evidence) return null;
+  const reads = READERS.get(out.reader_policy ?? "");
   return {
     setup,
     fingerprint,
     evidence,
     expiresAt: typeof out.expires_at === "number" ? out.expires_at : null,
-    reads: READERS.get(out.reader_policy ?? "") ?? "This server states a rule this dashboard does not know.",
+    stated: reads !== undefined && typeof out.stores_copy === "boolean",
+    reads: reads ?? "This server states a rule this dashboard does not know.",
     copy:
       out.stores_copy === true
         ? "Loom stores a copy of each resource."
         : out.stores_copy === false
           ? "None: Loom keeps no copy."
-          : "",
+          : "This server does not say whether a copy is kept.",
     disclosure: out.disclosure ?? "",
     selected: typeof out.selected === "number" ? out.selected : null,
   };
 }
 
-/** The sentence for an answer that previewed or registered nothing; a word this dashboard
- *  does not know is shown as sent. */
-function refusalWords(status: string): string {
+/** The sentence for an answer that previewed nothing or, with `saved`, registered nothing;
+ *  a word this dashboard does not know is shown as sent. */
+function refusalWords(status: string, saved = false): string {
   if (status === "name_taken") return NAME_TAKEN;
   // An `ok` without its proof is no preview either.
   if (status === "stale" || status === "ok") return NO_LONGER_HOLDS;
+  // Only the person repeats either call: a busy worker at the preview, a busy Loom at the save.
+  if (status === "overloaded") return saved ? workerAccountStatusWords(status) : workerCapabilityStatusWords(status);
   return workerStatusWords(status);
 }
-
-const expired = (shown: Shown) => shown.expiresAt !== null && Date.now() >= shown.expiresAt * 1000;
-
-/** A Unix time as the hour and minute of the person's own clock. */
-const clockTime = (seconds: number) =>
-  new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(seconds * 1000);
 
 export function WorkerSourceAddDialog({
   open,
@@ -159,13 +161,7 @@ export function WorkerSourceAddDialog({
     setShown(null);
     setRefused(NO_LONGER_HOLDS);
   };
-  useEffect(() => {
-    if (!shown || shown.expiresAt === null) return;
-    const timer = setInterval(() => {
-      if (expired(shown)) expire();
-    }, 1000);
-    return () => clearInterval(timer);
-  }, [shown]);
+  usePreviewExpiry(shown?.expiresAt ?? null, expire);
 
   const refreshed = mode === "selected_refresh";
   const teamOffered = mode === "live" && approvedTeamAccess;
@@ -233,8 +229,8 @@ export function WorkerSourceAddDialog({
   };
 
   const save = async () => {
-    if (!shown || phase !== "idle") return;
-    if (expired(shown)) {
+    if (!shown?.stated || phase !== "idle") return;
+    if (expired(shown.expiresAt)) {
       expire();
       return;
     }
@@ -246,7 +242,7 @@ export function WorkerSourceAddDialog({
       if (out.status !== "ok") {
         // The server no longer honours the preview: it is not sent again.
         if (out.status === "stale") setShown(null);
-        setRefused(refusalWords(out.status));
+        setRefused(refusalWords(out.status, true));
         return;
       }
       toast(`Source ${out.name || shown.setup.name} added.`, "ok");
@@ -303,7 +299,7 @@ export function WorkerSourceAddDialog({
             type="primary"
             htmlType="button"
             loading={phase === "saving"}
-            disabled={!shown || busy}
+            disabled={!shown?.stated || busy}
             onClick={() => void save()}
           >
             Add source
@@ -366,7 +362,7 @@ export function WorkerSourceAddDialog({
         {shown && (
           <MetaList>
             <MetaRow label="Who reads">{shown.reads}</MetaRow>
-            {shown.copy && <MetaRow label="Copies">{shown.copy}</MetaRow>}
+            <MetaRow label="Copies">{shown.copy}</MetaRow>
             {shown.disclosure && <MetaRow label="What it reads">{shown.disclosure}</MetaRow>}
             {shown.selected !== null && <MetaRow label="Resources">{shown.selected} selected</MetaRow>}
             {shown.expiresAt !== null && <MetaRow label="Preview holds until">{clockTime(shown.expiresAt)}</MetaRow>}
