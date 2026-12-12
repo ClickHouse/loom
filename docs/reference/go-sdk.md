@@ -5,7 +5,7 @@ description: Connect a Go service to self-hosted Loom to save, retrieve, search,
 
 # Go SDK for AI agent memory
 
-The Go SDK stores and retrieves agent memory from a running Loom server over HTTP. Use it to persist facts and decisions from a Go service and recall them in another session. It needs Go 1.22 or later and uses `github.com/google/uuid` to generate request IDs and idempotency keys.
+The Go SDK stores and retrieves agent memory from a running Loom server over HTTP. Use it to persist facts and decisions from a Go service and recall them in another session. It needs Go 1.26 or later and uses `github.com/google/uuid` to generate request IDs and idempotency keys.
 
 This page describes the SDK in this source checkout. The module selected by `go get` can have fewer methods and retry options.
 
@@ -77,16 +77,36 @@ func main() {
 
 Set `LOOM_BASE_URL` to the server URL and load the bearer token into `LOOM_API_KEY` from your secret store. Set `Org`, `Namespace`, and `Agent` for your application in `loom.Config`. Access comes from the token's [grants](../guides/tokens-and-grants.md). Use a writer grant on that namespace for the example's `Set` call.
 
-| `loom.Config` field         | When empty                                                                        |
-| --------------------------- | --------------------------------------------------------------------------------- |
-| `BaseURL`                   | Reads `LOOM_BASE_URL`, then uses `http://localhost:7777`.                         |
-| `APIKey`                    | Reads `LOOM_API_KEY`. With both empty, the request has no `Authorization` header. |
-| `Org`, `Namespace`, `Agent` | The request omits the empty fields and Loom applies its defaults.                 |
-| `HTTPClient`                | Uses a copy of `http.DefaultClient`.                                              |
-| `Retry`                     | Uses `loom.DefaultRetryPolicy()`.                                                 |
-| `DisablePacing`             | Proactive pacing and automatic HTTP 429 waiting are enabled.                      |
+| `loom.Config` field         | When empty                                                                                                                            |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `BaseURL`                   | Reads `LOOM_BASE_URL`, then uses `http://localhost:7777`.                                                                             |
+| `APIKey`                    | Reads `LOOM_API_KEY`. With both empty, selects a matching stored session, otherwise sends no `Authorization` header.                  |
+| `Profile`                   | Reads `LOOM_PROFILE`, then selects `default`. An explicit profile requires a stored session and takes precedence over `LOOM_API_KEY`. |
+| `Org`, `Namespace`, `Agent` | The request omits the empty fields and Loom applies its defaults.                                                                     |
+| `HTTPClient`                | Uses a copy of `http.DefaultClient`.                                                                                                  |
+| `Retry`                     | Uses `loom.DefaultRetryPolicy()`.                                                                                                     |
+| `DisablePacing`             | Proactive pacing and automatic HTTP 429 waiting are enabled.                                                                          |
 
 The SDK returns a redirect as `*loom.Error` when the HTTP client has no custom `CheckRedirect` policy. Use the server's final URL for a request carrying a token or memory body.
+
+## Use a CLI session
+
+Run `loom login` for the server, then select its profile:
+
+```go
+client := loom.New(loom.Config{Profile: "work"})
+memory, err := client.Get(ctx, "release_window")
+```
+
+The SDK reads `~/.loom/credentials`. An explicit `Profile` uses the saved server and rejects a conflicting `APIKey` or `BaseURL`. Without an explicit profile, `APIKey` or `LOOM_API_KEY` takes precedence; otherwise the profile from `LOOM_PROFILE` or `default` is selected only when its server matches the effective `BaseURL`. Matching compares origin and base path, ignoring query strings and trailing slashes. Stored sessions send requests without the server URL's query string.
+
+A missing or mismatched implicit profile leaves the client anonymous. An unavailable home directory also permits anonymous or explicit-key requests, but an explicit profile fails. Malformed credentials fail rather than silently selecting another identity. The SDK never reads `~/.loom/token`; to use that legacy token, load it yourself and pass it as `APIKey`.
+
+Sessions refresh when their access token has less than 60 seconds remaining or a request receives HTTP 401. JSON calls, uploads, downloads, and clients returned by `WithRun` use the same credential handling. Concurrent refreshes take the credentials-file lock and reread the selected profile. Credential replacements preserve other profiles, unknown fields, and restrictive file permissions.
+
+Before sending a refresh, the SDK clears the stored refresh token. A valid response replaces both tokens. A connection failure proven to occur before sending, a marked HTTP 503 session response with `temporarily_unavailable`, or a previous build's refusal restores the old refresh token. Once a session has received `Loom-Sessions`, a later HTTP 4xx refresh response without that header identifies a previous build and permits retry. A lost, incomplete, invalid, or ambiguous response leaves the profile requiring `loom login`; later calls cannot reuse the old refresh token or access token. This protects against process exit after sending; file replacement does not guarantee durability across a host power failure. A marked `invalid_grant` removes only the selected profile.
+
+Caller cancellation returns promptly. An exchange already started continues with a bounded deadline so it can save rotated credentials. A request retried after HTTP 401 retains its caller-supplied request ID.
 
 ## Handle errors and deadlines
 

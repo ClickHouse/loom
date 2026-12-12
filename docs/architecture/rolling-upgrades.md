@@ -4217,7 +4217,16 @@ full stop covers it.
      `tests/unit/test_code_tombstone_file.py` the delete step; the mixed-version gate does
      not check this rule.
 
-215. **A chunk's postings** (`loom.chunk_terms`, its view `loom.chunk_terms_mv` and
+215. **Coverage text languages** (no migration): N publishes the namespace's text rows per
+     extension as `cov.text_exts` in the shared `coverage` state row. N-1 accepts N's row
+     and ignores the key. N treats a row without `text_exts`, which N-1 publishes, as
+     stale and computes it again once per counts fingerprint, so while both builds serve
+     a namespace the row can be computed again after each N-1 publication. On the wire,
+     `tier` and `text_languages` are added output fields that N-1 clients drop.
+     `tests/unit/test_code_status_ops.py` checks the recompute, and the mixed-version gate
+     does not check this rule.
+
+216. **A chunk's postings** (`loom.chunk_terms`, its view `loom.chunk_terms_mv` and
      `loom.chunk_supersessions.version_id`, migration `203_chunk_terms.sql`): once the
      migration ran, the view writes the postings of every chunk either build inserts.
      N sends `deduplicate_blocks_in_dependent_materialized_views = 1` with a chunk

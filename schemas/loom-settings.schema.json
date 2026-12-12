@@ -3651,7 +3651,7 @@
           "default": 500,
           "minimum": 1,
           "type": "integer",
-          "description": "Namespaces one pass groups, at most: the ones never built first, then the ones whose latest build is oldest, so when more than this qualify, each still gets a turn. Each is rebuilt once every ceil(qualifying / this) passes: keep that many intervals and pass deadlines, plus one of each (a restart can add an interval), within a build's 7-day life (a pass's `waiting` counts the ones it left for later)."
+          "description": "Namespaces one pass groups, at most. The ones that qualify (at least knowledge_gaps_min_askers distinct askers in the window, or a live gap) come first, in the order of their last turn, so when more than this qualify, each still gets a turn. Each is rebuilt once every ceil(qualifying / this) passes: keep that many intervals and pass deadlines, plus one of each (a restart can add an interval), within a build's 7-day life (a pass's `waiting` counts the ones it left for later)."
         },
         "knowledge_gaps_max_pass_seconds": {
           "default": 3600,

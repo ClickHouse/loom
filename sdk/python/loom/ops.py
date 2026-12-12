@@ -7840,6 +7840,7 @@ class CodeCoverageOutput(TypedDict, total=False):
     namespace: Required[str]
     as_of_commit: NotRequired[str]
     languages: Required[list["CodeLanguageCoverage"]]
+    text_languages: NotRequired[list["CodeTextLanguage"]]
     tiers: Required[list["CodeTierCoverage"]]
     gaps: NotRequired[Optional["CodeCoverageGaps"]]
     pr_history_from: NotRequired[str]
@@ -7853,6 +7854,7 @@ class CodeCoverageOutput(TypedDict, total=False):
 
 class CodeLanguageCoverage(TypedDict, total=False):
     lang: Required[str]
+    tier: NotRequired[str]
     files: NotRequired[int]
     files_errored: NotRequired[int]
     files_first_at: NotRequired[str]
@@ -7865,6 +7867,16 @@ class CodeLanguageCoverage(TypedDict, total=False):
     symbols_treesitter_last_at: NotRequired[str]
     symbols_scip: NotRequired[int]
     symbols_scip_last_at: NotRequired[str]
+
+
+class CodeTextLanguage(TypedDict, total=False):
+    "A source language whose files the index holds as `lang='text'` line windows,"
+
+    name: Required[str]
+    extensions: Required[list[str]]
+    files: NotRequired[int]
+    tier: NotRequired[str]
+    next_step: NotRequired[str]
 
 
 class CodeTierCoverage(TypedDict, total=False):

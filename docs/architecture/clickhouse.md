@@ -801,14 +801,16 @@ that is a bare distance call. `ORDER BY 1 - cosineDistance(…) DESC`, a second 
 `LIMIT n BY`, a window function or a `JOIN` fall back to a full scan silently. Vector
 queries order by a bare distance alias and compute similarity in Python. The chunk leg
 reads candidates with no `FINAL` or `JOIN`, then looks them up by primary key under
-`FINAL`. ClickHouse copies the vector literal for every `{q:Array(Float32)}` placeholder,
-so the fact leg binds it once, as `query_vector` in its `value_distance` column.
-`distance` and the key distance read those aliases. On 21k rows of 3,072-dim vectors in
-one part, one placeholder cost 44.9 ms of CPU and two cost 48.4 ms.
-`tests/unit/test_vector_search_query_shape.py` guards the shape. A `knowledge.search`
-ordered by date (`order: "recent"`) therefore runs no vector leg: its one statement sorts
-the lexical matches by `dated_at` with `LIMIT 1 BY` the document version, over the two
-lower-case text columns, the chunk keys and `dated_at`.
+`FINAL`. `tests/unit/test_vector_search_query_shape.py` guards the shape. A
+`knowledge.search` ordered by date (`order: "recent"`) therefore runs no vector leg: its
+one statement sorts the lexical matches by `dated_at` with `LIMIT 1 BY` the document
+version, over the two lower-case text columns, the chunk keys and `dated_at`. ClickHouse
+copies the vector literal for every `{q:Array(Float32)}` placeholder, so the fact leg
+binds it once, as `query_vector` in its `value_distance` column. `distance` and the key
+distance read those aliases. On 21k rows of 3,072-dim vectors in one part, one
+placeholder cost 44.9 ms of CPU and two cost 48.4 ms.
+`test_the_fact_statement_names_the_query_vector_once` in
+`tests/unit/test_memory_search_service.py` guards the one placeholder.
 
 ### Where there is a vector index, and why not elsewhere
 

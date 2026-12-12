@@ -359,6 +359,17 @@ the extractor stamp:
 6. Expected-output fixtures, one unembedded chunk per file (`lang_reference`).
 7. Any other text, chunked without symbols (`lang_text`).
 
+`code.coverage` reports each language at a `tier`: `compiler` once compiler-tier symbols
+are present, `fast` for a language `ingest_parse.fast_tier_langs()` returns
+(`FAST_TIER_LANGS`, the `_PARSERS` languages, plus SQL while statement records are on), and
+`text_search_only` otherwise. `config` stays `text_search_only` while host islands are on:
+they give symbols only to the host files among the config files, and its row counts them.
+`text_languages` names the source languages step 7 reads as text, by extension
+(`lang_text.TEXT_SOURCE_LANGUAGES`), from a `text_exts` count published with the coverage
+row. Text rows of an extension in `lang_text.LANE_EXTENSIONS` whose lane this build parses
+predate the lane; they are listed as "(not re-read yet)" until
+`loom code backfill --languages` re-reads them.
+
 The parser comes from `ingest_parse._PARSERS`. A failure of that parse, including a missing
 grammar or a tree-sitter parse past `code_parse_timeout_s` or `code_parse_memory_mb`
 (`bounded_parse`, one parse at a time), degrades to a chunk-only file with
@@ -1149,8 +1160,8 @@ up reach for a changed class or module-level chunk (see Cost).
 - **These files keep the table's order.** SQL, a config file (YAML, JSON, TOML, XML,
   INI), a document (Markdown, reStructuredText, MDX, HTML), a style sheet, a Prisma
   schema, a FlatBuffers schema, an Angular component template, a file of Terraform
-  values (`.tfvars`), a file with no extension, and a language with no parser (Kotlin,
-  Swift, C#, PHP). A unit of such a file has no function of its own file to
+  values (`.tfvars`), a file with no extension, and a language with no parser (Scala,
+  Dart, Elixir, Zig). A unit of such a file has no function of its own file to
   follow, so it stays where the table scores it, among the functions. A namespace
   whose main language has no parser is therefore ranked as for a shorter question. A
   CMake file is among them as a config file, although its functions and macros are
