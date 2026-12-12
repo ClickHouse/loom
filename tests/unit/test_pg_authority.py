@@ -2559,6 +2559,74 @@ async def test_a_parked_page_keeps_each_hits_chunk_and_version(
     assert "row_version" not in back.model_dump() and back.version == 0
 
 
+@pytest.mark.parametrize("held_when_parked", [True, False])
+@pytest.mark.asyncio
+async def test_a_later_page_drops_a_hit_whose_document_hash_is_not_its_heads(
+    monkeypatch: pytest.MonkeyPatch, held_when_parked: bool
+) -> None:
+    """A parked hit keeps the content hash of its document's row, and a later page serves
+    it only while the head that page reads holds that hash. The document of a commit the
+    authority lost is dropped and counted, whether its key's head is an older revision
+    or holds another body under the document's version, and whether the page was parked
+    while the authority held the commit or from rows the first page did not check after
+    the loss. The journal alone passes all of them: it holds a revision at or below each
+    document's version."""
+    from server.core import pg
+    from server.memory.app.search import guidance
+    from server.memory.app.search.output import _parked_slice
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    head, lost = "a" * 64, "b" * 64
+    # Per key: its document's version and hash, and its head's version after the loss.
+    docs = {"held": (9, head, 9), "older": (9, lost, 5), "reused": (9, lost, 9)}
+
+    async def _live(org: str, ids: list[Any]) -> set[Any]:
+        return {i for i in ids if i[7] in ("", head)}
+
+    async def _chunks(org: str, ids: list[Any]) -> dict[Any, Any]:
+        return {}
+
+    def _heads(*, after_the_loss: bool) -> Any:
+        async def read(keys: list[tuple[str, ...]]) -> dict[tuple[str, ...], dict[str, Any]]:
+            held = {k: docs[k[-1]] for k in keys}
+            return {
+                k: {
+                    "version": at if after_the_loss else version,
+                    "content_sha256": head if after_the_loss else sha,
+                    "status": "active",
+                }
+                for k, (version, sha, at) in held.items()
+            }
+
+        return read
+
+    async def _unknown(org: str, rows: list[Any]) -> list[str]:
+        return ["unknown"] * len(rows)
+
+    monkeypatch.setattr(pg_memory, "live_versions", _live)
+    monkeypatch.setattr(pg_memory, "chunk_heads", _chunks)
+    monkeypatch.setattr(guidance, "guidance_code_states", _unknown)
+    monkeypatch.setattr(guidance, "guidance_source_states", _unknown)
+    hits = []
+    for key, (version, sha, _) in docs.items():
+        hit = _hit(key, version=version)
+        hit._row_content_sha256 = sha
+        hits.append(hit)
+    # The tail as a search parks it: after the head read that records what it served.
+    monkeypatch.setattr(guidance, "guidance_heads", _heads(after_the_loss=not held_when_parked))
+    tail = await guidance.attach_search_guidance(_page_input(3), hits, snapshot_only=True)
+    payload = _parked_page(tail)
+    parked = {row["memory_key"]: row["guidance_content_sha256"] for row in payload["hits"]}
+    # A head that holds another body under the document's version refuses it at parking.
+    lost_keys = ["older", "reused"] if held_when_parked else ["older"]
+    assert parked == {"held": head} | dict.fromkeys(lost_keys, lost)
+
+    monkeypatch.setattr(guidance, "guidance_heads", _heads(after_the_loss=True))
+    served, nxt, dropped = await _parked_slice(_page_input(3), payload, 0, {"n"})
+    assert [h.memory_key for h in served] == ["held"]
+    assert (nxt, dropped) == (-1, len(lost_keys))
+
+
 @pytest.mark.asyncio
 async def test_a_tier_row_the_authority_no_longer_serves_is_left_out_and_counted(
     monkeypatch: pytest.MonkeyPatch,

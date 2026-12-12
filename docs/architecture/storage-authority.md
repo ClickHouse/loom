@@ -882,9 +882,12 @@ ClickHouse retrieves and ranks; Postgres says what is current
   newest at or below the document's version, has the head's content hash. A document
   that carries its row's content hash must also carry the head's, so the document of a
   commit a failover lost is dropped though the journal holds an older revision under its
-  version. A change of tags, confidence or expiry keeps the document; a hit on other
-  content, on a deleted or expired memory, or whose identity the leg did not read is
-  dropped. A hit showing a
+  version. A parked page keeps that hash with each hit, and a later page compares it in
+  the read of the head it makes for each of its hits: a hit whose head holds another
+  hash, or whose head that read does not return, is dropped and counted in
+  `stale_dropped`. A change of tags, confidence or expiry keeps the document; a hit on
+  other content, on a deleted or expired memory, or whose identity the leg did not read
+  is dropped. A hit showing a
   chunk's passage (a chunk made into its row's hit, judged by that row under any type,
   or a row lifting a chunk's excerpt) is served only when a live head of the chunk's
   writer and the parent key, under any session, still cuts its value into that chunk, as

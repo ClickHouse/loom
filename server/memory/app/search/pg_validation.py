@@ -147,7 +147,10 @@ def doc_version(h: Any) -> int:
 def doc_sha256(h: Any) -> str:
     """The content hash of the stored row a hit's text came from, which the head must
     hold; '' where the leg read none, where it is no content hash, and for a hit showing
-    a chunk's passage, which the chunk is judged by."""
+    a chunk's passage, which the chunk is judged by. A hit read back from a parked page
+    has none here: the page keeps it as the hit's guidance digest (`search_pages._parked`)
+    and the page's head read drops a hit whose head holds another
+    (`guidance._head_holds_hit`)."""
     sha = hash_text(h._row_content_sha256)
     return sha if h._row_chunk is None and is_content_hash(sha) else ""
 

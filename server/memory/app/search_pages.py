@@ -96,7 +96,9 @@ def _parked(hit: Any) -> dict[str, Any]:
     if getattr(hit, "_row_version", 0):
         out["row_version"] = int(hit._row_version)
     # The head read may have timed out, so the digest the search row served stands in: a
-    # continuation tells a body replaced at the same revision from the one served.
+    # continuation tells a body replaced at the same revision from the one served. Under
+    # the Postgres authority it is the hash `pg_validation.doc_sha256` sends for the first
+    # page, so a later page's head read drops the document of a commit the authority lost.
     served = hit._guidance_content_sha256
     if not served and hit._row_chunk is None and not hit._chunk_typed:
         served = hit._row_content_sha256

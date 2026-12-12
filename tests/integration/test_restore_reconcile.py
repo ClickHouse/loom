@@ -549,6 +549,73 @@ async def test_a_point_read_a_search_a_listing_a_history_and_an_inspection_retur
     await served()
 
 
+async def _page(o: _Org, search: dict[str, Any], handle: str) -> dict[str, Any]:
+    """The page of `search` that `handle` names, read once the insert that parked it
+    has landed."""
+
+    async def read() -> dict[str, Any] | None:
+        page = await o.call("memory.search", {**search, "page": handle})
+        return None if page.get("abstain_code") == "page_expired" else page
+
+    return await eventually(read, description=f"the page {handle} to be readable")
+
+
+async def test_a_later_page_of_a_search_serves_no_document_of_a_rewrite_the_authority_lost(
+    control_plane_url: str, mint_test_token: Any, stores: Any, ch_client: Any
+) -> None:
+    """A later page of `memory.search` drops ClickHouse's document of a rewrite the
+    authority lost and counts it, as the first page does: a page parked while the
+    authority held the rewrite and read after the failover, and, before the reconcile
+    and after it, a page parked after the failover from the ranked rows the first page
+    did not check."""
+    from server.cli import restore as cli_restore
+
+    loss = await _revisions_to_lose(control_plane_url, mint_test_token, ch_client)
+    o = loss.o
+    scope = {"namespace": o.ns, "agent": "*", "top_k": 1, "include_proposed": True}
+    # The lost proposal's own text ranks it first, so the rewrite is the page's tail.
+    early = {**scope, "query": f"the harbour office closes at four {loss.nonce}"}
+    first = await o.call("memory.search", {**early, "paging": True})
+    assert [h["memory_key"] for h in first["results"]] == [loss.gone], first
+    # The control, while the authority holds the rewrite: the later page serves it.
+    held = await _page(o, early, first["next_page"])
+    assert [h["memory_key"] for h in held["results"]] == [loss.kept], held
+    assert loss.named_in(held["results"]), held
+
+    await loss.lose()
+    after = await _page(o, early, first["next_page"])
+    assert (after["results"], after["stale_dropped"]) == ([], 1), after
+
+    # Two memories written after the failover hold the query's text, so they are the two
+    # rows a first page of one hit checks. The deep pool of five rows holds both lost
+    # documents behind them, unchecked.
+    late = {**scope, "query": "the tide table of the harbour office", "retrieval_budget": "deep"}
+    notes = {f"drill/note-{i}": f"{late['query']}, sheet {i}" for i in (1, 2)}
+    for key, value in notes.items():
+        await o.set("-", key, value)
+    await _settled(o.org)
+
+    async def walked() -> None:
+        page = await o.call("memory.search", {**late, "paging": True})
+        assert (len(page["results"]), page["stale_dropped"]) == (1, 0), page
+        served = [h["memory_key"] for h in page["results"]]
+        dropped = 0
+        while page["next_page"]:
+            page = await _page(o, late, page["next_page"])
+            assert not loss.named_in(page["results"]), page
+            served += [h["memory_key"] for h in page["results"]]
+            dropped += page["stale_dropped"]
+        # The lost key has no head, so no page holds its hit; the rewrite's is dropped.
+        assert (sorted(served), dropped) == (sorted(notes), 1), (served, dropped)
+
+    await walked()
+    rc = await cli_restore.reconcile(
+        "postgres", loss.point, apply=True, live=True, ch=stores, steps=[]
+    )
+    assert rc == 0, f"orgs that hold source worker history: {worker_history_orgs(ch_client)}"
+    await walked()
+
+
 async def test_the_ledger_copy_fills_in_what_postgres_missed_and_keeps_what_it_ended(
     stores: Any,
 ) -> None:
