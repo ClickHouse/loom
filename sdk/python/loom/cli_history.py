@@ -1180,7 +1180,8 @@ def render_version(row: Mapping[str, Any]) -> str:
             _line(row.get("actor") or "-"),
             _line(status),
             period,
-            *([f"reason: {_line(reason)}"] if reason else []),
+            # Named: a delete of a rejected key copies the reason onto its own line.
+            *([f"rejection reason: {_line(reason)}"] if reason else []),
         )
     )
 

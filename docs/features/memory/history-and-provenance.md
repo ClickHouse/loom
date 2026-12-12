@@ -153,12 +153,16 @@ is the row's first write and repeats on every version. `agent="*"` spans every w
 the key.
 
 A version whose `status` is `rejected` carries `rejection_reason`: the reason
-`memory.reject` was called with, or the one a reviewer gave when rejecting a proposal.
-Whoever can read the key's history can read it. It is null on a version that is not
-rejected and on one rejected with no reason. The reason is the reviewer's own text and
-can quote the value, and `memory.redact` rewrites the value and leaves the stored
-reason, so the history returns the reason only where it returns the version's text: a
-redacted or anonymized version and one with `withheld: "refused"` carry null.
+`memory.reject` was called with, or the one stored for a rejected proposal, which is
+the reason `memory.proposal_decide` was given, `proposal rejected` when it was given
+none, or `owner policy:` and the policy for a proposal the namespace's
+`proposal_policy` rejected. Whoever can read the key's history can read it. It is null
+on a version that is not rejected, on one `memory.reject` rejected with no reason, and
+on one that `memory.update_by_id` or `memory.update` gave another value: the reason is
+about the value it rejected. A caller's reason can quote that value, and `memory.redact`
+rewrites the value and leaves the stored reason, so the history returns the reason only
+where it returns the version's text: a redacted or anonymized version and one with
+`withheld: "refused"` carry null.
 
 ```python
 from loom import Agent
@@ -191,11 +195,11 @@ the newest revisions; the Python client raises on that answer.
 ```
 
 `loom history versions <key> --namespace <ns>` prints one line a revision with the
-period it stood for and, for a rejected revision, `reason:` and the reason on the same
-line; `--json` prints the answer with `rejection_reason`. `--diff A B` reads the two
-versions and prints who wrote each and a unified diff of their texts, or says which side
-is redacted or withheld. In the dashboard, a memory's **History** shows the reason
-under a rejected version. Tick **Compare** on two versions there: each is read
+period it stood for and, for a rejected revision, `rejection reason:` and the reason on
+the same line; `--json` prints the answer with `rejection_reason`. `--diff A B` reads
+the two versions and prints who wrote each and a unified diff of their texts, or says
+which side is redacted or withheld. In the dashboard, a memory's **History** shows the
+reason under a rejected version. Tick **Compare** on two versions there: each is read
 by its version, and the drawer shows who wrote each, when, its source and the period it
 stood for, then the difference of the two texts, or why a side has none.
 

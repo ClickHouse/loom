@@ -1081,7 +1081,7 @@ export interface MemoryHistoryEntry {
   pinned?: boolean;
   // State a version can change with the value unchanged.
   status?: string;
-  /** Why a rejected version was rejected; null where none was given or its text is not served. */
+  /** The stored reason of a rejected version; null where none is stored or its text is not served. */
   rejection_reason?: string | null;
   conflict_with?: string[];
   tags?: string[];
