@@ -2611,6 +2611,7 @@ export interface ContextPackInput {
   mode?: "startup" | "task" | "debug" | "handoff";
   include_knowledge?: boolean;
   include_conversations?: boolean;
+  history_cue?: boolean;
   include_runs?: boolean;
   runs_limit?: number;
   include_chunks?: boolean;
@@ -2874,6 +2875,7 @@ export interface ConversationSearchInput {
   order?: "relevance" | "recent" | null;
   since?: string | null;
   until?: string | null;
+  repo?: string | null;
   mine?: boolean;
   thread_id?: string | null;
   run_id?: string | null;
@@ -2902,6 +2904,7 @@ export interface ConversationSearchOutput {
   hits: ConversationHit[];
   namespaces_skipped?: string[];
   lexical_truncated?: boolean;
+  empty_note?: string;
 }
 
 export interface ConversationSearchSavedMessagesInput {
@@ -6421,6 +6424,7 @@ export interface KnowledgeSourceWorker {
   status?: string | null;
   last_synced_at?: string | null;
   requested_at?: string | null;
+  hinted_at?: string | null;
   resources?: string[] | null;
   source_id?: string | null;
   team_access?: boolean | null;
@@ -7771,6 +7775,8 @@ export interface LearningsReviewOutput {
   promoted_to_knowledge?: boolean;
   knowledge_source_uri?: string;
   decided_at: string; // date-time
+  /** For an accepted `curator_draft` whose source is a problem report: the report's id. Resolve the report with `knowledge.reports.update`, `action` `resolve`, `reso */
+  report_id?: string;
 }
 
 export interface MemoryAgentsListInput {
@@ -8171,6 +8177,7 @@ export interface MemoryAskOutput {
   abstain?: boolean;
   abstain_reason?: string;
   memory_keys?: string[];
+  memory_key_versions?: string[];
   results?: MemorySearchHit[];
   cited_sessions?: string[];
   next?: string;
@@ -13548,6 +13555,7 @@ export interface RunCompleteInput {
   final_response?: string;
   confidence?: number;
   memories_used?: string[];
+  used_versions?: Array<number | string>;
   memories_delivered?: string[] | null;
   recalled_keys?: string[];
   outcome?: "" | "positive" | "negative" | "none";
@@ -13606,6 +13614,7 @@ export interface RunRow {
   grade_ref?: string;
   graded_at?: string;
   memories_used?: string[];
+  used_versions?: string[];
   memories_written?: string[];
   metadata?: Record<string, unknown>;
   budget_usd?: number;
@@ -13693,6 +13702,7 @@ export interface RunRelianceItem {
   state: "returned" | "reported" | "reported_and_served" | "not_recorded";
   revisions?: RunRelianceRevision[];
   last_served_at?: string;
+  reported_version?: string;
   now?: RunRelianceNow | null;
 }
 

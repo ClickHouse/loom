@@ -1356,6 +1356,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "run.grade": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "run.list": (

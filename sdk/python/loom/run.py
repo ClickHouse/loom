@@ -12,8 +12,10 @@ the block's calls with the run (see `RunScope`).
 
 `memories_used` is the credit-assignment signal: each key gets a `used`
 usage event (search-side reinforcement), and on a completed run a positive
-`evidence` event as well. The server derives what the run wrote and
-recalled from the run_id, and its cost from the session.
+`evidence` event as well. `used_versions` names the version of each key the
+run relied on, so `run.reliance` can say that the run was served that
+revision. The server derives what the run wrote and recalled from the
+run_id, and its cost from the session.
 
 Pass the run_id on writes (memory.set, memory.update, observe.record). On a read
 (memory.search, memory.ask) a body run_id filters to the run's own rows;
@@ -45,14 +47,26 @@ def current_run_id() -> str | None:
 
 def credit_answer(result: Mapping[str, Any]) -> None:
     """Inside a run scope, the keys a grounded `memory.ask` answer cited
-    become the run's `memories_used`; an abstention credits nothing."""
+    become the run's `memories_used`, each with the version the answer names
+    for it (`memory_key_versions`); an abstention credits nothing."""
     scope = _ACTIVE_RUN.get()
     if (
         scope is not None
         and not result.get("abstain")
         and result.get("source") in ("synthesized", "precedent", "record")
     ):
-        scope.note_cited(list(result.get("memory_keys") or []))
+        scope.note_cited(list(result.get("memory_keys") or []), result.get("memory_key_versions"))
+
+
+def _version(value: Any) -> int:
+    """`value` as a row version: an integer or its decimal text inside the unsigned
+    64 bits the server takes. 0, which the server reads as unknown, for anything else:
+    the server refuses a close that carries a version it cannot store."""
+    if isinstance(value, str) and value.isascii() and value.isdigit():
+        value = int(value)
+    if isinstance(value, bool) or not isinstance(value, int):
+        return 0
+    return value if 0 < value < 2**64 else 0
 
 
 # The write paths an ambient run stamps its id on. Reads are
@@ -321,8 +335,12 @@ class RunClient:
         metadata: dict[str, Any] | None = None,
         reflection: dict[str, Any] | None = None,
         retain: Literal["", "keep", "demote", "expire"] = "",
+        used_versions: list[int | str] | None = None,
     ) -> dict[str, Any]:
         """Close a run once. `memories_used` = memory_keys you relied on;
+        `used_versions` = the version of each of them, in the same order (as
+        `memory.ask` answers it in `memory_key_versions`; 0 for unknown), sent
+        as decimal text; one entry for each key, or the server refuses the call.
         `recalled_keys` = memory_keys your searches RETURNED (recorded,
         never credited — a served row is not a relied-on row;
         ≤500, the plugin's hooks send the same list).
@@ -357,6 +375,9 @@ class RunClient:
             payload["recalled_keys"] = list(recalled_keys)[:500]
         if memories_delivered is not None:
             payload["memories_delivered"] = list(memories_delivered)
+        if used_versions is not None:
+            # Decimal text: a client that parses JSON numbers as doubles rounds a version.
+            payload["used_versions"] = [str(v) for v in used_versions]
         return await self._agent.transport.post("/v1/run.complete", payload)
 
     async def retract_credit(
@@ -645,7 +666,8 @@ class RunScope:
             run.final_response = "Pinned the runner image."
 
     `run.begin` on entry; on exit `run.complete` with the keys the block's
-    `memory.ask` answers cited (plus anything passed to `used()`), status
+    `memory.ask` answers cited (plus anything passed to `used()`), the version
+    of each where an answer or a hit named one, status
     `completed` (or `run.status` when the block set it), `failed` on an
     exception or `cancelled` on a cancellation (either propagates after the
     ledger row is written), and outcome `positive` when memories were used on
@@ -660,6 +682,9 @@ class RunScope:
         self._begin_kwargs = begin_kwargs
         self.run_id: str = str(begin_kwargs.get("run_id") or "")
         self.used_keys: list[str] = []
+        # The version the run relied on of a used key, where an answer or a hit named
+        # one: the first recorded for the key.
+        self.used_versions: dict[str, int] = {}
         # The keys the client put in front of the model (`delivered()`); None bounds nothing.
         self.delivered_keys: list[str] | None = None
         # The keys a memory.ask answer cited: the model read them, so they count as
@@ -675,11 +700,24 @@ class RunScope:
         self._token: Any = None
         self._t0: float = 0.0
 
-    def used(self, *keys: str) -> None:
-        """Name memories the run relied on (in addition to what recall cited)."""
-        for k in keys:
-            if k and k not in self.used_keys:
-                self.used_keys.append(k)
+    def used(self, *items: str | Mapping[str, Any]) -> None:
+        """Name memories the run relied on (in addition to what recall cited): each a
+        memory key, or a hit (a mapping with `memory_key` and `version`), which also
+        names the version relied on."""
+        for item in items:
+            if isinstance(item, Mapping):
+                self._use(str(item.get("memory_key") or ""), item.get("version"))
+            else:
+                self._use(item, None)
+
+    def _use(self, key: str, version: Any) -> None:
+        if not key:
+            return
+        if key not in self.used_keys:
+            self.used_keys.append(key)
+        named = _version(version)
+        if named:
+            self.used_versions.setdefault(key, named)
 
     def delivered(self, *keys: str) -> None:
         """Name memories the client put in front of the model. Once called, only the
@@ -729,10 +767,19 @@ class RunScope:
             **kwargs,
         )
 
-    def note_cited(self, keys: list[str] | tuple[str, ...]) -> None:
-        new = [str(k) for k in keys if k]
-        self.cited_keys += new
-        self.used(*new)
+    def note_cited(
+        self, keys: list[str] | tuple[str, ...], versions: Sequence[Any] | None = None
+    ) -> None:
+        """The keys an answer cited, with the version it names for each (`versions`,
+        parallel to `keys`). A server that sends no versions names none, and so does a
+        list of another length than the keys: no entry of it is known to be a key's."""
+        named = list(versions or [])
+        if len(named) != len(keys):
+            named = [None] * len(keys)
+        for key, version in zip(keys, named, strict=True):
+            if key:
+                self.cited_keys.append(str(key))
+                self._use(str(key), version)
 
     async def __aenter__(self) -> RunScope:
         res = await self._client.begin(**self._begin_kwargs)
@@ -761,16 +808,21 @@ class RunScope:
             # memories_delivered, which a server that predates it would ignore.
             shown = {k.strip() for k in (*self.delivered_keys, *self.cited_keys)}
             credited = [k for k in used if k.strip() in shown]
+        sent = used if credited is None else credited
+        # One version for each key sent, 0 for a key with none; no field when no key
+        # has one, so a block that names no version sends the body it sent without it.
+        versions: list[int | str] = [str(self.used_versions.get(k, 0)) for k in sent]
         try:
             self.completed = await self._client.complete(
                 self.run_id,
                 status=status,
                 final_response=self.final_response,
                 confidence=self.confidence,
-                memories_used=used if credited is None else credited,
+                memories_used=sent,
                 outcome=outcome,
                 duration_ms=int((time.perf_counter() - self._t0) * 1000),
                 metadata=self.metadata or None,
+                used_versions=versions if any(v != "0" for v in versions) else None,
             )
         except Exception:  # noqa: BLE001 — the ledger never masks the block's outcome
             self.completed = None

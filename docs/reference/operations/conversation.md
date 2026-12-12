@@ -258,7 +258,7 @@ Which of a conversation's messages a user has saved, in one call: a chat client 
 
 ## `conversation.search`
 
-Find recorded user and assistant turns by words, phrase or meaning.
+Find past-session user and assistant turns by words, phrase or meaning.
 
 `POST /v1/conversation.search` · MCP `loom_conversation_search` · role `viewer` · read · not listed under the MCP `all` toolset
 
@@ -269,10 +269,11 @@ Find recorded user and assistant turns by words, phrase or meaning.
 | `agent` | `str` | required | "*" or "-" searches every agent's turns; any other value, that one agent's. |
 | `query` | `str` | `''` | Words to rank turns by. |
 | `phrase` | `str \| None` | `None` | An exact phrase, case-insensitive and word-bounded: every hit holds it, in every mode. |
-| `search_mode` | `Literal['hybrid', 'semantic', 'lexical']` | `'hybrid'` | hybrid = words and meaning fused; lexical = words (BM25); semantic = meaning only. |
+| `search_mode` | `Literal['hybrid', 'semantic', 'lexical']` | `'hybrid'` | hybrid = words and meaning fused; lexical = words (BM25); semantic = meaning only, over recorded conversations alone. |
 | `order` | `Literal['relevance', 'recent'] \| None` | `None` | relevance (needs a query) or recent (newest first). |
 | `since` | `datetime \| None` | `None` | Keep turns written at or after this ISO date or time (UTC when no offset is given; a bare date: its 00:00). |
 | `until` | `datetime \| None` | `None` | Keep turns written at or before this ISO date or time (UTC when no offset is given; a bare date: through that day's end). |
+| `repo` | `str \| None` | `None` | A repository id as the plugin tags it (`repo:<id>` or `<id>`): only turns stamped with it, read by words alone. |
 | `mine` | `bool` | `False` | Only the sessions the caller wrote, in every namespace searched. |
 | `thread_id` | `str \| None` | `None` | optional: scope to one thread |
 | `run_id` | `str \| None` | `None` | optional: filter by run_id; None or "-" = every run |
@@ -287,6 +288,7 @@ Find recorded user and assistant turns by words, phrase or meaning.
 | `hits` | `list[_ConversationHit]` | Matching turns, best first (newest first under order "recent"); a meaning-only hit clears the similarity floor. |
 | `namespaces_skipped` | `list[str]` | Namespaces of the caller an all_mine search did not read because it stops at `memory_search_fanout_max_namespaces`; address one by name to search it. |
 | `lexical_truncated` | `bool` | More turns matched the words than `conversation_search_max_candidates`: the newest months were scored and older matches left out. |
+| `empty_note` | `str` | One sentence saying why `hits` is empty; empty when there are hits. |
 
 ## `conversation.search_saved_messages`
 

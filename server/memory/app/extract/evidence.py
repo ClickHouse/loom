@@ -14,6 +14,7 @@ from server.core.ch import get_client, sequential_reads
 from server.core.datetimes import parse_iso_dt
 from server.memory.app.chunk_projection import message_index_to_evidence_id
 from server.memory.app.projection_errors import messages_source_resource_id
+from server.memory.domain.provenance import repo_from_tags
 
 log = logging.getLogger(__name__)
 
@@ -55,6 +56,8 @@ async def _write_source_evidence(
     # The request's person or token; on a deferred replay, the owner stored at enqueue.
     writer = session_owner()
     session_day = parse_iso_dt(observation_date) if observation_date else None
+    # The checkout's repository, so session search can keep to it.
+    repo = repo_from_tags(input.extra_tags)
     rows = await write_evidence_rows(
         [
             EvidenceInput(
@@ -71,7 +74,11 @@ async def _write_source_evidence(
                 source_resource_id=source_resource_id,
                 # A timestamped message is evidence of that moment, not of the write.
                 observed_at=parse_iso_dt(msg.get("timestamp")) or session_day,
-                metadata={"operation": "memory.set_from_messages", "index": idx},
+                metadata={
+                    "operation": "memory.set_from_messages",
+                    "index": idx,
+                    **({"repo": repo} if repo else {}),
+                },
                 writer=writer,
             )
             for idx, msg in enumerate(msgs)

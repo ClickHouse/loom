@@ -668,8 +668,71 @@ between two upstream requests or before its answer, keeps what it subscribed and
 its source remembers, and the source's next call subscribes the rest. The watch statuses
 are those of a [live read](#live-read-statuses).
 
+**What Loom asks.** At each turn of a `selected_refresh` registration, before it decides
+which copies are due, the sync pass sends one watch call: the registration's source id,
+its selection generation and its selected ids in stored order. A `snapshot` is read
+once and a `live` registration keeps no copy, so neither asks, and a paused registration
+takes no turn. The call is sent only while the authority a read needs holds, read as the
+turn reads it: the collection's approval and the owner's worker account are current and
+the owner's standing holds; `require_current` reads the registration and that authority
+again after the reply. When a check does not hold no call is made, and the turn decides
+what the loss means where it reads the authority for its own requests. The call takes one
+slot of the channel's sync share, the one a turn's copies and checks use, under the
+channel's deadline. Its grant expires two seconds before that deadline (after 8 seconds
+at the default), so the worker, whose own deadline is the grant's expiry at the latest,
+answers `timeout` for a slow server while Loom still waits. A selection of more than 240
+ids, or whose JSON array is past 524,288 bytes, sends no call.
+
+**The lease.** Twice `LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS`, at most 3,600
+seconds, so the worker is still watching when the next pass asks. With an interval of
+3,600 seconds or more no lease outlasts the interval: the worker would forget the
+source, with what it heard, before the next pass asked, and each call would start a new
+watch and answer no notice. Loom then sends no watch call, and every resource is read at
+its interval.
+
+**What a notice does.** A selected id the answer names is due for a read of its text in
+that turn, whatever its interval or its wait, after the resources without a copy and
+before the other stored copies. That read is a refresh like any other: it spends the
+pass's document bound, an unchanged digest writes nothing, and a denial, a timeout or an
+`unsupported` answer is handled as a refresh's is. A read the bound holds back waits for
+its interval, and the hint is gone. The notice itself never retires a copy, never moves a
+copy's confirmation time and never records a listing: only the read's own answer does
+what a read's answer does. An id outside the selection is ignored. `list_changed` is
+read for its type and changes nothing, since a registration's selection is fixed. A
+refusal of the call, `watching: false` and an answer that names nothing leave the turn
+to its intervals. After a call the worker gave no answer, because the channel's deadline
+passed or the connection failed, the pass sends that worker no other watch call, so a
+worker that hangs costs a pass one deadline and not one a source. A `timeout` or
+`unavailable` the worker answers most often names one account's server and ends nothing:
+the pass still asks the worker for its other sources, and a server too slow for the call
+costs one deadline for each source read through it, as each read of it does. The worker
+cuts no request in flight: one still running at the grant's expiry has at least the two
+seconds before the channel's deadline to end, one on a worker clock a second behind. A
+request that runs past that deadline, as one the server leaves unanswered does at the
+default `request_seconds`, makes the call read as no answer, and the pass sends the
+worker no other watch call.
+
+**Replicas of Loom.** Loom keeps nothing of a watch between passes. The set of workers
+that gave a pass no answer lives in that pass, in one process. A notice heard by one
+worker replica is answered only by that replica, so a hint can arrive a pass late or be
+lost with a worker restart, and the interval refresh reads the resource either way.
+
+**What is shown.** A turn that read at least one named resource records the time it
+asked for the notices as `hinted_at`, in the source's sync state rows of
+`loom.code_index_state`: the namespace's row beside its status and times, and the row
+under the source's mirror. The value is a time and nothing else. The namespace's row
+keeps it until a later turn records a newer one.
+`knowledge.source.list` and `knowledge.source.inspect` answer it as `worker.hinted_at`
+to the registration's owner with the writer role and to a namespace administrator, in a
+request that serves a private source: `""` when no turn read early, and `null` to
+everyone else.
+
 **Rolling upgrade.** A worker build or a proxy configuration without the route answers
-`404`, and no stored value changes meaning.
+`404`, which Loom reads as `denied`: no notice is heard and the turn goes on by its
+intervals. A Loom build without the call sends none, so the worker's lease passes and
+its session ends; it rewrites the namespace's state row without `hinted_at`, so the time
+is answered empty until a notice next makes a turn read early. No stored value changes
+meaning.
 
 ## Account enrollment
 
@@ -1573,11 +1636,11 @@ in `copies`:
 `knowledge.source.list` and `inspect` answer `paused` to every reader of the namespace.
 To the registration's owner and a namespace administrator, in a request that declares
 session protection, the `worker` block also answers the source's `status`,
-`last_synced_at` and `requested_at` (`null` to anyone else, `""` when nothing is
-recorded yet), and `inspect` answers the selected resource ids (`worker.resources`) to
-the owner alone. The state is the registration's own: registering resets the sync state
-row of its name before the row goes active, so nothing a removed source of that name
-recorded is answered for it.
+`last_synced_at`, `requested_at` and `hinted_at` ([change notices](#change-notices))
+(`null` to anyone else, `""` when nothing is recorded yet), and `inspect` answers the
+selected resource ids (`worker.resources`) to the owner alone. The state is the
+registration's own: registering resets the sync state row of its name before the row
+goes active, so nothing a removed source of that name recorded is answered for it.
 
 During a rolling upgrade a replica one release behind honours a stored pause on every
 read path. Asked to pause or resume a worker source of either kind, or to refresh a

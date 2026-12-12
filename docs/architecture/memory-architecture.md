@@ -1028,8 +1028,10 @@ relation is read again with every triple the filter keeps tested, and a list of 
 whole namespace with the strongest `SCAN` (50) pages tested, which it answers from with
 `truncated` set when they hold fewer than a page. `facts.related` ranks an entity's
 neighbours by every triple in the interval and tests the triples of the strongest
-`WINDOW` pages of them (`related_window_sql`). A neighbour past those has at most the
-sum it is ranked by, so the answer stands while a page of the tested neighbours have
+`WINDOW` pages of them (`related_window_sql`). A neighbour on both sides of the entity
+is one neighbour, ranked by the sum of both sides: each statement sums them before its
+cut. A neighbour past the tested ones has at most the sum it is ranked by, so the
+answer stands while a page of the tested neighbours have
 every triple supported or more supported weight than the first neighbour past them;
 otherwise the read is made again with every triple of the entity tested. A labeled hop
 tests each parent's window as a hop over pairs does. The test's read of the rows also gathers the keys of
@@ -1376,7 +1378,7 @@ microsecond per triple stated before it in that write (`last_seen`, `invalid_at`
 `valid_from` and `valid_to` stay whole seconds, the arrival's for the first two). A new
 undated triple whose `valid_to` had passed when it arrived starts a second before that
 end instead (`conflict_date`), so a fact said to have ended never closes a value that
-began on a later day than that second, such as the value that replaced it.
+began on a later day than that second.
 
 Values on different days order by day: Rome from July, imported after London was stated
 undated in October, closes when London was seen, and London undated on Oct 5 closes when
@@ -1428,7 +1430,7 @@ The extraction also writes its inputs:
 
 | Table                                   | Holds                                                                    |
 | --------------------------------------- | ------------------------------------------------------------------------ |
-| `memory_evidence`                       | The turns it read (`memory/app/evidence.py`; read by `memory.recall`).   |
+| `memory_evidence`                       | The turns it read (`memory/app/evidence.py`; read by session search).    |
 | `memory_chunks`, `memory_chunk_sources` | Verbatim chunks and their lineage.                                       |
 | `memory_belief_sources`                 | Evidence links.                                                          |
 | `session_summaries`                     | A session digest.                                                        |
@@ -1606,6 +1608,23 @@ ranking](../concepts/retrieval-and-ranking.md).
 **Why the priors are capped.** Real embedders produce a narrow cosine band. A confidence
 term plus a tag boost can exceed the gap between a good and a mediocre match.
 `LOOM_MEMORY_PRIOR_CAP` bounds the group, so a prior only reorders near-ties.
+
+### Raw turns beside memories
+
+A memory is a belief; the turns it was drawn from stay as evidence. Session search
+(`server/knowledge/app/session_search.py`) reads them beside the recorded conversations:
+the evidence rows of `memory.set_from_messages` are its second source, ranked by BM25 on
+the same word statistics, so a namespace with recording off still answers "what did we say
+about X". `memory.recall` pages that source alone (`server/knowledge/app/evidence_recall.py`),
+and `context.pack`'s `conversations` section shows its turns under a header that ranks
+them below a memory: a quote, not a current fact. Each source keys a turn its own way: a
+recorded turn by its `msg_id` and text hash, an evidence turn by who said it and its
+`content_sha256`, since each extraction window writes its turns again under new ids. The
+statements collapse those copies with `LIMIT 1 BY` and number a session's turns by the
+first copy written, so a later window never renumbers a ref. No statement reads the
+evidence with `FINAL`: an evidence row is written once and never revised.
+[Conversations and sessions](../features/conversations-and-sessions.md#searching-past-sessions)
+has what a caller sees.
 
 ## Background passes
 
@@ -2272,6 +2291,19 @@ row's writer as `user_id`, so a user's erasure finds them after the row itself i
 The copy of a triple or pair link the relink worker writes with its row's key carries the
 same `user_id`: one that lands after the erasure's delete is counted by the residue
 census, which runs the step again.
+
+The `chunk_terms.erase` step follows `chunks.supersede` in both sagas, in purge mode and
+outside it. It deletes the scope's postings from `loom.chunk_terms`, the words of each
+chunk's text and their counts: those of the named namespaces, or, for a user, those of
+the chunks whose chunk row carries the user's `user_id`, in every namespace of the org.
+It reads the chunk rows and no row of `loom.chunks`, so it finds a user's postings after
+a purge deleted the chunks. It deletes term rows before chunk rows, and the chunk rows
+only once a count finds no term row of their chunks: a term row carries no `user_id`,
+so a chunk row stays for as long as one is stored. The second delete names every row of
+those chunks, so the term rows of a chunk written after the count leave with its chunk
+row. A step that stopped part way, or
+whose delete of term rows did not apply, leaves chunk rows that the census counts and
+its next run finds ([postings](clickhouse.md#postings)).
 
 The `chunk_vectors.drop` step follows `chunks.supersede` in both sagas. It removes the
 scope's rows of the index table `loom.chunk_vectors` by dropping partitions: those of

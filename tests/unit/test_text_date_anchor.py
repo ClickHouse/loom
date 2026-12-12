@@ -4,11 +4,12 @@ from server.memory.app.extract import ExtractedFact
 from server.memory.app.extract.dates import align_anchor_to_text_date
 
 
-def _f(value, valid_at=None, anchor=None, conf=0.0):
+def _f(value, valid_at=None, anchor=None, conf=0.0, valid_to=None):
     return ExtractedFact(
         memory_key="k",
         value=value,
         valid_at=valid_at,
+        valid_to=valid_to,
         temporal_anchor=anchor,
         temporal_confidence=conf,
     )
@@ -30,21 +31,20 @@ def test_a_fact_that_ended_on_the_day_its_text_names_keeps_no_start() -> None:
     the fact held from an unknown time until then, or from a start it already had before
     that day. Fails when the day becomes both its start and its end, a window no date is
     inside, or when it erases the earlier start."""
-    from dataclasses import replace
 
-    f = replace(
-        _f(
+    def left(valid_at: str) -> ExtractedFact:
+        return _f(
             "User left the Brooklyn studio (around 2023-03-01).",
-            valid_at="2023-04-15T00:00:00",
+            valid_at=valid_at,
             anchor="2023-04-15T00:00:00",
             conf=0.5,
-        ),
-        valid_to="2023-03-01T00:00:00",
-    )
-    out = align_anchor_to_text_date([f])[0]
+            valid_to="2023-03-01T00:00:00",
+        )
+
+    out = align_anchor_to_text_date([left("2023-04-15T00:00:00")])[0]
     assert (out.valid_at, out.temporal_anchor) == (None, "2023-03-01T00:00:00")
     # A start before that end stays: the day says nothing against it.
-    out = align_anchor_to_text_date([replace(f, valid_at="2019-06-01T00:00:00")])[0]
+    out = align_anchor_to_text_date([left("2019-06-01T00:00:00")])[0]
     assert (out.valid_at, out.temporal_anchor) == ("2019-06-01T00:00:00", "2023-03-01T00:00:00")
 
 

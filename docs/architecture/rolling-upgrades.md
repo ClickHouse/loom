@@ -4226,8 +4226,48 @@ full stop covers it.
      `tests/unit/test_code_status_ops.py` checks the recompute, and the mixed-version gate
      does not check this rule.
 
-216. **The branch a merged PR came from, and branch refs** (migration
-     `203_code_pr_history_head_ref.sql`, the column `loom.code_pr_history.head_ref`, and
+216. **A report names versions** (migration `203_run_used_versions.sql`): nothing is
+     gated. N-1 serves a `run.complete` that carries `used_versions`: it stores the keys,
+     ignores the versions and names the field in `ignored_args`. Its argument check has
+     no close field for the name, so the call is not refused as a misspelling of
+     `memories_used`. The Python run scope's close is such a call.
+
+217. **A run row N-1 writes again stores no versions** (no further migration): the run
+     ledger is rewritten whole on a grade, a `run.begin` sent again and a close, and it
+     is not among the tables whose unknown columns are carried, so N-1's write leaves
+     `used_versions` at its default. `run.reliance` on N then reads the item `reported`
+     with an empty `reported_version`, never `reported_and_served`: a state the report
+     did not earn is not answered. A `run.complete` sent again to N stores the versions.
+     N reads a row whose `memories_used` and `used_versions` have different lengths as
+     one that names no version.
+
+218. **A chunk's postings** (`loom.chunk_terms`, its view `loom.chunk_terms_mv` and
+     `loom.chunk_supersessions.version_id`, migration `204_chunk_terms.sql`): once the
+     migration ran, the view writes the postings of every chunk either build inserts.
+     N sends `deduplicate_blocks_in_dependent_materialized_views = 1` with a chunk
+     insert. N-1's insert leaves the setting to the server's profile, and where that is
+     0 each retry of an N-1 insert stores the chunk's postings again: rows of one key,
+     which a merge makes one. `version_id` is a materialized column no writer names, so
+     N-1's supersession rows carry it. N-1 deletes no posting. The chunks its
+     `delete_versions` removes and the scope of an erasure it runs keep their postings,
+     the words of the text and their counts; its saga and its census do not know the
+     table, so the saga still records `completed` (rule 14), and
+     `loom erasure-re-verify` does not reach the table. No search of either build reads
+     a posting, so one whose chunk is gone ranks nothing. N's check of a new namespace
+     name reads the chunk rows, so a name whose erasure N-1 ran is in use for as long as
+     its postings stay. They stay until an erasure N runs over their namespace or their
+     writer. N deletes a chunk row only once a count finds no term row of its chunk, in
+     a delete that names every row of that chunk, and N-1 deletes neither kind, so that
+     erasure finds a writer's postings by their chunk rows. A saga N-1 left
+     `in_progress` runs `chunk_terms.erase` when N resumes it, since the step is not in
+     its `steps_completed`. After a rollback the view keeps filling the table and N-1
+     deletes nothing from it.
+     `tests/integration/test_chunk_terms_ch.py` checks the view's writes and N's erasure,
+     `tests/unit/test_chunk_terms_writes.py` the order of N's deletes, and the
+     mixed-version gate does not check this rule.
+
+219. **The branch a merged PR came from, and branch refs** (migration
+     `205_code_pr_history_head_ref.sql`, the column `loom.code_pr_history.head_ref`, and
      `CUE_VERSION` 2): nothing is gated. N-1 does not know the column, so a PR row it
      writes or rewrites holds `''`, and that PR marks no memory that names its branch
      until N writes the row again. N extracts branch refs and raises `CUE_VERSION`, so its
@@ -4272,6 +4312,12 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   list the run's memory and no document (`passage_receipts_across`, rule 181). Beside a
   base build without the receipt table this build writes no receipt, so both builds
   serve the two reads and what a run lists is skipped;
+- a `run.complete` that carries `used_versions` is served by a base build that does not
+  know the field, which stores the keys and names the field in `ignored_args`, from the
+  op and from the Python run scope; a run this build closes with the version it was
+  served reads `reported_and_served`, and after a grade by such a base build reads
+  `reported` with an empty `reported_version` (`reported_versions_across`, rules 216 and
+  217; what the run reads is skipped where the base build has no receipt table);
 - a promote by each build, and a demote by the base build, are in the history of shared
   copies: after each, this build states where that history starts and lists no gap of
   the shared copies with a count (`shared_history_across`, rule 158);

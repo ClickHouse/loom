@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from server.core.naming import SENTINEL, named, names_session
 from server.core.past_time import Coverage
 from server.knowledge.api.models_knowledge import NamedNamespaces
+from server.memory.api.models_common import version_number
 from server.operations.base import MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow
 from server.tasks.domain.budgets import BudgetKind
@@ -162,6 +163,13 @@ class RunCompleteInput(BaseModel):
     # event too — the credit-assignment signal a returned-but-ignored row
     # never earns; on a negative outcome, a `harm` event.
     memories_used: list[str] = Field(default_factory=list, max_length=500)
+    # The version of each `memories_used` key, in the same order, as memory.ask answered
+    # it in `memory_key_versions`; decimal text (a memory version is above 2^53, which a
+    # JSON number rounds in some clients) or an integer; 0 for unknown. Empty: no version
+    # is known. A non-empty list of another length than `memories_used` is refused (422).
+    # No `description`: the default tool listing that carries this op has no room for it,
+    # and the op's text names the field.
+    used_versions: list[int | str] = Field(default_factory=list, max_length=500)
     # The memory_keys the client put in front of the model (after any prompt cap); when
     # set, only memories_used keys in it earn credit, the rest are counted in
     # `undelivered`. Unset (null) bounds nothing; [] credits nothing. At most 500 keys: a
@@ -199,6 +207,11 @@ class RunCompleteInput(BaseModel):
     # verified, promoted, locked, episodic and reflection rows are retained
     # whatever the mode. Never a tombstone.
     retain: Literal["", "keep", "demote", "expire"] = ""
+
+    @field_validator("used_versions")
+    @classmethod
+    def _decimal(cls, v: list[int | str]) -> list[int | str]:
+        return [version_number(entry) for entry in v]
 
 
 class RunCompleteOutput(BaseModel):
@@ -307,6 +320,9 @@ class RunRow(ProjectedRow):
     grade_ref: str = ""
     graded_at: str = ""
     memories_used: list[str] = Field(default_factory=list)
+    # The version the client named beside each key of `memories_used`, in the same
+    # order, as decimal text ("0" = none named); empty when the report named no version.
+    used_versions: list[str] = Field(default_factory=list)
     memories_written: list[str] = Field(default_factory=list)
     metadata: dict[str, Any] = Field(default_factory=dict)
     # The budget run.begin set; 0 = none.
@@ -552,6 +568,10 @@ class RunRelianceItem(BaseModel):
     revisions: list[RunRelianceRevision] = Field(default_factory=list)
     # The newest receipt of the item, ISO UTC; empty for `not_recorded`.
     last_served_at: str = ""
+    # The version the report named for the item, as decimal text: the client's claim,
+    # among `revisions` only for `reported_and_served`. Empty when the report named no
+    # version, and on a `returned` item.
+    reported_version: str = ""
     # With `include_content`: what the item says today. Null without it.
     now: RunRelianceNow | None = None
 
@@ -562,15 +582,17 @@ class RunRelianceOutput(BaseModel):
     found: bool
     # One entry per item: `returned` (served, not reported), `reported` (the client's
     # claim, for an item the record holds), `reported_and_served` (the claim names a
-    # served revision), `not_recorded` (reported, no record: not a mismatch). Reported
-    # items first, in the order reported; then the others, last served first.
+    # version the record holds for the item), `not_recorded` (reported, no record: not a
+    # mismatch). Reported items first, in the order reported; then the others, last
+    # served first.
     items: list[RunRelianceItem] = Field(default_factory=list)
     # True when the answer is cut: it keeps every reported item, then the items served
-    # most recently, 500 recorded items in all (200 with `include_content`), and the 32
-    # highest recorded (content hash, version) pairs of each. A version read with and
-    # without its hash is two pairs, and a receipt that names no revision is one: an
-    # item past its 32 pairs can list fewer than 32 versions, or every version the
-    # record holds. `keys` reaches an item a cut answer left out.
+    # most recently, 500 recorded items in all (200 with `include_content`), and 32
+    # recorded (content hash, version) pairs of each: those of the version its report
+    # names, then the highest. A version read with and without its hash is two pairs,
+    # and a receipt that names no revision is one: an item past its 32 pairs can list
+    # fewer than 32 versions, or every version the record holds. `keys` reaches an item
+    # a cut answer left out.
     truncated: bool = False
     # What the answer covers and every reason it may be incomplete: a run with no
     # receipt is never `complete`, so an empty list is not read as "nothing was served".

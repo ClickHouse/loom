@@ -43,6 +43,8 @@ OPENS = 20
 TURNS = 20
 # The tries an accept sent beside another takes before it gives up.
 ACCEPT_TRIES = 20
+# The runs opened, searched, closed and graded while the read by revision is repeated.
+RUNS_WHILE_READING = 10
 
 
 def token(org: str, subject: str, namespaces: list[str], role: str, **claims: Any) -> str:
@@ -351,6 +353,136 @@ async def test_the_reads_of_the_guide_show_what_the_result_says(
     ]
     passed = (await first.call("reporter", "run.get", run_id=runs["run_2"]["run_id"]))["run"]
     assert (passed["grade"], passed["memories_used"]) == ("pass", used)
+
+    # The definition's runs by revision, as the reviewer reads them: run 1 failed under
+    # the revision the report names, and the fresh run passed under another, the one
+    # that resolved the report.
+    named = {"kind": "memory", "key": example.DEFINITION_KEY}
+    listing = await first.call("reviewer", "run.revision_runs", **named)
+    report_id = first.result["ids"]["report_id"]
+    (reported,) = holding(listing, runs["run_1"]["run_id"], "fail")
+    (newest,) = holding(listing, runs["run_2"]["run_id"], "pass")
+    assert reported is not newest
+    assert report_id in reported["reports"]["ids"] and reported["reports"]["closed"] >= 1
+    assert report_id in newest["resolved_reports"]
+    # The result holds the same: each version is one of the revision that lists its run.
+    outcomes = next(s for s in first.result["stages"] if s["stage"] == "evidence")[
+        "revision_outcomes"
+    ]
+    assert outcomes["read"] == "run.revision_runs: runs_listed, reports"
+    assert outcomes["reported"]["version"] in reported["versions"]
+    assert outcomes["published"]["version"] in newest["versions"]
+    assert outcomes["reported"]["report_id"] == report_id
+    # The published copy and its source row hold one content: one revision lists both.
+    assert published["version"] in newest["versions"]
+    assert outcomes["published"]["version"] != published["version"]
+    # Only an administrator of the namespace is served a revision's reports.
+    plain = await first.call("reporter", "run.revision_runs", **named)
+    assert plain["revisions"] and all(found["reports"] is None for found in plain["revisions"])
+
+
+def holding(listing: dict[str, Any], run_id: str, grade: str) -> list[dict[str, Any]]:
+    """The revisions of one `run.revision_runs` answer that list the run `run_id` with
+    the grade `grade`, after checking that no revision lists it with another."""
+    listed = [
+        (revision, found["grade"])
+        for revision in listing["revisions"]
+        for found in revision["runs_listed"]
+        if found["run_id"] == run_id
+    ]
+    assert {found for _, found in listed} <= {grade}, (run_id, listed)
+    return [revision for revision, _ in listed]
+
+
+async def searched_and_closed(setup: Setup, example: ModuleType, number: int) -> str:
+    """A run of the reader with one search of the question under its label, completed
+    with the definition as what it relied on. Returns the run's id."""
+    session = f"kf-{setup.result['run']['id']}-by-revision-{number}"
+    began = await setup.call("reporter", "run.begin", session_id=session, goal=example.GOAL)
+    run_id = str(began["run_id"])
+    identity = {"org": setup.org, "namespace": setup.team, "agent": "kf-reporter"}
+    body = {**identity, **example.SEARCH, "query": example.QUESTION}
+    headers = {"Authorization": f"Bearer {setup.keys['reporter']}", example.RUN_HEADER: run_id}
+    async with httpx.AsyncClient(base_url=setup.base, timeout=120, headers=headers) as client:
+        served = await past_rate_limit(lambda: client.post("/v1/memory.search", json=body))
+    assert served.status_code == 200, served.text
+    assert served.json()["results"][0]["governed"] is True
+    closing = {"status": "completed", "outcome": "none", "memories_used": [example.DEFINITION_KEY]}
+    await setup.call("reporter", "run.complete", session_id=session, run_id=run_id, **closing)
+    return run_id
+
+
+async def test_the_read_by_revision_counts_each_run_once_while_runs_are_graded(
+    example: ModuleType, first: Setup
+) -> None:
+    runs = first.result["runs"]
+    own = {runs["run_1"]["run_id"]: "fail", runs["run_2"]["run_id"]: "pass"}
+    named = {"kind": "memory", "key": example.DEFINITION_KEY}
+    answers: list[dict[str, Any]] = []
+    graded: dict[str, str] = {}
+    written = asyncio.Event()
+
+    async def reading() -> None:
+        # One read after another, for as long as runs are written and graded.
+        while not written.is_set():
+            answers.append(await first.call("reviewer", "run.revision_runs", **named))
+
+    async def grade(run_id: str, verdict: str) -> None:
+        async def recorded() -> bool:
+            # `run.grade` skips a run it reads as active, and then writes nothing.
+            sent = {"grade": verdict, "source": example.GRADER, "reason": "A run by revision."}
+            return (await first.call("reviewer", "run.grade", run_id=run_id, **sent))["graded"] == 1
+
+        await eventually(recorded, description=f"the grade of the run {run_id}")
+        graded[run_id] = verdict
+
+    reader = asyncio.create_task(reading())
+    try:
+        for number in range(RUNS_WHILE_READING):
+            run_id = await searched_and_closed(first, example, number)
+            await grade(run_id, "fail" if number % 2 else "pass")
+    finally:
+        written.set()
+        await reader
+    assert len(graded) == RUNS_WHILE_READING and len(answers) > 1
+
+    def consistent(answer: dict[str, Any], *, graded_meanwhile: bool = True) -> None:
+        for revision in answer["revisions"]:
+            counted = revision["grades"]
+            assert set(counted) == {"pass", "fail", "ungraded"}
+            # Every readable run is counted under one grade, whatever was graded meanwhile.
+            assert sum(counted.values()) == revision["runs_readable"], revision
+            ids = [found["run_id"] for found in revision["runs_listed"]]
+            assert len(ids) == len(set(ids)), ids
+            if graded_meanwhile:
+                # The counts are of one statement and the listed rows are read after
+                # it: a run graded between the two is counted as it was before.
+                continue
+            listed = [found["grade"] or "ungraded" for found in revision["runs_listed"]]
+            assert {name: listed.count(name) for name in counted} == counted, revision
+        # The example's two runs are each listed once, under one revision, as graded.
+        for run_id, verdict in own.items():
+            assert len(holding(answer, run_id, verdict)) == 1, run_id
+
+    for answer in answers:
+        consistent(answer)
+
+    async def settled() -> dict[str, Any] | None:
+        # A receipt is written after its search answered: read until every run is listed.
+        answer = await first.call("reviewer", "run.revision_runs", **named)
+        held = {f["run_id"] for revision in answer["revisions"] for f in revision["runs_listed"]}
+        return answer if set(graded) <= held else None
+
+    last = await eventually(settled, description="every graded run listed under a revision")
+    # No grade is in flight now: the listed rows and the counts say the same.
+    consistent(last, graded_meanwhile=False)
+    (published,) = holding(last, runs["run_2"]["run_id"], "pass")
+    for run_id, verdict in graded.items():
+        # Each run was served the published definition, and holds the grade it was given.
+        assert holding(last, run_id, verdict) == [published], run_id
+    (reported,) = holding(last, runs["run_1"]["run_id"], "fail")
+    assert reported is not published
+    assert not {found["run_id"] for found in reported["runs_listed"]} & set(graded)
 
 
 async def test_the_report_names_the_revision_read_and_the_revision_that_resolved_it(

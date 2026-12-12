@@ -8,7 +8,8 @@
 //   - the view's chunk is preloaded for the URL before any answer,
 //   - the page's first data read leaves while list_mine is still pending,
 //   - the late list_mine answer does not replay the page's reads.
-import { joinMembership, pendingKey, withdrawRequest } from "./lib/waitingRequests";
+import { joinMembership, withdrawRequest } from "./lib/membership";
+import { pendingKey } from "./lib/waitingRequests";
 import { act, cleanup, fireEvent, render, screen } from "./test/rtl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -23,6 +24,7 @@ vi.mock("./lib/navigation", () => ({ goToSso: vi.fn(), reloadPage: vi.fn() }));
 import App from "./App";
 import type { MyNamespaceEntry } from "./api";
 import { goToSso, reloadPage } from "./lib/navigation";
+import { confirmAction } from "./components/ConfirmDialog";
 import { useStore } from "./lib/state";
 import { resetNamespaceRoleCache } from "./lib/namespaceRole";
 import { invalidateShared } from "./lib/sharedReads";
@@ -188,6 +190,42 @@ describe("boot order", () => {
     expect(useStore.getState().identity).toBe(identityBefore);
     expect(order.filter((p) => p === "memory.list").length).toBe(before);
     expect(order.filter((p) => p === "namespace.list_mine")).toHaveLength(1);
+  });
+
+  // The shell loads the confirm dialog as a chunk of its own. Fails when the shell stops
+  // mounting its viewport: a confirm would then be the browser's own.
+  it("mounts the confirm dialog's viewport, so a confirm asked on a page is Loom's and not the browser's", async () => {
+    const order: string[] = [];
+    const native = vi.spyOn(window, "confirm").mockReturnValue(false);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        const path = url
+          .replace(/^https?:\/\/[^/]+/, "")
+          .split("?")[0]
+          .replace("/v1/", "");
+        order.push(path);
+        if (path === "whoami")
+          return json({ authenticated: true, subject: "alice", org: ORG, namespaces: [NS], roles: ["ADMIN"] });
+        if (path === "namespace.list_mine") return json({ ...GENERIC, rows: MINE });
+        return json(GENERIC);
+      }),
+    );
+
+    render(<App />);
+    await until(() => order.includes("memory.list"));
+
+    let answer: Promise<boolean> = Promise.resolve(false);
+    await act(async () => {
+      answer = confirmAction({ title: "Delete this document?", confirmLabel: "Delete", danger: true });
+    });
+    expect(await screen.findByText("Delete this document?")).toBeTruthy();
+    expect(native).not.toHaveBeenCalled();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    });
+    await expect(answer).resolves.toBe(true);
   });
 
   it("waits for membership on a first visit, when no kind is remembered", async () => {

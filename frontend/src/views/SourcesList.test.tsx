@@ -776,10 +776,48 @@ describe("SourcesList", () => {
     expect(within(row("refused")).getByText("Access was denied at the source")).toBeInTheDocument();
     expect(row("refused").querySelectorAll("time")).toHaveLength(1);
     expect(row("refused")).not.toHaveTextContent("refresh requested");
+    // No turn read a resource early, or an older server answered no such field: no line.
+    for (const name of ["wiki", "handbook", "fresh", "refused"]) {
+      expect(row(name)).not.toHaveTextContent("change notice");
+    }
     // A live registration is never synced: its mode is all the row says of its state.
     expect(row("inbox")).toHaveTextContent("read live");
     expect(row("inbox")).not.toHaveTextContent("Not synced yet");
     expect(row("inbox")).not.toHaveTextContent("Sync state is not shown for worker sources");
+  });
+
+  // Fails when a turn that read a resource early leaves no line on the row of a caller
+  // the server answered the time to, when the line replaces the row's status or its
+  // sync time, or when an empty time or a row with no `worker` block draws it.
+  it("says when a turn last refreshed a resource early after a change notice", async () => {
+    writer();
+    const state = { status: "ok", last_synced_at: "2026-01-01T00:10:00Z", requested_at: "" };
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [
+        {
+          ...REGISTERED,
+          owned_by_caller: true,
+          worker: { ...REGISTERED.worker, ...state, hinted_at: "2026-01-01T00:05:00Z" },
+        },
+        {
+          ...REGISTERED,
+          name: "quiet",
+          owned_by_caller: true,
+          worker: { ...REGISTERED.worker, ...state, hinted_at: "" },
+        },
+        LISTED.sources[0]!,
+      ],
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} connectedManageable />);
+    const row = (name: string) => screen.getByRole("button", { name }).closest("li")!;
+    await screen.findByRole("button", { name: "wiki" });
+    expect(row("wiki")).toHaveTextContent(/synced .*refreshed early after a change notice /);
+    expect(within(row("wiki")).getByText("Synced")).toBeInTheDocument();
+    expect(row("wiki").querySelectorAll("time")).toHaveLength(2);
+    expect(row("quiet")).not.toHaveTextContent("change notice");
+    expect(row("quiet").querySelectorAll("time")).toHaveLength(1);
+    expect(row(LISTED.sources[0]!.name)).not.toHaveTextContent("change notice");
   });
 
   // Fails when a paused source reads as a running one to a reader with no menu.

@@ -17,6 +17,7 @@ import math
 import sys
 import types
 import typing
+from dataclasses import replace
 from typing import Any
 
 from server.core.naming import not_reserved_sql
@@ -540,8 +541,9 @@ def _memory_ops_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 async def _session_search(ch: RecordingCH, reach: Any, scope: Any, f: bool) -> None:
-    """Session search's statements: the word statistics, the words ranking scored and
-    unscored, the partition count, the turn numbers and the titles."""
+    """Session search's statements: the word statistics, each source's words ranking scored
+    and unscored and its partition count, the sessions with recordings, each source's turn
+    numbers and the titles."""
     from server.knowledge.app import bm25 as kb
     from server.knowledge.store import session_lexical as L
 
@@ -550,7 +552,7 @@ async def _session_search(ch: RecordingCH, reach: Any, scope: Any, f: bool) -> N
         ch,
         org=ORG,
         namespaces=[NS],
-        corpora=("conversation",),
+        corpora=("conversation", "evidence"),
         floor_months={NS: 202606} if f else {},
         tokens=["deploy", "window"],
     )
@@ -570,16 +572,26 @@ async def _session_search(ch: RecordingCH, reach: Any, scope: Any, f: bool) -> N
         role="user" if f else None,
         run_id="r1" if f else None,
         user_id="u1" if f else None,
+        exclude_thread="now" if f else None,
+        repo="2b36" if f else None,
         saved_only=f,
         scope=scope,
         partition_floor="202606" if f else "",
         named_session=True,
     )
     scoring = L.Scoring(tokens=["deploy", "window"], idfs=[1.2, 0.7], avgdl=12.0)
-    await L.rank_conversations(turns, scoring, window=22, order="relevance", ch=ch)
+    counted = ["deploy"]
+    await L.rank_conversations(turns, scoring, window=22, order="relevance", counted=counted, ch=ch)
     await L.rank_conversations(turns, None, window=22, order="recent", ch=ch)
     await L.candidate_partitions(turns, ch=ch)
+    # Saved messages are conversations only.
+    kept = replace(turns, saved_only=False)
+    await L.rank_evidence(kept, scoring, window=22, order="relevance", counted=counted, ch=ch)
+    await L.rank_evidence(kept, None, window=22, order="recent", ch=ch)
+    await L.candidate_partitions(kept, table=L.EVIDENCE, ch=ch)
+    await L.sessions_with_conversations(ORG, [(NS, "s1"), (NS, "t1")], ch=ch)
     await L.conversation_turn_numbers(ORG, [(NS, "t1", "m1"), (NS, "t2", "m1")], ch=ch)
+    await L.evidence_turn_numbers(ORG, [(NS, "s1", "user", "ab")], ch=ch)
     await L.thread_titles(ORG, [(NS, "t1")], ch=ch)
 
 
@@ -1436,6 +1448,7 @@ async def _session_runs(ch: RecordingCH, c: dict[str, Any]) -> None:
     run's spend over its window, the items its receipts name, and the time a re-sent
     turn is recorded with."""
     from server.insights.store import cost
+    from server.tasks.domain.reliance import Reported
     from server.tasks.store import runs
 
     await runs.active_runs_by_id(ch, ORG, "mcp-" + "0" * 40)
@@ -1451,12 +1464,13 @@ async def _session_runs(ch: RecordingCH, c: dict[str, Any]) -> None:
     # over other namespaces the call names.
     window, session = (_DT, _DT), "mcp-" + "0" * 40
     own, both = runs.run_label("r1", window), runs.run_label("r1", window, session)
-    await runs.receipted_items(ch, ORG, NS, own, ["k1"])
-    await runs.receipted_items(ch, ORG, NS, both, ["k1"])
-    await runs.receipted_items(ch, ORG, NS, own, ["k1"], others=["team"])
-    await runs.receipted_items(ch, ORG, NS, both, ["k1"], others=["team"])
+    report = [Reported("k1", 1)]
+    await runs.receipted_items(ch, ORG, NS, own, report)
+    await runs.receipted_items(ch, ORG, NS, both, report)
+    await runs.receipted_items(ch, ORG, NS, own, report, others=["team"])
+    await runs.receipted_items(ch, ORG, NS, both, report, others=["team"])
     # The same read narrowed to named items, and for one request in place of a run.
-    await runs.receipted_items(ch, ORG, NS, own, ["k1"], keys=["k1"])
+    await runs.receipted_items(ch, ORG, NS, own, report, keys=["k1"])
     await runs.receipted_items(ch, ORG, NS, runs.request_label("q1"), [])
     # Whether receipts were kept when the run began, the passages of the documents it
     # was served, and the runs one item was served to.
@@ -2809,12 +2823,16 @@ def cases() -> list[Case]:
             "server.knowledge.store.chunks",
             _knowledge,
             {"filters": (False, True)},
-            # A list page with a row, so its chunk counts are read too.
+            # A list page with a row, so its chunk counts are read too, the id of the
+            # deleted version, so the deletes of its postings bind one, and no term row
+            # left by the first of them, so the second renders.
             rows=rows_by_substring(
                 {
                     "content_preview": [
                         {"namespace": NS, "source_uri": "doc://a", "ingested_at": _DT}
-                    ]
+                    ],
+                    "SELECT arrayMap(r -> sipHash64(": [{"ids": [1]}],
+                    "count() AS term_rows": [{"term_rows": 0}],
                 }
             ),
         ),
