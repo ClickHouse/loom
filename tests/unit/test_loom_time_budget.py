@@ -285,25 +285,42 @@ async def test_a_model_call_outside_the_health_wrapper_counts_its_wait(
 async def test_the_local_embedders_inference_is_loom_time(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The local embedder runs in this replica's process: its inference is Loom time."""
+    """The local embedder runs in this replica's process: its inference is Loom time, for a
+    batch and for two legs of one request embedding one query, where the second waits on the
+    first's inference."""
     import sys
     import types
 
-    from server.embedding import local
+    from server.embedding import _cache, local
+    from server.observability import genai
+    from server.settings import settings
+
+    inferences: list[list[str]] = []
 
     class _Model:
         def embed(self, texts: list[str], *, batch_size: int) -> Any:
+            inferences.append(texts)
             _hold(_WAIT_S)  # inference, on its thread
             return [types.SimpleNamespace(tolist=lambda: [1.0] + [0.0] * 383) for _ in texts]
 
     fastembed = types.ModuleType("fastembed")
     fastembed.TextEmbedding = object  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "fastembed", fastembed)
+    monkeypatch.setattr(settings, "embedding_cache_shared", False)
     embedder = local.LocalEmbedder(spec="local:bge-small")
     embedder._embedder = _Model()
     request_work.begin()
     (vec,) = await embedder.embed_many(["a"])
     assert vec[0] == 1.0
+    _cache._cache.clear()
+    genai.set_identity(org="acme", namespace="n", operation="memory.search")
+    try:
+        legs = await asyncio.gather(embedder.embed("one query"), embedder.embed("one query"))
+    finally:
+        genai._identity.set(None)
+        _cache._cache.clear()
+    assert [leg[0] for leg in legs] == [1.0, 1.0]
+    assert inferences == [["a"], ["one query"]]
     assert request_work.provider_wait_ms() == 0
 
 
