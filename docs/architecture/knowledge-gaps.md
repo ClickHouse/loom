@@ -178,16 +178,15 @@ old one is never served when passes stop. The interval (at most 3 days) and the 
 deadline (at most 6 hours) are capped so that two of each, the wait a restart can add, fit
 in a build's life. That holds while one pass reaches every namespace that qualifies. When
 more qualify than `knowledge_gaps_max_namespaces`, a namespace is rebuilt once every
-ceil(qualifying / cap) passes, so its build outlives the wait only while the cap is at least
-the qualifying namespaces times the interval in days, divided by 7. With the default cap of
-500, past 3,500 qualifying namespaces at the daily interval, or 1,000 at the 3-day one,
-every namespace lists no gaps for part of each round. The pass's outcome (on its
-`loom.worker_status` row and at `GET /v1/admin/workers.status`) counts in `waiting` the
-namespaces past the cap that it left for a later pass. A namespace whose build fails (past
-the ClickHouse client's and the embedder's own retries), or that a pass cut short never
-reached, keeps its last build until a later pass, which takes it before the namespaces built
-since, and its list is empty if that build expires first; the pass does not try it again,
-since a retry would embed every head again.
+ceil(qualifying / cap) passes, so its build outlives the wait only while that many intervals
+fit in 7 days. With the default cap of 500, past 3,500 qualifying namespaces at the daily
+interval, or 1,000 at the 3-day one, every namespace lists no gaps for part of each round.
+The pass's outcome (on its `loom.worker_status` row and at `GET /v1/admin/workers.status`)
+counts in `waiting` the namespaces past the cap that it left for a later pass. A namespace
+whose build fails (past the ClickHouse client's and the embedder's own retries), or that a
+pass cut short never reached, keeps its last build until a later pass, which takes it before
+the namespaces built since, and its list is empty if that build expires first; the pass does
+not try it again, since a retry would embed every head again.
 
 **The pass's erasure fence.** A pass whose read raced an erasure's delete could write
 erased rows back. After writing its gaps and before the marker, the worker reads the
