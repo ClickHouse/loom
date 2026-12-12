@@ -211,6 +211,7 @@ def test_assist_says_it_sends_missing_report_text() -> None:
     assert asked < curator.ASSIST_SENDS.index(clause) < answered
     described = NamespaceRegisterInput.model_fields["curator_mode"].description or ""
     assert f"{curator.MODEL_SCOPE}: {curator.ASSIST_SENDS}." in described
+    assert "or to an open missing-knowledge report, from a shared document" in described
     root = Path(__file__).resolve().parents[2]
     for copy in (
         "sdk/python/loom/cli_curator.py",
