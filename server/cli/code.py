@@ -468,12 +468,14 @@ def _add_export_matrix_parser(csub: argparse._SubParsersAction[argparse.Argument
 def _add_lint_instructions_parser(
     csub: argparse._SubParsersAction[argparse.ArgumentParser],
 ) -> None:
-    """`loom code lint-instructions`: stale references in agent-instruction files."""
+    """`loom code lint-instructions`: stale references in agent-instruction files, and
+    copies `loom instructions sync` generated that drifted from their source."""
     p_lint = csub.add_parser(
         "lint-instructions",
         help="Agent-instruction files (CLAUDE.md, AGENTS.md, copilot-instructions, "
         ".claude/**.md, skills) whose path or symbol references no longer "
-        "resolve at the clone's head.",
+        "resolve at the clone's head, and copies `loom instructions sync` generated "
+        "that drifted from their source.",
     )
     _add_common(p_lint)
     p_lint.add_argument(
@@ -500,7 +502,9 @@ def _add_lint_instructions_parser(
         "--json", action="store_true", help="print the report as JSON instead of text"
     )
     p_lint.add_argument(
-        "--fail-on-stale", action="store_true", help="exit 1 when any reference is stale (for CI)"
+        "--fail-on-stale",
+        action="store_true",
+        help="exit 1 when any reference is stale or a generated instruction block drifted (for CI)",
     )
     p_lint.set_defaults(func=_cmd_lint_instructions)
 

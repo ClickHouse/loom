@@ -9,6 +9,11 @@ The index already knows every path (the bare clone's tree at head) and every
 symbol (loom.code_symbols), so the check is deterministic — no LLM, no
 heuristic re-reading of the repo. Pure functions here take text and a tree;
 `lint_repo` wires them to a configured repo entry.
+
+A copy `loom instructions sync` generated is checked against its source at the same
+head (`instruction_sync`): a hand edit, a source changed since, a client the
+repository's `.loom/instructions.toml` no longer names. Its references are the
+source's, so only the source reports them.
 """
 
 from __future__ import annotations
@@ -20,6 +25,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
+from server.code.domain.index import instruction_sync as sync
 from server.settings import settings
 
 logger = logging.getLogger(__name__)
@@ -102,6 +108,8 @@ class FileReport:
     refs: int
     stale: list[Finding] = field(default_factory=list)
     skipped: str = ""  # why the file was not linted (over the byte cap)
+    # How a copy `loom instructions sync` generated differs from its source.
+    drift: list[sync.Drift] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -119,6 +127,7 @@ class FileReport:
                 }
                 for f in self.stale
             ],
+            "drift": [{"kind": d.kind, "message": d.message} for d in self.drift],
         }
 
 
@@ -132,6 +141,10 @@ class LintReport:
         return sum(len(f.stale) for f in self.files)
 
     @property
+    def drift_count(self) -> int:
+        return sum(len(f.drift) for f in self.files)
+
+    @property
     def tokens(self) -> int:
         return sum(f.tokens for f in self.files)
 
@@ -142,6 +155,7 @@ class LintReport:
             "instruction_files": len(self.files),
             "instruction_tokens": self.tokens,
             "stale_refs": self.stale_count,
+            "drift_findings": self.drift_count,
         }
 
 
@@ -293,6 +307,7 @@ async def lint_repo(
     tree = set(await gitrepo.ls_tree(cfg.git_dir, head))
     targets = files if files else select_targets(tree, globs)
     reports: list[FileReport] = []
+    texts: dict[str, str] = {}
     for path in targets:
         try:
             raw = await gitrepo.show_file(
@@ -316,35 +331,106 @@ async def lint_repo(
                 )
             )
             continue
-        text = raw.decode("utf-8", errors="replace")
+        text = texts[path] = _decoded(raw)
+        # A generated copy's references are its source's, reported there once.
+        linted = _without_copy(text)
         resolved: dict[str, bool] | None = None
         if symbols and repo is not None:
             resolved = {}
-            for ref in extract_refs(text, symbols=True):
+            for ref in extract_refs(linted, symbols=True):
                 if ref.kind != "symbol" or ref.value in resolved:
                     continue
                 rows = await repo.symbols_by_name(cfg.org, cfg.namespace, ref.value, limit=1)
                 resolved[ref.value] = bool(rows)
-        reports.append(lint_text(path, text, tree, symbol_exists=resolved))
+        report = lint_text(path, linted, tree, symbol_exists=resolved)
+        report.tokens = len(text) // 4
+        reports.append(report)
+    by_path = {r.path: r for r in reports}
+    for path, drift in (await _sync_drift(cfg, head, tree, texts)).items():
+        if files and path not in files:
+            continue
+        named = by_path.get(path)
+        if named is None:
+            # A configured target missing from the tree, or a file the lint did not read.
+            reports.append(named := FileReport(path=path, tokens=0, refs=0))
+        named.drift = drift
     return LintReport(head=head, files=reports)
+
+
+def _decoded(raw: bytes) -> str:
+    return raw.decode("utf-8", errors="replace").removeprefix(sync.BOM)
+
+
+def _without_copy(text: str) -> str:
+    """`text` with the lines of its generated block emptied."""
+    try:
+        block = sync.parse_sync(text)
+    except sync.SyncRefused:
+        return text
+    return sync.blanked(text, block) if block else text
+
+
+async def _sync_drift(
+    cfg: Any, head: str, tree: set[str], texts: dict[str, str]
+) -> dict[str, list[sync.Drift]]:
+    """The drift of every copy `loom instructions sync` generated, by path, at `head`:
+    each client `.loom/instructions.toml` names, and any other read file holding a
+    generated block. `texts` holds the files the lint read; any other is read here."""
+    from server.code.app.index import gitrepo
+
+    async def read(path: str) -> str | None:
+        if path in texts or path not in tree:
+            return texts.get(path)
+        try:
+            raw = await gitrepo.show_file(
+                cfg.git_dir, head, path, max_bytes=settings.code_ingest_max_file_bytes
+            )
+        except gitrepo.BlobTooLarge:
+            return None
+        return None if raw is None else _decoded(raw)
+
+    saved = await read(sync.CONFIG_PATH)
+    try:
+        config = sync.parse_config(saved) if saved is not None else None
+    except sync.SyncRefused as e:
+        return {sync.CONFIG_PATH: [sync.Drift("malformed", str(e))]}
+    source = config.source if config else sync.DEFAULT_SOURCE
+    clients = config.clients if config else ()
+    source_text = await read(source)
+    try:
+        body = sync.render(source, source_text)[0] if source_text is not None else None
+    except sync.SyncRefused as e:
+        return {source: [sync.Drift("malformed", str(e))]}
+    files = {path: text for path in sync.READ_PATHS if (text := await read(path)) is not None}
+    drift = {t.path: list(t.drift) for t in sync.targets(files, source, body, clients) if t.drift}
+    for path, text in texts.items():
+        if path not in sync.CLIENTS.values() and path != source:
+            if found := sync.target_drift(
+                "", text, source=source, body=body, skip_reason="", clients=clients
+            ):
+                drift[path] = found
+    return drift
 
 
 def render_report(report: LintReport, *, stale_only: bool = False) -> str:
     lines = [
         f"instruction files: {len(report.files)} · tokens: {report.tokens:,} · "
-        f"stale refs: {report.stale_count} · head {report.head[:12]}",
+        f"stale refs: {report.stale_count} · drift: {report.drift_count} · "
+        f"head {report.head[:12]}",
     ]
     for f in report.files:
-        if stale_only and not f.stale and not f.skipped:
+        if stale_only and not f.stale and not f.skipped and not f.drift:
             continue
         if f.skipped:
             lines.append(f"  {f.path}  (not linted: {f.skipped})")
             continue
-        lines.append(f"  {f.path}  ({f.tokens:,} tok, {f.refs} refs, {len(f.stale)} stale)")
+        drift = f", {len(f.drift)} drift" if f.drift else ""
+        lines.append(f"  {f.path}  ({f.tokens:,} tok, {f.refs} refs, {len(f.stale)} stale{drift})")
         for finding in f.stale:
             where = f":{finding.ref.line}" if finding.ref.line else ""
             tag = " [code block]" if finding.ref.in_code_block else ""
             lines.append(f"    - {finding.ref.kind} {finding.ref.value}{where}{tag}")
             if finding.suggestions:
                 lines.append(f"        did you mean: {', '.join(finding.suggestions)}")
+        lines.extend(f"    - drift {d.kind}: {d.message}" for d in f.drift)
     return "\n".join(lines)

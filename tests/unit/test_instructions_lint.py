@@ -1,18 +1,31 @@
-"""Instruction-file drift linter: pure functions over text + a tree."""
+"""Instruction-file drift linter: pure functions over text + a tree, and the drift of
+the copies `loom instructions sync` generated, read from a commit."""
 
 from __future__ import annotations
 
+import argparse
+import asyncio
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from server.cli import code_maintenance
 from server.code.app.index.instructions_lint import (
     FileReport,
     LintReport,
     extract_refs,
     find_instruction_files,
     is_instruction_file,
+    lint_repo,
     lint_text,
     render_report,
     select_targets,
     suggest_paths,
 )
+from server.code.domain.index import instruction_sync as sync
+from tests.unit.code_fixtures import repo_config
 
 TREE = {
     "CLAUDE.md",
@@ -149,3 +162,142 @@ def test_select_targets_adds_glob_matches_to_instruction_files() -> None:
     got = select_targets(tree, ["docs/*.md"])
     assert "docs/en/intro.md" in got and "docs/en/ops/backup.md" in got
     assert "docs/img/a.png" not in got and "CLAUDE.md" in got
+
+
+# --- the copies `loom instructions sync` generated
+
+RULES = "# Rules\n\nRead src/Core/Settings.cpp, not src/Gone/away.cpp."
+CONFIG = '# Written by loom instructions sync.\nclients = ["copilot", "gemini"]\n'
+COPILOT = ".github/copilot-instructions.md"
+CURSOR = ".cursor/rules/loom-sync.mdc"
+RUN = "Run: loom instructions sync --apply"
+
+
+def _copy(body: str = RULES) -> str:
+    return f"{sync.block_text('AGENTS.md', body)}\n"
+
+
+def _commit(tmp_path: Path, files: dict[str, str]) -> Any:
+    """A clone whose branch tip holds `files`; its working tree is left as committed."""
+    work = tmp_path / "w"
+    for rel, text in files.items():
+        (work / rel).parent.mkdir(parents=True, exist_ok=True)
+        (work / rel).write_text(text)
+
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", "-C", str(work), *args], check=True, capture_output=True, text=True
+        ).stdout.strip()
+
+    git("init", "-q")
+    git("add", "-A")
+    git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "c")
+    return repo_config(git_dir=str(work / ".git"), git_branch=git("branch", "--show-current"))
+
+
+def _repo(tmp_path: Path, **files: str) -> Any:
+    tree = {
+        "AGENTS.md": f"{RULES}\n",
+        ".loom/instructions.toml": CONFIG,
+        "src/Core/Settings.cpp": "int x;\n",
+    }
+    return _commit(tmp_path, {**tree, **files})
+
+
+def _drift(report: LintReport) -> dict[str, list[tuple[str, str]]]:
+    return {f.path: [(d.kind, d.message) for d in f.drift] for f in report.files if f.drift}
+
+
+def test_lint_repo_reads_config_and_source_at_head(tmp_path: Path) -> None:
+    cfg = _repo(tmp_path, **{COPILOT: _copy(), "GEMINI.md": f"# Mine\n\n{_copy('Older.')}"})
+    # The working tree does not count: the lint reads the branch tip.
+    (tmp_path / "w/AGENTS.md").write_text("Changed, not committed.\n")
+    (tmp_path / "w/.loom/instructions.toml").write_text('clients = ["cursor"]\n')
+    report = asyncio.run(lint_repo(cfg))
+    older = sync.digest("Older.")
+    assert _drift(report) == {
+        "GEMINI.md": [("stale", f"stale (AGENTS.md changed since sha256:{older}). {RUN}")]
+    }
+    assert report.drift_count == 1
+
+
+def test_drift_is_reported_per_file_with_its_message(tmp_path: Path) -> None:
+    edited = _copy().replace("not src", "never src")
+    cfg = _repo(tmp_path, **{COPILOT: edited, "CLAUDE.md": f"# Mine\n\n{_copy()}"})
+    report = asyncio.run(lint_repo(cfg))
+    assert _drift(report) == {
+        "CLAUDE.md": [
+            (
+                "orphan",
+                "a generated block that .loom/instructions.toml does not name. Delete it, or "
+                "add the client: loom instructions sync --client claude-code,copilot,gemini "
+                "--apply",
+            )
+        ],
+        COPILOT: [
+            (
+                "edited",
+                "the generated block was edited by hand. Move the change into AGENTS.md, "
+                "then run: loom instructions sync --apply",
+            )
+        ],
+        "GEMINI.md": [("missing", f"no generated block. {RUN}")],
+    }
+    only = asyncio.run(lint_repo(cfg, files=[COPILOT]))
+    assert [f.path for f in only.files] == [COPILOT] and only.drift_count == 1
+
+
+def test_a_configured_target_missing_from_the_tree_is_drift(tmp_path: Path) -> None:
+    config = 'clients = ["copilot", "cursor"]\n'
+    cfg = _repo(tmp_path, **{COPILOT: _copy(), ".loom/instructions.toml": config})
+    report = asyncio.run(lint_repo(cfg))
+    missing = [f for f in report.files if f.path == CURSOR]
+    assert [(f.tokens, f.refs, f.stale) for f in missing] == [(0, 0, [])]
+    assert _drift(report) == {CURSOR: [("missing", f"no generated block. {RUN}")]}
+
+
+def test_refs_inside_a_generated_block_are_not_linted_twice(tmp_path: Path) -> None:
+    copy = f"# Mine\n\n{_copy()}\nAfter it: src/Gone/later.cpp\n"
+    cfg = _repo(tmp_path, **{COPILOT: copy, "GEMINI.md": _copy()})
+    files = {f.path: f for f in asyncio.run(lint_repo(cfg)).files}
+    assert [f.ref.value for f in files["AGENTS.md"].stale] == ["src/Gone/away.cpp"]
+    stale = files[COPILOT].stale
+    assert [(f.ref.value, f.ref.line) for f in stale] == [("src/Gone/later.cpp", 11)]
+    assert files[COPILOT].tokens == len(copy) // 4
+    assert (files["GEMINI.md"].refs, files["GEMINI.md"].stale) == (0, [])
+
+
+def test_to_dict_and_render_report_carry_drift() -> None:
+    drift = sync.Drift("stale", f"stale (AGENTS.md changed since sha256:0123456789ab). {RUN}")
+    report = LintReport(
+        head="abcdef1234567890",
+        files=[FileReport(path=COPILOT, tokens=10, refs=0, drift=[drift])],
+    )
+    assert report.to_dict()["drift_findings"] == 1
+    assert report.to_dict()["files"][0]["drift"] == [{"kind": "stale", "message": drift.message}]
+    assert render_report(report, stale_only=True).split("\n") == [
+        "instruction files: 1 · tokens: 10 · stale refs: 0 · drift: 1 · head abcdef123456",
+        f"  {COPILOT}  (10 tok, 0 refs, 0 stale, 1 drift)",
+        f"    - drift stale: {drift.message}",
+    ]
+
+
+@pytest.mark.parametrize(("fail_on_stale", "code"), [(True, 1), (False, 0)])
+def test_fail_on_stale_exits_1_on_drift(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    fail_on_stale: bool,
+    code: int,
+) -> None:
+    # No stale reference anywhere: only the drifted copy can fail the run.
+    clean = "# Rules\n\nRead src/Core/Settings.cpp."
+    files = {"AGENTS.md": f"{clean}\n", COPILOT: _copy(clean), "GEMINI.md": _copy("Older.")}
+    cfg = _repo(tmp_path, **files)
+    monkeypatch.setattr(code_maintenance, "_repo_cfg", lambda args: cfg)
+    monkeypatch.setattr(code_maintenance, "_local_entry", lambda entry: entry)
+    args = argparse.Namespace(
+        symbols=False, file=[], glob=[], json=False, all=False, fail_on_stale=fail_on_stale
+    )
+    assert asyncio.run(code_maintenance._lint_instructions(args)) == code
+    assert "    - drift stale: stale (AGENTS.md changed since" in capsys.readouterr().out

@@ -162,6 +162,91 @@ alwaysApply: true
 An existing `AGENTS.md`, `CLAUDE.md` or Copilot file keeps its content: add the block as
 a section of it.
 
+## One source for every client
+
+`loom instructions sync` copies one instruction file into the files the other coding
+agents read, so a repository keeps its rules in one place. It is a command of the Python
+SDK (`pip install clickhouse-loom`; the server's `loom` command hands it over), and it
+reads and writes files only: no server, no sign-in.
+
+```bash
+loom instructions sync --client copilot,cursor            # dry run: each file's diff
+loom instructions sync --client copilot,cursor --apply    # write the copies, save the clients
+loom instructions sync --apply                            # again, after the source changed
+loom instructions sync --check                            # exit 1 when a copy drifted
+```
+
+The source is `AGENTS.md`, or the repository file `--source` names. The copy leaves out
+Loom's setup block ([the instruction block](claude-code.md#the-instruction-block)) and
+keeps every other line, the [lesson lines Loom writes](../memory/repo-instructions.md#the-marker)
+included. Each target holds it as one block:
+
+```markdown
+<!-- loom-sync: generated from AGENTS.md (sha256:3f2a9c1e7b4d); edit AGENTS.md, then run loom instructions sync -->
+
+…the text of AGENTS.md…
+
+<!-- loom-sync: end -->
+```
+
+The blank lines around the text are the ones a Markdown formatter adds. The hash is of the
+copied words, so a formatter that re-wraps a copy, or an edit of the setup block in the
+source, leaves the copies current.
+
+| `--client`    | Target                                                               |
+| ------------- | -------------------------------------------------------------------- |
+| `claude-code` | `CLAUDE.md`                                                          |
+| `copilot`     | `.github/copilot-instructions.md`                                    |
+| `cursor`      | `.cursor/rules/loom-sync.mdc`, a whole file with `alwaysApply: true` |
+| `gemini`      | `GEMINI.md`                                                          |
+
+Codex, and any other client that reads `AGENTS.md`, needs no target. `--apply` saves the
+source and the clients in `.loom/instructions.toml`: commit it with the copies, and later
+runs and `--check` read it. `--client` replaces the saved clients, and a client left out
+loses its block (its Cursor file is deleted).
+
+Text outside the block keeps its bytes, line endings and byte order mark. The block goes
+below Loom's setup block and below lesson lines: setup writes its block above a generated
+one, and a sync moves its block to the end of the file when Loom's setup block or a lesson
+line comes after it.
+
+A client that reads the source already gets no copy, and the run says why:
+
+- a `CLAUDE.md` or `GEMINI.md` that imports the source (a line `@AGENTS.md` outside a code
+  fence) or holds its text;
+- a `GEMINI.md` where `.gemini/settings.json` lists the source in `context.fileName`;
+- a `CLAUDE.md` where Claude Code reads `AGENTS.md` itself. A repository whose only
+  instruction file Claude Code reads is `AGENTS.md` gets no `CLAUDE.md` copy: Claude Code
+  would read the copy in place of `AGENTS.md`, without Loom's setup block.
+
+A block that one of these makes redundant later, such as a `CLAUDE.md` that gained the
+import, is reported, and `--apply` removes it; a file left with nothing else is deleted.
+The command reads no `CLAUDE.md` above the repository, so every machine gets the same
+result. Where such a file holds text, Claude Code skips the repository's `AGENTS.md`: add a
+`CLAUDE.md` that imports it.
+
+`--check` writes nothing. It names each copy that drifted, with the source to edit and the
+command to run: a block edited by hand, a source changed since, a block above Loom's setup
+block or a lesson line, a block for a client `.loom/instructions.toml` does not name, and a
+copy a client would read twice. Run it in CI, where a teammate without Loom who edits a
+copy gets that line:
+
+```bash
+pip install clickhouse-loom && python -m loom instructions sync --check
+```
+
+`loom code lint-instructions` reports the same drift for an indexed repository at the
+clone's head, and `--fail-on-stale` fails on it
+([code index operations](../../operations/code-index-operations.md)). A copy's references
+are its source's, so the lint reports a stale one once, on the source.
+
+The copy keeps relative links as written, and a link resolves from the copy's folder: a
+link in `.github/copilot-instructions.md` resolves from `.github/`.
+
+The plugins' `loom-instructions sync` is another command: it reports the rules merged into
+a repository's instruction file to Loom
+([repository instruction files](../memory/repo-instructions.md)).
+
 ## Why these rules
 
 Nothing in a session without hooks prompts a recall, and a listed memory tool is one

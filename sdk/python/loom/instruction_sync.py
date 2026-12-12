@@ -1,0 +1,424 @@
+"""The rules of `loom instructions sync`: one instruction file rendered into the files
+other coding agents read, as one generated block per file, and the drift of each copy.
+
+Pure functions over text, no I/O: `loom.cli_instructions` reads and writes the files,
+and the server's `loom code lint-instructions` runs the same rules over a commit
+through its copy, `server/code/domain/index/instruction_sync.py`, which holds the same
+code below its docstring (`tests/unit/test_instruction_sync_parity.py`). The setup block
+and lesson marker patterns are the coding-agent plugins' and the server's own.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import posixpath
+import re
+import tomllib
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from typing import Final
+
+# Each client's target, in the order the command reports them. Codex reads AGENTS.md.
+CLIENTS: Final[dict[str, str]] = {
+    "claude-code": "CLAUDE.md",
+    "copilot": ".github/copilot-instructions.md",
+    "cursor": ".cursor/rules/loom-sync.mdc",
+    "gemini": "GEMINI.md",
+}
+# Every file `targets` reads: the targets, and the files that decide a double load.
+READ_PATHS: Final = (*CLIENTS.values(), ".claude/CLAUDE.md", ".gemini/settings.json")
+CONFIG_PATH: Final = ".loom/instructions.toml"
+DEFAULT_SOURCE: Final = "AGENTS.md"
+MAX_BYTES: Final = 1 << 20  # not a setting: an instruction file that large is refused
+COMMAND: Final = "loom instructions sync --apply"
+BOM: Final = "\ufeff"
+
+# The plugins' setup block (integrations/claude-code-plugin/lib/agent-instructions.mjs
+# `BLOCK_RE`, `MARKER_RE`), the comment split of its `hasText`, and the server's lesson
+# marker (`server/memory/domain/instruction_lines.py`).
+SETUP_BLOCK_RE: Final = re.compile(
+    r"<!-- loom:start[^>\n]*-->(?:(?!<!-- loom:start)[\s\S])*?<!-- loom:end -->"
+)
+SETUP_MARKER_RE: Final = re.compile(r"<!-- loom:(?:start|end)")
+HTML_COMMENT_RE: Final = re.compile(r"<!--[\s\S]*?-->")
+LESSON_MARKER_RE: Final = re.compile(r"<!-- loom:[0-9a-f]{12}\.[0-9a-f]{8} -->")
+# The header line, whole and alone on its line, as the plugin's `SYNC_LINE_RE` takes it:
+# the source class leaves out what either engine's `\s` holds.
+SYNC_HEADER_RE: Final = re.compile(
+    r"^<!-- loom-sync: generated from (?P<source>[^\s()\x1c-\x1f\x85\uFEFF]+) "
+    r"\(sha256:(?P<digest>[0-9a-f]{12})\);[^\n]*-->[ \t]*\r?$",
+    re.M,
+)
+SYNC_PREFIX: Final = "<!-- loom-sync:"
+SYNC_END: Final = "<!-- loom-sync: end -->"
+_SOURCE_REFUSED: Final = re.compile(r"[\s()\\\uFEFF]")
+_FENCE: Final = re.compile(r"`{3,}|~{3,}")
+_IMPORT: Final = re.compile(r"@(\S+)")
+_NAMES: Final = {"claude-code": "Claude Code", "gemini": "Gemini CLI"}
+# The files whose import or text of the source makes a client read it already.
+_OWN_FILES: Final = {"claude-code": ("CLAUDE.md", ".claude/CLAUDE.md"), "gemini": ("GEMINI.md",)}
+_RUN: Final = f"Run: {COMMAND}"
+MALFORMED: Final = (
+    "a loom-sync marker has lost its pair, or the file holds two generated blocks. "
+    f"Delete the broken block, then run: {COMMAND}"
+)
+
+
+class SyncRefused(ValueError):
+    """The command writes nothing; `str(e)` is the line the person reads."""
+
+
+@dataclass(frozen=True)
+class SyncBlock:
+    """A generated block: `start` is its header line's, `end` is after its end marker."""
+
+    start: int
+    end: int
+    source: str
+    digest: str
+    body: str
+
+
+@dataclass(frozen=True)
+class Drift:
+    kind: str  # missing, edited, stale, order, malformed, orphan, redundant, source_missing
+    message: str
+
+
+@dataclass(frozen=True)
+class Config:
+    source: str
+    clients: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Target:
+    """A client's target as read: why it gets no block (`skip`, "" when it gets one)
+    and how it drifts."""
+
+    client: str
+    path: str
+    text: str | None
+    skip: str
+    drift: tuple[Drift, ...]
+
+
+def words(text: str) -> str:
+    return " ".join(text.split())
+
+
+def digest(body: str) -> str:
+    """The header's hash: of the words, so a re-wrap leaves a copy current."""
+    return hashlib.sha256(words(body).encode()).hexdigest()[:12]
+
+
+def config(source: str, clients: Iterable[str]) -> Config:
+    """The source and clients, checked: a path inside the repository that no header
+    misreads, and known clients in `CLIENTS` order, none of whose targets is the source."""
+    path = posixpath.normpath(source) if source else ""
+    if (
+        path in ("", ".")
+        or source.startswith("/")
+        or ".." in source.split("/")
+        or _SOURCE_REFUSED.search(source)
+    ):
+        raise SyncRefused(
+            f'the source "{source}" must be a file inside the repository, written with "/" '
+            'and without "..", spaces or parentheses'
+        )
+    names = set(clients)
+    if unknown := sorted(names - CLIENTS.keys()):
+        raise SyncRefused(
+            f'unknown client "{unknown[0]}"; targets: {", ".join(CLIENTS)} '
+            "(Codex reads AGENTS.md itself)"
+        )
+    for client in names:
+        if CLIENTS[client] == path:
+            raise SyncRefused(f"the source and the {client} target are the same file ({path})")
+    return Config(path, tuple(c for c in CLIENTS if c in names))
+
+
+def parse_config(text: str) -> Config:
+    try:
+        data = tomllib.loads(text)
+        source, clients = data.get("source", DEFAULT_SOURCE), data.get("clients", [])
+        if not isinstance(source, str) or not isinstance(clients, list):
+            raise SyncRefused("source is not a string or clients is not a list")
+        if not all(isinstance(c, str) for c in clients):
+            raise SyncRefused("clients holds a value that is not a string")
+        return config(source, clients)
+    except (tomllib.TOMLDecodeError, SyncRefused) as e:
+        raise SyncRefused(
+            f"{CONFIG_PATH}: {e}; fix it, or name the clients again: "
+            "loom instructions sync --client <clients> --apply"
+        ) from None
+
+
+def config_text(cfg: Config) -> str:
+    clients = ", ".join(json.dumps(c) for c in cfg.clients)
+    return (
+        "# Written by loom instructions sync: the file rendered and the clients it is "
+        f"rendered for.\nsource = {json.dumps(cfg.source)}\nclients = [{clients}]\n"
+    )
+
+
+def without_span(text: str, start: int, end: int) -> str:
+    """`text` without `text[start:end]` and the blank line written before it: the
+    plugin's `withoutBlock`, which undoes `placed` and the plugin's `withBlock`."""
+    before, after = text[:start], re.sub(r"\A\r?\n", "", text[end:], count=1)
+    if not after:
+        return re.sub(r"(\r?\n)\r?\n\Z", r"\1", before)
+    if not before or re.search(r"\n\r?\n\Z", before):
+        after = re.sub(r"\A\r?\n", "", after, count=1)
+    return before + after
+
+
+def parse_sync(text: str) -> SyncBlock | None:
+    """The generated block of `text`, None when it holds no loom-sync marker. Refuses a
+    text whose markers are not one header line and one end marker after it."""
+    if SYNC_PREFIX not in text:
+        return None
+    headers = list(SYNC_HEADER_RE.finditer(text))
+    end = text.find(SYNC_END, headers[0].end()) if len(headers) == 1 else -1
+    if end < 0 or text.count(SYNC_PREFIX) != 2:
+        raise SyncRefused(MALFORMED)
+    header = headers[0]
+    body = text[header.end() + 1 : end]
+    body = body[:-2] if body.endswith("\r\n") else body.removesuffix("\n")
+    return SyncBlock(header.start(), end + len(SYNC_END), header["source"], header["digest"], body)
+
+
+def _outside(text: str) -> str | None:
+    """`text` without its generated block, None when its markers are malformed."""
+    try:
+        block = parse_sync(text)
+    except SyncRefused:
+        return None
+    return without_span(text, block.start, block.end) if block else text
+
+
+def render(source: str, text: str) -> tuple[str, list[str]]:
+    """(body, notes): the source's text without Loom's setup block and without a block
+    generated from another file, LF line ends, no blank lines around it."""
+    text = text.removeprefix(BOM).replace("\r\n", "\n")
+    setups = list(SETUP_BLOCK_RE.finditer(text))
+    if len(setups) > 1:
+        raise SyncRefused(f"{source} holds {len(setups)} Loom setup blocks; delete all but one")
+    if SETUP_MARKER_RE.search(SETUP_BLOCK_RE.sub("", text)):
+        raise SyncRefused(
+            f"{source} holds a Loom marker without its pair; delete that line and run the "
+            "command again"
+        )
+    if setups:
+        text = without_span(text, setups[0].start(), setups[0].end())
+    notes: list[str] = []
+    try:
+        block = parse_sync(text)
+    except SyncRefused as e:
+        raise SyncRefused(f"{source}: {e}") from None
+    if block:
+        notes.append(
+            f"note: {source} holds a block generated from {block.source}; the copies leave it out"
+        )
+        text = without_span(text, block.start, block.end)
+    lines = text.split("\n")
+    kept = [i for i, line in enumerate(lines) if line.strip()]
+    if not kept:
+        raise SyncRefused(f"{source} renders to nothing once Loom's setup block is left out")
+    return "\n".join(lines[kept[0] : kept[-1] + 1]), notes
+
+
+def block_text(source: str, body: str) -> str:
+    """The generated block, LF line ends, no final line end. The blank lines inside the
+    markers are the ones a Markdown formatter adds, so formatting a copy leaves it as
+    written."""
+    header = (
+        f"<!-- loom-sync: generated from {source} (sha256:{digest(body)}); "
+        f"edit {source}, then run loom instructions sync -->"
+    )
+    return f"{header}\n\n{body}\n\n{SYNC_END}"
+
+
+def _cursor_head(source: str) -> str:
+    return (
+        f"---\ndescription: Repository instructions from {source}, generated by loom "
+        "instructions sync\nalwaysApply: true\n---\n\n"
+    )
+
+
+def cursor_file(source: str, body: str) -> str:
+    """The whole Cursor rule file: front matter that applies it to every request, then
+    the block."""
+    return f"{_cursor_head(source)}{block_text(source, body)}\n"
+
+
+def order_ok(text: str, block: SyncBlock) -> bool:
+    """Whether no setup block and no lesson line follows the generated block."""
+    return not (SETUP_BLOCK_RE.search(text, block.end) or LESSON_MARKER_RE.search(text, block.end))
+
+
+def placed(text: str, block: str, existing: SyncBlock | None) -> str:
+    """`text` holding `block` in the file's line ends: in place of `existing` when
+    nothing Loom orders above it follows it, else after the last line."""
+    eol = "\r\n" if "\r\n" in text else "\n"
+    own = block.replace("\n", eol)
+    if existing and order_ok(text, existing):
+        return text[: existing.start] + own + text[existing.end :]
+    rest = without_span(text, existing.start, existing.end) if existing else text
+    gap = "" if not rest or rest.endswith(eol * 2) else eol if rest.endswith(eol) else eol * 2
+    return f"{rest}{gap}{own}{eol}"
+
+
+def blanked(text: str, block: SyncBlock) -> str:
+    """`text` with the block's lines emptied, so line numbers outside it hold."""
+    lines = text.count("\n", block.start, block.end)
+    return text[: block.start] + "\n" * lines + text[block.end :]
+
+
+def imports(text: str, importer: str, source: str) -> int:
+    """The 1-based line of `importer` that imports `source` (`@path`, from the
+    importer's folder) outside a code fence, 0 when none does."""
+    fence = ""
+    for number, line in enumerate(text.split("\n"), start=1):
+        stripped = line.strip()
+        if mark := _FENCE.match(stripped):
+            # A fence ends at a run of its own character, at least as long.
+            fence = "" if fence and mark[0].startswith(fence) else fence or mark[0]
+            continue
+        found = None if fence else _IMPORT.fullmatch(stripped)
+        if found and not found[1].startswith("~/"):
+            path = posixpath.join(posixpath.dirname(importer), found[1])
+            if posixpath.normpath(path) == source:
+                return number
+    return 0
+
+
+def contains(text: str, body: str) -> bool:
+    """Whether the text outside its generated block holds the body's words in order."""
+    rest = _outside(text)
+    return rest is not None and f" {words(body)} " in f" {words(rest)} "
+
+
+def has_text(text: str) -> bool:
+    """Whether the text outside HTML comments and its generated block is not blank:
+    the plugin's `hasText`, for which a CLAUDE.md holding only a copy is empty."""
+    rest = _outside(text)
+    return rest is None or any(part.strip() for part in HTML_COMMENT_RE.split(rest))
+
+
+def _context_files(settings: str | None) -> list[object]:
+    try:
+        names = json.loads(settings or "")["context"]["fileName"]
+    except (ValueError, TypeError, KeyError):
+        return []
+    return [names] if isinstance(names, str) else names if isinstance(names, list) else []
+
+
+def double_load(client: str, files: Mapping[str, str], source: str, body: str) -> str:
+    """Why `client` reads the source without a copy, "" when it needs one. `files` maps
+    the repository paths `READ_PATHS` names to their text; a missing file has no key."""
+    own = _OWN_FILES.get(client, ())
+    if client == "claude-code" and source in ("AGENTS.md", ".claude/AGENTS.md"):
+        if not any(has_text(files[p]) for p in own if p in files):
+            return (
+                f"Claude Code reads {source} where no CLAUDE.md holds text, and a "
+                f"CLAUDE.md copy would stop it reading {source}"
+            )
+    for path in own:
+        if path not in files:
+            continue
+        if line := imports(files[path], path, source):
+            return f"{path} imports {source} (line {line}), so {_NAMES[client]} already reads it"
+        if contains(files[path], body):
+            return f"{path} already holds the text of {source}"
+    if client == "gemini" and "/" not in source:
+        if source in _context_files(files.get(".gemini/settings.json")):
+            return f".gemini/settings.json names {source} in context.fileName"
+    return ""
+
+
+def _orphan(client: str, clients: tuple[str, ...]) -> str:
+    if not client:
+        return "a generated block in a file that is no client's target. Delete it"
+    with_it = ",".join(c for c in CLIENTS if c in clients or c == client)
+    return (
+        f"a generated block that {CONFIG_PATH} does not name. Delete it, or add the client: "
+        f"loom instructions sync --client {with_it} --apply"
+    )
+
+
+def target_drift(
+    client: str,
+    text: str | None,
+    *,
+    source: str,
+    body: str | None,
+    skip_reason: str,
+    clients: tuple[str, ...],
+) -> list[Drift]:
+    """How `text`, `client`'s target, drifts from the source rendered to `body` (None:
+    the source is missing). A block where `client` is not one of `clients` ("" for a file
+    that is no client's target) is an orphan, and one where `skip_reason` says the client
+    reads the source is redundant."""
+    try:
+        block = parse_sync(text) if text is not None else None
+    except SyncRefused:
+        return [Drift("malformed", MALFORMED)]
+    if client not in clients:
+        return [Drift("orphan", _orphan(client, clients))] if block else []
+    if body is None:
+        return [
+            Drift(
+                "source_missing",
+                f"{source} is missing or not UTF-8 text. Restore it, or name another source "
+                "with --source",
+            )
+        ]
+    if skip_reason:
+        message = f"{skip_reason}; this generated block is not needed there. {_RUN}"
+        return [Drift("redundant", message)] if block else []
+    if text is None or block is None:
+        return [Drift("missing", f"no generated block. {_RUN}")]
+    drift: list[Drift] = []
+    edited = digest(block.body) != block.digest
+    if client == "cursor":
+        # The whole file is generated: its front matter is part of the copy.
+        frame = text[: block.start] + text[block.end :]
+        edited |= words(frame) != words(_cursor_head(block.source))
+    if edited:
+        message = (
+            "the generated block was edited by hand. "
+            f"Move the change into {source}, then run: {COMMAND}"
+        )
+        drift.append(Drift("edited", message))
+    if block.source != source:
+        message = (
+            f"stale (generated from {block.source}; the configured source is {source}). {_RUN}"
+        )
+        drift.append(Drift("stale", message))
+    elif block.digest != digest(body):
+        message = f"stale ({source} changed since sha256:{block.digest}). {_RUN}"
+        drift.append(Drift("stale", message))
+    if not order_ok(text, block):
+        message = f"Loom's setup block or a lesson line comes after the generated block. {_RUN}"
+        drift.append(Drift("order", message))
+    return drift
+
+
+def targets(
+    files: Mapping[str, str], source: str, body: str | None, clients: tuple[str, ...]
+) -> list[Target]:
+    """Every client's target, in `CLIENTS` order, from `files` (repository path to text,
+    `READ_PATHS` at least; a missing file has no key)."""
+    out: list[Target] = []
+    for client, path in CLIENTS.items():
+        text = files.get(path)
+        skip = ""
+        if body is not None and client in clients:
+            skip = double_load(client, files, source, body)
+        drift = target_drift(
+            client, text, source=source, body=body, skip_reason=skip, clients=clients
+        )
+        out.append(Target(client, path, text, skip, tuple(drift)))
+    return out

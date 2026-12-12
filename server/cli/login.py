@@ -1,5 +1,5 @@
 """`loom login | logout | whoami | call | token | connect | pointers | curator | skill |
-copy-rule | proposals | history | corrections | worklist | memory`:
+copy-rule | proposals | history | corrections | worklist | memory | namespace | instructions`:
 use a Loom server from the terminal with the session `loom login` stores. They are the
 Python SDK's commands (`loom.cli`), so the CLI and `loom.login()` share one implementation and one
 credentials file; `main` hands their arguments straight to the SDK's parser.
@@ -39,6 +39,8 @@ SDK_COMMANDS = {
     "(`loom memory --help`).",
     "namespace": "List the namespaces you reach and whether each is in your sessions "
     "(`loom namespace --help`).",
+    "instructions": "Render one instruction file into the files other coding agents read, "
+    "and check the copies for drift (`loom instructions --help`).",
 }
 
 
