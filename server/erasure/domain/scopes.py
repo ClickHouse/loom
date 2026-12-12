@@ -48,22 +48,28 @@ class SessionScope:
 
 def parse_session_scope(scope_value: str) -> SessionScope:
     """The session a `session` scope names: a JSON object of exactly `namespace` and
-    `session_id`, both strings. Raises ValueError for anything else, for an empty
-    namespace, and for a session id that names no session ('' or '-') or is longer than
-    any stored one."""
+    `session_id`, both strings. Raises ValueError, its message ready for the caller, for
+    anything else, for an empty namespace, and for a session id that names no session
+    ('' or '-') or is longer than any stored one."""
     try:
         parsed = json.loads(scope_value or "")
-    except json.JSONDecodeError as e:
-        raise ValueError(f"not JSON ({e.msg})") from None
+    except json.JSONDecodeError:
+        raise ValueError("session scope_value: not JSON") from None
     if not isinstance(parsed, dict) or set(parsed) != _SESSION_KEYS:
-        raise ValueError('expected a JSON object of "namespace" and "session_id"')
+        raise ValueError(
+            'session scope_value: expected a JSON object of "namespace" and "session_id"'
+        )
     namespace, session_id = parsed["namespace"], parsed["session_id"]
     if not isinstance(namespace, str) or not isinstance(session_id, str) or not namespace:
-        raise ValueError("namespace and session_id must be strings, the namespace not empty")
+        raise ValueError(
+            "session scope_value: namespace and session_id must be strings, the namespace not empty"
+        )
     if named(session_id) is None:
-        raise ValueError(NO_SESSION)
+        raise ValueError(f"session scope_value: {NO_SESSION}")
     if len(session_id) > MAX_SESSION_ID:
-        raise ValueError(f"session_id is longer than {MAX_SESSION_ID} characters")
+        raise ValueError(
+            f"session scope_value: session_id is longer than {MAX_SESSION_ID} characters"
+        )
     return SessionScope(namespace, session_id)
 
 

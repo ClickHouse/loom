@@ -82,10 +82,7 @@ class ErasureRequestInput(BaseModel):
         # `external` is not read: a session saga runs no backend, so it keeps the default,
         # which every path that rebuilds the input from a ledger row also takes.
         if self.scope_type == "session":
-            try:
-                scope = parse_session_scope(self.scope_value)
-            except ValueError as e:
-                raise ValueError(f"session scope_value: {e}") from None
+            scope = parse_session_scope(self.scope_value)  # its ValueError names the field
             if is_reserved_name(scope.namespace):
                 raise ValueError(f"session scope_value: {RESERVED_REFUSED}")
         return self
