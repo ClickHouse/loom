@@ -52,7 +52,7 @@ class NotifyingUpstream(httpx.AsyncBaseTransport):
         self.requested = asyncio.Event()
         # Addresses whose subscribe request the server answers with an error.
         self.refused: set[str] = set()
-        # An address's subscribe reply waits for its event.
+        # The reply to an address's subscribe or unsubscribe request waits for its event.
         self.held: dict[str, asyncio.Event] = {}
         self.streams: list[asyncio.Queue[bytes | None]] = []
 
@@ -113,11 +113,10 @@ class NotifyingUpstream(httpx.AsyncBaseTransport):
             uri = params["uri"]
             self.subscriptions.append(("+" if method.endswith("/subscribe") else "-") + uri)
             self.requested.set()
-            if method.endswith("/subscribe"):
-                if uri in self.held:
-                    await self.held[uri].wait()
-                if uri in self.refused:
-                    return self._reply(body["id"], error={"code": -32002, "message": "refused"})
+            if uri in self.held:
+                await self.held[uri].wait()
+            if method.endswith("/subscribe") and uri in self.refused:
+                return self._reply(body["id"], error={"code": -32002, "message": "refused"})
             return self._reply(body["id"], {})
         return self._reply(body["id"], error={"code": -32601, "message": "not scripted"})
 

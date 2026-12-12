@@ -662,8 +662,9 @@ session is the call's answer.
 leaves open holds none. The worker keeps at most `watch_sessions` sessions (32 by
 default, 256 at most), 8 sources a session and 240 ids a source; past the first two a
 call is `overloaded` and changes nothing. A call past its deadline answers `timeout`
-between two upstream requests, keeps what it subscribed, and the next call subscribes
-the rest. The watch statuses are those of a [live read](#live-read-statuses).
+between two upstream requests or before its answer, keeps what it subscribed and what
+its source remembers, and the source's next call subscribes the rest. The watch statuses
+are those of a [live read](#live-read-statuses).
 
 **Rolling upgrade.** A worker build or a proxy configuration without the route answers
 `404`, and no stored value changes meaning.

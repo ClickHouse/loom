@@ -667,7 +667,7 @@ nothing. One call, in order:
 
 1. Ends the sources of the session whose lease has passed, and starts the
    caller's source again when its selection generation changed.
-2. Subscribes each id of the session's sources that is not subscribed
+2. Subscribes each id of the body that is not subscribed
    (`resources/subscribe`), then withdraws each subscription no source holds
    (`resources/unsubscribe`), one request at a time. An id that is not a
    resource address a read would send is left unsubscribed. The server's error
@@ -677,8 +677,9 @@ nothing. One call, in order:
 
 The call holds one read slot while it runs; the session it leaves open holds
 none. Its deadline is the smaller of `timeout_seconds` and the grant's remaining
-life. A call past its deadline stops between two requests and answers `timeout`:
-it keeps what it subscribed, and the next call subscribes the rest. A request in
+life. A call past its deadline stops between two requests, or before it answers,
+and answers `timeout`: it keeps what it subscribed and what its source
+remembers, and the source's next call subscribes the rest. A request in
 flight at the deadline runs to its own `request_seconds`, and the call does not
 end when Loom disconnects, because the session is shared by every source of the
 connection.
@@ -693,8 +694,10 @@ requests and receive the profile's `max_wire_bytes` in its whole life; past
 either it ends.
 
 Every 30 seconds the worker ends the sources whose lease has passed, withdraws
-the subscriptions no source holds and sends `ping`. A session ends, with
-everything it remembered:
+the subscriptions no source holds and sends `ping`. A keep-alive starts no
+withdrawal on a session after 30 seconds: those that are left, and the `ping`,
+wait for the next one, so a slow server delays the keep-alive of its own
+session and of no other. A session ends, with everything it remembered:
 
 - when no source is left;
 - when the connection's record no longer passes the check a read makes: the

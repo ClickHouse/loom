@@ -90,7 +90,7 @@ class WatchRegistry:
         self._sessions: dict[UUID, _Session] = {}
         # When the server of a profile, by its digest, may be asked again.
         self._unwatched: dict[str, float] = {}
-        self._keepalive: asyncio.Task[None] | None = None
+        self._keepalive_task: asyncio.Task[None] | None = None
 
     async def watch(
         self, grant: WatchGrant, ids: tuple[str, ...], open_client: Open, *, deadline: float
@@ -149,7 +149,7 @@ class WatchRegistry:
         if not client.notifies:
             await self._unwatch(session, now)
             return Watched(watching=False)
-        self._keep_alive()
+        self._start_keepalive()
         self._expire(session, now)
         source = session.sources.get(grant.source_id)
         resumed = source is not None and source.selection_generation == grant.selection_generation
@@ -161,7 +161,7 @@ class WatchRegistry:
         source.notified = {source.held[uri] for uri in source.notified if uri in source.held}
         source.lease_ends = now + grant.lease_seconds
         try:
-            await self._subscribe(session, deadline)
+            await self._subscribe(session, source, deadline)
             await self._unsubscribe(session, deadline)
         except MCPSourceError:
             await self._end(session)
@@ -171,6 +171,9 @@ class WatchRegistry:
             # with a token the connection has since replaced: start over on a session
             # opened with the credential this call resolved.
             return None
+        # A caller past the deadline may have stopped waiting: the notices stay for the
+        # source's next call.
+        self._cut(deadline)
         changed = tuple(uri for uri in source.ids if uri in source.notified)
         answer = Watched(
             watching=True, resumed=resumed, changed=changed, list_changed=source.list_changed
@@ -180,26 +183,25 @@ class WatchRegistry:
         return answer
 
     @staticmethod
-    def _cut(deadline: float | None) -> None:
-        """Stop between two requests once the call's deadline has passed: a request cut
-        while in flight would end the session for every source."""
-        if deadline is not None and asyncio.get_running_loop().time() >= deadline:
+    def _cut(deadline: float) -> None:
+        """Stop between two requests once the deadline has passed: a request cut while
+        in flight would end the session for every source."""
+        if asyncio.get_running_loop().time() >= deadline:
             raise ReadFailure("timeout")
 
-    async def _subscribe(self, session: _Session, deadline: float) -> None:
-        """Subscribe each id a source holds that is not subscribed, one request at a
-        time. An id the server or the address rule refuses stays unsubscribed and is
-        tried again at the next call."""
+    async def _subscribe(self, session: _Session, source: _Source, deadline: float) -> None:
+        """Subscribe each id of the calling source that is not subscribed, one request
+        at a time. An id the server or the address rule refuses stays unsubscribed and
+        is tried again at the source's next call: no other source's call sends it."""
         client = session.client
         assert client is not None
-        for source in session.sources.values():
-            for uri in source.ids:
-                if uri not in session.subscribed:
-                    self._cut(deadline)
-                    if await client.subscribe(uri):
-                        session.subscribed[uri] = None
+        for uri in source.ids:
+            if uri not in session.subscribed:
+                self._cut(deadline)
+                if await client.subscribe(uri):
+                    session.subscribed[uri] = None
 
-    async def _unsubscribe(self, session: _Session, deadline: float | None) -> None:
+    async def _unsubscribe(self, session: _Session, deadline: float) -> None:
         """Withdraw each subscription no source holds any longer. An id the server
         refuses to withdraw is forgotten too: its notices are dropped."""
         client = session.client
@@ -242,9 +244,9 @@ class WatchRegistry:
             except MCPSourceError:
                 pass  # The session is closed whatever it failed with.
 
-    def _keep_alive(self) -> None:
-        if self._keepalive is None or self._keepalive.done():
-            self._keepalive = asyncio.create_task(self._run())
+    def _start_keepalive(self) -> None:
+        if self._keepalive_task is None or self._keepalive_task.done():
+            self._keepalive_task = asyncio.create_task(self._run())
 
     async def _run(self) -> None:
         while self._sessions:
@@ -259,22 +261,35 @@ class WatchRegistry:
         await asyncio.gather(*(self._tick(session) for session in list(self._sessions.values())))
 
     async def _tick(self, session: _Session) -> None:
-        async with session.lock:
-            client = session.client
-            if client is None:
-                return
-            now = self._clock()
-            self._expire(session, now)
-            if not session.sources or self._spent(session, now):
-                await self._end(session)
-            elif not client.notifies:
-                await self._unwatch(session, now)
-            else:
-                try:
-                    await self._unsubscribe(session, None)
-                    await client.ping()
-                except Exception:  # noqa: BLE001 — one session's failure must not stop the others' keep-alive
+        """One session's keep-alive, bounded by one period: it waits that long for the
+        session and starts no withdrawal after it, so a slow server delays the
+        keep-alive of its own session and of no other."""
+        deadline = asyncio.get_running_loop().time() + _KEEPALIVE_SECONDS
+        try:
+            async with _held(session.lock, deadline):
+                client = session.client
+                if client is None:
+                    return
+                now = self._clock()
+                self._expire(session, now)
+                if not session.sources or self._spent(session, now):
                     await self._end(session)
+                elif not client.notifies:
+                    await self._unwatch(session, now)
+                else:
+                    try:
+                        await self._unsubscribe(session, deadline)
+                        await client.ping()
+                    except ReadFailure:
+                        # Only `_cut` raises it here, once the period has passed: the
+                        # next keep-alive withdraws the rest and pings.
+                        pass
+                    except Exception:  # noqa: BLE001 — one session's failure must not stop the others' keep-alive
+                        await self._end(session)
+        except ReadFailure:
+            # The session was held for the whole period: by a call, whose own requests
+            # read the record, or by its closing.
+            pass
 
     async def close(self, connection_id: UUID) -> None:
         """End the connection's session now, as a revocation does. A session a call
@@ -284,11 +299,10 @@ class WatchRegistry:
                 await self._end(session)
 
     async def aclose(self) -> None:
-        """End every session, at shutdown."""
-        task, self._keepalive = self._keepalive, None
+        """End every session at shutdown, all at the same time: a stop takes the slowest
+        session's closing, not the sum of them."""
+        task, self._keepalive_task = self._keepalive_task, None
         if task is not None:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
-        for session in list(self._sessions.values()):
-            async with session.lock:
-                await self._end(session)
+        await asyncio.gather(*(self.close(connection_id) for connection_id in list(self._sessions)))

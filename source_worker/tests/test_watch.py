@@ -641,6 +641,39 @@ async def test_a_revoked_credential_closes_the_session_at_the_next_keep_alive(
     assert worker.upstream.count("initialize") == 3
 
 
+async def test_a_keep_alive_gives_a_slow_session_one_period(
+    world: Callable[..., _World], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    worker = world()
+    slow, other = worker.connect(), worker.connect()
+    await worker.watch(slow, uuid4(), [_A, _B], lease=100)
+    await worker.watch(slow, uuid4(), [_C], lease=1000)
+    await worker.watch(other, uuid4(), [_A], lease=1000)
+    sent = ["+" + _A, "+" + _B, "+" + _C, "+" + _A]
+    # A lease of the first session passes, and the server holds its reply to the first
+    # of that source's two withdrawals.
+    worker.clock.now += 100
+    release = worker.upstream.held[_A] = asyncio.Event()
+    # The registry's own task sleeps through the test: the shorter period bounds only
+    # the keep-alives called here.
+    monkeypatch.setattr("loom_source_worker.watch._KEEPALIVE_SECONDS", 0.5)
+    first = asyncio.create_task(worker.watches.keepalive())
+    await _requested(worker.upstream, [*sent, "-" + _A])
+    # The next keep-alive waits one period for the held session and pings the other.
+    async with asyncio.timeout(10):
+        await worker.watches.keepalive()
+    assert worker.upstream.count("ping") == 2
+    # The reply comes after the first keep-alive's period: the withdrawal that is left
+    # waits for the next keep-alive, and the session stays open without a ping.
+    release.set()
+    await first
+    assert worker.upstream.subscriptions == [*sent, "-" + _A]
+    assert worker.upstream.count("ping") == 2 and worker.clients[0].failure is None
+    await worker.watches.keepalive()
+    assert worker.upstream.subscriptions == [*sent, "-" + _A, "-" + _B]
+    assert worker.upstream.count("ping") == 4
+
+
 async def test_the_revoke_route_closes_the_session_at_once(world: Callable[..., _World]) -> None:
     worker = world()
     account, source = worker.connect(), uuid4()
@@ -675,18 +708,20 @@ async def test_the_revoke_route_closes_the_session_at_once(world: Callable[..., 
 
 class _Scripted:
     """A watching client that sends nothing: its subscribe waits for `asked` and then
-    fails when `fails` is set, and its closing waits for `left`."""
+    fails when `fails` is set, and its closing sets `leaving` and waits for `left`."""
 
     notifies, failure = True, None
 
     def __init__(self, *, fails: bool = False) -> None:
         self.fails, self.closed = fails, False
         self.asked, self.left = asyncio.Event(), asyncio.Event()
+        self.leaving = asyncio.Event()
 
     async def __aenter__(self) -> _Scripted:
         return self
 
     async def __aexit__(self, *error: object) -> None:
+        self.leaving.set()
         await self.left.wait()
         self.closed = True
 
@@ -695,6 +730,19 @@ class _Scripted:
         if self.fails:
             raise MCPSourceError("transport")
         return True
+
+
+def _lease(account: AccountBinding) -> WatchGrant:
+    """A verified grant for a new source of the account, as the registry is handed one."""
+    return WatchGrant(
+        request_id=uuid4(),
+        operation="watch",
+        binding=account,
+        source_id=uuid4(),
+        selection_generation=1,
+        lease_seconds=600,
+        ids_sha256="0" * 64,
+    )
 
 
 async def test_a_revocation_closes_a_session_opened_while_it_waited(
@@ -709,15 +757,7 @@ async def test_a_revocation_closes_a_session_opened_while_it_waited(
     deadline = asyncio.get_running_loop().time() + 10
 
     def watch() -> asyncio.Task[Any]:
-        grant = WatchGrant(
-            request_id=uuid4(),
-            operation="watch",
-            binding=account,
-            source_id=uuid4(),
-            selection_generation=1,
-            lease_seconds=600,
-            ids_sha256="0" * 64,
-        )
+        grant = _lease(account)
         call = registry.watch(grant, (_A,), lambda notice: clients.pop(0), deadline=deadline)
         return asyncio.ensure_future(call)
 
@@ -739,6 +779,31 @@ async def test_a_revocation_closes_a_session_opened_while_it_waited(
         assert (failing.closed, later.closed) == (True, True)
     finally:
         await registry.aclose()
+
+
+async def test_a_stop_closes_every_session_at_the_same_time(world: Callable[..., _World]) -> None:
+    worker = world()
+    clients: list[Any] = [_Scripted(), _Scripted()]
+    registry = WatchRegistry(4)
+    deadline = asyncio.get_running_loop().time() + 10
+    for client in clients:
+        client.asked.set()
+        grant = _lease(worker.connect())
+        opened = await registry.watch(
+            grant, (_A,), lambda notice, client=client: client, deadline=deadline
+        )
+        assert opened.watching
+    stop = asyncio.ensure_future(registry.aclose())
+    try:
+        # Each closing waits for its server, and the second begins before the first ends.
+        async with asyncio.timeout(10):
+            for client in clients:
+                await client.leaving.wait()
+    finally:
+        for client in clients:
+            client.left.set()
+        await stop
+    assert [client.closed for client in clients] == [True, True]
 
 
 async def test_a_new_connection_generation_closes_the_old_session(
@@ -813,6 +878,21 @@ async def test_a_subscribe_the_server_refuses_leaves_the_rest_watched(
     assert worker.upstream.count("initialize") == 1 and worker.clients[0].failure is None
 
 
+async def test_a_refused_id_is_sent_again_only_by_its_own_source(
+    world: Callable[..., _World],
+) -> None:
+    worker = world()
+    worker.upstream.refused = {_B}
+    account, one, two = worker.connect(), uuid4(), uuid4()
+    await worker.watch(account, one, [_A, _B])
+    # Another source's call subscribes its own ids and leaves the refused id alone.
+    await worker.watch(account, two, [_C])
+    assert worker.upstream.subscriptions == ["+" + _A, "+" + _B, "+" + _C]
+    # The source that holds the refused id tries it again at its own next call.
+    await worker.watch(account, one, [_A, _B])
+    assert worker.upstream.subscriptions[3:] == ["+" + _B]
+
+
 async def test_a_call_the_deadline_cuts_keeps_its_subscriptions_and_the_next_call_finishes(
     world: Callable[..., _World],
 ) -> None:
@@ -842,6 +922,31 @@ async def test_a_call_the_deadline_cuts_keeps_its_subscriptions_and_the_next_cal
     # names the id again.
     assert await worker.watch(account, source, [_A, _B, _C, dropped]) == _answer(_A)
     assert worker.upstream.subscriptions[3:] == ["+" + _C]
+    assert worker.upstream.count("initialize") == 1
+
+
+async def test_a_call_whose_last_request_ends_after_the_deadline_keeps_its_notices(
+    world: Callable[..., _World],
+) -> None:
+    timeout = 1.0
+    worker = world()
+    account, source = worker.connect(), uuid4()
+    await worker.watch(account, source, [_A])
+    worker.upstream.notify(_A)
+    await worker.heard(1)
+    release = worker.upstream.held[_B] = asyncio.Event()
+    worker.serve(timeout)
+    call = asyncio.create_task(worker.call(account, source, [_A, _B]))
+    await _requested(worker.upstream, ["+" + _A, "+" + _B])
+    # The call's deadline was set before its one request: it has passed after this.
+    await asyncio.sleep(timeout)
+    release.set()
+    # No request was left to send, and the caller may have stopped waiting all the same.
+    _refused(await call, 504, "timeout")
+    worker.serve(5)
+    # The notice was not answered, so the next call answers it, and sends nothing.
+    assert await worker.watch(account, source, [_A, _B]) == _answer(_A)
+    assert worker.upstream.subscriptions == ["+" + _A, "+" + _B]
     assert worker.upstream.count("initialize") == 1
 
 
