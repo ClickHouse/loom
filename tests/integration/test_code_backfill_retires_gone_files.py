@@ -135,7 +135,7 @@ async def test_a_full_backfill_at_another_commit_retires_the_files_it_lacks(
     assert await repo.live_chunks_for_path(ORG, ns, "src/gone.py", model) == []
     assert await repo.live_symbols_for_path(ORG, ns, "src/gone.py", "treesitter") == []
     assert await repo.live_edges_for_path(ORG, ns, "src/gone.py", "treesitter") == []
-    # the tombstone is the file's own row, as the first backfill wrote it
+    # Cleanup clears source identities before retirement; other file metadata stays.
     [tombstone] = await get_client().query_all(
         """
         SELECT * FROM loom.code_files FINAL
@@ -144,7 +144,9 @@ async def test_a_full_backfill_at_another_commit_retires_the_files_it_lacks(
         {"org": ORG, "ns": ns, "path": "src/gone.py"},
     )
     assert tombstone["tombstoned_at"] is not None
-    changed = {"tombstoned_at", "created_at", "version"}
+    assert tombstone["content_hash"] == b"\x00" * 64
+    assert tombstone["blob_sha"] == b"0" * 40
+    changed = {"tombstoned_at", "created_at", "version", "content_hash", "blob_sha"}
     assert {k: v for k, v in tombstone.items() if k not in changed} == {
         k: v for k, v in live.items() if k not in changed
     }
