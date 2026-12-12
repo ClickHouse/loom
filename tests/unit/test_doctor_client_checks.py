@@ -570,6 +570,8 @@ def test_the_start_dir_and_the_managed_settings_decide(
     assert grade() == "WARN"  # only the server-managed settings apply: the project's off
     remote.write_text(json.dumps({**other, "managedSourcesBehavior": "merge"}))
     assert grade() == "PASS"  # every admin source applies: the profile turns it on
+    remote.write_text(json.dumps({**off, "managedSourcesBehavior": "merge"}))
+    assert grade() == "WARN"  # merged, the server-managed off wins over the profile's on
     # Windows: HKLM ranks with the profiles; HKCU applies only alone.
     remote.unlink()
     mdm.unlink()

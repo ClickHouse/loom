@@ -23,6 +23,7 @@ import json
 import os
 import plistlib
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -199,7 +200,7 @@ def token_shadow_check(token: str, source: str, home: Path, env: dict[str, str])
     """A second token that differs from the one the doctor
     resolved. `LOOM_API_KEY` in the environment wins over `~/.loom/config.json`
     for the hooks and for the plugin's MCP headers helper alike, so a stale
-    export (a shell profile, or `env` in ~/.claude/settings.json, which Claude
+    export (a shell profile, or `env` in Claude Code's settings.json, which Claude
     Code applies to its hooks and MCP servers) keeps a dead token in play
     after the config file was refreshed — and the doctor, run from a shell
     without that export, would report the fresh one and pass."""
@@ -228,7 +229,8 @@ def token_shadow_check(token: str, source: str, home: Path, env: dict[str, str])
             "MCP headers, and Claude Code applies settings.json `env` to both — so a "
             "process started with the stale one is rejected while this run passes. Fix: "
             "remove the stale copy (`grep -l LOOM_API_KEY ~/.zshenv ~/.zshrc ~/.bashrc "
-            f"{settings_label}`), or paste the current token there too.",
+            f"{shlex.quote(settings_label) if 'CLAUDE_CONFIG_DIR' in env else settings_label}`), "
+            "or paste the current token there too.",
         )
     ]
 
@@ -917,7 +919,7 @@ def hook_override_check(home: Path, env: dict[str, str], project: Path | None) -
                 "will be dropped — remove it and let the measured round trip set the bound."
             )
         if source in managed:
-            why += " It is in the managed settings: ask whoever manages this machine."
+            why += " It is in the managed settings: ask whoever sets them."
         out.append(("client:hook-override", WARN, why))
     return out
 
@@ -1101,9 +1103,7 @@ def _windows_policy(hive: str) -> tuple[str, dict[str, Any]] | None:
     root = winreg.HKEY_LOCAL_MACHINE if hive == "HKLM" else winreg.HKEY_CURRENT_USER
     try:
         with winreg.OpenKey(root, r"SOFTWARE\Policies\ClaudeCode") as key:
-            value, kind = winreg.QueryValueEx(key, "Settings")
-        if kind == winreg.REG_EXPAND_SZ:
-            value = winreg.ExpandEnvironmentStrings(value)
+            value, _ = winreg.QueryValueEx(key, "Settings")
         doc = json.loads(value)
     except (OSError, ValueError, TypeError):
         return None
@@ -1329,8 +1329,8 @@ def _claude_node_check(
     # gets the user's PATH, a Linux desktop session its profile's.
     if not DARWIN:
         return (name, PASS, line)
-    # A PATH in the settings reaches both runs, so this branch means none set
-    # it: the user's settings.json is the place.
+    # A PATH in the settings reaches both runs, so this branch nearly always
+    # means none set it: the user's settings.json is the place.
     gui_code, _ = _path_node({"HOME": str(home), "PATH": GUI_PATH, **settings})
     if gui_code != 0:
         return (

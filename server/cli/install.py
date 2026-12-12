@@ -262,7 +262,7 @@ def _install_claude_code_mcp(
     print("    " + _json.dumps(block, indent=2).replace("\n", "\n    "))
     print(
         f"  Claude Code reads the token from ${_CLAUDE_CODE_TOKEN_ENV} at launch "
-        "(`loom install` writes it into ~/.claude/settings.json `env`)."
+        "(`loom install` writes it into the `env` of its settings.json)."
     )
     return ok
 

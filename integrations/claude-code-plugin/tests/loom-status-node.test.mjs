@@ -232,7 +232,7 @@ test("loom-status Node check applies the settings of the directory Claude Code s
     // The managed settings win over every file, and only an administrator
     // changes them.
     write(path.join(f.dir, "managed", "managed-settings.d"), "10-path.json", { PATH: "/nowhere" });
-    assert.match(at(sub), /Found only.*managed-settings\.d\/10-path\.json.*ask whoever manages this Mac/);
+    assert.match(at(sub), /Found only.*managed-settings\.d\/10-path\.json.*ask whoever sets them/);
     // A later drop-in wins; a hidden one is skipped.
     const dropIns = path.join(f.dir, "managed", "managed-settings.d");
     write(dropIns, "20-path.json", { PATH: f.bin });
@@ -269,13 +269,16 @@ test("loom-status Node check applies the settings of the directory Claude Code s
     // The server-managed settings outrank every other file.
     const remote = path.join(f.dir, ".claude", "remote-settings.json");
     fs.writeFileSync(remote, JSON.stringify({ env: { PATH: "/nowhere" } }));
-    assert.match(at(project), /Found only.*remote-settings\.json.*ask whoever manages this Mac/);
+    assert.match(at(project), /Found only.*remote-settings\.json.*ask whoever sets them/);
     // The top admin source decides whether the others apply.
     write(path.join(f.dir, "managed", "managed-settings.d"), "10-path.json", { PATH: "/nowhere" });
     fs.writeFileSync(remote, JSON.stringify({ managedSourcesBehavior: "first-wins", env: { OTHER: "x" } }));
     assert.doesNotMatch(at(project), /Found only/);
     fs.writeFileSync(remote, JSON.stringify({ managedSourcesBehavior: "merge", env: { OTHER: "x" } }));
     assert.match(at(project), /Found only.*managed-settings\.d\/10-path\.json/);
+    // Merged, a higher source wins per key.
+    fs.writeFileSync(remote, JSON.stringify({ managedSourcesBehavior: "merge", env: { PATH: f.bin } }));
+    assert.doesNotMatch(at(project), /Found only/);
     fs.rmSync(remote);
     fs.rmSync(path.join(f.dir, "managed"), { recursive: true });
     if (process.platform === "darwin") {

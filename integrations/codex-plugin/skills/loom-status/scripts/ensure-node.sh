@@ -64,11 +64,12 @@ download_setup() {
 # no shell profile, only HOME, the system PATH and its settings `env`: the
 # user's settings.json, then the settings.json and settings.local.json of the
 # directory it started in, then the managed settings, a later one winning. The
-# managed settings come from the highest admin source that sets a key (the
-# server-managed settings cached in remote-settings.json, the machine's then
-# the user's configuration profile, then managed-settings.json and
-# managed-settings.d), or from every one, a higher one winning, when that
-# source sets managedSourcesBehavior to "merge". PATH_FROM is the file whose
+# admin sources, highest first, are the server-managed settings cached in
+# remote-settings.json, the configuration profile (the user's over the
+# machine's), then managed-settings.json and managed-settings.d. Only the
+# highest one that sets a policy key applies, or every one, a higher one
+# winning, when the highest source that sets any key sets
+# managedSourcesBehavior to "merge". PATH_FROM is the file whose
 # PATH won, and PATH_MANAGED is set when it is managed. A test can replace the
 # managed locations.
 MANAGED=${LOOM_CLAUDE_MANAGED_DIR:-/Library/Application Support/ClaudeCode}
@@ -180,7 +181,7 @@ gui_fix() {
   [ -n "$project_settings" ] && [ "$PATH_FROM" = "$project_settings" ] \
     && PATH_FROM=$start/.claude/settings.local.json
   if [ -n "$PATH_MANAGED" ]; then
-    echo 'PATH comes from the managed settings in '"$PATH_FROM"', which override every other settings file: ask whoever manages this Mac to put that Node'"'"'s directory first.'
+    echo 'PATH comes from the managed settings in '"$PATH_FROM"', which override every other settings file: ask whoever sets them to put that Node'"'"'s directory first.'
   else
     echo 'set PATH in the env block of '"${PATH_FROM:-$CLAUDE_SETTINGS}"' to the whole search path with that Node'"'"'s directory first, such as "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin".'
   fi
