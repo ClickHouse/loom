@@ -24,7 +24,6 @@ from server.core.hashing import sha256_value as _content_sha256
 from server.core.naming import named
 from server.core.vectors import codes_state
 from server.embedding import get_embedder
-from server.embedding.documents import document_vector
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_crud import (
@@ -82,8 +81,6 @@ async def _embed_value_and_key(
 ) -> tuple[list[float], list[float], list[float]]:
     """Document vectors for the value, the optional key and the optional replaced text in
     one provider request; [] for one not given."""
-    if not key_text and not retired_text:
-        return await document_vector(embedder, embed_text), [], []
     texts = [embed_text, key_text] if key_text else [embed_text]
     vectors, retired = await restates.embed_with_retired(embedder, texts, retired_text)
     return vectors[0], vectors[1] if key_text else [], retired

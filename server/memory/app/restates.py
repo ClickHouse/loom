@@ -210,7 +210,7 @@ async def flag_restaters(
 async def _holding(
     locks: defaultdict[str, asyncio.Lock] | None, rows: list[dict[str, Any]]
 ) -> AsyncIterator[None]:
-    """The locks of `rows`, taken in id order so two probes never wait on each other."""
+    """The locks of `rows`, taken in id order so two probes never deadlock."""
     async with contextlib.AsyncExitStack() as stack:
         if locks is not None:
             for mid in sorted({str(r["memory_id"]) for r in rows}):
@@ -223,21 +223,19 @@ async def _restaters(
 ) -> list[dict[str, Any]]:
     """The live rows to flag, read while the successor still holds the new value: the
     write's policy, threshold and allowlist, each read here only when the write's config
-    lacks it."""
+    lacks it. A known append_only policy reads nothing."""
     org, ns, cfg = probe.org, probe.namespace, probe.cfg
-    same_type = cfg.memory_type == probe.memory_type
-    policy = cfg.policy
-    threshold = cfg.threshold if same_type else None
-    if policy is None or threshold is None:
+    policy, ns_row = cfg.policy, None
+    if policy is None:
         ns_row = await conflicts_repo.namespace_write_row(org, ns, ch=get_client())
-        policy = policy or conflicts.policy_from(ns_row)
-        if threshold is None and policy != APPEND_ONLY_POLICY:
-            floor = await conflicts.resolve_conflict_floor(
-                org, ns, probe.memory_type, ns_row=ns_row
-            )
-            threshold = floor[0]
-    if policy == APPEND_ONLY_POLICY or threshold is None:
+        policy = conflicts.policy_from(ns_row)
+    if policy == APPEND_ONLY_POLICY:
         return []  # under append_only a write disputes no peer
+    threshold = cfg.threshold if cfg.memory_type == probe.memory_type else None
+    if threshold is None:
+        threshold = (
+            await conflicts.resolve_conflict_floor(org, ns, probe.memory_type, ns_row=ns_row)
+        )[0]
     heads, rows = await asyncio.gather(
         memory_repo.heads_by_ids(org, ns, [probe.successor_id], strong=True),
         conflicts.peer_rows(
@@ -380,6 +378,9 @@ async def flag_bulk(
     At most the conflict-check cap of them, `bulk_conflict_check_concurrency` at a time;
     two marks that share a restater run one at a time. Returns how many ids were listed.
     Never raises."""
+    policy = conflicts.policy_from(state.namespace_row) if state.namespace_row is not None else None
+    if policy == APPEND_ONLY_POLICY:
+        return 0  # under append_only a write disputes no peer
     try:
         items = await _bulk_items(input, state, embedder, same_key_pairs)
     except Exception as e:  # noqa: BLE001 — the batch stands; restaters stay unflagged
@@ -387,7 +388,6 @@ async def flag_bulk(
         log.warning("restates: memory.bulk_set: %s", error_summary(e))
         return 0
     marks = dict(plan.conflict_marks)
-    policy = conflicts.policy_from(state.namespace_row) if state.namespace_row is not None else None
     sem = asyncio.Semaphore(int(settings.bulk_conflict_check_concurrency))
     mark_locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
 

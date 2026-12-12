@@ -190,12 +190,16 @@ the write stands, the rows stay unflagged and the response's `degraded` names
 `restates_unflagged`. The rows it flags are recorded in one `memory.restates_flagged`
 audit row, by id, key, identity and content hash, never by value.
 
-With the [conflict resolver](#the-conflict-resolver) on, a restatement waits for a
-person: the resolver judges a flagged pair only when the two rows are at cosine 0.60 or
-more, which a restatement of the old value and the new value seldom are. Once the row
-that replaced the value is retired or deleted, the resolver releases the flag when it
-next reads the restatement, which it does for a flagged row whose value it has not
-judged yet; any other flag stays for a person.
+With the [conflict resolver](#the-conflict-resolver) on, the resolver reads a
+restatement whose value it has not judged yet and judges it against the row that
+replaced the value whatever their cosine, as it does any flagged peer it may read (not a
+pinned row, nor one of another user or, for the anonymous user `-`, of another agent):
+an update it is sure of can retire the restatement, and a compatible pair clears the
+flag. Once the row that replaced the value is retired or deleted, that read releases the
+flag instead. A restatement it judged before waits for a person, as does one whose
+replacing row it may not read: from the side of the row that replaced the value, the
+pair is judged only at `LOOM_MEMORY_CONFLICT_RESOLVER_MIN_SIMILARITY` or more, which a
+restatement of the old value and the new value seldom are.
 
 ## Resolving conflicts
 

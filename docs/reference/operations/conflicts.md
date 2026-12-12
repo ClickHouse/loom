@@ -111,7 +111,7 @@ Return non-destructive revise/contract/allow suggestions.
 
 ## `conflicts.resolve`
 
-Settle a conflict for one `memory_id`: `revise` keeps it and tombstones its peers, `contract` tombstones it and reactivates the peers, `allow` keeps all as distinct facts.
+Settle a conflict for one `memory_id`: `revise` keeps it and tombstones the peers flagged against it, `contract` tombstones it and reactivates them, `allow` keeps all as distinct facts.
 
 `POST /v1/conflicts.resolve` · MCP `loom_conflicts_resolve` · role `admin` · idempotent · audited
 

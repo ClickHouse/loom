@@ -22,7 +22,6 @@ from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError
 from server.core.hashing import served_content_sha256
 from server.embedding import get_embedder
-from server.embedding.documents import document_vector
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import (
     WHOLE_NAMESPACE,
@@ -709,21 +708,13 @@ async def _set_embed(w: _SetWrite, embedder: Any = None) -> None:
         input.memory_type, input.value, serialized_value, input.memory_key
     )
     retired = restates.set_retired_text(w)
+    texts = [embed_text, key_text] if key_text else [embed_text]
     with traced("embed.compute", model=embedder.model_name, excerpt_len=len(excerpt)):
-        if not key_text and not retired:
-            embedding = await document_vector(embedder, embed_text)
-            key_embedding = [0.0] * embedder.dim
-        else:
-            texts = [embed_text, key_text] if key_text else [embed_text]
-            vectors, w.retired_embedding = await restates.embed_with_retired(
-                embedder, texts, retired
-            )
-            embedding = vectors[0]
-            key_embedding = vectors[1] if key_text else [0.0] * embedder.dim
+        vectors, w.retired_embedding = await restates.embed_with_retired(embedder, texts, retired)
     w.embedder = embedder
     w.excerpt = excerpt
-    w.embedding = embedding
-    w.key_embedding = key_embedding
+    w.embedding = vectors[0]
+    w.key_embedding = vectors[1] if key_text else [0.0] * embedder.dim
     w.key_text = key_text
 
 
