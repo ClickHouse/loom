@@ -103,7 +103,7 @@ loom code backfill --org <org> --namespace <code-namespace> --paths-file rust-pa
 
 `--paths-file` re-ingests only those repo-relative paths at the branch tip and leaves the watermark alone. Run it where the server's `.env` and the repository mirrors are, such as the workers container ([code index operations](../operations/code-index-operations.md)).
 
-A lane listed in `lang_text.LANE_EXTENSIONS` needs no path list: `loom code backfill --languages <lane> --embed` re-reads every file of its extensions at the tip, embeds the new chunks and runs the edge second pass over them, and until it runs `code.coverage` names the language "(not re-read yet)" with that command as its `next_step`.
+A lane listed in `lang_text.LANE_EXTENSIONS` needs no path list: `loom code backfill --languages <lane> --embed` re-reads every file of its extensions under the entry's `path_prefixes` at the tip, embeds the new chunks and runs the edge second pass over them, and until it runs `code.coverage` names the language "(not re-read yet)" with that command as its `next_step`.
 
 > **Warning:** if a change must touch a stamped module (a `chunker.py` fix, a `treesitter.py` extension), say so in the PR. Every deployment that takes it re-derives the moved stages for every file of the affected families in every namespace. A `chunker.py` change moves only `chunk`; an `edges_treesitter.py` change moves `edge`, `chunk` and `guard`; a parser change moves every stage.
 

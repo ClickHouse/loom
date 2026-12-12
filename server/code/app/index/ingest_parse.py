@@ -148,7 +148,7 @@ def detect_lang(path: str, source: bytes) -> str:
         # touch.
         lang = reference_lang_for_path(path)
     if not lang:
-        # A text file no parser claims is still chunked and searchable (Kotlin, PHP,
+        # A text file no parser claims is still chunked and searchable (Scala, Dart,
         # `.txt`, `.conf`, …); binaries and oversized files stay out. Outside every
         # extractor stamp.
         from server.code.domain.extract.lang_text import text_lang_for_path

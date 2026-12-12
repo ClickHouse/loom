@@ -116,6 +116,10 @@ def test_the_flag_is_not_taken_with_a_path_list_or_a_sample(
     assert plan["batches"] == [] and store.state == {}
 
 
+# The harness stubs the run's path listing; these runs list a tree.
+_REAL_BACKFILL_PATHS = code_backfill._backfill_paths
+
+
 def _languages_run(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> tuple[Any, dict[str, Any], list[list[str]], list[str]]:
@@ -146,10 +150,6 @@ def _languages_run(
     monkeypatch.setattr(gitrepo, "ls_tree", _ls_tree)
     monkeypatch.setattr(ingest, "tombstone_file", _tombstone)
     return store, plan, edge_passes, retired
-
-
-# The harness stubs the run's path listing; these runs list a tree.
-_REAL_BACKFILL_PATHS = code_backfill._backfill_paths
 
 
 @pytest.mark.usefixtures("csharp_and_kotlin")

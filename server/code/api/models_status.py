@@ -316,7 +316,7 @@ class CodeTextLanguage(BaseModel):
     name: str
     # The extensions seen, such as [".ex", ".exs"].
     extensions: list[str]
-    # Live files with these extensions.
+    # Live files with these extensions that the index holds as text.
     files: int = 0
     tier: str = "text_search_only"
     # For a language this build parses whose files are still text rows from before its

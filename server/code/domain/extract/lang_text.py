@@ -1,11 +1,11 @@
 """A text file with no parser is still indexed.
 
 A file whose language the ingest does not recognise — Scala, Zig, Dart,
-Elixir sources; `.txt`, `.cfg`, `.conf`, `.properties`, `.gradle` — would
-otherwise be invisible to `code.grep` and `code.search` although the tree
-holds it. Such a file is chunked line-wise without symbols, the way config
-and doc files are: searchable, greppable, citable; no symbols, no edges,
-nothing the extractor stamp sees (this module sits outside `treesitter.py`).
+Elixir sources; `.txt`, `.cfg`, `.conf`, `.properties` — would otherwise be
+invisible to `code.grep` and `code.search` although the tree holds it. Such
+a file is chunked line-wise without symbols, the way config and doc files
+are: searchable, greppable, citable; no symbols, no edges, nothing the
+extractor stamp sees (this module sits outside `treesitter.py`).
 
 `.c` is C++'s grammar for the index's purposes (a `.c` file parses to the
 same functions and calls); it is mapped here, not in `treesitter.py`, so
@@ -218,8 +218,8 @@ def _ext(lower: str) -> str:
 def lane_for_path(path: str) -> str:
     """The `LANE_EXTENSIONS` lane id of the file at `path`, '' when its extension names
     none."""
-    lane = LANE_EXTENSIONS.get(_ext(path.lower()))
-    return lane[0] if lane else ""
+    lane_id, _name = LANE_EXTENSIONS.get(_ext(path.lower()), ("", ""))
+    return lane_id
 
 
 def text_lang_for_path(path: str, source: bytes) -> str:

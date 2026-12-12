@@ -1153,12 +1153,12 @@ def _text_languages(
     by_name: dict[str, CodeTextLanguage] = {}
     for r in text_exts:
         ext = str(r.get("ext") or "")
-        lane = LANE_EXTENSIONS.get(ext)
-        if lane and lane[0] in fast_langs:
-            name = f"{lane[1]} (not re-read yet)"
+        lane_id, lane_name = LANE_EXTENSIONS.get(ext, ("", ""))
+        if lane_id in fast_langs:
+            name = f"{lane_name} (not re-read yet)"
             # --embed: the re-read chunks are new, and a chunk written without it has no vector
             next_step = (
-                f"loom code backfill --org {org} --namespace {ns} --languages {lane[0]} --embed"
+                f"loom code backfill --org {org} --namespace {ns} --languages {lane_id} --embed"
             )
         elif ext in TEXT_SOURCE_LANGUAGES:
             name, next_step = TEXT_SOURCE_LANGUAGES[ext], ""
