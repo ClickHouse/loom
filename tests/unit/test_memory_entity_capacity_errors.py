@@ -16,6 +16,10 @@ from server.memory.app.search import computed, scope, trace
 from tests.unit.ch_fake import RecordingCH
 
 
+def _ch() -> RecordingCH:
+    return RecordingCH(strict=False)
+
+
 @pytest.mark.parametrize("entry", ["scope", "lookup", "trace"])
 @pytest.mark.parametrize("repeated", [False, True], ids=["distinct", "repeated"])
 async def test_internal_raw_filter_refuses_before_normalization_or_io(
@@ -25,7 +29,7 @@ async def test_internal_raw_filter_refuses_before_normalization_or_io(
     request = MemorySearchInput(org="o", namespace="n", query="q").model_copy(
         update={"entity_filter": entities}
     )
-    ch = RecordingCH()
+    ch = _ch()
 
     def no_embedder():
         raise AssertionError("oversized input must not reach the embedder")
@@ -57,7 +61,7 @@ async def test_search_scope_does_not_replace_refused_aliases_with_the_raw_filter
     prelaunched: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     request = MemorySearchInput(org="o", namespace="n", query="q", entity_filter=["noah"])
-    ch = RecordingCH().on(
+    ch = _ch().on(
         "FROM loom.entity_canonical_map",
         [{"canonical_text": f"commit:alias{i:03d}"} for i in range(257)],
     )
@@ -87,7 +91,7 @@ async def test_alias_backend_cannot_hide_a_typed_input_refusal() -> None:
     def refuse(_sql: str, _params: dict) -> list[dict]:
         raise refusal
 
-    ch = RecordingCH().on("FROM loom.entity_canonical_map", refuse)
+    ch = _ch().on("FROM loom.entity_canonical_map", refuse)
     with pytest.raises(VectorInputTooLargeError) as raised:
         await entity_resolution.lookup_canonical_entities(
             ch, org="o", namespaces=["n"], entity_texts=["noah"]
@@ -98,7 +102,7 @@ async def test_alias_backend_cannot_hide_a_typed_input_refusal() -> None:
 async def test_derived_canonical_refusal_is_not_an_empty_aggregate(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    ch = RecordingCH().on(
+    ch = _ch().on(
         "FROM loom.entity_canonical_map",
         [{"canonical_text": f"commit:alias{i:03d}"} for i in range(257)],
     )

@@ -82,8 +82,9 @@ export const PAGE_OP_MIN_ROLE = {
   "memory.demote": "admin",
   "memory.redact": "admin",
   "memory.outcome": "writer",
-  // The Record conversations switch: a namespace setting, ADMIN on the namespace.
-  "conversation.set_logging": "admin",
+  // The Record conversations switch: writer at the op, whose handler admits an admin, and a
+  // writer in their own namespace (the page gates a shared one on admin, `roleReason`).
+  "conversation.set_logging": "writer",
   // The task inbox plane: the Tasks view shows each action, unavailable to a role that does
   // not reach it (the handler still authorizes against the inbox's owner namespace).
   "task.get": "viewer",
@@ -217,10 +218,10 @@ function minOf(op: GatedNamespaceOp): MinRole {
     : OP_MIN_ROLE[op as GatedOp].min;
 }
 
-/** `canCall` for a namespace-gated op: an admin claim, or a known role reaching the op's. */
-function allows(op: GatedNamespaceOp, role: NamespaceRole | null, whoami: WhoAmI | null): boolean {
+/** `canCall` for a control that needs `min`: an admin claim, or a known role reaching it. */
+function allows(min: MinRole, role: NamespaceRole | null, whoami: WhoAmI | null): boolean {
   if (hasAdminClaim(whoami)) return true;
-  return role !== null && RANK[role] >= RANK[minOf(op)];
+  return role !== null && RANK[role] >= RANK[min];
 }
 
 /** The loading line, named by `name` where it is not the namespace (a repository's label). */
@@ -330,11 +331,26 @@ export function callReason(
   namespace: string,
   repository?: string,
 ): string | null {
-  if (allows(op, read.role, whoami)) return null;
+  return roleReason(minOf(op), read, whoami, namespace, repository);
+}
+
+/**
+ * `callReason` for a control that needs `min` on `namespace`, where that is more than its
+ * op's gate asks: the handler decides the rest (the Record conversations switch of a
+ * namespace that is not the caller's own needs admin, though its op admits a writer).
+ */
+export function roleReason(
+  min: MinRole,
+  read: NamespaceRoleRead,
+  whoami: WhoAmI | null,
+  namespace: string,
+  repository?: string,
+): string | null {
+  if (allows(min, read.role, whoami)) return null;
   const name = repository ?? namespace;
   const gap = roleGap(read, whoami, namespace, name, repository ? "a maintainer" : undefined);
   if (gap) return gap;
-  const needs = needsLine(op, read, whoami, namespace);
+  const needs = needsRoleLine(min, read, whoami, namespace);
   if (needs) return repository ? needsMaintainer(repository) : needs;
   return serverDecides(name);
 }
@@ -350,8 +366,11 @@ export function needsLine(
   whoami: WhoAmI | null,
   namespace: string,
 ): string | null {
-  if (allows(op, read.role, whoami) || roleGap(read, whoami, namespace)) return null;
-  const min = minOf(op);
+  return needsRoleLine(minOf(op), read, whoami, namespace);
+}
+
+function needsRoleLine(min: MinRole, read: NamespaceRoleRead, whoami: WhoAmI | null, namespace: string): string | null {
+  if (allows(min, read.role, whoami) || roleGap(read, whoami, namespace)) return null;
   if (whoami && (starReaches(whoami, namespace, min) || scopedUnseen(whoami, holdsDirectRow(read.rows, namespace))))
     return null;
   return needsRole(min, namespace);
