@@ -162,6 +162,12 @@ record first. Every hook therefore reads the session through `offView`, which re
 sends what an `off-record` prompt typed, and none treats an `on-record` as done before it
 was written.
 
+The agent learns the switches from the start: where the memory plane runs and the client
+applies switches, the primer holds `SWITCHES_LINE`, which tells the agent to give a person
+who asks it not to save or recall something the line to type. The `loom-memory` skill
+says the same, but a model asked only not to save a secret answers without loading a
+skill.
+
 ### What an off session sends
 
 The one transport, `requestJson` in `lib/loom-client.mjs`, asks the send gate
@@ -218,7 +224,10 @@ A fork names its parent in its transcript's first rows (Claude Code's `sessionId
 Codex's `session_meta`). A `/clear` names no parent: the start hook reads the session the
 same client process ran before from the MCP project context file
 (`$TMPDIR/loom-mcp-project-<12 hex>.json`), which every start publishes for any client,
-before it publishes the new session there. A new record that must hold spans or a
+before it publishes the new session there. Codex runs a session's start hook with its
+first prompt, not when it resumes the session, so a resumed off session cleared before
+any prompt in that Codex process was never published there, and the session the
+`/clear` starts is on the record. A new record that must hold spans or a
 copied-history bound but cannot be written holds the whole session off through an
 offhold file; when that fails too, the start says the session reads on.
 

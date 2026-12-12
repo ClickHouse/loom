@@ -525,7 +525,10 @@ in.
   conversation tools, the recording line, which states the owner's Record
   conversations switch (off: `# Loom: full transcripts are not recorded for
 <namespace>; turns kept for memories are still searched.`, then not to call
-  the conversation tools itself); and a once-a-day notice when
+  the conversation tools itself); where the client applies switches (not
+  Cline), the switches line, which tells the agent to give a person who asks
+  it not to save or recall something `loom: off-record` or `loom: no-recall`
+  to type; and a once-a-day notice when
   ~/.claude.json also mounts the same server. Outside an indexed checkout the
   code line says why no index is read, as the server answered it: no
   checkout, no remote, no answer in time, a repository this Loom does not
@@ -539,10 +542,13 @@ in.
   lines state what is and name no command; they say nothing of what a prompt
   gets, so they hold whatever `prompt_pack` and `prompt_context` say. The
   status check's `pointers` line says why a prompt does or does not get
-  pointers. The hook prints nothing with
-  `LOOM_CODE_MAP=false` or in memory mode and no other part to show, and in
+  pointers. Where the memory plane runs and the client applies switches,
+  the switches line is printed at every start: a model asked not to save
+  something loads no skill that names them. The hook prints nothing where no
+  part has anything to show: in code mode with `LOOM_CODE_MAP=false` or in
   the plugin's own session in an indexed checkout whose connection carries
-  the checkout (the next entry). The repository lookup is one `code.repos`
+  the checkout (the next entry), and under Cline in memory mode with no
+  other part. The repository lookup is one `code.repos`
   and one `code.index_status` for the session: the MCP headers helper
   starts beside this hook, and whichever of the two asks second waits for
   the first's answer in the shared cache, or takes it when it is a few

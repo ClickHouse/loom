@@ -185,6 +185,13 @@ export const SWITCHES_NOTICE = {
   text: "Keep the rest of a session out of Loom: `loom: off-record`. Skip recall once: `loom: no-recall`.",
 };
 
+/** The primer's line at every start where the client applies switches: the
+ *  agent asked to keep something out of Loom gives the person the switch,
+ *  which it cannot set. Always in context, unlike a skill the model may not
+ *  load for such a request. */
+export const SWITCHES_LINE =
+  "# Loom: asked not to save or recall something, give the user the line to type, which you cannot set yourself: `loom: off-record` keeps the rest of the session out of Loom, `loom: no-recall` skips recall for one prompt.";
+
 /** The start of an off session, which sends nothing: the agent's slot-1 line
  *  and the person's notice, `compose`d (lib/attention.mjs). */
 export function offStartAnswer(view, { systemMessage = false } = {}) {

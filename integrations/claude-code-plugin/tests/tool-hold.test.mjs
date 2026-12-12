@@ -91,7 +91,7 @@ test("an on session, and any other tool, get no answer", async (t) => {
   b.put("off", OFF);
   assert.equal((await b.hold("on", PLUGIN_TOOL)).stdout, "");
   // A server whose name only holds the letters `loom` is not Loom's.
-  for (const tool of ["mcp__github__create_issue", "mcp__bloomberg__get_quote", "mcp__heirloom__list", "Read"]) {
+  for (const tool of ["mcp__github__create_issue", "mcp__bloomy__get_quote", "mcp__heirloom__list", "Read"]) {
     assert.equal((await b.hold("off", tool)).stdout, "", tool);
   }
 });

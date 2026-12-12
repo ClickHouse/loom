@@ -27,15 +27,22 @@
 //                           ~/.loom; Claude Code keeps the variable from the
 //                           plugin's header helper, which must still send it
 //                           on every MCP request, with no sign-up tried
-//     [--switch]            four turns of one session instead: a greeting,
-//                           `loom: off-record` (Claude Code blocks it before the
-//                           model; Codex's model is told the off line), "search
-//                           loom" (the agent's Loom MCP call is denied by the
-//                           tool hold before it reaches Loom), then `loom:
-//                           on-record` and the same search, which reaches Loom.
-//                           The transcript's turn rows must be in time order;
-//                           whether the on-record row is stamped before or after
-//                           the end its hook wrote is printed
+//     [--switch]            five turns instead: a greeting, `loom: off-record`
+//                           (Claude Code blocks it before the model; Codex's
+//                           model is told the off line), "search loom" (the
+//                           agent's Loom MCP call is denied by the tool hold
+//                           before it reaches Loom), `/clear` and the same
+//                           search in the session it starts, which stays off
+//                           and says so in its /clear form, then `loom:
+//                           on-record` and the search, which reaches Loom.
+//                           Until then only the run ledger's mark reaches
+//                           Loom. Codex's /clear is its TUI's: the turns after
+//                           the off line run in `codex app-server`, which
+//                           starts the cleared thread as the TUI does. The
+//                           cleared session's transcript rows must be in time
+//                           order; whether its start hook got source "clear"
+//                           and whether the on-record row is stamped before or
+//                           after the end its hook wrote are printed
 //
 // Exit 0 when the helper sent the token, each event's own Loom call arrived
 // with it, and (Claude Code, which reports them) every hook exited 0 with
@@ -220,8 +227,9 @@ function mcpAnswer(body) {
 /** The fake: the model API under /v1/messages and /v1/responses, Loom for
  *  everything else (optional dummy signup, other ops empty success, MCP 401,
  *  or with `mcp` an MCP server). `seen` records each request's path and
- *  Authorization header, the JSON-RPC method, and `state.phase` when it came;
- *  with `mcp`, a model request's body too. */
+ *  Authorization header, the JSON-RPC method, whether its body is marked off
+ *  the record, and `state.phase` when it came; with `mcp`, a model request's
+ *  body too. */
 export async function startFake(port, { indexedRepos = [], prefix = "", signup = false, mcp = false } = {}) {
   const seen = [];
   const state = { phase: "", searched: new Set() };
@@ -245,6 +253,7 @@ export async function startFake(port, { indexedRepos = [], prefix = "", signup =
         mode: body.mode,
         repos: body.repos,
         rpc: body.method,
+        offRecord: body.metadata?.off_record === true,
         phase: state.phase,
         body: mcp && /^\/v1\/(messages|responses)/.test(url) ? raw : "",
       });
@@ -586,8 +595,22 @@ const SWITCH_TURNS = [
   ["greet", "hello"],
   ["off", "loom: off-record"],
   ["held", "search loom"],
+  // The first prompt of the session `/clear` starts.
+  ["clear", "search loom"],
   ["on", "loom: on-record\nsearch loom"],
 ];
+/** The turns between the off line and `loom: on-record`. */
+const OFF_TURNS = ["held", "clear"];
+
+/** Waits, at most 20 s, until the fake has had no request for a second: the
+ *  greeting's detached posts land before the session goes off. */
+async function settle(fake) {
+  const end = Date.now() + 20000;
+  for (let count = -1; count !== fake.seen.length && Date.now() < end; ) {
+    count = fake.seen.length;
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+}
 
 /** The newest file under `dir` whose name ends with `suffix`, or "". */
 function findFile(dir, suffix) {
@@ -608,18 +631,31 @@ function findFile(dir, suffix) {
 }
 
 /** The --switch checks both hosts share, on what the fake saw in each turn
- *  and on the session's transcript (`isTurnRow` takes the rows a hook reads
- *  as turns, `isOnRow` the on-record prompt's); pushes to `problems`,
- *  returns the lines to print. */
+ *  and on the session `/clear` started (`sid`): its record and its
+ *  transcript (`isTurnRow` takes the rows a hook reads as turns, `isOnRow`
+ *  the on-record prompt's); pushes to `problems`, returns the lines to print. */
 function switchChecks({ fake, problems, transcript, isTurnRow, isOnRow, sid, env }) {
   const inTurn = (phase, want) => fake.seen.some((s) => s.phase === phase && want(s));
   const told = (phase, text) => inTurn(phase, (s) => s.body.includes(text));
-  if (inTurn("held", (s) => s.rpc === "tools/call")) problems.push("the Loom search reached Loom while off");
-  if (!told("held", "Off the record: not sent to Loom"))
-    problems.push("the model never got the tool hold's deny for its Loom search");
+  for (const phase of OFF_TURNS) {
+    if (inTurn(phase, (s) => s.rpc === "tools/call"))
+      problems.push(`the Loom search reached Loom while off (${phase})`);
+    if (!told(phase, "Off the record: not sent to Loom"))
+      problems.push(`the model never got the tool hold's deny for its Loom search (${phase})`);
+  }
+  // While off, the hooks send the run ledger's mark alone.
+  for (const s of fake.seen) {
+    const op = OFF_TURNS.includes(s.phase) && s.path.startsWith("/v1/") && !/^\/v1\/(messages|responses)/.test(s.path);
+    if (op && !(s.offRecord && ["/v1/run.begin", "/v1/run.complete"].includes(s.path)))
+      problems.push(`${s.path} reached Loom while off (${s.phase})`);
+  }
   if (!inTurn("on", (s) => s.rpc === "tools/call")) problems.push("the Loom search never reached Loom once on");
   if (!told("on", "back on the record")) problems.push("the model was never told the session is back on the record");
-  const notes = [];
+  // A record carries the clear only where its start hook got source "clear".
+  const view = sessionView(sid, { env, tmp: env.TMPDIR });
+  const carried = view.carried === "clear";
+  if (!carried) problems.push("the record of the session /clear started does not carry the clear");
+  const notes = [`the start hook after /clear got source "clear" and kept the session off: ${carried ? "yes" : "no"}`];
   if (!transcript) {
     problems.push("no transcript of the session was found");
     return notes;
@@ -634,7 +670,7 @@ function switchChecks({ fake, problems, transcript, isTurnRow, isOnRow, sid, env
       `transcript row ${back + 1} (${shape(rows[back])}) is stamped before a row above it: ${rows.slice(0, back).map(shape).join(", ")}`,
     );
   const on = rows.findIndex(isOnRow);
-  const end = sessionView(sid, { env, tmp: env.TMPDIR }).spans.at(-1)?.[1];
+  const end = view.spans.at(-1)?.[1];
   if (on < 0 || !Number.isFinite(times[on]) || !Number.isFinite(end)) {
     problems.push("no stamped on-record row, or no closed span in the session record");
   } else {
@@ -651,20 +687,20 @@ const rowText = (r) =>
     ? r.message.content
     : (r.message?.content || []).map((b) => b.text || "").join("\n");
 
-/** The --switch turns under Claude Code: four `-p` runs of one session,
- *  each later one resuming it, with the Loom server's tools allowed so only
- *  the tool hold can refuse the search. */
+/** The --switch turns under Claude Code: one `-p` run each, every later one
+ *  resuming the session, with the Loom server's tools allowed so only the
+ *  tool hold can refuse the search. A `-p /clear` run ends the session and
+ *  starts the one the later turns resume. */
 async function claudeSwitch(opts, box, url, fake) {
   const home = await claudeHome(opts, box, url);
   if (home.problems.length) return home;
   const { env } = home;
   // The model is handed the Loom tool itself, not through a tool search.
   env.ENABLE_TOOL_SEARCH = "false";
-  const sid = crypto.randomUUID();
+  let sid = crypto.randomUUID();
   const problems = [];
   const outputs = [];
-  for (const [phase, prompt] of SWITCH_TURNS) {
-    fake.state.phase = phase;
+  const claude = async (phase, prompt) => {
     const r = await run(
       opts.bin,
       [
@@ -681,17 +717,33 @@ async function claudeSwitch(opts, box, url, fake) {
       ],
       { env, cwd: box.work },
     );
-    outputs.push(`--- ${phase}\n${r.stdout}${r.stderr}`);
-    if (phase !== "off") continue;
-    // The launcher blocks a prompt that is only a switch: no model request carries it.
-    const blocked = jsonLines(r.stdout).some(
+    outputs.push(`--- ${phase}: ${prompt}\n${r.stdout}${r.stderr}`);
+    return jsonLines(r.stdout);
+  };
+  const answered = (events, event, text) =>
+    events.some(
       (e) =>
         e.type === "system" &&
         e.subtype === "hook_response" &&
-        e.hook_event === "UserPromptSubmit" &&
-        JSON.stringify(e).includes("off the record from this prompt on"),
+        e.hook_event === event &&
+        JSON.stringify(e).includes(text),
     );
-    if (!blocked) problems.push("UserPromptSubmit never answered the off switch");
+  for (const [phase, prompt] of SWITCH_TURNS) {
+    fake.state.phase = phase;
+    if (phase === "clear") {
+      const events = await claude(phase, "/clear");
+      const cleared = events.findLast((e) => e.type === "system" && e.subtype === "init")?.session_id;
+      if (!cleared || cleared === sid)
+        return { problems: [...problems, "/clear started no session"], transcript: outputs.join("\n") };
+      sid = cleared;
+      if (!answered(events, "SessionStart", "still off the record after /clear"))
+        problems.push("SessionStart never said the session /clear started is still off");
+    }
+    const events = await claude(phase, prompt);
+    if (phase === "greet") await settle(fake);
+    // The launcher blocks a prompt that is only a switch: no model request carries it.
+    if (phase === "off" && !answered(events, "UserPromptSubmit", "off the record from this prompt on"))
+      problems.push("UserPromptSubmit never answered the off switch");
   }
   const said = (s) => {
     const last = (JSON.parse(s.body || "{}").messages || []).findLast((m) => m.role === "user")?.content ?? "";
@@ -705,15 +757,95 @@ async function claudeSwitch(opts, box, url, fake) {
     sid,
     env,
     transcript: findFile(path.join(box.home, ".claude", "projects"), `${sid}.jsonl`),
-    isTurnRow: (r) => r.type === "user" || r.type === "assistant",
+    // As the capture reads turns: not text the client wrote, such as the
+    // `/clear` echo, stamped when typed, below the caveat row written after it.
+    isTurnRow: (r) => (r.type === "user" || r.type === "assistant") && !r.isMeta && !rowText(r).startsWith("<"),
     isOnRow: (r) => r.type === "user" && !r.isMeta && rowText(r).includes("loom: on-record"),
   });
   return { problems, notes, transcript: outputs.join("\n") };
 }
 
-/** The --switch turns under Codex: `exec`, then `exec resume` of its thread
- *  for each later turn. Codex cannot block a prompt: the model is told the
- *  off line instead. */
+/** `codex app-server` over stdio, the protocol Codex's TUI runs on. `call`
+ *  answers a request's result, `turn` runs one prompt of a thread to its end,
+ *  `close` ends the server and answers what it printed. A request still
+ *  waiting when the server exits fails. */
+function appServer(bin, { env, cwd, timeoutMs = 180000 }) {
+  const child = spawn(bin, ["app-server"], { env, cwd, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+  // A request's id, or `turn:<thread id>` for the end of its running turn.
+  const waiting = new Map();
+  let next = 0;
+  let out = "";
+  let partial = "";
+  const timer = setTimeout(() => child.kill("SIGKILL"), timeoutMs);
+  const exited = new Promise((resolve) => {
+    const stop = (error) => {
+      clearTimeout(timer);
+      for (const [, reject] of waiting.values()) reject(new Error(`the app-server exited: ${error?.message ?? ""}`));
+      waiting.clear();
+      resolve();
+    };
+    child.on("error", stop);
+    child.on("close", () => stop());
+  });
+  // A write after the server exited: its requests fail as it exits.
+  child.stdin.on("error", () => {});
+  child.stderr.on("data", (d) => (out += d));
+  child.stdout.on("data", (d) => {
+    out += d;
+    const lines = (partial + d).split("\n");
+    partial = lines.pop();
+    for (const m of jsonLines(lines.join("\n"))) {
+      // A notification or a request of the server's, but for a turn's end, waits on nothing.
+      const key = m.method === "turn/completed" ? `turn:${m.params?.threadId}` : m.method ? null : m.id;
+      const [resolve, reject] = waiting.get(key) ?? [];
+      waiting.delete(key);
+      if (m.error) reject?.(new Error(JSON.stringify(m.error)));
+      else resolve?.(m.result ?? m.params);
+    }
+  });
+  const wait = (key) => new Promise((resolve, reject) => waiting.set(key, [resolve, reject]));
+  const send = (message) => child.stdin.write(`${JSON.stringify(message)}\n`);
+  const call = (method, params) => {
+    const answer = wait(++next);
+    send({ id: next, method, params });
+    return answer;
+  };
+  return {
+    call,
+    /** Initializes the connection and trusts every hook, as the person would
+     *  in /hooks: no flag of the app-server skips hook trust. */
+    async open() {
+      await call("initialize", { clientInfo: { name: "loom-e2e", version: "0" } });
+      send({ method: "initialized" });
+      const { data } = await call("hooks/list", { cwds: [cwd] });
+      const edits = data
+        .flatMap((c) => c.hooks)
+        .filter((h) => h.trustStatus !== "trusted")
+        .map((h) => ({
+          keyPath: `hooks.state.${JSON.stringify(h.key)}.trusted_hash`,
+          value: h.currentHash,
+          mergeStrategy: "replace",
+        }));
+      await call("config/batchWrite", { edits });
+    },
+    turn(threadId, text) {
+      const done = wait(`turn:${threadId}`);
+      return Promise.all([call("turn/start", { threadId, input: [{ type: "text", text, text_elements: [] }] }), done]);
+    },
+    async close() {
+      child.stdin.end();
+      await exited;
+      return out;
+    },
+  };
+}
+
+/** The --switch turns under Codex: `exec` and `exec resume` for the greeting
+ *  and the off line, then one app-server for the rest, as in Codex's TUI: a
+ *  prompt of the resumed thread (Codex runs a thread's SessionStart with its
+ *  first prompt in a process), `/clear`, which starts a thread whose start
+ *  source is "clear", and that thread's prompts. Codex cannot block a
+ *  prompt: the model is told the off line instead. */
 async function codexSwitch(opts, box, url, fake) {
   const home = await codexHome(opts, box, url);
   if (home.problems.length) return home;
@@ -721,23 +853,43 @@ async function codexSwitch(opts, box, url, fake) {
   const problems = [];
   const outputs = [];
   let thread = "";
-  for (const [phase, prompt] of SWITCH_TURNS) {
+  const flags = [
+    "--json",
+    "--skip-git-repo-check",
+    "--dangerously-bypass-approvals-and-sandbox",
+    "--dangerously-bypass-hook-trust",
+  ];
+  for (const [phase, prompt] of SWITCH_TURNS.slice(0, 2)) {
     fake.state.phase = phase;
-    const flags = [
-      "--json",
-      "--skip-git-repo-check",
-      "--dangerously-bypass-approvals-and-sandbox",
-      "--dangerously-bypass-hook-trust",
-    ];
     const args = phase === "greet" ? ["exec", ...flags, prompt] : ["exec", "resume", ...flags, thread, prompt];
     const r = await run(opts.bin, args, { env, cwd: box.work });
     outputs.push(`--- ${phase}\n${r.stdout}${r.stderr}`);
     if (r.status !== 0) problems.push(`codex ${phase} turn exited ${r.status}`);
     thread ||= jsonLines(r.stdout).find((e) => e.type === "thread.started")?.thread_id || "";
     if (!thread) return { problems: [...problems, "codex exec named no thread"], transcript: outputs.join("\n") };
+    if (phase === "greet") await settle(fake);
   }
-  if (!fake.seen.some((s) => s.phase === "off" && s.body.includes("off the record from this prompt on")))
+  const server = appServer(opts.bin, { env, cwd: box.work });
+  const params = { cwd: box.work, approvalPolicy: "never", sandbox: "danger-full-access" };
+  try {
+    await server.open();
+    await server.call("thread/resume", { threadId: thread, ...params });
+    for (const [phase, prompt] of SWITCH_TURNS.slice(2)) {
+      fake.state.phase = phase;
+      if (phase === "clear")
+        thread = (await server.call("thread/start", { ...params, sessionStartSource: "clear" })).thread.id;
+      await server.turn(thread, prompt);
+    }
+  } catch (e) {
+    problems.push(`codex app-server: ${e.message}`);
+  } finally {
+    outputs.push(`--- app-server\n${await server.close()}`);
+  }
+  const told = (phase, text) => fake.seen.some((s) => s.phase === phase && s.body.includes(text));
+  if (!told("off", "off the record from this prompt on"))
     problems.push("the model was never told the session is off the record");
+  if (!told("clear", "still off the record after /clear"))
+    problems.push("the model was never told the session /clear started is still off");
   const notes = switchChecks({
     fake,
     problems,

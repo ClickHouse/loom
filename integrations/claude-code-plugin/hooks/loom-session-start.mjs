@@ -9,7 +9,8 @@
 // listed with no search: `recallFollows` in lib/session-start.mjs), plus the
 // checkout's
 // line (its code namespace and memory tag), the task inbox line, the recording
-// line where the toolset lists the conversation tools, first-session notices,
+// line where the toolset lists the conversation tools, the switches line where
+// the client applies them, first-session notices,
 // and last the "needs attention" section with at most one notice for the
 // person (lib/attention.mjs). Each part is one plane's (`planeEnabled`): the code
 // namespace and the repo map are code, every other part memory, so an install
@@ -63,8 +64,15 @@ import {
   removeExitedProjects,
 } from "../lib/mcp-project.mjs";
 import { sweepDurable } from "../lib/durable-state.mjs";
+import { armSendGate } from "../lib/off-record-gate.mjs";
 import { startSession } from "../lib/session-lineage.mjs";
-import { START_LOST_NOTICE, SWITCHES_NOTICE, appliesSwitches, offStartAnswer } from "../lib/session-switches.mjs";
+import {
+  START_LOST_NOTICE,
+  SWITCHES_LINE,
+  SWITCHES_NOTICE,
+  appliesSwitches,
+  offStartAnswer,
+} from "../lib/session-switches.mjs";
 import { claudeEndpoint } from "../lib/mcp-endpoint.mjs";
 import { ensureCredential, renderFirstSessionNotice } from "../lib/first-session.mjs";
 import { duplicateNotice } from "../lib/mcp-duplicate.mjs";
@@ -150,6 +158,9 @@ async function main() {
   sweepStaleStateFiles();
   sweepDurable();
   const view = startSession(payload, { priorHost, client: hookClient() });
+  // The payload armed the gate before a fork or a `/clear` had the off
+  // record this start just wrote: arm it again from that record.
+  armSendGate(payload);
   // The setup up to the off return sends nothing, so a session that starts
   // off has it for when it goes back on. An invalid endpoint throws here,
   // before any request.
@@ -227,6 +238,7 @@ async function main() {
   const memory = planeEnabled("memory");
   const code = planeEnabled("code");
   const client = hookClient();
+  const switches = appliesSwitches(client);
   // The checkout's root, for the repository rules: their sync and their offer.
   const root = memory && scope.repo ? gitToplevel(checkoutDir(payload)) : "";
   // The Loom markers of the default branch, recorded before the pack asks, so
@@ -306,7 +318,7 @@ async function main() {
     providedItems,
     sessionId: payload.session_id,
     startWriteLost: view.startWriteLost,
-    switches: appliesSwitches(client),
+    switches,
   });
   // An offer of the repository's rules counts once printed as its own line:
   // it takes the session's question and starts a count-only refresh.
@@ -321,7 +333,7 @@ async function main() {
     repo: memory && !codeIndex?.bound ? scope.repo : null,
     rendered: result && typeof result.rendered === "string" ? result.rendered : "",
     codeBlock: codeIndex?.text || "",
-    lines: [taskLine, briefsLine, collectionsText],
+    lines: [taskLine, briefsLine, collectionsText, memory && switches ? SWITCHES_LINE : ""],
     // Without a namespace.get answer, the flusher's last append verdict. A
     // toolset without the conversation tools still hears how to stop
     // recording in an own namespace: no toolset lists the call.
