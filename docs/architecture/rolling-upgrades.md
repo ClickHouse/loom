@@ -3943,8 +3943,11 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
 
 203. **An erasure N-1 runs misses `loom.memory_instruction_refs`** (migration
      `193_memory_instruction_refs.sql`): N-1 never reads or writes the table, answers
-     `memory.instructions_sync` with the unknown-op error, and serves `memory.get` without
-     `instruction_refs`. N-1's saga and census do not know the table, so a namespace or
+     `memory.instructions_sync` with the unknown-op error, and serves `memory.get` and
+     `memory.list` without `instruction_refs`. N-1 ignores `memory.list`'s
+     `instruction_state` and `marker` and names them in `ignored_args`; the dashboard then
+     filters the rows it read by their refs, which N-1 does not serve, so the two
+     statuses list nothing, and it searches a pasted marker as words. N-1's saga and census do not know the table, so a namespace or
      user erasure N-1 runs leaves the refs N wrote in its scope (their `memory_key` and
      `user_id`) and still records `completed`. A saga N-1 left `in_progress` runs the
      table's rows in `code_links.delete` when N resumes it; one N-1 completed is not run
