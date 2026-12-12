@@ -752,6 +752,33 @@ verdict flags the pair for a person instead of retiring.
 - **An undated late row:** it counts from when it was asserted, so it is the later
   statement.
 
+### What decides a served fact
+
+Three statements hold for every read of the graph. The sections that follow are their
+detail, and [what a graph read serves](../features/entity-graph.md#what-a-graph-read-serves)
+is the same rule for a caller.
+
+- **The read decides support, from row links.** A pair or a relation is served only
+  while a row links it (`loom.entity_edge_rows`, `loom.entity_triple_rows`) at the value
+  the row holds now and that row holds facts. Each read joins the links of the facts it
+  reached to the rows they name in `loom.memory`. Nothing stored says that a fact is
+  supported, so no write has to keep such a mark true.
+- **A close records an end. It is not what hides a fact.** The follow of a
+  supersession, a revision and the interval repair close a triple or an edge, so a read
+  at a past time knows when the fact stopped. A fact no close reached is still not
+  served once no live row holds it, and a fact a close ended stays ended while its row
+  is live.
+- **A delete, a rejection, an expiry and an ended validity write nothing to the
+  graph.** They change the row, and the statements they already issue stop the row's
+  facts: a fact another live row states stays, and a restore brings the row's facts
+  back. Such a write schedules one thing beside its response, the settle of the
+  single-valued relations the row links ([one value current](#one-value-current)),
+  which states an older value again and ends nothing.
+
+A read with `as_of` tests a fact's interval at that time and the rows as they are now:
+a link says that a value of a row states a fact, not from when to when
+([storage layout](storage-layout.md#entity-graph)).
+
 ### Following a retirement in the graph
 
 When a write or the conflict resolver retires a stored row, the triple plane closes the loser's triples that the live

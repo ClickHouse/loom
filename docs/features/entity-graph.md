@@ -184,6 +184,65 @@ stores becomes a `loom.entity_type_rows` row, under the entity's name as the row
   groups the entities its facts are most about into; nothing is registered until an admin accepts a draft
   ([ontology drafts](namespaces-and-sharing.md#ontology-drafts)).
 
+## What a graph read serves
+
+One rule holds for every read of the graph: **a pair or a relation is served only while a live row states it in its
+current value.** The read decides it, from the links between a fact and the rows that stated it
+(`loom.entity_edge_rows` for a pair, `loom.entity_triple_rows` for a triple) and from those rows as they are stored
+when the read runs. No read waits for a write to the graph. A delete, an expiry and a rejection change the row and
+write nothing to the graph; a supersession also records an end on the triples its winner does not state, for reads at
+a past time. Every read stops serving what only the retired row stated as soon as the row is retired.
+
+**What is current.** A fact is current while a row linked to it at the value the row holds now is live: not deleted,
+of a live status, not expired, its validity not ended. A triple also needs a row whose sensitivity is not `high`. A
+triple's own interval is tested as well, and it is half-open: a triple is served from its `valid_from` up to, not
+including, its `valid_to`.
+
+| The row is                                            | Its facts                                                                                                                                                                                                                                               |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Deleted                                               | Not served. A fact another live row states stays, with that row as its source, until that row is retired too.                                                                                                                                           |
+| Revised                                               | Those of the new value. A triple the new value still states is served at once; one it no longer states is not served on the strength of that row. Its pairs are those the new version is linked to ([entities on a revision](#entities-on-a-revision)). |
+| Expired                                               | Not served from the second the expiry passes, before any sweep. A touch that extends the row serves them again.                                                                                                                                         |
+| Rejected, superseded, or past the end of its validity | Not served. A triple the winner of a supersession still states is served from the winner.                                                                                                                                                               |
+| A proposal                                            | Served once it is accepted.                                                                                                                                                                                                                             |
+| Restored (`memory.restore`)                           | Served again: the row holds a value its links were written for. A rollback restates no triple a revision ended ([limits](#limits)).                                                                                                                     |
+
+**`as_of`.** The fact's recorded interval is tested at `as_of`, and the rows behind it are tested now: the graph
+keeps no history of which row stood behind a fact at a past time. An observation with no recorded end counts while
+a live row states the fact now. An observation with a recorded end counts while a row that stated the fact, at any
+of its values, is not deleted, not rejected and not a proposal nobody accepted; for a triple, also while that row is
+not `high` and the version that stated it is not redacted. A deleted row's facts are served at no time. A fact that
+only a value written before rows were linked to facts stated is not served at a past time when that value was
+replaced before the `graph_relink` worker linked its row.
+
+**Single-valued relations.** A `one` relation (employer, location) has one current value. Where a deleted or
+rejected row's value was the current one, the newest value a live row still states is stated again shortly after the
+response; where no live row states another value the relation stays empty
+([how the graph is built](#how-the-graph-is-built), step 4). The task that writes it has no record: if its process
+dies first, the relation reads empty, never the retired value ([limits](#limits)).
+
+**Sources.** `source_keys` and `sources` of `facts.list` list the rows behind the served triple: the rows that state
+it now, or with `as_of` the rows that stated it. A key whose memory was deleted, or revised to a value that no
+longer states the triple, is not listed.
+
+**Facts with no row.** A triple stored only as facet edges and a link an agent or a person asserted (`memory.link`)
+have no row link. A facet triple is served on its interval, its sources are the keys that name it, and `stale` marks
+it when none of those memories is live. A `memory.link` edge is followed as its writer left it.
+
+**Under the Postgres memory authority** the test reads ClickHouse's copy of the row, so a change to a row, a delete
+among them, shows in a graph read once it is published: `loom.pg.projection_lag_ms` is that lag
+([telemetry](observability/telemetry.md)).
+
+**Before a namespace's rows are linked.** A namespace is read under this rule once a sweep of the `graph_relink`
+worker that gives each link the key of its memory has gone past it ([workers](../reference/workers.md)). Until then
+a read serves every fact whose interval is open, so a deployment that runs no worker never applies the rule. The
+switch is read from the worker's newest status rows and kept by each process. The row is kept for 30 days: where no
+worker ran for that long, a process started afterwards reads a namespace as before the sweep until the worker's next
+sweep has gone past it. A read that cannot read that row fails.
+
+Each operation below says how it applies the rule: which facts it tests before it ranks, and what it returns when
+the tested ones hold fewer than it was asked for.
+
 ## Operations
 
 | Operation                    | Role   | Answers                                                                                                       |
@@ -233,34 +292,11 @@ Unfiltered, it returns the top triples by `co_occur`; `sort_by="recency"` orders
 | `as_of`                 | Keeps triples whose interval holds that instant.                                                     |
 
 **What is current.** `facts.list`, `facts.related` and a walk over typed triples (`facts.traverse` with `labeled` or
-`relations`) serve a triple only while a live row states it in its current value: a row that is not deleted, has a
-live status, has not expired, whose validity has not ended and whose sensitivity is not `high`, linked to the triple
-at the value it holds now (`loom.entity_triple_rows`). The triple's own interval is tested as well, and it is
-half-open: a triple is served from its `valid_from` up to, not including, its `valid_to`. The read decides it,
-whatever a retirement wrote to the graph:
-
-- A delete, an expiry, a rejection, a supersession and an ended validity stop the triples only that row stated. A
-  triple another live row states stays, until that row is retired too.
-- After a revision the row's triples are those of the new value: one the new value still states is served at once,
-  and one it no longer states is not served on the strength of that row.
-- A restored row's triples are served again.
-
-The test is applied before the rank, so a page holds `limit` triples a live row states when the read has that many,
-and `facts.related` returns no neighbour that only a retired row related. A read with nothing to serve answers
+`relations`) serve a triple under [the rule above](#what-a-graph-read-serves), now and with `as_of`. The test is
+applied before the rank, so a page holds `limit` triples a live row states when the read has that many, and
+`facts.related` returns no neighbour that only a retired row related. A read with nothing to serve answers
 `rows: []` with `truncated: false`, except a list of the whole namespace that stopped at its last tested candidate
-(below). A triple stored only as facet edges has no row link: it is served on its interval, its sources are the keys
-that name it, and `stale` marks it when none of those memories is live.
-
-**Sources.** `source_keys` and `sources` list the rows behind the served triple: the rows that state it now, or with
-`as_of` the rows that stated it. A key whose memory was deleted, or revised to a value that no longer states the
-triple, is not listed.
-
-**`as_of`.** A triple is served when its interval holds `as_of` and a row stands behind it. An observation with no
-recorded end counts while a live row states the triple now. An observation with a recorded end counts while a row
-that stated the triple, at any of its values, is not deleted, not rejected, not a proposal nobody accepted and not
-`high`, and the version that stated it is not redacted. A deleted row's triples are served at no time. A triple that
-only a value written before rows were linked to triples stated is not served at a past time when that value was
-replaced before the `graph_relink` worker linked its row.
+(below).
 
 **A list of the whole namespace.** A list filtered by `subject`, `object`, `entity` or `relation` tests every triple
 the filter keeps and is exact. A list with none of them ranks the namespace's triples and tests the strongest
@@ -276,15 +312,13 @@ past them. While `2 × top_k` rows keep their place, the answer is the one a tes
 read is made again with every triple of the entity tested, and counted in the same counter. Equal sums are ranked by
 name.
 
-**Before a namespace's rows are linked.** A namespace is read this way once the `graph_relink` worker's sweep has
-gone past it, as a walk over pairs is ([below](#factstraverse)). Until then it serves every triple whose interval is
-open: `include_source_status` then reports a deleted memory's key as `deleted` and marks `stale` a triple with no
-live row behind it.
+**Before a namespace's rows are linked.** In a namespace the `graph_relink` worker's sweep has not gone past
+([above](#what-a-graph-read-serves)), `include_source_status` reports a deleted memory's key as `deleted` and marks
+`stale` a triple with no live row behind it.
 
 **Consistency.** `facts.list` and `facts.related` read with sequential consistency inside the replication window
 after the namespace's last graph write, as a walk does, so a list sent to another replica right after a write reads
-it. Under the Postgres memory authority the test reads ClickHouse's copy of the row, so a delete shows once it is
-published: `loom.pg.projection_lag_ms` is that lag ([telemetry](observability/telemetry.md)).
+it.
 
 From the command line, the triples about one entity with their sources, and the list at a past instant:
 
@@ -318,21 +352,12 @@ namespace a three-hop walk can exceed the ClickHouse memory limit. Trimming per 
 Each node reports `hop`, `cumulative_weight`, `via_co_occur`, `path` (the stored chain to the node), `valid_from` /
 `valid_to`, `degree`, and `community_id` when communities exist. Nodes are ordered by hop, then weight.
 
-**What a walk over pairs follows.** A walk without `labeled` or `relations` follows a pair only while a live row
-names both of its entities in its current value: a row that is not deleted, has a live status, has not expired and
-whose validity has not ended, linked to the pair at the value it holds now (`loom.entity_edge_rows`). The read
-decides it, whatever a retirement wrote to the graph:
-
-- A delete, an expiry (from the second it passes, before any sweep), a rejection, a supersession and an ended
-  validity stop the pairs only that row named. A pair another live row names stays.
-- A restored row's pairs are walked again, and a proposal's pairs are walked once it is accepted.
-- After a revision the row's pairs are those of the new value.
-
+**What a walk over pairs follows.** A walk without `labeled` or `relations` follows a pair under
+[the rule above](#what-a-graph-read-serves): only while a live row names both of its entities in its current value.
 A parent whose strongest pairs lost their rows still yields its weaker ones: a hop keeps each parent's first
 `top_k_per_hop` pairs, in rank order, that a live row names. A seed whose pairs all lost their rows returns no node,
 with `truncated: false`. A pair's `via_co_occur` still counts a retired row's observations while another row keeps the
-pair. Under the Postgres memory authority the test reads ClickHouse's copy of the row, so a delete shows once it is
-published.
+pair.
 
 A hop tests only the pairs a parent can keep. It ranks a parent's pairs, tests the first `4 × top_k_per_hop` of them
 and keeps the first `top_k_per_hop` that pass, which are the pairs a test of every pair would keep whenever the parent
@@ -344,19 +369,9 @@ answer is the one a test of every pair gives. The second reads are counted by op
 `loom.memory.graph.support_rereads` ([telemetry](observability/telemetry.md#retrieval-quality)): they are frequent
 only where most of an entity's strongest pairs belong to rows that are gone.
 
-With `as_of`, a pair's recorded interval is tested at `as_of` and its rows are tested now. An observation with no
-recorded end counts while a live row names the pair now. An observation with a recorded end counts while a row that
-named the pair, at any of its values, is neither deleted nor rejected nor a proposal nobody accepted. A deleted row's
-pairs are served at no time. A pair that only a value written before rows were linked to pairs named is not served
-at a past time when that value was replaced before the `graph_relink` worker linked its row.
-
-A namespace follows every open pair until a sweep of the `graph_relink` worker that gives each link the key of its
-memory has gone past it ([workers](../reference/workers.md)), so a deployment that runs no worker never applies the
-test. The switch is read from the worker's newest status rows and kept by each process. The row is kept for 30 days: where no worker ran for
-that long, a process started afterwards reads a namespace as before the sweep until the worker's next sweep has gone
-past it. A walk or a path that cannot read that row fails. A walk over typed triples (`labeled`, `relations`) follows
-a triple under the test `facts.list` serves it by ([above](#factslist)), with the same window a hop over pairs tests,
-and it is read as before the sweep in a namespace the sweep has not passed.
+A walk over typed triples (`labeled`, `relations`) follows a triple under the test `facts.list` serves it by
+([above](#factslist)), with the same window a hop over pairs tests. In a namespace the `graph_relink` worker's sweep
+has not gone past, a walk follows every open pair and every open triple.
 
 **Remembered walks.** A walk is remembered for `LOOM_MEMORY_FACTS_TRAVERSE_TTL_S` (60 seconds) per seed and
 arguments, and dropped when the namespace's graph is written. An insert into a graph table records a write. So does
@@ -382,8 +397,8 @@ sequential consistency inside the replication window after the namespace's last 
 
 ### One rule for every other reader
 
-Every other read that lists a name or a row from the graph applies the test of `facts.list` and of a walk: a pair or
-a relation counts only while a live row states it in its current value.
+Every other read that lists a name or a row from the graph applies [the same rule](#what-a-graph-read-serves): a
+pair or a relation counts only while a live row states it in its current value.
 
 | Reader                           | Under the test                                                                                                                                                                                      |
 | -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -415,7 +430,7 @@ that share most first. A memory shares an entity the read follows when it names 
 holds the asked memory's own pair of that entity and one the read does not follow.
 
 Each of these reads a namespace as before until the `graph_relink` worker's sweep has gone past it
-([above](#factstraverse)).
+([above](#what-a-graph-read-serves)).
 
 ## Example
 
