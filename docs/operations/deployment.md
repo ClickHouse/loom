@@ -1513,8 +1513,10 @@ The selector does not fetch a release image or select an image digest.
 of a stop. `LOOM_PUBLIC_HEALTH_URL`, when set, is probed last.
 
 Rollback needs no schema step because every migration is additive
-([upgrades](./upgrades.md#rollback)). The stopped colour is the rollback: never run
-`docker container prune` on the host
+([upgrades](./upgrades.md#rollback)). Across
+[the full stop from v1.4.2](./upgrades.md#the-full-stop-from-v142) the pair does not swap,
+and the stopped v1.4.2 colour starts again only on the restored backup the stop took.
+Otherwise the stopped colour is the rollback: never run `docker container prune` on the host
 ([backup and recovery](./backup-and-recovery.md#the-rollback-colour)). The new colour's
 workers take the supervisor lease within seconds of the old one stopping.
 
