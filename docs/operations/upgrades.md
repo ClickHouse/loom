@@ -694,7 +694,7 @@ Upgrading to the first release after 1.4 does not roll: it is
     and the migration that gives each such row its hint runs once, before the newer
     build serves: a row an older build stores after it has no hint
     ([rolling upgrades](../architecture/rolling-upgrades.md), rule 185). From v1.4.1 or
-    older, upgrade to v1.4.2 first.
+    older, upgrade to v1.4.2 first, except by [the full stop](#the-full-stop-from-14).
 
 While a migration applies, the old build keeps serving: every migration is additive.
 The rules that let the two builds serve side by side are in
@@ -702,21 +702,23 @@ The rules that let the two builds serve side by side are in
 
 ## The full stop from 1.4
 
-Upgrading from v1.4.2, or a later 1.4 patch, to the first release after 1.4 stops every
-process of the old build before any process of the new one starts, under the ClickHouse
-authority and the Postgres authority alike. A patch carries no migration, so every 1.4
-build ends at migration 119, the `schema_version` its processes write into
-`loom.instances`, and the release after the line starts at 120. The new build's first boot
-applies the migrations, as on any upgrade. The rolling-upgrade
+Upgrading from 1.4 to the first release after it stops every process of the old build before
+any process of the new one starts, under the ClickHouse authority and the Postgres authority
+alike. A patch carries no migration, so every 1.4 build, v1.4.0 to v1.4.2, ends at migration
+119, the `schema_version` its processes write into `loom.instances`, and the release after
+the line starts at 120. The new build's first boot applies the migrations, as on any
+upgrade. The rolling-upgrade
 [rules](../architecture/rolling-upgrades.md#the-first-release-after-14-needs-a-full-stop)
 spread some changes over several releases, and that release ships them whole, so a 1.4
 process serving beside it would read tables the new build no longer writes. Nothing serves
 from the stop until the first new process is ready. Later releases roll again.
 
-From v1.4.1 or older, upgrade to v1.4.2 first with the
-[upgrade procedure](#upgrade-procedure). From a release before 1.4, that upgrade runs the
-[memory writer fence cutover](#memory-writer-fence-cutover), which these steps leave out,
-and under the Postgres authority its step 22 asks for v1.4.2 too.
+The full stop starts from any 1.4 build. Step 22 of the upgrade procedure, which asks a
+deployment of the Postgres authority to start from v1.4.2, does not apply to it: that step
+guards against rows a v1.4.1 or older process stores after its migration, none runs then,
+and the rollback below returns to a backup taken before it. From a release before 1.4,
+upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which runs the
+[memory writer fence cutover](#memory-writer-fence-cutover) these steps leave out.
 
 1. While the old build serves, run steps 1 and 2 of the
    [upgrade procedure](#upgrade-procedure).
@@ -729,10 +731,9 @@ and under the Postgres authority its step 22 asks for v1.4.2 too.
      pods would clone every mirror again; the StatefulSet the upgrade creates adopts the
      claims ([the workers' claims](./kubernetes.md#the-workers-claims)). With the analytics
      export on, suspend it and delete its Jobs: a running export reads the tables the new
-     build migrates, for up to three hours. If one was running, export its day again once
-     the new build serves (`--day`, [analytics export](./analytics-export.md)). With
-     `autoscaling.enabled` the HPA leaves a Deployment at zero alone, and the upgrade sets
-     it back to `minReplicas`.
+     build migrates, for up to three hours, and step 6 exports again the days the stop
+     skips. With `autoscaling.enabled` the HPA leaves a Deployment at zero alone, and the
+     upgrade sets it back to `minReplicas`.
 
      ```bash
      kubectl -n loom scale deploy/loom --replicas=0
@@ -788,21 +789,26 @@ and under the Postgres authority its step 22 asks for v1.4.2 too.
    A router's sessions on the directory's database (`LOOM_ROUTER_PG_DSN`) are named
    `loom-router`: run the same check there for that name.
 
-5. Take a backup of ClickHouse, and of Postgres under the Postgres authority
-   ([backup and recovery](./backup-and-recovery.md)). A rollback restores it.
+5. Take a backup of ClickHouse, of Postgres under the Postgres authority, and of a router's
+   directory database (`LOOM_ROUTER_PG_DSN`)
+   ([backup and recovery](./backup-and-recovery.md)). A rollback restores them.
 6. Start the new build. Under the Postgres authority, first run the lock check of step 3 of
    the upgrade procedure until it lists no holder. A router runs `loom router migrate` and
    starts on the new build before the cells ([the org registry](#the-org-registry)). If the
    first boot fails or stalls, never start the old build to take the new one out, as step 3
-   of the upgrade procedure does on a rolling upgrade: the old build would serve on a
-   partly migrated schema. Stop the new build as in step 3 above, then start it again once
-   the cause is fixed, or roll back (below).
+   of the upgrade procedure does on a rolling upgrade: the old build would serve on a partly
+   migrated schema. Stop the new build as in step 3 above, then start it again once the
+   cause is fixed, or roll back (below).
    - **Helm**: `helm upgrade` with the new `image.tag`, `--wait` and a `--timeout` above the
      startup budget (15 minutes), and never with `--atomic` or a deploy tool's automatic
      rollback: like a `helm rollback`, they start old pods on that schema. The upgrade
      scales the web Deployment back and creates the workers StatefulSet again. Then resume
      the analytics export:
      `kubectl -n loom patch cronjob loom-analytics-export -p '{"spec":{"suspend":false}}'`.
+     Export again, with `--day`, each day whose run step 3 deleted or whose scheduled time
+     passed more than an hour before this resume: the CronJob skips a run that misses its
+     start window (`startingDeadlineSeconds`) and does not run it later
+     ([analytics export](./analytics-export.md#on-kubernetes)).
    - **The installer**: run the new release's installer. With `compose.yaml`,
      `docker compose up -d` with the new `LOOM_VERSION`.
    - **The zero-downtime pair**: `./redeploy.sh --target-commit <full sha>`. With `:7777`
@@ -813,32 +819,117 @@ and under the Postgres authority its step 22 asks for v1.4.2 too.
    step 2 paused, and run the steps after step 4 of the upgrade procedure that apply. A step
    that waits for the newer build to serve alone runs now.
 
-A rollback returns the stores to step 5's backup. Every write the new build accepted is
+A rollback returns the stores to step 5's backups. Every write the new build accepted is
 lost, and every removal it made comes back: a `memory.delete` or `memory.clear`, a
-`blacklist.add`, an erasure, a `grants.revoke`. Starting the old build on the new build's
-schema is not a rollback for this upgrade: the release's migrations change tables 1.4
-reads, and the rules that let an older build serve on a newer schema do not hold across it.
-To roll back:
+`blacklist.add`, an erasure, a `grants.revoke`, a token revocation, a subject cutoff (a bot
+disable or replace, an SSO adopt, an admin revoke, an org admin removal), a SCIM
+deactivation, a signing key's retirement, and the connections and crawl sources owners
+removed. 1.4 has no org suspension, so an org the new build suspended serves again. Starting
+the old build on the new build's schema is not a rollback for this upgrade: the release's
+migrations change tables 1.4 reads, and the rules that let an older build serve on a newer
+schema do not hold across it. To roll back:
 
 1. While the new build still serves, record the removals made since step 5, to issue them
    again, as [step 1 of restoring Lite](./backup-and-recovery.md#restoring-lite) does.
-2. Stop every process of the new build as in step 3. On the pair, stop only the new
-   colour's web and workers containers
-   (`docker stop -t 75 loom-<new colour> loom-<new colour>-workers`) and leave `loom-proxy`
-   running: `./redeploy.sh --rollback` reloads it.
-3. Restore step 5's backup, and end the connected-account authority it brings back with
-   the old build, as
-   [after any restore](./backup-and-recovery.md#connected-account-authority-after-a-restore):
-   from its checkout, `python dev/restore_connected_accounts.py` and then the same with
-   `--apply`, under either authority, since `loom reconcile`, which runs it after a
-   restore of one store, refuses `--restored both`. Then start the old build with its
-   workers off (`LOOM_BACKGROUND_WORKERS=off`) on an address no client uses, issue each
-   removal step 1 recorded again, and stop it. On an installer install, the old release's
-   installer also brings back the ClickHouse it bundles: follow
-   [downgrading an installer install](#downgrading-an-installer-install).
-4. Start the old build: on Helm, `helm rollback` to the revision before the upgrade, which
-   the restored schema now matches; on the pair, `./redeploy.sh --rollback`, which starts
-   the stopped old colour.
+2. Pause the jobs and keep the new image from starting, as step 2 does, then stop every
+   process of the new build as in step 3. On the pair, stop only the new colour's web and
+   workers containers (`docker stop -t 75 loom-<new colour> loom-<new colour>-workers`) and
+   leave `loom-proxy` running: `./redeploy.sh --rollback` reloads it.
+3. With every process stopped, and with sign-in on, record with the new build the token
+   revocations, the signing keys and the bots: `loom revoke-token --list --json`,
+   `loom signing-key list` and `loom bot list`
+   ([after a restore](./backup-and-recovery.md#connected-account-authority-after-a-restore)).
+   Restore step 5's backups. Run every command after that with the old build:
+   - For cells behind a router, start the 1.4 router on its restored directory before any
+     cell. For each cell, close it if it is open (`loom cell limit --cell <cell> --closed`)
+     and run `loom cell restore --cell <cell>` with the router operator credential, as
+     [step 3 of restoring one store](./backup-and-recovery.md#restoring-one-store) does: it
+     checks the cell's stores against the directory and copies its placements back.
+   - End the connected-account authority the backups bring back:
+     `python dev/restore_connected_accounts.py`, then the same with `--apply`, under either
+     authority, since `loom reconcile`, which runs it after a restore of one store, refuses
+     `--restored both`.
+   - Start the server with its workers off (`LOOM_BACKGROUND_WORKERS=off`) on an address no
+     client uses, issue again what steps 1 and 3 recorded, as
+     [after a restore](./backup-and-recovery.md#connected-account-authority-after-a-restore)
+     says, and stop it. 1.4 has no org admin removal: send an `org_admin` row as a `scim`
+     row is sent, by `POST /v1/admin/revoke_subject` with `issued_before` set to now.
+
+   Each path runs those commands so:
+   - **Helm**: each in a Job made from the web pod's spec, as
+     [restoring one store](./backup-and-recovery.md#restoring-one-store) runs the reconcile:
+     the record while the release is on the new build, the rest after a `helm upgrade` to
+     the old release's chart, `image.tag` and values, with the restored services' hosts if
+     the restore made new ones, and with
+     `--set replicaCount=0 --set workers.replicaCount=0 --set autoscaling.enabled=false`, so
+     no pod starts. `loom cell limit` and `loom cell restore` also need
+     `LOOM_ROUTER_OPERATOR_TOKEN` from a Secret, as there. With no command, the Job runs the
+     server, which the Service does not select:
+
+     ```bash
+     # job NAME [COMMAND]: the web pod's spec with its workers off; no COMMAND runs the server.
+     job() {
+       kubectl -n loom get deploy/loom -o json | jq --arg name "$1" --arg cmd "${2-}" '
+         {apiVersion: "batch/v1", kind: "Job", metadata: {name: $name}, spec: {
+           backoffLimit: 0, template: {metadata: {labels: (.spec.selector.matchLabels
+             | .["app.kubernetes.io/component"] = "reconcile")},
+           spec: (.spec.template.spec | .restartPolicy = "Never" | .containers |= [.[0]
+             | del(.livenessProbe, .readinessProbe, .startupProbe)
+             | .env = ([(.env // [])[] | select(.name != "LOOM_BACKGROUND_WORKERS")]
+                 + [{name: "LOOM_BACKGROUND_WORKERS", value: "off"}])
+             | if $cmd == "" then . else .command = ["sh", "-c", $cmd] end])}}}' \
+         | kubectl -n loom apply -f -
+     }
+     job loom-rollback-record 'loom revoke-token --list --json; loom signing-key list; loom bot list'
+     kubectl -n loom logs -f --pod-running-timeout=10m job/loom-rollback-record
+     # After the restore and the helm upgrade to the old release:
+     job loom-rollback-cleanup 'python dev/restore_connected_accounts.py'
+     kubectl -n loom logs -f --pod-running-timeout=10m job/loom-rollback-cleanup
+     job loom-rollback-serve
+     kubectl -n loom port-forward job/loom-rollback-serve 7799:7777
+     ```
+
+     Follow each Job and delete it once it is done, as the reconcile Job's notes there say,
+     before a second run under its name, such as the cleanup's with `--apply`. The server
+     answers on `localhost:7799` until it is deleted
+     (`kubectl -n loom delete job loom-rollback-serve`).
+
+   - **The installer**: the record runs in the new image, before the old installer:
+
+     ```bash
+     dir=${LOOM_INSTALL_DIR:-$HOME/.loom}
+     docker compose --project-directory "$dir" run --rm --no-deps loom \
+       sh -c 'loom revoke-token --list --json; loom signing-key list; loom bot list'
+     ```
+
+     After the restore, follow
+     [downgrading an installer install](#downgrading-an-installer-install), with
+     `LOOM_SKIP_START=1` in front of `sh`, so the old installer writes its stack files and
+     starts nothing. The old image ships `dev/`: run the cleanup with
+     `docker compose --project-directory "$dir" run --rm --no-deps loom python dev/restore_connected_accounts.py`.
+     For the server, add `LOOM_BACKGROUND_WORKERS=off` and a `LOOM_PORT` no client uses to
+     `.env`, in place of any `LOOM_PORT` line there, and run
+     `docker compose --project-directory "$dir" up -d`. With `compose.yaml` from a checkout,
+     run the same in the old release's checkout, with its `LOOM_VERSION` in `.env`.
+
+   - **The zero-downtime pair**: in the checkout, run the record in the new colour's image
+     and the cleanup in the old colour's, as `redeploy.sh` starts a colour:
+
+     ```bash
+     LOOM_COLOUR=<colour> LOOM_COLOUR_PORT=<its port> docker compose -p loom-<colour> \
+       --env-file .env -f dev/docker-compose.colour.yml run --rm --no-deps loom <command>
+     ```
+
+     For the server, `docker start loom-<old colour>`: that web container runs with its
+     workers off, on a loopback port the proxy does not point at.
+
+4. Start the old build. On Helm, run the `helm upgrade` of step 3 again without its three
+   `--set` overrides, then resume the analytics export and export again the days it skipped,
+   as step 6 does. On the installer, put back the `.env` lines step 3 changed and run
+   `docker compose --project-directory "$dir" up -d`. On the pair,
+   `./redeploy.sh --rollback` starts the stopped old colour. Reopen each cell step 3 closed
+   (`loom cell limit --cell <cell> --open`) once it serves, and resume what step 2 paused,
+   on the old image.
 
 ## Proposals stored as active rows
 
@@ -1249,8 +1340,8 @@ back on both, restore a backup taken before the upgrade.
 ## What stays the same across an upgrade
 
 Across the upgrade to the first release after 1.4, [a full stop](#the-full-stop-from-14),
-the previous build neither runs on the new schema nor serves beside the new build: the
-first and last rows below do not hold there.
+the previous build neither runs on the new schema nor serves beside the new build: the first
+and last rows below do not hold there.
 
 | Across an upgrade                           | What holds                                                                                                          | Enforced by                               |
 | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- |
