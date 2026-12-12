@@ -121,20 +121,19 @@ function problemWith(ids: string[]): string {
   return "";
 }
 
+/** How many stored copies a replacement removes, in the server's count. */
+function retiringWords(retiring: number): string {
+  if (retiring === 0) return "No stored copy is removed.";
+  return retiring === 1 ? "1 stored copy will be removed." : `${retiring} stored copies will be removed.`;
+}
+
 /** An `ok` answer as the preview the dialog holds; null when it carries no proof or no
  *  change, which is no preview of this replacement. */
 function shownOf(setup: WorkerSourceSetupBody, out: WorkerSourcePreview): Shown | null {
   const { adds, removes, keeps, retiring, fingerprint, evidence } = out;
   if (out.status !== "ok" || !fingerprint || !evidence) return null;
   if (typeof adds !== "number" || typeof removes !== "number" || typeof keeps !== "number") return null;
-  const copies =
-    typeof retiring !== "number"
-      ? ""
-      : retiring === 0
-        ? "No stored copy is removed."
-        : retiring === 1
-          ? "1 stored copy will be removed."
-          : `${retiring} stored copies will be removed.`;
+  const copies = typeof retiring === "number" ? retiringWords(retiring) : "";
   return {
     setup,
     fingerprint,
@@ -280,7 +279,11 @@ export function WorkerSourceEditDialog({
         setRefused(refusalLines(out.status));
         return;
       }
-      const said = copiesWords({ copies: out.copies ?? undefined });
+      // The word's own sentence speaks of every copy; a replacement removes some.
+      const said =
+        out.copies === "retiring" && typeof out.retiring === "number"
+          ? retiringWords(out.retiring)
+          : copiesWords({ copies: out.copies ?? undefined });
       toast(`Saved ${out.name || name}.${said ? ` ${said}` : ""}`, "ok");
       onSaved();
       onOpenChange(false);

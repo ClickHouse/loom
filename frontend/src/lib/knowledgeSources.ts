@@ -85,7 +85,7 @@ export interface KnowledgeSource {
   kind: string;
   /** "shared", "connected", "crawl" or "worker"; a later build may write another, which
    *  this one serves no action for but Retire. A worker source is paused, resumed,
-   *  refreshed and retired (`sourceActions`). */
+   *  refreshed and retired, and a registration's selection is edited (`sourceActions`). */
   credential_mode: string;
   /** Who connected a connected source, as the server answers its verified owner and the
    *  place's administrators; "" or absent to anyone else. */
@@ -1168,9 +1168,9 @@ export function actorScope(s: Pick<AppState, "identity" | "whoami">): string {
   ]);
 }
 
-/** A row a source worker owns: the server pauses, resumes, refreshes and removes it,
- *  serves no other change of it and shows none of its details, and answers its kind as
- *  `mcp` whichever marker the row carries. */
+/** A row a source worker owns: the server pauses, resumes, refreshes and removes it and
+ *  replaces a registration's selection, serves no other change of it and shows none of
+ *  its details, and answers its kind as `mcp` whichever marker the row carries. */
 export function isWorkerSource(s: Pick<KnowledgeSource, "kind">): boolean {
   return s.kind === "mcp";
 }

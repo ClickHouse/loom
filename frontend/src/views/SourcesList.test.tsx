@@ -457,7 +457,7 @@ describe("SourcesList", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: "Preview" }));
     expect(await within(dialog).findByText("Adds 0, removes 1, keeps 1.")).toBeInTheDocument();
     await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
-    await waitFor(() => expect(toast).toHaveBeenCalledWith("Saved wiki. Its stored copies will be removed.", "ok"));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Saved wiki. 1 stored copy will be removed.", "ok"));
     const setup = expect.objectContaining({ replaces: ids.source_id, selection: [{ type: "resource", id: "page/a" }] });
     expect(sources.registerWorkerSource).toHaveBeenCalledWith(
       { org: "acme", namespace: "docs" },

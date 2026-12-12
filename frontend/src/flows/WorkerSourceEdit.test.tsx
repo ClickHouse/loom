@@ -224,7 +224,7 @@ describe("WorkerSourceEditDialog", () => {
   });
 
   // Fails when the registration is sent with another body than the preview's, without its
-  // proof, or when the toast claims more of the copies than the answer's word.
+  // proof, or when the toast says every stored copy goes where the answer counts some.
   it("save registers with the replaced source", async () => {
     const answer = previewed();
     serve({
@@ -241,7 +241,7 @@ describe("WorkerSourceEditDialog", () => {
       { ...(sent(PREVIEW)[0] as object), fingerprint: answer.fingerprint, evidence: answer.evidence },
     ]);
     expect((sent(REGISTER)[0] as { replaces: string }).replaces).toBe(SOURCE_ID);
-    expect(toast).toHaveBeenCalledWith("Saved wiki. Its stored copies will be removed.", "ok");
+    expect(toast).toHaveBeenCalledWith("Saved wiki. 2 stored copies will be removed.", "ok");
     expect(onOpenChange).toHaveBeenCalledWith(false);
     cleanup();
     vi.clearAllMocks();
