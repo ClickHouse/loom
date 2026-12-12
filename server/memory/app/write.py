@@ -56,7 +56,7 @@ from server.memory.domain.procedural_contract import retype_for as _procedural_r
 from server.memory.domain.value_shape import value_shape_advisories
 from server.memory.store import key_write_lock, pg_memory, review_gate
 from server.memory.store.lifecycle import finish_followups
-from server.memory.store.pg_memory import AdmissionContendedError, HeadMoved
+from server.memory.store.pg_memory import ContendedBeforeCommitError, HeadMoved
 from server.memory.store.rows import next_version, version_over
 from server.observability import degradations
 from server.settings import settings
@@ -724,7 +724,7 @@ async def _memory_set_phases(input: MemorySetInput) -> MemorySetOutput:
             return await _memory_set_once(input.model_copy(), embedder=embedder)
         except HeadMoved:
             continue
-    raise AdmissionContendedError(f"{input.memory_key!r} kept changing during this write")
+    raise ContendedBeforeCommitError(f"{input.memory_key!r} kept changing during this write")
 
 
 async def _verdict_generations(w: _SetWrite) -> dict[tuple[str, str], int]:
@@ -876,7 +876,7 @@ async def _set_decided(
             # Writes that are each other's peers commit one at a time; past the
             # deadline the namespace is busier than its admissions can follow.
             if time.monotonic() >= deadline:
-                raise AdmissionContendedError(
+                raise ContendedBeforeCommitError(
                     f"commits to {input.namespace!r} kept changing this write's verdict"
                 ) from None
             _set_build_memory_row(w)  # the next verdict stamps a fresh row

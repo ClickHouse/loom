@@ -40,13 +40,13 @@
 // Stdout is exactly one JSON object; nothing else is written.
 import { isAbsolute } from "node:path";
 import { ensureCredential } from "../lib/first-session.mjs";
+import { hookClient } from "../lib/hook-client.mjs";
 import {
   agentMode,
   claudeEntryInUse,
   envNumber,
   envSwitch,
   gitToplevel,
-  hookClient,
   loomConfigPath,
   planeEnabled,
   readConfigFile,

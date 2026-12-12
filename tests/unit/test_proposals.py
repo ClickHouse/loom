@@ -737,17 +737,17 @@ async def test_usage_counts_fall_back_when_the_totals_read_fails(monkeypatch):
         async def query_all(self, sql, params=None, **_):
             assert "FROM loom.memory_usage_totals" in sql
             assert (params["org"], params["ns"], params["ids"]) == ("o", "n", ["m1"])
-            return [{"mid": "m1", "used": 3, "harm": 1}]
+            return [{"mid": "m1", "used": 3, "harm": 1, "evidence": 2}]
 
     noted: list[tuple[str, str]] = []
     monkeypatch.setattr(
         proposals_ops.degradations, "partial", lambda op, effect, e: noted.append((op, effect))
     )
     with pytest.raises(RuntimeError, match="unreadable"):
-        await usage.used_harm_totals("o", "n", ["m1"], ch=Down())
+        await usage.usage_totals("o", "n", ["m1"], ch=Down())
     # Unread, which is not the same answer as no counter.
     assert await proposals_ops._usage_counts(Down(), "o", "n", ["m1"]) is None
     assert noted == [("memory.proposals", "usage_unread")]
-    assert await proposals_ops._usage_counts(Up(), "o", "n", ["m1"]) == {"m1": (3, 1)}
+    assert await proposals_ops._usage_counts(Up(), "o", "n", ["m1"]) == {"m1": (3, 1, 2)}
     # No id, no statement: a client that fails every read is never asked.
-    assert await usage.used_harm_totals("o", "n", [], ch=Down()) == {}
+    assert await usage.usage_totals("o", "n", [], ch=Down()) == {}

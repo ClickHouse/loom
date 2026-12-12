@@ -91,6 +91,9 @@ IDENTIFIER_KEYS: frozenset[str] = frozenset(
         "label",
         "status",
         "decision",
+        # memory.set_from_messages: whether the capture asked to wait for its writer's
+        # review, so the share of held captures is one GROUP BY away.
+        "proposed",
         "outcome",
         "kind",
         "scope",
@@ -311,6 +314,11 @@ IDENTIFIER_KEYS: frozenset[str] = frozenset(
         # reason, as `name=count` pairs, so the verdict mix of a deployment is a query.
         "verdict_counts",
         "reason_counts",
+        # memory.instructions_plan: whether the call only counted rules (the session-start
+        # offer's refresh) and when the plugin last printed that offer, so offer → plan
+        # conversion is one query.
+        "count_only",
+        "offer_shown_at",
     }
 )
 

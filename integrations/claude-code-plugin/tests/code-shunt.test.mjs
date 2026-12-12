@@ -4,17 +4,14 @@ import { test } from "node:test";
 import path from "node:path";
 import os from "node:os";
 import fs from "node:fs";
-import { pathUnder } from "../lib/loom-client.mjs";
+import { pathUnder, resolveServerUrl } from "../lib/loom-client.mjs";
+import { withEnv } from "./host-env.mjs";
 import assert from "node:assert/strict";
 import {
   classifyGrep,
   classifyRead,
   declarationsInSpan,
   denySymbolGrepWithAnswer,
-  denyGhSearchWithAnswer,
-  otherSearchRepo,
-  trackerAnswerText,
-  TRACKER_SEARCH_DENIALS_PER_QUERY,
   localFirstOn,
   localGrepText,
   runLocalGrep,
@@ -24,6 +21,12 @@ import {
   underPrefixes,
   wholeSymbolAnswer,
 } from "../lib/code-shunt.mjs";
+import {
+  denyGhSearchWithAnswer,
+  otherSearchRepo,
+  trackerAnswerText,
+  TRACKER_SEARCH_DENIALS_PER_QUERY,
+} from "../lib/tracker-shunt.mjs";
 import { recalledDataBlock } from "../lib/prompt-recall.mjs";
 import {
   ghIssueSearchInCommand,
@@ -215,7 +218,8 @@ test("splitOutsideQuotes: longest separator first, quotes kept", () => {
 
 // ---- decision accounting (shunt_hit / shunt_pass reporting) ----------------
 
-import { DEFAULT_READ_LIMIT, PASS_REASONS, readSpan } from "../lib/code-shunt.mjs";
+import { DEFAULT_READ_LIMIT, readSpan } from "../lib/code-shunt.mjs";
+import { RAN_LOCALLY_REASONS } from "../lib/code-contract.mjs";
 import {
   SHUNT_CLIENT_SOURCE,
   SHUNT_FLUSH_EVERY,
@@ -223,6 +227,7 @@ import {
   estimateTokensRead,
   estimateTokensSaved,
   formatShuntLine,
+  recordDecisions,
   shouldFlushShunt,
   spanString,
 } from "../lib/shunt-ledger.mjs";
@@ -347,7 +352,7 @@ test("aggregateShuntLog folds lines into one hit body and one pass body per reas
   assert.equal(aggregateShuntLog("").hit, null);
   assert.deepEqual(aggregateShuntLog("").passes, []);
   // Every pass body's source is in the vocabulary the server groups by (or the client source).
-  for (const b of agg.passes) assert.ok(PASS_REASONS.includes(b.source) || b.source === SHUNT_CLIENT_SOURCE);
+  for (const b of agg.passes) assert.ok(RAN_LOCALLY_REASONS.includes(b.source) || b.source === SHUNT_CLIENT_SOURCE);
 });
 
 // ---- pass reasons, spans, pass tokens -----------------------
@@ -378,7 +383,9 @@ test("classifyRead names the pass reason; decideRead is its deny", () => {
   assert.equal(reasonOf({ ...base, rel: "" }), "not_indexed");
   for (const ctx of [base, { ...base, modified: true }, { ...base, lineCount: 1 }]) {
     const v = classifyRead(ctx);
-    assert.ok(v.reason === "hit" ? typeof v.deny === "string" : PASS_REASONS.includes(v.reason) && v.deny === null);
+    assert.ok(
+      v.reason === "hit" ? typeof v.deny === "string" : RAN_LOCALLY_REASONS.includes(v.reason) && v.deny === null,
+    );
   }
 });
 
@@ -475,6 +482,20 @@ test("shouldFlushShunt: on a deny, or once the backlog is worth a request", () =
   assert.equal(shouldFlushShunt({ denied: true, pending: 1 }), true);
   assert.equal(shouldFlushShunt({ denied: false, pending: SHUNT_FLUSH_EVERY - 1 }), false);
   assert.equal(shouldFlushShunt({ denied: false, pending: SHUNT_FLUSH_EVERY }), true);
+});
+
+test("recordDecisions resolves when the server it reports to cannot be resolved", async () => {
+  // Claude Code's entry with an endpoint parseEndpoint refuses: resolveServerUrl throws.
+  const env = {
+    CLAUDE_PLUGIN_ROOT: os.tmpdir(),
+    CLAUDE_PLUGIN_OPTION_SERVER_URL: "ftp://x/mcp",
+    LOOM_CLIENT: undefined,
+  };
+  await withEnv(env, async () => {
+    assert.throws(resolveServerUrl);
+    const answered = { decision: "answered", tool: "Read", tokens: 1, path: "a.cpp" };
+    assert.equal(await recordDecisions({ org: "o", namespace: "n" }, "s", [answered], "refused"), undefined);
+  });
 });
 
 // ---- capture hook: every traced code tool stashes its paths ----------------
@@ -613,7 +634,7 @@ test("read cap: two denials per file per session, then cap_spent", () => {
   assert.equal(capBudgetSpent(counts, over.rel), true);
   const spent = classifyRead({ ...over, capCounts: counts });
   assert.deepEqual(spent, { deny: null, reason: "cap_spent" });
-  assert.ok(PASS_REASONS.includes("cap_spent"));
+  assert.ok(RAN_LOCALLY_REASONS.includes("cap_spent"));
   assert.equal(decideRead({ ...over, capCounts: counts }), null);
   // The budget is per file: another file starts fresh.
   assert.equal(classifyRead({ ...over, rel: "src/Core/Settings.cpp", capCounts: counts }).reason, "hit");

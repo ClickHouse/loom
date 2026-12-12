@@ -18,8 +18,8 @@ grammar lanes get for free:
     when ambiguous or unknown.
 
 Outside the extractor stamp with the lane modules: neither `chunker.py` nor
-`edges_treesitter.py` changes for a new lane. That is why the Ruby lane, which
-has a grammar, takes its chunks and edges from here too.
+`edges_treesitter.py` changes for a new lane. That is why the Ruby and C# lanes,
+which have a grammar, take their chunks and edges from here too.
 """
 
 from __future__ import annotations
@@ -30,11 +30,13 @@ import io
 from bisect import bisect_left, bisect_right
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Any
 
 from server.code.domain.extract.chunker import Chunk, _assign_ordinals, _split_oversized
 from server.code.domain.extract.edges_treesitter import REPO_WIDE_CONFIDENCE, Edge
+from server.code.domain.extract.lang_python import module_scope
 from server.code.domain.extract.lang_sql_model import STATEMENT_KIND
-from server.code.domain.extract.treesitter import ParsedFile, Symbol
+from server.code.domain.extract.treesitter import FileUnit, ParsedFile, Symbol
 
 _MIN_CHUNK_CHARS = 40  # the chunker's floor for a body / leftover chunk
 _HEADER_MIN_CHARS = 10  # and its lower floor for a header
@@ -56,14 +58,32 @@ class SiteRule:
     caller_counts: bool = False
 
 
-def _top_level(symbols: list[Symbol], kinds: frozenset[str] | None = None) -> list[Symbol]:
-    """The symbols of `kinds` (any kind when None) no other of them encloses, in file
-    order. One that starts on the last line of the previous block and runs past it
-    (`end; def b`) is a block of its own."""
-    ordered = sorted(
-        (s for s in symbols if kinds is None or s.kind in kinds),
-        key=lambda s: (s.start_line, -s.end_line),
+def dotted_scope(path: str) -> str:
+    """The dotted scope a lane file's definitions are qualified by: `lib/a/b.rb` → `lib.a.b`,
+    `Rakefile` → `root.Rakefile`. Always dotted, because the name gate classes a definition
+    by the shape of its scope and reads one without a `.` as native."""
+    scope = module_scope(path)
+    return scope if "." in scope else f"root.{scope}"
+
+
+def lane_file_unit(pf: ParsedFile) -> FileUnit:
+    """The file as the unit of its own top-level code (C# top-level statements), whose id is
+    the file pseudo symbol: `treesitter.file_unit` without its language gate."""
+    return FileUnit(
+        qualified_name=pf.path,
+        name=pf.path.rsplit("/", 1)[-1],
+        kind="file",
+        signature="",
+        path=pf.path,
+        start_line=1,
+        end_line=pf.source.count(b"\n") + 1,
     )
+
+
+def _top_level(symbols: list[Symbol]) -> list[Symbol]:
+    """The symbols no other of them encloses, in file order. One that starts on the last
+    line of the previous block and runs past it (`end; def b`) is a block of its own."""
+    ordered = sorted(symbols, key=lambda s: (s.start_line, -s.end_line))
     out: list[Symbol] = []
     end = 0
     for s in ordered:
@@ -119,6 +139,7 @@ def span_chunks(
     comment_blocks: tuple[tuple[str, str], ...] = (("/*", "*/"),),
     header_prefixes: tuple[str, ...] = (),
     unit_kinds: frozenset[str] | None = None,
+    leaf_kinds: frozenset[str] = frozenset(),
 ) -> list[Chunk]:
     """Chunks for a `LANE_UNIT_LANGS` file: one `function` chunk per top-level
     symbol block (its leading comment run attached, oversize blocks split
@@ -129,10 +150,11 @@ def span_chunks(
     enclosing block's chunk and are listed in its `symbol_ids`. A block
     comment (`comment_blocks`: opener / closer pairs, `{{/* … */}}` for a
     template) directly above a unit rides the unit like a line comment. With
-    `unit_kinds`, only symbols of those kinds are units (a Ruby method, not the
-    class around it), and every other line with text is in a chunk: the lines
-    between two units are one `other` chunk however short, blank lines inside
-    it included."""
+    `unit_kinds`, only symbols of those kinds with a body are units (a Ruby method, not the
+    class around it, nor an interface member), and so is a symbol of `leaf_kinds` whose span
+    holds none of them (an enum, a record or an interface of a C# file); every other line
+    with text is in a chunk: the lines between two units are one `other` chunk however
+    short, blank lines inside it included."""
     text = pf.source.decode("utf-8", "replace")
     src_lines = list(io.StringIO(text, newline="\n"))  # Parser coordinates count LF.
     covered = [False] * (len(src_lines) + 2)
@@ -145,7 +167,7 @@ def span_chunks(
         leader,
         comment_leaders,
         comment_blocks,
-        unit_kinds,
+        _units(_lane_symbols(pf), unit_kinds, leaf_kinds),
     )
     header = _header_chunk(pf, src_lines, covered, (*header_prefixes, *comment_leaders))
     if header is not None:
@@ -157,6 +179,28 @@ def span_chunks(
     return chunks
 
 
+def _units(
+    symbols: list[Symbol], unit_kinds: frozenset[str] | None, leaf_kinds: frozenset[str]
+) -> list[Symbol]:
+    """The symbol blocks `span_chunks` cuts a `function` chunk for, in file order: every
+    top-level symbol without `unit_kinds`; with them, the bodied symbols of `unit_kinds` and
+    each symbol of `leaf_kinds` whose span holds none, those no other of them encloses."""
+    if unit_kinds is None:
+        return _top_level(symbols)
+    bodied = sorted(
+        (s for s in symbols if s.kind in unit_kinds and s.has_body), key=lambda s: s.start_line
+    )
+    starts = [s.start_line for s in bodied]
+
+    def holds_unit(s: Symbol) -> bool:
+        # the first bodied unit at or after the start: one inside the span starts no later
+        i = bisect_left(starts, s.start_line)
+        return i < len(bodied) and bodied[i].end_line <= s.end_line
+
+    leaves = [s for s in symbols if s.kind in leaf_kinds and not holds_unit(s)]
+    return _top_level([*bodied, *leaves])
+
+
 def _unit_chunks(
     pf: ParsedFile,
     src_lines: list[str],
@@ -165,15 +209,15 @@ def _unit_chunks(
     leader: str,
     comment_leaders: tuple[str, ...],
     comment_blocks: tuple[tuple[str, str], ...],
-    unit_kinds: frozenset[str] | None,
+    units: list[Symbol],
 ) -> list[Chunk]:
-    """One `function` chunk per top-level symbol block, comment run attached."""
+    """One `function` chunk per unit (`_units`), comment run attached."""
     n = len(src_lines)
     chunks: list[Chunk] = []
     by_start = sorted(pf.symbols, key=lambda s: s.start_line)
     starts = [s.start_line for s in by_start]
     prev_end = 0
-    for top in _top_level(_lane_symbols(pf), unit_kinds):
+    for top in units:
         start = _comment_run_above(src_lines, top.start_line, comment_leaders, comment_blocks)
         # a comment above a unit that starts on the previous one's last line is that unit's
         start = max(1, min(max(start, prev_end + 1), top.start_line))
@@ -313,6 +357,7 @@ def bind_sites(
     sites: Sequence[Site | OwnedSite],
     name_table: dict[str, list[tuple[str, str, str]]],
     rules: dict[str, SiteRule],
+    top_level: Symbol | None = None,
 ) -> list[Edge]:
     """Edges for the sites under `rules`: from an `OwnedSite`'s owner or a `Site`'s innermost
     enclosing symbol, to the lane's same-file unique definition of a target kind at 1.0 (one
@@ -320,9 +365,10 @@ def bind_sites(
     else the repository-unique candidate (`name_table`: bare name →
     [(symbol_id, qualified_name, kind)], already gated to the lane's
     language class) at `REPO_WIDE_CONFIDENCE` when the rule allows it,
-    else nothing. A site with no enclosing symbol, a name that stays
+    else nothing. A site outside every definition binds from `top_level` when given (the
+    file's own unit), else records nothing, as do a name that stays
     ambiguous, a self-reference and a repeat of one (edge, source, target,
-    line) record nothing. An object the file's SQL creates is no target."""
+    line). An object the file's SQL creates is no target."""
     own = _lane_symbols(pf)
     sql_ids = {s.id for s in pf.symbols[len(own) :]}
     local: dict[str, list[Symbol]] = {}
@@ -335,9 +381,9 @@ def bind_sites(
         line, name, site_kind = site[0], site[1], site[2]
         rule = rules.get(site_kind)
         if len(site) == 3:
-            src = callers.get(line)
+            src = callers.get(line, top_level)
         else:
-            src = pf.symbols[site[3]] if site[3] >= 0 else None
+            src = pf.symbols[site[3]] if site[3] >= 0 else top_level
         if rule is None or src is None:
             continue
         mine = [
@@ -376,6 +422,19 @@ def bind_sites(
     return edges
 
 
+def bind_lane_sites(
+    pf: ParsedFile,
+    lane: Any,
+    sites: Sequence[Site | OwnedSite],
+    name_table: dict[str, list[tuple[str, str, str]]],
+) -> list[Edge]:
+    """`bind_sites` under the lane module's `SITE_RULES`, with the file's own unit for the
+    sites outside every definition when the lane sets `TOP_LEVEL_UNIT`: what the ingest and
+    the lanes corpus both bind, so the two never drift."""
+    top = lane_file_unit(pf) if getattr(lane, "TOP_LEVEL_UNIT", False) else None
+    return bind_sites(pf, sites, name_table, lane.SITE_RULES, top_level=top)
+
+
 # The directories a specifier is tried under, the file's own and its nearest ancestors,
 # before the repository root
 # not a setting: each adds a candidate per import; changing it changes the stored edges
@@ -411,6 +470,9 @@ __all__ = [
     "SiteRule",
     "ancestor_candidates",
     "ancestor_dirs",
+    "bind_lane_sites",
     "bind_sites",
+    "dotted_scope",
+    "lane_file_unit",
     "span_chunks",
 ]

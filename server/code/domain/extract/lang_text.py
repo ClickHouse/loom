@@ -30,7 +30,6 @@ TEXT_SOURCE_LANGUAGES: dict[str, str] = {
     ".kts": "Kotlin",
     ".php": "PHP",
     ".swift": "Swift",
-    ".cs": "C#",
     ".scala": "Scala",
     ".sc": "Scala",
     ".zig": "Zig",

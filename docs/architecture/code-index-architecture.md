@@ -392,8 +392,9 @@ Tree-sitter modules import lazily, so a server with the code workers off boots w
 
 Python search responses omit a prefixed class docstring when the skeleton already contains its text.
 
-Files without a tree fall back to whole-line windows; lanes without a grammar, and Ruby,
-cut on their symbol spans (`lane_units.span_chunks`, one chunk per method for Ruby). A chunk id is
+Files without a tree fall back to whole-line windows; lanes without a grammar, Ruby and C#
+cut on their symbol spans (`lane_units.span_chunks`: one chunk per method for Ruby and C#,
+and one per C# type that holds no method). A chunk id is
 `uuid5("loom://code/{namespace}/{path}#{scope}@{sha16}")`. It is content-addressed, so
 an unchanged chunk keeps its id and hash and the embed step skips it without a lookup.
 Identical chunks in one file get an ordinal suffix.
@@ -465,20 +466,66 @@ from it: `code.tests_for` and the closest-test scoring read that table, as a bui
 release behind does, and none of them sees a contract kind
 ([rolling upgrades](rolling-upgrades.md), rule 214).
 
-No ingest stage extracts contract facts, so the table holds no live row; the key-diff
-and the delete step below are its write paths.
+Extraction is `contract_facets(pf, path)` in `code/domain/extract/contract_facets.py`,
+regexes over the source with the import bindings read once per file:
+
+- `http_calls.py`: client calls in TypeScript and JavaScript (`fetch`, axios, a known or
+  factory-made client, openapi-fetch's upper-case methods), Python (`requests`, `httpx`
+  and the sessions a file opens) and Go (`net/http`). `contracts.call_names` gives a
+  call's rows: `M /path` (1.0), each placeholder written `{}`, and up to three
+  `~M /tail` suffixes (0.6) that meet a server mounted under a prefix; or `^M /path`
+  (0.8) alone when the URL starts with a variable base. A receiver that is a client
+  only by its name and the file's imports takes 0.9 of each.
+- `idl_keys.py`: protobuf, Thrift and GraphQL definitions as `idl_def`
+  (`proto:<package>.<Name>`, `thrift:<namespace>.<Name>`, `graphql:<Type>` and
+  `graphql:<root>.<field>`), and references to them as `idl_ref`: generated-stub
+  imports and their messages and clients in TypeScript, Python and Go, gRPC method
+  paths written as strings, and GraphQL operations in `.graphql` files and `gql`
+  literals. `contracts.idl_names` adds the `~` suffix spellings at 0.7 that let a
+  reference whose package is not fully known match.
+- `package_keys.py`: a `package.json` with a `name` and no `"private": true`, a
+  `pyproject.toml` with a `[project] name`, or a `go.mod` gives one `pkg_export`
+  (`npm:<name>`, `pypi:<normalised name>`, `go:<module>`). An import from a
+  module that is neither relative nor in the language's standard library (Node's
+  builtins included), a first-party module included, gives one `pkg_import` per imported
+  name (`<ecosystem>:<package>#<Name>`, 0.9): a named or default import at the import
+  line, used or not, and a name read through a TypeScript namespace, a Python module
+  alias (`import m as l`) or a Go package at its first use. An unaliased Go import is
+  used by the name Go tooling assumes from its path (`pgx` for
+  `github.com/jackc/pgx/v5`, `yaml` for `gopkg.in/yaml.v3`).
+
+A file yields at most 200 rows, of which at most 100 `pkg_import`, numbered 1..n per
+kind in source order; a name over 200 characters is dropped. Files over 512 KiB,
+generated stubs and files under `node_modules`, `vendor` or `dist` yield none. These
+limits are constants, not settings: changing one renames or drops stored rows.
+`contracts.route_query_keys` and `contracts.package_keys` give the keys a route
+handler or an exported symbol is matched under; a stored key never matches a key
+derived from another stored key, so a match is always one hop.
+
+The modules are outside the extractor stamp (`NON_EXTRACTOR_MODULES` in
+`tests/unit/test_code_extractor_stamp.py`): a stamp heal re-derives only the stages
+whose stamp moved and cannot give rows to files that never carried them, so a change to
+them reaches stored files through `loom code backfill --contract-facets`.
+`chunks_and_facets` in `code/app/index/ingest_chunks.py` returns them apart from the
+chunk stage's test facets, and a failure there costs the file only its contract facts.
+A round's model prefetch calls the chunk stage alone and computes none.
 
 The per-file key-diff of the test facets, `_reconcile_facets` in
 `code/app/index/ingest_reconcile.py`, takes the table it writes. Given a file's contract
 facets it keeps a `(kind, name, ordinal)` key on the same line, rewrites a moved one,
 writes a new one and tombstones one the parse no longer yields; the folder-inherited
-dialect row it keeps among the test facets has no contract counterpart. A file that is
-not parsed again goes through `tombstone_file` in `code/app/index/ingest.py`: one deleted
-at the head, the old path of a rename (git reports a rename as a delete and an add), and
-one the denylist now refuses. It tombstones every live contract row of the path before
-the file row. Unlike the caller-guard and declined-site steps, that step is not best
-effort: a row left live names a caller at a path that no longer exists, so a failed read
-or insert fails the delete, and the next pass deletes the file again.
+dialect row it keeps among the test facets has no contract counterpart. `ingest_file`
+runs that step for every file `is_contract_path` admits, outside the rule that lets the
+test facets ride the symbol stage: a file whose last call is removed has the row
+tombstoned. A round reads the live contract rows of those files only, one statement per
+100 paths (`RoundReads`), and an edges-only round, whose files reconcile no contract
+fact, reads none. A file that is not parsed again goes through `tombstone_file` in
+`code/app/index/ingest.py`: one deleted at the head, the old path of a rename (git
+reports a rename as a delete and an add), and one the denylist now refuses. It
+tombstones every live contract row of the path before the file row. Unlike the
+caller-guard and declined-site steps, that step is not best effort: a row left live
+names a caller at a path that no longer exists, so a failed read or insert fails the
+delete, and the next pass deletes the file again.
 
 The table is sorted `(org, namespace, facet_kind, name, path, ordinal)`, so a match by
 key is a primary-key range. The reads by path (`code/store/index/contracts.py`, 100
@@ -486,6 +533,17 @@ paths a statement) ride the `path` bloom filter under FINAL with exact mode off:
 is a sort-key column, so every version of a key carries it and a granule the filter
 skips holds no version of a key the read returns. `code_index.purge` deletes the rows
 with the namespace.
+
+`loom code backfill --contract-facets` re-ingests every contract file at the commit in
+repair mode, then runs an orphan sweep (`_retire_orphan_contracts` in
+`server/cli/code_backfill.py`). The sweep reads the paths with live contract rows and
+no live `code_files` row (`orphan_contract_paths`, one `GROUP BY path` statement with a
+`NOT IN` set of live paths) and tombstones their rows, 100 paths a statement. Those
+are the rows of files that a build that does not maintain the table deleted or renamed
+([rolling upgrades](rolling-upgrades.md), rule 214). The read skips a path whose newest
+row is younger than twice `code_ingest_max_pass_seconds`: the sweep holds no ingest
+lease, and a file being ingested writes its contract rows before its file row. A failed
+read or batch is counted in the run's `errors` and the index phase still closes.
 
 ### Embeddings and vector tables
 
@@ -1291,6 +1349,41 @@ guidance. A pair over the cap is never started, and a running pair is cancelled 
 deadline. Both read as unknown, so a slow mirror never turns a link positive and never
 costs the memories that were checked at the head. The indexed head is read again after the
 ancestry checks, and a namespace whose head moved meanwhile reads as unknown.
+
+## The code hook
+
+The coding-agent plugins run one code hook, `hooks/loom-code-shunt.mjs`, before a read
+or a search. It refuses a call only with the index's answer: by default, a whole-file read
+of a file over 800 lines with the file's declarations, and a one-file grep for a symbol with
+its definition. With `LOOM_SHUNT_READ_CAP` set, a ranged read longer than the cap is refused
+with the declarations in its span, at most twice per file per session. Every other code read
+or search runs (a one-file grep that asks for lines runs as a content grep); a GitHub issue
+search is answered apart (below).
+
+The hook is one policy and a thin adapter per client:
+
+- The entry names the client as every hook does (`hookClient` in `lib/hook-client.mjs`:
+  the argument after the event, as in `PreToolUse codex`, else `LOOM_CLIENT`; with none
+  named, or one with no adapter, Claude Code), arms its deadline, then imports that
+  client's adapter and hands the policy the adapter's call. Its static imports reach only
+  Node's built-in modules, so a failed import, a throw or a hang in the adapter or the
+  policy prints the client's allow output and exits 0.
+- An adapter (`lib/adapters/<client>.mjs`) knows only its client's shapes. `parse`
+  turns the payload into a call: a read, a grep or a shell command, with the session,
+  the tool call and the directory. `reply` turns the verdict into the client's output.
+  Its allow output comes from `lib/allow-output.mjs`, the one place an allow literal is
+  written.
+- The policy (`lib/code-policy.mjs`) applies the rules of `lib/code-shunt.mjs` and returns
+  a verdict: allow, deny with the refusal text, or rewrite with a new tool input. Each
+  read or search it judged is one event: `answered`, or `ran_locally` with its reason.
+  A GitHub issue search is judged apart (`lib/tracker-shunt.mjs`) and records no event.
+- The ledger (`lib/shunt-ledger.mjs`) logs each event and, on an answer or once 50 lines
+  are pending, flushes the batch as `code.outcome` rows before the hook replies.
+
+The closed sets every verdict and event names (clients, decisions, reasons, tool names)
+are in `lib/code-contract.mjs`. The server keeps the same reasons
+(`server/code/api/models_outcome.py` `SHUNT_PASS_REASONS`), and
+`tests/unit/test_code_observability.py` checks that the two agree.
 
 ## Invariants
 
