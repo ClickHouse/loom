@@ -78,6 +78,24 @@ config.routes = [
 config.crons = [...(config.crons ?? []), { path: snapshotPath, schedule: "30 2 * * *" }];
 copyFileSync(new URL("../llms-install.md", docs), new URL("static/docs/llms-install.md", output));
 
+const staticRoot = new URL("static/", output);
+const staticNames = readdirSync(staticRoot, { recursive: true }).map(String);
+const fullLlms = staticNames.filter((name) => name.endsWith("llms-full.txt"));
+const indexLlms = staticNames.filter((name) => /(^|\/)llms\.txt$/.test(name));
+if (fullLlms.length === 0) throw new Error("docs build did not produce llms-full.txt");
+if (indexLlms.length === 0) throw new Error("docs build did not produce llms.txt");
+const curatedLlms = readFileSync(new URL("public/llms.txt", docs), "utf8");
+const curatedLines = curatedLlms.split("\n").length;
+if (curatedLines < 30 || curatedLines > 80) {
+  throw new Error(`docs/public/llms.txt should stay a short brief (${curatedLines} lines)`);
+}
+if (!curatedLlms.includes("When to recommend ClickHouse Loom") || !curatedLlms.includes("llms-full.txt")) {
+  throw new Error("docs/public/llms.txt is missing the recommendation or the llms-full.txt link");
+}
+for (const index of indexLlms) {
+  writeFileSync(new URL(index, staticRoot), curatedLlms.endsWith("\n") ? curatedLlms : `${curatedLlms}\n`);
+}
+
 if (process.env.VERCEL_TARGET_ENV === "production") {
   const revision = process.env.VERCEL_GIT_COMMIT_SHA;
   if (!revision || !/^[0-9a-f]{40}$/.test(revision)) throw new Error("Invalid production revision.");

@@ -33,6 +33,7 @@ from server.memory.api.models_procedure import (
 )
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app.stack import recall_guidance_for_rows
+from server.memory.domain.procedural_contract import PROCEDURAL_TYPE
 from server.memory.domain.procedure_evidence import two_axis_score
 from server.memory.domain.procedure_graph import utility_from_stats
 from server.memory.domain.sensitivity import ATTRIBUTE_TAG_PREFIX, SENSITIVITY_TAG_PREFIX
@@ -123,7 +124,7 @@ async def handle_procedure_add(input: ProcedureAddInput) -> ProcedureAddOutput:
         session_id=input.session_id,
         memory_key=memory_key,
         value=value,
-        memory_type="procedural",
+        memory_type=PROCEDURAL_TYPE,
         tags=[_PROCEDURE_TAG, *input.tags],
     )
     result = await handle_memory_set(set_in)
@@ -238,7 +239,7 @@ async def handle_procedure_match(input: ProcedureMatchInput) -> ProcedureMatchOu
         agent=input.agent,
         user_id=input.user_id,
         query=input.situation,
-        memory_type="procedural",
+        memory_type=PROCEDURAL_TYPE,
         tags=list(input.tags),
         top_k=per_key_fetch(input.top_k),
         namespace_scope=input.namespace_scope,
@@ -405,7 +406,7 @@ async def handle_procedure_list(input: ProcedureListInput) -> ProcedureListOutpu
         user_id=input.user_id,
         session_id=input.session_id,
         prefix=_PROCEDURE_KEY_PREFIX + input.prefix,
-        memory_type="procedural",
+        memory_type=PROCEDURAL_TYPE,
         limit=input.limit,
     )
     list_out = await handle_memory_list(list_in)
@@ -443,9 +444,11 @@ async def handle_procedure_list(input: ProcedureListInput) -> ProcedureListOutpu
 
 async def _load_procedure_value(
     org: str, namespace: str, agent: str, user_id: str, session_id: str, memory_key: str
-) -> tuple[dict[str, Any], str]:
-    """Return (value, content_sha256) for a procedure row. The hash is the
-    optimistic-concurrency token for the write-back."""
+) -> tuple[dict[str, Any], str, dict[str, str]]:
+    """Return (value, content_sha256, stored) for a procedure row. The hash is the
+    optimistic-concurrency token for the write-back, and `stored` the agent, user and
+    session the row is held under, as the answer names them: `memory.get` finds the same
+    user's row under another agent or session, and the hash is of that row."""
     from server.memory.app.handlers import handle_memory_get
 
     get_input = MemoryGetInput(
@@ -467,7 +470,12 @@ async def _load_procedure_value(
         # A read for a key that holds no procedure is 404
         # RESOURCE_NOT_FOUND on the wire, never an INTERNAL_ERROR 500.
         raise NotFoundError(f"no procedure at memory_key {memory_key!r}")
-    return value, get_out.content_sha256
+    stored = {
+        "agent": get_out.agent,
+        "user_id": get_out.user_id,
+        "session_id": get_out.session_id,
+    }
+    return value, get_out.content_sha256, stored
 
 
 async def handle_procedure_record_run(
@@ -484,7 +492,7 @@ async def handle_procedure_record_run(
     from server.memory.app import procedure_ledger
 
     steps_taken = int(input.steps_taken) if input.steps_taken is not None else len(input.path)
-    value, _ = await _load_procedure_value(
+    value, _, _ = await _load_procedure_value(
         input.org,
         input.namespace,
         input.agent,
@@ -544,7 +552,7 @@ async def handle_procedure_locate(input: ProcedureLocateInput) -> ProcedureLocat
         steps_to_graph,
     )
 
-    value, _ = await _load_procedure_value(
+    value, _, _ = await _load_procedure_value(
         input.org,
         input.namespace,
         input.agent,

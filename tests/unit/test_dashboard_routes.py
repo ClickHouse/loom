@@ -140,6 +140,8 @@ def test_get_routes_still_answer_json(client, path: str, statuses: tuple[int, ..
         "/copy-rules",
         "/admin/review_queue",
         "/settings?tab=tokens",
+        # where a source worker profile's authorization server sends the browser back
+        "/worker-connect/callback?state=s&code=c",
     ],
 )
 def test_page_paths_serve_the_dashboard(client, path: str) -> None:

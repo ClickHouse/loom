@@ -1,5 +1,6 @@
-"""`loom proposals`: list a namespace's pending proposals, read one whole, and accept or
-reject proposals by the hash of the text that was read.
+"""`loom proposals`: list a namespace's pending proposals, read one whole, accept or
+reject proposals by the hash of the text that was read, and read or set whether the
+namespace requires independent review.
 
   loom proposals list --namespace team
   loom proposals list --namespace team --key deploy_window --order oldest --json
@@ -9,6 +10,8 @@ reject proposals by the hash of the text that was read.
   loom proposals reject deploy_window --namespace team --sha256 <content_sha256> \\
       --reason "Out of date." --apply
   loom proposals reject --namespace team --from decisions.jsonl --apply
+  loom proposals review-policy --namespace team
+  loom proposals review-policy --namespace team independent --apply
 
 `list` prints one line per pending proposal, as `memory.proposals` lists them: its key,
 who proposed it, how long ago, the graded runs that relied on it, the advice on it
@@ -62,11 +65,25 @@ pending its code and the server's reason. `--json` prints the operation's answer
 server refuses a decision from a caller who is not an administrator of the namespace,
 and an acceptance from anyone but a signed-in person other than the proposer.
 
-Exit 0 when every key named was decided, when a run without `--apply` printed its keys,
-and when a listing ends, also an empty one. Exit 1 when a key stays undecided, when no
-pending proposal holds the key `show` names, when a server ignored the cursor `list`
-sent, and when the server refuses the call. Exit 2 when a key has no hash or the batch
-file cannot be read as such lines.
+`review-policy` reads the namespace with `namespace.get` and prints its review rule:
+`off`, `independent`, or a word a newer server stored, which reads as on. With the rule
+on, new shared facts from the writers it covers are stored as proposals. Shared-memory
+writes by service accounts (tokens made for agents, scripts and CI) and by Loom's own
+pipelines wait for a person. An agent signed in as a person writes as that person and is
+not covered. With `off` or `independent` the command prints the `namespace.register` row
+that sets the rule: the stored owner and tags, which a register replaces, and the rule.
+Every other setting keeps its stored value. `--apply` sends that row once. The server
+takes the change only from a signed-in person who administers the namespace, and turns
+the rule on only where it requires sign-in and every replica enforces the rule: its
+refusal is printed as it answers it. `--json` prints the read's answer, or with a value
+the row.
+
+Exit 0 when every key named was decided, when a run without `--apply` printed its keys
+or its row, when the rule was printed or set, and when a listing ends, also an empty
+one. Exit 1 when a key stays undecided, when no pending proposal holds the key `show`
+names, when a server ignored the cursor `list` sent, when the namespace is not
+registered, and when the server refuses the call. Exit 2 when a key has no hash or the
+batch file cannot be read as such lines.
 """
 
 from __future__ import annotations
@@ -88,12 +105,24 @@ from loom.cli_skill import _text
 LIST_OP = "memory.proposals"
 GET_OP = "memory.get_by_id"
 DECIDE_OP = "memory.proposal_decide"
+NAMESPACE_GET_OP = "namespace.get"
+REGISTER_OP = "namespace.register"
+
+# The review rules `namespace.register` takes in `review_policy`.
+REVIEW_POLICIES = ("off", "independent")
+# Which writers the rule covers, as the dashboard's control says it.
+REVIEW_COVERS = (
+    "Shared-memory writes by service accounts (tokens made for agents, scripts and CI) and by "
+    "Loom's own pipelines wait for a person. An agent signed in as a person writes as that "
+    "person and is not covered."
+)
 
 
 def add_parser(sub: Any) -> None:
     p = sub.add_parser(
         "proposals",
-        help="list a namespace's pending proposals and decide them by content hash",
+        help="list a namespace's pending proposals, decide them by content hash, and read or "
+        "set its review rule",
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -160,6 +189,18 @@ def add_parser(sub: Any) -> None:
             help="print the operation's answer, or without --apply its arguments",
         )
         _session_options(decide)
+    policy = action("review-policy", "print the namespace's review rule, or set it")
+    policy.add_argument(
+        "value",
+        nargs="?",
+        choices=REVIEW_POLICIES,
+        help="the rule to set (default: print the stored one)",
+    )
+    add_apply_flags(policy, sends=f"send the row with {REGISTER_OP}")
+    policy.add_argument(
+        "--json", action="store_true", help="print the read's answer, or with a value the row"
+    )
+    _session_options(policy)
 
 
 def _age(created_at: object) -> str:
@@ -545,10 +586,61 @@ def _decide(args: argparse.Namespace, base_url: str | None) -> int:
     return 0 if decided.issuperset(key for key, _ in named) else 1
 
 
+def _rule_line(stored: Mapping[str, Any]) -> str:
+    """The line for the rule a namespace's row holds: `off` for a row that serves none,
+    and a word this command does not set as it is stored, which the server reads as on."""
+    word = str(stored.get("review_policy") or "off")
+    reads = "" if word in REVIEW_POLICIES else " (reads as on)"
+    return f"review policy: {_line(word)}{reads}"
+
+
+async def _review_policy(args: argparse.Namespace, base_url: str | None) -> int:
+    """`review-policy`: the stored rule with who it covers, or with a value the
+    `namespace.register` row that sets it: the stored owner and tags, which a register
+    replaces, and the rule. The row is sent unless the run is a dry run."""
+    async with _session(args, base_url) as agent:
+        stored: dict[str, Any] = await agent.call(NAMESPACE_GET_OP, {})
+        if not stored.get("found"):
+            raise ValueError(f"namespace {_line(args.namespace)} is not registered")
+        if args.value is None:
+            read = json.dumps(stored, indent=2, default=str)
+            print(read if args.json else f"{_rule_line(stored)}\n{REVIEW_COVERS}")
+            return 0
+        row = {
+            "org": agent.org,
+            "namespace": args.namespace,
+            "owner_email": stored["owner_email"],
+            "tags": list(stored.get("tags") or []),
+            "review_policy": args.value,
+        }
+        if not args.dry_run:
+            # One attempt: a refusal during a rollout names a wait of its own, and is
+            # printed at once.
+            await agent.call(REGISTER_OP, row, retry={"max_attempts": 1})
+    if args.json:
+        print(json.dumps(row, indent=2))
+        if args.dry_run:
+            # The hint goes to stderr, so stdout holds the JSON alone.
+            print(APPLY_HINT, file=sys.stderr)
+        return 0
+    if not args.dry_run:
+        print(f"review policy: {args.value}")
+        return 0
+    width = max(map(len, row))
+    sent = [
+        f"  {name.ljust(width)}  {_line(value if isinstance(value, str) else json.dumps(value))}"
+        for name, value in row.items()
+    ]
+    print("\n".join([f"would send {REGISTER_OP}", *sent, APPLY_HINT]))
+    return 0
+
+
 def run(args: argparse.Namespace, base_url: str | None) -> int:
     """Run `loom proposals <action>`; a request that fails raises, as every command's does."""
     if args.action == "list":
         return asyncio.run(_list(args, base_url))
     if args.action == "show":
         return asyncio.run(_show(args, base_url))
+    if args.action == "review-policy":
+        return asyncio.run(_review_policy(args, base_url))
     return _decide(args, base_url)

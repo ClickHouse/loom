@@ -62,6 +62,7 @@ Batched ingestion: many documents in one CH round-trip.
 | --- | --- | --- |
 | `written` | `list[_KnowledgeBulkEntryResult]` | One result per entry written, in input order: its `source_uri`, new `doc_id` and chunk count. |
 | `unchanged` | `list[str]` | With `replace`: the `source_uri` of each entry skipped because its live document already matches it, in input order. |
+| `skipped_checks_required` | `list[DocumentChecksHeld]` | The entries not written because a required regression suite holds their text, in input order; the other entries are written. |
 | `embedding_model` | `str` | Embedding model that produced the chunk vectors. |
 | `embedding_dim` | `int` | Dimension of the chunk vectors. |
 
@@ -820,6 +821,7 @@ Report that a memory claim or a document passage is incorrect or outdated, or th
 | `suggested_correction` | `str` | `''` |  |
 | `evidence` | `list[str]` | *(computed)* | References only, never copied text: gap:<id>, reflection:<id>, run:<id> or schema_check:<result id>. |
 | `related` | `list[str]` | *(computed)* | Other report ids about the same problem. |
+| `search` | `KnowledgeReportSearch \| None` | `None` | For a report with no target: the search that found nothing usable, as you report it. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

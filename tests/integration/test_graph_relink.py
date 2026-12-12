@@ -5,7 +5,6 @@ its own namespace by calling it."""
 
 from __future__ import annotations
 
-import asyncio
 import uuid
 from datetime import datetime, timedelta
 from typing import Any
@@ -786,7 +785,14 @@ async def _written_without_a_key(ch: Any, org: str, table: str) -> None:
 
 async def _link_keys(ch: Any, org: str, table: str, *, merged: bool = True) -> list[tuple]:
     """(row id, fact, agent, user, session, memory key) of each of the namespace's links
-    of `table`: of the copy a merge keeps, or of every stored copy."""
+    of `table`: of the copy a merge keeps, or of every stored copy.
+
+    The copy a merge keeps is the one a `FINAL` read keeps. A case cannot ask for the
+    merge itself: other cases write and delete rows of these tables, and `OPTIMIZE`
+    merges nothing, and raises nothing, while the table's parts differ in their
+    projections or a mutation is not done on all of them. A part that a delete of
+    another organization's links emptied carries no projection until ClickHouse drops
+    it, minutes later."""
     fact = "object" if table == "entity_triple_rows" else "entity_b"
     rows = await ch.query_all(
         f"SELECT toString(memory_id) AS id, {fact} AS fact, agent, user_id, session_id,"
@@ -798,19 +804,6 @@ async def _link_keys(ch: Any, org: str, table: str, *, merged: bool = True) -> l
         (r["id"], r["fact"], r["agent"], r["user_id"], r["session_id"], r["memory_key"])
         for r in rows
     )
-
-
-async def _stored_copies(ch: Any, org: str, table: str) -> list[tuple]:
-    """Each stored copy of the namespace's links of `table` (`_link_keys`) once a merge
-    left one copy a link. A merge is asked for until then: `OPTIMIZE` does nothing while
-    another merge holds the parts."""
-    for _ in range(80):
-        await ch.execute(f"OPTIMIZE TABLE loom.{table} FINAL")
-        copies = await _link_keys(ch, org, table, merged=False)
-        if len(copies) == len(await _link_keys(ch, org, table)):
-            break
-        await asyncio.sleep(0.25)
-    return copies
 
 
 def _keyed(row: dict[str, Any], fact: str) -> tuple:
@@ -868,7 +861,8 @@ async def test_a_link_written_without_a_key_gets_its_rows_key(ch, org) -> None:
     for table, fact in facts.items():
         assert await _link_keys(ch, org, table) == [_keyed(row, fact)]  # as this build writes
         await _written_without_a_key(ch, org, table)
-        assert await _stored_copies(ch, org, table) == [_unkeyed(row, fact)]
+        # The copy with no key is the newer one: a merge keeps it, and the pass reads it.
+        assert await _link_keys(ch, org, table) == [_unkeyed(row, fact)]
     before = (await _triple_links(ch, org), await _pair_links(ch, org))
 
     done = await _pass(ch, org)
@@ -876,8 +870,8 @@ async def test_a_link_written_without_a_key_gets_its_rows_key(ch, org) -> None:
     assert (done.keyed, done.left, done.found) == (2, 0, 0)
     assert (await _triple_links(ch, org), await _pair_links(ch, org)) == before
     for table, fact in facts.items():
+        # Of the copies stored now, a merge keeps the one the pass wrote.
         assert await _link_keys(ch, org, table) == [_keyed(row, fact)]
-        assert await _stored_copies(ch, org, table) == [_keyed(row, fact)]
 
 
 async def test_a_link_written_again_without_a_key_is_keyed_by_the_next_sweep(ch, org) -> None:

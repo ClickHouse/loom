@@ -4,7 +4,7 @@ check."""
 
 from __future__ import annotations
 
-from server.memory.store.graph_support import followed_sql, support_sql
+from server.memory.store.graph_support import followed_sql, kept_sql, support_sql, window_sql
 
 # The strongest provenance tier among the rows behind one aggregated edge:
 # extracted, then inferred (including an unset tier), then facet.
@@ -35,6 +35,7 @@ def _traverse_hop_sql(
     rank_by: str = "co_occur",
     supported: bool = False,
     past: bool = False,
+    windowed: bool = False,
 ) -> str:
     """One hop of facts.traverse: the aggregated bidirectional edge set out
     of `frontier`, minus `visited`, top-K pairs per parent. The forward
@@ -45,6 +46,10 @@ def _traverse_hop_sql(
     stands behind it (`graph_support.followed_sql`; `past` for a walk with `as_of`),
     tested on the pairs the hop reached and before the top-K, so a parent whose
     strongest pairs lost their rows still yields its weaker supported ones.
+
+    `windowed`, with `supported`: the hop tests each parent's first candidates in rank
+    order only and says in `short` when that may not be the answer above
+    (`_windowed_hop_sql`).
 
     `rank_by` is what the per-parent top-K orders by:
     `co_occur` orders by the pair total alone; `specificity` and
@@ -110,6 +115,8 @@ def _traverse_hop_sql(
         GROUP BY src, dst, relation, direction
         HAVING pair_co_occur >= {{min_co:UInt32}}
     """
+    if supported and windowed:
+        return _windowed_hop_sql(pairs, rank_by=rank_by, past=past)
     reached = ""
     if supported:
         # The pairs the hop reached and may still visit: the support test keys the links
@@ -137,36 +144,66 @@ def _traverse_hop_sql(
     ORDER BY src, pair_co_occur DESC, dst
     LIMIT {{top_k_per_hop:UInt32}} BY src
     """
-    # `degree` is the neighbour's total co-occurrence degree (entity_degree, summed per
-    # entity: one PK range over the namespace); an unknown neighbour scores as if its degree
-    # were the pair itself.
-    denominator = (
-        "greatest(degree, pair_co_occur)"
-        if rank_by == "specificity"
-        else "sqrt(greatest(degree, pair_co_occur))"
-    )
     return f"""{reached}
     SELECT src, dst, relation, direction, pair_co_occur, provenance, degree
     FROM (
         SELECT p.src AS src, p.dst AS dst, p.relation AS relation, p.direction AS direction,
                p.pair_co_occur AS pair_co_occur, p.provenance AS provenance,
-               toUInt32(coalesce(deg.d, 0)) AS degree,
-               toFloat64(p.pair_co_occur) / {denominator} AS rank_score
+               {_DEGREE_AND_SCORE[rank_by]} AS rank_score
         FROM (
 {pairs}
-        ) AS p
-        LEFT JOIN (
-            SELECT entity, toUInt32(sum(degree)) AS d
-            FROM loom.entity_degree
-            WHERE org = {{org:String}}
-              AND namespace = {{ns:String}}
-            GROUP BY entity
-        ) AS deg ON deg.entity = p.dst
+        ) AS p{_DEGREE_JOIN}
     )
     WHERE NOT has({{visited:Array(String)}}, dst)
     ORDER BY src, rank_score DESC, pair_co_occur DESC, dst
     LIMIT {{top_k_per_hop:UInt32}} BY src
     """
+
+
+# `degree` is the neighbour's total co-occurrence degree (entity_degree, summed per
+# entity: one PK range over the namespace), joined onto the pairs `p`; an unknown
+# neighbour scores as if its degree were the pair itself.
+_DEGREE_JOIN = """
+        LEFT JOIN (
+            SELECT entity, toUInt32(sum(degree)) AS d
+            FROM loom.entity_degree
+            WHERE org = {org:String}
+              AND namespace = {ns:String}
+            GROUP BY entity
+        ) AS deg ON deg.entity = p.dst"""
+_DEGREE = """toUInt32(coalesce(deg.d, 0)) AS degree,
+               toFloat64(p.pair_co_occur) / """
+_DEGREE_AND_SCORE = {
+    "specificity": _DEGREE + "greatest(degree, pair_co_occur)",
+    "cosine": _DEGREE + "sqrt(greatest(degree, pair_co_occur))",
+}
+
+
+def _windowed_hop_sql(pairs: str, *, rank_by: str, past: bool) -> str:
+    """A hop under the support test that tests only the pairs a parent can keep: of the
+    aggregated `pairs` minus `visited`, each parent's first candidates in the hop's rank
+    order (`graph_support.window_sql`), of which it keeps the first `top_k_per_hop` a
+    row stands behind (`kept_sql`). The rows are those of the hop that tests every pair
+    before the top-K unless one has `short` set: the walk then reads that hop."""
+    columns = [*_HOP_COLUMNS, *(_COUNT_COLUMNS if past else ())]
+    returned = list(_HOP_COLUMNS)
+    candidates = f"""
+                SELECT * FROM (
+{pairs}
+                )
+                WHERE NOT has({{visited:Array(String)}}, dst)"""
+    rank = "pair_co_occur DESC, dst"
+    if rank_by != "co_occur":
+        # Ranked as the hop above ranks: the degrees are joined before the window.
+        candidates = f"""
+                SELECT {", ".join(f"p.{column} AS {column}" for column in columns)},
+                       {_DEGREE_AND_SCORE[rank_by]} AS rank_score
+                FROM ({candidates}
+                ) AS p{_DEGREE_JOIN}"""
+        rank = f"rank_score DESC, {rank}"
+        columns.append("degree")
+        returned.append("degree")
+    return window_sql(candidates, columns, rank=rank) + kept_sql(returned, past=past)
 
 
 def _edge_set_sql(
@@ -235,7 +272,9 @@ _INTERVAL_COUNTS = """,
                countIf(NOT open_ended) AS ended_rows"""
 
 
-def _path_frontier_sql(edge_union: str, *, supported: bool = False, past: bool = False) -> str:
+def _path_frontier_sql(
+    edge_union: str, *, supported: bool = False, past: bool = False, windowed: bool = False
+) -> str:
     """One frontier of facts.path: the neighbours of every entity in `frontier`, one row
     per (src, dst[, relation, direction]) pair with the pair's observation total and its
     validity envelope, trimmed to the top-K per src by that total. `degree` is the
@@ -244,7 +283,14 @@ def _path_frontier_sql(edge_union: str, *, supported: bool = False, past: bool =
     `supported`, for a path over co-occurrence pairs (`edge_union` is then
     `_edge_set_sql(typed=False, ...)`, with `open_ended` for a `past` path): a pair is
     crossed only while a row stands behind it, as a walk follows it
-    (`graph_support.followed_sql`), tested before the trim."""
+    (`graph_support.followed_sql`), tested before the trim.
+
+    `windowed`, with `supported`: the frontier tests each src's first pairs by that
+    total only (`graph_support.window_sql`) and keeps the first top-K a row stands
+    behind. `degree` is then the supported pairs inside the window, which is above the
+    top-K exactly when the untrimmed count is: a src with candidates past its window
+    and no supported pair beyond the top-K inside it is `short`, and the path reads
+    the frontier that tests every pair."""
     counts = _INTERVAL_COUNTS if supported and past else ""
     pairs = f"""
             SELECT src, dst, relation, direction,
@@ -257,6 +303,13 @@ def _path_frontier_sql(edge_union: str, *, supported: bool = False, past: bool =
             WHERE src IN {{frontier:Array(String)}}
             GROUP BY src, dst, relation, direction
             HAVING pair_co_occur >= {{min_co:UInt32}}"""
+    if supported and windowed:
+        tested = window_sql(
+            pairs,
+            [*_PATH_COLUMNS, *(_COUNT_COLUMNS if counts else ())],
+            rank="pair_co_occur DESC, dst",
+        )
+        return tested + kept_sql([*_PATH_COLUMNS, "held_pairs AS degree"], past=past, spare=1)
     reached = ""
     if supported:
         reached = support_sql(pairs, [*_PATH_COLUMNS, *(_COUNT_COLUMNS if counts else ())])

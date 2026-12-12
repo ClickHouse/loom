@@ -238,8 +238,13 @@ def test_the_journal_files() -> None:
         "189_knowledge_suite_documents.sql",
         "190_stewardship_target_revision.sql",
         "191_graph_link_row_key.sql",
-        "192_code_repo_embed_exclude.sql",
-        "193_code_repo_indexing_fields.sql",
+        "192_knowledge_report_search.sql",
+        "193_memory_instruction_refs.sql",
+        "194_session_writers.sql",
+        "195_entity_type_rows.sql",
+        "196_memory_event_refs.sql",
+        "197_code_repo_embed_exclude.sql",
+        "198_code_repo_indexing_fields.sql",
     ]
 
 

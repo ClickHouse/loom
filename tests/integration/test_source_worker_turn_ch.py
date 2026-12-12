@@ -840,23 +840,25 @@ def test_a_new_revision_of_the_same_text_writes_one_row_and_keeps_the_chunks(
     not name the upload's revision and link, loses the date the copy held or differs in
     another column, when the page of stored copies does not list the copy as searchable
     at the new revision, when a member's search no longer finds it, when the same
-    upload repeated writes again, or when a changed tag keeps the old chunks."""
+    upload repeated writes again, when a changed tag keeps the old chunks, or when a
+    new revision that differs from the copy only in spacing keeps the copy's text."""
     org, worker = _assigned(
         control_plane_url, mint_test_token, ch_client, worker_source_org, "worker-same-text"
     )
     member = mint_test_token(org=org, namespaces=[HOME], roles=["viewer"], subject="vera")
     at = {"org": org, "namespace": HOME}
     mine = {**at, "name": "notes", "claim": _claimed(control_plane_url, worker, org)["claim"]}
-    text = "# Slipway rota\n\nThe thistlewharf winch is greased on the first tide of the month."
+    # Line ends, a tab and spaces at the end: the copy is compared as it is stored.
+    text = "# Slipway rota\r\n\r\nThe thistlewharf winch is greased\ton the first tide.  \n"
     query = "thistlewharf winch first tide"
     sent = {"tags": ["label:slipway"], "title": "Slipway rota"}
 
-    def put(**fields: Any) -> dict[str, Any]:
+    def put(content: str = text, **fields: Any) -> dict[str, Any]:
         answer = _post(
             control_plane_url,
             worker,
             "knowledge.source.worker.put",
-            {**mine, **_upload("page-1", text, **{**sent, **fields})},
+            {**mine, **_upload("page-1", content, **{**sent, **fields})},
         )
         assert answer.status_code == 200, answer.text[:300]
         return dict(answer.json())
@@ -908,6 +910,15 @@ def test_a_new_revision_of_the_same_text_writes_one_row_and_keeps_the_chunks(
     assert _live_chunk_versions(ch_client, org, uri) == [last["version"]]
     assert _chunk_rows(ch_client, org, uri) > chunk_rows
     assert _hit(control_plane_url, member, org, query, uri)["source_uri"] == uri
+
+    # A new revision that differs from the copy only in spacing has the copy's hash and
+    # another text: it is stored whole, as sent.
+    respaced = text.replace("is greased", "is  greased")
+    spaced = put(respaced, revision="r4", tags=["label:slipway", "state:open"], source_link=moved)
+    assert spaced == {"status": "stored", "source_uri": uri}
+    final = _copy_row(ch_client, org, uri)
+    assert (final["content"], final["content_sha256"]) == (respaced, last["content_sha256"])
+    assert _live_chunk_versions(ch_client, org, uri) == [final["version"]]
 
 
 @pytest.mark.parametrize(

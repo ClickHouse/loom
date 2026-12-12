@@ -780,9 +780,10 @@ that links the written row to a memory an erasure removed (its canonical, a conf
 is refused at commit and reached again on peers read anew, whatever the gap:
 
 - a row that cannot be a peer is ruled out: another memory type, the writer's own key
-  (rechecked under its head lock), a vector farther than the check reaches, and for
-  `memory.set` also a row not live or not active, or outside the writer's scope
-  (`_writer_scope`) and not pinned (`memory.bulk_set` judges such a row by its vector too);
+  (rechecked under its head lock), the key a `memory.move` renames, a vector farther
+  than the check reaches, and for `memory.set` also a row not live or not active, or
+  outside the writer's scope (`_writer_scope`) and not pinned (`memory.bulk_set` judges
+  such a row by its vector too);
 - vectors are measured on this process's copy of the vectors it committed, and only a
   row clearly out of reach (by a margin over ClickHouse's lower stored precision) is
   ruled out that way;
@@ -1473,8 +1474,11 @@ restatement of the same value is a copy too) or its live head is reached: they a
 scrubbed with it (`redaction_lineage`), and a restore of a key so deleted answers
 `redacted: true` and writes nothing. Text written anew later is reached by redacting
 that later version. The named version takes the latest redaction's time and reason; a
-copy keeps its first. A retry names every copy again, so it reaches a store a failed
-call left, and `memory.redacted` is announced again for each. The copy writers (a lock,
+copy keeps its first, unless it is redacted and still stores a rejection reason: that
+copy is scrubbed again and takes the latest
+([rolling upgrades](rolling-upgrades.md#the-rules)). A retry names every copy again, so
+it reaches a store a failed call left, and `memory.redacted` is announced again for
+each. The copy writers (a lock,
 a touch, an unpin, a verify, a move, an expiry, a delete's tombstone, a status mark, a
 supersession, a cascade tombstone, a label or demote by `memory.apply`, a proposal's
 decision, an entity or crystallize tag, a restore) are built from the head the authority

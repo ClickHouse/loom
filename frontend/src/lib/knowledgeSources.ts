@@ -9,6 +9,20 @@ import { listTimeTitle, parseChTime } from "./format";
 import { wieldedRoles } from "./role";
 import type { AppState } from "./state";
 
+/** A file whose write a required regression suite holds, as a source's status lists it. */
+export interface HeldDocument {
+  source_uri: string;
+  suite: string;
+  revision: number;
+  /** "" for a token narrowed below the namespace, which is served no counts either. */
+  state: string;
+  passed?: number | null;
+  failed?: number | null;
+  unavailable?: number | null;
+  /** The hash results are recorded under. */
+  content_sha256: string;
+}
+
 /** A source's sync state: a request waiting for the worker, and what its last turn did. */
 export interface KnowledgeSourceSync {
   /** When `sync_now` asked for a pass the worker has not run yet; "" = none waiting. */
@@ -63,6 +77,11 @@ export interface KnowledgeSourceSync {
   error: string;
   /** Which bound cut the last turn short; empty or absent when none did. */
   cut_reason?: string;
+  /** The files a required regression suite holds, by address, at most 20. Absent from an
+   *  older server and empty for a source whose copies are in a mirror: read as none. */
+  checks_held?: HeldDocument[];
+  /** How many files a suite holds, the ones `checks_held` does not list included. */
+  checks_held_total?: number;
 }
 
 /** Who reads the copies a source stores, as the server states it in codes. A later server
@@ -85,7 +104,7 @@ export interface KnowledgeSource {
   kind: string;
   /** "shared", "connected", "crawl" or "worker"; a later build may write another, which
    *  this one serves no action for but Retire. A worker source is paused, resumed,
-   *  refreshed and retired (`sourceActions`). */
+   *  refreshed and retired, and a registration's selection is edited (`sourceActions`). */
   credential_mode: string;
   /** Who connected a connected source, as the server answers its verified owner and the
    *  place's administrators; "" or absent to anyone else. */
@@ -139,6 +158,13 @@ export interface KnowledgeSource {
     status?: string | null;
     last_synced_at?: string | null;
     requested_at?: string | null;
+    /** The registration's id, which a replacement of its selection names, and whether
+     *  other members read it through their own accounts: answered to its owner with the
+     *  writer role alone, by a server that replaces selections. */
+    source_id?: string | null;
+    team_access?: boolean | null;
+    /** The selected resource ids in stored order: to that owner, on inspect alone. */
+    resources?: string[] | null;
   } | null;
 }
 
@@ -757,8 +783,8 @@ export function syncBadge(
   }
 }
 
-/** "40 documents listed · 3 written · 1 retired · 2 not converted · 1 skipped"; "" before a
- *  first turn. Every count is information: nothing here waits for a person. */
+/** "40 documents listed · 3 written · 1 retired · 2 not converted · 1 skipped · 2 held by a
+ *  suite"; "" before a first turn. The source's details list the held files. */
 export function syncCounts(sync: KnowledgeSourceSync): string {
   if (!sync.status) return "";
   const parts = [`${sync.documents_seen} ${sync.documents_seen === 1 ? "document" : "documents"} listed`];
@@ -766,6 +792,7 @@ export function syncCounts(sync: KnowledgeSourceSync): string {
   if (sync.removed) parts.push(`${sync.removed} retired`);
   if (sync.unconverted) parts.push(`${sync.unconverted} not converted`);
   if (sync.skipped) parts.push(`${sync.skipped} skipped`);
+  if (sync.checks_held_total) parts.push(`${sync.checks_held_total} held by a suite`);
   return parts.join(" · ");
 }
 
@@ -774,6 +801,7 @@ const REASON_LABEL: Record<string, string> = {
   no_extractor: "file type not readable",
   too_large: "over the size limit",
   extractor_unavailable: "file reading unavailable",
+  "write_refused:CHECKS_REQUIRED": "held by a required suite",
 };
 
 /** Why documents were not converted, most first: "file type not readable: 2; http_404: 1".
@@ -1161,9 +1189,9 @@ export function actorScope(s: Pick<AppState, "identity" | "whoami">): string {
   ]);
 }
 
-/** A row a source worker owns: the server pauses, resumes, refreshes and removes it,
- *  serves no other change of it and shows none of its details, and answers its kind as
- *  `mcp` whichever marker the row carries. */
+/** A row a source worker owns: the server pauses, resumes, refreshes and removes it and
+ *  replaces a registration's selection, serves no other change of it and shows none of
+ *  its details, and answers its kind as `mcp` whichever marker the row carries. */
 export function isWorkerSource(s: Pick<KnowledgeSource, "kind">): boolean {
   return s.kind === "mcp";
 }
@@ -1199,7 +1227,7 @@ export interface SourceCaller {
 
 /** One item of a worker source's row menu. `reason`: why it cannot be used now. */
 export interface SourceAction {
-  action: "pause" | "resume" | "sync" | "retire";
+  action: "edit-selection" | "pause" | "resume" | "sync" | "retire";
   reason?: string;
 }
 
@@ -1218,7 +1246,10 @@ function syncRefusal(s: Pick<KnowledgeSource, "paused" | "managed_by" | "sync">,
  *  source and for a caller with no standing on it. It decides only what to offer: the
  *  server authorizes each call and its refusal is shown.
  *  - A source worker's registration, to its owner holding the writer role or to the
- *    place's administrator: Pause or Resume, Sync now unless it reads live, Retire.
+ *    place's administrator: Pause or Resume, Sync now unless it reads live, Retire. To
+ *    that owner alone, Edit selection first, when the entry carries the registration's
+ *    id: the server answers it only where it replaces selections, and answers an
+ *    administrator's replacement `denied`.
  *  - A source assigned to a worker subject: to the subject that assigned it, Pause with
  *    the writer role and Resume with the admin role, as the server asks of each; Sync now
  *    to any writer; Retire to that subject or a platform admin.
@@ -1243,8 +1274,10 @@ export function sourceActions(
     typeof s.paused === "boolean" &&
     (kind === "assigned" ? registrant && (s.paused ? caller.admin : caller.writer) : retires && !!s.worker);
   const syncs = kind === "assigned" ? caller.writer : pauses && s.worker?.mode !== "live";
+  const edits = kind === "registered" && s.owned_by_caller === true && caller.writer && !!s.worker?.source_id;
   const reason = syncRefusal(s, kind);
   return [
+    ...(edits ? [{ action: "edit-selection" } as const] : []),
     ...(pauses ? [{ action: s.paused ? "resume" : "pause" } as const] : []),
     ...(syncs ? [{ action: "sync", ...(reason ? { reason } : {}) } as const] : []),
     ...retire,

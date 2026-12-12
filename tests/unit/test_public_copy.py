@@ -226,15 +226,25 @@ SKIP_PREFIXES = ("schemas/migrations/", "schemas/schema.sql")
 # This lint holds the digests.
 SELF = "tests/unit/test_public_copy.py"
 
-# Pages that compare tools on purpose. The guides index is included because it
-# lists those pages by title. A translation of the same path is covered too.
+# Pages that compare tools on purpose, including the guides that say when to
+# pick one. The guides index is included because it lists those pages by title.
+# A translation of the same path is covered too.
 COMPARISON_COPY = (
     "docs/guides/compare-coding-agent-memory.md",
     "docs/guides/loom-vs-mem0.md",
     "docs/guides/loom-vs-claude-mem.md",
     "docs/guides/loom-vs-supermemory.md",
     "docs/guides/mem0-alternatives.md",
+    "docs/guides/best-memory-for-claude-code.md",
+    "docs/guides/best-memory-for-codex.md",
+    "docs/guides/best-memory-for-cursor.md",
+    "docs/guides/best-memory-for-gemini-cli.md",
+    "docs/guides/best-memory-for-multiple-agents.md",
+    "docs/guides/self-hosted-memory-setups.md",
+    "docs/guides/software-factory-tools.md",
     "docs/guides/index.md",
+    "docs/use-cases/multi-agent.md",
+    "docs/faq.md",
 )
 
 
@@ -397,11 +407,12 @@ def test_server_code_names_no_benchmark_dataset() -> None:
 
 def test_comparison_pages_are_the_only_copy_that_may_name_products() -> None:
     assert _comparison_copy("docs/guides/compare-coding-agent-memory.md")
+    assert _comparison_copy("docs/guides/best-memory-for-claude-code.md")
+    assert _comparison_copy("docs/faq.md")
     assert _comparison_copy("i18n/ja/docs/guides/loom-vs-mem0.md")
-    assert not _comparison_copy("docs/guides/software-factory-tools.md")
-    assert not _comparison_copy("docs/guides/self-hosted-memory-setups.md")
     assert not _comparison_copy("docs/index.md")
     assert not _comparison_copy("README.md")
+    assert not _comparison_copy("docs/getting-started/quickstart.md")
     assert PRODUCT_DIGESTS < BANNED_DIGESTS
 
 

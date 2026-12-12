@@ -318,6 +318,23 @@ describe("syncCounts", () => {
       "file type not readable: 2; http_404: 1; over the size limit: 1",
     );
   });
+
+  it("the counts name the files a suite holds", () => {
+    const turn = { status: "ok", documents_seen: 40, changed: 3, unconverted: 2 };
+    expect(syncCounts(sync({ ...turn, checks_held_total: 2 }))).toBe(
+      "40 documents listed · 3 written · 2 not converted · 2 held by a suite",
+    );
+    // None held, and a server that sends no such field: the counts as they were.
+    const plain = "40 documents listed · 3 written · 2 not converted";
+    expect(syncCounts(sync({ ...turn, checks_held: [], checks_held_total: 0 }))).toBe(plain);
+    expect(syncCounts(sync(turn))).toBe(plain);
+  });
+
+  it("a suite's refusal has words in the not-converted detail", () => {
+    expect(unconvertedDetail({ "write_refused:CHECKS_REQUIRED": 2, "write_refused:LOCKED": 1 })).toBe(
+      "held by a required suite: 2; write_refused:LOCKED: 1",
+    );
+  });
 });
 
 describe("the add form", () => {
@@ -930,6 +947,38 @@ describe("sourceActions", () => {
     const { paused: _held, ...olderAssigned } = assigned;
     expect(names(olderAssigned, registrant)).toEqual(["sync", "retire"]);
     expect(names(olderAssigned, writer)).toEqual(["sync"]);
+  });
+
+  // Fails when a caller the server would answer `denied` (an administrator who is not the
+  // owner, an owner without the writer role) is offered the edit, when an entry of a server
+  // that replaces no selection offers it, or when a closed place does.
+  it("edit selection is offered to the owner alone, and only when the entry carries the source id", () => {
+    const id = "0b9d7c1e-5a55-4a0e-9a53-6f0f4d1f3c11";
+    const held = { ...registered, worker: { ...registered.worker, source_id: id } };
+    const owned = { ...held, owned_by_caller: true };
+    expect(names(owned, writer)).toEqual(["edit-selection", "pause", "sync", "retire"]);
+    // A paused registration keeps its flag through a replacement.
+    expect(names({ ...owned, paused: true }, writer)).toEqual(["edit-selection", "resume", "sync", "retire"]);
+    // The owner who is also the place's administrator.
+    expect(names(owned, admin)).toEqual(["edit-selection", "pause", "sync", "retire"]);
+    // An administrator who is not the owner manages the source and does not edit it.
+    expect(names(held, admin)).toEqual(["pause", "sync", "retire"]);
+    expect(names(owned, reader)).toEqual([]);
+    expect(names(held, writer)).toEqual([]);
+    // No id on the entry: the server that answered replaces no selection.
+    expect(names({ ...registered, owned_by_caller: true }, writer)).toEqual(["pause", "sync", "retire"]);
+    expect(names({ ...owned, worker: { ...registered.worker, source_id: null } }, writer)).toEqual([
+      "pause",
+      "sync",
+      "retire",
+    ]);
+    expect(names(owned, { ...writer, closed: true })).toEqual(["retire"]);
+    // An assigned source is changed where it was assigned, whatever its entry carries.
+    expect(names({ ...assigned, owned_by_caller: true, worker: held.worker }, registrant)).toEqual([
+      "pause",
+      "sync",
+      "retire",
+    ]);
   });
 
   // Fails when a paused source's Sync now is offered with no reason, when the reason of a

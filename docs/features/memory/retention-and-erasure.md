@@ -15,10 +15,10 @@ it.
 
 No memory, embedding, version-history, conversation, entity, summary, working-memory or
 knowledge table has a TTL in `schemas/schema.sql`, and no worker retires rows by age.
-The link tables `entity_triple_rows` and `entity_edge_rows` follow `entity_triples` and
-`entity_edges`: no TTL. An erasure deletes the links of the memories it erases, and
-`loom erasure-re-verify --completed-since … --resume` the orphan links an older build's
-erasure left behind.
+The link tables `entity_triple_rows`, `entity_edge_rows` and `entity_type_rows` follow
+`entity_triples` and `entity_edges`: no TTL. An erasure deletes the links of the memories
+it erases, and `loom erasure-re-verify --completed-since … --resume` the orphan links an
+older build's erasure left behind.
 A row leaves the served set only when:
 
 - **its writer removes it**: `memory.delete`, a same-key rewrite that supersedes it,
@@ -206,6 +206,13 @@ Namespace `retention_days` never expires `audit_log` rows. Only
 `LOOM_RETENTION_AUDIT_LOG_DAYS` sets their deletion window; its default of 0 keeps them
 indefinitely. Namespace `warm_days` can still move audit rows to warm storage. Removing a
 namespace retention window does not change the deployment's explicit audit retention.
+
+`namespace.get` answers `logging_never_set` from the namespace's
+`conversation_logging_set_at` and its audit rows. A Record conversations switch last set
+before that change time was stored, or by the previous build, is known only by its
+`conversation.set_logging` or `namespace.register` audit row. Once
+`LOOM_RETENTION_AUDIT_LOG_DAYS` removes that row, such a namespace with recording off
+reads as never set again.
 
 The `retention_reconcile` worker applies the last two rows as one idempotent
 `ALTER TABLE … MODIFY TTL` per table, per `(org, namespace)` when overrides exist, and
