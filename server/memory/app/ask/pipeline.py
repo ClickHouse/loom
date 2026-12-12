@@ -68,6 +68,7 @@ from server.memory.app.ask.state import (
 )
 from server.memory.domain import ask_attribution as _attr
 from server.memory.domain.ask_definitions import holds_definitions_of_one_name
+from server.memory.domain.request_repo import without_request_repo
 from server.memory.domain.search_types import governed_after_computed
 from server.observability import degradations
 
@@ -275,16 +276,19 @@ async def _fill_pool(
     then the hard tag belt after the last of them; sets the run's results and
     synthesis pool. Returns the reader notes the question's shape switched on
     (inference, temporal derive, chain)."""
-    await _retrieve(run)
-    notes = await _widen_by_question(run, llm=llm, llm_cheap=llm_cheap, decompose=decompose)
-    await _order_pool(run)
+    # Loom's model answers from this pool and never read the request's instruction file:
+    # the searches leave out nothing that file carries.
+    with without_request_repo():
+        await _retrieve(run)
+        notes = await _widen_by_question(run, llm=llm, llm_cheap=llm_cheap, decompose=decompose)
+        await _order_pool(run)
 
-    await _inject_named_evidence(run)
-    await _complete_options(run)
+        await _inject_named_evidence(run)
+        await _complete_options(run)
 
-    await _complete_bridges(run)
+        await _complete_bridges(run)
 
-    await _complete_facets(run)
+        await _complete_facets(run)
 
     # The hard tag belt and the authority's check, after the last leg that adds a row.
     run.ranked = await _tag_belt(run.ranked, run.search_input)
