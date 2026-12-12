@@ -1217,6 +1217,37 @@ async def test_a_session_whose_client_named_the_change_is_still_read_by_the_extr
 
 
 @pytest.mark.asyncio
+async def test_a_tested_change_the_extractor_wrote_no_record_of_is_stated_from_the_clients_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    held = False
+
+    async def _recorded(state: pipeline_state.WorkflowState) -> bool:
+        return held
+
+    monkeypatch.setattr(fix_records, "_recorded", _recorded)
+    marked = ["fix-record", "code", "session-change"]
+    # The extractor kept nothing of the turns: the change whose tests passed is recorded.
+    state, llm = await _captured(monkeypatch, _named_capture(), [json.dumps({"facts": []})])
+    assert len(llm.calls) == 1 and "FIX RECORD" in llm.calls[0].system
+    (record,) = state.extracted_facts
+    assert (record["value"], record["tags"]) == (_STATED, marked)
+    # A record the checks refuse leaves its cause, and the stated record after it.
+    listed = f"{_WRONG}\nFixed in:\n- `parse_header` in http/parse.py"
+    state, _ = await _captured(monkeypatch, _named_capture(), [_reply(listed)])
+    assert [f["value"] for f in state.extracted_facts] == [_WRONG, _STATED]
+    # A session whose earlier capture left a record keeps that one: the stated record
+    # has the key of a record that names the same definitions, and states no cause.
+    held = True
+    state, _ = await _captured(monkeypatch, _named_capture(), [json.dumps({"facts": []})])
+    assert state.extracted_facts == []
+    # Without the client's names there is nothing to state, and nothing is read.
+    monkeypatch.undo()
+    state, _ = await _extracted(monkeypatch, [_edit(), _run(_PASS)], reply='{"facts": []}')
+    assert state.extracted_facts == []
+
+
+@pytest.mark.asyncio
 async def test_a_deployment_can_turn_the_model_calls_of_a_session_capture_off(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

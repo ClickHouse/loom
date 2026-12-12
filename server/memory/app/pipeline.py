@@ -378,7 +378,7 @@ async def _step_llm_extract(
         for f in extraction.facts
     ]
     if _is_session_capture(state):
-        fix_records.settle(state, activity, _repository_tags(state))
+        await fix_records.settle(state, activity, _repository_tags(state))
     return state
 
 

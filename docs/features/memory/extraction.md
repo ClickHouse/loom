@@ -421,6 +421,11 @@ tagged as a claim the session's change ended
 ([facts the session's change ended](#facts-the-sessions-change-ended)). A cause that
 holds a code fence or a line that starts with `-` or `+` is not kept either.
 
+When the extractor's reply leaves no record (it wrote none, or none that passed the
+checks), the record is the one [stated without a model](#the-record-without-a-model),
+unless the session already holds a record from an earlier capture: that one may state a
+cause, and the stated record would have its key.
+
 `loom.verify_durable` is not shown the record: its rules drop a report of an edit, and the
 session's tool calls are what vouch for this one. A capture whose only fact is the record
 makes no verifier call. A fact tagged `fix-record` in any other capture, such as a
@@ -430,9 +435,10 @@ trajectory replay, is judged like every fact. The record is written through
 #### The record without a model
 
 On a deployment with `LOOM_MEMORY_EXTRACT_SESSION_CAPTURES=false` no extractor is asked
-for the record. When the capture's client named the definitions the change is in (the
-`definitions` of its `changed_files`), the record is stated from them, at most six files
-and four names of each, and from the commands that passed:
+for the record, and on any deployment the extractor may leave none. When the capture's
+client named the definitions the change is in (the `definitions` of its `changed_files`),
+the record is then stated from them, at most six files and four names of each, and from
+the commands that passed:
 
 ```text
 Fixed in `parse_header` and `Parser` in http/parse.py. Tests passed after the change:
@@ -455,8 +461,9 @@ and counted in the `evidence.link` drop ledger as a fallback. It carries the tag
 `fix-record` and `code`, and is checked, keyed and
 [marked](#facts-the-sessions-change-ended) like the record a model writes. A name
 or a path that cannot stand in such a sentence (a space, a backtick) is left out, and a
-record left with no definition is not written. A default deployment does not use the
-names: its extractor writes the record, with the cause.
+record left with no definition is not written. A default deployment uses the names
+only for a session its extractor left no record of: the extractor's record states the
+cause.
 
 #### The record and the code on trunk
 
