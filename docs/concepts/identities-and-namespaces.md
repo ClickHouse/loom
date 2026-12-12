@@ -258,6 +258,9 @@ Then the list is narrowed:
   repository's trunk code namespace, for its documents and decisions, when the caller may
   read it ([unified search](../features/unified-search.md#which-namespaces-it-reads)).
 - **Restricted namespaces** stay only when the caller passes the restricted check.
+- **Soft-deleted namespaces** (`namespace.delete`) are dropped, standard or restricted:
+  their memories reach only a call that addresses them, which their admin makes to review
+  them before bringing them back. A call that names no namespace never lands in one.
 - **The cap.** Besides the addressed namespace, at most
   `LOOM_MEMORY_SEARCH_FANOUT_MAX_NAMESPACES` (default 32) are read, in the caller's list
   order: a scoped token's order, or a delegated token's named list; otherwise by name. A

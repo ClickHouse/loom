@@ -2055,8 +2055,16 @@ def test_a_drafted_type_recovers_a_label_most_of_its_members_carry_and_covers() 
     assert (scores["typed"]["all_precision"], scores["typed"]["all_recall"]) == (1.0, 0.4)
     assert scores["typed"]["null_precision"] == 0.5
     assert (scores["typed_entities"], scores["latency_p95_s"]) == (4, 3.0)
+    # The first namespace, scored on the same layout: every labelled name, none typed.
+    first_ns = scores["untyped"]
+    assert (first_ns["span_precision"], first_ns["span_recall"], first_ns["all_recall"]) == (
+        1.0,
+        1.0,
+        0.0,
+    )
     assert lre.rescore(DRAFTED, notes)[0]["scores"] == scores
-    assert "types recovered 2/4" in lre.render_drafts({**DRAFTED, "scores": scores})
+    shown = lre.render_drafts({**DRAFTED, "scores": scores})
+    assert "types recovered 2/4" in shown and "| loom-extract |" in shown
 
 
 def test_a_drafted_type_covers_a_label_held_by_more_names_than_a_draft_lists() -> None:

@@ -622,11 +622,11 @@ async def fetch_timeline(
     }
     where_clauses.extend(scope_where(scope, params))
     if entity:
-        # the canonical form rows are stored in, and the lowercase one older rows kept
-        from server.memory.domain.graph_quality import canonical_entity_text
+        # every spelling a row can hold the name in: "Tomas" finds an older row's "toma"
+        from server.memory.domain.graph_quality import entity_spellings
 
         where_clauses.append("hasAny(entities, {entity:Array(String)})")
-        params["entity"] = sorted({canonical_entity_text(entity), entity.lower()} - {""})
+        params["entity"] = sorted({*entity_spellings(entity), entity.lower()})
     if tags:
         where_clauses.append("hasAny(tags, {tags:Array(String)})")
         params["tags"] = list(tags)

@@ -120,7 +120,9 @@ conversation_set_logging = Operation(
     output_model=ConversationSetLoggingOutput,
     handler=handle_conversation_set_logging,
     idempotent=True,
-    required_role=Role.ADMIN,  # changing a namespace setting
+    # An owner turns recording on or off in their own namespace; the handler admits
+    # admins and owners.
+    required_role=Role.WRITER,
     audit=True,
 )
 

@@ -291,6 +291,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "conversation.search_saved_messages": ("sdk_method",),
     "conversation.set_logging": (
         "sdk_method",
+        "plugin_hook",
         "dashboard",
     ),
     "conversation.threads": (
