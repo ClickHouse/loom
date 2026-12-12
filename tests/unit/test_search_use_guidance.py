@@ -607,3 +607,45 @@ async def test_an_evidence_state_read_that_fails_is_named_in_degraded(monkeypatc
     assert hit.use_guidance is not None
     assert getattr(hit.use_guidance.freshness, kind) == "unknown"
     assert degradations.current() == [f"use_guidance: {kind}_state_unknown (TimeoutError)"]
+
+
+_ASSISTANT = ["source:claude-code", "source_role:assistant"]
+
+
+@pytest.mark.asyncio
+async def test_stage_from_the_head(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def heads(keys: list[tuple[str, ...]]) -> dict[tuple[str, ...], dict[str, Any]]:
+        return {_KEY: _head(tags=_ASSISTANT, verified_by="", pinned=0)}
+
+    monkeypatch.setattr(guidance, "guidance_heads", heads)
+    hit = _hit()
+    hit.memory_type = "preference"
+    await guidance.attach_search_guidance(_INPUT, [hit])
+    assert (hit.said_by, hit.stage) == ("assistant", "undecided")
+    assert hit.use_guidance is not None and "stage_undecided" in hit.use_guidance.reasons
+
+    async def pinned(keys: list[tuple[str, ...]]) -> dict[tuple[str, ...], dict[str, Any]]:
+        return {_KEY: _head(tags=_ASSISTANT, verified_by="", pinned=1)}
+
+    monkeypatch.setattr(guidance, "guidance_heads", pinned)
+    hit = _hit()
+    hit.memory_type = "preference"
+    await guidance.attach_search_guidance(_INPUT, [hit])
+    assert (hit.said_by, hit.stage) == ("assistant", "decided")
+
+
+@pytest.mark.asyncio
+async def test_stage_from_row_tags_without_head(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def no_heads(keys: list[tuple[str, ...]]) -> dict[tuple[str, ...], dict[str, Any]]:
+        raise TimeoutError  # the head read timed out
+
+    monkeypatch.setattr(guidance, "guidance_heads", no_heads)
+    hit = _hit()
+    hit.memory_type = "preference"
+    hit._row_tags = _ASSISTANT
+    await guidance.attach_search_guidance(_INPUT, [hit])
+    assert (hit.said_by, hit.stage) == ("assistant", "undecided")
+    # a hit whose tags nobody read stays unstaged
+    hit = _hit()
+    await guidance.attach_search_guidance(_INPUT, [hit])
+    assert (hit.said_by, hit.stage) == ("", "")

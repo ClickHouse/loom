@@ -21,6 +21,7 @@ from server.identity.domain.read_scope import (
     scope_and,
     scope_where,
 )
+from server.memory.domain import memory_stage
 from server.memory.domain import trust as _trust
 from server.memory.domain.delete_marks import DELETE_VERSION_TRACE
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON, SWEEP_REASON_PREFIX
@@ -627,8 +628,9 @@ async def memory_rows_by_identity_keys(
     if not include_tombstoned:
         where.append("tombstoned_at IS NULL")
     if max_value_chars is not None:
+        # The stored text, named by its table: a bare `value` here reads the served alias.
         where.append(
-            "length(value) <= {value_cap:UInt64} AND "
+            "length(memory.value) <= {value_cap:UInt64} AND "
             "length(toString(value_json)) <= {value_cap:UInt64}"
         )
     rows = await query_all_sliced(
@@ -666,6 +668,8 @@ _GUIDANCE_COLUMNS = (
     "source_trace",
     # The recorded writer, which a taken-up search hit names as its `author`.
     "actor",
+    # A pin decides an undecided row (`memory_stage.row_stage`).
+    "pinned",
 )
 
 
@@ -1477,6 +1481,43 @@ def _identity_where(identity: Identity, where: list[str], params: dict[str, Any]
         params["sid"] = identity.session_id
 
 
+def _content_where(
+    where: list[str],
+    params: dict[str, Any],
+    *,
+    memory_type: str | None,
+    pinned_only: bool,
+    conflicted_only: bool,
+    undecided_only: bool,
+    key_prefix: str | None,
+    source_trace: str | None,
+    tag_filter: TagFilter | None,
+    contains: str | None,
+) -> None:
+    """The content filters `list_by_namespace` and `count_by_namespace` share, added to
+    `where` and `params`, so a page and its count match the same rows."""
+    if memory_type is not None:
+        where.append("memory_type = {mt:String}")
+        params["mt"] = memory_type
+    if pinned_only:
+        where.append("pinned = 1")
+    if conflicted_only:
+        where.append("status = 'conflicted'")
+    if undecided_only:
+        where.append(memory_stage.UNDECIDED_SQL)
+    if key_prefix is not None:
+        where.append("startsWith(memory_key, {prefix:String})")
+        params["prefix"] = key_prefix
+    if source_trace is not None:
+        where.append("source_trace = {st:String}")
+        params["st"] = source_trace
+    if tag_filter is not None:
+        where.append(tag_where(tag_filter, params))
+    if contains:
+        where.append(CONTAINS_PREDICATE)
+        params["contains"] = contains
+
+
 async def list_by_namespace(
     identity: Identity,
     *,
@@ -1484,6 +1525,7 @@ async def list_by_namespace(
     memory_type: str | None = None,
     pinned_only: bool = False,
     conflicted_only: bool = False,
+    undecided_only: bool = False,
     key_prefix: str | None = None,
     source_trace: str | None = None,
     tag_filter: TagFilter | None = None,
@@ -1501,6 +1543,7 @@ async def list_by_namespace(
     include_lapsed: bool = True,
     exclude_transcripts: bool = False,
     exclude_memory_types: Sequence[str] = (),
+    exclude_undecided: bool = False,
 ) -> list[MemoryRow]:
     """List active memories under (org, namespace, agent, user, session).
 
@@ -1508,6 +1551,7 @@ async def list_by_namespace(
       - memory_type: exact match (e.g. "preference", "procedural")
       - pinned_only: only rows where pinned=1
       - conflicted_only: only rows whose status is 'conflicted'
+      - undecided_only: only rows that read undecided (`memory_stage.UNDECIDED_SQL`)
       - key_prefix:  startsWith(memory_key, prefix) — for hierarchical key spaces
       - tag_filter:  its tags matched as its `match` says: any one or every one in
                      any case, or any one exactly as memory.search matches
@@ -1519,6 +1563,7 @@ async def list_by_namespace(
                      which search serves
       - exclude_transcripts: no trajectory transcript rows (`TRANSCRIPT_ROW_SQL`)
       - exclude_memory_types: none of these types
+      - exclude_undecided: no row that reads undecided, as session start lists
 
     Ordering:
       - "created_at_desc" (default) — recent-first feed shape
@@ -1563,26 +1608,22 @@ async def list_by_namespace(
         where.append("(valid_to IS NULL OR valid_to > now())")
         where.append("NOT startsWith(redaction_reason, {anonymized:String})")
         params["anonymized"] = ANONYMIZED_REASON
+    if exclude_undecided:
+        where.append("NOT " + memory_stage.UNDECIDED_SQL)
     _identity_where(identity, where, params)
     where.extend(scope_where(scope, params))
-    if memory_type is not None:
-        where.append("memory_type = {mt:String}")
-        params["mt"] = memory_type
-    if pinned_only:
-        where.append("pinned = 1")
-    if conflicted_only:
-        where.append("status = 'conflicted'")
-    if key_prefix is not None:
-        where.append("startsWith(memory_key, {prefix:String})")
-        params["prefix"] = key_prefix
-    if source_trace is not None:
-        where.append("source_trace = {st:String}")
-        params["st"] = source_trace
-    if tag_filter is not None:
-        where.append(tag_where(tag_filter, params))
-    if contains:
-        where.append(CONTAINS_PREDICATE)
-        params["contains"] = contains
+    _content_where(
+        where,
+        params,
+        memory_type=memory_type,
+        pinned_only=pinned_only,
+        conflicted_only=conflicted_only,
+        undecided_only=undecided_only,
+        key_prefix=key_prefix,
+        source_trace=source_trace,
+        tag_filter=tag_filter,
+        contains=contains,
+    )
     if exclude_transcripts:
         where.append("NOT " + TRANSCRIPT_ROW_SQL)
     if exclude_memory_types:
@@ -1796,6 +1837,7 @@ async def count_by_namespace(
     memory_type: str | None = None,
     pinned_only: bool = False,
     conflicted_only: bool = False,
+    undecided_only: bool = False,
     key_prefix: str | None = None,
     source_trace: str | None = None,
     tag_filter: TagFilter | None = None,
@@ -1832,24 +1874,18 @@ async def count_by_namespace(
         where.append("status != 'proposed'")  # as list_by_namespace
     _identity_where(identity, where, params)
     where.extend(scope_where(scope, params))
-    if memory_type is not None:
-        where.append("memory_type = {mt:String}")
-        params["mt"] = memory_type
-    if pinned_only:
-        where.append("pinned = 1")
-    if conflicted_only:
-        where.append("status = 'conflicted'")
-    if key_prefix is not None:
-        where.append("startsWith(memory_key, {prefix:String})")
-        params["prefix"] = key_prefix
-    if source_trace is not None:
-        where.append("source_trace = {st:String}")
-        params["st"] = source_trace
-    if tag_filter is not None:
-        where.append(tag_where(tag_filter, params))
-    if contains:
-        where.append(CONTAINS_PREDICATE)
-        params["contains"] = contains
+    _content_where(
+        where,
+        params,
+        memory_type=memory_type,
+        pinned_only=pinned_only,
+        conflicted_only=conflicted_only,
+        undecided_only=undecided_only,
+        key_prefix=key_prefix,
+        source_trace=source_trace,
+        tag_filter=tag_filter,
+        contains=contains,
+    )
     if created_since is not None:
         where.append("created_at >= {since:DateTime}")
         params["since"] = created_since

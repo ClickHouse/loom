@@ -92,3 +92,16 @@ def memory_value(payload: dict[str, Any], *, proposed: bool = False) -> str:
             verdict = " (failed)"
         parts.append(_sentence(f"Realized: {realized}{verdict}"))
     return " ".join(parts)
+
+
+# The verb `memory_value(..., proposed=True)` writes: at the start, or after the scenario
+# sentence.
+_PROPOSED_VERB = re.compile(r"(?:^|(?<=[.!?] ))Proposed (\S)")
+
+
+def unproposed(text: str) -> str:
+    """`text` without the "Proposed" verb `memory_value` writes for a proposed decision,
+    the outcome's first letter raised: a printed line whose label already says the
+    decision is undecided. The stored statement keeps the verb: `context.pack` binds a
+    record to its row by recomputing `memory_value`."""
+    return _PROPOSED_VERB.sub(lambda m: m.group(1).upper(), text, count=1)

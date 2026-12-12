@@ -10,19 +10,22 @@ import sys
 import unicodedata
 from typing import Any
 
-# Object text preserves null and empty members. Imports may keep their object only
-# in value_json beside a scalar value.
-SERVED_VALUE = (
-    "if(isValidJSON(loom.memory.value) AND startsWith(trimLeft(loom.memory.value), '{'), "
-    "loom.memory.value, "
-    "if(length(toString(value_json)) > 2, toString(value_json), loom.memory.value))"
-)
+def _served_value(text: str) -> str:
+    """The value memory.get serves, `text` naming the stored `value` column. A valid JSON
+    object is the stored text verbatim (null and empty members preserved); an import keeps
+    its object in value_json beside a scalar value; any other value is the stored text."""
+    return (
+        f"if(isValidJSON({text}) AND startsWith(trimLeft({text}), '{{'), {text}, "
+        f"if(length(toString(value_json)) > 2, toString(value_json), {text}))"
+    )
 
+
+SERVED_VALUE = _served_value("value")
 # The file projection also names its display column `value`; the served-value
 # expression reads the stored bytes through its qualified reference and keeps the
 # value_json fallback, so the classifier sees the complete persisted object of an
 # import whose object lives beside a scalar value.
-_PROCEDURE_BODY = SERVED_VALUE
+_PROCEDURE_BODY = _served_value("memory.value")
 
 
 # Preserve short scalar values for the classifier without transferring arbitrary JSON.
@@ -112,9 +115,10 @@ _MEMORY_FINAL_PROJECTION = f"""
             org, namespace, agent, user_id, session_id,
             memory_key, memory_type,
             {SERVED_VALUE} AS value,
-            -- The stored bytes, for version rows: the preferred form
-            -- above is a rendering, not what the writer wrote.
-            loom.memory.value AS value_text,
+            -- The stored bytes, for version rows: the form above is a rendering,
+            -- not what the writer wrote. Named by its table: a bare `value` here
+            -- reads the alias above.
+            memory.value AS value_text,
             toString(value_json) AS value_json,
             confidence, version, pinned,
             created_at, updated_at, expires_at, valid_at, valid_to, invalid_at,
