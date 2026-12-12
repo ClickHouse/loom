@@ -13,8 +13,9 @@
 // did not answer in full, a modified or untracked file, a targeted read, a
 // shell command of several parts → the call runs.
 // Bounds: the repository lookup (cached 10 min, 1 min when unanswered) has
-// LOOM_SHUNT_RESOLVE_TIMEOUT_MS (8 s); a symbol or outline answer 2.5 s, and
-// none starts closer than LOOKUP_MARGIN_MS to the caller's deadline.
+// LOOM_SHUNT_RESOLVE_TIMEOUT_MS (8 s); a symbol or outline answer 2.5 s. None
+// runs into the last LOOKUP_MARGIN_MS before the caller's deadline, and none
+// starts with less than MIN_LOOKUP_MS to run.
 //
 // Side effects, all in $TMPDIR: the shared repository cache
 // (lib/repo-scope.mjs), and per-session denial budgets for the read-window cap,

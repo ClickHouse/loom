@@ -4,7 +4,7 @@ The complete substitution table, result-reading rules and the verification gate.
 
 
 > When this plugin is installed, the `loom-code-shunt` PreToolUse hook answers
-> two calls from the index inside an indexed repo by default: a whole-file read
+> two kinds of call from the index inside an indexed repo by default: a whole-file read
 > of a file over 800 lines (`Read`, or `cat` in Codex's shell) is refused with
 > the file's declarations, and a one-file grep for a symbol with its definition,
 > once per symbol per session. Targeted reads, tree-wide greps, your own modified

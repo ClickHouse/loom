@@ -169,8 +169,8 @@ SERVED: dict[str, dict[str, Served]] = {
                 (
                     "\n> When this plugin is installed, the `loom-code-shunt` PreToolUse hook "
                     "answers\n"
-                    "> two calls from the index inside an indexed repo by default: a whole-file "
-                    "read\n"
+                    "> two kinds of call from the index inside an indexed repo by default: a "
+                    "whole-file read\n"
                     "> of a file over 800 lines (`Read`, or `cat` in Codex's shell) is refused "
                     "with\n"
                     "> the file's declarations, and a one-file grep for a symbol with its "

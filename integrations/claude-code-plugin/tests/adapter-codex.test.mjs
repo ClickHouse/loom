@@ -67,11 +67,13 @@ test("the entry started with `codex` judges a shell call and lets a Read payload
     );
     const read = await runEntry(copy.entry, ["PreToolUse", "codex"], payload("claude-code", "read", CWD));
     assert.deepEqual([read.status, read.stdout], [0, ALLOW_BY_CLIENT.codex]);
-    // LOOM_CLIENT names the client when the arguments do not.
-    const named = await runEntry(copy.entry, ["PreToolUse"], payload("claude-code", "read", CWD), {
-      env: { LOOM_CLIENT: "codex" },
-    });
-    assert.deepEqual([named.status, named.stdout], [0, ALLOW_BY_CLIENT.codex]);
+    // LOOM_CLIENT names the client when the arguments do not, or name one hookClient rejects.
+    for (const args of [["PreToolUse"], ["PreToolUse", "x"]]) {
+      const named = await runEntry(copy.entry, args, payload("claude-code", "read", CWD), {
+        env: { LOOM_CLIENT: "codex" },
+      });
+      assert.deepEqual([named.status, named.stdout], [0, ALLOW_BY_CLIENT.codex], args.join(" "));
+    }
   } finally {
     copy.cleanup();
   }

@@ -10,8 +10,9 @@
 // lib/code-shunt.mjs, and lib/tracker-shunt.mjs for the issue search), and one
 // thin adapter per client (lib/adapters/<client>.mjs) that turns the client's
 // payload into a call and the verdict into the client's output. The client is
-// the script's second argument, after the event (`PreToolUse codex`); with
-// none named, it is Claude Code.
+// the one hookClient() (lib/hook-client.mjs) names: the script's second
+// argument, after the event (`PreToolUse codex`), else LOOM_CLIENT. With none
+// named, or one with no adapter, it is Claude Code.
 //
 // Claude Code starts it before a Read or a Grep, and before a shell command
 // only when the command runs `gh` (hooks.json): any other shell command is a
@@ -30,7 +31,8 @@
 // modules it imports statically import nothing that could fail or hang.
 import { ALLOW_BY_CLIENT } from "../lib/allow-output.mjs";
 import { resolveTimeoutMs } from "../lib/hook-bounds.mjs";
-import { readStdinJson } from "../lib/hook-stdin.mjs";
+import { hookClient } from "../lib/hook-client.mjs";
+import { readStdinObject } from "../lib/hook-stdin.mjs";
 import { ghIssueSearchInCommand, parseBashBulkSegments } from "../lib/shell-command.mjs";
 
 const ADAPTERS = Object.freeze({
@@ -41,13 +43,7 @@ const START = Date.now();
 // The whole hook, network included, ends within the repository lookup's
 // bound plus room for one answer; past it the tool call proceeds unjudged.
 const DEADLINE_MS = resolveTimeoutMs() + 4000;
-// The client as hookClient() (lib/loom-client.mjs) names it: the argument
-// after the event, else LOOM_CLIENT. One with no adapter is read as Claude Code.
-const named = String(
-  (/^[A-Z][A-Za-z]+$/.test(process.argv[2] || "") && process.argv[3]) || process.env.LOOM_CLIENT || "",
-)
-  .trim()
-  .toLowerCase();
+const named = hookClient();
 const client = Object.hasOwn(ADAPTERS, named) ? named : "claude-code";
 const allow = ALLOW_BY_CLIENT[client] ?? "";
 
@@ -70,7 +66,7 @@ setTimeout(() => finish(allow), DEADLINE_MS);
 
 async function main() {
   const adapter = await import(ADAPTERS[client]);
-  const call = adapter.parse(await readStdinJson());
+  const call = adapter.parse(await readStdinObject());
   if (!call) return finish(adapter.ALLOW_OUTPUT);
   const ctx = { deadline: START + DEADLINE_MS, segments: [] };
   if (call.kind === "shell") {

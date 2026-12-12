@@ -1305,11 +1305,12 @@ search is answered apart (below).
 
 The hook is one policy and a thin adapter per client:
 
-- The entry reads the client from its arguments (`PreToolUse codex`; with none named,
-  Claude Code), arms its deadline, then imports that client's adapter and hands the
-  policy the adapter's call. Its static imports reach only Node's built-in modules, so a
-  failed import, a throw or a hang in the adapter or the policy prints the client's
-  allow output and exits 0.
+- The entry names the client as every hook does (`hookClient` in `lib/hook-client.mjs`:
+  the argument after the event, as in `PreToolUse codex`, else `LOOM_CLIENT`; with none
+  named, or one with no adapter, Claude Code), arms its deadline, then imports that
+  client's adapter and hands the policy the adapter's call. Its static imports reach only
+  Node's built-in modules, so a failed import, a throw or a hang in the adapter or the
+  policy prints the client's allow output and exits 0.
 - An adapter (`lib/adapters/<client>.mjs`) knows only its client's shapes. `parse`
   turns the payload into a call: a read, a grep or a shell command, with the session,
   the tool call and the directory. `reply` turns the verdict into the client's output.

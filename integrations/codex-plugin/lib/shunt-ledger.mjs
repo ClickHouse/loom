@@ -258,29 +258,30 @@ async function flushPending(scope, pending) {
  */
 export async function recordDecisions(scope, sessionId, events, denyText = "") {
   if (!events.length) return;
-  const pending = pendingFor(scope, sessionId);
-  const denied = events.some((e) => e.decision === "answered");
-  let unflushed = 0;
-  if (envSwitch("LOOM_SHUNT_LOG", true)) {
-    for (const e of events) {
-      const hit = e.decision === "answered";
-      const line = formatShuntLine({
-        decision: hit ? "hit" : "pass",
-        tool: e.tool,
-        tokensSaved: e.tokens,
-        reason: hit ? denyText : "",
-        passReason: hit ? "" : e.reason,
-        path: e.path,
-        startLine: e.start_line,
-        endLine: e.end_line,
-      });
-      unflushed = logDecision(pending, line);
-    }
-  }
-  if (!envSwitch("LOOM_SHUNT_REPORT", true) || !shouldFlushShunt({ denied, pending: unflushed })) return;
   try {
-    await flushPending(scope, pending);
+    const pending = pendingFor(scope, sessionId);
+    const denied = events.some((e) => e.decision === "answered");
+    let unflushed = 0;
+    if (envSwitch("LOOM_SHUNT_LOG", true)) {
+      for (const e of events) {
+        const hit = e.decision === "answered";
+        const line = formatShuntLine({
+          decision: hit ? "hit" : "pass",
+          tool: e.tool,
+          tokensSaved: e.tokens,
+          reason: hit ? denyText : "",
+          passReason: hit ? "" : e.reason,
+          path: e.path,
+          startLine: e.start_line,
+          endLine: e.end_line,
+        });
+        unflushed = logDecision(pending, line);
+      }
+    }
+    if (envSwitch("LOOM_SHUNT_REPORT", true) && shouldFlushShunt({ denied, pending: unflushed })) {
+      await flushPending(scope, pending);
+    }
   } catch {
-    /* a lost batch costs a few counter ticks */
+    /* an unresolvable server or token, or a lost batch: a few counter ticks, never the verdict */
   }
 }

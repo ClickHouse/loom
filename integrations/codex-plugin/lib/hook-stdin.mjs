@@ -41,8 +41,10 @@ export function readStdinText() {
 }
 
 /** The JSON object on stdin, as is: {} when readStdinText gives "", the text
- *  is not JSON, or its value is not an object. */
-export async function readStdinJson() {
+ *  is not JSON, or its value is not an object. Unlike lib/loom-client.mjs's
+ *  readStdinJson, it folds no alias field names and sets no request
+ *  attribution. */
+export async function readStdinObject() {
   try {
     const payload = JSON.parse(await readStdinText());
     return payload && typeof payload === "object" && !Array.isArray(payload) ? payload : {};

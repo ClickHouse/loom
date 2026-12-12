@@ -4,7 +4,8 @@ import { test } from "node:test";
 import path from "node:path";
 import os from "node:os";
 import fs from "node:fs";
-import { pathUnder } from "../lib/loom-client.mjs";
+import { pathUnder, resolveServerUrl } from "../lib/loom-client.mjs";
+import { withEnv } from "./host-env.mjs";
 import assert from "node:assert/strict";
 import {
   classifyGrep,
@@ -226,6 +227,7 @@ import {
   estimateTokensRead,
   estimateTokensSaved,
   formatShuntLine,
+  recordDecisions,
   shouldFlushShunt,
   spanString,
 } from "../lib/shunt-ledger.mjs";
@@ -480,6 +482,20 @@ test("shouldFlushShunt: on a deny, or once the backlog is worth a request", () =
   assert.equal(shouldFlushShunt({ denied: true, pending: 1 }), true);
   assert.equal(shouldFlushShunt({ denied: false, pending: SHUNT_FLUSH_EVERY - 1 }), false);
   assert.equal(shouldFlushShunt({ denied: false, pending: SHUNT_FLUSH_EVERY }), true);
+});
+
+test("recordDecisions resolves when the server it reports to cannot be resolved", async () => {
+  // Claude Code's entry with an endpoint parseEndpoint refuses: resolveServerUrl throws.
+  const env = {
+    CLAUDE_PLUGIN_ROOT: os.tmpdir(),
+    CLAUDE_PLUGIN_OPTION_SERVER_URL: "ftp://x/mcp",
+    LOOM_CLIENT: undefined,
+  };
+  await withEnv(env, async () => {
+    assert.throws(resolveServerUrl);
+    const answered = { decision: "answered", tool: "Read", tokens: 1, path: "a.cpp" };
+    assert.equal(await recordDecisions({ org: "o", namespace: "n" }, "s", [answered], "refused"), undefined);
+  });
 });
 
 // ---- capture hook: every traced code tool stashes its paths ----------------
