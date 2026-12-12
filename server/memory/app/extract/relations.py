@@ -57,10 +57,11 @@ async def _backfill_relations(
     interval repair, supersession) is only as good as that field.
 
     Only facts with two or more entities and no relation are sent, with
-    their values and entities; the reply's triples are canonicalised like
-    the first pass's. Returns the facts (same order), the call's usage (None
-    when no call was made) and how many facts gained a relation. Fail-open:
-    a parse failure or a provider error leaves the facts as they were."""
+    their values and entities; the reply's triples keep the model's verb as
+    written so the triple projection stems it once, like the first pass's.
+    Returns the facts (same order), the call's usage (None when no call was
+    made) and how many facts gained a relation. Fail-open: a parse failure or
+    a provider error leaves the facts as they were."""
     todo = [i for i, f in enumerate(facts) if len(f.entities) >= 2 and not f.relations]
     if not todo:
         return facts, None, 0
@@ -96,9 +97,12 @@ async def _backfill_relations(
         raw = []
     if not isinstance(raw, list):
         raw = []
-    from server.memory.domain.search_text import canonicalize_verb
+    from server.memory.domain.graph_quality import canonical_relation
+    from server.memory.domain.search_text import canonicalize_verb, verb_phrase
 
     gained: dict[int, list[tuple[str, str, str]]] = {}
+    gained_phrases: dict[int, list[str]] = {}
+    seen_keys: dict[int, set[tuple[str, str, str]]] = {}
     for rel in raw:
         if not isinstance(rel, dict):
             continue
@@ -109,16 +113,21 @@ async def _backfill_relations(
         if not 0 <= n < len(todo):
             continue
         s_ = str(rel.get("s", "")).strip().lower()
-        v_ = canonicalize_verb(str(rel.get("v", "")))
+        raw_v = str(rel.get("v", "")).strip().lower()
+        stemmed_v = canonical_relation(canonicalize_verb(raw_v)).verb
         o_ = str(rel.get("o", "")).strip().lower()
-        if len(s_) < 2 or len(v_) < 2 or len(o_) < 1:
+        if len(s_) < 2 or len(stemmed_v) < 2 or len(o_) < 1:
             continue
-        bucket = gained.setdefault(todo[n], [])
-        if len(bucket) < 4 and (s_, v_, o_) not in bucket:
-            bucket.append((s_, v_, o_))
+        idx = todo[n]
+        bucket = gained.setdefault(idx, [])
+        dedup = seen_keys.setdefault(idx, set())
+        if len(bucket) < 4 and (s_, stemmed_v, o_) not in dedup:
+            dedup.add((s_, stemmed_v, o_))
+            bucket.append((s_, raw_v, o_))
+            gained_phrases.setdefault(idx, []).append(verb_phrase(raw_v) or stemmed_v)
     if not gained:
         return facts, result, 0
     out = list(facts)
     for i, rels in gained.items():
-        out[i] = replace(out[i], relations=rels)
+        out[i] = replace(out[i], relations=rels, relation_phrases=gained_phrases[i])
     return out, result, len(gained)

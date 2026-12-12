@@ -442,7 +442,9 @@ def verb_phrase(v: str) -> str:
 
 
 def canonicalize_verb(v: str) -> str:
-    """Map a raw verb to its lemma via head-word stemming. Idempotent.
+    """Map a raw verb to its lemma via head-word stemming. Apply once to a
+    surface verb: a stemmed base such as "found" (from "founded") can itself
+    be an irregular past form in ``_IRREGULAR_VERB_LEMMAS``.
 
     Underscore-joined phrases ("is_interested_in") have leading auxiliaries
     stripped, the head stemmed, and the prepositional tail preserved
