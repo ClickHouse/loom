@@ -6,7 +6,6 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
-from tests.integration._resources import ch_client_from_env
 from tests.integration.past_time_scenarios._harness import (
     Place,
     Scenario,
@@ -61,23 +60,9 @@ async def _exact(store: Store, place: Place, facts: dict[str, Any]) -> World:
     newest = history["rows"][0]
     assert newest["status"] == "rejected", newest
     assert newest["actor"].endswith("scenario-writer"), newest
-    # The history names who rejected the key; the reason is on the stored version.
-    client = ch_client_from_env()
-    try:
-        stored = client.query(
-            "SELECT rejection_reason FROM loom.memory_versions WHERE org = {org:String}"
-            " AND namespace = {ns:String} AND memory_key = {key:String}"
-            " AND version = {version:UInt64}",
-            parameters={
-                "org": store.org,
-                "ns": place.namespace,
-                "key": KEY,
-                "version": newest["version"],
-            },
-        ).result_rows
-    finally:
-        client.close()
-    assert stored == [(REASON,)], stored
+    # The history names who rejected the key and why; the edit before it has no reason.
+    assert newest["rejection_reason"] == REASON, newest
+    assert history["rows"][1]["rejection_reason"] is None, history["rows"][1]
     return {}
 
 

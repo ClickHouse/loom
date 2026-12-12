@@ -1,7 +1,7 @@
 // The `knowledge.source.*` client, imported from here rather than through the `api.ts`
 // barrel (as `api/tasks.ts`): a re-export there adds bytes to the boot chunk, and only the
 // repository card's Sources facet and its dialogs call these.
-import { post } from "../api";
+import { LONG_CALL_MS, post } from "../api";
 import type { Identity, RequestOpts } from "../api";
 import type {
   KnowledgeSourceAddResult,
@@ -140,6 +140,87 @@ export async function syncKnowledgeSourceNow(
     namespace: id.namespace,
     name,
     full,
+  });
+}
+
+/** A worker source as its preview and its registration take it. `replaces`: the id of the
+ *  caller's own source of this name whose selection the request replaces; every other
+ *  field but `selection` is then that source's own. */
+export interface WorkerSourceSetupBody {
+  name: string;
+  worker_id: string;
+  profile_digest: string;
+  connection_id: string;
+  mode: "live" | "snapshot" | "selected_refresh";
+  /** Seconds between refreshes of a `selected_refresh` source; null for another mode. */
+  interval_seconds: number | null;
+  team_access: boolean;
+  /** The exact resources the source reads, in order. */
+  selection: { type: "resource"; id: string }[];
+  replaces: string;
+}
+
+/** What a preview answers: with `ok`, what the source reads and keeps, the proof a
+ *  registration sends back (`fingerprint`, `evidence`, usable until `expires_at`, Unix
+ *  seconds) and what a replacement changes. Any other status carries nothing else. */
+export interface WorkerSourcePreview {
+  status: string;
+  reader_policy?: string | null;
+  stores_copy?: boolean | null;
+  disclosure?: string | null;
+  selected?: number | null;
+  fingerprint?: string | null;
+  evidence?: string | null;
+  expires_at?: number | null;
+  /** Resources the new selection adds, drops and shares with the held one. */
+  adds?: number | null;
+  removes?: number | null;
+  keeps?: number | null;
+  /** Whether each member who linked the source must link it again. */
+  team_links_end?: boolean | null;
+  /** Stored copies the new selection does not hold, which the next turn removes. */
+  retiring?: number | null;
+}
+
+export interface WorkerSourceRegistered {
+  status: string;
+  source_id?: string | null;
+  name?: string | null;
+  /** What a replacement does to the stored copies: `retiring`, `kept` or `none`. */
+  copies?: string | null;
+  retiring?: number | null;
+}
+
+/** Check a worker source's selection through the caller's own account; nothing is
+ *  written. The server proves access to each resource inside the call, which outlasts the
+ *  default bound for a large selection, so the call takes the long one, and the caller's
+ *  signal still cancels it. */
+export function previewWorkerSource(
+  id: Ns,
+  setup: WorkerSourceSetupBody,
+  opts: RequestOpts = {},
+): Promise<WorkerSourcePreview> {
+  const bound = AbortSignal.timeout(LONG_CALL_MS);
+  return post(
+    "/v1/knowledge.source.worker_preview",
+    { org: id.org, namespace: id.namespace, ...setup },
+    opts.signal ? AbortSignal.any([opts.signal, bound]) : bound,
+  );
+}
+
+/** Register the worker source a preview showed, with that preview's proof. */
+export function registerWorkerSource(
+  id: Ns,
+  setup: WorkerSourceSetupBody,
+  fingerprint: string,
+  evidence: string,
+): Promise<WorkerSourceRegistered> {
+  return post("/v1/knowledge.source.worker_register", {
+    org: id.org,
+    namespace: id.namespace,
+    ...setup,
+    fingerprint,
+    evidence,
   });
 }
 

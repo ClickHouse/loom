@@ -3531,6 +3531,8 @@ type ConversationAppendOutput struct {
 	Ts          string             `json:"ts"`
 	Stored      *bool              `json:"stored,omitempty"`
 	Reason      *string            `json:"reason,omitempty"`
+	Indexed     *bool              `json:"indexed,omitempty"`
+	NotIndexed  *string            `json:"not_indexed,omitempty"`
 }
 
 // ConversationCompactInput is the request to conversation.compact.
@@ -9882,6 +9884,7 @@ type MemoryHistoryRow struct {
 	Agent           *string           `json:"agent,omitempty"`
 	WrittenAt       Optional[string]  `json:"written_at,omitempty"`
 	Status          *string           `json:"status,omitempty"`
+	RejectionReason Optional[string]  `json:"rejection_reason,omitempty"`
 	ConflictWith    *[]string         `json:"conflict_with,omitempty"`
 	Tags            *[]string         `json:"tags,omitempty"`
 	VerifiedAt      Optional[string]  `json:"verified_at,omitempty"`

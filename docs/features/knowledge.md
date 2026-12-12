@@ -259,7 +259,7 @@ error as it came back. A shared credential is typed into a password field, sent 
 request and never shown again; changing the kind or the account clears it, so it only
 goes to the store it was typed for.
 
-A worker source's row menu holds up to four items, by the source's kind and the caller.
+A worker source's row menu holds up to five items, by the source's kind and the caller.
 The server authorizes each call, and a refusal is shown as it came back:
 
 | Worker source                         | Caller                                               | Items                                                                                           |
@@ -268,6 +268,11 @@ The server authorizes each call, and a refusal is shown as it came back:
 | A source assigned to a worker subject | The subject that assigned it                         | Pause with the writer role or Resume with the admin role, Sync now with the writer role, Retire |
 | A source assigned to a worker subject | Any other writer of the namespace                    | Sync now                                                                                        |
 | A source assigned to a worker subject | A platform admin                                     | Retire                                                                                          |
+
+The owner of a source worker's registration, with the writer role, also gets **Edit
+selection**, first in the menu, when the list entry carries `worker.source_id`
+([changing a source worker's selection](#changing-a-source-workers-selection)). A
+namespace admin who is not the owner does not: the server answers that preview `denied`.
 
 Anyone else gets no menu, and a place that takes no new source offers Retire alone.
 Pause, Resume and a registration's Sync now show only when the list entry carries
@@ -280,18 +285,18 @@ admin how its last turn ended, when it ended and when a refresh was requested; a
 registration takes no turn, and its row says nothing of one while none is recorded. Any
 other reader sees "Sync state is not shown for worker sources".
 
-Each of the four asks first, then says what the server answered of the stored copies,
-from the answer's `copies`: "Stored copies are kept." (after a pause, with "They are not
-served while it is paused."), "Its copies are withheld after … and deleted on … unless it
-is resumed and verified." with the answer's two times, "Its stored copies will be
-removed." or "Nothing is stored for this source." Retire of an assigned source that held
-copies says how many are still being removed, or that they are removed, from the
-answer's `documents_pending`. An answer without the word says nothing of the copies after
-a pause, a resume or a sync request; Retire then keeps the sentence the source's access
-gives. The pause of an assigned source shows the two times of its list entry before the
-person confirms. Retire offers no choice for a worker source, whose copies always go: a
-registration's are read only by its owner, and an assigned source's by every reader of
-the namespace.
+Pause, Resume, Sync now and Retire each ask first, then say what the server answered of
+the stored copies, from the answer's `copies`: "Stored copies are kept." (after a pause,
+with "They are not served while it is paused."), "Its copies are withheld after … and
+deleted on … unless it is resumed and verified." with the answer's two times, "Its stored
+copies will be removed." or "Nothing is stored for this source." Retire of an assigned
+source that held copies says how many are still being removed, or that they are removed,
+from the answer's `documents_pending`. An answer without the word says nothing of the
+copies after a pause, a resume or a sync request; Retire then keeps the sentence the
+source's access gives. The pause of an assigned source shows the two times of its list
+entry before the person confirms. Retire offers no choice for a worker source, whose
+copies always go: a registration's are read only by its owner, and an assigned source's
+by every reader of the namespace.
 
 In the Library, Add a source also chooses the destination. The **Destination** select
 lists the place the dialog opened from first, then every collection the person writes or
@@ -780,6 +785,28 @@ answered `denied`. A caller in a declared session sends the same fields to
 `knowledge.source.worker_preview` and `knowledge.source.worker_register`. The operations
 and their checks are in
 [replacing a selection](../architecture/mcp-source-worker-boundary.md#replacing-a-selection).
+
+On the dashboard, the owner opens **Edit selection** in the source's row menu
+([document sources](#document-sources)). The dialog reads the source, says how it reads
+and whether Loom keeps a copy, and lists the selected resource ids one a line, in their
+stored order. Only the list is edited: the worker, profile, account, mode, interval and
+team access go back as the server answered them. **Preview** cannot be used while the
+list is empty, repeats an id, holds more than 240 ids or equals the stored selection.
+The preview can take a few minutes for a large selection, and **Cancel** stops it. Its
+answer is shown before anything is saved:
+
+- "Adds 2, removes 1, keeps 3.";
+- how many stored copies will be removed, or "No stored copy is removed.";
+- what the source's mode reads and keeps;
+- for a source shared with the team, "Members who linked this source must link it again."
+
+**Save** registers the previewed selection with that preview's proof and says what
+becomes of the stored copies. A change to the list discards the preview, and so does its
+expiry or a `stale` answer: "The source changed, or the preview expired: preview again."
+A `denied` answer adds "Only the selection changes here: to change the mode, interval,
+connection or team access, retire the source and register it again.", and `name_taken`
+reads "This server is being upgraded: try again." The ids stay in the dialog: the
+dashboard writes them to neither browser store nor the address.
 
 ### A source assigned to a worker subject
 

@@ -10698,6 +10698,8 @@ class ConversationAppendOutput(TypedDict, total=False):
     ts: Required[str]  # date-time as ISO-8601 text
     stored: NotRequired[bool]
     reason: NotRequired[Literal["", "duplicate", "logging_disabled", "deleted"]]
+    indexed: NotRequired[bool]
+    not_indexed: NotRequired[Literal["", "embed_failed", "high_sensitivity", "role"]]
 
 
 class ConversationCompactInput(TypedDict, total=False):
@@ -19853,6 +19855,7 @@ class MemoryHistoryRow(TypedDict, total=False):
     agent: NotRequired[str]
     written_at: NotRequired[Optional[str]]
     status: NotRequired[str]
+    rejection_reason: NotRequired[Optional[str]]
     conflict_with: NotRequired[list[str]]
     tags: NotRequired[list[str]]
     verified_at: NotRequired[Optional[str]]

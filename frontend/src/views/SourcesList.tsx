@@ -4,10 +4,10 @@
  * last sync. Shown on a repository's card (for its docs namespace) and on the Library
  * (for the namespace in view): a reader sees them. An admin manages the shared-credential
  * sources, and a writer manages the sources they added from their own connected account.
- * A worker source is paused, resumed, refreshed and retired from its row. Where the
- * server answers a member's own worker accounts, the Library's open section shows "Worker
- * accounts"; whatever they answer, it says once how a connection the person started there
- * ended.
+ * A worker source is paused, resumed, refreshed and retired from its row, and the owner of
+ * a registered one edits its selection there. Where the server answers a member's own
+ * worker accounts, the Library's open section shows "Worker accounts"; whatever they
+ * answer, it says once how a connection the person started there ended.
  * Read once when the card is opened (a folded card asks nothing) or the Library's place
  * view opens, the read deciding whether its button shows; the dialogs load on first
  * use. The counts are information only: nothing waits for a person to confirm a row.
@@ -92,6 +92,9 @@ const PauseSourceDialog = lazy(() =>
 const WorkerAccountsDialog = lazy(() =>
   import("../flows/WorkerAccounts").then((m) => ({ default: m.WorkerAccountsDialog })),
 );
+const WorkerSourceEditDialog = lazy(() =>
+  import("../flows/WorkerSourceEdit").then((m) => ({ default: m.WorkerSourceEditDialog })),
+);
 
 /** How a returned connection ended, said once. A live region announces a change to its
  *  text, not the text it mounts with: it mounts empty and takes its text once it is on the
@@ -128,7 +131,8 @@ type State =
   | { kind: "refused" }
   | { kind: "error"; error: unknown };
 
-type Verb = "check" | "sync" | "rotate" | "retire" | "push" | "edit" | "pause" | "resume";
+// `edit` edits a native source's items; `edit-selection` a registered worker source's.
+type Verb = "check" | "sync" | "rotate" | "retire" | "push" | "edit" | "edit-selection" | "pause" | "resume";
 
 function SourceRow({ s, items, onOpen }: { s: KnowledgeSource; items: RowMenuItem[]; onOpen: () => void }) {
   // The server shows a connected source's sync state only to its verified owner, a
@@ -429,10 +433,12 @@ function ScopedSourcesList({
         disabled: busy || reloadingItems,
         reason: item.reason ?? (expired ? "Sign in again to use this." : null),
       }));
-    // A worker source is paused, resumed, refreshed and retired, and nothing else of it is
-    // changed here: `sourceActions` says which of the four this caller is offered.
+    // A worker source is paused, resumed, refreshed and retired, and a registered one's
+    // selection is edited by its owner; nothing else of it is changed here. `sourceActions`
+    // says which of them this caller is offered.
     if (isWorkerSource(s)) {
       const item: Record<SourceAction["action"], RowMenuItem> = {
+        "edit-selection": { label: "Edit selection", icon: "pencil", onSelect: act("edit-selection") },
         pause: { label: "Pause", icon: "pause", onSelect: act("pause") },
         resume: { label: "Resume", icon: "play", onSelect: act("resume") },
         sync,
@@ -727,6 +733,17 @@ function ScopedSourcesList({
               worker={workerKind(acting.source)}
               onOpenChange={close}
               onRequested={reload}
+            />
+          )}
+          {acting.verb === "edit-selection" && (
+            <WorkerSourceEditDialog
+              open
+              org={org}
+              namespace={namespace}
+              name={acting.source.name}
+              noun={place.noun}
+              onOpenChange={close}
+              onSaved={reload}
             />
           )}
           {(acting.verb === "pause" || acting.verb === "resume") && (

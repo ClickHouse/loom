@@ -23994,7 +23994,7 @@
     },
     {
      "dest": "proposals",
-     "help": "List a namespace's pending proposals, read one whole, and accept or reject by the hash of the text that was read (`loom proposals --help`).",
+     "help": "List a namespace's pending proposals, read one whole, accept or reject by the hash of the text that was read, and read or set the namespace's review rule (`loom proposals --help`).",
      "metavar": "proposals"
     },
     {

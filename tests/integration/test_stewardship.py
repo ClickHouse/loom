@@ -175,6 +175,8 @@ def test_assign_then_list_reads_back_every_field(control_plane_url: str, mint_te
         "problem": None,
         "next_review_at": None,
         "last_review": None,
+        # The mark is a document's: a memory never carries it.
+        "rewritten_since_review": False,
     }
     again = team.assign("glossary/sla", steward="ana@example.com")
     assert again["changed"] is False
@@ -939,6 +941,8 @@ def test_a_document_takes_a_steward_and_a_review_of_its_stored_hash(
         "current",
         "human:ana@example.com",
     )
+    # The review read the stored text, and nothing stored it again since.
+    assert item["rewritten_since_review"] is False
     assert library.item(uri) == item
     # The review wrote no document: the same version is served, whole.
     assert team.call("knowledge.get", source_uri=uri) == read
@@ -947,13 +951,15 @@ def test_a_document_takes_a_steward_and_a_review_of_its_stored_hash(
     assert sha not in confirmed.text and sha not in str(got)
 
     # The same title and text again, then spacing and line breaks alone: a new version
-    # of the document under the hash that was reviewed.
+    # of the document under the hash that was reviewed. The review stays the review of
+    # the live content, and the item says the text was stored again since.
+    rewritten = {**item, "rewritten_since_review": True}
     again = library.write(uri, title, text)
     assert (again["content_sha256"], again["doc_id"] != read["doc_id"]) == (sha, True)
-    assert library.item(uri)["state"] == "current"
+    assert library.item(uri) == rewritten
     respaced = library.write(uri, f" {title} ", text.replace(" ", "  ") + "\n\n")
     assert respaced["content_sha256"] == sha and respaced["content"] != text
-    assert library.item(uri) == item
+    assert library.item(uri) == rewritten
 
     # A changed word outdates the review, and the hash that was read reviews nothing.
     edited = library.write(uri, title, text.replace("30 days", "14 days"))
