@@ -61,6 +61,7 @@ from server.erasure.store.predicates import (
 from server.erasure.store.provider_copies import copy_residue
 from server.erasure.store.steps_memory import SESSION_OUTCOME_TABLES, TERM_AGGREGATE_TABLES
 from server.erasure.store.steps_pg import pg_census, pg_residue
+from server.knowledge.domain.chunk_terms import CHUNK_ROWS
 from server.knowledge.domain.live_chunks import LIVE_CHUNK_SQL_ALL
 from server.knowledge.domain.source_bindings import (
     NATIVE_ACCOUNT_BINDING,
@@ -571,6 +572,10 @@ _CENSUS: tuple[Substrate, ...] = (
     Substrate(
         "loom.chunks", LIVE_CHUNK_SQL_ALL, UID, "chunks.supersede", "chunks.supersede", final=False
     ),
+    # The postings of loom.chunks: the words of each chunk's text and, on its chunk row,
+    # its address and writer. The count is of chunk rows, which a delete removes last, so
+    # one left reopens the step; a user's are those that carry their `user_id`.
+    Substrate("loom.chunk_terms", CHUNK_ROWS, UID, "chunk_terms.erase", "chunk_terms.erase"),
     Substrate(
         "loom.documents",
         "(superseded_at IS NULL OR (blob_path != '' AND blob_erased_at IS NULL))",

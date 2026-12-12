@@ -16,6 +16,7 @@ from tests.unit.schema_ddl import columns, ddl, views
 INSERT_VIEWS = {
     "chunk_context_term_freq_mv": "chunk_term_freq",
     "chunk_term_freq_mv": "chunk_term_freq",
+    "chunk_terms_mv": "chunk_terms",
     "code_doc_stats_mv": "code_doc_stats",
     "code_symbol_ids_mv": "code_symbol_ids",
     "code_symbol_names_mv": "code_symbol_names",

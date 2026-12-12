@@ -1,0 +1,307 @@
+"""The write and delete paths of `loom.chunk_terms`, the postings a view derives from
+loom.chunks at insert: every chunk insert sends the setting that lets a retry complete
+the view's write, no statement changes a stored chunk's text, a write that removes its
+own chunks removes their postings without waiting, and the erasure step follows the
+chunk step in both scopes. The deletes also run on clickhouse-local."""
+
+from __future__ import annotations
+
+import ast
+import re
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from server.core.ch_writes import mirrored_insert_settings
+from server.erasure.app.saga_steps import NAMESPACE_STEPS, USER_STEPS
+from server.erasure.store import census, steps_memory
+from server.erasure.store.mutations import LIGHTWEIGHT_PURGE_TABLES, purge_scope
+from server.knowledge.store import chunks as chunks_repo
+from tests.unit import clickhouse_local
+from tests.unit.erasure_saga_stub import saga_runner
+from tests.unit.test_chunk_terms_view import _chunk, _chunks_table, _statements
+
+ROOT = Path(__file__).resolve().parents[2]
+VIEW_SETTING = "deduplicate_blocks_in_dependent_materialized_views"
+needs_clickhouse = pytest.mark.skipif(
+    not clickhouse_local.CLICKHOUSE, reason="clickhouse binary not installed"
+)
+
+# An insert into loom.chunks: the statement, or the client's typed insert.
+_CHUNK_INSERT = re.compile(r"INSERT\s+INTO\s+loom\.chunks\b|\.insert\(\s*[\"']loom\.chunks[\"']")
+# An UPDATE that assigns a chunk's text or context, or a column derived from one.
+_TEXT_UPDATE = re.compile(r"\bUPDATE\b[^;]*?\b(?:content|context)(?:_lc)?\s*=(?!=)")
+
+
+class _Recorder:
+    """A client that keeps what it is sent."""
+
+    def __init__(self) -> None:
+        self.inserts: list[tuple[str, Any]] = []
+        self.executed: list[tuple[str, Any, Any]] = []
+
+    async def insert(self, table: str, rows: Any, settings: Any = None, **_: Any) -> None:
+        self.inserts.append((table, settings))
+
+    async def execute(self, sql: str, params: Any = None, *, settings: Any = None) -> None:
+        self.executed.append((" ".join(sql.split()), params, settings))
+
+    async def query_one(self, sql: str, params: Any = None, **_: Any) -> Any:
+        return {"here": 1, "there": 1}
+
+
+def _sources() -> dict[str, str]:
+    return {p.relative_to(ROOT).as_posix(): p.read_text() for p in (ROOT / "server").rglob("*.py")}
+
+
+async def test_every_insert_into_loom_chunks_sends_the_view_deduplication_setting() -> None:
+    """Fails when a statement that inserts into loom.chunks does not pin the view
+    setting: on a profile where it is 0 a retried insert is dropped on loom.chunks before
+    the view, so a chunk whose first attempt failed in the view never gets its postings.
+    Also fails on an insert site this test does not know: a new one is added here with
+    its settings."""
+    sites = {
+        path: len(_CHUNK_INSERT.findall(text))
+        for path, text in _sources().items()
+        if _CHUNK_INSERT.search(text)
+    }
+    assert sites == {"server/knowledge/store/chunks.py": 2}
+
+    ch = _Recorder()
+    assert await chunks_repo.insert_chunks([{"org": "o"}], ch=ch) == 1  # type: ignore[list-item,arg-type]
+    await chunks_repo.copy_revision(
+        "o",
+        "n",
+        "u",
+        revision=1,
+        upto_version=7,
+        to_namespace="m",
+        to_version=8,
+        to_revision=1,
+        stamp=(0, 0, 0),
+        ch=ch,  # type: ignore[arg-type]
+    )
+    [(table, insert_settings)] = ch.inserts
+    [(copy, _, copy_settings)] = ch.executed
+    assert table == "loom.chunks" and copy.startswith("INSERT INTO loom.chunks SELECT")
+    for sent in (insert_settings, copy_settings):
+        assert sent == mirrored_insert_settings()
+        assert sent[VIEW_SETTING] == 1 and sent["async_insert"] == 0
+
+
+def _strings(source: str) -> str:
+    """Every string literal of a module, joined: a statement built from adjacent or
+    concatenated literals reads as one text."""
+    return " ".join(
+        node.value
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.Constant) and isinstance(node.value, str)
+    )
+
+
+def test_no_statement_updates_the_text_of_loom_chunks() -> None:
+    """Fails when a module that names loom.chunks holds an UPDATE of a chunk's text or
+    context: postings are derived when a chunk is inserted and never again, so text
+    changed in place would be ranked by the words it no longer holds."""
+    assert _TEXT_UPDATE.search("ALTER TABLE loom.chunks UPDATE content = '' WHERE 1")
+    assert _TEXT_UPDATE.search("UPDATE doc_superseded_at = now(), context_lc = ''")
+    assert not _TEXT_UPDATE.search("UPDATE doc_superseded_at = {now:DateTime}")
+    assert not _TEXT_UPDATE.search("UPDATE x = 1 WHERE content == ''")
+    naming = {path: text for path, text in _sources().items() if "loom.chunks" in text}
+    assert "server/erasure/store/steps_memory.py" in naming  # the scan reads the mutations
+    assert sorted(p for p, text in naming.items() if _TEXT_UPDATE.search(_strings(text))) == []
+
+
+async def test_delete_versions_deletes_term_rows_then_chunk_rows_without_waiting() -> None:
+    """Fails when a write that deletes its own chunks leaves their postings, deletes the
+    chunk rows before the term rows (a chunk row gone while term rows remain says the
+    postings are gone), waits for either mutation in the request, or names a scope wider
+    than the org and namespace."""
+    ch = _Recorder()
+    await chunks_repo.delete_versions("o", "n", [("guide/setup", 41)], ch=ch)  # type: ignore[arg-type]
+    chunk_delete, term_rows, chunk_rows = (sql for sql, _, _ in ch.executed)
+    assert chunk_delete.startswith("DELETE FROM loom.chunks WHERE")
+    scope = "DELETE FROM loom.chunk_terms WHERE org = {org:String} AND namespace = {ns:String} AND"
+    ids = (
+        "version_id IN arrayMap(r -> sipHash64({ns:String}, r.1, r.2), "
+        "{rows:Array(Tuple(String, UInt64))}) SETTINGS lightweight_deletes_sync = 0"
+    )
+    assert term_rows == f"{scope} term != '' AND {ids}"
+    assert chunk_rows == f"{scope} term = '' AND {ids}"
+    bound = {"org": "o", "ns": "n", "rows": [("guide/setup", 41)]}
+    assert [params for _, params, _ in ch.executed] == [bound] * 3
+
+    ch = _Recorder()
+    await chunks_repo.delete_versions("o", "n", [], ch=ch)  # type: ignore[arg-type]
+    assert ch.executed == []
+
+
+def _kept(tmp_path: Any, *chunks: str) -> clickhouse_local.KeptCH:
+    """The chunk table, the postings table and its view, holding `chunks`."""
+    parts = _statements()
+    return clickhouse_local.KeptCH(
+        tmp_path,
+        _chunks_table(),
+        parts["table"],
+        parts["view"],
+        "INSERT INTO loom.chunks (org, namespace, source_uri, chunk_idx, content, context, "
+        "embedding_model, embedding_dim, doc_version, user_id, doc_superseded_at) VALUES "
+        + ", ".join(chunks),
+    )
+
+
+async def _postings(ch: clickhouse_local.KeptCH) -> set[tuple[str, str, int, str]]:
+    """(namespace, address, version, term) of every posting; a term row is named by the
+    address and version its chunk row holds."""
+    rows = await ch.query_all(
+        "SELECT namespace, term, max(source_uri) OVER chunk AS uri, max(doc_version) OVER chunk "
+        "AS version FROM loom.chunk_terms "
+        "WINDOW chunk AS (PARTITION BY namespace, version_id, chunk_idx)"
+    )
+    return {(r["namespace"], r["uri"], int(r["version"]), r["term"]) for r in rows}
+
+
+@needs_clickhouse
+async def test_delete_versions_removes_the_versions_postings_and_no_other(tmp_path: Any) -> None:
+    """Fails when the delete leaves a posting of a version it was given, or reaches
+    another version of the document, the same address and version in another namespace,
+    or another document."""
+    ch = _kept(
+        tmp_path,
+        _chunk("guide", "alpha beta", version=41),
+        _chunk("guide", "gamma", version=41, idx=1),
+        _chunk("guide", "alpha delta", version=42),
+        _chunk("guide", "alpha beta", version=41, namespace="other"),
+        _chunk("notes", "epsilon", version=41),
+    )
+    await chunks_repo.delete_versions("o", "n", [("guide", 41)], ch=ch)  # type: ignore[arg-type]
+    assert await _postings(ch) == {
+        ("n", "guide", 42, ""),
+        ("n", "guide", 42, "alpha"),
+        ("n", "guide", 42, "delta"),
+        ("n", "notes", 41, ""),
+        ("n", "notes", 41, "epsilon"),
+        ("other", "guide", 41, ""),
+        ("other", "guide", 41, "alpha"),
+        ("other", "guide", 41, "beta"),
+    }
+
+
+def test_the_erase_step_follows_the_chunk_step_in_both_scopes() -> None:
+    """Fails when the postings step runs before the chunks are stamped or deleted (a
+    write between the two would leave postings the step never revisits unless the census
+    reopens it), when a scope lacks the step, when the census does not count the table
+    in a scope, or when a purge's reclaim would skip the table."""
+    for steps in (USER_STEPS, NAMESPACE_STEPS):
+        names = [name for name, _ in steps]
+        assert names.index("chunk_terms.erase") == names.index("chunks.supersede") + 1
+    for scope in ("user_id", "namespace"):
+        assert census.step_owners(scope)["chunk_terms.erase"] == ("loom.chunk_terms",)
+        assert census.steps_to_reopen({"loom.chunk_terms": 1}, scope) == {"chunk_terms.erase"}
+    assert "loom.chunk_terms" in LIGHTWEIGHT_PURGE_TABLES
+
+
+@pytest.mark.parametrize("purge", [False, True])
+@pytest.mark.parametrize("scope", [("user_id", "alice"), ("namespace", "n")])
+async def test_the_erase_step_deletes_term_rows_then_chunk_rows(
+    monkeypatch: pytest.MonkeyPatch, scope: tuple[str, str], purge: bool
+) -> None:
+    """Fails when the step, in either scope or mode, issues anything but two lightweight
+    deletes of loom.chunk_terms, the term rows first, or reads loom.chunks, whose rows a
+    purge has deleted by then."""
+    run = saga_runner(monkeypatch)
+    trace = dict(await run(*scope, purge=purge))
+    assert trace["chunk_terms.erase"] == (("LIGHTWEIGHT", "loom.chunk_terms"),) * 2
+    deletes = [" ".join(sql.split()) for sql in run.ch.executed if "loom.chunk_terms" in sql]
+    assert ["term != ''" in sql for sql in deletes] == [True, False]
+    assert ["term = ''" in sql for sql in deletes] == [False, True]
+    assert all(sql.startswith("DELETE FROM loom.chunk_terms WHERE") for sql in deletes)
+    assert all("org = {org:String}" in sql and "SELECT" not in sql for sql in deletes)
+
+
+def _only_postings(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The census reads the postings table alone: the fixture holds no other."""
+    rows = tuple(sub for sub in census._CENSUS if sub.table == "loom.chunk_terms")
+    assert len(rows) == 1
+    monkeypatch.setattr(census, "_CENSUS", rows)
+
+    async def no_copies(*_: Any, **__: Any) -> dict[str, int]:
+        return {}
+
+    monkeypatch.setattr(census, "copy_residue", no_copies)
+
+
+@needs_clickhouse
+async def test_a_user_s_postings_are_erased_page_by_page_in_every_namespace(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the user step leaves a posting of the user's chunks in any namespace,
+    stops after its first page, deletes another user's postings of the same namespace,
+    or cannot run again once the rows are gone, and when the census counts anything but
+    the user's chunk rows. The page holds two chunk rows, so the three chunks take two
+    reads; the purge census counts the same rows."""
+    monkeypatch.setattr(steps_memory, "_CHUNK_TERMS_PAGE", 2)
+    _only_postings(monkeypatch)
+    ch = _kept(
+        tmp_path,
+        _chunk("a1", "alpha one", user_id="alice"),
+        _chunk("a1", "alpha two", user_id="alice", idx=1),
+        _chunk("a2", "alpha three", user_id="alice", namespace="other"),
+        _chunk("b1", "beta one", user_id="bob"),
+        _chunk("s1", "shared one"),
+    )
+    kept = {
+        ("n", "b1", 7, ""),
+        ("n", "b1", 7, "beta"),
+        ("n", "b1", 7, "one"),
+        ("n", "s1", 7, ""),
+        ("n", "s1", 7, "shared"),
+        ("n", "s1", 7, "one"),
+    }
+
+    async def residue() -> int:
+        found = await census.table_residue("o", "user_id", "alice", ch=ch, spellings=["alice"])  # type: ignore[arg-type]
+        return found["loom.chunk_terms"]
+
+    assert await residue() == 3
+    with purge_scope(True):
+        assert await residue() == 3
+    assert await steps_memory.erase_chunk_terms_by_user("o", "alice", ch=ch) == 3  # type: ignore[arg-type]
+    assert await _postings(ch) == kept
+    assert await steps_memory.erase_chunk_terms_by_user("o", "alice", ch=ch) == 0  # type: ignore[arg-type]
+    assert await residue() == 0
+
+
+@needs_clickhouse
+async def test_a_namespace_s_postings_are_erased_and_no_other_s(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the namespace step leaves a posting of a listed namespace, reaches a
+    namespace it was not given, or cannot run again once the rows are gone, and when the
+    census counts term rows outside a purge or misses them inside one."""
+    _only_postings(monkeypatch)
+    ch = _kept(
+        tmp_path,
+        _chunk("d1", "alpha one"),
+        _chunk("d2", "alpha two", namespace="second"),
+        _chunk("d3", "kept words", namespace="kept"),
+    )
+
+    async def residue() -> int:
+        found = await census.table_residue("o", "namespace", ["n", "second"], ch=ch)  # type: ignore[arg-type]
+        return found["loom.chunk_terms"]
+
+    assert await residue() == 2  # the chunk rows
+    with purge_scope(True):
+        assert await residue() == 6  # every row
+    step = steps_memory.erase_chunk_terms_by_namespace
+    assert await step("o", ["n", "second"], ch=ch) == 6  # type: ignore[arg-type]
+    assert await _postings(ch) == {
+        ("kept", "d3", 7, ""),
+        ("kept", "d3", 7, "kept"),
+        ("kept", "d3", 7, "words"),
+    }
+    assert await step("o", ["n", "second"], ch=ch) == 0  # type: ignore[arg-type]
+    with purge_scope(True):
+        assert await residue() == 0

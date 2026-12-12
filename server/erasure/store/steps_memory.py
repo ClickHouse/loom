@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import datetime
+from itertools import groupby
 from typing import Any, NamedTuple
 
 from clickhouse_connect.driver.exceptions import DatabaseError
@@ -28,6 +29,7 @@ from server.erasure.store.mutations import (
     ns_list_predicate,
     purge_mode,
     purge_scope,
+    run_lightweight_delete,
     tombstone_scoped,
 )
 from server.erasure.store.predicates import (
@@ -50,6 +52,7 @@ from server.erasure.store.scope_reads import (
     user_key_pairs,
     user_summary_rows,
 )
+from server.knowledge.domain.chunk_terms import CHUNK_ROWS, TERM_ROWS
 from server.knowledge.domain.ingest_states import OPEN_STATES
 from server.knowledge.domain.owed_originals import NEEDS_ORIGINAL, OPEN_JOB, OWED_SHAS
 from server.memory.domain.code_link_keys import IDENTITY, LINK_KEY, REF_KEY
@@ -534,6 +537,85 @@ async def supersede_chunks_by_user(
         final=False,
         ch=ch,
     )
+
+
+async def erase_chunk_terms_by_namespace(
+    org: str,
+    namespace: str | Sequence[str],
+    *,
+    ch: _CHClient | None = None,
+) -> int:
+    """Delete the namespace's postings, the term rows first and the chunk rows last, so a
+    chunk row stays until its postings are gone. It reads no row of loom.chunks, so it
+    runs after a purge and any number of times. Returns the rows deleted."""
+    total = 0
+    for rows in (TERM_ROWS, CHUNK_ROWS):
+        total += await delete_scoped(
+            "loom.chunk_terms",
+            org=org,
+            scope_where=f"{NS_EQ} AND {rows}",
+            params={"ns": namespace},
+            lightweight=True,
+            ch=ch,
+        )
+    return total
+
+
+# A user's chunk rows after the key bound as `after_*`, in key order: a chunk row alone
+# carries the writer, and names the chunk whose term rows leave with it.
+_USER_CHUNK_ROWS = (
+    "SELECT namespace, version_id, chunk_idx FROM loom.chunk_terms"
+    f" WHERE {ORG_UID} AND {CHUNK_ROWS} AND (namespace, version_id, chunk_idx)"
+    " > ({after_ns:String}, {after_id:UInt64}, {after_idx:UInt32})"
+    " ORDER BY namespace, version_id, chunk_idx LIMIT {page:UInt32}"
+)
+_CHUNKS_IN = "(version_id, chunk_idx) IN {pairs:Array(Tuple(UInt64, UInt32))}"
+# The most chunks one delete names; `ch_params.chunks` cuts a list to what one bound
+# parameter carries, which is fewer.
+_CHUNK_TERMS_PAGE = 10_000  # not a setting: bounds one read and one statement
+
+
+async def erase_chunk_terms_by_user(
+    org: str,
+    user_id: str,
+    *,
+    ch: _CHClient | None = None,
+) -> int:
+    """Delete the postings of every chunk the user wrote, in any namespace of the org.
+    The chunk rows name them: read a page at a time in key order, then deleted per
+    namespace by the chunks' ids, the term rows first and the chunk rows last. It reads
+    no row of loom.chunks, so it runs after a purge and any number of times; a run that
+    stopped between the two deletes finds the chunk rows again. Returns the chunks whose
+    postings were deleted."""
+    ch = ch or _default_client()
+    after: tuple[Any, Any, Any] = ("", 0, 0)
+    total = 0
+    while True:
+        page = await ch.query_all(
+            _USER_CHUNK_ROWS,
+            params={
+                "org": org,
+                "uid": user_id,
+                "after_ns": after[0],
+                "after_id": after[1],
+                "after_idx": after[2],
+                "page": _CHUNK_TERMS_PAGE,
+            },
+        )
+        for namespace, held in groupby(page, key=lambda r: r["namespace"]):
+            for pairs in chunks([(r["version_id"], r["chunk_idx"]) for r in held]):
+                for rows in (TERM_ROWS, CHUNK_ROWS):
+                    await run_lightweight_delete(
+                        "loom.chunk_terms",
+                        where=f"{ORG_NS} AND {rows} AND {_CHUNKS_IN}",
+                        params={"org": org, "ns": namespace, "pairs": pairs},
+                        ch=ch,
+                    )
+        total += len(page)
+        if len(page) < _CHUNK_TERMS_PAGE:
+            return total
+        last = page[-1]
+        after = (last["namespace"], last["version_id"], last["chunk_idx"])
 
 
 async def delete_derived_facts_by_namespace(
