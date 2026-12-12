@@ -167,7 +167,9 @@ def test_the_router_takes_a_carry_with_or_without_a_state() -> None:
     }
     assert _carried(dict(row)) == row  # a cell of the build before suspension
     assert _carried({**row, "state": "suspended"}) == {**row, "state": "suspended"}
-    for bad in ("deleted", None, 1):
+    # A deletion a directory restore rewound is carried back too (test_org_deletion.py).
+    assert _carried({**row, "state": "deleted"}) == {**row, "state": "deleted"}
+    for bad in ("purged", None, 1):
         assert _carried({**row, "state": bad}) is None
 
 
@@ -350,6 +352,8 @@ class _Table:
             "version": 1,
             "state": "active",
             "suspended_at": None,
+            "deleting_at": None,
+            "deleted_at": None,
         }
         self.audited: list[dict[str, Any]] = []
 

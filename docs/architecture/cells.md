@@ -1824,9 +1824,10 @@ would then refuse its reactivation too.
   with an `org_update` audit row naming it, and sets `suspended_at` (router migration
   `008_org_suspension.sql`): a suspension sets it, a repeated one keeps the first time, and
   a reactivation clears it. `org.get` and `org.list` answer it. Only an active or suspended
-  row changes; a state a later build writes answers 409 `PRECONDITION_FAILED`. A router
-  replica of the build before suspension refuses an update that names a state, which the
-  first cell answers as 503.
+  row changes; a state a later build writes answers 409 `PRECONDITION_FAILED` with
+  `reason: "state"`, which no retry at another version changes. A router replica of the
+  build before suspension refuses an update that names a state, which the first cell
+  answers as 503.
 - **What refuses it.** The feed carries the row to the org's cell, and the sync worker
   writes the state into `loom.orgs`. Each process then refuses the org as it refuses any
   row that is not active ([the org registry](#the-org-registry)): a call answers 403
@@ -1853,13 +1854,80 @@ would then refuse its reactivation too.
   suspension answers 503 while a live replica runs one (`instances.every_live_replica_at`).
   With auth off no org op runs, and nothing is read.
 
+### Deleting an org
+
+A platform admin deletes a suspended org with `org.delete`. The org moves to `deleting`
+at once, which every process refuses as it refuses a suspended org, and the `org_delete`
+worker then erases its rows and moves it to `deleted`. Both states are final: no op makes
+the org active again, and its name is never given to another org.
+
+- **The grace.** `org.delete` refuses an active org with 409 `ORG_NOT_SUSPENDED`, and an
+  org suspended less than `LOOM_ORG_DELETE_GRACE_DAYS` ago with 409 `ORG_DELETE_GRACE`,
+  whose `deletable_at` says when it may be deleted. `immediate` with a `reason` skips the
+  grace, and the audit row records both. A resend answers the org as it is.
+- **The write.** On a cell, the first cell asks the router, which writes `deleting` and
+  `deleting_at` in the directory row's transaction with an `org_delete` audit row (router
+  migration `009_org_deletion.sql`). The first cell refuses `org.delete` with 409
+  `ORG_REGISTRY_REQUIRED` until its registry is required, since a deleted org has no live
+  row and only a required registry refuses an org with none ([backfill and the required
+  registry](#backfill-and-the-required-registry)). The feed carries the row to the org's
+  cell like any other change.
+- **The stop wait.** The worker runs on each cell, and with no router on the deployment.
+  It finds the orgs deleting or deleted in the deployment's own record of them (a cell's
+  `loom.orgs`), writes a record per org (`org_deletions`), and erases nothing before
+  `stop_from + S + D`: `stop_from` is the store's clock after the read that found the
+  org, S is `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS`, past which every process refuses the
+  org, and D is the largest pass deadline of the enabled workers and of their last passes,
+  which ends any pass that took an item of the org before. A larger D read when the wait
+  ends extends it (`tests/unit/test_org_stop_model.py`). A cell whose registry is not
+  required starts no deletion, and says so in a log line each pass.
+- **The erasure.** On a cell, the source workers first delete the tokens of the org's worker
+  accounts, as for a namespace erasure ([worker account
+  stores](mcp-source-worker-boundary.md#worker-account-stores)): an account's row goes once
+  its worker confirmed, and one no worker can be asked about goes with the Postgres tables.
+  While an account is unconfirmed the org stays at this step, and a pass that confirmed none
+  counts as a round. Then the Postgres tables, in bounded transactions of
+  `LOOM_ORG_DELETE_BATCH_ROWS` rows walked in primary-key order, each saving its place in
+  the record. A removed delivery's publisher is waited out, and the audit rows it still owed
+  move to the outbox, which the worker publishes for the org, since every other pass refuses
+  it; a row parked after its attempts is left for the count to find. Then the steps no `org`
+  column reaches (instance transfers, the document bucket, the external backends), the org's
+  usage meter totals, kept in the record, and one delete a ClickHouse table naming every org
+  due, up to 1,000, never while the table's last one runs. The audit trail, the directory
+  row and the record are kept (`server/erasure/store/org_scope.py` classes every table).
+- **The count.** Once the insert bound has passed after the delete, the worker counts the
+  org's rows in every org-keyed table, the Postgres batch tables, the outbox and the bucket.
+  Rows found send the org back to the erasure, and a step that failed for the org, or a
+  delete found still failing, runs again at the next pass; after three such rounds the org
+  stays, named in a log line and the `loom.org_delete.stuck` gauge, and
+  `loom org erase --org <org>` runs it again. A delete still failing is found again by
+  every org that reaches its table, so clear it first: fix its cause, or end it with
+  `KILL MUTATION` on the table's mutation whose command names `loom.org_delete`. One
+  org's failed erase step holds up no other org. The calls a deleting or deleted org's
+  clients still send are refused, and their request rows name no org, so the count does
+  not find them.
+- **The close.** The org's cell posts `POST /cells/v1/cells/<cell>/orgs/deleted` to the
+  router, which moves the row to `deleted`, clears its display name and claim, frees its
+  placement slot (`placed - 1`) and writes an `org_deleted` audit row. The placement stays,
+  so `org.create` of the name answers 409 `ORG_NAME_RETIRED`, a configuration update that
+  names it is refused, and an instance import naming it is refused. The worker writes one
+  `org.deleted` audit row.
+- **With no router**, `org.delete` writes `deleting` to the deployment's own directory
+  (ClickHouse migration `203_org_deletion.sql`), and the record is ClickHouse
+  `loom.org_deletions`. Nothing runs in Postgres, and the close writes `deleted` to the
+  directory row. The worker runs only where every process refuses what that directory holds
+  not active (auth on). A build before migration 203 has no worker and does not keep the
+  new columns when it rewrites the row, so `org.delete` answers 503 while a live replica
+  runs one. A Postgres deployment with no router has no directory, and its `org.delete`
+  answers 503 `ORG_REGISTRY_UNAVAILABLE`.
+
 ### With no router
 
 With `LOOM_CELL` unset under the ClickHouse authority, on a ClickHouse server or embedded,
 owner claims and the org sign-up work as above, from ClickHouse tables of the deployment's
 own (migration `175_local_org_directory.sql`). An org with no row still serves as the claim
-its tokens carry; one a platform admin suspended is refused ([suspending an
-org](#suspending-an-org)).
+its tokens carry; one a platform admin suspended or deleted is refused ([suspending an
+org](#suspending-an-org), [deleting an org](#deleting-an-org)).
 
 - **The directory** is `loom.org_directory`, a row per org with the router directory's
   columns and no cell (`server/auth/local_orgs.py`). Each write reads the org's row and
@@ -2439,6 +2507,14 @@ While it is `attaching` and the sole directory cell, restore preserves and repor
 tenancy rows and directs the operator to resume attach. A serving cell, a later cell, or a
 cell with another registered cell refuses an unexpected local tenancy row. It neither
 creates a placement from restored content nor deletes an extra row.
+
+Run with the cell's own `LOOM_CELL` and `LOOM_CELL_ROUTER_TOKEN`, the command then reads the
+router's org feed into the restored `loom.orgs`, so an org suspended or deleted since the
+backup is refused from the first request (`org_rows_loaded` in its result); without them it
+says so, and the sync worker loads the feed at start. When the restore rewound ClickHouse,
+`loom reconcile` runs the ClickHouse delete again for every org whose deletion completed
+after the restore point, at the next `org_delete` pass ([deleting an
+org](#deleting-an-org)).
 
 Run the ordinary
 [restore reconciliation](../operations/backup-and-recovery.md#restoring-one-store) after

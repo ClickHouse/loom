@@ -776,6 +776,11 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "each org's counts of live memory heads and live sources, sharded, and when the org "
         "was last recounted; no memory content. An erasure's own deletes lower the counts."
     ),
+    "loom.org_deletions": (
+        "the org_delete job's record of each org it erases: its step, its place in each "
+        "step, the time its stop wait started and the org's final usage sums; no memory "
+        "content, kept after the org is deleted. Move class: fenced."
+    ),
     "loom.org_sync_state": (
         "the org directory sync worker's place in the router's feed; no tenant data. Move "
         "class: the cell's."

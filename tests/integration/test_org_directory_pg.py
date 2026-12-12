@@ -4,7 +4,8 @@ a placement; the seed; the name lock; create, its replay and its refusals; backf
 variants an attach placed; the per-cell credentials; a cell's sync worker writing
 loom.orgs, which the gate reads, under the version guard; and owner claims, spent once at
 the router and copied to the cell, with the org admins a redeem makes. The first cell's org ops reach the router's
-routes in-process. Needs LOOM_ROUTER_PG_DSN (the router's) and LOOM_PG_DSN (a cell's)."""
+routes in-process. Needs LOOM_ROUTER_PG_DSN (the router's) and LOOM_PG_DSN (a cell's); the
+org_delete job's run needs LOOM_CH_HOST too."""
 
 from __future__ import annotations
 
@@ -125,6 +126,7 @@ async def test_the_seed_feeds_every_placement_made_before_the_directory(router_d
             "006_org_directory.sql",
             "007_org_owner_claim.sql",
             "008_org_suspension.sql",
+            "009_org_deletion.sql",
         ]
         assert sorted(await _feed(conn)) == ["Acme", "zeta"]
         answer = await orgs.changes(FIRST, hashlib.sha256(TOKENS[FIRST].encode()).hexdigest(), 0)
@@ -1204,3 +1206,303 @@ async def test_a_restore_that_rewound_a_suspension_carries_it_back(first_cell: A
     assert (held["state"], held["version"]) == ("suspended", 3) and held["suspended_at"]
     await org_directory_sync.sync(FIRST)
     assert await pg.fetchval("SELECT state FROM loom.orgs WHERE org = 'acme'") == "suspended"
+
+
+async def _seed(org: str, *, counters: int, audit: dict[str, Any] | None = None) -> None:
+    """Rows of `org` in five of the cell's batch tables: one revision whose delivery owes
+    its audit row (`audit`, else one naming only its hash), `counters` usage counters, the
+    16 shards of its memories count, a write stamp and an idempotency fence."""
+    await pg.execute(
+        "INSERT INTO loom.memory_revisions (org, namespace, seq, user_id, memory_id, version, "
+        "content_sha256, actor, source_class, row, audit) VALUES ($1, 'ns', 1, '-', "
+        "gen_random_uuid(), 1, 'h', 'a', 'direct', '{}'::jsonb, "
+        "coalesce($2::jsonb, jsonb_build_object('row_hash', $1 || '-1')))",
+        org,
+        audit,
+    )
+    await pg.execute(
+        "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, lease_until) "
+        "VALUES ($1, 'ns', 1, 4, now() - interval '1 second')",
+        org,
+    )
+    await pg.execute(
+        "INSERT INTO loom.memory_usage_counters (org, namespace, memory_id, evidence_count, "
+        "recall_count) SELECT $1, 'ns', gen_random_uuid(), 1, 1 FROM generate_series(1, $2)",
+        org,
+        counters,
+    )
+    await pg.execute(
+        "INSERT INTO loom.namespace_write_stamps (org, namespace, stamp) VALUES ($1, 'ns', now())",
+        org,
+    )
+    await pg.execute(
+        "INSERT INTO loom.org_usage_counts (org, unit, shard, n) "
+        "SELECT $1, 'memories', s, 1 FROM generate_series(0, 15) s",
+        org,
+    )
+    await pg.execute("INSERT INTO loom.idempotency_fences (org, fenced_at) VALUES ($1, now())", org)
+
+
+async def test_a_deletion_retires_the_name_erases_the_cells_rows_and_frees_the_slot(
+    first_cell: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.auth import tenancy
+    from server.core.errors import (
+        OrgDeleteGraceError,
+        OrgNameRetiredError,
+        OrgNotFoundError,
+        OrgNotSuspendedError,
+        OrgRegistryRequiredError,
+        OrgSuspendedError,
+        ValidationError,
+    )
+    from server.erasure.app import org_delete
+    from server.erasure.store import org_deletions, org_scope
+    from server.identity.api.models_org import OrgDeleteInput
+
+    await org_directory_sync.sync(FIRST)
+    await _create("acme")
+    await _create("other")
+    admin = principal(Role.PLATFORM_ADMIN, org="ops")
+    with acting_as(admin):
+        with pytest.raises(OrgRegistryRequiredError):
+            await handlers.handle_delete(OrgDeleteInput(name="acme", immediate=True, reason="x"))
+        await pg.execute(
+            "INSERT INTO loom.org_registry_state (id, required_at) VALUES (true, now())"
+        )
+        with pytest.raises(OrgNotSuspendedError):
+            await handlers.handle_delete(OrgDeleteInput(name="acme"))
+        await handlers.handle_update(OrgUpdateInput(name="acme", version=1, state="suspended"))
+        with pytest.raises(OrgDeleteGraceError) as grace:
+            await handlers.handle_delete(OrgDeleteInput(name="acme"))
+        assert grace.value.extra["deletable_at"]
+        with pytest.raises(ValidationError):
+            await handlers.handle_delete(OrgDeleteInput(name="acme", immediate=True))
+        made = await handlers.handle_delete(
+            OrgDeleteInput(name="acme", immediate=True, reason="the owner asked")
+        )
+        assert (made.state, made.version) == ("deleting", 3) and made.deleting_at
+        again = await handlers.handle_delete(OrgDeleteInput(name="acme"))
+        assert (again.state, again.version) == ("deleting", 3)
+        with pytest.raises(PreconditionFailedError):
+            await handlers.handle_update(OrgUpdateInput(name="acme", version=3, state="active"))
+        with pytest.raises(OrgNameRetiredError):
+            await _create("acme")
+    await org_directory_sync.sync(FIRST)
+    assert await pg.fetchval("SELECT state FROM loom.orgs WHERE org = 'acme'") == "deleting"
+    with pytest.raises(OrgSuspendedError):
+        await tenancy.ensure_held("acme", None)
+    assert await org_registry.work_refused() == ["acme"]
+
+    # The job's Postgres step, in batches of 100: acme's rows go, other's stay; the
+    # revision's owed audit row moves to the outbox.
+    for org, n in (("acme", 150), ("other", 3)):
+        await _seed(org, counters=n)
+    monkeypatch.setattr(settings, "org_delete_batch_rows", 100)
+    assert await org_deletions.open_deletions() == (["acme"], [], [])
+    record = await org_deletions.start("acme", 0.0)
+    assert record.step == org_deletions.WAIT
+    record.step = org_deletions.PG_BATCHES
+    await org_delete._pg_batches(org_delete._Pass([record], 60, await org_deletions.clock()))
+    assert (record.step, record.cursor) == (org_deletions.ERASE, None)
+    assert record.quiet_at is not None
+    assert await org_scope.pg_counts("acme") == {"pg:loom.audit_outbox": 1}
+    # A parked row no longer holds the erase step; the count still names it.
+    assert await org_scope.outbox_pending("acme") == 1
+    await pg.execute("UPDATE loom.audit_outbox SET due_at = 'infinity' WHERE org = 'acme'")
+    assert await org_scope.outbox_pending("acme") == 0
+    assert await org_scope.pg_counts("acme") == {"pg:loom.audit_outbox": 1}
+    other = await org_scope.pg_counts("other")
+    assert other["pg:loom.memory_usage_counters"] == 3 and "pg:loom.audit_outbox" not in other
+    assert other["pg:loom.org_usage_counts"] == 16
+    saved = await pg.fetchrow("SELECT step, cursor FROM loom.org_deletions WHERE org = 'acme'")
+    assert (saved["step"], saved["cursor"]) == (org_deletions.ERASE, None)
+
+    # The close: the router moves acme to deleted, frees its slot and keeps its name.
+    emitted: list[str] = []
+
+    async def _emit(action: str, **_: Any) -> None:
+        emitted.append(action)
+
+    monkeypatch.setattr(org_delete.audit, "emit", _emit)
+    placed = await first_cell.fetchval(
+        "SELECT placed FROM loom_router.cells WHERE cell = $1", FIRST
+    )
+    record.step, record.quiet_at = org_deletions.CLOSE, None  # the count found none
+    await org_delete._close(org_delete._Pass([record], 60, await org_deletions.clock()))
+    assert record.step == org_deletions.DONE and emitted == ["org.deleted"]
+    row = await first_cell.fetchrow(
+        "SELECT state, display_name, request_hash, deleted_at FROM loom_router.org_directory "
+        "WHERE org = 'acme'"
+    )
+    assert (row["state"], row["display_name"], row["request_hash"]) == ("deleted", "", None)
+    assert row["deleted_at"] is not None
+    assert (
+        await first_cell.fetchval("SELECT placed FROM loom_router.cells WHERE cell = $1", FIRST)
+        == placed - 1
+    )
+    # A second post answers the row as it is and frees nothing more.
+    record.step = org_deletions.CLOSE
+    await org_delete._close(org_delete._Pass([record], 60, await org_deletions.clock()))
+    assert (
+        await first_cell.fetchval("SELECT placed FROM loom_router.cells WHERE cell = $1", FIRST)
+        == placed - 1
+    )
+    await org_directory_sync.sync(FIRST)
+    with pytest.raises(OrgNotFoundError):
+        await tenancy.ensure_held("acme", None)
+    with pytest.raises(OrgNameRetiredError):
+        await _create("acme")
+    audit = await first_cell.fetch(
+        "SELECT action, detail FROM loom_router.audit WHERE action LIKE 'org_delete%' ORDER BY id"
+    )
+    assert [a["action"] for a in audit] == ["org_delete", "org_deleted"]
+    assert json.loads(audit[0]["detail"]) == {
+        "org": "acme",
+        "immediate": True,
+        "reason": "the owner asked",
+    }
+
+
+async def test_the_job_publishes_the_orgs_outbox_and_erases_it_from_both_stores(
+    first_cell: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One deletion driven by org_delete.run() on this cell's Postgres and on ClickHouse
+    (LOOM_CH_HOST), with no stop wait and no insert bound: the batches move the revision's
+    owed audit row to the outbox, the job publishes it to `loom.audit_log` for the org,
+    erases the org's ClickHouse rows, counts none and closes."""
+    from server.core.ch import get_client, sequential_reads
+    from server.erasure.app import org_delete
+    from server.erasure.store import org_scope
+    from server.identity.api.models_org import OrgDeleteInput
+    from server.memory.store.pg_memory import encode_audit
+    from server.observability.audit import audit_row
+    from tests.integration._resources import unique_org
+
+    ch = get_client()
+    await ch.connect()
+    org = unique_org("gone")
+    try:
+        await org_directory_sync.sync(FIRST)
+        await _create(org)
+        await pg.execute(
+            "INSERT INTO loom.org_registry_state (id, required_at) VALUES (true, now())"
+        )
+        with acting_as(principal(Role.PLATFORM_ADMIN, org="ops")):
+            await handlers.handle_update(OrgUpdateInput(name=org, version=1, state="suspended"))
+            await handlers.handle_delete(OrgDeleteInput(name=org, immediate=True, reason="x"))
+        await org_directory_sync.sync(FIRST)
+        owed = audit_row("memory.revision", org, "ns", "a", {"memory_key": "k"})
+        await _seed(org, counters=3, audit=encode_audit(owed))
+        await ch.insert("loom.namespace_visits", [{"org": org, "namespace": "ns", "subject": "s"}])
+
+        async def _no_deadline() -> float:
+            return 0.0
+
+        monkeypatch.setattr(settings, "storage_authority", "postgres")
+        monkeypatch.setattr(org_delete, "stop_bound_s", _no_deadline)
+        monkeypatch.setattr(pg, "insert_bound_s", lambda: 0.0)
+        monkeypatch.setattr(settings, "ch_timeout_write_s", 0)
+        monkeypatch.setattr(settings, "jwt_revocation_max_stale_seconds", 0)
+        steps = []
+        for _ in range(6):
+            await org_delete.run(300)
+            steps.append(
+                await pg.fetchval("SELECT step FROM loom.org_deletions WHERE org = $1", org)
+            )
+            if steps[-1] == "done":
+                break
+        assert steps[-1] == "done", steps
+        assert await org_scope.pg_counts(org) == {}
+        with sequential_reads():
+            published = await ch.query_all(
+                "SELECT org, event_type FROM loom.audit_log WHERE row_hash = {h:String}",
+                params={"h": owed["row_hash"]},
+            )
+            visits = await ch.query_all(
+                "SELECT count() AS n FROM loom.namespace_visits WHERE org = {org:String}",
+                params={"org": org},
+            )
+        assert [(r["org"], r["event_type"]) for r in published] == [(org, "memory.revision")]
+        assert visits[0]["n"] == 0
+        assert await pg.fetchval("SELECT state FROM loom.orgs WHERE org = $1", org) == "deleting"
+        await org_directory_sync.sync(FIRST)
+        assert await pg.fetchval("SELECT state FROM loom.orgs WHERE org = $1", org) == "deleted"
+    finally:
+        await ch.disconnect()
+
+
+async def test_the_deletion_of_an_org_made_active_again_is_cancelled(first_cell: Any) -> None:
+    """A deleting org a build before this one made active again after a rollback: its open
+    record is listed to cancel, and a later deletion starts a new record."""
+    from server.erasure.store import org_deletions
+    from server.identity.api.models_org import OrgDeleteInput
+
+    await org_directory_sync.sync(FIRST)
+    await _create("acme")
+    await pg.execute("INSERT INTO loom.org_registry_state (id, required_at) VALUES (true, now())")
+    with acting_as(principal(Role.PLATFORM_ADMIN, org="ops")):
+        await handlers.handle_update(OrgUpdateInput(name="acme", version=1, state="suspended"))
+        await handlers.handle_delete(OrgDeleteInput(name="acme", immediate=True, reason="x"))
+    await org_directory_sync.sync(FIRST)
+    first = await org_deletions.start("acme", 0.0)
+    await pg.execute("UPDATE loom.orgs SET state = 'active' WHERE org = 'acme'")
+    new, open_, reactivated = await org_deletions.open_deletions()
+    assert (new, open_, [r.org for r in reactivated]) == ([], [], ["acme"])
+    first.step, first.completed_at = org_deletions.CANCELLED, await org_deletions.clock()
+    await org_deletions.save(first)
+    assert not await org_deletions.reopen("acme", org_deletions.ERASE)
+    await pg.execute("UPDATE loom.orgs SET state = 'deleting' WHERE org = 'acme'")
+    assert await org_deletions.open_deletions() == (["acme"], [], [])
+    second = await org_deletions.start("acme", 7.0)
+    assert (second.step, second.d_s, second.completed_at) == (org_deletions.WAIT, 7.0, None)
+    assert second.stop_from > first.stop_from
+    # Any other record is kept as it is.
+    assert (await org_deletions.start("acme", 9.0)).d_s == 7.0
+
+
+async def test_a_restore_that_rewound_a_deletion_carries_it_back(first_cell: Any) -> None:
+    from server.erasure.app import org_delete
+    from server.erasure.store import org_deletions
+    from server.identity.api.models_org import OrgDeleteInput
+
+    await org_directory_sync.sync(FIRST)
+    await _create("acme")
+    await pg.execute("INSERT INTO loom.org_registry_state (id, required_at) VALUES (true, now())")
+    with acting_as(principal(Role.PLATFORM_ADMIN, org="ops")):
+        await handlers.handle_update(OrgUpdateInput(name="acme", version=1, state="suspended"))
+        await handlers.handle_delete(OrgDeleteInput(name="acme", immediate=True, reason="x"))
+    record = await org_deletions.start("acme", 0.0)
+    record.step = org_deletions.CLOSE
+    await org_delete._close(org_delete._Pass([record], 60, await org_deletions.clock()))
+    await org_directory_sync.sync(FIRST)
+    assert await pg.fetchval("SELECT state FROM loom.orgs WHERE org = 'acme'") == "deleted"
+    placed = await first_cell.fetchval(
+        "SELECT placed FROM loom_router.cells WHERE cell = $1", FIRST
+    )
+    # The restore: the directory's row is back at version 2, suspended, with the slot it
+    # held, and every generation turns.
+    await first_cell.execute(
+        "UPDATE loom_router.org_directory SET state = 'suspended', display_name = 'acme', "
+        "deleting_at = NULL, deleted_at = NULL, version = 2"
+    )
+    await first_cell.execute(
+        "UPDATE loom_router.cells SET placed = placed + 1, mutation_generation = gen_random_uuid()"
+    )
+    await org_directory_sync.sync(FIRST)  # reload: the cell's deleted version 4 is carried
+    row = await first_cell.fetchrow(
+        "SELECT state, display_name, version, deleting_at, deleted_at, suspended_at "
+        "FROM loom_router.org_directory"
+    )
+    assert (row["state"], row["display_name"], row["version"]) == ("deleted", "", 5)
+    assert row["deleting_at"] and row["deleted_at"] and row["suspended_at"]
+    assert (
+        await first_cell.fetchval("SELECT placed FROM loom_router.cells WHERE cell = $1", FIRST)
+        == placed
+    )
+    # A second carry finds nothing newer, and a deleted row takes no other state.
+    await org_directory_sync.sync(FIRST)
+    assert (
+        await first_cell.fetchval("SELECT placed FROM loom_router.cells WHERE cell = $1", FIRST)
+        == placed
+    )

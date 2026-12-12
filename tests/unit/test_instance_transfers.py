@@ -82,6 +82,7 @@ class _Store:
         self.held: set[str] = set()  # the leases another process holds
         self.pruned: dict[str, int] = {}  # each transfer's last older-version delete bound
         self.mapped: set[str] = set()  # transfers with an older version holding a map
+        self.retired: set[str] = set()  # the orgs deleted here
 
     async def write(self, row: dict[str, Any]) -> None:
         assert set(row) == set(store.COLUMNS)
@@ -190,6 +191,12 @@ def ledger(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[_Store]:
     ):
         monkeypatch.setattr(store, name, getattr(fake, name))
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    from server.erasure.store import org_deletions
+
+    async def retired_orgs(orgs: list[str]) -> list[str]:
+        return [o for o in orgs if o in fake.retired]
+
+    monkeypatch.setattr(org_deletions, "retired_orgs", retired_orgs)
 
     class _Lease:
         def __init__(self, name: str) -> None:
@@ -479,6 +486,17 @@ async def test_an_upload_is_checked_and_named_by_its_manifests_orgs(
     unnamed = await _upload(data, 700, sha256=False)
     await _pass()
     assert ledger.rows[unnamed]["sha256"] == ready.sha256 == hashlib.sha256(data).hexdigest()
+
+
+async def test_an_upload_naming_a_deleted_org_fails_and_keeps_nothing(
+    ledger: _Store, tmp_path: Path
+) -> None:
+    ledger.retired = {"b"}
+    tid = await _upload(_tar(tmp_path, ["a", "b"]), 4096)
+    await _pass()
+    row = ledger.rows[tid]
+    assert (row["status"], ledger.parts, ledger.orgs) == ("failed", {}, set())
+    assert "orgs it names were deleted here (b)" in row["error"]
 
 
 async def test_an_upload_whose_bytes_are_not_its_sha256_fails_and_keeps_nothing(

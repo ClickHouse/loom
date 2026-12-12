@@ -1530,6 +1530,7 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ("org.get", true, false, &[], &[]),
     ("org.list", true, false, &[], &[]),
     ("org.update", true, false, &[], &[]),
+    ("org.delete", true, false, &[], &[]),
     ("org.set_model_calls", true, false, &["org"], &[]),
     ("org.model_calls", true, false, &["org"], &[]),
     ("org.set_retention", true, false, &["org"], &[]),
@@ -66090,6 +66091,10 @@ pub struct OrgClaimed {
     pub claimed_at: Option<String>,
     #[serde(default = "default_org_claimed_suspended_at")]
     pub suspended_at: Option<String>,
+    #[serde(default = "default_org_claimed_deleting_at")]
+    pub deleting_at: Option<String>,
+    #[serde(default = "default_org_claimed_deleted_at")]
+    pub deleted_at: Option<String>,
     pub owner_claim: String,
     pub claim_url: String,
 }
@@ -66144,6 +66149,52 @@ pub struct Org {
     pub claimed_at: Option<String>,
     #[serde(default = "default_org_suspended_at")]
     pub suspended_at: Option<String>,
+    #[serde(default = "default_org_deleting_at")]
+    pub deleting_at: Option<String>,
+    #[serde(default = "default_org_deleted_at")]
+    pub deleted_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgDeleteInput {
+    pub name: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub immediate: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub reason: Option<String>,
+}
+impl OrgDeleteInput {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            immediate: None,
+            reason: None,
+        }
+    }
+    pub fn immediate(mut self, immediate: bool) -> Self {
+        self.immediate = Some(immediate);
+        self
+    }
+    pub fn reason(mut self, reason: impl Into<String>) -> Self {
+        self.reason = Some(reason.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<Org>, crate::CallFailure> {
+        client.call("org.delete", &self, options).await
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -66183,6 +66234,10 @@ pub struct OrgListOutputOrg {
     pub claimed_at: Option<String>,
     #[serde(default = "default_org_list_output_org_suspended_at")]
     pub suspended_at: Option<String>,
+    #[serde(default = "default_org_list_output_org_deleting_at")]
+    pub deleting_at: Option<String>,
+    #[serde(default = "default_org_list_output_org_deleted_at")]
+    pub deleted_at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -89925,10 +89980,28 @@ fn default_projection_failure_retry_output_abandoned() -> Integer {
 fn default_org_claimed_suspended_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_org_claimed_deleting_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_claimed_deleted_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_org_suspended_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_org_deleting_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_deleted_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_org_list_output_org_suspended_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_list_output_org_deleting_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_list_output_org_deleted_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_org_model_calls_output_reason() -> String {

@@ -382,6 +382,7 @@ module ClickHouse
         "ops.projection_failures.resolve" => OpSpec.new("ops.projection_failures.resolve", "ops", "projection_failures_resolve", true, false, "org_admin", "experimental", %w[org failure_ids].freeze, %w[org failure_ids].freeze),
         "ops.projection_failures.retry" => OpSpec.new("ops.projection_failures.retry", "ops", "projection_failures_retry", true, false, "org_admin", "experimental", %w[org namespace projection limit].freeze, %w[org].freeze),
         "org.create" => OpSpec.new("org.create", "org", "create", true, false, "platform_admin", "experimental", %w[name display_name].freeze, %w[name].freeze),
+        "org.delete" => OpSpec.new("org.delete", "org", "delete", true, false, "platform_admin", "experimental", %w[name immediate reason].freeze, %w[name].freeze),
         "org.get" => OpSpec.new("org.get", "org", "get", true, false, "platform_admin", "experimental", %w[name].freeze, %w[name].freeze),
         "org.list" => OpSpec.new("org.list", "org", "list", true, false, "platform_admin", "experimental", %w[cursor limit state cell origin unclaimed_before].freeze, [].freeze),
         "org.model_calls" => OpSpec.new("org.model_calls", "org", "model_calls", true, false, "org_admin", "experimental", %w[org].freeze, %w[org].freeze),
@@ -3058,6 +3059,12 @@ module ClickHouse
         # Required: name.
         def create(body = nil, request_options: nil, **fields)
           call_op("org.create", body, fields, request_options)
+        end
+
+        # `org.delete` (platform_admin, writes, Idempotency-Key, experimental).
+        # Required: name.
+        def delete(body = nil, request_options: nil, **fields)
+          call_op("org.delete", body, fields, request_options)
         end
 
         # `org.get` (platform_admin, writes, Idempotency-Key, experimental).

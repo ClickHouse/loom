@@ -40,7 +40,7 @@ from server.erasure.store import steps_pg as pg_steps
 from server.erasure.store import steps_principals as principal_steps
 from server.erasure.store.mutations import current_saga, namespaces_of, purge_scope, recorded
 from server.knowledge.app import mirrors as knowledge_mirrors
-from server.knowledge.app.mcp_worker_credentials import revoke_for_namespaces
+from server.knowledge.app.mcp_worker_credentials import REVOKE_WAIT_S, revoke_for_namespaces
 from server.knowledge.app.sources import retire_sources_of
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.memory.app import run_feedback
@@ -119,7 +119,6 @@ async def _step_purge_code_index_by_ns(org: str, namespace: _NS) -> int:
 # than the link worker's pass deadline (a test holds it so)
 _LINK_PASS_WAIT_S = DEADLINE_CAP_SECONDS
 _SOURCE_RETIRE_WAIT_S = 30.0  # not a setting: well inside a request and the recovery pass
-_WORKER_REVOKE_WAIT_S = 30.0  # not a setting: well inside a request and the recovery pass
 
 
 async def census_spellings(org: str, scope_type: str, scope_value: object) -> list[str]:
@@ -288,7 +287,7 @@ async def _step_revoke_worker_credentials_by_ns(org: str, namespace: _NS) -> int
 
     if not pg.enabled():
         return 0
-    return await revoke_for_namespaces(org, namespaces_of(namespace), wait_s=_WORKER_REVOKE_WAIT_S)
+    return await revoke_for_namespaces(org, namespaces_of(namespace), wait_s=REVOKE_WAIT_S)
 
 
 async def _mirrors_of(

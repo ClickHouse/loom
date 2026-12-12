@@ -1261,35 +1261,41 @@ follows that ownership:
   each was registered, each namespace's under its source lease and Postgres source lock,
   so a frame whose handoff follows the delete finds no source ([owner
   erasure](document-sources.md#erasure-and-audit)).
+- An org's deletion removes every row of the org, after each account's worker has
+  deleted the account's token (`mcp_worker_credentials.revoke_for_org`); while one is
+  unconfirmed the org waits at that step ([deleting an org](cells.md#deleting-an-org)).
 - A user erasure removes none: an end user's id that equals some subject is another
   principal.
 
-An account row is the only record of where a person's upstream token is, so both
-erasures ask the worker to delete the token before they delete the row
+An account row is the only record of where a person's upstream token is, so these erasures
+ask the worker to delete the token before they delete the row
 (`mcp_worker_credentials.revoke_accounts`). The accounts are read 200 at a time in
-connection order, a namespace erasure's by organization and namespace and an owner's by
-organization and subject under the owner's cutoff, so an account written at or after the
-cutoff is neither asked about nor deleted. An account its owner disconnects while an
-owner's pass is between the worker's answer and the delete is written after the cutoff
-and kept: it is inactive and its token is deleted, which is what the disconnect leaves,
-so a read through it answers the owner `reconnect` and the owner connects again. Each
-account is asked about in turn with the `authorize_revoke` grant a disconnect sends. A
-row whose worker answered `deleted` or `kept` is deleted at once, under its namespace's
-document lock, so a retry asks only about the accounts not yet confirmed and an erasure
-of any size completes over retries. While an account is unconfirmed the erasure fails
-with the retryable error `worker-credential cleanup is incomplete; retry` and keeps
+connection order, a namespace erasure's by organization and namespace, an org's deletion's
+by organization, and an owner's by organization and subject under the owner's cutoff, so an
+account written at or after the cutoff is neither asked about nor deleted. An account its
+owner disconnects while an owner's pass is between the worker's answer and the delete is
+written after the cutoff and kept: it is inactive and its token is deleted, which is what
+the disconnect leaves, so a read through it answers the owner `reconnect` and the owner
+connects again. Each account is asked about in turn with the `authorize_revoke` grant a
+disconnect sends. A row whose worker answered `deleted` or `kept` is deleted at once, under
+its namespace's document lock, so a retry asks only about the accounts not yet confirmed and
+an erasure of any size completes over retries. While an account is unconfirmed the erasure
+fails with the retryable error `worker-credential cleanup is incomplete; retry` and keeps
 every row that still names a token: an owner's deletion stops before the owner's other
-worker rows, sources and copies, and a namespace erasure records the step as failed
-without a checkpoint, so the recovery worker runs it again. The namespace step stops
-asking after 30 seconds, and the owner pass one second before the owner erasure's window
-(`knowledge_connected_stop_timeout_s`) ends, or halfway through a window shorter than
-two seconds. A namespace pass that deleted rows and left more does not count against the
-erasure's attempts (`CleanupProgressed`), so a namespace that needs more passes than the
-attempts budget still ends; a pass that deleted none counts, so a worker that never
+worker rows, sources and copies, and a namespace erasure records the step as failed without
+a checkpoint, so the recovery worker runs it again. The namespace step stops asking after 30
+seconds (`mcp_worker_credentials.REVOKE_WAIT_S`), and the owner pass one second before the
+owner erasure's window (`knowledge_connected_stop_timeout_s`) ends, or halfway through a
+window shorter than two seconds. An `org_delete` pass gives each org whose accounts it still
+has to ask about an even share of the time left, and at least the namespace step's 30
+seconds, so a lone org can take the whole pass and one org's slow worker leaves the other
+orgs their share. An org the pass reaches with less than 30 seconds left waits for the next
+pass and counts no round. A namespace pass that deleted rows and left more does not count
+against the erasure's attempts (`CleanupProgressed`), so a namespace that needs more passes
+than the attempts budget still ends; a pass that deleted none counts, so a worker that never
 confirms ends the erasure abandoned. A process whose routes file is configured and not
-loaded fails the same way and asks nobody. The step runs only under the Postgres
-authority, and a restore replay never runs it: a worker's secret mount is not a restored
-store.
+loaded fails the same way and asks nobody. The step runs only under the Postgres authority,
+and a restore replay never runs it: a worker's secret mount is not a restored store.
 
 Three kinds of account are skipped, and the delete that follows removes their rows: an
 account on a profile no person authorizes, whose record is the operator's; an account

@@ -8498,7 +8498,10 @@ async def test_the_delivery_worker_sends_the_refused_list_and_takes_nothing_gate
         sent.append(list(refused))
         return []
 
-    async def _claim_outbox(limit: int, *, refused: list[str]) -> tuple[list[object], int, float]:
+    async def _claim_outbox(
+        limit: int, *, refused: list[str], org: str | None = None
+    ) -> tuple[list[object], int, float]:
+        assert org is None
         sent.append(list(refused))
         return [], 0, 0.0
 

@@ -6500,6 +6500,25 @@
           "type": "integer",
           "description": "Live memories one org may hold; 0 = no limit. A per-org limit set through /v1/admin/tenant_quota.set replaces it. Org sign-up needs this and the next one set."
         },
+        "org_delete_batch_rows": {
+          "default": 10000,
+          "maximum": 10000,
+          "minimum": 100,
+          "type": "integer",
+          "description": "Rows one Postgres transaction of the org_delete job deletes, 100 to 10,000."
+        },
+        "org_delete_grace_days": {
+          "default": 30,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Days after an org's suspension before org.delete may delete it; `immediate` with a reason deletes it sooner. 0 = no grace."
+        },
+        "org_delete_interval_seconds": {
+          "default": 3600,
+          "minimum": 600,
+          "type": "integer",
+          "description": "Seconds between passes of the org_delete job, which erases the rows of orgs being deleted; at least 600."
+        },
         "org_host_suffix": {
           "default": "",
           "type": "string",

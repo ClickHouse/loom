@@ -313,7 +313,9 @@ against (a code op's default is the deployment's code namespace), so the row is 
 tenant's: its SLIs, the cost rollup, `subject_last_seen` and the history policy's counts
 all see it there. A call that names no org and is refused before the gate is recorded
 under the token's org (`-` for an org-wide token or with auth off), so `cost.summary`,
-the connected-agents view and `subject_last_seen` count it in that org too.
+the connected-agents view and `subject_last_seen` count it in that org too. A refused call
+in a deleting or deleted org names no org, so its deletion finds no row of it ([deleting an
+org](../../architecture/cells.md#deleting-an-org)).
 
 What counts against the server:
 
@@ -499,6 +501,16 @@ them.
 | `loom.auth.trusts`             | gauge   | active trusts with an agent claim                                                                                                                                               |
 | `loom.auth.trusts_at_cap`      | gauge   | active trusts that have made their `--max-agents`: every new agent of one is refused                                                                                            |
 | `loom.auth.trusts_surging`     | gauge   | active trusts that made `LOOM_OTEL_TRUST_SURGE_AGENTS` (50) or more agents in the last `LOOM_OTEL_TRUST_SURGE_WINDOW_S` (600 s): a leaked issuer key or a runaway control plane |
+
+### Org deletion
+
+The `org_delete` worker sets both gauges at the end of each pass
+([deleting an org](../../architecture/cells.md#deleting-an-org)), with no attributes.
+
+| Metric                         | Type  | Meaning                                                                                                                    |
+| ------------------------------ | ----- | -------------------------------------------------------------------------------------------------------------------------- |
+| `loom.org_delete.waiting_orgs` | gauge | orgs due for the ClickHouse delete past the 1,000 one pass names, left for the next pass                                   |
+| `loom.org_delete.stuck`        | gauge | deletions whose count still found rows after three rounds; each is named in a log line, and `loom org erase` runs it again |
 
 ### Session protection
 

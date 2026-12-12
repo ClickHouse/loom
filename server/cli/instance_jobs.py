@@ -372,6 +372,7 @@ async def _upload(row: dict[str, Any], tmp: Path) -> dict[str, Any]:
         )
     bundle, sha256 = await _fetch(row, tmp)
     orgs = sorted(set(bundle.manifest["orgs"]))  # the manifest's shape is checked on open
+    await _refuse_retired(orgs)
     await _hold_for_rollout()
     # Its orgs are known only now, so no queue waited for their erasures: one that has not
     # completed, however old, may yet find the bundle by the org index and end it unrun.
@@ -394,6 +395,19 @@ async def _upload(row: dict[str, Any], tmp: Path) -> dict[str, Any]:
         "sha256": sha256,
         "result": _summary(bundle.manifest),
     }
+
+
+async def _refuse_retired(orgs: list[str]) -> None:
+    """Refuse a bundle or a map naming an org deleted here, or being deleted, whatever it
+    is mapped to: no import brings a deleted org's rows back. The erasure checks read
+    erasure requests, which an org's deletion writes none of."""
+    from server.erasure.store.org_deletions import retired_orgs
+
+    if retired := await retired_orgs(sorted(set(orgs))):
+        raise TransferRefused(
+            f"orgs it names were deleted here ({', '.join(retired[:10])}): their rows are "
+            "not imported again"
+        )
 
 
 async def _erased(erased: list[str], bundle_id: str) -> dict[str, Any]:
@@ -432,6 +446,7 @@ async def _import(row: dict[str, Any], tmp: Path, rules: Any, named: list[str]) 
         state = "gone" if source is None else status_of(source)
         raise TransferRefused(f"bundle {row['bundle_id']} is {state}, not a stored bundle")
     await refuse_erased(source)
+    await _refuse_retired([*named, *(source.get("orgs") or [])])
     bundle, _ = await _fetch(source, tmp)
     ch = get_client()
     # As the CLI runs it: every read sees the target's latest writes, and the blacklist

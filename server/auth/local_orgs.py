@@ -3,8 +3,9 @@ authority (`org_admins.local`; docs/architecture/cells.md, "With no router"). It
 the router's directory holds for a cell, in ClickHouse's `loom.org_directory`, and answers
 its rows as the router does, with no cell: the orgs org.create or a verified sign-up made,
 each with its owner claim and its state. An org with no row serves as the claim its tokens
-carry, as before; one a platform admin suspended is refused by every process's gate and
-worker pass (`org_registry.gates_locally`).
+carry, as before; one a platform admin suspended or deleted is refused by every process's
+gate and worker pass (`org_registry.gates_locally`). A deleted org's row stays, as its
+tombstone, so its name is never used again.
 
 A platform admin's org.create of an org already in use (it holds a tenant row, or the
 configuration names it) registers it, so the org gets an owner claim; a sign-up refuses such
@@ -26,7 +27,10 @@ from server.core.datetimes import as_aware_utc
 from server.core.errors import (
     BackendUnavailableError,
     NotFoundError,
+    OrgDeleteGraceError,
     OrgExistsError,
+    OrgNameRetiredError,
+    OrgNotSuspendedError,
     OverloadedError,
     OwnerClaimSpentError,
     PreconditionFailedError,
@@ -40,6 +44,10 @@ TABLE = "loom.org_directory"
 # suspended org nor keeps the state when it rewrites a row. Tied to the file by
 # tests/unit/test_org_suspension.py.
 STATE_MIGRATION = 197
+# The ClickHouse migration that adds the deletion's columns and the org_delete job's record:
+# a build before it would rewrite a deleting org's row with no deletion time. Tied to the
+# file by tests/unit/test_org_deletion.py.
+DELETE_MIGRATION = 203
 _LIST_MAX = 500  # not a setting: rows per org.list page, as the router's
 
 # Every column: each write inserts the whole row (`_write`).
@@ -57,6 +65,8 @@ COLUMNS = (
     "version",
     "state",
     "suspended_at",
+    "deleting_at",
+    "deleted_at",
 )
 _SELECTED = ", ".join(COLUMNS)
 _ROW = f"SELECT {_SELECTED} FROM {TABLE} FINAL WHERE org = {{org:String}}"
@@ -98,6 +108,8 @@ def answer(row: dict[str, Any]) -> dict[str, Any]:
         "owner_claim_expires_at": _iso(row["owner_claim_expires_at"]),
         "claimed_at": _iso(row["claimed_at"]),
         "suspended_at": _iso(row["suspended_at"]),
+        "deleting_at": _iso(row["deleting_at"]),
+        "deleted_at": _iso(row["deleted_at"]),
         "request_hash": row["request_hash"] or None,
         "owner_claim_sha256": row["owner_claim_sha256"] or None,
     }
@@ -187,6 +199,8 @@ async def create(
         raise ValidationError(reason)
     async with _changing(name) as row:
         if row is not None:
+            if row["state"] in org_names.RETIRED:
+                raise OrgNameRetiredError(name)
             if row["request_hash"] == digest:
                 return answer(row)
             raise OrgExistsError(f"org {name!r} exists: another request created it", name)
@@ -207,6 +221,8 @@ async def create(
             "version": 1,
             "state": "active",
             "suspended_at": None,
+            "deleting_at": None,
+            "deleted_at": None,
         }
         return await _write(new, actor, "create", origin=origin)
 
@@ -242,6 +258,11 @@ async def update(
                 f"org {name!r} is at version {row['version']}, not {version}: read it again",
                 reason="version",
             )
+        if row["state"] in org_names.RETIRED:
+            raise PreconditionFailedError(
+                f"org {name!r} is {row['state']}: only an active or suspended org changes",
+                reason="state",
+            )
         now = _now()
         new = {**row, "version": version + 1, "updated_at": now}
         if display_name is not None:
@@ -266,6 +287,81 @@ async def update(
         written = await _write(new, actor, "update", **detail, state=state)
         org_registry.note_local_change()
         return written
+
+
+async def delete(
+    name: str, actor: str, *, grace_s: int, immediate: bool, reason: str
+) -> dict[str, Any]:
+    """Move org `name` from `suspended` to `deleting`, as the router's directory does
+    (`server.router.orgs.delete`): an org already deleting or deleted answers its row, any
+    other state 409 `ORG_NOT_SUSPENDED`, and one suspended less than `grace_s` ago 409
+    `ORG_DELETE_GRACE` unless `immediate`. It waits (503) while a live replica runs a build
+    before DELETE_MIGRATION. The org_delete job erases its rows and moves it to
+    `deleted`."""
+    if not instances.every_live_replica_at(DELETE_MIGRATION):
+        raise BackendUnavailableError(
+            "a live replica runs a build that does not know an org's deletion: delete the "
+            "org once the rollout ends",
+            operation="org_directory",
+            retry_after_s=30,
+        )
+    async with _changing(name) as row:
+        if row is None:
+            raise NotFoundError(f"the org directory has no org {name!r}")
+        if row["state"] in org_names.RETIRED:
+            return answer(row)
+        if row["state"] != "suspended":
+            raise OrgNotSuspendedError(
+                f"org {name!r} is {row['state']}: suspend it with org.update before deleting it",
+                name,
+            )
+        now = _now()
+        deletable_at = (row["suspended_at"] or now) + timedelta(seconds=grace_s)
+        if deletable_at > now and not immediate:
+            raise OrgDeleteGraceError(
+                f"org {name!r} was suspended less than its grace ago: delete it after "
+                f"{_iso(deletable_at)}, or now with immediate and a reason",
+                name,
+                _iso(deletable_at) or "",
+            )
+        new = {
+            **row,
+            "state": org_names.DELETING,
+            "deleting_at": now,
+            "version": row["version"] + 1,
+            "updated_at": now,
+        }
+        written = await _write(new, actor, "delete", immediate=immediate, reason=reason)
+        org_registry.note_local_change()
+        return written
+
+
+async def mark_deleted(name: str) -> dict[str, Any]:
+    """The org_delete job's close of org `name`, whose rows it erased: a `deleting` row
+    becomes `deleted`, with no display name, request hash or owner claim. The row stays as
+    the org's tombstone. A row already deleted answers as it is."""
+    async with _changing(name) as row:
+        if row is None:
+            raise NotFoundError(f"the org directory has no org {name!r}")
+        if row["state"] == org_names.DELETED:
+            return answer(row)
+        if row["state"] != org_names.DELETING:
+            raise PreconditionFailedError(f"org {name!r} is {row['state']}, not deleting")
+        now = _now()
+        new = {
+            **row,
+            "state": org_names.DELETED,
+            "deleted_at": now,
+            "display_name": "",
+            "request_hash": "",
+            "owner_claim_sha256": "",
+            "owner_claim_expires_at": None,
+            "version": row["version"] + 1,
+            "updated_at": now,
+        }
+        # The job writes the deletion's one audit row itself.
+        await get_client().insert(TABLE, [{c: new[c] for c in COLUMNS}])
+        return answer(new)
 
 
 async def claimed(name: str, claim_version: int, claim_hash: bytes) -> dict[str, Any]:

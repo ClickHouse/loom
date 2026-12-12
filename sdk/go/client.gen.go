@@ -3281,6 +3281,12 @@ type OrgCreateInput = wire.OrgCreateInput
 // OrgCreateOutput is the response from org.create.
 type OrgCreateOutput = wire.OrgCreateOutput
 
+// OrgDeleteInput is the request to org.delete.
+type OrgDeleteInput = wire.OrgDeleteInput
+
+// OrgDeleteOutput is the response from org.delete.
+type OrgDeleteOutput = wire.OrgDeleteOutput
+
 // OrgGetInput is the request to org.get.
 type OrgGetInput = wire.OrgGetInput
 
@@ -9896,6 +9902,14 @@ func (s OrgService) Create(ctx context.Context, name string, opts ...Option[OrgC
 	return callOperation[OrgCreateOutput](s.client, ctx, "org.create", in)
 }
 
+// Delete calls org.delete.
+// Use WithInput to supply additional request fields.
+func (s OrgService) Delete(ctx context.Context, name string, opts ...Option[OrgDeleteInput]) (*OrgDeleteOutput, error) {
+	in := applyOptions(opts)
+	in.Name = name
+	return callOperation[OrgDeleteOutput](s.client, ctx, "org.delete", in)
+}
+
 // Get calls org.get.
 // Use WithInput to supply additional request fields.
 func (s OrgService) Get(ctx context.Context, name string, opts ...Option[OrgGetInput]) (*OrgGetOutput, error) {
@@ -11739,6 +11753,7 @@ var operationPolicies = map[string]operationPolicy{
 	"ops.projection_failures.resolve":        {idempotent: true, readOnly: false},
 	"ops.projection_failures.retry":          {idempotent: true, readOnly: false},
 	"org.create":                             {idempotent: true, readOnly: false},
+	"org.delete":                             {idempotent: true, readOnly: false},
 	"org.get":                                {idempotent: true, readOnly: false},
 	"org.list":                               {idempotent: true, readOnly: false},
 	"org.model_calls":                        {idempotent: true, readOnly: false},

@@ -1716,7 +1716,7 @@ async def oldest_owed_audit_ts() -> datetime | None:
 
 
 async def claim_outbox(
-    limit: int, *, refused: Sequence[str]
+    limit: int, *, refused: Sequence[str], org: str | None = None
 ) -> tuple[list[dict[str, Any]], int, float]:
     """Take up to `limit` audit rows of the outbox past their `due_at`, of the namespace
     whose unclaimed row is due first, leaving out the `refused` orgs and deleted ones
@@ -1725,13 +1725,16 @@ async def claim_outbox(
     (below), and the monotonic time their read and insert must start by, so no later
     claimer finds them unpublished. A row refused LOOM_PG_DELIVERY_MAX_ATTEMPTS times is
     parked here (`due_at` infinity) instead, once its last claim's bound passed: until
-    then its last send may still land, and the audit verifier waits for it."""
+    then its last send may still land, and the audit verifier waits for it. With `org`,
+    only that org's rows, whatever its state: the org_delete job publishes an org being
+    deleted, which every other pass refuses."""
     started = time.monotonic()
+    which = "audit_outbox.org = $4" if org else org_registry.pg_refused_sql("audit_outbox.org", 4)
     # 0 is no bound on a read: the claim allows it the insert bound.
     read_s = float(settings.ch_timeout_read_s) or pg.insert_bound_s()
     rows = await pg.fetch(
         "WITH first AS (SELECT org, namespace FROM loom.audit_outbox "
-        f"  WHERE due_at <= now() AND {org_registry.pg_refused_sql('audit_outbox.org', 4)} "
+        f"  WHERE due_at <= now() AND {which} "
         "  ORDER BY due_at LIMIT 1 FOR UPDATE SKIP LOCKED), "
         "due AS (SELECT o.org, o.namespace, o.row_hash, o.attempts >= $3 AS parks "
         "  FROM loom.audit_outbox o "
@@ -1744,7 +1747,7 @@ async def claim_outbox(
         limit,
         read_s + pg.insert_bound_s(),
         settings.pg_delivery_max_attempts,
-        list(refused),
+        org if org else list(refused),
     )
     for r in rows:
         if r["parks"]:

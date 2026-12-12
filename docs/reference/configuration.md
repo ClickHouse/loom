@@ -880,6 +880,14 @@ Erasure: saga recovery, reclaim, purge and the external backends it cascades to.
 | `LOOM_ERASURE_EXPORT_CONVERSATION_MAX_BYTES` | `int` | `67108864` | live | Bytes of conversation text after which `erasure.export` stops its `conversations` section, marked `truncated`; a page holds up to this plus the turn that crosses it. |
 | `LOOM_ERASURE_LEDGER_DAYS` | `int` | `89` | live | Days `loom.erasure_ledger` keeps each erasure under the Postgres authority: the oldest backup's age plus the longest an erasure runs (at most 89, as ClickHouse's ledger reads). |
 
+### Org deletion
+
+| Variable | Type | Default | Live | Meaning |
+| --- | --- | --- | --- | --- |
+| `LOOM_ORG_DELETE_GRACE_DAYS` | `int` | `30` | live | Days after an org's suspension before org.delete may delete it; `immediate` with a reason deletes it sooner. 0 = no grace. |
+| `LOOM_ORG_DELETE_INTERVAL_SECONDS` | `int` | `3600` |  | Seconds between passes of the org_delete job, which erases the rows of orgs being deleted; at least 600. |
+| `LOOM_ORG_DELETE_BATCH_ROWS` | `int` | `10000` | live | Rows one Postgres transaction of the org_delete job deletes, 100 to 10,000. |
+
 ### External erasure backends
 
 | Variable | Type | Default | Live | Meaning |

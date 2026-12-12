@@ -170,6 +170,10 @@ def _add_module_parsers(sub: Any) -> None:
 
     register_workers_cli(sub)
 
+    from server.cli.org import register_org_cli
+
+    register_org_cli(sub)
+
 
 def _add_claim_release_parser(sub: Any) -> None:
     """The `claim-release` subcommand."""

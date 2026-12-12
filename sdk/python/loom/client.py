@@ -3495,11 +3495,13 @@ class OrgOps:
         """`org.create`."""
         return cast("_ops.OrgClaimed", await self._agent.call("org.create", body, **options))
 
-    async def get(
-        self, body: _ops.OrgGetBody | None = None, /, **options: Any
-    ) -> _ops.OrgGetOutput:
+    async def delete(self, body: _ops.OrgDeleteBody | None = None, /, **options: Any) -> _ops.Org:
+        """`org.delete`."""
+        return cast("_ops.Org", await self._agent.call("org.delete", body, **options))
+
+    async def get(self, body: _ops.OrgGetBody | None = None, /, **options: Any) -> _ops.Org:
         """`org.get`."""
-        return cast("_ops.OrgGetOutput", await self._agent.call("org.get", body, **options))
+        return cast("_ops.Org", await self._agent.call("org.get", body, **options))
 
     async def list(
         self, body: _ops.OrgListBody | None = None, /, **options: Any

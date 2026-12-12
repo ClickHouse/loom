@@ -401,6 +401,8 @@
  "observe_skip_tools",
  "org_default_max_documents",
  "org_default_max_memories",
+ "org_delete_batch_rows",
+ "org_delete_grace_days",
  "org_owner_claim_ttl_hours",
  "org_registry_required",
  "org_reserved_names",

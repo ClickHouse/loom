@@ -1889,6 +1889,10 @@
               "body",
               "options"
             ],
+            "delete": [
+              "body",
+              "options"
+            ],
             "get": [
               "body",
               "options"

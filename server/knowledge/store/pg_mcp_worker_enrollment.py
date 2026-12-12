@@ -189,6 +189,14 @@ WHERE org = $1 AND namespace = ANY($2::text[])
 ORDER BY connection_id LIMIT $4
 """
 
+# Every account of the org, a page in connection order; the primary key serves it.
+_ACCOUNTS_OF_ORG = """
+SELECT namespace, subject, worker_id, profile_digest, connection_id, generation
+FROM loom.mcp_worker_accounts
+WHERE org = $1 AND ($2::uuid IS NULL OR connection_id > $2)
+ORDER BY connection_id LIMIT $3
+"""
+
 _ACCOUNT_NAMESPACES = """
 SELECT DISTINCT namespace FROM loom.mcp_worker_accounts
 WHERE org = $1 AND connection_id = ANY($2::uuid[]) ORDER BY namespace
@@ -404,6 +412,16 @@ async def accounts_in(
     if pg.unstorable(org) or not names:
         return []
     return _erasable(org, await pg.fetch(_ACCOUNTS_IN, org, names, after, limit))
+
+
+async def accounts_of_org(
+    org: str, *, after: UUID | None, limit: int = ACCOUNT_PAGE
+) -> list[tuple[AccountKey, int]]:
+    """A page of every account of the org, each with its generation, past the connection
+    `after`: an org's deletion."""
+    if pg.unstorable(org):
+        return []
+    return _erasable(org, await pg.fetch(_ACCOUNTS_OF_ORG, org, after, limit))
 
 
 async def delete_accounts(

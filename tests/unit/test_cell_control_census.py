@@ -167,8 +167,13 @@ EXEMPT_WRITERS = {
         ("create", "INSERT INTO", "loom_router.org_directory"): 1,
         ("update", "UPDATE", "loom_router.org_directory"): 4,
         ("claimed", "UPDATE", "loom_router.org_directory"): 1,
+        ("delete", "UPDATE", "loom_router.org_directory"): 1,
+        ("deleted", "UPDATE", "loom_router.org_directory"): 1,
+        ("deleted", "UPDATE", "loom_router.cells"): 1,
         ("reconciled", "UPDATE", "loom_router.cells"): 1,
         ("carry", "INSERT INTO", "loom_router.org_directory"): 1,
+        ("carry", "UPDATE", "loom_router.org_directory"): 1,
+        ("carry", "UPDATE", "loom_router.cells"): 1,
     },
 }
 
@@ -224,6 +229,8 @@ GENERIC_SQL_EXCLUSIONS = {
         ("run_lightweight_delete", "DELETE FROM", "{table}"): 1,
         ("run_keeper_delete", "ALTER TABLE", "{table}"): 1,
     },
+    # One bounded batch of a deleted org's rows in one Postgres table (PG_ORG_BATCHES).
+    "server/erasure/store/org_scope.py": {("_batch_sql", "DELETE FROM", "{batch.table}"): 2},
     "server/erasure/store/reclaim.py": {("apply_deleted_mask", "ALTER TABLE", "{table}"): 1},
     "server/erasure/store/retention_recalc.py": {
         ("check_or_submit_recalculation", "ALTER TABLE", "{table}"): 1
@@ -392,6 +399,9 @@ MIGRATION_WRITERS = {
     # When an org was suspended.
     "schemas/router_migrations/008_org_suspension.sql": {
         ("ALTER TABLE", "loom_router.org_directory"): 1,
+    },
+    "schemas/router_migrations/009_org_deletion.sql": {
+        ("ALTER TABLE", "loom_router.org_directory"): 2,
     },
 }
 

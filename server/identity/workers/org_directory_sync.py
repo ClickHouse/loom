@@ -22,6 +22,7 @@ import logging
 from typing import Any
 
 from server.auth import tenancy
+from server.core import org_names
 from server.core.ch import set_query_tag
 from server.core.errors import NotFoundError, PreconditionFailedError
 from server.identity.store import org_replica
@@ -44,6 +45,13 @@ async def ask(what: str, method: str, path: str, **kw: Any) -> dict[str, Any]:
 
 async def sync(cell: str) -> int:
     """Apply the feed past the stored position; the rows written or carried."""
+    applied, _ = await read_feed(cell)
+    return applied
+
+
+async def read_feed(cell: str) -> tuple[int, bool]:
+    """`sync`'s pass: the rows written or carried, and whether it read the feed to its end
+    (up to FEED_PAGES pages)."""
     stored_generation, seq = await org_replica.sync_state(cell)
     generation = stored_generation
     applied = 0
@@ -73,8 +81,8 @@ async def sync(cell: str) -> int:
             if not answer["reconciled"]:
                 await ask("org reconciled", "POST", "/reconciled", json={"generation": current})
                 log.info("org directory: cell %s reconciled", cell)
-            break
-    return applied
+            return applied, True
+    return applied, False
 
 
 async def _carry(row: dict[str, Any], theirs: dict[str, Any]) -> None:
@@ -83,8 +91,11 @@ async def _carry(row: dict[str, Any], theirs: dict[str, Any]) -> None:
     directory row as new) leaves the directory's row; an unreachable router fails the pass
     before the page is applied. The state goes only to a router that answers
     `suspended_at`: one of the build before suspension refuses it, and holds no state but
-    active."""
-    if "suspended_at" not in theirs:
+    active. A deleting or deleted state goes only to one that answers `deleting_at`, for
+    the same reason."""
+    if "suspended_at" not in theirs or (
+        row.get("state") in org_names.RETIRED and "deleting_at" not in theirs
+    ):
         row = {k: v for k, v in row.items() if k != "state"}
     try:
         await ask("org carry", "POST", "/carry", json=row)

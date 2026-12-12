@@ -162,7 +162,8 @@ signed-up org is held to a limit ([cells](cells.md#self-service-sign-up)).
 
 `loom.org_usage` (ClickHouse migration `177_org_usage.sql`) and `loom.org_usage_counts`
 (Postgres migration `030_org_usage_counts.sql`) hold counts, no content: erasure has nothing
-to remove in them ([storage layout](storage-layout.md)). A build that predates the limits
+to remove in them ([storage layout](storage-layout.md)), and an org's deletion deletes its
+rows in both ([cells](cells.md#deleting-an-org)). A build that predates the limits
 skips the `tenant.quota` overrides and checks nothing. Under the ClickHouse authority the
 next count includes what it wrote; under the Postgres authority its commits change heads
 uncounted, so the recount counts an org only once no process that runs a schema below

@@ -260,6 +260,13 @@ _WORKERS: tuple[_Worker, ...] = (
         "erasure_recovery_enabled",
         "erasure_recovery_interval_seconds",
     ),
+    # Erases the orgs org.delete moved to `deleting`.
+    _Worker(
+        "org_delete",
+        "server.erasure.workers.org_delete",
+        None,
+        "org_delete_interval_seconds",
+    ),
     _Worker(
         "erasure_reclaim",
         "server.erasure.workers.reclaim",
@@ -966,6 +973,7 @@ ORG_FREE_WORKERS: dict[str, str] = {
     "oauth_signin_state_sweep": "deletes expired sign-in keys",
     "org_directory_sync": "writes the org registry itself, from the router's directory",
     "org_backfill": "registers the cell's orgs in the router's directory",
+    "org_delete": "erases the orgs a platform admin deleted: a deletion",
     "org_usage_measure": "counts every org's live rows into its own table; writes no org's rows",
     "org_usage_recount": "corrects each org's usage counters from its live rows; no org's rows",
 }

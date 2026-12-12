@@ -2835,6 +2835,19 @@ settings:
   # ledger reads). [live]
   # erasure_ledger_days: 89
 
+  # --- org deletion ---
+
+  # Days after an org's suspension before org.delete may delete it; `immediate` with a
+  # reason deletes it sooner. 0 = no grace. [live]
+  # org_delete_grace_days: 30
+
+  # Seconds between passes of the org_delete job, which erases the rows of orgs being
+  # deleted; at least 600. [restart]
+  # org_delete_interval_seconds: 3600
+
+  # Rows one Postgres transaction of the org_delete job deletes, 100 to 10,000. [live]
+  # org_delete_batch_rows: 10000
+
   # --- external erasure backends ---
 
   # The database ClickStack's OTel tables (HyperDX's) live in, on the same ClickHouse
