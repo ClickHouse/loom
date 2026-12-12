@@ -546,8 +546,9 @@ class _KnowledgeBulkEntryResult(BaseModel):
 
 
 class DocumentChecksHeld(BaseModel):
-    """A document text a required regression suite holds: what the 409
-    `CHECKS_REQUIRED` of a single document write lists for the address."""
+    """A document text a required regression suite holds.
+
+    The entry a 409 `CHECKS_REQUIRED` of a document write lists for the address."""
 
     source_uri: str
     # The required suite that covers the address, and its current revision.

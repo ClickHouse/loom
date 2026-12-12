@@ -13283,7 +13283,7 @@ class KnowledgeBulkEntryResult(TypedDict, total=False):
 
 
 class DocumentChecksHeld(TypedDict, total=False):
-    "A document text a required regression suite holds: what the 409"
+    "A document text a required regression suite holds."
 
     source_uri: Required[str]
     suite: Required[str]

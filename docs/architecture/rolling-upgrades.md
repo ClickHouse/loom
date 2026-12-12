@@ -3828,8 +3828,8 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      also publishes a required suite that selects documents. The change adds no column
      and no stored shape. Where N-1 holds the document columns of rule 192, it answers
      422 to a publish of a required suite that selects documents and, for such a suite
-     N published, writes it unchecked: an earlier build writes a covered document while
-     N refuses the same write, so the requirement is whole once every replica runs N.
+     N published, writes a covered document unchecked while N refuses the same write,
+     so the requirement is whole once every replica runs N.
      Where the document selection and this rule reach a deployment in one release, the
      selection's fleet gate keeps every document selection unpublished while an N-1
      replica serves, and no such window exists. A source worker of the earlier build

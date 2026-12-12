@@ -19,7 +19,8 @@ from typing import Any, Protocol
 
 # (source_uri, content_sha256): one text of one address.
 Pair = tuple[str, str]
-_SATISFIED = "satisfied"
+# The one state of a text's checks that lets it be written, and a held file released.
+SATISFIED = "satisfied"
 
 
 class SuiteCheck(Protocol):
@@ -109,7 +110,7 @@ def decide(
     for pair in pairs:
         check = checks.get(pair)
         uri, sha = pair
-        if check is None or check.state == _SATISFIED or heads.get(uri) == sha:
+        if check is None or check.state == SATISFIED or heads.get(uri) == sha:
             passed.add(pair)
         elif pair not in held:
             held[pair] = HeldDocument(

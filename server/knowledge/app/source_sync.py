@@ -140,6 +140,7 @@ from server.knowledge.app import source_gdrive_items as gdrive_items
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.in_flight import InFlight
 from server.knowledge.domain import access_list, convert, source_fields, transcripts
+from server.knowledge.domain.document_gate import SATISFIED
 from server.knowledge.domain.mcp_worker_source import worker_copied
 from server.knowledge.domain.source_exclusions import UNREADABLE as EXCLUSIONS_UNREADABLE
 from server.knowledge.domain.source_exclusions import ExclusionsUnreadable
@@ -961,7 +962,7 @@ async def _read_held(src: KnowledgeSource, state: dict[str, str]) -> dict[str, s
     released = []
     for file_id, record in records.items():
         check = checks.get((str(record.get("source_uri")), str(record.get("content_sha256"))))
-        if check is None or check.state == "satisfied":
+        if check is None or check.state == SATISFIED:
             released.append(file_id)
         if check is not None:
             record.update(

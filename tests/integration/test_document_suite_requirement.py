@@ -1,22 +1,27 @@
 """Where a regression suite is required, every write of new text under a document
 address the suite covers is refused with 409 `CHECKS_REQUIRED` until the suite holds
 satisfied checks for that exact title and text, against a running server: an upsert, an
-add, a title change, a restore, a bulk add and a move. A write that stores no new text
-(the same text again, a tag or description change, a delete) is written, and a refused
-write stores nothing.
+add, a title change, a restore, a bulk add, a move, an ingest job, a source's sync turn
+and a worker's upload. A write that stores no new text (the same text again, a tag or
+description change, a delete) is written, and a refused write stores nothing.
 
-Every call carries a token: a writer bot writes documents, and a runner bot with
-`admin` publishes the suite and records results. The runner is scripted: every case
-passes. No model is called.
+Every call carries a token: a writer bot writes documents, a runner bot with `admin`
+publishes the suite and records results, and a viewer reads a source's status. The
+runner is scripted: every case passes unless the test names one that fails. No model is
+called.
 
 Skips without LOOM_BASE_URL (tests/integration/conftest.py). The server may enforce auth
-or not; the in-process cases run under the authority this process is configured for.
+or not; the in-process cases (an upsert, an ingest job and a sync turn run here, as the
+workers the server under test does not run) use the authority this process is
+configured for. The ingest case skips unless a configured extractor declares SQL.
 """
 
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
+import re
 import statistics
 import threading
 import time
@@ -29,14 +34,24 @@ import httpx
 import pytest
 
 from server.auth.jwt import mint_token
+from server.clients import gdrive
 from server.core import pg
 from server.core.ch import get_client, set_query_tag
 from server.core.errors import ChecksRequiredError
 from server.core.hashing import sha256_document_text
+from server.core.secrets_at_rest import seal
 from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
-from server.knowledge.app import suite_checks, writes
+from server.knowledge.app import ingest_run, suite_checks, writes
+from server.knowledge.app.extractors import available_formats
+from server.knowledge.app.source_sync import run_sync
+from server.knowledge.store import ingestions
 from server.settings import settings
 from tests.integration._resources import unique_org
+from tests.integration._sources import CONFIG as SOURCE_CONFIG
+from tests.integration._sources import seed_source
+from tests.integration.test_source_worker_turn_ch import HOME as WORKER_HOME
+from tests.integration.test_source_worker_turn_ch import _assigned, _claimed, _upload
+from tests.integration.test_source_worker_turn_ch import _post as _post_as
 
 NS = "handbook"
 ELSEWHERE = "drafts"  # a namespace with no suite
@@ -63,6 +78,7 @@ PEOPLE: dict[str, tuple[str, list[str]]] = {
     "writer": ("docs-bot", ["writer"]),
     "other-writer": ("import-bot", ["writer"]),
     "runner": ("suite-runner", ["admin"]),
+    "viewer": ("docs-reader", ["viewer"]),
 }
 
 
@@ -89,6 +105,16 @@ class _Space:
             )
             for name, (subject, roles) in PEOPLE.items()
         }
+        # A viewer whose token reads one user's rows, below the whole namespace.
+        self.tokens["narrowed"] = mint_token(
+            subject="docs-reader",
+            org=self.org,
+            namespaces=[NS],
+            roles=["viewer"],
+            ttl_seconds=900,
+            read_scope="own_user",
+            read_user_id="u-1",
+        )
 
     def post(
         self, op: str, body: dict[str, Any], who: str = "writer", ns: str = NS
@@ -130,16 +156,22 @@ class _Space:
         assert out["written"] is True, out
         return out
 
-    def record(self, uri: str, sha: str) -> None:
+    def record(self, uri: str, sha: str, failing: str = "") -> None:
         """The scripted runner: every case of the current revision passes for the text
-        `sha` of the document at `uri`."""
+        `sha` of the document at `uri`, but the case `failing` when one is named."""
         head = self.call("knowledge.suites.get", {"suite": SUITE}, "runner")
         body = {
             "suite": SUITE,
             "revision": head["revision"],
             "source_uri": uri,
             "content_sha256": sha,
-            "outcomes": [{"case_id": c["case_id"], "candidate": "pass"} for c in head["cases"]],
+            "outcomes": [
+                {
+                    "case_id": c["case_id"],
+                    "candidate": "fail" if c["case_id"] == failing else "pass",
+                }
+                for c in head["cases"]
+            ],
             "config": CONFIG,
         }
         self.call("knowledge.suites.submit_results", body, "runner")
@@ -414,6 +446,71 @@ def test_a_refusal_leaves_no_live_chunk(space: _Space, ch_client: Any) -> None:
     assert "sixty" not in json.dumps(hits)
 
 
+def test_a_worker_put_a_suite_holds_answers_the_refusal_and_stores_nothing(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """A worker's upload for a source assigned to it, at an address a required suite
+    covers. Fails when the put stores a document row, a chunk or an original, when its
+    refusal lacks the address or the hash results are recorded under, or when the same
+    put is still refused once the suite holds passing results for that hash."""
+    org, worker = _assigned(
+        control_plane_url, mint_test_token, ch_client, worker_source_org, "document-checks-put"
+    )
+    runner = mint_test_token(org=org, namespaces=[WORKER_HOME], roles=["admin"], subject="runner")
+    at = {"org": org, "namespace": WORKER_HOME}
+    turn = _claimed(control_plane_url, worker, org)
+    copies = f"source-doc:{turn['source']['source_id']}:"
+    suite = {
+        **at,
+        "suite": SUITE,
+        "expected_revision": 0,
+        "memory_keys": [],
+        "memory_key_prefixes": [],
+        "source_uris": [],
+        "source_uri_prefixes": [copies],
+        "cases": CASES,
+        "required": True,
+    }
+    published = _post_as(control_plane_url, runner, "knowledge.suites.publish", suite)
+    assert published.status_code == 200 and published.json()["written"] is True, published.text
+
+    text = f"# {TITLE}\n\n{TEXT}"
+    put = {**at, "name": "notes", "claim": turn["claim"], **_upload("page-1", text)}
+    refused = _post_as(control_plane_url, worker, "knowledge.source.worker.put", put)
+    uri = copies + hashlib.sha256(b"page-1").hexdigest()
+    sha = _sha(put["title"], text)
+    assert _held(refused, uri)["held"] == [
+        {
+            "source_uri": uri,
+            "suite": SUITE,
+            "revision": 1,
+            "state": "missing",
+            "passed": 0,
+            "failed": 0,
+            "unavailable": 0,
+            "content_sha256": sha,
+        }
+    ]
+    assert _stored(ch_client, org) == {"documents": 0, "chunks": 0, "document_blobs": 0}
+
+    results = {
+        **at,
+        "suite": SUITE,
+        "revision": 1,
+        "source_uri": uri,
+        "content_sha256": sha,
+        "outcomes": [{"case_id": c["case_id"], "candidate": "pass"} for c in CASES],
+        "config": CONFIG,
+    }
+    recorded = _post_as(control_plane_url, runner, "knowledge.suites.submit_results", results)
+    assert recorded.status_code == 200, recorded.text[:400]
+    again = _post_as(control_plane_url, worker, "knowledge.source.worker.put", put)
+    assert again.status_code == 200, again.text[:400]
+    assert (again.json()["status"], again.json()["source_uri"]) == ("stored", uri)
+    got = _post_as(control_plane_url, runner, "knowledge.get", {**at, "source_uri": uri})
+    assert got.status_code == 200 and got.json()["content_sha256"] == sha, got.text[:400]
+
+
 # ---------------------------------------------------------------- in this process
 
 
@@ -476,6 +573,263 @@ async def test_a_refused_upsert_writes_no_chunk_and_calls_no_embedder(
     assert embedded != []
     stored = _stored(ch_client, space.org)
     assert stored["documents"] == 1 and stored["chunks"] >= 1 and stored["document_blobs"] == 1
+
+
+SQL = (
+    b"-- Refund requests are kept for 30 days.\n"
+    b"CREATE TABLE refunds (id UInt64, asked DateTime) ENGINE = MergeTree ORDER BY id\n"
+    b"TTL asked + INTERVAL 30 DAY;\n"
+)
+
+
+async def test_an_ingest_onto_a_covered_address_fails_its_job_with_the_refusal(
+    space: _Space, connected: Any, ch_client: Any
+) -> None:
+    """`knowledge.ingest` answers its job before the text exists, so the job carries the
+    refusal. Fails when a held job publishes or stores a chunk, when its status lacks
+    the code `checks_required`, the address or the hash results are recorded under,
+    when the status names the suite's state (every reader of the job is served it), or
+    when the same upload is still held once the suite holds passing results."""
+    if "sql" not in await available_formats():
+        pytest.skip("no configured document extractor declares sql")
+    space.publish()
+    uri = PAGES + "retention"
+    up = space.http.post(
+        "/v1/knowledge.upload",
+        params={
+            "org": space.org,
+            "namespace": NS,
+            "filename": "retention.sql",
+            "sha256": hashlib.sha256(SQL).hexdigest(),
+        },
+        content=SQL,
+        headers={"Authorization": f"Bearer {space.tokens['writer']}"},
+    )
+    assert up.status_code == 201, up.text[:400]
+    # The upload's own bytes are stored before any job: the held job adds nothing.
+    uploaded = _stored(ch_client, space.org)
+    assert uploaded == {"documents": 0, "chunks": 0, "document_blobs": 1}
+    ingest = {
+        "upload_id": up.json()["upload_id"],
+        "source_uri": uri,
+        "title": "Retention",
+        "options": {"sql_dialect": "clickhouse"},
+    }
+
+    async def run() -> dict[str, Any]:
+        """One ingest of the upload, its job run here as a worker pass runs one, and
+        the status the op then answers."""
+        job = space.call("knowledge.ingest", ingest)
+        taken = await ingestions.get_ingestion(space.org, NS, job["ingestion_id"])
+        assert taken is not None
+        assert await ingest_run.take_and_run(taken) is not None
+        return space.call("knowledge.ingest_status", {"ingestion_id": job["ingestion_id"]})
+
+    held = await run()
+    assert (held["state"], held["error_code"]) == ("failed", "checks_required"), held
+    message = held["error_message"]
+    [sha] = re.findall(r"\b[0-9a-f]{64}\b", message)
+    for part in (f"'{uri}'", f"'{SUITE}'", "(revision 1)", "knowledge.suites.submit_results"):
+        assert part in message, message
+    assert not any(state in message for state in ("missing", "failed", "outdated")), message
+    assert space.get(uri)["found"] is False
+    assert _stored(ch_client, space.org) == uploaded
+
+    space.record(uri, sha)
+    published = await run()
+    assert (published["state"], published["error_code"]) == ("ready", ""), published
+    assert space.get(uri)["content_sha256"] == sha
+    stored = _stored(ch_client, space.org)
+    assert stored["documents"] == 1 and stored["chunks"] >= 1 and stored["document_blobs"] == 2
+
+
+FOLDER = SOURCE_CONFIG["folder_ids"][0]
+DRIVE = "https://docs.example.com/document/d/"
+SOURCE = "handbook-drive"
+
+
+class _Drive:
+    """A shared-folder store of native documents, every answer written here: the file
+    `Page n` holds the nth text. `exported` names each file whose text a turn fetched."""
+
+    def __init__(self, texts: list[str]) -> None:
+        ids = sorted(f"1{uuid.uuid4().hex}" for _ in texts)
+        self.files = dict(zip(ids, texts, strict=True))
+        self.exported: list[str] = []
+        self.client = httpx.AsyncClient(transport=httpx.MockTransport(self._answer))
+
+    def uris(self) -> list[str]:
+        """The address of each file's document, in the order of the texts."""
+        return [f"{DRIVE}{file_id}/edit" for file_id in self.files]
+
+    def _answer(self, request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == f"/drive/v3/files/{FOLDER}":
+            return httpx.Response(200, json={"mimeType": "application/vnd.google-apps.folder"})
+        if path == "/drive/v3/files":
+            listed = [
+                {
+                    "id": file_id,
+                    "name": f"Page {n}",
+                    "mimeType": "application/vnd.google-apps.document",
+                    "modifiedTime": f"2026-01-0{n}T00:00:00.000Z",
+                    "webViewLink": f"{DRIVE}{file_id}/edit",
+                }
+                for n, file_id in enumerate(self.files, start=1)
+            ]
+            return httpx.Response(200, json={"files": listed})
+        file_id = path.split("/")[-2] if path.endswith("/export") else ""
+        if file_id in self.files:
+            self.exported.append(file_id)
+            return httpx.Response(200, text=self.files[file_id])
+        return httpx.Response(404)
+
+
+@pytest.fixture
+async def synced(
+    space: _Space, connected: Any, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> AsyncIterator[Any]:
+    """Call it with a store: it registers a shared-folder source of the space's
+    namespace over the store and answers the function that runs one sync turn of the
+    source in this process and returns the pass's result."""
+    stores: list[_Drive] = []
+
+    async def token(account: Any) -> str:
+        return "tok"
+
+    def register(drive: _Drive) -> Any:
+        key = '{"type": "service_account", "client_email": "a@b", "private_key": "k"}'
+        credential = seal("knowledge_sources.credential", key)
+        seed_source(ch_client, space.org, NS, SOURCE, credential=credential)
+        monkeypatch.setattr(gdrive, "access_token", token)
+        monkeypatch.setattr(gdrive, "get_client", lambda: drive.client)
+        stores.append(drive)
+
+        async def turn() -> Any:
+            drive.exported.clear()
+            return await run_sync(org=space.org, namespace=NS, only=SOURCE)
+
+        return turn
+
+    yield register
+    for drive in stores:
+        await drive.client.aclose()
+
+
+def _status(space: _Space, who: str = "viewer") -> dict[str, Any]:
+    """The source's sync block as `knowledge.source.list` serves it to `who`;
+    `knowledge.source.inspect` serves the same held files."""
+    [entry] = space.call("knowledge.source.list", {}, who)["sources"]
+    inspected = space.call("knowledge.source.inspect", {"name": SOURCE}, who)
+    for field in ("checks_held", "checks_held_total"):
+        assert inspected["sync"][field] == entry["sync"][field], field
+    sync: dict[str, Any] = entry["sync"]
+    return sync
+
+
+def _page(n: int, word: str) -> str:
+    return f"# Page {n}\n\nThe {word} desk answers refund questions.\n"
+
+
+async def test_a_sync_records_the_held_file_and_writes_the_others(
+    space: _Space, synced: Any
+) -> None:
+    """A sync turn over three files, one at an address the required suite covers. Fails
+    when the held file is written or fails the turn, when another file is not written,
+    when the next turn fetches the held file again, or when the first turn after
+    results are recorded for its hash does not write it."""
+    drive = _Drive([_page(1, "north"), _page(2, "south"), _page(3, "west")])
+    turn = synced(drive)
+    free_a, covered, free_b = drive.uris()
+    space.publish(uris=(covered,), prefixes=())
+
+    first = await turn()
+    assert (first.changed, first.failed, first.checks_held) == (2, 0, 1), first.turns
+    assert sorted(drive.exported) == sorted(drive.files)
+    assert space.get(free_a)["found"] is True and space.get(free_b)["found"] is True
+    assert space.get(covered)["found"] is False
+    sync = _status(space)
+    assert (sync["status"], sync["changed"], sync["checks_held_total"]) == ("ok", 2, 1), sync
+    assert sync["unconverted_reasons"] == {"write_refused:CHECKS_REQUIRED": 1}
+    [held] = sync["checks_held"]
+    sha = held["content_sha256"]
+    assert held == {
+        "source_uri": covered,
+        "suite": SUITE,
+        "revision": 1,
+        "state": "missing",
+        "passed": 0,
+        "failed": 0,
+        "unavailable": 0,
+        "content_sha256": sha,
+    }
+    assert len(sha) == 64
+
+    # While it is held the file costs no fetch, and the turn still ends ok.
+    second = await turn()
+    assert (second.changed, second.failed, second.checks_held) == (0, 0, 1), second.turns
+    assert drive.exported == []
+    assert _status(space)["checks_held"] == [held]
+
+    # The hash the status lists is the one results are recorded under: the next turn
+    # writes the file, and its row stores that hash.
+    space.record(covered, sha)
+    third = await turn()
+    assert (third.changed, third.failed, third.checks_held) == (1, 0, 0), third.turns
+    got = space.get(covered)
+    assert (got["found"], got["content_sha256"]) == (True, sha)
+    assert sha == _sha(got["title"], got["content"])
+    after = _status(space)
+    assert (after["checks_held"], after["checks_held_total"]) == ([], 0)
+
+
+async def test_the_source_status_lists_the_held_files_with_their_hashes(
+    space: _Space, synced: Any
+) -> None:
+    """Fails when `knowledge.source.list` or `inspect` does not serve a viewer each held
+    file by address with the suite, its revision, the state and counts of the file's
+    text and the hash results are recorded under, when a turn does not bring a record
+    up to the results recorded since, or when a token narrowed below the namespace
+    reads a state or a count."""
+    drive = _Drive([_page(1, "north"), _page(2, "south")])
+    turn = synced(drive)
+    failed_uri, missing_uri = drive.uris()
+    space.publish(uris=(), prefixes=(DRIVE,))
+
+    first = await turn()
+    assert (first.changed, first.failed, first.checks_held) == (0, 0, 2), first.turns
+    listed = _status(space)
+    assert [e["source_uri"] for e in listed["checks_held"]] == [failed_uri, missing_uri]
+    shas = {e["source_uri"]: e["content_sha256"] for e in listed["checks_held"]}
+    assert len(set(shas.values())) == 2 and all(len(sha) == 64 for sha in shas.values())
+
+    # A recorded failure is the record's state after the next turn; the file stays held.
+    space.record(failed_uri, shas[failed_uri], failing="card-number")
+    second = await turn()
+    assert (second.changed, second.checks_held) == (0, 2), second.turns
+    assert drive.exported == []
+    entries = [
+        {
+            "source_uri": uri,
+            "suite": SUITE,
+            "revision": 1,
+            "state": state,
+            "passed": passed,
+            "failed": failed,
+            "unavailable": 0,
+            "content_sha256": shas[uri],
+        }
+        for uri, state, passed, failed in (
+            (failed_uri, "failed", 1, 1),
+            (missing_uri, "missing", 0, 0),
+        )
+    ]
+    viewer = _status(space)
+    assert (viewer["checks_held"], viewer["checks_held_total"]) == (entries, 2)
+    narrowed = _status(space, "narrowed")
+    withheld = {"state": "", "passed": None, "failed": None, "unavailable": None}
+    assert narrowed["checks_held"] == [{**entry, **withheld} for entry in entries]
+    assert narrowed["checks_held_total"] == 2
 
 
 async def _statements(ch: Any, tag: str) -> dict[str, int]:

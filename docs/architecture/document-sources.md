@@ -179,7 +179,10 @@ refusal unhandled.
 
 An assigned source's `knowledge.source.worker.put` answers the 409 to the worker, which
 counts the document `failed`, sends no other put for it in the turn and goes on. The
-hash is in the refusal; the source's status lists no held document.
+hash is in the refusal; the source's status lists no held document. The worker sends
+the document again when a listing names it: at the source's next full listing
+(`LOOM_KNOWLEDGE_SOURCE_SYNC_FULL_INTERVAL_SECONDS`), or sooner where the source lists
+every document each turn or the document changes upstream.
 
 ### Which bound cut a turn
 

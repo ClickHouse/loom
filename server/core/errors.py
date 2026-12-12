@@ -305,9 +305,10 @@ class PreconditionFailedError(LoomServerError):
 
 
 class ChecksRequiredError(LoomServerError):
-    """409 — a write holds new served text under a memory key a required regression suite
-    covers, and the suite holds no satisfied checks for that exact text at its current
-    revision. Nothing was written. `held` lists up to 50 held keys in batch order, each
+    """409 — a write holds new served text under a memory key or a document address a
+    required regression suite covers, and the suite holds no satisfied checks for that
+    exact text at its current revision. Nothing was written. `held` lists up to 50 held
+    keys in batch order, each
     with `memory_key`, `suite`, `revision`, `state`, the deciding set's `passed`, `failed`
     and `unavailable` cases, and `content_sha256`, the hash results are recorded under;
     `held_total` counts every held key. An administrator of the namespace records passing

@@ -135,6 +135,7 @@ def test_a_title_change_under_a_covered_address_is_held(monkeypatch: pytest.Monk
     assert read["suites"][-1] == ("o", "n", [("doc-a", doc.content_sha256)])
 
 
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
 @pytest.mark.parametrize("many", [False, True], ids=["insert_one", "insert_many"])
 @pytest.mark.parametrize(
     "admission",
@@ -147,10 +148,19 @@ def test_a_title_change_under_a_covered_address_is_held(monkeypatch: pytest.Monk
     ids=["none", "empty", "another text", "another namespace"],
 )
 def test_a_live_row_the_admission_does_not_name_is_refused(
-    many: bool, admission: DocumentAdmission
+    many: bool, admission: DocumentAdmission, authority: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The store's own check: a writer that asked the suites about another text, another
-    namespace or nothing stores no row."""
+    namespace or nothing stores no row, under either authority: the check runs before
+    the Postgres commit as before the ClickHouse insert."""
+    from server.core import pg
+    from server.knowledge.store import pg_documents
+
+    async def commit(*a: Any, **kw: Any) -> Any:
+        pytest.fail("a row no admission names reached the Postgres commit")
+
+    monkeypatch.setattr(pg, "enabled", lambda: authority == "postgres")
+    monkeypatch.setattr(pg_documents, "commit", commit)
     ch, row = StubCH(), _doc_row()
     with pytest.raises(BackendUnavailableError, match="not checked against the regression"):
         if many:
@@ -362,7 +372,7 @@ def test_the_rolling_upgrade_rule_states_both_cases() -> None:
     [rule] = [r for r in rules if "holds new text under a document address" in r]
     text = " ".join(rule.split())
     # A server of the earlier build writes a covered document unchecked.
-    assert "earlier build" in text and "writes it unchecked" in text
-    # A source worker of the earlier build repeats a put the server refuses.
+    assert "earlier build" in text and "writes a covered document unchecked" in text
+    # A source worker of the earlier build ends its turn at the first held put.
     assert "source worker" in text and "CHECKS_REQUIRED" in text
     assert "before" in text and "publish" in text

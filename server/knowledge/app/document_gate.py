@@ -24,13 +24,11 @@ from server.core.errors import BackendUnavailableError, ChecksRequiredError
 from server.identity.app.request_scope import request_narrowed
 from server.knowledge.app import suite_checks
 from server.knowledge.domain import document_gate
-from server.knowledge.domain.document_gate import DocumentAdmission, Pair
+from server.knowledge.domain.document_gate import SATISFIED, DocumentAdmission, Pair
 from server.knowledge.store import documents as documents_repo
 from server.memory.domain.suite_gate import SUITES_UNREAD
 
 log = logging.getLogger("loom.knowledge.document_gate")
-
-_SATISFIED = "satisfied"
 
 
 async def admit(org: str, namespace: str, entries: Iterable[Pair]) -> DocumentAdmission:
@@ -46,7 +44,7 @@ async def admit(org: str, namespace: str, entries: Iterable[Pair]) -> DocumentAd
             # Only an address whose text is not satisfied needs its head: the head that
             # already holds the hash is the one other way through.
             unsatisfied = sorted(
-                {uri for (uri, _), check in checks.items() if check.state != _SATISFIED}
+                {uri for (uri, _), check in checks.items() if check.state != SATISFIED}
             )
             heads = await documents_repo.document_heads(org, namespace, unsatisfied)
     except Exception as e:  # any failure: an unread suite or head refuses new text
