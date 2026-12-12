@@ -1656,12 +1656,20 @@ fast tier writes while the build runs has a row newer than that stamp, so it rea
 against the build. A row older than the stamp holds a change the build contains when the
 fast tier and the build read one mirror: the fast tier writes a file's row only after it
 fetched the commit that changed the file. A later pass that finds the tier current moves
-the stamp to its own start when every file row newer than the stamp was indexed at the
-commit the tier built, and those files read current again; a newer row of another commit,
-from a fast tier whose mirror is ahead of this one, keeps them stale until the tier builds
-again. The Python and C++ workers, and `code_scip_apply` for an uploaded batch, stamp the
-watermark when they write it, so on those tiers a file the fast tier writes while a build
-runs can read current against that build.
+the stamp forward to its own start when every file row newer than the stamp was indexed at
+the commit the tier built, and those files read current again; a newer row of another
+commit, from a fast tier whose mirror is ahead of this one, keeps them stale until the tier
+builds again. The Python and C++ workers, and `code_scip_apply` for an uploaded batch,
+stamp the watermark when they write it, so on those tiers a file the fast tier writes while
+a build runs can read current against that build.
+
+On an entry that both the native Go worker and Go uploads feed, a batch moves
+`scip_commit_go` for the modules it holds, and a file of another module that the fast tier
+writes after the batch reads stale by its row's age. No window from the batch's commit
+lists that file, so the next native pass indexes every module, as a first run does, once a
+file was written after the batch or the branch moved past it, and retires the Go files the
+branch deleted since the batch's commit; until then it leaves the batch's watermark as it
+is. Feeding one entry's Go tier from one source avoids these full runs.
 
 A Go producer that uploads (`run_go_monorepo_delta.sh` in upload mode, under `entry-lock
 --tier go`) sends a batch per module it builds, and each batch moves `scip_commit_go`.

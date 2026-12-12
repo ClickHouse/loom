@@ -307,6 +307,7 @@ def _repo(state: dict[str, str]) -> AsyncMock:
         return state.get(key, "")
 
     repo.get_state.side_effect = get_state
+    repo.get_state_entry.return_value = None  # no upload wrote the watermark
     return repo
 
 

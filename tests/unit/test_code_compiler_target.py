@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
@@ -42,7 +43,12 @@ def _repo(git_head: str, **state: str) -> AsyncMock:
     async def get_state(org, ns, key):
         return {"git_head": git_head, **state}.get(key, "")
 
+    async def get_state_entry(org, ns, key):
+        value = await get_state(org, ns, key)
+        return {"value": value, "detail": ""} if value else None
+
     repo.get_state.side_effect = get_state
+    repo.get_state_entry.side_effect = get_state_entry
     repo.live_scip_paths.return_value = set()
     return repo
 
@@ -94,29 +100,43 @@ async def test_the_python_worker_indexes_the_mirror_head(monkeypatch, tmp_path: 
     repo.set_state.assert_awaited_with("org", "code-py", py_w.WATERMARK, head)
 
 
-_STAMP = "stamp"  # restamp_current passes it through as it is
+_STAMP = datetime(2026, 1, 1, 12, 0, 0)  # the pass's own stamp, which restamp_current writes
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("newer", "other", "restamped"),
+    ("newer", "other", "entry", "restamped"),
     [
-        (True, False, True),
-        (False, False, False),  # nothing reads stale by age: no write
-        (True, True, False),  # a newer row holds another commit
+        (True, False, {}, True),
+        (False, False, {}, False),  # nothing reads stale by age: no write
+        (True, True, {}, False),  # a newer row holds another commit
+        (True, False, {"updated_at": _STAMP}, False),  # the stamp would not move forward
+        (True, False, {"value": "u" * 40}, False),  # it moved on since the pass read it
+        (True, False, None, False),  # it was cleared since
     ],
-    ids=["target-rows", "nothing-stale", "another-commit"],
+    ids=[
+        "target-rows",
+        "nothing-stale",
+        "another-commit",
+        "not-forward",
+        "moved",
+        "gone",
+    ],
 )
 async def test_a_current_pass_restamps_only_rows_its_target_holds(
-    newer: bool, other: bool, restamped: bool
+    newer: bool, other: bool, entry: dict[str, Any] | None, restamped: bool
 ) -> None:
     """A row written before the pass's stamp and indexed at the target holds what the
     build compiled. A newer row indexed at another commit, which a fast tier on another
-    host may write from a mirror ahead of this one, keeps the stamp where it is."""
+    host may write from a mirror ahead of this one, keeps the stamp where it is, and so
+    does a watermark that moved since the pass read it."""
     from server.code.app.index import compiler_tier
 
     target = "t" * 40
     repo = _repo(target)
+    written = {"value": target, "detail": "", "updated_at": _STAMP - timedelta(minutes=10)}
+    repo.get_state_entry.side_effect = None
+    repo.get_state_entry.return_value = None if entry is None else {**written, **entry}
 
     async def written_after(*a: Any, limit: int, other_than: str = "") -> list[str]:
         assert a == ("org", "code-go", "scip_commit_go", (".go",)) and limit == 1
@@ -125,7 +145,8 @@ async def test_a_current_pass_restamps_only_rows_its_target_holds(
 
     repo.paths_written_after.side_effect = written_after
     cfg = repo_config(org="org", namespace="code-go")
-    await compiler_tier.restamp_current(repo, cfg, "go", "scip_commit_go", target, _STAMP)  # type: ignore[arg-type]
+    await compiler_tier.restamp_current(repo, cfg, "go", "scip_commit_go", target, _STAMP)
+    repo.get_state_entry.assert_awaited_once_with("org", "code-go", "scip_commit_go")
     if restamped:
         repo.set_state.assert_awaited_once_with(
             "org", "code-go", "scip_commit_go", target, updated_at=_STAMP
@@ -135,8 +156,6 @@ async def test_a_current_pass_restamps_only_rows_its_target_holds(
 
 
 def test_the_stamp_is_the_margin_before_this_second(monkeypatch: pytest.MonkeyPatch) -> None:
-    from datetime import datetime
-
     from server.code.app.index import compiler_tier
 
     now = datetime(2026, 12, 1, 12, 0, 0)
@@ -160,7 +179,7 @@ async def test_a_native_pass_stamps_its_watermark_before_it_reads_its_target(
     w = importlib.import_module(f"server.code.workers.{worker}")
     steps: list[str] = []
 
-    def stamp() -> str:
+    def stamp() -> datetime:
         steps.append("stamp")
         return _STAMP
 
@@ -168,7 +187,9 @@ async def test_a_native_pass_stamps_its_watermark_before_it_reads_its_target(
         steps.append("target")
         return "c" * 40
 
-    async def restamp(repo: Any, cfg: Any, producer: str, key: str, at: str, stamp: str) -> None:
+    async def restamp(
+        repo: Any, cfg: Any, producer: str, key: str, at: str, stamp: datetime
+    ) -> None:
         steps.append(f"restamp {producer} {key} {at[:1]} {stamp}")
 
     monkeypatch.setattr(w, "target_stamp", stamp)

@@ -41,7 +41,12 @@ def _repo(git_head: str, scip_commit_go: str) -> AsyncMock:
     async def get_state(org, ns, key):
         return {"git_head": git_head, "scip_commit_go": scip_commit_go}.get(key, "")
 
+    async def get_state_entry(org, ns, key):
+        value = await get_state(org, ns, key)
+        return {"value": value, "detail": ""} if value else None
+
     repo.get_state.side_effect = get_state
+    repo.get_state_entry.side_effect = get_state_entry
     return repo
 
 
@@ -403,16 +408,7 @@ async def test_a_pass_that_builds_nothing_keeps_a_module_failure_and_clears_any_
         "scip_commit_go": "b" * 40,  # current: nothing to build
         "tier_health:go": tier_health.failed(None, "go", error, t0).to_json(),
     }
-    repo = AsyncMock()
-
-    async def get_state(org, ns, key):
-        return state.get(key, "")
-
-    async def set_state(org, ns, key, value, detail="", updated_at=None):
-        state[key] = value
-
-    repo.get_state.side_effect = get_state
-    repo.set_state.side_effect = set_state
+    repo = _stateful_repo(state)
     p1, p2 = _patched(repo, [_Cfg()])
     with p1, p2:
         await w.run_pass()
@@ -447,18 +443,26 @@ _PRIVATE = (
 )
 
 
-def _stateful_repo(state: dict[str, str]) -> AsyncMock:
+def _stateful_repo(state: dict[str, str], details: dict[str, str] | None = None) -> AsyncMock:
     repo = AsyncMock()
+    repo.details = {} if details is None else details
 
     async def get_state(org, ns, key):
         return state.get(key, "")
 
+    async def get_state_entry(org, ns, key):
+        if key not in state:
+            return None
+        return {"value": state[key], "detail": repo.details.get(key, "")}
+
     async def set_state(org, ns, key, value, detail="", updated_at=None):
         state[key] = value
+        repo.details[key] = detail
         writes.append(key)
 
     writes: list[str] = []
     repo.get_state.side_effect = get_state
+    repo.get_state_entry.side_effect = get_state_entry
     repo.set_state.side_effect = set_state
     repo.writes = writes
     return repo
@@ -1553,3 +1557,80 @@ async def test_a_stored_retry_map_names_the_root_module_as_a_dot(
     with p1, p2:
         await w.run_pass()
     assert calls == [("a" * 40, "b" * 40, ["."])]
+
+
+_B, _T = "b" * 40, "t" * 40
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("entry", "read", "rows", "facts"),
+    [
+        ({"value": _B, "detail": "batch-1"}, _B, ["a/x.go"], (True, True)),
+        ({"value": _B, "detail": "batch-1"}, _B, [], (True, False)),
+        ({"value": _B, "detail": ""}, _B, ["a/x.go"], (False, False)),  # a native write
+        ({"value": _T, "detail": "batch-1"}, _B, ["a/x.go"], (False, False)),  # it moved
+        ({"value": "", "detail": "base unknown"}, "", ["a/x.go"], (False, False)),  # cleared
+        (None, _B, ["a/x.go"], (False, False)),
+    ],
+    ids=["upload-written-after", "upload", "native", "moved", "cleared", "none"],
+)
+async def test_only_a_batch_s_watermark_reads_as_an_upload_s(
+    entry: dict[str, str] | None, read: str, rows: list[str], facts: tuple[bool, bool]
+) -> None:
+    repo = AsyncMock()
+    repo.get_state_entry.return_value = entry
+
+    async def written_after(org, ns, key, suffixes, *, limit: int) -> list[str]:
+        assert (org, ns, key, suffixes, limit) == ("org", "code-go", w.WATERMARK, (".go",), 1)
+        return rows
+
+    repo.paths_written_after.side_effect = written_after
+    assert await w._uploaded(repo, _Cfg(), read) == facts
+    repo.get_state_entry.assert_awaited_once_with("org", "code-go", w.WATERMARK)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("target", "written", "runs"),
+    [
+        (_B, False, []),  # current, nothing written since the batch: left as it is
+        (_B, True, [("--full", [])]),
+        (_T, False, [("--full", [])]),  # the branch moved past the batch
+    ],
+    ids=["current", "current-written", "moved"],
+)
+async def test_a_native_pass_after_an_upload_s_batch_indexes_every_module(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, target: str, written: bool, runs: list[Any]
+) -> None:
+    """The batch held only the modules its producer built, so no window from its commit,
+    and no restamp, can vouch for the others."""
+    _host(monkeypatch, tmp_path)
+    state = {"git_head": target, w.WATERMARK: _B}
+    repo = _stateful_repo(state, details={w.WATERMARK: "batch-1"})
+    repo.paths_written_after.return_value = ["a/x.go"] if written else []
+    built: list[tuple[str, list[str]]] = []
+
+    async def fake_harness(co, base, head, out_dir, modules, cfg):
+        built.append((base, modules))
+        return Unmasked(b"done a\n")
+
+    async def changed(co, base, head, *, deleted_only: bool = False) -> list[str]:
+        assert (base, head, deleted_only) == (_B, _T, True)  # only the window's deletions
+        return ["a/gone.go", "a/README.md"]
+
+    restamp, applied = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(w, "git", AsyncMock())
+    monkeypatch.setattr(w, "_run_harness", fake_harness)
+    monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=["a"]))
+    monkeypatch.setattr(w, "restamp_current", restamp)
+    monkeypatch.setattr(w, "_changed_paths", changed)
+    monkeypatch.setattr("server.code.app.index.scip_delta.apply_delta", applied)
+    await w._run_repo(repo, _Cfg(git_branch=""), w.CodeScipGoDeltaResult())
+    assert built == runs
+    restamp.assert_not_awaited()
+    assert state[w.WATERMARK] == (_B if not runs else target)
+    assert repo.details[w.WATERMARK] == ("batch-1" if not runs else "")
+    # the full run past the batch still retires the files the window deletes
+    deletions = [c.args[3].deleted_files for c in applied.await_args_list]
+    assert deletions == ([["a/gone.go"]] if target == _T else [])

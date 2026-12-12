@@ -656,3 +656,54 @@ async def test_a_file_the_fast_tier_writes_while_a_native_build_runs_reads_stale
     # the next pass finds the tier current at `2`, and stamps it with its own start
     await worker._run_repo(repo, cfg, getattr(worker, _RESULTS[tier])())
     assert await repo.scip_stale_paths(org, ns, [path]) == (set() if written == C2 else {path})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("head", [C2, C3], ids=["current", "moved"])
+async def test_a_native_pass_after_an_upload_s_batch_indexes_every_module(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, head: str
+) -> None:
+    """An entry fed by the native Go worker and by uploads. The native worker built `1`;
+    an upload's batch of `2` that holds only module B moves the watermark, and the fast
+    tier then writes module A's changed file at `2`, whose edges are still those of `1`.
+    The next native pass, at `2` or at `3` with no change to A, does not restamp the
+    batch's watermark or run from its commit: it indexes every module, as a first run."""
+    from server.code.app.index import gitrepo
+
+    org, ns = unique_org("scip-go-native-upload"), "code-go-native-upload"
+    repo = await _repo()
+    gone = "b/gone.go"  # deleted at `3`: the full run still retires its rows
+    _fast_tier_writes(ch_client, org, ns, [GO_A, gone], _ago(180), C1)
+    delta = ScipDelta(commit=C1, files=[_go_file(GO_A), _go_file(gone)])
+    await apply_delta(repo, org, ns, delta, tier="go")
+    await _tiers_ran(repo, org, ns, _ago(120), [go_worker.WATERMARK], monkeypatch, commit=C1)
+    await repo.set_state(org, ns, "git_head", head)
+    monkeypatch.setattr(gitrepo, "head_sha", AsyncMock(return_value=head))
+    await repo.set_state(org, ns, go_worker.WATERMARK, C2, detail="batch-b", updated_at=_ago(4))
+    _fast_tier_writes(ch_client, org, ns, [GO_A], _ago(3), C2)
+    assert await repo.scip_stale_paths(org, ns, [GO_A]) == {GO_A}
+    builds: list[tuple[str, list[str]]] = []
+
+    async def go_harness(
+        co: Path, base: str, target: str, out: Path, modules: list[str], cfg: Any
+    ) -> Unmasked:
+        builds.append((base, modules))
+        for path in (GO_A, GO_B):
+            files = [_go_file(path).model_dump()]
+            delta = {"delta_version": 1, "commit": target, "files": files}
+            (out / f"{path.split('/')[0]}.json").write_text(json.dumps(delta))
+        return Unmasked(b"done a\ndone b\n")
+
+    monkeypatch.setattr(go_worker, "_resolve_paths", lambda cfg: (tmp_path, tmp_path, None))
+    monkeypatch.setattr(go_worker, "git", AsyncMock())
+    monkeypatch.setattr(go_worker, "_run_harness", go_harness)
+    monkeypatch.setattr(go_worker, "_module_dirs", AsyncMock(return_value=["a", "b"]))
+    monkeypatch.setattr(go_worker, "_changed_paths", AsyncMock(return_value=[gone]))
+    cfg = repo_config(org=org, namespace=ns, scip_producer="go", git_branch="main")
+    await go_worker._run_repo(repo, cfg, go_worker.CodeScipGoDeltaResult())
+    assert builds == [("--full", [])]
+    assert await repo.scip_stale_paths(org, ns, [GO_A]) == set()
+    live = await repo.live_scip_paths(org, ns)
+    assert gone not in live if head == C3 else gone in live
+    entry = await repo.get_state_entry(org, ns, go_worker.WATERMARK)
+    assert entry is not None and (entry["value"], entry["detail"]) == (head, "")

@@ -195,6 +195,23 @@ class CodeRepoBase:
         )
         return str(row["state_value"] or "") if row else None
 
+    async def get_state_entry(self, org: str, ns: str, key: str) -> StateEntry | None:
+        """The `key` row's value, detail and stamp, None when the namespace has no such
+        row."""
+        row = await self._ch.query_one(
+            """
+            SELECT state_value, detail, updated_at FROM loom.code_index_state FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND state_key = {key:String}
+            """,
+            {"org": org, "ns": ns, "key": key},
+        )
+        if row is None:
+            return None
+        return StateEntry(
+            value=row["state_value"], detail=row["detail"], updated_at=row["updated_at"]
+        )
+
     async def state_generation(self, org: str, ns: str) -> int:
         """The sum of the versions of the namespace's live state rows, one per key, 0
         when it has none. Each `set_state` writes past its key's newest row

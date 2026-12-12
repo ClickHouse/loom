@@ -85,7 +85,7 @@ from server.code.app.index.gitrepo import (
 from server.code.app.index.output_mask import Unmasked
 from server.code.app.index.sandbox import tool_mounts
 from server.code.app.index.tier_health import error_text, note_unavailable
-from server.code.domain.index.compiler_tiers import owns_path
+from server.code.domain.index.compiler_tiers import SUFFIXES, owns_path
 from server.code.domain.index.state import SCIP_STALE_PREFIX
 from server.code.domain.index.tier_health import (
     REFUSAL_HELD,
@@ -214,10 +214,12 @@ async def _module_dirs(checkout: Path) -> list[str]:
     return sorted({posixpath.dirname(p) for p in nul_fields(out.decode("utf-8", "replace"))})
 
 
-async def _changed_paths(checkout: Path, base: str, head: str) -> list[str]:
-    """Paths changed in `base..head`. A base the checkout cannot resolve is
-    `BaseUnknown` (the next run indexes in full); any other git failure
-    raises, so an empty answer never advances the watermark past a window."""
+async def _changed_paths(
+    checkout: Path, base: str, head: str, *, deleted_only: bool = False
+) -> list[str]:
+    """Paths changed in `base..head` (with `deleted_only`, those it deletes). A base the
+    checkout cannot resolve is `BaseUnknown` (the next run indexes in full); any other
+    git failure raises, so an empty answer never advances the watermark past a window."""
     proc = await asyncio.create_subprocess_exec(
         "git",
         *UNQUOTED_PATHS,
@@ -227,6 +229,7 @@ async def _changed_paths(checkout: Path, base: str, head: str) -> list[str]:
         "--name-only",
         "-z",
         "--no-renames",
+        *(["--diff-filter=D"] if deleted_only else []),
         "--end-of-options",
         base,
         head,
@@ -313,6 +316,46 @@ async def _known_retry(
     return kept
 
 
+async def _uploaded(repo: CodeRepo, cfg: RepoConfig, scip_commit: str) -> tuple[bool, bool]:
+    """Whether an upload's batch wrote the watermark `_run_repo` read as `scip_commit` (its
+    detail names the batch, which no native write of a commit gives it), and whether a Go
+    file's fast-tier row is newer than that batch's. A Go upload sends a batch per module
+    it builds, and a batch marks only the files whose rows it read (`code_scip_apply`), so
+    a file of a module it did not build, written after it, can hold a change no build
+    compiled, which no window from `scip_commit` lists."""
+    entry = await repo.get_state_entry(cfg.org, cfg.namespace, WATERMARK)
+    if not (scip_commit and entry and entry.get("value") == scip_commit and entry.get("detail")):
+        return False, False
+    key = (cfg.org, cfg.namespace, WATERMARK, SUFFIXES[PRODUCER])
+    return True, bool(await repo.paths_written_after(*key, limit=1))
+
+
+async def _retire_deleted(
+    repo: CodeRepo, cfg: RepoConfig, checkout: Path, base: str, target: str
+) -> None:
+    """Tombstone the compiler rows of the Go files `base..target` deletes, if `base` is a
+    commit before it. A full run lists no deletion (`run_go_monorepo_delta.sh` takes them
+    in window mode only), and a pass that runs in full from an upload's watermark still
+    owes that window's. A base this checkout does not hold leaves them, as a full run after
+    a cleared watermark does."""
+    from server.code.app.index.scip_delta import ScipDelta, apply_delta
+
+    if not base or base == target:
+        return
+    try:
+        deleted = await _changed_paths(checkout, base, target, deleted_only=True)
+    except BaseUnknown:
+        logger.warning(
+            "code_scip_go_delta: %s: base %s unknown; its deletions are not retired",
+            cfg.namespace,
+            base[:12],
+        )
+        return
+    if gone := [p for p in deleted if owns_path(PRODUCER, p)]:
+        delta = ScipDelta(commit=target, deleted_files=gone)
+        await apply_delta(repo, cfg.org, cfg.namespace, delta, tier=PRODUCER)
+
+
 async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResult) -> bool:
     """False when `run_tier` must keep the tier's record: the pass built nothing while a
     module failure or an `unavailable` note stands, it just noted one, or a held run's
@@ -325,6 +368,8 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
         return False
     scip_commit = await repo.get_state(cfg.org, cfg.namespace, WATERMARK) or ""
     retry = await _retry(repo, cfg)
+    uploaded, written = await _uploaded(repo, cfg, scip_commit)
+    deleted_from = ""  # the window a full run from an upload's watermark retires deletions of
     if not retry and await _unnamed_module_failure(repo, cfg):
         # A module failure kept from before failed modules were retried names no module:
         # every module runs again, whether or not the branch has moved. The watermark is
@@ -332,9 +377,16 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
         if scip_commit:
             await repo.set_state(cfg.org, cfg.namespace, WATERMARK, "", detail="module failure")
         scip_commit = ""
-    elif target == scip_commit and not retry:
-        await restamp_current(repo, cfg, PRODUCER, WATERMARK, target, stamp)
+    elif target == scip_commit and not retry and not written:
+        if not uploaded:  # an upload's batch vouches only for the modules it holds
+            await restamp_current(repo, cfg, PRODUCER, WATERMARK, target, stamp)
         return not await _kept_when_nothing_built(repo, cfg)  # compiler tier is current
+    elif uploaded:
+        # An upload's batch moved the watermark for the modules it holds, and a module it
+        # did not build can hold a change no build compiled, now or in a row the fast tier
+        # writes later: every module runs, as a first run does, so the watermark this pass
+        # writes vouches for the whole target.
+        deleted_from, scip_commit = scip_commit, ""
     shape = _delta_shape(cfg)
     # A pass of one run is held whole; one with retries holds each run apart (`_build`).
     if (not scip_commit or not retry) and await refusal_held(
@@ -362,6 +414,7 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
         timeout_s=fetch_s,
     )
     retry = await _known_retry(repo, cfg, checkout, retry)
+    await _retire_deleted(repo, cfg, checkout, deleted_from, target)
 
     # base -> the modules to run from it; [] is every module. A module still to retry
     # runs from the base it failed at, which covers any later window that touched it.

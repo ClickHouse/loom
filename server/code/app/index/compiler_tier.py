@@ -617,12 +617,18 @@ def target_stamp() -> datetime:
 async def restamp_current(
     repo: CodeRepo, cfg: RepoConfig, producer: str, watermark: str, target: str, stamp: datetime
 ) -> None:
-    """A pass that finds its tier current at `target` moves the watermark's stamp to
-    `stamp` (`target_stamp`) when the tier has a file row newer than the watermark's
+    """A pass that finds its tier current at `target` moves the watermark's stamp forward
+    to `stamp` (`target_stamp`) when the tier has a file row newer than the watermark's
     stamp and every such row was indexed at `target` (`indexed_commit`): it holds the
     content the build compiled. So a file the fast tier wrote from the target while the
     last build ran reads current one pass later. A newer row of another commit, from a
-    fast tier on another host whose mirror is ahead of this one, keeps them all stale."""
+    fast tier on another host whose mirror is ahead of this one, keeps them all stale.
+    A watermark that moved since the pass read it, or whose stamp is not before `stamp`,
+    stays as it is."""
+    entry = await repo.get_state_entry(cfg.org, cfg.namespace, watermark)
+    stamped = entry.get("updated_at") if entry else None
+    if not entry or entry.get("value") != target or stamped is None or stamped >= stamp:
+        return
     key = (cfg.org, cfg.namespace, watermark, SUFFIXES[producer])
     if not await repo.paths_written_after(*key, limit=1):
         return

@@ -47,7 +47,12 @@ def _repo(git_head: str, scip_commit_ts: str) -> AsyncMock:
     async def get_state(org, ns, key):
         return {"git_head": git_head, "scip_commit_ts": scip_commit_ts}.get(key, "")
 
+    async def get_state_entry(org, ns, key):
+        value = await get_state(org, ns, key)
+        return {"value": value, "detail": ""} if value else None
+
     repo.get_state.side_effect = get_state
+    repo.get_state_entry.side_effect = get_state_entry
     return repo
 
 

@@ -151,14 +151,21 @@ class _StateRepo:
 
     def __init__(self) -> None:
         self.state: dict[str, str] = {}
+        self.detail: dict[str, str] = {}
 
     async def get_state(self, org: str, ns: str, key: str) -> str:
         return self.state.get(key, "")
+
+    async def get_state_entry(self, org: str, ns: str, key: str) -> dict[str, str] | None:
+        if key not in self.state:
+            return None
+        return {"value": self.state[key], "detail": self.detail.get(key, "")}
 
     async def set_state(
         self, org: str, ns: str, key: str, value: str, *, detail: str = "", updated_at: Any = None
     ) -> None:
         self.state[key] = value
+        self.detail[key] = detail
 
 
 def _printing_tool(directory: Path, name: str) -> Path:
