@@ -262,8 +262,8 @@ class WatchRegistry:
 
     async def _tick(self, session: _Session) -> None:
         """One session's keep-alive. It waits one period for the session and starts no
-        withdrawal after it, so a slow server holds every session's next keep-alive back
-        by one period and its requests in flight at most."""
+        withdrawal and no ping after it, so a slow server holds every session's next
+        keep-alive back by one period and its requests in flight at most."""
         deadline = asyncio.get_running_loop().time() + _KEEPALIVE_SECONDS
         try:
             async with _held(session.lock, deadline):
@@ -279,6 +279,7 @@ class WatchRegistry:
                 else:
                     try:
                         await self._unsubscribe(session, deadline)
+                        self._cut(deadline)
                         await client.ping()
                     except ReadFailure:
                         # Only `_cut` raises it here, once the period has passed: the

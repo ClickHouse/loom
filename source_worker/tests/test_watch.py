@@ -674,6 +674,36 @@ async def test_a_keep_alive_gives_a_slow_session_one_period(
     assert worker.upstream.count("ping") == 4
 
 
+async def test_a_keep_alive_whose_last_withdrawal_ends_after_its_period_leaves_the_ping(
+    world: Callable[..., _World], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    period = 0.5
+    worker = world()
+    account = worker.connect()
+    await worker.watch(account, uuid4(), [_A], lease=100)
+    await worker.watch(account, uuid4(), [_B], lease=1000)
+    sent = ["+" + _A, "+" + _B]
+    # A lease passes, and the server holds its reply to that source's one withdrawal.
+    worker.clock.now += 100
+    release = worker.upstream.held[_A] = asyncio.Event()
+    reads = worker.record_reads
+    monkeypatch.setattr("loom_source_worker.watch._KEEPALIVE_SECONDS", period)
+    first = asyncio.create_task(worker.watches.keepalive())
+    await _requested(worker.upstream, [*sent, "-" + _A])
+    # The keep-alive's period began before its one withdrawal: it has passed after this.
+    await asyncio.sleep(period)
+    release.set()
+    await first
+    # No withdrawal was left, and the ping waits for the next keep-alive all the same.
+    # The withdrawal read the record as a ping does: before it, as it was sent and after
+    # its reply.
+    assert worker.upstream.count("ping") == 0 and worker.clients[0].failure is None
+    assert worker.record_reads - reads == 3
+    await worker.watches.keepalive()
+    assert worker.upstream.subscriptions == [*sent, "-" + _A]
+    assert worker.upstream.count("ping") == 1
+
+
 async def test_the_revoke_route_closes_the_session_at_once(world: Callable[..., _World]) -> None:
     worker = world()
     account, source = worker.connect(), uuid4()

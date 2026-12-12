@@ -695,10 +695,10 @@ either it ends.
 
 Every 30 seconds the worker ends the sources whose lease has passed, withdraws
 the subscriptions no source holds and sends `ping`. A keep-alive starts no
-withdrawal on a session after 30 seconds: those that are left, and the `ping`,
-wait for the next one, so a slow server holds every session's next keep-alive
-back by 30 seconds and its requests in flight at most. A session ends, with
-everything it remembered:
+withdrawal and no `ping` on a session after 30 seconds: the withdrawals that
+are left, and the `ping`, wait for the next one, so a slow server holds every
+session's next keep-alive back by 30 seconds and its requests in flight at
+most. A session ends, with everything it remembered:
 
 - when no source is left;
 - when the connection's record no longer passes the check a read makes: the
