@@ -14,6 +14,7 @@ import asyncio
 import contextvars
 import hashlib
 from collections.abc import Awaitable, Callable
+from contextlib import nullcontext
 
 from server.core import request_work
 from server.core.background import TaskSet
@@ -80,18 +81,15 @@ def keep(key: str, vec: list[float]) -> None:
 
 
 class _Flight:
-    """One text's embed in flight. `vector` holds its owner's outcome; `fetching` resolves
-    when the owner calls the provider, or ends without a call (a shared-tier hit, a
-    failure), so a waiter counts only the call as its provider wait."""
+    """One text's embed in flight. `vector` holds its owner's outcome; `fetching` is set
+    when the owner calls its embedder, or ends without a call (a shared-tier hit, a
+    failure), so a waiter counts only a `remote` embedder's call as its provider wait."""
 
-    def __init__(self, loop: asyncio.AbstractEventLoop) -> None:
-        self.fetching: asyncio.Future[None] = loop.create_future()
+    def __init__(self, loop: asyncio.AbstractEventLoop, *, remote: bool) -> None:
+        self.remote = remote
+        self.fetching = asyncio.Event()
         self.vector: asyncio.Future[list[float]] = loop.create_future()
         self.vector.add_done_callback(_consume_exception)
-
-    def mark_fetching(self) -> None:
-        if not self.fetching.done():
-            self.fetching.set_result(None)
 
 
 # key -> the embed of that text in flight right now.
@@ -104,10 +102,13 @@ async def cached_embed(
     fetch: Callable[[str], Awaitable[list[float]]],
     *,
     dim: int,
+    remote: bool = True,
 ) -> tuple[list[float], bool]:
     """Return `(embedding, was_cache_hit)`. `dim` is the embedder's output
     width: a shared-tier row of another width (the same model before a
-    `LOOM_EMBEDDING_DIM` change) is not this embedder's vector.
+    `LOOM_EMBEDDING_DIM` change) is not this embedder's vector. `remote` is
+    False when `fetch` runs in this process (the local embedder): a call
+    waiting on its flight then waits on Loom's time, not a provider's.
 
     Checks the call's customer first (`server.llm.customer.require`), as
     every model call does before anything is cached: a refused call gets no
@@ -140,20 +141,21 @@ async def cached_embed(
     pending = _INFLIGHT.get(k)
     if pending is not None and pending.vector.get_loop() is loop and not pending.vector.done():
         try:
-            # The owner's shared-tier read is Loom's time; once it calls the provider, this
-            # request waits on that call as on its own.
-            await asyncio.shield(pending.fetching)
-            with request_work.provider_wait():
+            # The owner's shared-tier read is Loom's time; once it calls a remote provider,
+            # this request waits on that call as on its own.
+            await pending.fetching.wait()
+            wait = request_work.provider_wait() if pending.remote else nullcontext()
+            with wait:
                 vec = await asyncio.shield(pending.vector)
         except (_OwnerGone, ModelCallRefused):
             return await _embed_uncached(model, k, text, fetch, dim, org)
         _last_tier.set("inflight")
         return vec, True
-    flight = _Flight(loop)
+    flight = _Flight(loop, remote=remote)
     _INFLIGHT[k] = flight
 
     async def fetch_for_flight(t: str) -> list[float]:
-        flight.mark_fetching()
+        flight.fetching.set()
         return await fetch(t)
 
     try:
@@ -165,7 +167,7 @@ async def cached_embed(
         flight.vector.set_result(vec)
         return vec, was_hit
     finally:
-        flight.mark_fetching()
+        flight.fetching.set()
         if _INFLIGHT.get(k) is flight:
             del _INFLIGHT[k]
 

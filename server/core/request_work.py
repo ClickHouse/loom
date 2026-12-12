@@ -5,7 +5,7 @@ wall went, and which legs it could not run.
 the request read from ClickHouse, the statements it ran on pooled Postgres connections and
 its wait for them, its waits on model providers, the stages measured by code spans and
 `memory.ask`, and which legs were skipped because the service lacks a table this build
-reads — facts that otherwise sit in `system.query_log` on whichever replica ran the
+reads. Those facts otherwise sit in `system.query_log` on whichever replica ran the
 statement and in log lines, one of them not readable by the loom login.
 
 This module is the request-scoped place those facts accumulate. The transport binds a fresh
@@ -14,11 +14,10 @@ client, the Postgres pool, code spans, the ask service, the provider clients and
 guard write into it. `event_args` flattens it onto the ledger row. It also carries one
 authorization outcome the row's `status_class` reads: `answered_unverified`, set by
 `server.auth.fail_closed` when the request hid a row because a read the check needed failed.
-Like the cost accumulator, nothing is recorded when no bag is bound (the
-publication flush, a test) — a long-lived task never accumulates across requests. A
-worker pass binds a fresh bag of its own (`server.workers.supervisor`).
-Accounting helpers are best effort. A new marked-event claim refuses without
-a marked logical call and a live required request tail.
+Like the cost accumulator, nothing is recorded when no bag is bound (the publication flush,
+a test) — a long-lived task never accumulates across requests. A worker pass binds a fresh
+bag of its own (`server.workers.supervisor`). Accounting helpers are best effort. A new
+marked-event claim refuses without a marked logical call and a live required request tail.
 """
 
 from __future__ import annotations
