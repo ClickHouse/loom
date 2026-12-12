@@ -3,7 +3,7 @@
 // Still true action, and the Memories page's "Out of date" chip and its tooltip.
 import type { EventRef, MemoryDetail } from "../api";
 import type { EventCoverage, MemoryHealth } from "../api/maintenance";
-import { parseChTime } from "./format";
+import { parseChTime } from "./chTime";
 import { actorName } from "./tasks";
 
 // ===== The Memory inspector =====
