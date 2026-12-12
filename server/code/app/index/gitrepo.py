@@ -878,6 +878,7 @@ def _scope_dir(paths: set[str]) -> str:
 
 # Past this many paths a lookup is scoped to the directory they share instead of naming each
 # one, which keeps the command line short however large a manifest is.
+# not a setting: a bound on the length of the git command line, not a rate or a budget
 TREE_PATHSPEC_MAX = 256
 
 
