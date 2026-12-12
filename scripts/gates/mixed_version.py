@@ -68,6 +68,8 @@ Then it writes from each build and reads from the other, and checks:
   source two days unverified as for a missing document; N-1 answers both
   without an error, which prints whether it served the copy, and stays ready
   after N set an override of the withhold setting;
+- a preview of an assignment sent to an N-1 that does not serve it answers 404
+  and neither build then lists a source of the name;
 - a build that boots on a ledger with migrations it does not carry logs the
   WARNING naming them;
 - every asset a build's dashboard page names loads from a replica of the other
@@ -519,6 +521,7 @@ class Scenario:
         self.search_cursor_across()
         self.stored_length_across()
         self.withheld_copy_across()
+        self.assignment_preview_unknown_to_base()
         self.links_by_fact_maintained()
         self.newer_ledger_warns()
         self.analysis_across()
@@ -1392,6 +1395,54 @@ class Scenario:
             # The later checks run with no assigned source in the store.
             retired = dataclasses.replace(source, active=False)
             asyncio.run(sources_store.insert_source(retired, ch=rows))
+
+    def assignment_preview_unknown_to_base(self) -> None:
+        """A preview of an assignment sent to N-1. A base build that does not serve the
+        operation answers 404 and writes nothing, so neither build then lists a source
+        of the name. A base build that serves it is not checked: its answer is its own."""
+        op = "knowledge.source.worker_assign_preview"
+        scope = {"org": self.org, "namespace": "mixed-preview"}
+        token = mint(self.org, scope["namespace"])
+        body = {
+            **scope,
+            "name": "gate-preview",
+            "worker_subject": "sa:mixed-version-worker",
+            "reader": "pages",
+            "ref": "gate-1",
+            "generation": 1,
+            "profile_digest": "0" * 64,
+            "selection": "selected",
+            "items": [{"id": "page-1"}],
+        }
+        try:
+            self.call("N-1", op, body, token)
+        except AssertionError as refusal:
+            if not _no_such_op(refusal, op):
+                # A refusal with another status is the answer of a build that serves it.
+                print(f"  note  N-1 serves {op}: {str(refusal).partition(chr(10))[0][:200]}")
+                return
+        else:
+            print(f"  note  N-1 serves {op}")
+            return
+        try:
+            listed = {
+                label: [
+                    str(source.get("name"))
+                    for source in self.call(label, "knowledge.source.list", scope, token).get(
+                        "sources"
+                    )
+                    or []
+                ]
+                for label in self.builds
+            }
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, "each build lists the sources after a preview N-1 does not serve")
+            return
+        self.check(
+            all("gate-preview" not in names for names in listed.values()),
+            "the preview sent to N-1 answers 404 and neither build lists a source of the name",
+        )
 
     def links_by_fact_maintained(self) -> None:
         """N-1 writes a row naming two entities, then makes it `high` naming one of
