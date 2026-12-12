@@ -344,16 +344,14 @@ def test_a_file_recorded_without_running_stops_the_run_when_its_ledger_row_fails
     """Its ledger row is its whole apply: a failure there stops the run like a failed
     statement does, exit 1 with the file named, for the boot's refusal too."""
     files = _write(tmp_path, [("005_base.sql", "SELECT 1;"), ("006_next.sql", "SELECT 1;")])
+    ran: list[str] = []
 
     def record(ch, name, cs) -> None:
         raise RuntimeError("Code: 241. MEMORY_LIMIT_EXCEEDED")
 
-    def run_file(ch, f, **kw) -> None:
-        raise AssertionError("the run must stop at the failed ledger row")
-
     monkeypatch.setattr(_migrate, "FAILED_MIGRATION", "")
     monkeypatch.setattr(_migrate, "_record", record)
-    monkeypatch.setattr(_migrate, "_run_file", run_file)
+    monkeypatch.setattr(_migrate, "_run_file", lambda ch, f, **kw: ran.append(f.name))
     monkeypatch.setattr(_migrate, "_nlp_available", lambda ch: False)
     monkeypatch.setattr(_migrate, "_codec_settings", lambda ch: _migrate.NO_CODEC)
     monkeypatch.setattr(_migrate, "_sync_settings_accepted", lambda ch: frozenset())
@@ -365,7 +363,7 @@ def test_a_file_recorded_without_running_stops_the_run_when_its_ledger_row_fails
         lease=None,
         **{kind: frozenset({"005_base.sql"})},
     )
-    assert rc == 1 and _migrate.FAILED_MIGRATION == "005_base.sql"
+    assert rc == 1 and _migrate.FAILED_MIGRATION == "005_base.sql" and ran == []
     assert "✗ 005_base.sql: RuntimeError: Code: 241" in capsys.readouterr().err
 
 
