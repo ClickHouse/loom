@@ -854,17 +854,27 @@ async def handle_memory_delete(input: MemoryDeleteInput) -> MemoryDeleteOutput:
 
 
 async def tombstone_head(
-    existing: Any, *, refuse_value: bool, expire_reason: str = ""
+    existing: Any,
+    *,
+    refuse_value: bool,
+    expire_reason: str = "",
+    trace: str = "",
+    announce: bool = True,
 ) -> MemoryDeleteOutput:
     """Tombstone `existing`, a key's live head, above its version, then retire what was
     derived from it and announce the tombstone. `refuse_value` also records the refusal of
-    its value (`memory.delete`); `loom restore-carry` writes the refusal it carries, and
-    a blacklist sweep's marker as `expire_reason` on a swept row's tombstone."""
+    its value (`memory.delete`). `loom restore-carry` writes the refusal it carries, a
+    blacklist sweep's marker as `expire_reason` on a swept row's tombstone and its own
+    `trace`, and announces nothing: receivers heard of the delete it carries."""
     # The version is drawn here, right before the insert: the vector retire skips rows at
     # or above it, so the later it is drawn the fewer late vector writes it leaves live.
     version = version_over(existing)
     await _write_tombstone_row(
-        existing, version=version, refuse_value=refuse_value, expire_reason=expire_reason
+        existing,
+        version=version,
+        trace=trace,
+        refuse_value=refuse_value,
+        expire_reason=expire_reason,
     )
     try:
         tombstoned, downgraded = await _retire_derived(
@@ -873,7 +883,8 @@ async def tombstone_head(
     finally:
         # The tombstone is in: a retry finds no live row and returns found=False, so the
         # event is recorded whatever fails while retiring what was derived from it.
-        if await webhooks.announce([("memory.tombstoned", memory_change(existing, version))]):
+        change = memory_change(existing, version)
+        if announce and await webhooks.announce([("memory.tombstoned", change)]):
             note_budget_shape("webhook")
     return MemoryDeleteOutput(
         tombstoned=True,
@@ -881,6 +892,13 @@ async def tombstone_head(
         dependents_tombstoned=tombstoned,
         dependents_downgraded=downgraded,
     )
+
+
+async def retire_tombstoned(tombstone: Any) -> None:
+    """Retire what was derived from the row `tombstone` removed, the tombstone holding its
+    columns: `loom restore-carry` finishes a tombstone an earlier apply wrote and stopped
+    after."""
+    await _retire_derived(tombstone, version=tombstone.version, op="memory.delete")
 
 
 async def handle_memory_delete_version(

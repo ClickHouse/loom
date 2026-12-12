@@ -564,7 +564,8 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   included: start the deployment until the recovery worker completes a queued or running
   one, run a failed one with `loom erasure-re-verify --resume` until it completes, then
   stop the deployment and export again. The file holds every refusal fingerprint, the
-  tombstone of each delete, clear and blacklist sweep, each redaction, the live blacklist
+  tombstone of each delete, clear and blacklist sweep, an earlier apply's included, each
+  redaction, the live blacklist
   patterns, the completed erasures of the ledger's last 89 days and the grant
   revocations, each with its time. An erasure requested before those 89 days is not in
   it: restore a backup younger than that less the longest an erasure runs. It holds no
@@ -613,7 +614,9 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
 
 The apply runs an erasure again under its own id, tombstones a key the copy still serves
 at a version older than its delete or sweep, over a lock the copy holds (the delete came
-after its unlock, which the restore lost), scrubs again a version the copy holds
+after its unlock, which the restore lost), finishes a tombstone an earlier apply of the
+file wrote and stopped after (it retires the rows derived from the value and writes the
+audit row), scrubs again a version the copy holds
 unredacted, or holds scrubbed by a redaction that may not have reached its derived rows
 and no apply has ended since, in place when it is the copy's head (the write that
 replaced it was lost with the restore) unless the store's head still serves its text,
@@ -636,8 +639,12 @@ granted after the backup: start the server with its workers off
 again with `grants.create`, stop it, and run the apply again. The apply writes an audit
 row with `restore_carry: true` for what it issues: one `memory.delete` row for each key
 it tombstones, a clear's and a version delete's included, one `blacklist.sweep` row for
-each namespace a pattern's sweep reached, and the row of `memory.redact`,
-`blacklist.add`, `erasure.request` or `grants.revoke` for each of those. A version an
+each namespace a pattern's sweep reached once each of its tombstones stands, and the row
+of `memory.redact`, `blacklist.add`, `erasure.request` or `grants.revoke` for each of
+those. A later apply of the file trusts a tombstone by its row. Its deletes and
+redactions announce no webhook event: receivers heard of each when the store made it. A
+completed erasure run again announces `memory.erased` under its first event id, which a
+receiver drops as a repeat. A version an
 earlier entry's redaction marked, a copy on its key or a profile version built from its
 memory, gets its own `memory.redact` row too. It prints one line per entry from twice
 the write limit before the point, and one for each earlier entry it issues or that fails,

@@ -754,6 +754,7 @@ async def redact_version(
     redacted_by: str,
     gated: bool = True,
     scrub_head: bool = False,
+    announce: bool = True,
 ) -> MemoryRedactOutput:
     """`memory.redact` of `target`'s `version` once the caller may: the scrub of the
     version, its copies on the key and the profile versions built from it, their derived
@@ -761,7 +762,8 @@ async def redact_version(
     running a recorded redaction again) no lock refuses it: the redaction was allowed
     when it was made. The live head is refused, unless `scrub_head`: `loom restore-carry`
     in a restored copy whose head is the redacted version again, the write that replaced
-    it lost with the restore, scrubs it in place with its derived rows."""
+    it lost with the restore, scrubs it in place with its derived rows, and announces
+    nothing (`announce`): receivers heard of the redaction it carries."""
     import server.memory.store as memory_repo
 
     # All versions of a memory share one memory_id, so "is this the live head"
@@ -868,10 +870,11 @@ async def redact_version(
         precedent_rows += await memory_repo.delete_ask_precedents_by_key(org, key)
     # Receivers hear of each version scrubbed, the later copies on the key included,
     # and of the newest one of each profile key built from the memory.
-    await webhooks.announce(
-        [("memory.redacted", memory_change(target, v)) for v in [version, *copies]]
-        + [("memory.redacted", memory_change(p.head, p.newest)) for p in profiles if p.head]
-    )
+    if announce:
+        await webhooks.announce(
+            [("memory.redacted", memory_change(target, v)) for v in [version, *copies]]
+            + [("memory.redacted", memory_change(p.head, p.newest)) for p in profiles if p.head]
+        )
     # A `loom authority migrate` pre-copy holds the version too: the namespace leaves it,
     # to be copied again, redacted, by the next pass. The profiles and the shared copies
     # share the namespace. After the announcement, as it alone needs the copy's Postgres:

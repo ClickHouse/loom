@@ -6,9 +6,10 @@ copies one org's rows of every table the carried removals live in (the backup). 
 copy it deletes, clears, redacts, refuses a pattern, erases a user and revokes a grant.
 One redacted memory's id is held by a namespace restored from its own too. The export
 records those removals; the copy is put back in place of the org's rows (the restore),
-which brings every removed value back; the apply issues the removals again. Both commands
-run in this process, the apply with its worker check off (the server under test is up,
-with its workers off).
+which brings every removed value back; the apply issues the removals again, the first
+time stopping after one tombstone, which the next apply finishes. Both commands run in
+this process, the apply with its worker check off (the server under test is up, with its
+workers off).
 """
 
 from __future__ import annotations
@@ -134,6 +135,7 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
 ) -> None:
     from server.cli import restore_carry
     from server.knowledge.store import connected_accounts
+    from server.memory.app import handlers
     from server.memory.domain.provenance import cli_actor, pipeline_actor
 
     async def no_worker_ran(ch: Any = None) -> int:
@@ -183,6 +185,8 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
     k6 = {"agent": "a", "user_id": "u2", "memory_key": "k6"}
     assert (await o.call("memory.lock", {**k6, "mode": "no_delete", "reason": "hold"}))["locked"]
     await o.call("grants.create", {"subject": "carol", "role": "writer"})
+    # The copy's head of k12 is older than the value its delete refused.
+    await o.set("u2", "k12", "k12 as the backup holds it")
     # Before the point: in the backup, and skipped by the apply. u3's erasure is read from
     # the copy's ledger, completed.
     await o.set("u3", "k0", "u3's note, erased before the backup")
@@ -197,6 +201,8 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
 
     # After the backup: every kind of removal, and an unlock the restore loses.
     await o.call("memory.delete", {"agent": "a", "user_id": "u2", "memory_key": "k1"})
+    await o.set("u2", "k12", "k12 rewritten after the backup")
+    await o.call("memory.delete", {"agent": "a", "user_id": "u2", "memory_key": "k12"})
     await o.call("memory.unlock", k6)
     assert (await o.call("memory.delete", k6))["tombstoned"]
     scrub = {"memory_id": draft["memory_id"], "version": str(draft["version"]), "reason": "leak"}
@@ -278,11 +284,34 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
     assert await o.served("u2", "k1") and await o.served("u2", "k3", agent="b")
 
     applied = datetime.now(UTC).replace(microsecond=0)
-    with pipeline_actor(cli_actor("restore-carry")):
+    retire = handlers._retire_derived
+
+    async def stops_after_k1s_tombstone(existing: Any, **kwargs: Any) -> Any:
+        if (existing.user_id, existing.memory_key) == ("u2", "k1"):
+            raise RuntimeError("stopped after the tombstone")
+        return await retire(existing, **kwargs)
+
+    # The first apply stops after k1's tombstone, before the rows derived from its value.
+    with monkeypatch.context() as m, pipeline_actor(cli_actor("restore-carry")):
+        m.setattr(handlers, "_retire_derived", stops_after_k1s_tombstone)
         rc = await restore_carry.apply_record(record, point, apply=True, ch=store)
     out = capsys.readouterr().out
-    assert rc == 0, out
-    assert ": failed" not in out
+    assert rc == 1, out
+    (stopped,) = [line for line in out.splitlines() if ": failed" in line]
+    assert ids[("u2", "k1")] in stopped, out
+    live_vectors = (
+        "SELECT count() FROM loom.memory_embeddings FINAL WHERE org = {o:String} "
+        "AND user_id = 'u2' AND memory_key = 'k1' AND tombstoned_at IS NULL"
+    )
+    assert _count(ch_client, live_vectors, o.org)
+    with pipeline_actor(cli_actor("restore-carry")):
+        rc = await restore_carry.apply_record(record, point, apply=True, ch=store)
+    resumed = capsys.readouterr().out
+    assert rc == 0, resumed
+    (finished,) = [line for line in resumed.splitlines() if ": issued" in line]
+    assert ids[("u2", "k1")] in finished, resumed
+    assert finished.endswith(": issued: finished an earlier apply's tombstone"), resumed
+    assert not _count(ch_client, live_vectors, o.org)
     lines = {line.split(" at ")[0].split()[-2]: line for line in out.splitlines() if " v" in line}
     assert lines[locked].endswith(": issued over the copy's lock"), out
     # k0's delete and u3's erasure are before the point: in the backup, and counted.
@@ -297,6 +326,7 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
             or await o.served("u1", "k2")
             or await o.served("u2", "k5")
             or await o.served("u2", "k6")
+            or await o.served("u2", "k12")
         )
 
     await eventually(removed, description="no carried removal is served")
@@ -381,8 +411,14 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
         o.org,
     )
 
-    # Every step reads the copy first: a second run issues nothing.
+    # Every step reads the copy first: another run issues nothing.
     with pipeline_actor(cli_actor("restore-carry")):
         rc = await restore_carry.apply_record(record, point, apply=True, ch=store)
     again = capsys.readouterr().out
     assert rc == 0 and ": issued" not in again, again
+    # A record of the applied copy holds the delete of k12, whose tombstone keeps the
+    # value of the older head the apply tombstoned.
+    later = tmp_path / "later.jsonl"
+    assert await restore_carry.export(store, later, orgs={o.org}) == 0
+    carried = [json.loads(line) for line in later.read_text().splitlines()[1:]]
+    assert any(e["kind"] == "memory_delete" and e["memory_key"] == "k12" for e in carried)

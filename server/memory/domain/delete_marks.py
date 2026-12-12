@@ -23,7 +23,12 @@ deciding only inside the row's own span. Every other version drops the prefix an
 the trace behind it (`carried_trace`), so a rollback to a correction or a restore of
 one writes an ordinary row.
 
-No caller may write any of the four prefixes.
+`loom restore-carry` stamps the tombstone it writes in a restored copy with the record it
+carries (`restore-carry:<the record's export time>`): a later apply of the record finishes
+what the tombstone left, and a later export reads the tombstone as a delete whatever
+value it keeps. Every other version drops the marker, as it does memory.delete_version's.
+
+No caller may write any of the five prefixes.
 """
 
 from __future__ import annotations
@@ -32,11 +37,18 @@ DELETE_VERSION_TRACE = "memory.delete_version:"
 COPY_RULE_TRACE = "copy_rule:"
 CORRECTION_TRACE = "correction:"
 AMEND_TRACE = "amend:"
+RESTORE_CARRY_TRACE = "restore-carry:"
 
 
 def delete_version_trace(version: int) -> str:
     """The trace of the tombstone memory.delete_version writes over `version`."""
     return f"{DELETE_VERSION_TRACE}{int(version)}"
+
+
+def restore_carry_trace(exported_at: str) -> str:
+    """The trace of the tombstones an apply of the record exported at `exported_at`
+    writes."""
+    return f"{RESTORE_CARRY_TRACE}{exported_at}"
 
 
 def copy_rule_trace(rule_id: str, revision: int | None = None) -> str:
@@ -80,7 +92,14 @@ def is_amend(trace: str | None) -> bool:
 
 def caller_trace(trace: str) -> str:
     """`trace` when a caller may store it as a `source_trace`; raises otherwise."""
-    for reserved in (DELETE_VERSION_TRACE, COPY_RULE_TRACE, CORRECTION_TRACE, AMEND_TRACE):
+    reserved_prefixes = (
+        DELETE_VERSION_TRACE,
+        COPY_RULE_TRACE,
+        CORRECTION_TRACE,
+        AMEND_TRACE,
+        RESTORE_CARRY_TRACE,
+    )
+    for reserved in reserved_prefixes:
         if trace.startswith(reserved):
             raise ValueError(f"`source_trace` may not start with {reserved!r}")
     return trace
@@ -88,10 +107,10 @@ def caller_trace(trace: str) -> str:
 
 def carried_trace(trace: str | None) -> str:
     """A row's `source_trace` as a new version of the row carries it: the marker stays on
-    memory.delete_version's own tombstone, and memory.amend's prefix on its own
-    correction, whose trace behind the prefix is carried."""
+    memory.delete_version's and `loom restore-carry`'s own tombstones, and memory.amend's
+    prefix on its own correction, whose trace behind the prefix is carried."""
     trace = trace or ""
-    if trace.startswith(DELETE_VERSION_TRACE):
+    if trace.startswith((DELETE_VERSION_TRACE, RESTORE_CARRY_TRACE)):
         return ""
     return trace.removeprefix(AMEND_TRACE)
 

@@ -3,14 +3,15 @@ ClickHouse-only deployment or a Loom Lite directory, recorded before the restore
 issued again in the restored copy (docs/operations/backup-and-recovery.md).
 
 `export` reads the current store and writes the record: the refusal fingerprints of every
-delete and erasure, the tombstones of the deletes a writer asked for and of blacklist
-sweeps, the redactions, the live blacklist patterns, the completed erasures and the grant
-revocations, each with its time. It holds no memory value, but unsalted SHA-256 digests of
-deleted and redacted values, and of the value the head of a redacted version's key serves
-when the version's row or the head has no hash, which give away a short or guessable one
-to enumeration, and in clear the keys, user ids, erasure scopes, blacklist patterns, grant
-subjects, the actors and requesters of the removals and the reasons given for redactions
-and patterns, because issuing them again needs them: it is written owner-only.
+delete and erasure, the tombstones of the deletes a writer asked for, of blacklist sweeps
+and of an earlier apply's carry, the redactions, the live blacklist patterns, the
+completed erasures and the grant revocations, each with its time. It holds no memory
+value, but unsalted SHA-256 digests of deleted and redacted values, and of the value the
+head of a redacted version's key serves when the version's row or the head has no hash,
+which give away a short or guessable one to enumeration, and in clear the keys, user
+ids, erasure scopes, blacklist patterns, grant subjects, the actors and requesters of the
+removals and the reasons given for redactions and patterns, because issuing them again
+needs them: it is written owner-only.
 
 `apply`, run with every server and worker stopped, issues again in the restored copy each
 entry the copy lacks, after reading what it holds, and each erasure completed from the
@@ -63,14 +64,16 @@ _REFUSALS = (
     "source_class, created_at ORDER BY created_at"
 )
 # A delete or clear the writer asked for, a tombstone whose value a point refusal of its
-# own identity holds, or a blacklist sweep's, which records none. An expiry, move or
-# supersession tombstone of a value its identity also deleted under another key is read
-# as a delete too.
+# own identity holds, a blacklist sweep's, which records none, or an apply's, which keeps
+# the value of the copy's head it tombstoned, older than the one the delete refused. An
+# expiry, move or supersession tombstone of a value its identity also deleted under
+# another key is read as a delete too.
 _DELETES = (
     "SELECT namespace, agent, user_id, session_id, memory_key, memory_id, version, "
     "if(startsWith(expire_reason, {sweep:String}), expire_reason, '') AS swept, "
     "tombstoned_at FROM loom.memory_versions WHERE org = {org:String} "
     "AND tombstoned_at IS NOT NULL AND (startsWith(expire_reason, {sweep:String}) OR "
+    "startsWith(source_trace, {carried:String}) OR "
     "(namespace, agent, user_id, session_id, content_sha256) IN (SELECT scope_value, agent, "
     "user_id, session_id, digest FROM loom.memory_refusals WHERE org = {org:String} "
     "AND scope_kind = 'identity' AND kind = 'value')) "
@@ -78,11 +81,13 @@ _DELETES = (
 )
 # The tombstones of rows stored with no hash of their value (written before the column,
 # or restored from a snapshot entry without one) in a scope with a point refusal: the
-# delete's refusal holds the hash of the value, matched in `_unhashed`.
+# delete's refusal holds the hash of the value, matched in `_unhashed`. An apply's
+# tombstone is read by `_DELETES`.
 _UNHASHED = (
     "SELECT namespace, agent, user_id, session_id, memory_key, memory_id, version, "
     "'' AS swept, tombstoned_at, {served} AS served FROM loom.memory_versions "
     "WHERE org = {{org:String}} AND tombstoned_at IS NOT NULL AND content_sha256 IN ('', '0') "
+    "AND NOT startsWith(source_trace, {{carried:String}}) "
     "AND (namespace, agent, user_id, session_id) IN (SELECT scope_value, agent, user_id, "
     "session_id FROM loom.memory_refusals WHERE org = {{org:String}} "
     "AND scope_kind = 'identity' AND kind = 'value') "
@@ -197,6 +202,27 @@ _REDACTED_BY_APPLY = (
     "AND (toUUIDOrNull(JSONExtractString(subject, 'memory_id')), "
     "JSONExtractUInt(subject, 'version')) IN {pairs:Array(Tuple(UUID, UInt64))} "
     "GROUP BY mid, version"
+)
+# The carries an apply of the record finished in the copy since the export: it writes a
+# delete's row once its tombstone and the rows derived from the value are retired, and a
+# sweep's once every tombstone of the sweep it wrote or finished is (`_memory_delete`).
+_CARRIED_BY_APPLY = (
+    "SELECT DISTINCT event_type, namespace, JSONExtractString(subject, 'agent') AS agent, "
+    "JSONExtractString(subject, 'user_id') AS user_id, "
+    "JSONExtractString(subject, 'session_id') AS session_id, "
+    "JSONExtractString(subject, 'memory_key') AS memory_key, "
+    "JSONExtractString(subject, 'pattern_id') AS pattern_id FROM loom.audit_log "
+    "WHERE org = {org:String} AND event_type IN ('memory.delete', 'blacklist.sweep') "
+    "AND ts >= {exported:DateTime64(3)} AND JSONExtractBool(subject, 'restore_carry')"
+)
+_CARRIED_KEY = (
+    "event_type",
+    "namespace",
+    "agent",
+    "user_id",
+    "session_id",
+    "memory_key",
+    "pattern_id",
 )
 _COPY_PATTERNS = (
     "SELECT DISTINCT toString(pattern_id) AS pid FROM loom.blacklist "
@@ -414,6 +440,7 @@ async def _entries(
     ch: Any, erasures: list[dict[str, Any]], kept: Callable[[str], bool]
 ) -> AsyncIterator[dict[str, Any]]:
     from server.cli.instance_export import stream_rows
+    from server.memory.domain.delete_marks import RESTORE_CARRY_TRACE
     from server.memory.domain.expire_reasons import ANONYMIZED_REASON, SWEEP_REASON_PREFIX
     from server.memory.store.sql import SERVED_VALUE
 
@@ -423,7 +450,8 @@ async def _entries(
         async for r in stream_rows(ch, _REFUSALS, {"org": org}):
             at = r.pop("created_at")
             yield {"kind": "refusal", "at": _when(at), "org": org, **r}
-        async for r in stream_rows(ch, _DELETES, {"org": org, "sweep": SWEEP_REASON_PREFIX}):
+        marks = {"org": org, "sweep": SWEEP_REASON_PREFIX, "carried": RESTORE_CARRY_TRACE}
+        async for r in stream_rows(ch, _DELETES, marks):
             at = r.pop("tombstoned_at")
             yield {"kind": "memory_delete", "at": _when(at), "org": org, **r}
         async for r in _unhashed(ch, org):
@@ -479,6 +507,7 @@ async def _unhashed(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]:
     """The tombstones `_UNHASHED` reads whose value a point refusal of its own identity
     holds, a page at a time, each page's refusals read once the page is read."""
     from server.core.repo_base import query_all_sliced
+    from server.memory.domain.delete_marks import RESTORE_CARRY_TRACE
     from server.memory.store.sql import SERVED_VALUE
 
     def key(r: dict[str, Any], served: str) -> tuple[str, ...]:
@@ -488,6 +517,7 @@ async def _unhashed(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]:
     after: tuple[str | int, ...] = ("", "", "", "", "", 0)
     while True:
         params = {"org": org, "after": after, "page": _UNHASHED_PAGE}
+        params["carried"] = RESTORE_CARRY_TRACE
         page = []
         for r in await ch.query_all(sql, params=params):
             served = r.pop("served")  # the value leaves the row: the record holds none
@@ -715,8 +745,17 @@ async def apply_record(
         if why := why or await _skipped_erasures_held(path, point, ch):
             print(f"loom restore-carry: refused: {why}", file=sys.stderr)
             return 2
-        exported = _instant(header, "exported_at", "")
-        run = _Apply(ch, apply, point, f"{ACTOR}/{header['exported_at']}", exported, _since(point))
+        from server.memory.domain.delete_marks import restore_carry_trace
+
+        run = _Apply(
+            ch,
+            apply,
+            point,
+            actor=f"{ACTOR}/{header['exported_at']}",
+            trace=restore_carry_trace(str(header["exported_at"])),
+            exported=_instant(header, "exported_at", ""),
+            since=_since(point),
+        )
         return await _apply_run(path, run, checkpoints_after_point)
 
 
@@ -799,6 +838,8 @@ async def _steps(path: Path, run: _Apply) -> int:
                     continue
                 print(f"  {step.kind} {_ids(entry)} at {entry['at']}: {status}")
                 failed += status.startswith("failed")
+        if step.finish is not None:
+            failed += await step.finish(run)
     print(f"  erasures completed before {since.isoformat()}, in the copy: {before}")
     print(f"  earlier entries the copy holds: {earlier}")
     return failed
@@ -936,6 +977,8 @@ class _Apply:
     apply: bool
     point: datetime
     actor: str
+    # The `source_trace` of the tombstones the apply writes (`delete_marks`).
+    trace: str
     # The record's export time, and the time an erasure is run again from (`_since`).
     exported: datetime
     since: datetime
@@ -943,8 +986,10 @@ class _Apply:
     # (org, namespace): a call marks copies on its key and profile versions in its
     # namespace, and a version of the namespace holding one was marked by this run.
     marks: set[tuple[str, str, datetime]] = field(default_factory=set)
-    # The sweeps an audit row was written for: (org, namespace, pattern id).
+    # The sweeps a tombstone of which this run wrote or finished, and those a tombstone of
+    # which failed: (org, namespace, pattern id).
     sweeps: set[tuple[str, str, str]] = field(default_factory=set)
+    failed_sweeps: set[tuple[str, str, str]] = field(default_factory=set)
     # The redactions a dry run would run: (org, memory id, time, the version's hash).
     redactions: set[tuple[str, str, str, str]] = field(default_factory=set)
     # The keys the delete step tombstoned (or, in a dry run, would), and the refusal
@@ -994,57 +1039,118 @@ async def _no_read(run: _Apply, entries: list[dict[str, Any]]) -> list[Any]:
 
 
 async def _heads(run: _Apply, entries: list[dict[str, Any]]) -> list[Any]:
-    """The copy's head of each entry's key, tombstoned ones included, or None."""
+    """The copy's head of each entry's key, tombstoned ones included, or None, and whether
+    an apply of the record finished the entry's carry (`_CARRIED_BY_APPLY`)."""
     import server.memory.store as memory_repo
 
     keys = [memory_repo.identity_key(e) for e in entries]
     heads = await memory_repo.memory_rows_by_identity_keys(
         keys, ch=run.ch, sequential=True, include_tombstoned=True
     )
-    return [heads.get(k) for k in keys]
+    carried: set[tuple[str, ...]] = set()
+    for org, _ in _by_org(entries):
+        params = {"org": org, "exported": to_naive_utc(run.exported)}
+        for r in await run.ch.query_all(_CARRIED_BY_APPLY, params=params):
+            carried.add((org, *(str(r[c]) for c in _CARRIED_KEY)))
+    return [(heads.get(k), _carry_key(e) in carried) for k, e in zip(keys, entries, strict=True)]
 
 
-async def _memory_delete(run: _Apply, e: dict[str, Any], head: Any) -> str:
-    """The copy's head of the key tombstoned, when it is older than the delete. The
-    refusal step writes the refusal the delete recorded. A lock the copy holds is passed
-    over: the delete was admitted once the lock was lifted, which the restore lost."""
-    from server.memory.api.models_blacklist import BlacklistSweepInput
-    from server.memory.api.models_crud import MemoryDeleteInput
-    from server.memory.domain import lock
+def _sweep(e: dict[str, Any]) -> tuple[str, str, str] | None:
+    """The (org, namespace, pattern id) of a sweep's tombstone, or None for a delete's."""
     from server.memory.domain.expire_reasons import SWEEP_REASON_PREFIX
-    from server.memory.store.rows import Identity, identity_key
 
+    if not (swept := str(e["swept"])):
+        return None
+    return (str(e["org"]), str(e["namespace"]), swept.removeprefix(SWEEP_REASON_PREFIX))
+
+
+def _carry_key(e: dict[str, Any]) -> tuple[str, ...]:
+    """The org and `_CARRIED_KEY` of the audit row that says the entry's carry finished:
+    its sweep's, or its key's delete."""
+    if (sweep := _sweep(e)) is not None:
+        org, namespace, pattern_id = sweep
+        return (org, "blacklist.sweep", namespace, "", "", "", "", pattern_id)
+    who = (str(e[c]) for c in ("org", "namespace", "agent", "user_id", "session_id"))
+    org, namespace, agent, user_id, session_id = who
+    return (org, "memory.delete", namespace, agent, user_id, session_id, str(e["memory_key"]), "")
+
+
+async def _memory_delete(run: _Apply, e: dict[str, Any], held: Any) -> str:
+    """The copy's head of the key tombstoned, when it is older than the delete, with the
+    apply's trace and no announcement. The refusal step writes the refusal the delete
+    recorded. A lock the copy holds is passed over: the delete was admitted once the lock
+    was lifted, which the restore lost. A tombstone an earlier apply of the record wrote
+    and stopped after is finished."""
+    from server.memory.domain import lock
+    from server.memory.store.rows import identity_key
+
+    head, carried = held
     key = identity_key(e)
-    who = {c: str(e[c]) for c in Identity.model_fields}
     if head is None:
         return "skipped: the copy does not hold the key"
-    if head.tombstoned_at is not None or key in run.tombstoned:
+    if key in run.tombstoned:
         return "skipped: deleted in the copy"
+    if head.tombstoned_at is not None:
+        if head.source_trace != run.trace or carried:
+            return "skipped: deleted in the copy"
+        return await _carried(run, e, head, finish=True)
     if int(head.version) >= int(e["version"]):
         return "skipped: the copy holds a later version"
     over = " over the copy's lock" if lock.effective_mode(head) else ""
-    if not run.apply:
-        run.tombstoned.add(key)  # for a later delete of the key
-        return WOULD + over
-    from server.memory.app.handlers import tombstone_head
+    return await _carried(run, e, head, finish=False) + over
 
-    await tombstone_head(head, refuse_value=False, expire_reason=str(e["swept"]))
-    run.tombstoned.add(key)
-    # The op the tombstone came from: a sweep's names its pattern. A tombstone read as a
-    # delete through a refusal of its value (`_DELETES`) is audited as a delete.
-    if swept := str(e["swept"]):
-        # One row a sweep, as the op writes one a call.
-        pattern_id = swept.removeprefix(SWEEP_REASON_PREFIX)
-        if (sweep := (who["org"], who["namespace"], pattern_id)) not in run.sweeps:
-            run.sweeps.add(sweep)
-            sweep_input = BlacklistSweepInput(
-                org=who["org"], namespace=who["namespace"], pattern_id=pattern_id
+
+async def _carried(run: _Apply, e: dict[str, Any], head: Any, *, finish: bool) -> str:
+    """The carry of a delete: `head` tombstoned, or with `finish` the rows derived from the
+    value an earlier apply's tombstone `head` removed retired, then the row of the op the
+    tombstone came from. A sweep's is written once the step ends (`_sweeps_audited`)."""
+    from server.memory.api.models_crud import MemoryDeleteInput
+    from server.memory.app import handlers
+    from server.memory.store.rows import Identity, identity_key
+
+    if not run.apply:
+        run.tombstoned.add(identity_key(e))  # for a later delete of the key
+        return f"{WOULD}: finish an earlier apply's tombstone" if finish else WOULD
+    sweep = _sweep(e)
+    try:
+        if finish:
+            await handlers.retire_tombstoned(head)
+        else:
+            swept = str(e["swept"])
+            await handlers.tombstone_head(
+                head, refuse_value=False, expire_reason=swept, trace=run.trace, announce=False
             )
-            await _audit("blacklist.sweep", who["org"], who["namespace"], sweep_input)
-    else:
-        input_obj = MemoryDeleteInput(**who, memory_key=str(e["memory_key"]))
-        await _audit("memory.delete", who["org"], who["namespace"], input_obj)
-    return ISSUED + over
+        if sweep is None:
+            # Strict: the row says the carry finished, and a later apply trusts it.
+            who = {c: str(e[c]) for c in Identity.model_fields}
+            input_obj = MemoryDeleteInput(**who, memory_key=str(e["memory_key"]))
+            await _audit("memory.delete", who["org"], who["namespace"], input_obj, strict=True)
+    except BaseException:
+        if sweep is not None:
+            run.failed_sweeps.add(sweep)
+        raise
+    run.tombstoned.add(identity_key(e))
+    if sweep is not None:
+        run.sweeps.add(sweep)
+    return f"{ISSUED}: finished an earlier apply's tombstone" if finish else ISSUED
+
+
+async def _sweeps_audited(run: _Apply) -> int:
+    """One `blacklist.sweep` row for each sweep whose tombstones this run wrote or finished
+    with none failed, as the op writes one a call: it says they finished. Returns how many
+    rows failed."""
+    from server.core.error_summary import error_with_code
+    from server.memory.api.models_blacklist import BlacklistSweepInput
+
+    failed = 0
+    for org, namespace, pattern_id in sorted(run.sweeps - run.failed_sweeps):
+        sweep_input = BlacklistSweepInput(org=org, namespace=namespace, pattern_id=pattern_id)
+        try:
+            await _audit("blacklist.sweep", org, namespace, sweep_input, strict=True)
+        except Exception as e:  # noqa: BLE001 — one sweep's row must not stop the rest
+            print(f"  sweep {pattern_id} ({org}/{namespace}): failed: {error_with_code(e)}")
+            failed += 1
+    return failed
 
 
 async def _versions(run: _Apply, entries: list[dict[str, Any]]) -> list[Any]:
@@ -1128,6 +1234,7 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
         redacted_by=by,
         gated=False,
         scrub_head=held["head"],
+        announce=False,
     )
     if out.refused_head:  # a head the batch's read did not see
         return "failed: the version is the copy's head since it was read; run again"
@@ -1377,6 +1484,8 @@ class _Step:
     kind: str
     read: Callable[[_Apply, list[dict[str, Any]]], Awaitable[list[Any]]]
     carry: Callable[[_Apply, dict[str, Any], Any], Awaitable[str]]
+    # Run once the step's entries are carried; returns how many of its writes failed.
+    finish: Callable[[_Apply], Awaitable[int]] | None = None
 
 
 # The kinds in the order apply issues them. Erasures first: a memory write waits for an
@@ -1386,7 +1495,7 @@ class _Step:
 # A redaction after them: it scrubs a version the copy may still serve as its head.
 _STEPS: tuple[_Step, ...] = (
     _Step("erasure", _no_read, _erasure),
-    _Step("memory_delete", _heads, _memory_delete),
+    _Step("memory_delete", _heads, _memory_delete, _sweeps_audited),
     _Step("redaction", _versions, _redaction),
     _Step("refusal", _held_fingerprints, _refusal_rows),
     _Step("blacklist", _held_patterns, _blacklist),

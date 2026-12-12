@@ -682,6 +682,38 @@ async def test_a_finished_delete_version_is_announced_with_its_tombstone(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("announce", [True, False])
+async def test_a_head_tombstone_is_announced_unless_it_carries_one_receivers_heard_of(
+    monkeypatch: pytest.MonkeyPatch, announced: list[Any], announce: bool
+) -> None:
+    """`loom restore-carry` writes a delete again in a restored copy without an event:
+    the store announced it when it was made."""
+    from server.memory.app import handlers
+
+    written: list[dict[str, Any]] = []
+    retired: list[int] = []
+
+    async def write(existing: Any, **kwargs: Any) -> None:
+        written.append(kwargs)
+
+    async def retire(existing: Any, *, version: int, op: str) -> tuple[int, int]:
+        retired.append(version)
+        return 0, 0
+
+    monkeypatch.setattr(handlers, "_write_tombstone_row", write)
+    monkeypatch.setattr(handlers, "_retire_derived", retire)
+    row = _memory_row("k")
+    out = await handlers.tombstone_head(row, refuse_value=False, trace="t", announce=announce)
+    ((kwargs,),) = [written]
+    assert kwargs["trace"] == "t" and kwargs["version"] == out.version == retired[0]
+    assert _events(announced) == ({("memory.tombstoned", "k")} if announce else set())
+    # Finishing a tombstone retires at its own version and announces nothing.
+    announced.clear()
+    await handlers.retire_tombstoned(_memory_row("k", version=out.version))
+    assert retired == [out.version, out.version] and announced == []
+
+
+@pytest.mark.asyncio
 async def test_a_delete_version_whose_key_moved_on_is_not_announced(
     monkeypatch: pytest.MonkeyPatch, announced: list[Any]
 ) -> None:
