@@ -221,7 +221,7 @@ async def header_context(
             _header_cache.put((org, ns, hp), None)  # read as not indexed, not parsed again
             continue
         if hp in sibling_set:
-            _sibling_includes[(org, ns, hp)] = tuple(_INCLUDE_RE.findall(text))
+            _sibling_includes.put((org, ns, hp), tuple(_INCLUDE_RE.findall(text)))
         if not _needs_header(pf, hd):
             break
     stats.header_paths = tuple(hd.paths)
@@ -243,4 +243,6 @@ def _add_header(hd: HeaderDecls, path: str, text: str) -> tuple[float, bool]:
 
 # the sibling header's own `#include` list, kept beside its text: the field
 # types of `Foo.h`'s class are in the headers `Foo.h` includes
-_sibling_includes: dict[tuple[str, str, str], tuple[str, ...]] = {}
+_sibling_includes: TtlCache[tuple[str, str, str], tuple[str, ...]] = TtlCache(
+    math.inf, name="code.sibling_includes", maxsize=4096
+)

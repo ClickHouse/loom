@@ -199,6 +199,23 @@ def test_weight_drops_and_counts_the_least_recent_but_keeps_one_entry(
     assert len(c) == 1 and "huge" in c
 
 
+def test_a_value_that_grows_after_its_put_keeps_its_weight_from_the_put() -> None:
+    """A cached set the caller adds to (a namespace's live paths) leaves the running total
+    as its put weighed it, so dropping the entry brings the total back to zero."""
+    c: TtlCache[str, set[str]] = TtlCache(
+        math.inf, name="test", maxsize=8, weigh=len, maxweight=100
+    )
+    paths = {"a", "b"}
+    c.put("ns", paths)
+    paths.add("c")
+    assert c.weight == 2
+    c.pop("ns")
+    assert c.weight == 0
+    c.put("ns", paths)
+    c.put("ns", {"d"})
+    assert c.weight == 1
+
+
 def test_evictions_lists_every_cache_by_name(clock: list[float]) -> None:
     c: TtlCache[str, int] = TtlCache(10.0, name="test.evictions", maxsize=1)
     c.put("a", 1)

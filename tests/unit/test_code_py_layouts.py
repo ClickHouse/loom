@@ -390,7 +390,7 @@ def test_the_layout_is_read_off_the_event_loop(monkeypatch):
         threads.append(threading.current_thread())
         return pl.Layout()
 
-    monkeypatch.setitem(ingest_resolve._LIVE_PATHS_CACHE, ("o", "n"), (time.monotonic(), set()))
+    ingest_resolve._LIVE_PATHS_CACHE.put(("o", "n"), (time.monotonic(), set()))
     ingest_resolve._PY_LAYOUT_CACHE.clear()
     monkeypatch.setattr(ingest_resolve, "_package_json_text", text)
     monkeypatch.setattr(pl, "layout_from_texts", layout)
@@ -408,7 +408,7 @@ def test_files_that_miss_the_layout_cache_at_once_share_one_read(monkeypatch):
         calls.append(1)
         return pl.Layout()
 
-    monkeypatch.setitem(ingest_resolve._LIVE_PATHS_CACHE, ("o", "n"), (time.monotonic(), set()))
+    ingest_resolve._LIVE_PATHS_CACHE.put(("o", "n"), (time.monotonic(), set()))
     ingest_resolve._PY_LAYOUT_CACHE.clear()
     monkeypatch.setattr(ingest_resolve, "_package_json_text", text)
     monkeypatch.setattr(pl, "layout_from_texts", layout)

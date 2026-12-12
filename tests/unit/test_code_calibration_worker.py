@@ -7,6 +7,7 @@ fingerprint, keeps serving search while a pass rewrites it under the served spac
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import Iterator
 from typing import Any
 
@@ -266,7 +267,7 @@ async def test_a_failed_namespace_is_tried_again_after_the_cooldown(
     monkeypatch.setattr(settings, "code_calibration_interval_seconds", 7)
     assert w.cooldown_seconds() == 21.0
     clock = [1000.0]
-    monkeypatch.setattr(w, "_now", lambda: clock[0])
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
     world.failing = {"a"}
     _namespaces(monkeypatch, {"a": (0, 5)}, {})
     await _pass()

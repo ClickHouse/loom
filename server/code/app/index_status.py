@@ -59,7 +59,10 @@ logger = logging.getLogger(__name__)
 # (org, namespace) serves every caller for `code_status_ttl_s`, and a cold listing computes
 # the misses concurrently under a small semaphore instead of in series. The entry keeps the
 # notes of the reads its status fell back on, and each answer it serves names them again.
-_status_cache: dict[tuple[str, str], tuple[float, CodeIndexStatusOutput, list[str]]] = {}
+# A stale answer is served while it refreshes, so an entry has no expiry.
+_status_cache: TtlCache[tuple[str, str], tuple[float, CodeIndexStatusOutput, list[str]]] = TtlCache(
+    math.inf, name="code.repo_status", maxsize=4096
+)
 _status_sem = asyncio.Semaphore(8)
 
 
@@ -193,7 +196,7 @@ async def _compute_repo_status(
             # keeps the one-argument call
             st = await (_repo_status(cfg, state=state) if state is not None else _repo_status(cfg))
             noted, kept = degradations.current(), degradations.keepable()
-        _status_cache[key] = (time.monotonic(), st, noted)
+        _status_cache.put(key, (time.monotonic(), st, noted))
         if kept:  # another process's listing would serve the row without its notes
             create_deferred_task(_publish_status_snapshot(cfg, st))
         return st

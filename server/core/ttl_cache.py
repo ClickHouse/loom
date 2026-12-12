@@ -64,6 +64,8 @@ CACHE_NAMES = frozenset(
         "code.barrels",
         "code.blame",
         "code.blame_wide",
+        "code.blame_wide_locks",
+        "code.calibration_failed",
         "code.changed_paths_not_known",
         "code.commit.changed_paths",
         "code.commit.diagram",
@@ -73,6 +75,7 @@ CACHE_NAMES = frozenset(
         "code.corpus_df",
         "code.corpus_namespaces",
         "code.coverage",
+        "code.coverage_control",
         "code.coverage_note",
         "code.covered",
         "code.ctor_coverage",
@@ -91,6 +94,8 @@ CACHE_NAMES = frozenset(
         "code.lag",
         "code.lag_between",
         "code.ledger_passes",
+        "code.live_paths",
+        "code.maintainers_synced",
         "code.manifest_views",
         "code.map",
         "code.mirror_default_branch",
@@ -103,16 +108,22 @@ CACHE_NAMES = frozenset(
         "code.pr_file_edges",
         "code.pr_file_facts",
         "code.pr_overlay",
+        "code.pr_walk_failed",
         "code.py_layout",
         "code.recent_commits",
         "code.recent_dirs",
+        "code.refresh_locks",
+        "code.registered",
         "code.repo_groups",
+        "code.repo_status",
         "code.route_sites",
+        "code.sibling_includes",
         "code.symbol_stage",
         "code.symbol_stats",
         "code.table_counts",
         "code.tsconfig",
         "code.unit_risk",
+        "code.unsandboxed_logged",
         "code.workspace",
         "embedding.vectors",
         "identity.autoregistered",
@@ -126,25 +137,34 @@ CACHE_NAMES = frozenset(
         "insights.agents_connected",
         "insights.incident_locks",
         "insights.incident_reads",
+        "insights.mentor_profiles",
         "insights.mentor_sessions",
         "knowledge.bm25_corpus",
         "knowledge.bm25_df",
         "knowledge.bm25_sessions",
         "knowledge.copy_stamps",
+        "knowledge.index_skips",
         "knowledge.query_history_breakers",
+        "knowledge.repo_docs",
         "llm.gateway_held",
         "llm.identity",
         "memory.admission_vectors",
+        "memory.blacklist_hit_flushes",
+        "memory.bm25_corpus",
         "memory.code_link_anchors",
+        "memory.consumer_closers",
         "memory.coverage_sweep",
         "memory.definition_names",
         "memory.facts_walks",
         "memory.instruction_refs_org",
         "memory.instruction_refs_present",
+        "memory.key_axis_shares",
         "memory.list_counts",
+        "memory.namespace_calibrations",
         "memory.namespace_health",
         "memory.own_namespace",
         "memory.pending_extraction",
+        "memory.proposal_policies",
         "memory.query_entities",
         "memory.query_spellings",
         "memory.retrieval_defaults",
@@ -153,13 +173,21 @@ CACHE_NAMES = frozenset(
         "memory.scan_counts",
         "memory.scope_fleet",
         "memory.spelling_failures",
+        "memory.summary_entities",
         "memory.verb_synonyms",
+        "memory.webhook_health",
         "observability.capture_consent",
         "storage.frontend_assets",
         "storage.frontend_misses",
         "storage.retention_backfills",
         "storage.warm_volume_tables",
+        "tracker.contract_reports",
+        "tracker.dupcheck_fits",
+        "tracker.dupcheck_recent",
+        "tracker.error_names",
+        "tracker.registered",
         "tracker.source_rows",
+        "tracker.upstream_logged",
         "transport.budget_windows",
         "transport.mcp_agents",
         "transport.mcp_begin_failed",
@@ -215,13 +243,18 @@ def warn_unknown_names() -> None:
 
 
 class _Entry[V]:
-    __slots__ = ("expires", "fresh_s", "used_at", "value")
+    __slots__ = ("expires", "fresh_s", "used_at", "value", "weight")
 
-    def __init__(self, expires: float, fresh_s: float, used_at: float, value: V) -> None:
+    def __init__(
+        self, expires: float, fresh_s: float, used_at: float, value: V, weight: int
+    ) -> None:
         self.expires = expires
         self.fresh_s = fresh_s
         self.used_at = used_at
         self.value = value
+        # `weigh(value)` at the put: a value that grows later (a set the caller adds to)
+        # leaves the total as it was
+        self.weight = weight
 
 
 class TtlCache[K, V]:
@@ -255,8 +288,7 @@ class TtlCache[K, V]:
 
     def _drop(self, key: K) -> _Entry[V]:
         entry = self._items.pop(key)
-        if self._weigh is not None:
-            self.weight -= self._weigh(entry.value)
+        self.weight -= entry.weight
         return entry
 
     @property
@@ -312,9 +344,9 @@ class TtlCache[K, V]:
             fresh = life if math.isfinite(life) else RECENT_USE_S
         if key in self._items:
             self._drop(key)
-        self._items[key] = _Entry(now + life, fresh, now, value)
-        if self._weigh is not None:
-            self.weight += self._weigh(value)
+        weight = self._weigh(value) if self._weigh is not None else 0
+        self._items[key] = _Entry(now + life, fresh, now, value, weight)
+        self.weight += weight
         while self._items and next(iter(self._items.values())).expires <= now:
             self._drop(next(iter(self._items)))
         cap = self.maxsize

@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import math
 import posixpath
 import sys
 from collections.abc import Callable, Iterator
@@ -93,9 +94,17 @@ _MAX_INCLUDE_PROBES = 3000  # one bloom-filtered membership read per file
 _MAX_GO_LISTINGS = 256
 
 # (org, ns) -> (read at, live path set). The probing form — every candidate a file's
-# specifiers might name, one `IN` read of at most 500 of them — drops the imports of
-# any file with more than about ten. The set is the whole oracle.
-_LIVE_PATHS_CACHE: dict[tuple[str, str], tuple[float, set[str]]] = {}
+# specifiers might name, one `IN` read of at most 500 of them — drops the imports of any
+# file with more than about ten. The set is the whole oracle. A set past its TTL stays until
+# it is read again: its presence says the namespace has one. A repository chooses how many
+# paths it holds, so the cache is bounded by paths as well as by count.
+_LIVE_PATHS_CACHE: TtlCache[tuple[str, str], tuple[float, set[str]]] = TtlCache(
+    math.inf,
+    name="code.live_paths",
+    maxsize=256,
+    weigh=lambda hit: len(hit[1]),
+    maxweight=400_000,
+)
 
 
 async def _live_paths(repo: CodeRepo, org: str, ns: str, pf: ParsedFile) -> set[str] | None:
@@ -119,7 +128,7 @@ async def _live_paths(repo: CodeRepo, org: str, ns: str, pf: ParsedFile) -> set[
         # just added paths to.
         async def _reload() -> tuple[float, set[str]]:
             fresh = (time.monotonic(), set(await reader(org, ns)))
-            _LIVE_PATHS_CACHE[key] = fresh
+            _LIVE_PATHS_CACHE.put(key, fresh, fresh_s=_settings.code_ingest_live_paths_ttl_s)
             return fresh
 
         hit = cast(tuple[float, set[str]], await single_flight(("live_paths", *key), _reload))
