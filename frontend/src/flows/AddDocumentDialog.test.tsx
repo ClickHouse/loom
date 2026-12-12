@@ -290,7 +290,7 @@ describe("AddDocumentDialog", () => {
       await user.type(screen.getByLabelText("Content"), "Text");
       await user.type(screen.getByLabelText(/^Source URI/), "a.md");
       await user.click(screen.getByRole("button", { name: "Add" }));
-      expect(await within(dialog).findByRole("alert")).toHaveTextContent("Held by a required regression suite");
+      expect(await within(dialog).findByRole("alert")).toHaveTextContent(`Content hash${"51".repeat(32)}`);
       return { dialog, user };
     }
 
@@ -314,7 +314,7 @@ describe("AddDocumentDialog", () => {
       await waitFor(() => expect(addKnowledge).toHaveBeenCalledTimes(2));
       expect(within(dialog).queryByRole("alert")).toBeNull();
       await act(async () => answer(refusal));
-      expect(await within(dialog).findByRole("alert")).toHaveTextContent("Held by a required regression suite");
+      expect(await within(dialog).findByRole("alert")).toHaveTextContent(`Content hash${"51".repeat(32)}`);
     });
 
     it("an error the other tab left is drawn without the hold", async () => {

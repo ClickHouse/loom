@@ -140,8 +140,8 @@ export function AddDocumentDialog({
   const [busy, setBusy] = useState<IngestPhase | "save" | null>(null);
   const [step, setStep] = useState("");
   const [error, setError] = useState<string | null>(null);
-  // The pasted text a required regression suite refused: its notice stays, whatever is
-  // typed, until the dialog closes, a later Add lands or a later Add fails otherwise.
+  // The pasted text a required regression suite refused. Typing leaves its notice; each
+  // Add starts without it, and it is drawn on the Paste tab when no error line is.
   const [hold, setHold] = useState<SuiteHold | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
   const folderRef = useRef<HTMLInputElement | null>(null);
