@@ -262,7 +262,9 @@ External harnesses with loom plugged in live in their own folders:
 - **`ask_cost_rollup.py`** — what a `memory.ask` outcome costs per consumer
   per day, joined to the `used` / `evidence` events.
 - **`session_ab.py`** — cost per session on a consumer's own traffic, paired
-  by PR / issue, from the agent's invocation ledger.
+  by PR / issue, from the agent's invocation ledger. `--metric` reads a series
+  ledger instead (the Harbor corrections study): per-arm means, the paired
+  delta, the normalized gain and, for the correction counts, one verdict per arm.
 
 ## Workload
 
