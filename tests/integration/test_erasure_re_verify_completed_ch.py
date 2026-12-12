@@ -232,7 +232,7 @@ def _ref_row(org: str, memory_id: str) -> dict[str, Any]:
 
 async def test_event_refs_left_by_an_older_saga(ch: Any) -> None:
     """A saga of a build without loom.memory_event_refs left its refs (rolling-upgrades
-    rule 202): they go, and the refs of a memory written since stay."""
+    rule 207): they go, and the refs of a memory written since stay."""
     from server.cli import hygiene
 
     org = unique_org("re-verify")

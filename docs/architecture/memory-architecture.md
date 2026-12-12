@@ -1262,16 +1262,19 @@ ordered them by arrival. The day decides, which keeps the order total.
 
 The extraction also writes its inputs:
 
-| Table                                   | Holds                                                                  |
-| --------------------------------------- | ---------------------------------------------------------------------- |
-| `memory_evidence`                       | The turns it read (`memory/app/evidence.py`; read by `memory.recall`). |
-| `memory_chunks`, `memory_chunk_sources` | Verbatim chunks and their lineage.                                     |
-| `memory_belief_sources`                 | Evidence links.                                                        |
-| `session_summaries`                     | A session digest.                                                      |
-| graph tables                            | Entity vectors, edges and triples (through the bulk path).             |
+| Table                                   | Holds                                                                    |
+| --------------------------------------- | ------------------------------------------------------------------------ |
+| `memory_evidence`                       | The turns it read (`memory/app/evidence.py`; read by `memory.recall`).   |
+| `memory_chunks`, `memory_chunk_sources` | Verbatim chunks and their lineage.                                       |
+| `memory_belief_sources`                 | Evidence links.                                                          |
+| `session_summaries`                     | A session digest.                                                        |
+| graph tables                            | Entity vectors, edges, triples and entity types (through the bulk path). |
 
 These are projections. A failure is recorded in `loom.memory_projection_failures` and
-replayed by `projection_repair`; it never reaches the caller.
+replayed by `projection_repair`; it never reaches the caller. The entity types the reply
+gave (`loom.entity_type_rows`) are the exception: a failed type write loses that write's
+votes only, and an entity keeps its type while another live row gives it, so it is not
+recorded or replayed; the reply names it as the `entity_types_dropped` degradation.
 
 ### Deferred and ambient extraction
 
@@ -1648,7 +1651,7 @@ higher cue rules are left alone.
 The event backfill (cursor `event_backfill`) reads every memory that may name code once
 per `CUE_VERSION`, ten pages a pass, and an hour after it finishes reads the queue once
 more from just before it started to an hour past its end, for the writes an older build's
-passes consumed while both served (rolling-upgrades rule 202). The ref sweep (cursor
+passes consumed while both served (rolling-upgrades rule 207). The ref sweep (cursor
 `event_sweep`) pages through the table as the link sweep pages through the links,
 dropping the refs of memories that are gone and the tombstones older than seven days.
 
@@ -2067,11 +2070,11 @@ namespace); a non-zero count re-opens `documents.tombstone`. The registry is in
 | `CANONICAL_OWNER_TABLES` | Authentication registries keyed by canonical sign-in subject, erased by their owning lifecycle rather than a memory `user_id` or namespace saga.                                            |
 | `NO_MEMORY_CONTENT`      | Every other table, each with the reason it holds no content in scope.                                                                                                                       |
 
-The row links (`entity_triple_rows`, `entity_edge_rows`) carry the row's writer as
-`user_id`, so a user's erasure finds them after the row itself is gone. The copy of a
-link the relink worker writes with its row's key carries the same `user_id`: one that
-lands after the erasure's delete is counted by the residue census, which runs the step
-again.
+The row links (`entity_triple_rows`, `entity_edge_rows`, `entity_type_rows`) carry the
+row's writer as `user_id`, so a user's erasure finds them after the row itself is gone.
+The copy of a triple or pair link the relink worker writes with its row's key carries the
+same `user_id`: one that lands after the erasure's delete is counted by the residue
+census, which runs the step again.
 
 The `chunk_vectors.drop` step follows `chunks.supersede` in both sagas. It removes the
 scope's rows of the index table `loom.chunk_vectors` by dropping partitions: those of

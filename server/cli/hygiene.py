@@ -1001,12 +1001,12 @@ def _add_namespace_hygiene_parsers(sub: Any) -> None:
         "the failed ones (UTC unless it names an offset): after a rollout, the erasures "
         "the previous build ran, and any erasure whose census a read receipt landed after. "
         "Three things are counted: their orphan row links (entity_triple_rows, "
-        "entity_edge_rows and memory_event_refs rows whose memory has no live row and no "
-        "row written since the census), the read receipts that landed after the census "
-        "(a namespace's stamped before the second the census finished in, a user's stamped "
-        "up to the second the "
-        "erasure was recorded in) and the shared_versions rows of the scope stamped before "
-        "that second, which a build without the table left; --resume deletes them",
+        "entity_edge_rows, entity_type_rows and memory_event_refs rows whose memory has no "
+        "live row and no row written since the census), the read receipts that landed after "
+        "the census (a namespace's stamped before the second the census finished in, a "
+        "user's stamped up to the second the erasure was recorded in) and the "
+        "shared_versions rows of the scope stamped before that second, which a build "
+        "without the table left; --resume deletes them",
     )
     p_erv.add_argument(
         "--orphan-graph",

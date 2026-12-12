@@ -234,6 +234,13 @@ _CENSUS: tuple[Substrate, ...] = (
         "graph_links.delete",
         "graph_links.delete",
     ),
+    Substrate(
+        "loom.entity_type_rows",
+        "1",
+        f"({UID} OR {USER_SUMMARY_IDS})",
+        "graph_links.delete",
+        "graph_links.delete",
+    ),
     Substrate("loom.session_summaries", LIVE, UID, "summaries.tombstone", "summaries.tombstone"),
     Substrate("loom.entity_summaries", LIVE, UID, "summaries.tombstone", "summaries.tombstone"),
     Substrate("loom.memory_records", LIVE, UID, "records.tombstone", "records.tombstone"),
