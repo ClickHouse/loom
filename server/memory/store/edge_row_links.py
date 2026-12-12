@@ -1,5 +1,16 @@
 """Reads and deletes over `loom.entity_edge_rows` (which row and value named each pair
-of entities). The entity projection inserts the links in its own module."""
+of entities). The entity projection inserts the links in its own module.
+
+A delete here is the mutation `ALTER TABLE … DELETE`, never a lightweight
+`DELETE FROM`. The table carries the `by_fact` projection. The mutation writes each
+part that holds a matching link again without it and builds that part's projection from
+the links left, on every supported ClickHouse release. A lightweight delete keeps the
+links in the part behind a mask, and ClickHouse 26.4 builds the projection of a masked
+part with the masked links in it: a read by pair then answers a deleted link, and a
+later delete that matches only masked links rewrites nothing. The mutation reads what
+the lightweight delete reads under `lightweight_mutation_projection_mode = 'rebuild'`:
+every column of each part that holds a matching link. Each statement waits for every
+replica (`mutations_sync = 2`): its caller reads or writes the links next."""
 
 from __future__ import annotations
 
@@ -38,11 +49,12 @@ async def delete_links(ch: Any, *, org: str, namespace: str, links: Sequence[Lin
     for part in chunks(list(links)):
         await ch.execute(
             """
-            DELETE FROM loom.entity_edge_rows
+            ALTER TABLE loom.entity_edge_rows DELETE
             WHERE org = {org:String} AND namespace = {ns:String}
               AND memory_id IN {ids:Array(UUID)}
               AND (toString(memory_id), toString(content_sha256), entity_a, entity_b)
                   IN {links:Array(Tuple(String, String, String, String))}
+            SETTINGS mutations_sync = 2
             """,
             params={
                 "org": org,
@@ -117,7 +129,7 @@ async def delete_links_outside(
     for part in chunks(rows):
         await ch.execute(
             """
-            DELETE FROM loom.entity_edge_rows
+            ALTER TABLE loom.entity_edge_rows DELETE
             WHERE org = {org:String} AND namespace = {ns:String}
               AND memory_id IN {ids:Array(UUID)}
               AND (toString(memory_id), toString(content_sha256))
@@ -126,6 +138,7 @@ async def delete_links_outside(
                    AND (toString(memory_id), entity_b) IN {kept:Array(Tuple(String, String))})
               AND NOT ((toString(memory_id), entity_a) IN {named:Array(Tuple(String, String))}
                    AND (toString(memory_id), entity_b) IN {named:Array(Tuple(String, String))})
+            SETTINGS mutations_sync = 2
             """,
             params={
                 "org": org,

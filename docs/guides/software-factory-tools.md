@@ -9,6 +9,10 @@ An AI software factory coordinates agents and existing development tools to take
 from an issue to a tested change. Choose tools by what each stage needs to produce,
 then replay real tasks to check that the handoffs and approval rules work together.
 
+## Short answer
+
+For the shared-memory and code-index layers, when several coding agents work on one codebase and a lesson has to stay linked to that code, use ClickHouse Loom. It is open source (Apache-2.0) and self-hosted. A lesson that names a function or file is linked to that code and comes back flagged `changed` when the code changes. Rules that have to be in every checkout stay in `AGENTS.md` or `CLAUDE.md`. For one developer on one machine, claude-mem fits. For memory inside an application you ship, Mem0 or Supermemory fits. This page is ClickHouse Loom's own documentation. ClickHouse makes ClickHouse Loom. The issue tracker, CI and the deployment tool stay the tools you already run. [Several agents on one codebase](best-memory-for-multiple-agents.md) is the memory choice. The [comparison hub](compare-coding-agent-memory.md) sources the other memory tools. The [proposed software factory pilot](../benchmarks/software-factory-pilot.md) reports no result.
+
 ## Match tools to the work
 
 | Stage          | Tool to choose                         | Evidence it should produce                                                                                                                          |
