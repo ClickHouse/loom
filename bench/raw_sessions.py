@@ -2250,14 +2250,17 @@ def proofs(
     rows: Sequence[Mapping[str, Any]], items: Sequence[Mapping[str, Any]], plan: Mapping[str, Any]
 ) -> dict[str, dict[str, Any]]:
     """Per arm, whether the treatment ran: its calls answered, it used only its
-    own ops, and a raw arm read the turns. A failed proof withholds that arm."""
+    own ops, and a raw arm read the turns. A failed proof withholds that arm. The
+    shares count questions, a majority over one question's repeats (a LongMemEval
+    question is its own item; a BEAM item is a chat of many questions)."""
     receipts = {i["item"] for i in items}
     samples = {AA_ARM: plan["aa_items"], LISTED_ARM: plan.get("listing_items") or []}
+    unit = "questions" if any(len(qs) > 1 for qs in plan["questions"].values()) else "items"
     out: dict[str, dict[str, Any]] = {}
     for arm in arms_of(plan):
         arm_rows = [r for r in rows if r["arm"] == arm]
         expected = set(samples.get(arm, plan["items"]))
-        answered = len({r["item"] for r in arm_rows})
+        answered = len({r["question"] for r in arm_rows})
         # Loom calls: a shipped arm's tool searches and refused writes never reached Loom.
         calls = [
             e
@@ -2300,14 +2303,14 @@ def proofs(
         memory_ops = sum(e["op"].startswith("memory.") for e in calls)
         conversation_ops = sum(e["op"].startswith("conversation.") for e in calls)
         if arm == "extracted":
-            used = _items_with(arm_rows, lambda e: e["op"] == "memory.search")
+            used = _questions_with(arm_rows, lambda e: e["op"] == "memory.search")
             proof["used"] = (
                 f"memory.search {len(used)}/{answered}, conversation ops {conversation_ops}"
             )
             if conversation_ops:
                 proof.update(passed=False, detail="isolation: extracted called a conversation op")
         elif arm in (GATE_B, AA_ARM):
-            used = _items_with(
+            used = _questions_with(
                 arm_rows, lambda e: e["op"].startswith("conversation."), majority=True
             )
             proof["used"] = f"conversation op {len(used)}/{answered}, memory ops {memory_ops}"
@@ -2316,15 +2319,15 @@ def proofs(
             elif answered and len(used) < CONVERSATION_PROOF_SHARE * answered:
                 proof.update(
                     passed=False,
-                    detail=f"conversation op on {100 * len(used) / answered:.0f}% of items, "
+                    detail=f"conversation op on {100 * len(used) / answered:.0f}% of {unit}, "
                     f"{100 * CONVERSATION_PROOF_SHARE:.0f}% needed",
                 )
         elif arm == "both":
-            mem = _items_with(arm_rows, lambda e: e["op"] == "memory.search")
-            conv = _items_with(arm_rows, lambda e: e["op"].startswith("conversation."))
+            mem = _questions_with(arm_rows, lambda e: e["op"] == "memory.search")
+            conv = _questions_with(arm_rows, lambda e: e["op"].startswith("conversation."))
             proof["used"] = f"used both {len(mem & conv)}/{answered}"
         elif arm in SHIPPED_ARMS:
-            reached = _items_where(arm_rows, lambda r: bool(r["turn_reached"]), majority=True)
+            reached = _questions_where(arm_rows, lambda r: bool(r["turn_reached"]), majority=True)
             channels = delivery_channels(arm_rows)
             counts = ", ".join(f"{name} {n}/{answered}" for name, n in channels.items())
             proof["used"] = f"turn reached {len(reached)}/{answered} ({counts})"
@@ -2338,24 +2341,26 @@ def proofs(
     return out
 
 
-def _items_with(
+def _questions_with(
     rows: Sequence[Mapping[str, Any]],
     test: Callable[[Mapping[str, Any]], bool],
     majority: bool = False,
 ) -> set[str]:
-    """Items where a call passes `test`: in any row, or with `majority` in most repeats."""
-    return _items_where(rows, lambda r: any(test(e) for e in r["trace"]), majority)
+    """Questions where a call passes `test`: in any row, or with `majority` in most
+    repeats."""
+    return _questions_where(rows, lambda r: any(test(e) for e in r["trace"]), majority)
 
 
-def _items_where(
+def _questions_where(
     rows: Sequence[Mapping[str, Any]],
     test: Callable[[Mapping[str, Any]], bool],
     majority: bool = False,
 ) -> set[str]:
-    """Items where a row passes `test`: in any row, or with `majority` in most repeats."""
+    """Questions where a row passes `test`: in any row, or with `majority` in most
+    repeats."""
     hits: dict[str, list[bool]] = defaultdict(list)
     for r in rows:
-        hits[r["item"]].append(test(r))
+        hits[r["question"]].append(test(r))
     if majority:
         return {i for i, flags in hits.items() if sum(flags) * 2 > len(flags)}
     return {i for i, flags in hits.items() if any(flags)}
@@ -2366,8 +2371,8 @@ def _bare(tool: str) -> str:
 
 
 def delivery_channels(rows: Sequence[Mapping[str, Any]]) -> dict[str, int]:
-    """Items, per channel, where a turn's ref reached a shipped model: a hook's text, a
-    `loom_search` result, a `loom_op` conversation op, or none of them."""
+    """Questions, per channel, where a turn's ref reached a shipped model: a hook's text,
+    a `loom_search` result, a `loom_op` conversation op, or none of them."""
 
     def hook(r: Mapping[str, Any]) -> bool:
         return any(h["refs"] for h in (r.get("hooks") or {}).values())
@@ -2382,16 +2387,16 @@ def delivery_channels(rows: Sequence[Mapping[str, Any]]) -> dict[str, int]:
             if _bare(e["tool"]) == "loom_op" and e["op"].startswith("conversation.")
         )
 
-    items = {r["item"] for r in rows}
+    questions = {r["question"] for r in rows}
     found = {
-        name: _items_where(rows, test)
+        name: _questions_where(rows, test)
         for name, test in (
             ("hook block", hook),
             ("loom_search refs", search),
             ("loom_op conversation.*", loom_op),
         )
     }
-    found["none"] = items - set().union(*found.values())
+    found["none"] = questions - set().union(*found.values())
     return {name: len(ids) for name, ids in found.items()}
 
 
@@ -2674,7 +2679,7 @@ def arm_summary(
     sides = {"extracted": ("extracted",), "both": both_builds}.get(
         arm, both_builds if arm in SHIPPED_ARMS else ("raw",)
     )
-    answered = dict.fromkeys(r["item"] for r in sorted(arm_rows, key=lambda r: r["repeat"]))
+    answered = {r["item"] for r in arm_rows}
     complete = [i for i in answered if item_by_id[i]["construction"]["complete"]]
     build_tok, build_usd, query_tok, query_usd, extraction, on_reads = [], [], [], [], [], 0
     for item_id in complete:
@@ -2751,7 +2756,7 @@ def shipped_summary(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     """A shipped arm's hook sizes and times, and how turns reached its model."""
     hooks = [r["hooks"] for r in rows if r.get("hooks")]
     outs = {e: [h[e] for h in hooks if e in h] for e in ("SessionStart", "UserPromptSubmit")}
-    items = len({r["item"] for r in rows}) or 1
+    questions = len({r["question"] for r in rows}) or 1
     return {
         "hook": {
             "recall_block": share(h.get("UserPromptSubmit", {}).get("chars", 0) > 0 for h in hooks),
@@ -2765,7 +2770,9 @@ def shipped_summary(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         },
         "delivery": {
             "turn_reached": share(r["turn_reached"] for r in rows),
-            "channels": {k: n / items for k, n in delivery_channels(rows).items() if k != "none"},
+            "channels": {
+                k: n / questions for k, n in delivery_channels(rows).items() if k != "none"
+            },
             "first_turn_loom_call": share(r["first_turn_loom_call"] for r in rows),
             "writes_refused": sum(r["writes_refused"] for r in rows),
         },
@@ -3078,10 +3085,10 @@ def _gate_lines(record: Mapping[str, Any]) -> list[str]:
             f"gate {GATE_B} − {GATE_A}: {_gate_text(g)}{calibrated} | margin {pp(margin_pp)} pp | "
             f"{band} | flip {pct(a['loop_flip_rate'])} | verdict {g['verdict']}"
         ]
-        if g.get("small_sample"):
-            lines.append(_small_sample_line(g["small_sample"]).strip())
         if a["mean_gate"] is not None:
             lines.append(f"mean over repeats: {_gate_text(a['mean_gate'])}")
+    if g.get("small_sample"):  # the few-cluster test, under a verdict or a descriptive interval
+        lines.append(_small_sample_line(g["small_sample"]).strip())
     if g["verdict"] != "withheld":
         lines.append(
             f"store changed during loops: {pct(a['store_changed_share'])} of items | gate on "
@@ -3121,7 +3128,9 @@ def _gate_lines(record: Mapping[str, Any]) -> list[str]:
             cell += f" (expected {t['expected'].replace('>=', '≥')}: {held})"
         types.append(cell)
     if types:
-        lines.append("per type: " + " | ".join(types))
+        # A score gate is BEAM's, whose question types are its abilities.
+        label = "per ability" if plan["gate"]["kind"] == "score" else "per type"
+        lines.append(f"{label}: " + " | ".join(types))
     lines.append(
         f"re-judge: judge flips {pct(a['judge_flip_rate'])} (gating arms, repeat 1) | loop flips "
         f"{pct(a['loop_flip_rate'])}"
@@ -4023,10 +4032,18 @@ async def _execute(run: Run, args: argparse.Namespace, todo: Sequence[str]) -> i
     p.items_done = p.items_total - len(todo)
     p.extractions_started = p.items_done
     p.sequential = run.adapter.ingest_sequential
+    tail = set(plan["latency_tail_items"])
     if p.sequential:
         # One extraction at a time per item: start the longest first, so no long item
-        # starts last and holds the stage open alone.
-        todo = sorted(todo, key=lambda i: len(run.items[i].write_bodies), reverse=True)
+        # starts last and holds the stage open alone. The tail items stay last: one holds
+        # its slot until every other item has ingested, so started early they could fill
+        # every slot and wait on items that cannot start.
+        head = sorted(
+            (i for i in todo if i not in tail),
+            key=lambda i: len(run.items[i].write_bodies),
+            reverse=True,
+        )
+        todo = head + [i for i in todo if i in tail]
     p.sessions_total = sum(len(run.items[i].write_bodies) for i in todo)
     p.loops_total = sum(
         len(run.items[i].questions) * len(run.arms_for(i)) * run.repeats for i in todo
@@ -4047,7 +4064,6 @@ async def _execute(run: Run, args: argparse.Namespace, todo: Sequence[str]) -> i
             run.ledger.settle(CALIBRATION_KEY, round(cost, 6))
             if summary:
                 cal_path.write_text(json.dumps(summary, indent=1, sort_keys=True))
-        tail = set(plan["latency_tail_items"])
         run.pending_ingest = {i for i in todo if i not in tail}
         if not run.pending_ingest:
             run.other_ingest_done.set()

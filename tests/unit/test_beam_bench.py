@@ -7,11 +7,13 @@ Anthropic API in one MockTransport)."""
 from __future__ import annotations
 
 import argparse
+import asyncio
 import hashlib
 import json
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -22,6 +24,7 @@ from bench import beam, bench_namespaces, raw_sessions
 from bench.agent_loop import SpendLedger
 from bench.raw_sessions import Extraction, Progress, heartbeat_line, read_jsonl
 from server.llm import traits
+from server.observability.cost_accumulator import turn_cost_usd
 from tests.unit.raw_sessions_fakes import CLAIMS, MODEL, FakeWorld, jwt
 
 
@@ -288,7 +291,9 @@ async def test_run_chat_registers_reads_without_crediting_and_erases_after_a_fai
     chat = beam.Chat(
         name="c1",
         scale="100K",
-        sessions=[beam.Session("0", "2024-03-15", [{"role": "user", "content": "hi"}], [0])],
+        sessions=[
+            beam.Session("0", "2024-03-15", [{"role": "user", "content": "hi"}], message_ids=[0])
+        ],
         questions=[beam.Question("c1", "abstention", 0, "q?", ["r"], "", [0])],
     )
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
@@ -473,7 +478,7 @@ def test_key_check_follows_model(
 def test_agent_item_session_is_batch() -> None:
     """One thread per time-anchored batch; every group's write body carries its batch's
     thread id as session_id, so a fact maps back to a thread."""
-    item = beam.beam_agent_item(_beam_chat(), org="acme")
+    item = beam.beam_agent_item(_beam_chat(), org="acme", writer=beam.BEAM_WRITER)
     assert item.item_id == "500K-1"
     assert [t.thread_id for t in item.threads] == ["b0-0", "b1-8"]
     assert [b["session_id"] for b in item.write_bodies] == ["b0-0", "b0-0", "b1-8"]
@@ -486,7 +491,7 @@ def test_agent_item_session_is_batch() -> None:
     assert ku.qid == "500K-1-knowledge_update-0" and ku.qtype == "knowledge_update"
     assert ku.gold_refs == {"turn:6", "turn:8"} and ku.gold_sessions == {"b0-0", "b1-8"}
     assert ku.date == ku.date_iso == "2024-04-05" and not ku.abstention
-    assert ku.judge_calls == 1 and eo.judge_calls == 3  # rubric items + the order alignment
+    assert ku.judge_calls == 1 and eo.judge_calls == 2  # one per rubric item
 
 
 def test_agent_item_write_body_pinned() -> None:
@@ -496,7 +501,7 @@ def test_agent_item_write_body_pinned() -> None:
     chat = _beam_chat()
     chat.sessions[0].messages = [{"role": "user", "content": f"m{i}"} for i in range(401)]
     chat.sessions[0].message_ids = list(range(401))
-    body = beam.beam_agent_item(chat, org="acme").write_bodies[0]
+    body = beam.beam_agent_item(chat, org="acme", writer=beam.BEAM_WRITER).write_bodies[0]
     want = {
         "org": "acme",
         "namespace": "",
@@ -617,6 +622,8 @@ def test_agent_dry_prints_batches_plan_eta_and_next_command(
             ["--dry", "--stage", "beam", "--scale", "100K", "--gate-min-delta", "-5"],
             "--gate-min-delta: BEAM 100K is descriptive, with no gate; drop it",
         ),
+        (["--credit"], "--credit applies to --answerer reader and loom-ask"),
+        (["--dry", "--stage", "beam", "--scale", "500k"], "no chats under "),
     ],
 )
 def test_agent_flags_refused(
@@ -698,6 +705,176 @@ def test_beam_100k_shares_cap_through_spent_before(
     record = json.loads((tmp_path / "own" / "record.json").read_text())
     assert record["cap_source"] == "plan_high_plus_seeded"
     assert record["cap_usd"] == pytest.approx(high + spent)
-    assert (
-        "descriptive raw_sessions − extracted: Δ" in (tmp_path / "own" / "report.txt").read_text()
+    report = (tmp_path / "own" / "report.txt").read_text()
+    assert "descriptive raw_sessions − extracted: Δ" in report
+    assert "\nfew clusters (G=1): " in report and "\nper ability: event_ordering raw" in report
+
+
+def _longer_chat(extra_groups: int) -> list[dict]:
+    """`_chat()` with a third batch of `extra_groups` turn groups."""
+    groups = [
+        [
+            {"role": "user", "id": 100 + 2 * k, "content": f"More about caching, part {k}"},
+            {"role": "assistant", "id": 101 + 2 * k, "content": "Noted."},
+        ]
+        for k in range(extra_groups)
+    ]
+    return [*_chat(), {"batch_number": 3, "time_anchor": "May-01-2024", "turns": groups}]
+
+
+def test_tail_chats_start_after_every_other_chat(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    agent_env: None,
+) -> None:
+    """Chats start longest first, but a latency-tail chat waits for every other chat's
+    ingest while it holds its slot: the tail chats start last, even when they are the
+    longest and fill every slot, and the stage finishes. The paid run takes the plan's
+    --latency-tail without the flag."""
+    data = _beam_data(tmp_path, {"500K": 4})
+    plan_path = _agent_dry(monkeypatch, tmp_path, data, "500K", "--latency-tail", "2")
+    tail = json.loads(plan_path.read_text())["latency_tail_items"]
+    assert len(tail) == 2
+    for item_id in tail:
+        chat = data / "500K" / item_id.split("-")[1] / "chat.json"
+        chat.write_text(json.dumps(_longer_chat(4)))
+    others = {f"500K-{n}" for n in range(1, 5)} - set(tail)
+    started: list[str] = []
+    real = raw_sessions.run_item
+
+    async def recorded(run: raw_sessions.Run, item: raw_sessions.DatasetItem) -> object:
+        started.append(item.item_id)
+        if item.item_id in tail:
+            assert others <= set(started), f"tail chat {item.item_id} started before {others}"
+        return await real(run, item)
+
+    monkeypatch.setattr(raw_sessions, "run_item", recorded)
+    capsys.readouterr()
+    code, _ = _agent_paid(monkeypatch, data, plan_path, tmp_path / "out", "--concurrency", "2")
+    assert code == 0, capsys.readouterr().out
+    assert set(started[:2]) == others and set(started[2:]) == set(tail)
+    rows = read_jsonl(tmp_path / "out" / "rows.jsonl")
+    assert {r["item"] for r in rows} == others | set(tail)
+
+
+def test_paid_run_asks_only_the_planned_questions(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    agent_env: None,
+) -> None:
+    """The paid run loads every ability and keeps the plan's questions; a planned question
+    the dataset lacks refuses the run before any write."""
+    data = _beam_data(tmp_path, {"500K": 2})
+    plan_path = _agent_dry(monkeypatch, tmp_path, data, "500K", "--abilities", "knowledge_update")
+    capsys.readouterr()
+    code, _ = _agent_paid(monkeypatch, data, plan_path, tmp_path / "out")
+    assert code == 0, capsys.readouterr().out
+    rows = read_jsonl(tmp_path / "out" / "rows.jsonl")
+    assert rows and all(r["qtype"] == "knowledge_update" for r in rows)
+    assert {r["question"] for r in rows} == {
+        "500K-1-knowledge_update-0",
+        "500K-2-knowledge_update-0",
+    }
+    plan = json.loads(plan_path.read_text())
+    plan["questions"]["500K-1"] = ["500K-1-knowledge_update-7"]
+    plan_path.write_text(json.dumps(plan))
+    code, world = _agent_paid(monkeypatch, data, plan_path, tmp_path / "edited")
+    printed = capsys.readouterr().out
+    assert code == 2, printed
+    assert "plan: 1 planned questions are not in the dataset (500K-1-knowledge_update-7)" in printed
+    assert world.ops("memory.set_from_messages") == []
+
+
+def test_raw_proof_counts_questions_not_chats() -> None:
+    """A BEAM item is a chat of many questions. A raw arm that read the turns on three of
+    each chat's five questions, in every repeat, used a conversation op on 60% of the
+    chat's loops, a majority of them, and on 60% of its questions: the proof fails."""
+    items = ["500K-1", "500K-2"]
+    questions = {c: [f"{c}-q{k}" for k in range(5)] for c in items}
+    plan = {"arms": {"raw_sessions": None}, "items": items, "aa_items": [], "questions": questions}
+    conv = {"op": "conversation.search", "is_error": False}
+    rows = [
+        {"arm": "raw_sessions", "item": c, "question": q, "trace": [conv] if k < 3 else []}
+        for c in items
+        for k, q in enumerate(questions[c])
+        for _repeat in range(3)
+    ]
+    p = raw_sessions.proofs(rows, [{"item": c} for c in items], plan)["raw_sessions"]
+    assert not p["passed"]
+    assert p["used"] == "conversation op 6/10, memory ops 0"
+    assert p["detail"] == "conversation op on 60% of questions, 95% needed"
+
+
+def _judge_reply(score: float) -> httpx.Response:
+    text = json.dumps({"score": score})
+    usage = {"input_tokens": 100, "output_tokens": 10}
+    return httpx.Response(200, json={"content": [{"type": "text", "text": text}], "usage": usage})
+
+
+def _judged(handler: object, rubric: list[str]) -> dict:
+    """One answer's row after `_judge_row` judged it with BeamAdapter.judge."""
+    q = beam.Question("500K/1", "knowledge_update", 0, "API time?", rubric, "", [])
+    fields = ("q", "API time?", "", "", "knowledge_update", frozenset(), frozenset(), False)
+    agent_q = raw_sessions.Question(*fields, {"question": q})
+    adapter = beam.BeamAdapter({}, "500K")
+
+    async def run() -> dict:
+        row: dict = {"error": "", "answer": "250ms"}
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            fake = SimpleNamespace(
+                adapter=adapter, anthropic=client, model=MODEL, model_sem=asyncio.Semaphore(1)
+            )
+            await raw_sessions._judge_row(fake, agent_q, row)  # type: ignore[arg-type]
+        return row
+
+    return asyncio.run(run())
+
+
+@pytest.fixture
+def _no_backoff(monkeypatch: pytest.MonkeyPatch) -> None:
+    traits.reset_for_tests()
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+
+    async def instant(_s: float) -> None:
+        return None
+
+    monkeypatch.setattr(beam.asyncio, "sleep", instant)
+
+
+def _overloaded() -> httpx.Response:
+    return httpx.Response(529, json={"type": "error", "error": {"type": "overloaded_error"}})
+
+
+def test_judge_retries_an_overload_and_an_unreadable_reply(_no_backoff: None) -> None:
+    """A 529 and then a 200 whose body is not JSON are the provider: the call is sent
+    again and the score is kept."""
+    replies = [_overloaded(), httpx.Response(200, text="<html>bad gateway</html>")]
+    sent: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return replies.pop(0) if replies else _judge_reply(1.0)
+
+    row = _judged(handler, ["states 250ms"])
+    assert row["score"] == 1.0 and row["judge_error"] == "" and len(sent) == 3
+    assert row["judge_usd"] == pytest.approx(
+        round(turn_cost_usd(MODEL, input_tokens=100, output_tokens=10), 6)
     )
+
+
+def test_judge_that_keeps_failing_counts_the_calls_it_paid(_no_backoff: None) -> None:
+    """Two rubric calls answer, the third fails every attempt: no score, and the row's
+    judge cost is the two calls the provider billed."""
+    sent: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return _judge_reply(1.0) if len(sent) <= 2 else _overloaded()
+
+    row = _judged(handler, ["one", "two", "three"])
+    assert len(sent) == 2 + beam._JUDGE_ATTEMPTS
+    assert row["score"] is None and row["judge_error"].startswith("judge: ")
+    paid = turn_cost_usd(MODEL, input_tokens=200, output_tokens=20)
+    assert row["judge_usd"] == pytest.approx(round(paid, 6)) and paid > 0

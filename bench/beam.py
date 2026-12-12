@@ -112,6 +112,7 @@ ABILITIES = (
 _RAW = "https://raw.githubusercontent.com/mohammadtavakoli78/BEAM/main/chats"
 _DEFAULT_READER = os.environ.get("BENCH_READER_MODEL") or "gpt-4o-mini"
 _DEFAULT_JUDGE = os.environ.get("BENCH_JUDGE_MODEL") or "gpt-4o-2024-08-06"
+_JUDGE_ATTEMPTS = 4  # per judge request, with backoff between them
 
 # BEAM's generator stamps every user turn with its plan coordinates.
 _MARKER_RE = re.compile(r"\s*->->\s*[\d,\s]+$")
@@ -223,9 +224,13 @@ class Session:
     sid: str  # BEAM turn id of the first user message
     date: str  # ISO date or ""
     messages: list[dict[str, str]]
-    turn_ids: list[int] = field(default_factory=list)
     batch: int = 0  # index of the time-anchored batch the group belongs to
     message_ids: list[int | None] = field(default_factory=list)  # BEAM turn id per message
+
+    @property
+    def turn_ids(self) -> list[int]:
+        """The BEAM turn ids of the group's messages that carry one."""
+        return [i for i in self.message_ids if i is not None]
 
 
 @dataclass
@@ -278,7 +283,6 @@ def sessions_of(chat: list[dict[str, Any]]) -> list[Session]:
         batch_date = parse_anchor(str(batch.get("time_anchor") or ""))
         for group in batch.get("turns") or []:
             msgs: list[dict[str, str]] = []
-            ids: list[int] = []
             message_ids: list[int | None] = []
             date = batch_date
             for t in group:
@@ -293,12 +297,11 @@ def sessions_of(chat: list[dict[str, Any]]) -> list[Session]:
                 msgs.append({"role": role, "content": content})
                 turn_id = t.get("id")
                 message_ids.append(turn_id if isinstance(turn_id, int) else None)
-                if isinstance(turn_id, int):
-                    ids.append(turn_id)
             if not msgs:
                 continue
+            ids = [i for i in message_ids if i is not None]
             sid = str(ids[0]) if ids else f"g{len(out)}"
-            out.append(Session(sid, date, msgs, ids, b, message_ids))
+            out.append(Session(sid=sid, date=date, messages=msgs, batch=b, message_ids=message_ids))
     return out
 
 
@@ -536,26 +539,52 @@ async def _chat(
     return text
 
 
+async def _judge_chat(
+    client: httpx.AsyncClient, model: str, prompt: str, max_tokens: int, usage: dict[str, int]
+) -> str:
+    """One judge request. A 429, a 5xx, a transport error or an unreadable reply is the
+    provider, not the answer: it waits and retries, and the last attempt's error raises."""
+    for attempt in range(_JUDGE_ATTEMPTS - 1):
+        try:
+            return await _chat(
+                client, model, prompt, json_mode=True, max_tokens=max_tokens, usage=usage
+            )
+        except httpx.HTTPStatusError as e:
+            if e.response.status_code != 429 and e.response.status_code < 500:
+                raise
+        except (httpx.TransportError, ValueError):
+            pass
+        await asyncio.sleep(2**attempt)
+    return await _chat(client, model, prompt, json_mode=True, max_tokens=max_tokens, usage=usage)
+
+
 async def score_answer(
-    client: httpx.AsyncClient, q: Question, answer: str, judge_model: str
+    client: httpx.AsyncClient,
+    q: Question,
+    answer: str,
+    judge_model: str,
+    *,
+    usage: dict[str, int] | None = None,
+    order_alignment: bool = True,
 ) -> tuple[float, dict[str, Any]]:
     """BEAM's grade of one answer: the mean rubric score, one UNIFIED_JUDGE_PROMPT call
-    per rubric item, and for event ordering the Kendall-τ_b × F1 through
-    ORDER_ALIGN_PROMPT. Returns (rubric score, {"rubric_n", "event_ordering", "usage"});
-    an HTTP error raises."""
-    usage = {"tin": 0, "tout": 0, "calls": 0}
+    per rubric item, and for event ordering (unless `order_alignment` is off) the
+    Kendall-τ_b × F1 through ORDER_ALIGN_PROMPT. Each call retries a provider failure;
+    one that keeps failing raises, and `usage` (the caller's) still counts the calls
+    that answered. Returns (rubric score, {"rubric_n", "event_ordering", "usage"})."""
+    usage = {"tin": 0, "tout": 0, "calls": 0} if usage is None else usage
     verdicts: list[dict[str, Any] | None] = []
     for item in q.rubric:
         prompt = UNIFIED_JUDGE_PROMPT.replace("<rubric_item>", item).replace(
             "<llm_response>", answer
         )
-        text = await _chat(client, judge_model, prompt, json_mode=True, max_tokens=300, usage=usage)
+        text = await _judge_chat(client, judge_model, prompt, 300, usage)
         verdicts.append(parse_json_object(text))
     eo: dict[str, float] | None = None
-    if q.ability == "event_ordering" and q.rubric:
+    if order_alignment and q.ability == "event_ordering" and q.rubric:
         ref = "\n".join(f"{i + 1}. {r}" for i, r in enumerate(q.rubric))
         prompt = ORDER_ALIGN_PROMPT.format(reference=ref, response=answer)
-        text = await _chat(client, judge_model, prompt, json_mode=True, max_tokens=200, usage=usage)
+        text = await _judge_chat(client, judge_model, prompt, 200, usage)
         obj = parse_json_object(text) or {}
         order = [int(x) for x in (obj.get("order") or []) if str(x).lstrip("-").isdigit()]
         try:
@@ -700,7 +729,7 @@ async def run_chat(
                     date=last_date or "unknown", memories=render_memories(hits), question=q.question
                 )
                 answer = await _chat(client, a.reader_model, prompt, usage=usage)
-            score, graded = await score_answer(client, q, answer, a.judge_model)
+            score, graded = await score_answer(client, q, answer, a.judge_model, usage=usage)
             eo = graded["event_ordering"]
             results.append(
                 QResult(
@@ -806,7 +835,7 @@ def item_id_of(chat: Chat) -> str:
     return chat.name.replace("/", "-")
 
 
-def beam_agent_item(chat: Chat, *, org: str, writer: str = BEAM_WRITER) -> DatasetItem:
+def beam_agent_item(chat: Chat, *, org: str, writer: str) -> DatasetItem:
     """One BEAM chat as the agent study ingests it: one thread per time-anchored batch
     (`b<batch>-<first turn id>`), its turns in conversation order a second apart from
     their group's date; one write body per turn group, in order, whose session_id is its
@@ -847,7 +876,7 @@ def beam_agent_item(chat: Chat, *, org: str, writer: str = BEAM_WRITER) -> Datas
             gold_refs=frozenset(f"turn:{t}" for t in q.source_turn_ids),
             abstention=q.ability == "abstention",
             payload={"question": q},
-            judge_calls=len(q.rubric) + (q.ability == "event_ordering"),
+            judge_calls=len(q.rubric),  # the agent judge sends no order alignment
         )
         for q in chat.questions
     )
@@ -857,7 +886,7 @@ def beam_agent_item(chat: Chat, *, org: str, writer: str = BEAM_WRITER) -> Datas
 def _extraction_body_sha256() -> str:
     """The agent-mode body with its per-group parts blank: what the plan pins."""
     identity = {"org": "", "namespace": "", "agent": BEAM_WRITER, "user_id": "-"}
-    template = group_write_body(identity, Session("", "", []), "")
+    template = group_write_body(identity, Session(sid="", date="", messages=[]), "")
     return hashlib.sha256(json.dumps(template, sort_keys=True).encode()).hexdigest()
 
 
@@ -884,7 +913,11 @@ class BeamAdapter:
         self.margin_pp = BEAM_MARGIN_PP.get(self.scale)
 
     def items(self, ids: Iterable[str], org: str) -> dict[str, DatasetItem]:
-        return {i: beam_agent_item(self.chats[i], org=org) for i in ids if i in self.chats}
+        return {
+            i: beam_agent_item(self.chats[i], org=org, writer=self.writer_agent)
+            for i in ids
+            if i in self.chats
+        }
 
     def extraction_body_sha256(self) -> str:
         return _extraction_body_sha256()
@@ -892,13 +925,19 @@ class BeamAdapter:
     async def judge(
         self, client: httpx.AsyncClient, q: AgentQuestion, answer: str, model: str
     ) -> JudgeOut:
+        """The rubric score. The order alignment is not sent: no row or report reads it.
+        A judge that kept failing scores nothing, and its answered calls still count."""
+        used = {"tin": 0, "tout": 0, "calls": 0}
+        score: float | None = None
+        error = ""
         try:
-            score, graded = await score_answer(client, q.payload["question"], answer, model)
-        except httpx.HTTPError as e:
-            return JudgeOut(None, None, f"judge: {e}", {"prompt_tokens": 0, "completion_tokens": 0})
-        used = graded["usage"]
+            score, _ = await score_answer(
+                client, q.payload["question"], answer, model, usage=used, order_alignment=False
+            )
+        except (httpx.HTTPError, ValueError) as e:
+            error = f"judge: {e}"
         usage = {"prompt_tokens": used["tin"], "completion_tokens": used["tout"]}
-        return JudgeOut(None, score, "", usage)
+        return JudgeOut(None, score, error, usage)
 
     async def calibrate(
         self, client: httpx.AsyncClient, model: str, item_ids: Sequence[str]
@@ -925,6 +964,11 @@ def _agent_refusals(a: argparse.Namespace) -> list[str]:
         lines.append("--full-context: BEAM has no full-history reference row; drop it")
     if a.ask_json:
         lines.append("--ask-json applies to --answerer loom-ask; drop it")
+    if a.credit:
+        lines.append(
+            "--credit applies to --answerer reader and loom-ask; agent arms always send "
+            "evaluation reads; drop it"
+        )
     if a.dry and not a.scale:
         lines.append("--dry needs --scale (500K gates; 100K prints its interval as descriptive)")
     if a.dry and a.scale and a.scale not in BEAM_MARGIN_PP and a.gate_min_delta is not None:
@@ -953,7 +997,8 @@ async def _run_agent(
         return 2
     a.concurrency = a.concurrency or AGENT_CONCURRENCY
     a.base_url = a.base_url or "http://localhost:7777"
-    a.latency_tail = 0 if a.latency_tail is None else a.latency_tail  # a tail chat ingests alone
+    if a.dry and a.latency_tail is None:
+        a.latency_tail = 0  # a tail chat ingests alone; a paid run takes the plan's
     a.ingest_concurrency = 1  # a chat's groups go in order
     scale = a.scale if a.dry else _planned_scale(a)
     if not a.out:
@@ -961,6 +1006,12 @@ async def _run_agent(
     data = f"--data-dir {shlex.quote(a.data_dir)}"
     if a.dry:
         chats = load_chats(Path(a.data_dir), scale, a.limit, _abilities(a))
+        if not chats:
+            print(
+                f"no chats under {Path(a.data_dir) / scale} — use --fetch {scale}:1,2 or clone "
+                "the BEAM repo"
+            )
+            return 2
         adapter = BeamAdapter({item_id_of(c): c for c in chats}, scale, command_args=data)
         items = list(adapter.items(list(adapter.chats), a.org or "dev").values())
         for it in items:
@@ -1082,9 +1133,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     ap.add_argument("--limit", type=int, default=0, help="chats to run (0 = all present)")
     ap.add_argument("--abilities", default="", help="comma list; default all ten")
-    ap.add_argument("--top-k", type=int, default=15)
-    ap.add_argument("--search-mode", default="rrf")
-    ap.add_argument("--rerank", default="builtin:openai")
+    # The retrieval flags of --answerer reader and loom-ask; the agent arms set their own.
+    ap.add_argument("--top-k", type=int, default=15, help="reader and loom-ask: top_k")
+    ap.add_argument("--search-mode", default="rrf", help="reader and loom-ask: search_mode")
+    ap.add_argument("--rerank", default="builtin:openai", help="reader: memory.search rerank")
     ap.add_argument("--answerer", choices=["reader", "loom-ask", "agent"], default="reader")
     ap.add_argument(
         "--ask-json",
@@ -1136,7 +1188,8 @@ def main(argv: list[str] | None = None) -> int:
         "--gate-failure-limit",
         type=float,
         default=DEFAULT_FAILURE_LIMIT,
-        help="--answerer agent: the broken-chat share that withholds the comparison",
+        help="--answerer agent: the share of broken questions (a broken chat breaks every "
+        "question it holds) that withholds the comparison",
     )
     # --dry here also serves the reader: load and count, no network.
     add_agent_arguments(ap, stages=("beam",))
