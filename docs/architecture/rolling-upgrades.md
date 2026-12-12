@@ -3087,11 +3087,13 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      cleared or wrote directly leaves no stamp. N's search reads the stamps of every
      namespace it reads in its barrier's statement, and N keeps setting and reading the
      KeeperMap write key, and keeps the re-reads that catch such a write, until N-1 no
-     longer serves: N+1 stops reading the key, and N+2 drops it under rule 8. A rollback
-     needs no step: N-1 ignores the table and reads its own key.
-     `tests/unit/test_write_stamps.py` checks when N raises it and
-     `tests/unit/test_search_barrier.py` how a search reads it; the mixed-version gate
-     does not check this rule.
+     longer serves. Under the Postgres authority N+1 stops setting and reading the key. A
+     ClickHouse-only deployment raises no stamp and keeps the key, its table
+     (`loom.namespace_write_keys`) and the re-reads on a fresh hit and on an empty pool:
+     they are its only read-your-writes check across replicas. A rollback needs no step:
+     N-1 ignores the stamp table and reads its own key. `tests/unit/test_write_stamps.py`
+     checks when N raises it and `tests/unit/test_search_barrier.py` how a search reads
+     it; the mixed-version gate does not check this rule.
 
 165. **An upload record's location** (`loom.blob_uploads.location`, migration
      `169_blob_upload_location.sql`): N records the object an end user's upload stores
