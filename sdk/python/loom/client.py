@@ -227,6 +227,15 @@ class CodeOps:
             "_ops.CodeCallersOutput", await self._agent.call("code.callers", body, **options)
         )
 
+    async def changed_paths(
+        self, body: _ops.CodeChangedPathsBody | None = None, /, **options: Any
+    ) -> _ops.CodeChangedPathsOutput:
+        """`code.changed_paths`."""
+        return cast(
+            "_ops.CodeChangedPathsOutput",
+            await self._agent.call("code.changed_paths", body, **options),
+        )
+
     async def context_pack(
         self, body: _ops.CodeContextPackBody | None = None, /, **options: Any
     ) -> _ops.CodeContextPackOutput:

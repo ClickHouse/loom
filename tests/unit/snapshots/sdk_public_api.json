@@ -339,6 +339,10 @@
               "body",
               "options"
             ],
+            "changed_paths": [
+              "body",
+              "options"
+            ],
             "context_pack": [
               "body",
               "options"

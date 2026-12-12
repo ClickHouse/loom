@@ -91,6 +91,8 @@ _BODIES: dict[str, dict[str, Any]] = {
     # A delete names a session by its id or a ref, and confirms the id.
     "conversation.delete": {"thread_id": "t", "confirm_thread_id": "t"},
     "code.outcome": {"action": "opened_file", "trace_run_id": "r"},
+    # A commit is 40 lower-case hex characters.
+    "code.changed_paths": {"base_commit": "a" * 40},
     "code.scip_ingest": {"batch_id": "00000000-0000-4000-8000-000000000001"},
     "knowledge.synthesize": {"source_uris": ["doc://a"]},
     # A content hash is 64 lower-case hex characters, and a result names one target.

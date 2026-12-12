@@ -89,6 +89,11 @@ class CodeRepoSummary(ProjectedRow):
     # host. Empty on a row the caller may not read.
     repo_key: str = ""
     branch: str
+    # The repository's default branch as its remote names it (the mirror's HEAD); '' when
+    # this host keeps no mirror of it, and on a row the caller may not read. The same on
+    # every branch row of one repository. The code hook falls back to this branch's index
+    # for a checkout branch that has none of its own.
+    default_branch: str = ""
     git_head: str = ""
     clone_head: str = ""
     clone_fetched_at: str = ""  # The mirror's last fetch

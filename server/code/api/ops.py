@@ -41,6 +41,7 @@ from server.code.api.models_history import (
     CodeSymbolHistoryInput,
     CodeSymbolHistoryOutput,
 )
+from server.code.api.models_hooks import CodeChangedPathsInput, CodeChangedPathsOutput
 from server.code.api.models_ingest import (
     CodeCalibrateInput,
     CodeCalibrateOutput,
@@ -138,6 +139,7 @@ from server.code.app.backport import handle_code_backport_gap
 from server.code.app.backport_gaps import handle_code_backport_gaps
 from server.code.app.bisect import handle_code_bisect_candidates
 from server.code.app.blame import handle_code_blame_range
+from server.code.app.changed_paths import handle_code_changed_paths
 from server.code.app.citations import handle_code_verify_citations
 from server.code.app.context import (
     handle_code_context_pack,
@@ -518,6 +520,16 @@ OPERATIONS: list[Operation] = [
         input_model=CodeIndexStatusInput,
         output_model=CodeIndexStatusOutput,
         handler=handle_code_index_status,
+        idempotent=True,
+        required_role=Role.VIEWER,
+    ),
+    # The code hook asks which files changed between its checkout's base commit and the
+    # indexed one, from this host's mirror, before it answers for a file from the index.
+    Operation(
+        name="code.changed_paths",
+        input_model=CodeChangedPathsInput,
+        output_model=CodeChangedPathsOutput,
+        handler=handle_code_changed_paths,
         idempotent=True,
         required_role=Role.VIEWER,
     ),

@@ -60,6 +60,7 @@ OpName = Literal[
     "code.calibrate",
     "code.callees",
     "code.callers",
+    "code.changed_paths",
     "code.context_pack",
     "code.context_packs",
     "code.conventions",
@@ -547,6 +548,7 @@ OP_NAMES: tuple[str, ...] = (
     "code.calibrate",
     "code.callees",
     "code.callers",
+    "code.changed_paths",
     "code.context_pack",
     "code.context_packs",
     "code.conventions",
@@ -1218,6 +1220,18 @@ OPS: dict[str, OpSpec] = {
         "viewer",
         "stable",
         400,
+        False,
+        True,
+    ),
+    "code.changed_paths": OpSpec(
+        "code.changed_paths",
+        "CodeChangedPathsInput",
+        "CodeChangedPathsBody",
+        "CodeChangedPathsOutput",
+        True,
+        "viewer",
+        "stable",
+        1500,
         False,
         True,
     ),
@@ -7772,6 +7786,40 @@ class CodeCandidateSiteWire(TypedDict, total=False):
     candidates: NotRequired[int]
 
 
+class CodeChangedPathsInput(TypedDict, total=False):
+    "The paths that differ between a commit the caller's checkout holds and the"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    consumer: NotRequired[str]
+    base_commit: Required[str]
+    as_of: NotRequired[str]
+
+
+class CodeChangedPathsBody(TypedDict, total=False):
+    "The paths that differ between a commit the caller's checkout holds and the"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    consumer: NotRequired[str]
+    base_commit: Required[str]
+    as_of: NotRequired[str]
+
+
+class CodeChangedPathsOutput(TypedDict, total=False):
+    known: Required[bool]
+    reason: NotRequired[Literal["", "base_unknown", "no_mirror", "capped", "as_of_unknown"]]
+    base_commit: Required[str]
+    as_of: Required[str]
+    paths: NotRequired[list[str]]
+    count: NotRequired[int]
+    truncated: NotRequired[bool]
+
+
 class CodeContextPackInput(TypedDict, total=False):
     include_lessons: NotRequired[bool]
     lesson_namespaces: NotRequired[list[str]]
@@ -9577,6 +9625,7 @@ class CodeRepoSummary(TypedDict, total=False):
     repo: Required[str]
     repo_key: NotRequired[str]
     branch: Required[str]
+    default_branch: NotRequired[str]
     git_head: NotRequired[str]
     clone_head: NotRequired[str]
     clone_fetched_at: NotRequired[str]
