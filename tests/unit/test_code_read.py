@@ -62,8 +62,8 @@ async def test_read_keeps_file_commit_while_reconciliation_checks_head(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source_changed: bool
 ) -> None:
     from server.code.app import read
-    from server.code.app.index import gitrepo
     from server.code.app.index.reconcile import find_stale_paths
+    from server.code.domain.git_blob import blob_sha
 
     env = {
         **os.environ,
@@ -97,7 +97,7 @@ async def test_read_keeps_file_commit_while_reconciliation_checks_head(
         (tmp_path / "src/lib.rs").write_text("fn function() { changed(); }\n")
     git("add", ".")
     head = git("commit-tree", git("write-tree"), "-p", old, input="next fixture\n")
-    blob = gitrepo.blob_sha(raw)
+    blob = blob_sha(raw)
 
     class Repo:
         async def file_identities(self, org, namespace):

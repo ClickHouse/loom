@@ -19,6 +19,7 @@ allow-list line that no longer occurs, so the list only shrinks.
 from __future__ import annotations
 
 import ast
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -257,3 +258,18 @@ def test_the_server_parses_no_original_and_the_extractor_reads_no_server_code() 
     assert not _importers(SERVER, ("loom_extractor", "sqlglot", "pypdf"))
     assert not _importers(SERVER / "knowledge", ("tomllib", "html.parser", "zipfile", "xml"))
     assert not _importers(ROOT / "extractor", ("server",))
+
+
+def test_the_rename_domain_reads_only_the_code_domain_and_the_standard_library() -> None:
+    """A rename plan's pure parts take tree-sitter objects and file bytes as arguments,
+    so a plan can be built and tested from any facts without a parser or a store."""
+    code = SERVER / "code" / "domain"
+    modules = [code / "identifiers.py", *sorted((code / "rename").glob("*.py"))]
+    outside = sorted(
+        f"{p.relative_to(ROOT)} imports {name}"
+        for p in modules
+        for name in _all_imports(p)
+        if name.partition(".")[0] not in sys.stdlib_module_names
+        and not name.startswith("server.code.domain.")
+    )
+    assert len(modules) > 2 and not outside

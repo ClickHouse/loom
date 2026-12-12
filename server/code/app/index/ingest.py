@@ -61,6 +61,7 @@ from server.code.domain.extract.lang_reference import (
 )
 from server.code.domain.extract.lang_sql_model import SQL_LANG
 from server.code.domain.extract.treesitter import ParsedFile, lang_for_path
+from server.code.domain.git_blob import blob_sha
 from server.code.store.index import CodeRepo, build_row
 from server.llm import customer
 
@@ -798,8 +799,6 @@ def _file_row(
     """The `code_files` row — `index_error` is what `code.index_errors`,
     and `code.coverage.files_errored` read.
     `pf` is None for a file that was never parsed (size cap)."""
-    from server.code.app.index.gitrepo import blob_sha
-
     text = source.decode("utf-8", "replace")
     return build_row(
         "code_files",
