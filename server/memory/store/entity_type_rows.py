@@ -12,9 +12,10 @@ from server.memory.domain.temporal_sql import TYPE_HOLDER_SQL
 
 # Rows one statement of the type read may scan (a page whose names pass one 64 KiB
 # parameter is read in several, each with this cap); past it the read fails, and the page
-# answers without types (`entity_types_unread`). Not a setting: a type only labels the page.
+# answers without types (`entity_types_unread`).
 # ponytail: one cap for the whole page; a per-(entity, type) count kept at write time if
 # pages past it need their types.
+# not a setting: a type only labels the page.
 MAX_ROWS_READ = 2_000_000
 # Memory rows of one entity the read checks: an entity typed in more is voted on this
 # many, chosen by a hash of the row id among every row that ever gave it an accepted type
