@@ -516,7 +516,7 @@ async def test_a_server_that_lists_no_code_repository_is_refused(
     monkeypatch.setenv("LOOM_UPDATE_WRITE_SHAPES", "1")
     monkeypatch.setitem(globals(), "SNAPSHOTS", tmp_path)
     transport = httpx.MockTransport(answer)
-    async with httpx.AsyncClient(transport=transport, base_url="http://loom") as client:
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         with pytest.raises(pytest.fail.Exception, match="LOOM_CODE_REPO"):
             await _check("memory.search", client, None)
     assert paths == ["/v1/health", "/v1/code.repos"]
