@@ -35,9 +35,9 @@ class AuditListInput(BaseModel):
         default=None,
         min_length=1,
         max_length=_MAX_ACTORS,
-        description="Only rows whose actor is exactly one of these, at most 20. A"
-        " principal has two spellings: the token's subject, and `human:<subject>` or"
-        " `process:<subject>` on a memory write's row. Unset: every actor.",
+        description="Only rows whose actor is exactly one of these (a subject, or"
+        " `human:<subject>` or `process:<subject>` on a memory write's row), at most 20;"
+        " unset: every actor.",
     )
     since: datetime | None = None  # only rows ts >= since
     # At most this many rows per page, newest first; 1 to 500.
