@@ -417,9 +417,10 @@ the walk after that starts again at the first. A pass starts no namespace past t
 next one follows `LOOM_ENTITY_COMMUNITIES_BEHIND_INTERVAL_SECONDS` (60) later instead of an interval later, so a walk
 longer than one pass still ends within about one interval. A namespace that fails waits for the next walk, which a walk
 of one pass brings forward as any worker's partial pass does
-([`LOOM_WORKER_PARTIAL_RETRY_S`](../reference/workers.md#how-workers-run)). A longer walk does not: its clean passes
-reset the failure streak that retry backs off by, so a namespace that fails in every walk makes one partial pass a walk,
-never three failed passes in a row.
+([`LOOM_WORKER_PARTIAL_RETRY_S`](../reference/workers.md#how-workers-run)). A longer walk does not bring it forward,
+since a retry would rerun the whole walk and the walk's clean passes would reset its backoff. A namespace that fails in
+every walk makes one partial pass a walk: the streak never reaches three, so the worker is not DEGRADED and
+`LoomWorkerFailing` does not fire for it; the failure shows on that pass's status row and in the log.
 
 ## Settings
 

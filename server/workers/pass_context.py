@@ -68,7 +68,7 @@ class PassContext:
     behind_despite_failures: bool = False
     # The worker reaches this pass's failed legs again on its own schedule, so a partial
     # pass waits the interval, not the partial-retry wait (`skip_partial_retry()`).
-    no_partial_retry: bool = False
+    skip_partial_retry: bool = False
     # `code_git_fetch_timeout_s` as the supervisor read it at admission, the value
     # the pass deadline was computed from. A checkout move runs its git steps under
     # it, so an operator raising the setting mid-pass cannot outlast that deadline.
@@ -256,7 +256,7 @@ def skip_partial_retry() -> None:
         if ctx is None:
             log.debug("pass_context.skip_partial_retry outside a supervised pass")
             return
-        ctx.no_partial_retry = True
+        ctx.skip_partial_retry = True
     except Exception:  # noqa: BLE001 — a pass hook never raises into the pass
         pass
 
