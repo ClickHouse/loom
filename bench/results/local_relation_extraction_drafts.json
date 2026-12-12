@@ -5539,6 +5539,29 @@
         "identifier_named": []
       }
     ],
+    "untyped": {
+      "cue_free_precision": null,
+      "cue_free_recall": 0.0,
+      "cue_free_f1": 0.0,
+      "cued_precision": null,
+      "cued_recall": 0.0,
+      "cued_f1": 0.0,
+      "all_precision": null,
+      "all_recall": 0.0,
+      "all_f1": 0.0,
+      "null_precision": 1.0,
+      "distractor_null_precision": 1.0,
+      "unmatched_share": 0.0986,
+      "span_precision": 0.8889,
+      "span_recall": 0.8615,
+      "span_f1": 0.875,
+      "edge_precision": 1.0,
+      "edge_recall": 0.5448,
+      "edge_f1": 0.7053,
+      "relation_precision": 1.0,
+      "relation_recall": 0.4265,
+      "relation_f1": 0.598
+    },
     "typed": {
       "cue_free_precision": 1.0,
       "cue_free_recall": 0.6,

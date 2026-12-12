@@ -2639,9 +2639,10 @@ def draft_members(rationale: str) -> list[str]:
 def score_drafts(notes: list[Note], report: dict[str, Any]) -> dict[str, Any]:
     """Per tune call: the labels its drafted types recover, the verbs it drafted and those
     that are a declared relation's stored form, and the drafts named like an identifier.
-    Then the second namespace scored as a typed arm, each drafted type read as the label
-    the accepted call's draft recovered; and the tune call's latency p95. Each namespace
-    is scored against the labels of the notes it holds a write of; the notes the second
+    Then both namespaces scored as typed arms on the same layout: the first, which has no
+    ontology, as the comparator, and the second, each drafted type read as the label the
+    accepted call's draft recovered; and the tune call's latency p95. Each namespace is
+    scored against the labels of the notes it holds a write of; the notes the second
     namespace holds none of are counted (`excluded`)."""
     labels = labels_of([n for n in notes if n.id in set(report["untyped_written"])])
     typed_labels = labels_of([n for n in notes if n.id in set(report["typed_written"])])
@@ -2674,8 +2675,14 @@ def score_drafts(notes: list[Note], report: dict[str, Any]) -> dict[str, Any]:
     got = {e: as_label.get(t, t) for e, t in entities.items()}
     typed = sum(bool(t) for t in entities.values())
     latencies = sorted(t["latency_s"] for t in report["tunes"])
+    first = report["untyped"]
     return {
         "calls": calls,
+        "untyped": typed_metrics(
+            typed_counts(
+                labels, dict.fromkeys(first.get("entities") or {}, ""), first.get("triples") or []
+            )
+        ),
         "typed": typed_metrics(
             typed_counts(typed_labels, got, report["typed"].get("triples") or [])
         ),
@@ -2696,8 +2703,8 @@ def render_drafts(report: dict[str, Any]) -> str:
             f"{call['verbs']}, declared {call['verbs_recovered']}; named like an identifier "
             f"{call['identifier_named']}; skipped {tune['skipped']}"
         )
-    lines += ["", "Second namespace, the first call's drafts accepted:", ""]
-    lines += _typed_table({"loom-drafted": scores["typed"]})
+    lines += ["", "First namespace (no ontology), then the first call's drafts accepted:", ""]
+    lines += _typed_table({"loom-extract": scores["untyped"], "loom-drafted": scores["typed"]})
     lines.append(
         f"\nTreatment proof: {scores['typed_entities']} typed entities "
         f"(share {_cell(scores['typed_share'])})"
