@@ -358,9 +358,11 @@ def align_anchor_to_text_date(facts: list[ExtractedFact]) -> list[ExtractedFact]
             out.append(f)
             continue
         start = f"{day}T00:00:00"
-        out.append(
-            replace(f, valid_at=_start_unless_ended(start, f.valid_to), temporal_anchor=start)
-        )
+        # A day on or after the fact's end is not its start, and says nothing against a
+        # start the fact already had before that end.
+        kept = f.valid_at and _start_unless_ended(f.valid_at, f.valid_to)
+        valid_at = _start_unless_ended(start, f.valid_to) or kept or None
+        out.append(replace(f, valid_at=valid_at, temporal_anchor=start))
         changed = True
     return out if changed else facts
 

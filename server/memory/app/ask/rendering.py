@@ -6,7 +6,6 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from server.core.datetimes import parse_iso_dt
 from server.memory.app.ask.question_shapes import (
     _LATEST_CUE_RE,
     _TEMPORAL_CUE_RE,
@@ -25,14 +24,13 @@ _EXCERPT_CHAR_LIMIT = 2000
 
 
 def _recorded_date(m: Any) -> str:
-    """The date a memory reflects, for the recency-aware synthesis prompt:
-    valid_at (when the fact became true) falling back to created_at, and for a
-    fact that ended before it was written, with no valid_at, its valid_to, as
-    `memory.timeline` dates it. "undated" when none is set."""
-    end = parse_iso_dt(getattr(m, "valid_to", None))
-    written = parse_iso_dt(getattr(m, "created_at", None))
-    ended_first = end is not None and written is not None and end < written
-    attrs = ("valid_at", "valid_to") if ended_first else ("valid_at", "created_at")
+    """The date a memory reflects, for the recency-aware synthesis prompt: valid_at
+    (when the fact became true), else the start a past-time read gave it (valid_from),
+    else created_at. A past-time hit that held from an unknown time until its end has
+    no date the read can stand on, since its end and its write both fall after the time
+    asked: "undated", as for a memory with none set."""
+    ended = getattr(m, "valid_to", None) is not None
+    attrs = ("valid_at", "valid_from") + (() if ended else ("created_at",))
     for attr in attrs:
         v = getattr(m, attr, None)
         if v:

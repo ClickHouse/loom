@@ -364,9 +364,8 @@ class MemoryTimelineInput(_Identity):
     the temporal-reasoning case vector search can't.
 
     Each event's time is its valid_at, else when it was written, except that an
-    undated fact that ended before it was written takes its valid_to. At least
-    one of `entity` /
-    `tags` / `memory_key_prefix` must be set to scope the scan.
+    undated fact that ended before it was written takes its valid_to. At least one of
+    `entity` / `tags` / `memory_key_prefix` must be set to scope the scan.
     """
 
     # Only memories tagged with this entity, in any spelling a stored node can have for it

@@ -76,8 +76,8 @@ edges of the entities its writer declared, never its text.
    not attest get `invalid_at`. For a `one` relation (employer, location), the newer value stays current and the older
    one closes when the newer starts. A write that states the older value again while that close runs keeps it open.
    - Values order by the day they start (an undated value starts when it arrives, or a second before its end when
-     that end had passed by then), then by arrival to the
-     microsecond, so racing writers agree on one current value. Within one write, the later-stated value is newer.
+     that end had passed by then), then by arrival to the microsecond, so racing writers agree on one current value.
+     Within one write, the later-stated value is newer.
    - Within one write, an undated value in the past tense (`lived_in`, `worked_at`) is older than a dated one, in
      either order: "user lived_in london" next to Paris from Oct 1 leaves Paris current.
    - A value is judged at its newest row: "London from Oct 15, Paris from Oct 14, London from Oct 13" leaves London

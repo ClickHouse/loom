@@ -7,7 +7,7 @@ round trip, and the check issues none of them again."""
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from types import SimpleNamespace as NS
 from typing import Any
 
@@ -420,6 +420,7 @@ def test_an_ended_fact_with_no_start_is_dated_a_second_before_its_end() -> None:
     assert date(None, end, end) == datetime(2026, 2, 28, 23, 59, 59)
     assert date(None, None, now) is None
     assert date(None, datetime(2027, 3, 1), now) is None
+    assert date(None, datetime(2027, 3, 1, tzinfo=UTC), now) is None
     successor = ConflictPeer(
         memory_id="p", memory_key="k", similarity=0.9, pinned=False, canonical="v", valid_at=end
     )

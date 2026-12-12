@@ -378,8 +378,9 @@ def conflict_date(
     """The date a new fact arriving at `at` is ordered against its peers by
     (`later_valid_peers`, the triple interval repair): its start; else, for a fact that
     had ended by `at` with no start, a second before its end, so a peer that started at
-    that end (the fact that replaced it) is later and never retired by it. A fact whose
-    end is still to come has no date: it is ordered by its arrival."""
+    that end (the fact that replaced it) is later: `later_valid_peers` never retires it,
+    and the repair, which compares start days, never closes it when it starts on a later
+    day. A fact whose end is still to come has no date: it is ordered by its arrival."""
     if valid_at is not None or valid_to is None or as_aware_utc(valid_to) > as_aware_utc(at):
         return valid_at
     return valid_to - timedelta(seconds=1)
