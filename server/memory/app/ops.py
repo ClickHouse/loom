@@ -351,6 +351,15 @@ def _reindex_position(cursor: str, scope: tuple[str, ...]) -> ReindexPosition:
     return ReindexPosition(int(at.timestamp()), agent, user, session, key)
 
 
+def _fails_every_row(e: Exception) -> bool:
+    """A refused key, a retryable status (5xx, 429), a transport error or a timeout: httpx's,
+    or the built-in one an `asyncio.timeout` around a provider call raises."""
+    from server.clients._http_errors import refused_key
+    from server.clients._retry import is_retryable
+
+    return bool(refused_key(e)) or is_retryable(e) or isinstance(e, TimeoutError)
+
+
 async def _page_vectors(
     embedder: Any, texts: list[tuple[str, str, str]]
 ) -> list[tuple[list[float], list[float]] | None]:
@@ -358,11 +367,9 @@ async def _page_vectors(
     `_reindex_texts`: one batch of the value texts, then the key texts that exist
     (memory.set embeds both), strictly paired back. On a failed batch, one call per row,
     so a text the provider refuses leaves only its row out (None): a memory the
-    embedding worker marked failed may be refused again. A refused key, a held call or a
-    retryable failure (5xx, 429, timeout) is every row's and propagates: the caller runs
-    the same cursor again instead of walking past rows an outage left unembedded."""
-    from server.clients._http_errors import refused_key
-    from server.clients._retry import is_retryable
+    embedding worker marked failed may be refused again. A held call or a failure of
+    every row (`_fails_every_row`) propagates: the caller runs the same cursor again
+    instead of walking past rows an outage left unembedded."""
     from server.core.error_summary import error_summary
     from server.llm import customer
 
@@ -375,7 +382,7 @@ async def _page_vectors(
     except customer.HOLDS:
         raise
     except Exception as e:  # one refused text must not fail the page
-        if refused_key(e) or is_retryable(e):
+        if _fails_every_row(e):
             raise
         log.warning("memory.reindex: the page's batch failed (%s); per row", error_summary(e))
     out: list[tuple[list[float], list[float]] | None] = []
@@ -386,7 +393,7 @@ async def _page_vectors(
         except customer.HOLDS:
             raise
         except Exception as e:  # the row stays as it is; the walk goes on
-            if refused_key(e) or is_retryable(e):
+            if _fails_every_row(e):
                 raise
             log.warning("memory.reindex: a row was not embedded (%s)", error_summary(e))
             out.append(None)
@@ -419,7 +426,6 @@ async def handle_memory_reindex(input: MemoryReindexInput) -> MemoryReindexOutpu
     if not rows:
         return MemoryReindexOutput(
             processed=0,
-            next_cursor=next_cursor,
             skipped_already_current=0,
             target_model=target_model,
             target_dim=embedder.dim,
@@ -467,7 +473,7 @@ async def handle_memory_reindex(input: MemoryReindexInput) -> MemoryReindexOutpu
 
     return MemoryReindexOutput(
         processed=len(admitted),
-        left_out=len(texts) - len(rows),
+        left_out=paired.count(None),
         next_cursor=next_cursor,
         skipped_already_current=0,
         target_model=target_model,

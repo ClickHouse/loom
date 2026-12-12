@@ -200,7 +200,7 @@ def test_a_short_embed_answer_leaves_its_rows_out_instead_of_pairing_the_wrong_v
     ch = _CH(two)
     # The batch is short, then so is each row's call (its text and its key text).
     out = _run_with(monkeypatch, ch, _ShortEmbedder())
-    assert out.processed == 0 and ch.inserted == []
+    assert out.processed == 0 and out.left_out == 2 and ch.inserted == []
 
 
 class _RecordingEmbedder(_Embedder):

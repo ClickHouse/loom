@@ -89,7 +89,7 @@ export function RepairsPanel({ unavailable = null }: { unavailable?: string | nu
       if (!ok) return;
       const r = await reembedMemories(identity);
       // A run starts at the newest memory again, so only an embedded row makes room for the rest.
-      const rest = r.next_cursor && r.processed ? "; run it again for the rest" : "";
+      const rest = !r.next_cursor ? "" : r.processed ? "; run it again for the rest" : "; the rest needs memory.reindex with its cursor";
       const refused = r.left_out ? `; the provider refused ${r.left_out}` : "";
       if (!r.processed && !r.left_out) return toast(`No memory here needs re-embedding with ${r.target_model}.`, "info");
       toast(`Re-embedded ${r.processed} with ${r.target_model}${refused}${rest}`, r.left_out ? "info" : "ok");

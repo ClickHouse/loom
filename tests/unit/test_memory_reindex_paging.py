@@ -133,7 +133,7 @@ def test_a_text_the_provider_refuses_leaves_only_its_row_out(monkeypatch: Any) -
     assert out.processed == 2 and out.left_out == 1 and sorted(_keys(ch)) == ["k0", "k2"]
 
 
-@pytest.mark.parametrize("kind", ["refused key", "outage", "timeout", "hold"])
+@pytest.mark.parametrize("kind", ["refused key", "outage", "timeout", "asyncio timeout", "hold"])
 def test_a_failure_of_every_row_fails_the_call(monkeypatch: Any, kind: str) -> None:
     """A refused key, a held call or a retryable failure fails the call, so the caller
     runs the same cursor again instead of walking past rows nothing embedded."""
@@ -147,6 +147,7 @@ def test_a_failure_of_every_row_fails_the_call(monkeypatch: Any, kind: str) -> N
         "refused key": _status(401),
         "outage": _status(503),
         "timeout": httpx.ReadTimeout("slow"),
+        "asyncio timeout": TimeoutError(),
         "hold": customer.ModelCallsDisabled("held"),
     }[kind]
     rows = _memories(2)

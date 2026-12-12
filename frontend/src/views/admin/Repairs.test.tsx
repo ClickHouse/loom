@@ -130,7 +130,8 @@ describe("RepairsPanel", () => {
     vi.mocked(api.reembedMemories)
       .mockResolvedValueOnce({ processed: 0, left_out: 0, target_model: "m", next_cursor: null })
       .mockResolvedValueOnce({ processed: api.REEMBED_LIMIT - 1, left_out: 1, target_model: "m", next_cursor: "c" })
-      .mockResolvedValueOnce({ processed: 0, left_out: 3, target_model: "m", next_cursor: null });
+      .mockResolvedValueOnce({ processed: 0, left_out: 3, target_model: "m", next_cursor: null })
+      .mockResolvedValueOnce({ processed: 0, left_out: api.REEMBED_LIMIT, target_model: "m", next_cursor: "c" });
     render(<RepairsPanel />);
     const reembed = screen.getByRole("button", { name: "Re-embed stale vectors" });
     await userEvent.click(reembed);
@@ -144,6 +145,13 @@ describe("RepairsPanel", () => {
     );
     await userEvent.click(reembed);
     await waitFor(() => expect(toast).toHaveBeenCalledWith("Re-embedded 0 with m; the provider refused 3", "info"));
+    await userEvent.click(reembed);
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith(
+        `Re-embedded 0 with m; the provider refused ${api.REEMBED_LIMIT}; the rest needs memory.reindex with its cursor`,
+        "info",
+      ),
+    );
   });
 
   it("removes one extractor's facts once it is named", async () => {
