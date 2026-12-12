@@ -61,9 +61,14 @@ async def namespaces_to_build(
     after every other namespace."""
     params: dict[str, Any] = {"days": days, "lim": limit}
     left_out = org_registry.ch_refused_sql("org", refused, params)
-    # 1 for an org not in `last`, so DESC puts those first.
-    not_last = "1" + org_registry.ch_refused_sql("candidates.org", last, params, "last")
     # ifNull: with join_use_nulls a namespace never built reads NULL, which sorts last.
+    order = (
+        "ifNull(latest.last_build, 0), candidates.misses DESC, candidates.org, candidates.namespace"
+    )
+    if last:
+        # True for an org not in `last`, so DESC puts those first.
+        not_last = org_registry.ch_refused_sql("candidates.org", last, params, "last")
+        order = f"({not_last.removeprefix(' AND ')}) DESC, {order}"
     rows = await (ch or _default_client()).query_all(
         f"""
         WITH latest AS (
@@ -87,8 +92,7 @@ async def namespaces_to_build(
         ) AS candidates
         LEFT JOIN latest
             ON candidates.org = latest.org AND candidates.namespace = latest.namespace
-        ORDER BY ({not_last}) DESC, ifNull(latest.last_build, 0), candidates.misses DESC,
-                 candidates.org, candidates.namespace
+        ORDER BY {order}
         LIMIT {{lim:UInt32}}
         """,
         params,

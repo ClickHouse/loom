@@ -1203,6 +1203,23 @@ async def test_a_pass_takes_the_namespaces_built_longest_ago_first() -> None:
     assert (len(pairs), pairs[-1]) == (506, ("off", "never"))
 
 
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_with_no_org_last_the_oldest_build_comes_first_whatever_its_org() -> None:
+    # The org names sort the other way from the build ages, so a pick that sorted on org
+    # first would take b's namespace.
+    insert_miss = "INSERT INTO loom.search_misses (org, namespace, miss_id, asker, normalized)"
+    insert_build = "INSERT INTO loom.knowledge_gaps (org, namespace, build, gap_id, built_at)"
+    ch = LocalCH(
+        ddl("search_misses"),
+        ddl("knowledge_gaps"),
+        f"{insert_miss} VALUES ('a', 'old', 'm1', 'a', 'q'), ('b', 'new', 'm2', 'a', 'q')",
+        f"{insert_build} VALUES ('a', 'old', 1, '', now() - INTERVAL 3 DAY),"
+        " ('b', 'new', 2, '', now() - INTERVAL 1 DAY)",
+    )
+    pairs, total = await gaps_store.namespaces_to_build(gaps_store.MISS_DAYS, 1, refused=(), ch=ch)
+    assert (pairs, total) == ([("a", "old")], 2)
+
+
 def test_namespace_defaults_and_soft_tags_still_record_a_memory_miss(
     misses: list[dict[str, Any]],
 ) -> None:

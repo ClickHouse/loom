@@ -179,10 +179,12 @@ deadline (at most 6 hours) are capped so that two of each, the wait a restart ca
 in a build's life. That holds while one pass reaches every namespace that qualifies. When
 more qualify than `knowledge_gaps_max_namespaces`, a namespace is rebuilt once every
 ceil(qualifying / cap) passes, and each pass starts an interval after the last one ended, so
-its build outlives the wait only while ceil(qualifying / cap) + 1 of each fit in 7 days. At
-the defaults (a cap of 500, a daily interval and a one-hour deadline) that is 2,500
-qualifying namespaces, and at the 3-day interval no more than the cap; past that count,
-every namespace lists no gaps for part of each round. The pass's outcome (on its
+its build is sure to outlive the wait while ceil(qualifying / cap) + 1 of each fit in 7
+days. At the defaults (a cap of 500, a daily interval and a one-hour deadline) that is 2,500
+qualifying namespaces, and at the 3-day interval no more than the cap. Past that count a
+build can expire before its next turn (a restart adds an interval), and once
+ceil(qualifying / cap) intervals alone reach 7 days (past 3,000 at the defaults), every
+namespace lists no gaps for part of each round. The pass's outcome (on its
 `loom.worker_status` row and at `GET /v1/admin/workers.status`) counts in `waiting` the
 namespaces past the cap that it left for a later pass. A namespace whose build fails (past
 the ClickHouse client's and the embedder's own retries), or that a pass cut short never
