@@ -249,37 +249,32 @@ async def tombstone_set_chunks_fail_open(
         return 0
 
 
+def _row_chunks(row: Any, only_its_own: bool) -> dict[str, Any]:
+    """The chunk rows a delete or move of the memory row retires: its key, under its own
+    user. `only_its_own` names only the chunk rows this row's value's passages can hold
+    (`passage_identities`), so another value's chunks of the key stay."""
+    only = passage_identities(row.value, row.memory_type) if only_its_own else None
+    return {
+        "org": row.org,
+        "namespace": row.namespace,
+        "memory_key": row.memory_key,
+        "user_id": str(row.user_id or "-"),
+        "only": only,
+    }
+
+
 async def tombstone_row_chunks_fail_open(
     row: Any, *, ch: Any = None, only_its_own: bool = False
 ) -> int:
-    """`tombstone_set_chunks_fail_open` for the memory row a delete or move
-    retires: its key, under its own user. `only_its_own` retires only the chunk rows this
-    row's value's passages can hold (`passage_identities`), so another value's chunks of
-    the key stay."""
-    only = passage_identities(row.value, row.memory_type) if only_its_own else None
-    return await tombstone_set_chunks_fail_open(
-        org=row.org,
-        namespace=row.namespace,
-        memory_key=row.memory_key,
-        user_id=str(row.user_id or "-"),
-        ch=ch,
-        only=only,
-    )
+    """`tombstone_set_chunks_fail_open` for the memory row a delete or move retires
+    (`_row_chunks`)."""
+    return await tombstone_set_chunks_fail_open(**_row_chunks(row, only_its_own), ch=ch)
 
 
 async def tombstone_row_chunks(row: Any, *, ch: Any = None, only_its_own: bool = False) -> int:
     """`tombstone_row_chunks_fail_open` with a chunk failure raised: `loom restore-carry`
     fails the entry, and its next run finishes the delete."""
-    only = passage_identities(row.value, row.memory_type) if only_its_own else None
-    return await tombstone_set_chunks(
-        org=row.org,
-        namespace=row.namespace,
-        memory_key=row.memory_key,
-        user_id=str(row.user_id or "-"),
-        ch=ch,
-        only=only,
-        strong=True,
-    )
+    return await tombstone_set_chunks(**_row_chunks(row, only_its_own), ch=ch, strong=True)
 
 
 def set_chunk_identities(

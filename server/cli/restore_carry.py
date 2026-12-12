@@ -1052,7 +1052,7 @@ async def _heads(run: _Apply, entries: list[dict[str, Any]]) -> list[Any]:
     """The copy's head of each entry's key, tombstoned ones included, or None, and whether
     an apply of the record finished the entry's carry since the head's tombstone
     (`_CARRIED_BY_APPLY`), read for each entry whose head is an earlier apply's tombstone
-    of it (`_finishes`)."""
+    of it (`_own_tombstone`)."""
     import server.memory.store as memory_repo
     from server.core.repo_base import query_all_sliced
 
@@ -1061,7 +1061,7 @@ async def _heads(run: _Apply, entries: list[dict[str, Any]]) -> list[Any]:
         keys, ch=run.ch, sequential=True, include_tombstoned=True
     )
     heads = [by_key.get(k) for k in keys]
-    finishes = [e for e, h in zip(entries, heads, strict=True) if _finishes(run, e, h)]
+    finishes = [e for e, h in zip(entries, heads, strict=True) if _own_tombstone(run, e, h)]
     carried: dict[tuple[str, ...], datetime] = {}
     for org, part in _by_org(finishes):
         asked = sorted({_carry_key(e)[1:] for e in part})
@@ -1069,12 +1069,12 @@ async def _heads(run: _Apply, entries: list[dict[str, Any]]) -> list[Any]:
         for r in await query_all_sliced(run.ch, _CARRIED_BY_APPLY, params, "keys"):
             carried[(org, *(str(r[c]) for c in _CARRIED_KEY))] = as_aware_utc(r["last"])
     return [
-        (h, h is not None and _finished(carried.get(_carry_key(e)), h))
+        (h, h is not None and _row_since_tombstone(carried.get(_carry_key(e)), h))
         for e, h in zip(entries, heads, strict=True)
     ]
 
 
-def _finished(last: datetime | None, head: Any) -> bool:
+def _row_since_tombstone(last: datetime | None, head: Any) -> bool:
     """Whether the row an apply last wrote for a carry, at `last`, came after `head`'s
     tombstone, stamped to the second."""
     tombstoned = as_aware_utc(head.tombstoned_at) if head.tombstoned_at is not None else None
@@ -1090,7 +1090,7 @@ def _sweep(e: dict[str, Any]) -> tuple[str, str, str] | None:
     return (str(e["org"]), str(e["namespace"]), swept.removeprefix(SWEEP_REASON_PREFIX))
 
 
-def _finishes(run: _Apply, e: dict[str, Any], head: Any) -> bool:
+def _own_tombstone(run: _Apply, e: dict[str, Any], head: Any) -> bool:
     """Whether `head` is a tombstone an earlier apply of the record wrote for the entry's
     kind: its trace, with the entry's sweep marker or, for a delete's, none. A key the
     record holds a sweep and a delete of is tombstoned by one of them."""
@@ -1130,7 +1130,7 @@ async def _memory_delete(run: _Apply, e: dict[str, Any], held: Any) -> str:
     if identity_key(e) in run.tombstoned:
         return "skipped: deleted in the copy"
     if head.tombstoned_at is not None:
-        if carried or not _finishes(run, e, head):
+        if carried or not _own_tombstone(run, e, head):
             return "skipped: deleted in the copy"
         return await _carried(run, e, head, finish=True)
     if int(head.version) >= int(e["version"]):

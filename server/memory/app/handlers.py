@@ -871,16 +871,14 @@ async def handle_memory_delete(input: MemoryDeleteInput) -> MemoryDeleteOutput:
     )
 
 
-async def carry_tombstone(existing: Any, *, expire_reason: str, trace: str) -> int:
+async def carry_tombstone(existing: Any, *, expire_reason: str, trace: str) -> None:
     """`loom restore-carry`'s tombstone of `existing`, a restored copy's head older than a
     delete it carries: with the apply's `trace`, and a sweep's marker as `expire_reason`
     for a sweep's, what was derived from it retired strictly, and no announcement:
-    receivers heard of the delete when it was made. The refusal is the apply's to write.
-    Returns the tombstone's version."""
+    receivers heard of the delete when it was made. The refusal is the apply's to write."""
     version = version_over(existing)
     await _write_tombstone_row(existing, version=version, trace=trace, expire_reason=expire_reason)
     await _retire_derived(existing, version=version, op="memory.delete", strict=True)
-    return version
 
 
 async def retire_tombstoned(tombstone: Any) -> None:
@@ -1538,7 +1536,7 @@ async def _retire_derived(
             await _restore_newer_chunks(existing, tombstone=version)
 
     # A procedure's run ledger must not outlive the procedure.
-    # Best-effort: the tombstone above is the erasure of record; a ledger
+    # Best-effort unless strict: the tombstone above is the erasure of record; a ledger
     # failure is logged, not raised, and namespace erasure sweeps it anyway.
     if existing.memory_type == "procedural":
         try:
@@ -1574,7 +1572,7 @@ async def _retire_derived(
     # A summary built from this row now says something its evidence no
     # longer supports. If none of its sources survive it goes too; otherwise
     # it is downgraded to `conflicted` (review queue) with a
-    # `stale-source:<key>` tag. Best effort — the delete never fails on it.
+    # `stale-source:<key>` tag. Best effort unless strict — the delete never fails on it.
     dep_tomb = dep_down = 0
     try:
         dep_tomb, dep_down = await memory_repo.downgrade_consolidated_dependents(
