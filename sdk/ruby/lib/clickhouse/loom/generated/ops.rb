@@ -103,7 +103,7 @@ module ClickHouse
         "conversation.saved_status" => OpSpec.new("conversation.saved_status", "conversation", "saved_status", true, true, "viewer", "experimental", %w[org namespace agent user_id conversation_id message_ids].freeze, %w[org namespace agent user_id conversation_id message_ids].freeze),
         "conversation.search" => OpSpec.new("conversation.search", "conversation", "search", true, true, "viewer", "experimental", %w[org namespace agent query thread_id run_id role user_id top_k namespace_scope].freeze, %w[org namespace agent query].freeze),
         "conversation.search_saved_messages" => OpSpec.new("conversation.search_saved_messages", "conversation", "search_saved_messages", true, true, "viewer", "experimental", %w[org namespace agent user_id query conversation_id role top_k search_mode lexical_weight].freeze, %w[org namespace agent user_id query].freeze),
-        "conversation.set_logging" => OpSpec.new("conversation.set_logging", "conversation", "set_logging", true, false, "admin", "experimental", %w[org namespace enabled].freeze, %w[org namespace enabled].freeze),
+        "conversation.set_logging" => OpSpec.new("conversation.set_logging", "conversation", "set_logging", true, false, "writer", "experimental", %w[org namespace enabled].freeze, %w[org namespace enabled].freeze),
         "conversation.threads" => OpSpec.new("conversation.threads", "conversation", "threads", true, true, "viewer", "stable", %w[org namespace agent window_days limit offset fields].freeze, %w[org namespace].freeze),
         "conversation.unsave_message" => OpSpec.new("conversation.unsave_message", "conversation", "unsave_message", true, false, "writer", "experimental", %w[org namespace agent conversation_id message_id user_id].freeze, %w[org namespace agent conversation_id message_id user_id].freeze),
         "conversation.update" => OpSpec.new("conversation.update", "conversation", "update", true, false, "writer", "experimental", %w[org namespace agent thread_id title metadata run_id].freeze, %w[org namespace agent thread_id].freeze),
@@ -1129,7 +1129,7 @@ module ClickHouse
           call_op("conversation.search_saved_messages", body, fields, request_options)
         end
 
-        # `conversation.set_logging` (admin, writes, Idempotency-Key, experimental).
+        # `conversation.set_logging` (writer, writes, Idempotency-Key, experimental).
         # Toggle whether this namespace records conversation transcripts. When
         # Required: org, namespace, enabled.
         def set_logging(body = nil, request_options: nil, **fields)

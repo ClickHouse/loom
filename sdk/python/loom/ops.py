@@ -2122,7 +2122,7 @@ OPS: dict[str, OpSpec] = {
         "ConversationSetLoggingBody",
         "ConversationSetLoggingOutput",
         True,
-        "admin",
+        "writer",
         "experimental",
         200,
         True,

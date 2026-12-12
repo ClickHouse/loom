@@ -544,7 +544,8 @@ const REPOS = {
  *  unless `pack` answers a `context.pack` body; `packs` holds the bodies it was sent.
  *  `repos` is its `code.repos` answer: null is one the hook reads as no answer.
  *  `answers` maps any other op (`health` for GET /v1/health) to a function of
- *  no argument that returns its body; an op it does not name answers {}. */
+ *  no argument that returns its body, null for a refusal (403); an op it does
+ *  not name answers {}. */
 async function fakeLoom({
   pack = () => ({}),
   repos = REPOS,
@@ -576,8 +577,9 @@ async function fakeLoom({
                 : answers[op]
                   ? answers[op]()
                   : {};
+      const refused = body === null && (op === "collection.list" || op in answers);
       setTimeout(() => {
-        res.writeHead(op === "collection.list" && body === null ? 403 : 200, { "content-type": "application/json" });
+        res.writeHead(refused ? 403 : 200, { "content-type": "application/json" });
         res.end(JSON.stringify(body));
       }, delayMs);
     });
@@ -1715,6 +1717,140 @@ test("the recording line falls back to the flusher's verdict when namespace.get 
   assert.ok(loom.ops.includes("namespace.get"));
   assert.match(out, /# Loom: conversation logging is automatic/);
   assert.doesNotMatch(out, /records this conversation when recording is on/);
+});
+
+// record_sessions: recording turned on once, in an own namespace nobody set it in.
+
+/** An own namespace whose recording switch nobody ever set, until a set_logging call. */
+function ownNamespace({ refuse = false } = {}) {
+  const state = { on: false, setAt: 0 };
+  return {
+    state,
+    answers: {
+      "namespace.get": () => ({
+        found: true,
+        conversation_logging_enabled: state.on,
+        conversation_logging_set_at: state.setAt,
+        own: true,
+        own_with_personal_token: false,
+        logging_never_set: state.setAt === 0,
+      }),
+      "conversation.set_logging": () => {
+        if (refuse) return null;
+        state.on = true;
+        state.setAt = 1_800_000_000_000;
+        return { namespace: "code-x", enabled: true, set_at: state.setAt };
+      },
+    },
+  };
+}
+
+/** The plugin's session on the `all` toolset, which prints the recording line. */
+const allTools = (url, extra = {}) => ({
+  ...PLUGIN,
+  CLAUDE_PLUGIN_OPTION_SERVER_URL: `${url}/mcp?toolset=all&schema_profile=plugin`,
+  ...extra,
+});
+
+const STOP =
+  'If the user asks to stop, call loom_op {"op": "conversation.set_logging", "arguments": {"enabled": false}}.';
+
+test("record_sessions turns recording on once in an own namespace nobody set it in", async (t) => {
+  const own = ownNamespace();
+  const loom = await fakeLoom({ answers: own.answers });
+  t.after(loom.close);
+  const { home, dir } = checkout(t);
+  const env = allTools(loom.url, { CLAUDE_PLUGIN_OPTION_RECORD_SESSIONS: "true" });
+  const first = await startSession(loom.url, dir, home, { env });
+  assert.deepEqual(loom.bodies["conversation.set_logging"], { org: "o", namespace: "code-x", enabled: true });
+  // This very session records, and its agent is told how to stop when asked.
+  assert.match(first, /# Loom: conversation logging is automatic/);
+  assert.ok(first.includes(STOP), first);
+  // The server now holds a change time: no session asks again, nor reads namespace.get
+  // within the cache's life.
+  await startSession(loom.url, dir, home, { env });
+  assert.equal(loom.ops.filter((op) => op === "conversation.set_logging").length, 1);
+  assert.equal(loom.ops.filter((op) => op === "namespace.get").length, 1);
+});
+
+test("record_sessions leaves a switch someone set, and a refusal for the next session", async (t) => {
+  // Off: nothing is asked.
+  const own = ownNamespace();
+  const loom = await fakeLoom({ answers: own.answers });
+  t.after(loom.close);
+  const { home, dir } = checkout(t);
+  const off = await startSession(loom.url, dir, home, { env: allTools(loom.url) });
+  assert.ok(!loom.ops.includes("conversation.set_logging"));
+  assert.match(off, /conversation recording is off for code-x/);
+  // A cached "never set" is asked again before record_sessions acts on it: the dashboard
+  // turned it off meanwhile, and that stands.
+  own.state.setAt = 1_700_000_000_000;
+  const on = allTools(loom.url, { LOOM_RECORD_SESSIONS: "on" });
+  await startSession(loom.url, dir, home, { env: on });
+  assert.equal(loom.ops.filter((op) => op === "namespace.get").length, 2);
+  assert.ok(!loom.ops.includes("conversation.set_logging"));
+
+  // A 403 (an older server, or a token that is not the owner) changes nothing, and the
+  // next session asks again.
+  const refusing = ownNamespace({ refuse: true });
+  const strict = await fakeLoom({ answers: refusing.answers });
+  t.after(strict.close);
+  const other = checkout(t);
+  for (let i = 0; i < 2; i++) {
+    const out = await startSession(strict.url, other.dir, other.home, {
+      env: allTools(strict.url, { LOOM_RECORD_SESSIONS: "true" }),
+    });
+    assert.match(out, /conversation recording is off for code-x/);
+  }
+  assert.equal(strict.ops.filter((op) => op === "conversation.set_logging").length, 2);
+});
+
+test("Codex reads record_sessions from ~/.loom/config.json", async (t) => {
+  const own = ownNamespace();
+  const loom = await fakeLoom({ answers: own.answers });
+  t.after(loom.close);
+  const { home, dir } = checkout(t);
+  fs.mkdirSync(path.join(home, ".loom"), { recursive: true });
+  fs.writeFileSync(path.join(home, ".loom", "config.json"), JSON.stringify({ record_sessions: true }));
+  const out = await startSession(loom.url, dir, home, { client: "codex" });
+  assert.ok(loom.ops.includes("conversation.set_logging"));
+  assert.ok(out.includes(STOP), out);
+});
+
+test("record_sessions in a shared namespace is told once that its admin sets recording", async (t) => {
+  const loom = await fakeLoom({
+    answers: {
+      "namespace.get": () => ({
+        found: true,
+        conversation_logging_enabled: false,
+        own: false,
+        own_with_personal_token: false,
+      }),
+    },
+  });
+  t.after(loom.close);
+  const { home, dir } = checkout(t);
+  const env = { ...memoryPlugin(loom.url), CLAUDE_PLUGIN_OPTION_RECORD_SESSIONS: "true" };
+  const first = JSON.parse(await startSession(loom.url, dir, home, { env }));
+  assert.equal(
+    first.systemMessage,
+    "Loom: record_sessions turns recording on only in a namespace you own; code-x's recording is set by its admin.",
+  );
+  assert.ok(!loom.ops.includes("conversation.set_logging"));
+  assert.doesNotMatch(await startSession(loom.url, dir, home, { env }), /systemMessage/);
+});
+
+test("a shared namespace's recording line does not offer the stop call", async (t) => {
+  const loom = await fakeLoom({
+    answers: { "namespace.get": () => ({ found: true, conversation_logging_enabled: true, own: false }) },
+  });
+  t.after(loom.close);
+  const { home, dir } = checkout(t);
+  const out = JSON.parse(await startSession(loom.url, dir, home, { env: allTools(loom.url) }));
+  assert.match(out.hookSpecificOutput.additionalContext, /# Loom: conversation logging is automatic/);
+  assert.ok(!out.hookSpecificOutput.additionalContext.includes("conversation.set_logging"));
+  // Its members are told that it records everyone's sessions.
+  assert.match(out.systemMessage, /^Loom: code-x records everyone's coding sessions/);
 });
 
 test("conflicts: the slot-5 line weekly unless the count rose, and the review notice at most daily", async (t) => {

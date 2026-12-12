@@ -3952,7 +3952,9 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `namespace.register` row that sent `conversation_logging_enabled` as true or false
      exists for the namespace. Every build audits both ops, so a turn-off N-1 served counts
      as set. A failed audit read answers false. A rollback changes no data: N-1 reads
-     neither column.
+     neither column. N admits a writer to `conversation.set_logging` in their own
+     namespace; N-1 still needs admin there and answers that writer 403, which the
+     plugin's `record_sessions` reads as "not now" and asks again at the next session.
 
 205. **`said_by`, `stage` and `stage_undecided` derived per read** (no migration): N
      derives a memory's speaker and stage from its tags, type, pin and attestation on each

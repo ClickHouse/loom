@@ -655,6 +655,17 @@ token names, owns it: a "My coding agent" token would be own there. It grants no
 `server.identity.app.namespace.namespace_is_own` reads the directory row for a caller that
 holds only the name.
 
+**The recording switch.** `conversation.set_logging` needs writer at the gate; its handler
+(`check_may_set_logging`, `server/identity/app/conversation_logging.py`) admits an admin of
+the namespace, or a caller for whom it is own (`caller_owns`), so a person turns recording
+on or off in their own namespace with a "My coding agent" token. A soft-deleted or
+unregistered namespace is nobody's own. Everyone else gets a 403: a token whose maker owns
+the namespace but which is not that person (`creator_owns`) is told it needs a "My coding
+agent" token, and anyone else that only an admin of the namespace can. A `loom mint-token
+--subject <person>` token holds that person's grants, so where she is an admin it passes as
+one. In a shared namespace the switch stays its admins', since turning it on lets every
+member read every session.
+
 **Why not the `creator` claim.** Every delegated token carries `creator`, including an org
 admin's shared CI token and a narrow token a person hands to a tool. Reading as the creator
 would give each of them the creator's private sessions. The signed `reads_as_creator` claim
