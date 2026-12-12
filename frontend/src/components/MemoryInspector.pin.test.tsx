@@ -320,6 +320,18 @@ describe("MemoryInspector on an undecided memory", () => {
     expect(vi.mocked(setMemory).mock.calls[0]![3]).toMatchObject({ tags: IDEA.tags });
   });
 
+  it("leaves out decision:proposed on a pinned row, which reads decided", async () => {
+    vi.mocked(getMemory).mockResolvedValue({
+      ...IDEA,
+      pinned: true,
+      stage: "decided",
+      tags: [...(IDEA.tags ?? []), "decision:proposed"],
+    });
+    await open();
+    expect(screen.queryByText("undecided")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Remove undecided" })).toBeNull();
+  });
+
   it("explains undecided on an info button the keyboard reaches", async () => {
     await open();
     const about = screen.getByRole("button", { name: "About undecided" });

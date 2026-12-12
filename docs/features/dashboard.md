@@ -603,7 +603,8 @@ stage, so the status can show no memory; pick it again once the upgrade is done.
 
 Tags keep their stored text, except two. On a card `decision:proposed` gets no chip (the
 **undecided** chip stands for it; from a server a release behind, which sends no stage,
-its chip reads **undecided**), and in the drawer its chip reads **undecided**.
+its chip reads **undecided**), and in the drawer its chip reads **undecided** while the
+memory reads undecided; once a pin decided it, the drawer leaves the tag out too.
 `source_role:assistant` reads **said=assistant** unless a `source_role:user` tag is beside
 it. A tag's chip still filters by the stored tag.
 

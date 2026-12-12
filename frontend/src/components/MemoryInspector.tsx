@@ -84,6 +84,7 @@ import {
   relativeTime,
   formatValue,
   parseChTime,
+  PROPOSED_TAG,
   SENTINEL_AGENTS,
   tagLabel,
   UNDECIDED_TIP,
@@ -1546,22 +1547,25 @@ export function MemoryInspector({
                   <div className="flex flex-wrap gap-1.5 items-center">
                     {/* The Memories list shows the page's namespace: a tag of a memory read in
                         another is named, and filters nothing. */}
-                    {(detail.tags || []).map((t) => {
-                      const label = tagLabel(t, userSaid);
-                      return (
-                        <Chip
-                          key={t}
-                          label={label}
-                          tip={
-                            elsewhere
-                              ? `Read in ${identity.namespace}: switch to it to list its memories tagged ${label}`
-                              : `Show all memories tagged ${label}`
-                          }
-                          onClick={elsewhere ? undefined : () => searchByTag(t)}
-                          onRemove={setReason ? undefined : () => onRemoveTag(t)}
-                        />
-                      );
-                    })}
+                    {(detail.tags || [])
+                      // decision:proposed reads "undecided" only while the row is, as on a card: a pin decided it.
+                      .filter((t) => t !== PROPOSED_TAG || detail.stage === undefined || detail.stage === "undecided")
+                      .map((t) => {
+                        const label = tagLabel(t, userSaid);
+                        return (
+                          <Chip
+                            key={t}
+                            label={label}
+                            tip={
+                              elsewhere
+                                ? `Read in ${identity.namespace}: switch to it to list its memories tagged ${label}`
+                                : `Show all memories tagged ${label}`
+                            }
+                            onClick={elsewhere ? undefined : () => searchByTag(t)}
+                            onRemove={setReason ? undefined : () => onRemoveTag(t)}
+                          />
+                        );
+                      })}
                     <span className="w-36">
                       <TextField
                         aria-label="Add a tag"
