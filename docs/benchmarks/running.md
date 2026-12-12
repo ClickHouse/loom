@@ -1020,6 +1020,209 @@ The driver exits 1 only for a harness error, which `harness_errors` names; the f
 never fail the run. Its unit tests are in `tests/unit/test_bench_source_worker_copies.py`.
 The committed runs are in [results](./results.md#source-worker-copies).
 
+### Raw sessions vs extracted memory
+
+`make bench-raw-vs-extracted` asks whether an agent answers as well from the recorded
+sessions as from extracted memory, and at what cost
+([method and decision rows](./methodology.md#raw-sessions-vs-extracted-memory)). It runs
+three stages in order, a 30-question pilot, LongMemEval-S and BEAM, and each stage refuses
+to start unless the stage before it ended healthy.
+
+**Before you start.** The study spends real provider money and runs for days, so each
+paid stage needs the owner's yes. Its numbers are internal and never go to
+[results](./results.md).
+
+**The server.** Start it with an env file and point the bench at the same file with
+`export LOOM_ENV_FILE=<that file>`. Set `LOOM_RETENTION_CONVERSATIONS_DAYS=0` there, and
+no org retention for the bench org. Check the model roles:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python -m bench.models_used --check-model claude-sonnet-5-5
+```
+
+On violations, append the pins, restart the server and check again. A later line wins in
+the env file; a variable set in the server's own environment beats the file, so unset it
+there:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python -m bench.models_used --pin-model claude-sonnet-5-5 >> "$LOOM_ENV_FILE"
+```
+
+**The token.** The name before `*` is the token's default namespace, and nothing is ever
+written there. `ANTHROPIC_API_KEY` is the third variable the stages read:
+
+```bash
+export LOOM_API_KEY=$(loom mint-token --subject bench-raw-vs-extracted --org dev \
+  --namespaces 'bench-raw-vs-extracted-home,*' --roles admin \
+  --consumer eval-raw-vs-extracted --traffic-class bench --ttl-days 7)
+```
+
+**The data.** LongMemEval-S reads `bench/datasets/longmemeval_s_cleaned.json`
+([datasets](#third-party-datasets)). BEAM reads its chats from `<OUT>/beam-data`, so a
+resume finds them again. Pull them once, without a server and without spend:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/beam.py --data-dir /tmp/loom_raw_vs_extracted/beam-data \
+  --fetch "100K:$(seq -s, 1 20);500K:$(seq -s, 1 35)" --dry
+```
+
+**The runbook.** Each step prints the next one.
+
+1. `make bench-raw-vs-extracted DRY=1` writes the four plans offline (`plan-pilot.json`,
+   `plan-lme.json`, `plan-beam-500k.json` and `plan-beam-100k.json`, each with its
+   `.ids`) and prints each stage's estimate, ETA and cap. Set `ORG` or `MODEL` here when
+   they are not `dev` and `claude-sonnet-5-5`; the stage lines below take them from the
+   plans.
+2. `make bench-raw-vs-extracted STAGE=pilot` runs the 30-question pilot.
+3. `make bench-raw-vs-extracted STAGE=lme` runs all of LongMemEval-S. It refuses unless
+   the pilot record reads healthy, with one line per failed condition.
+4. `make bench-raw-vs-extracted STAGE=beam` runs BEAM 500K, then BEAM 100K. It
+   refuses unless the `lme` record is healthy, and exits 0 with `BEAM skipped` when the
+   `lme` results already decide. Once the 500K run has a record, the 100K run starts or
+   continues only with `STAGE=beam RESUME=1`; a plain `STAGE=beam` then runs nothing and
+   prints that command.
+5. Print the matched decision rows ("Gap widens with scale" needs both BEAM records). When
+   BEAM was skipped, pass the `lme` record alone:
+
+   ```bash
+   PYTHONPATH=$PWD .venv/bin/python -m bench.raw_sessions decide \
+     /tmp/loom_raw_vs_extracted/lme/record.json \
+     --beam-500k /tmp/loom_raw_vs_extracted/beam-500k/record.json \
+     --beam-100k /tmp/loom_raw_vs_extracted/beam-100k/record.json
+   ```
+
+   "Listing wins" also reads two op planning runs: pass the `--out` file of
+   `bench/op_planning.py plan --toolset coding --profile plugin` as `--op-planning`, and
+   the same run's with `--with-tool conversation.search` as `--op-planning-listed`.
+
+`OUT` (default `/tmp/loom_raw_vs_extracted`) and `LOOM_BASE_URL` apply to every line.
+`MODEL` and `ORG` are set with `DRY=1` and go into the plans; a `STAGE` line takes them
+from its plan, and set again they must match it.
+
+**The cap.** Without `MAX_SPEND_USD`, each run's cap is its own plan's high estimate,
+which the dry run prints: both BEAM runs keep their own, and the 100K run prints the 500K
+spend beside it. `MAX_SPEND_USD=<dollars>` sets one cap for the `STAGE` run, never with
+`DRY=1`. In the `beam` stage it covers both runs, so leave room for the 100K plan's high
+estimate. A cap that cuts the `full_context` reference short withholds only that
+descriptive row: the stage exits 0 and the next stage may start.
+
+**After an interruption.** Resume a killed stage with `make bench-raw-vs-extracted
+STAGE=<stage> RESUME=1` and the same `OUT` and `LOOM_BASE_URL`, from the same checkout;
+the model and the org come from the stage's plan. The stage's first lines print the exact
+command, and `<OUT>/<stage folder>/run.json` keeps it.
+
+- The cap of a run that started comes from its `run.json`. `MAX_SPEND_USD` on a resume
+  may lower it, never raise it.
+- The spend so far comes from the folder's `spend.jsonl`. Work the interruption cut short
+  (the items in flight, an unfinished judge calibration, `full_context` rows) was paid for
+  but left no figure, so the resume counts it at its reserved high figure and runs it
+  again. Its first line says so before it spends anything: `resume: counted $<x> at
+reserved high figures for work the interruption cut short (…); it runs again, the items
+in new namespaces | $<spent> spent, $<left> left of $<cap> for <n> items still to run
+(high estimate $<h>)`. The counted figure is in the record's `spend.own_usd`, so the
+  BEAM 100K run's cap includes it.
+- `STAGE=beam RESUME=1` picks the BEAM run that has no record. It also starts a 100K run
+  that was refused before it began (server down, model policy, token), which wrote no
+  `run.json` and so printed no resume command. That run has no `run.json` to keep a cap,
+  so pass the `MAX_SPEND_USD` the stage started with; the command a refused `STAGE=beam`
+  prints carries it. Without it, the 100K run's cap is its own plan's high estimate on top
+  of the 500K spend.
+- Running the stage again without `RESUME=1` into the same folder is refused, because only
+  its resume erases the interrupted run's namespaces.
+
+**Running a stage again.** A stage that finished, healthy or not, never runs again in its
+folder, and a new `OUT` does not work either: it has no plans and no earlier records. Move
+the stage's folder aside and run the same `STAGE` line. The refusal prints the exact `mv`:
+
+```bash
+mv /tmp/loom_raw_vs_extracted/pilot /tmp/loom_raw_vs_extracted/pilot.1
+make bench-raw-vs-extracted STAGE=pilot
+```
+
+The plans and the other stages' folders stay where they are, and the next stage's entry
+check reads the new record.
+
+- For `beam`, move `beam-500k` and `beam-100k` together to run both again. When
+  `beam-100k` holds no `run.json`, move `beam-500k` alone; when it holds an interrupted
+  run, erase what that run left first, as below. To run only the 100K run again, move
+  `beam-100k` aside and run `STAGE=beam RESUME=1`, which starts it on the healthy 500K
+  record.
+- A stage the spend cap stopped runs again the same way with a higher `MAX_SPEND_USD`,
+  from its first item.
+- To drop an interrupted run instead of resuming it, for example because its checkout is
+  gone, erase what it left, then move the folder aside. Its namespaces are those of the
+  `reserve` lines in its `spend.jsonl` that no `items.jsonl` row names:
+  `loom namespaces-gc --org <org> --include-registered --idle-hours 0 --erase --namespace
+<ns> …` (a server command).
+- If the code changed, write new plans with `DRY=1` before the `STAGE` line. Earlier
+  records keep reading healthy, since each is checked against the plan copy in its own
+  folder.
+
+**While it runs.** A heartbeat line every 60 seconds (`--heartbeat S`) shows ingest
+progress (BEAM: the chat and its group count; LongMemEval: sessions extracted and imports
+per second), items done and spend against the cap. A BEAM chat can ingest for hours with
+only the group count moving, so read the heartbeat before killing anything.
+
+**Reading the report.** Each run prints its report at the end and writes it to
+`report.txt` beside `record.json`. Its first line names the set, n, the repeats, the model,
+the stage, the plan and the org; then comes one row per arm:
+
+| Column or line                | Meaning                                                                                                                                                                             | Read by                                                                                                        |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `acc` / `score`               | Majority-label accuracy over repeats; BEAM prints the mean rubric score                                                                                                             | Every QA row, through the gate line                                                                            |
+| `abst`                        | Accuracy on abstention questions                                                                                                                                                    | The per-type expectations                                                                                      |
+| `calls`, `turns`              | Mean Loom calls and model turns per loop                                                                                                                                            | None                                                                                                           |
+| `in_tok`, `cached`, `out_tok` | Mean loop input tokens (cache reads included), of which cache reads, and output tokens                                                                                              | "Raw is as good and cheaper" and "Raw is as good but dearer or slower", through the cost line                  |
+| `build_tok`                   | Construction tokens per question                                                                                                                                                    | The same two rows                                                                                              |
+| `primer+hook*`                | Tokens the hooks added in the first session of a namespace                                                                                                                          | None in QA                                                                                                     |
+| `p50s`, `p95s`                | Question wall time on the tail items                                                                                                                                                | "Raw is as good but dearer or slower" (p95 more than twice extracted's)                                        |
+| decomposition                 | survived: gold kept at build; evidence touched: gold reached the model; first search gold: the first search held gold; correct given reached: accuracy where gold reached the model | "Raw clearly worse" routing candidates; the `evidence by kind` split prints under "Raw is as good and cheaper" |
+| cost per question             | Tokens (what "cheaper" reads), modelled and observed dollars, accuracy points per modelled dollar, and the share of items where a server model ran on reads                         | "Raw is as good and cheaper", "Raw is as good but dearer or slower"                                            |
+| hook, delivery                | Hook sizes and times; how turns reached the shipped model; how often its first turn called Loom unprompted                                                                          | "Surface loses the value" reads the shipped gate beside them                                                   |
+| gate, mean over repeats       | The planned verdict on majority labels, and the same on mean scores for a second look                                                                                               | Every QA row                                                                                                   |
+| store changed                 | Items whose memory moved while loops ran, and the gate without them                                                                                                                 | A large gap means the gate is not trustworthy                                                                  |
+| both − single                 | The two gates "Both clearly best" needs                                                                                                                                             | "Both clearly best"                                                                                            |
+| descriptive, listing          | `shipped − both`, `full_context`, the A/A pair, and the listing comparison                                                                                                          | "Surface loses the value", "Listing wins"                                                                      |
+| re-judge                      | How often a second judging flips a label, beside loop flips                                                                                                                         | Noise context for every row                                                                                    |
+| latency                       | Tail items with no ingest in flight, and all items under ingest load                                                                                                                | "Raw is as good but dearer or slower" reads the tail                                                           |
+| break-even Q, price only      | Questions per namespace at which two arms cost the same; the cheaper-model line is a price, with quality not measured                                                               | "Raw is as good and cheaper" (Q ≤ 10)                                                                          |
+| spend, next                   | Spend against the cap and its source, what was withheld, the resumes, and the next command                                                                                          | None                                                                                                           |
+
+A cost cell reads `incomplete` when more than 5% of the items' construction cost did not
+settle: the cost is unknown, not zero. Below that, the cells leave those items out and say
+how many. An arm whose treatment proof failed prints `withheld: proof_failed …` in place of
+its numbers. BEAM prints `score` for `acc`, a `per ability` line for `per type`, and the
+sign-flip p and t interval on its gate line; at 100K the gate line starts `descriptive`.
+The pilot adds its proof, ingest and cache lines and the folder of the transcripts it kept.
+
+**Exit codes.** The harness's 3 and `stage-check`'s 3 both mean "do not go on", and each
+prints its name first on every line it writes (`stage-check: …`, `withheld: …`).
+
+| Command                                                     | 0                                                       | 2                                                                                                                             | 3                                                                                                                                       | 4                                          |
+| ----------------------------------------------------------- | ------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------ |
+| `longmemeval.py` / `beam.py --answerer agent`               | Ran, with any verdict; a capped `full_context` included | Refused before any item write: preflight, the plan or a missing plan file, flags, an `--out` that holds a run, a resume check | Withheld: the cap stopped it at the calibration or before every gate item ran, the gate was withheld, or the observed-model guard fired | —                                          |
+| `python -m bench.raw_sessions stage-check`                  | Healthy                                                 | A missing or unreadable record (the line names the stage to run or finish)                                                    | Not healthy (the lines say why)                                                                                                         | Healthy, BEAM skipped (`lme` records only) |
+| `python -m bench.raw_sessions decide`                       | Printed                                                 | An unreadable record, or a record in the wrong slot                                                                           | —                                                                                                                                       | —                                          |
+| `python -m bench.raw_sessions blind-score`                  | Printed                                                 | Unreadable input                                                                                                              | —                                                                                                                                       | —                                          |
+| `python -m bench.models_used --check-model` / `--pin-model` | No violation / printed                                  | Violations printed / an unknown model                                                                                         | —                                                                                                                                       | —                                          |
+
+The harness exits 1 on its own error. `make bench-raw-vs-extracted` exits 0 when the
+stage ran or BEAM was skipped, and with make's own 2 on any refusal or failure; its last
+line, `make: *** [bench-raw-vs-extracted] Error <n>`, carries the stage's code. That code is
+2 for bad variables (no `STAGE`, or `MAX_SPEND_USD` or `RESUME` with `DRY=1`), `RESUME=1`
+with nothing to resume, a plain `STAGE=beam` after a finished 500K run, or a 2 from the
+harness or `stage-check`, and 3 for their 3.
+
+**Blind grading.** Each run writes `blind_pairs.csv`, pairs of answers without their arms,
+and `blind_key.json` beside it. A person grades the pairs in a CSV with the columns
+`pair_id`, `answer_1_correct` and `answer_2_correct`, and `blind-score` prints how often
+they agree with the judge, per arm:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python -m bench.raw_sessions blind-score \
+  <OUT>/<stage folder>/blind_pairs.csv <OUT>/<stage folder>/blind_key.json graded.csv
+```
+
 ### The corrections study (Harbor)
 
 The study spends real provider money and runs for days, so each paid stage needs the

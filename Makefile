@@ -1,4 +1,4 @@
-.PHONY: bootstrap dev dev-cloud down down-all migrate migrate-status migrate-dry schema-dump schema-check bench-matrix server frontend-build frontend-dev init onboard test test-unit test-integration test-integration-lite test-sdk-adapters test-mixed-version write-shapes write-parity test-unit-cov ingest bench bench-quick bench-algorithm-gate bench-capture-precision bench-quality-gate bench-revision bench-revision-dry bench-code-intel-dry bench-code-portability-dry bench-code-intel bench-code-legs bench-clickgap-replay lint format format-check typecheck mypy-gate install clean bench-clickgap-golden check-alerts
+.PHONY: bootstrap dev dev-cloud down down-all migrate migrate-status migrate-dry schema-dump schema-check bench-matrix server frontend-build frontend-dev init onboard test test-unit test-integration test-integration-lite test-sdk-adapters test-mixed-version write-shapes write-parity test-unit-cov ingest bench bench-quick bench-algorithm-gate bench-capture-precision bench-quality-gate bench-revision bench-revision-dry bench-raw-vs-extracted bench-code-intel-dry bench-code-portability-dry bench-code-intel bench-code-legs bench-clickgap-replay lint format format-check typecheck mypy-gate install clean bench-clickgap-golden check-alerts
 
 # Interpreter for the python-invoking targets: the local .venv, which CI also
 # builds from uv.lock (`uv sync --locked`).
@@ -356,6 +356,71 @@ bench-revision:
 bench-revision-dry:
 	@out=$(or $(OUT),/tmp/loom_revision_dry_$$(date +%s)); mkdir -p $$out; \
 	$(BENCH_PYTHON) $(REVISION_PI_LLM) --dry --out $$out/pi_llm.jsonl
+
+# Raw sessions vs extracted memory: pilot, LongMemEval-S, BEAM, in that order. A real-provider run,
+# never CI. DRY=1 writes and prints every stage's plan offline. STAGE=pilot|lme|beam runs one stage,
+# which refuses unless the previous stage's record reads healthy; STAGE=<stage> RESUME=1 continues
+# that stage's interrupted run in its folder. Needs LOOM_ENV_FILE (the server's env file),
+# LOOM_API_KEY (the measurement token) and ANTHROPIC_API_KEY; docs/benchmarks/running.md has the
+# runbook. MAX_SPEND_USD is one cap for the STAGE run (both BEAM runs); without it each run's cap
+# is its own plan's high estimate. On a resume it may only lower the cap the run started with.
+# MODEL and ORG go into the plans (DRY=1); a STAGE run takes them from its plan and checks them
+# only when set. A finished stage runs again after its folder is moved aside (mv OUT/lme OUT/lme.1);
+# BEAM's two folders move together. Once the 500K run has a record, only RESUME=1 starts the 100K run.
+# BEAM reads its chats from OUT/beam-data (<scale>/<n>/chat.json), so a resume finds them again.
+RVE_MODEL = $(or $(MODEL),claude-sonnet-5-5)
+RVE_OUT = $(or $(OUT),/tmp/loom_raw_vs_extracted)
+RVE_ORG = $(or $(ORG),dev)
+RVE_URL = $(or $(LOOM_BASE_URL),http://localhost:7777)
+RVE_CAP = $(if $(MAX_SPEND_USD),--max-spend-usd $(MAX_SPEND_USD))
+RVE_ARGS = --answerer agent --base-url $(RVE_URL)
+RVE_PLAN_ARGS = $(RVE_ARGS) --model $(RVE_MODEL) --org $(RVE_ORG)
+RVE_RUN_ARGS = $(RVE_ARGS) $(if $(MODEL),--model $(MODEL)) $(if $(ORG),--org $(ORG))
+RVE_BEAM_DATA = --data-dir $(RVE_OUT)/beam-data
+RVE_LME_DRY = $(BENCH_PYTHON) bench/longmemeval.py $(RVE_PLAN_ARGS)
+RVE_BEAM_DRY = $(BENCH_PYTHON) bench/beam.py $(RVE_BEAM_DATA) $(RVE_PLAN_ARGS)
+RVE_LME = $(BENCH_PYTHON) bench/longmemeval.py $(RVE_RUN_ARGS)
+RVE_BEAM = $(BENCH_PYTHON) bench/beam.py $(RVE_BEAM_DATA) $(RVE_RUN_ARGS)
+RVE_CHECK = $(BENCH_PYTHON) -m bench.raw_sessions stage-check
+RVE_100K = $(RVE_BEAM) --plan $(RVE_OUT)/plan-beam-100k.json $(RVE_CAP) \
+	--spent-before $(RVE_OUT)/beam-500k/record.json --out $(RVE_OUT)/beam-100k
+bench-raw-vs-extracted:
+	@mkdir -p $(RVE_OUT); \
+	if [ -n "$(DRY)" ]; then \
+	  if [ -n "$(MAX_SPEND_USD)$(RESUME)" ]; then \
+	    echo "MAX_SPEND_USD and RESUME apply to a STAGE run; DRY=1 only writes plans, each with its own high estimate"; exit 2; fi; \
+	  $(RVE_LME_DRY) --stage pilot --limit 30 --no-aa --dry --plan-out $(RVE_OUT)/plan-pilot.json && \
+	  $(RVE_LME_DRY) --stage lme --limit 0 --listing-ab --full-context --dry --plan-out $(RVE_OUT)/plan-lme.json && \
+	  $(RVE_BEAM_DRY) --stage beam --scale 500K --dry --plan-out $(RVE_OUT)/plan-beam-500k.json && \
+	  $(RVE_BEAM_DRY) --stage beam --scale 100K --dry --plan-out $(RVE_OUT)/plan-beam-100k.json && \
+	  echo "stages: pilot -> lme -> beam (beam skipped when lme reads raw clearly worse and both is not clearly best)"; \
+	  exit $$?; fi; \
+	case "$(STAGE)$(if $(RESUME),:resume)" in \
+	  pilot) $(RVE_LME) --plan $(RVE_OUT)/plan-pilot.json --transcripts 10 $(RVE_CAP) --out $(RVE_OUT)/pilot ;; \
+	  lme)   $(RVE_CHECK) $(RVE_OUT)/pilot/record.json || { s=$$?; echo "stage lme refused: see the stage-check lines above"; exit $$s; }; \
+	         $(RVE_LME) --plan $(RVE_OUT)/plan-lme.json $(RVE_CAP) --out $(RVE_OUT)/lme ;; \
+	  beam)  $(RVE_CHECK) $(RVE_OUT)/lme/record.json; s=$$?; \
+	         if [ $$s = 4 ]; then exit 0; fi; \
+	         if [ $$s != 0 ]; then echo "stage beam refused: see the stage-check lines above"; exit $$s; fi; \
+	         if [ -f $(RVE_OUT)/beam-500k/record.json ] && [ ! -f $(RVE_OUT)/beam-100k/record.json ]; then \
+	           echo "stage beam: the 500K run finished ($(RVE_OUT)/beam-500k/record.json) and the 100K run did not; start or continue it with make bench-raw-vs-extracted STAGE=beam RESUME=1 OUT=$(RVE_OUT) LOOM_BASE_URL=$(RVE_URL)$(if $(MAX_SPEND_USD), MAX_SPEND_USD=$(MAX_SPEND_USD)); to run both BEAM runs again instead, see \"Running a stage again\" in docs/benchmarks/running.md"; \
+	           exit 2; fi; \
+	         $(RVE_BEAM) --plan $(RVE_OUT)/plan-beam-500k.json $(RVE_CAP) --out $(RVE_OUT)/beam-500k && \
+	         $(RVE_100K) ;; \
+	  pilot:resume) $(RVE_LME) --resume $(RVE_OUT)/pilot $(RVE_CAP) ;; \
+	  lme:resume)   $(RVE_LME) --resume $(RVE_OUT)/lme $(RVE_CAP) ;; \
+	  beam:resume) \
+	    if [ ! -f $(RVE_OUT)/beam-500k/record.json ]; then \
+	      $(RVE_BEAM) --resume $(RVE_OUT)/beam-500k $(RVE_CAP) && $(RVE_100K); \
+	    elif [ -f $(RVE_OUT)/beam-100k/record.json ]; then \
+	      echo "stage beam: both BEAM runs wrote their records; nothing to resume; to run both again, see \"Running a stage again\" in docs/benchmarks/running.md"; exit 2; \
+	    elif [ -f $(RVE_OUT)/beam-100k/run.json ]; then \
+	      $(RVE_BEAM) --resume $(RVE_OUT)/beam-100k $(RVE_CAP); \
+	    else \
+	      $(RVE_CHECK) $(RVE_OUT)/beam-500k/record.json || { s=$$?; echo "stage beam: the 500K run did not end healthy, so 100K does not start; see the stage-check lines above; to run the 500K run again, move beam-500k aside and run STAGE=beam (\"Running a stage again\" in docs/benchmarks/running.md)"; exit $$s; }; \
+	      $(RVE_100K); fi ;; \
+	  *) echo "set STAGE=pilot|lme|beam (add RESUME=1 to continue an interrupted one), or DRY=1"; exit 2 ;; \
+	esac
 
 # Code-intelligence gates (real-provider deployment; NEVER CI — the CI
 # embedder is fake, and a green gate on fake embeddings is worse than none).

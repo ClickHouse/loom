@@ -38,7 +38,9 @@ import os
 import random
 import shlex
 import shutil
+import statistics
 import subprocess
+import sys
 import time
 import uuid
 from collections import Counter, defaultdict, deque
@@ -125,6 +127,13 @@ from bench.bench_namespaces import (
     register_bench_namespace,
     remember_bench_namespace,
 )
+from bench.bootstrap import (
+    cluster_means,
+    paired_bootstrap,
+    two_sample_cluster_bootstrap,
+    welch_df,
+    welch_t_interval,
+)
 from bench.judges import ANTHROPIC_URL
 from bench.models_used import fix_lines, policy_refusal, policy_violations, snapshot
 from server.observability.cost_accumulator import embed_cost_usd, is_priced, turn_cost_usd
@@ -191,6 +200,12 @@ MINT_HINT = (
     "--consumer eval-raw-vs-extracted --traffic-class bench --ttl-days 7"
 )
 DIRECT_COMMAND = "PYTHONPATH=$PWD .venv/bin/python bench/{harness}.py --answerer agent"
+MAKE_TARGET = "make bench-raw-vs-extracted"
+DECIDE_COMMAND = "PYTHONPATH=$PWD .venv/bin/python -m bench.raw_sessions decide"
+RUN_AGAIN_DOC = 'see "Running a stage again" in docs/benchmarks/running.md'
+# The make target's layout under its OUT: `plan-<folder>.json` and `<folder>/` per run,
+# and the stage each folder belongs to (BEAM's two runs are one stage).
+MAKE_FOLDERS = {"pilot": "pilot", "lme": "lme", "beam-500k": "beam", "beam-100k": "beam"}
 
 
 # ---------------------------------------------------------------- types
@@ -470,6 +485,7 @@ def plan_hashes(adapter: Adapter, arms: Sequence[str]) -> dict[str, Any]:
         **shipped,
         "system_prompt_sha256": sha256_text(SYSTEM_PROMPT),
         "extraction_body_sha256": adapter.extraction_body_sha256(),
+        "decision_rules_sha256": decision_rules_sha256(),
         "forced_args": {
             "memory.search": forced_args("memory.search", "<Question.date_iso>"),
             "conversation.search": forced_args("conversation.search", ""),
@@ -712,9 +728,11 @@ def check_plan(
             continue
         shown = _flag_text(value)
         if flag in ("--model", "--org"):
+            var = flag.removeprefix("--").upper()  # the make target's MODEL and ORG
             lines.append(
-                f"plan: {flag} {shown} differs from the plan ({_flag_text(planned)}); drop it to "
-                f"run the plan's value, or write new plans with it (--dry {flag} {shown})"
+                f"plan: {flag} {shown} differs from the plan ({_flag_text(planned)}); drop it "
+                f"(make: leave {var} unset) to run the plan's value, or write new plans with it "
+                f"(--dry {flag} {shown}; make: DRY=1 {var}={shown})"
             )
         else:
             lines.append(
@@ -773,13 +791,52 @@ def _command(adapter: Adapter, base_url: str, tail: str) -> str:
     return f"{head}{flags} --base-url {shlex.quote(base_url)} {tail}"
 
 
+def make_folder(plan: Mapping[str, Any]) -> str:
+    """The folder the make target runs this plan's stage in: `pilot`, `lme`,
+    `beam-500k` or `beam-100k`."""
+    if plan["stage"] == "beam":
+        return f"beam-{str(plan['scale']).lower()}"
+    return str(plan["stage"])
+
+
+def _make_command(plan: Mapping[str, Any], base_url: str, out_root: Path, resume: bool) -> str:
+    """The make form of a paid or resume command. It writes out the run-time variables
+    (OUT, LOOM_BASE_URL) and never the model or the org, which come from the plan."""
+    again = " RESUME=1" if resume else ""
+    return (
+        f"{MAKE_TARGET} STAGE={plan['stage']}{again} OUT={shlex.quote(str(out_root))} "
+        f"LOOM_BASE_URL={shlex.quote(base_url)}"
+    )
+
+
+def next_lines(
+    adapter: Adapter, plan: Mapping[str, Any], base_url: str, plan_path: Path, out: Path
+) -> list[str]:
+    """A dry run's last lines: the paid command for this plan. A plan written where the
+    make target writes it (`<OUT>/plan-<folder>.json`) gets the make form first, and the
+    direct form runs into that layout's folder."""
+    head = "next (paid; needs the owner's yes): "
+    folder = make_folder(plan)
+    if plan_path.name != f"plan-{folder}.json":
+        return [head + next_command(adapter, base_url, plan_path, out)]
+    root = plan_path.parent
+    direct = next_command(adapter, base_url, plan_path, root / folder)
+    if folder == "beam-100k":  # the make target counts the 500K run's spend against its cap
+        direct += f" --spent-before {shlex.quote(str(root / 'beam-500k' / 'record.json'))}"
+    return [head + _make_command(plan, base_url, root, resume=False), "  or: " + direct]
+
+
 def next_command(adapter: Adapter, base_url: str, plan_path: Path, out: Path) -> str:
     return _command(
         adapter, base_url, f"--plan {shlex.quote(str(plan_path))} --out {shlex.quote(str(out))}"
     )
 
 
-def resume_command(adapter: Adapter, base_url: str, out: Path) -> str:
+def resume_command(adapter: Adapter, plan: Mapping[str, Any], base_url: str, out: Path) -> str:
+    """The make form when `out` is the make layout's folder for the plan's stage, else the
+    direct form."""
+    if out.name == make_folder(plan):
+        return _make_command(plan, base_url, out.parent, resume=True)
     return _command(adapter, base_url, f"--resume {shlex.quote(str(out))}")
 
 
@@ -835,7 +892,7 @@ def dry_lines(
         gate_plan_line(plan["gate"]),
         f"plan: {plan_path} sha256 {plan_sha256(plan)[:12]}…; ids in {ids_path.name}",
         INTERNAL_LINE,
-        "next (paid; needs the owner's yes): " + next_command(adapter, base_url, plan_path, out),
+        *next_lines(adapter, plan, base_url, plan_path, out),
     ]
     return lines
 
@@ -2456,6 +2513,17 @@ def interval(g: Mapping[str, Any]) -> tuple[float, float, float]:
     return g["delta_pp"], g["lb_pp"], g["ub_pp"]
 
 
+def broken_questions(
+    plan: Mapping[str, Any], items: Sequence[Mapping[str, Any]]
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Each planned question's item (its cluster), and why each question of a broken item
+    is broken: a broken item breaks every question it holds."""
+    item_of = {q: i for i in plan["items"] for q in plan["questions"][i]}
+    broken_items = {i["item"]: i["broken"] for i in items if i["broken"]}
+    broken = {q: broken_items[i] for q, i in item_of.items() if i in broken_items}
+    return item_of, broken
+
+
 def _majority_correct(labels: Sequence[str]) -> bool:
     return majority_label(list(labels)) == "CORRECT"
 
@@ -2481,11 +2549,10 @@ def analyse(
     arms = arms_of(plan)
     kind = plan["gate"]["kind"]
     expected = plan_questions(plan, plan["items"])
-    item_of = {q: i for i in plan["items"] for q in plan["questions"][i]}
     # A descriptive plan has no margin: its interval is read against 0, with no verdict.
     margin = float(plan["gate"]["margin_pp"] or 0.0)
+    item_of, broken = broken_questions(plan, items)
     broken_items = {i["item"]: i["broken"] for i in items if i["broken"]}
-    broken = {q: broken_items[i] for q, i in item_of.items() if i in broken_items}
     values = {arm: outcomes(rows, arm, kind) for arm in arms}
     cal = None
     if calibration:
@@ -3175,6 +3242,7 @@ def _tail_lines(record: Mapping[str, Any]) -> list[str]:
             )
         lines.append(line)
     lines.append(_spend_line(record))
+    lines.append(_next_line(record))
     if plan["stage"] == "pilot":
         lines += _pilot_lines(record)
     lines.append(PRODUCT_BODY_LINE.format(title=record["title"]))
@@ -3214,6 +3282,30 @@ def _spend_line(record: Mapping[str, Any]) -> str:
         + ", ".join(parts)
         + f" | withheld: {withheld} | resumed: {resumed_text}"
     )
+
+
+def _next_line(record: Mapping[str, Any]) -> str:
+    """What comes after this stage: the next stage, then `decide` with every record path
+    this run knows (its own; for BEAM 100K, the --spent-before record, the 500K one)."""
+    plan = record["plan"]
+    own = shlex.quote(f"{record['out']}/record.json")
+    lme, beam_500k, beam_100k = "<lme record>", "<BEAM 500K record>", "<BEAM 100K record>"
+    if plan["stage"] == "pilot":
+        return f"next: the lme stage ({MAKE_TARGET} STAGE=lme), which reads this record first"
+    if plan["stage"] == "lme":
+        return (
+            f"next: the BEAM stage ({MAKE_TARGET} STAGE=beam), then {DECIDE_COMMAND} {own} "
+            f"--beam-500k {beam_500k} --beam-100k {beam_100k} (without the --beam flags when "
+            "BEAM is skipped)"
+        )
+    if plan["scale"] == "500K":
+        return (
+            f"next: the BEAM 100K run, then {DECIDE_COMMAND} {lme} --beam-500k {own} "
+            f"--beam-100k {beam_100k}"
+        )
+    seeded = record.get("spent_before") or []
+    beam_500k = shlex.quote(seeded[0]) if seeded else beam_500k
+    return f"next: {DECIDE_COMMAND} {lme} --beam-500k {beam_500k} --beam-100k {own}"
 
 
 def _pilot_lines(record: Mapping[str, Any]) -> list[str]:
@@ -3375,6 +3467,573 @@ def stage_check(record: Mapping[str, Any], folder: Path) -> tuple[int, list[str]
     return 0, [f"stage-check: healthy (stage {stage}, plan {sha}){note}"]
 
 
+def missing_record_line(path: Path) -> str:
+    """stage-check's line for a record that is not there: in the make layout it names the
+    stage that writes it, or the interrupted run to finish first."""
+    folder = path.parent
+    stage = MAKE_FOLDERS.get(folder.name)
+    if path.name != "record.json" or stage is None:
+        return f"stage-check: {path} not found; pass the record.json a finished stage wrote"
+    out = shlex.quote(str(folder.parent))
+    if (folder / "run.json").exists():
+        return (
+            f"stage-check: {path} not found; {folder} holds an interrupted {stage} run; finish "
+            f"it first: {MAKE_TARGET} STAGE={stage} RESUME=1 OUT={out}"
+        )
+    return (
+        f"stage-check: {path} not found; the {stage} stage has not run in this OUT: "
+        f"{MAKE_TARGET} STAGE={stage} OUT={out}"
+    )
+
+
+# ---------------------------------------------------------------- decision rows
+
+METHODOLOGY = 'docs/benchmarks/methodology.md, "Raw sessions vs extracted memory: decision rows"'
+CHEAPER_UP_TO_Q = 10  # "cheaper": fewer tokens per question at every Q from 1 to this
+SHIPPED_MARGIN_PP = -5.0  # how far `shipped` may fall below `both`
+SLOWER_P95 = 2.0  # raw is "slower" when its p95 question time is above this × extracted's
+SCALE_GAP_RESAMPLES = 10_000
+
+
+@dataclass(frozen=True)
+class StageRecord:
+    """A finished stage's record.json and where it is: the run's files sit beside it."""
+
+    path: Path
+    data: dict[str, Any]
+
+    @property
+    def title(self) -> str:
+        return str(self.data["title"])  # "LongMemEval-S", "BEAM 500K"
+
+    @property
+    def analysis(self) -> dict[str, Any]:
+        analysis: dict[str, Any] = self.data["analysis"]
+        return analysis
+
+
+@dataclass(frozen=True)
+class Evidence:
+    """What `decide` reads. The BEAM records and the two op-planning results are optional:
+    a row that needs a missing one is not decidable, and names the flag that supplies it."""
+
+    lme: StageRecord
+    beam_500k: StageRecord | None = None
+    beam_100k: StageRecord | None = None
+    # op_planning.py plan --profile plugin, without and with --with-tool conversation.search
+    op_planning: tuple[Mapping[str, Any], Mapping[str, Any]] | None = None
+
+
+class Undecidable(Exception):
+    """The records given cannot decide a condition; the message says why."""
+
+
+# A condition reads the evidence and returns whether it holds, and its figures as printed.
+Condition = Callable[[Evidence], tuple[bool, str]]
+
+
+@dataclass(frozen=True)
+class DecisionRule:
+    name: str
+    condition: str  # in plain words, as the methodology page's table states it
+    changes: str  # what changes in Loom, as the table states it
+    moves_default: bool  # a matched row is followed by the surface line
+    conditions: tuple[Condition, ...]
+
+
+@dataclass(frozen=True)
+class Reading:
+    matched: bool | None  # None: the records given cannot decide the row
+    detail: str  # every condition's figures, the one that failed, or what is missing
+
+
+@dataclass(frozen=True)
+class PairedQuestion:
+    question: str
+    item: str  # the question's cluster: a BEAM chat holds about 20 questions
+    qtype: str
+    delta: float  # raw_sessions − extracted, as a fraction
+
+
+def _need(record: StageRecord | None, flag: str) -> StageRecord:
+    if record is None:
+        raise Undecidable(f"needs {flag} <record>")
+    return record
+
+
+def _comparison(record: StageRecord, key: str = "gate") -> dict[str, Any]:
+    """One comparison of the record's analysis. One withheld or never run is undecidable."""
+    g = record.analysis.get(key)
+    what = "gate" if key == "gate" else key.replace("_minus_", " − ")
+    if not g:
+        raise Undecidable(f"the {record.title} record has no {what} comparison")
+    if g["verdict"] == "withheld":
+        raise Undecidable(f"the {record.title} record's {what} was withheld: {g['reason']}")
+    comparison: dict[str, Any] = g
+    return comparison
+
+
+def _arm(record: StageRecord, arm: str) -> dict[str, Any]:
+    """An arm's figures; an arm whose proof failed enters no comparison."""
+    proof = record.analysis["proofs"].get(arm)
+    if proof is None:
+        raise Undecidable(f"the {record.title} record has no {arm} arm")
+    if not proof["passed"]:
+        raise Undecidable(
+            f"the {record.title} record's {arm} arm was withheld: proof_failed {proof['detail']}"
+        )
+    figures: dict[str, Any] = record.analysis["arms"][arm]
+    return figures
+
+
+def _verdict_text(record: StageRecord, g: Mapping[str, Any]) -> str:
+    _, lb, ub = interval(g)
+    margin = float(record.data["plan"]["gate"]["margin_pp"] or 0.0)
+    return f"{record.title} [lb {pp(lb)}, ub {pp(ub)}] vs {pp(margin)} pp: {g['verdict']}"
+
+
+def _gate_passes(record: StageRecord) -> tuple[bool, str]:
+    g = _comparison(record)
+    return g["verdict"] == "pass", _verdict_text(record, g)
+
+
+def _lme_passes(ev: Evidence) -> tuple[bool, str]:
+    return _gate_passes(ev.lme)
+
+
+def _beam_passes(ev: Evidence) -> tuple[bool, str]:
+    return _gate_passes(_need(ev.beam_500k, "--beam-500k"))
+
+
+def _tokens_at(arm: Mapping[str, Any], q: int) -> float:
+    """Tokens per question when one namespace's build serves `q` questions."""
+    return float(arm["build_tok_ns"]) / q + float(arm["loop_tok"])
+
+
+def _dollars_at(arm: Mapping[str, Any], q: int) -> float:
+    return float(arm["build_usd_ns"]) / q + float(arm["query_usd_modelled"])
+
+
+def _raw_cheaper(ev: Evidence) -> tuple[bool, str]:
+    """Raw sessions cost fewer tokens per question at every Q ≤ 10. The difference is
+    linear in 1/Q, so it holds at every Q in between when it holds at Q=1 and Q=10."""
+    e, r = _arm(ev.lme, GATE_A), _arm(ev.lme, GATE_B)
+    ends = (1, CHEAPER_UP_TO_Q)
+    cheaper = all(_tokens_at(r, q) < _tokens_at(e, q) for q in ends)
+    figures = "; ".join(
+        f"tokens {_tokens_at(r, q):,.0f} vs {_tokens_at(e, q):,.0f}, modelled "
+        f"{usd(_dollars_at(r, q))} vs {usd(_dollars_at(e, q))} at Q={q}"
+        for q in ends
+    )
+    word = "cheaper" if cheaper else "not cheaper"
+    return cheaper, f"raw {word} at Q ≤ {CHEAPER_UP_TO_Q} ({figures})"
+
+
+def _raw_dearer_or_slower(ev: Evidence) -> tuple[bool, str]:
+    cheaper, cost = _raw_cheaper(ev)
+    e, r = _arm(ev.lme, GATE_A), _arm(ev.lme, GATE_B)
+    if e["p95s"] is None or r["p95s"] is None:
+        raise Undecidable(f"the {ev.lme.title} record has no p95 question time")
+    slower = r["p95s"] > SLOWER_P95 * e["p95s"]
+    word = "more" if slower else "not more"
+    return (not cheaper) or slower, (
+        f"{cost} | p95 {r['p95s']:.1f} s vs {e['p95s']:.1f} s ({word} than "
+        f"{SLOWER_P95:.0f}× extracted)"
+    )
+
+
+def _shipped_keeps_value(ev: Evidence) -> tuple[bool, str]:
+    _, lb, _ = interval(_comparison(ev.lme, "shipped_minus_both"))
+    ok = lb >= SHIPPED_MARGIN_PP
+    return ok, f"shipped − both lb {pp(lb)} {'≥' if ok else '<'} {pp(SHIPPED_MARGIN_PP)} pp"
+
+
+def _both_minus(ev: Evidence, arm: str) -> tuple[bool, str]:
+    _, lb, _ = interval(_comparison(ev.lme, f"both_minus_{arm}"))
+    return lb > 0, f"both − {arm} lb {pp(lb)} {'>' if lb > 0 else '≤'} 0"
+
+
+def _both_beats_extracted(ev: Evidence) -> tuple[bool, str]:
+    return _both_minus(ev, GATE_A)
+
+
+def _both_beats_raw(ev: Evidence) -> tuple[bool, str]:
+    return _both_minus(ev, GATE_B)
+
+
+def _raw_clearly_worse(ev: Evidence) -> tuple[bool, str]:
+    g = _comparison(ev.lme)
+    return g["verdict"] == "fail", _verdict_text(ev.lme, g)
+
+
+def _routing_candidates(ev: Evidence) -> tuple[bool, str]:
+    """Not a condition: the question types a routing rule could send to the turns."""
+    try:
+        wins = per_type_wins(ev.lme)
+    except Undecidable as e:
+        return True, f"per-type routing candidates: not read ({e})"
+    found = ", ".join(f"{qtype} (lb {pp(lb)} pp)" for qtype, lb in wins) or "none"
+    return True, f"per-type routing candidates (raw − extracted lb > 0): {found}"
+
+
+def _gap_widens(ev: Evidence) -> tuple[bool, str]:
+    big = _need(ev.beam_500k, "--beam-500k")
+    small = _need(ev.beam_100k, "--beam-100k")
+    for record in (big, small):
+        _comparison(record)  # a withheld gate names its reason
+    g = scale_gap(big, small)
+    widens = g.gap < 0 and g.ub < 0 and g.t_ub < 0
+    if not widens:
+        return False, (f"Δ(500K) − Δ(100K) = {pp(g.gap)} pp, ub {pp(g.ub)}, t ub {pp(g.t_ub)}")
+    return True, (
+        f"Δ(500K) {pp(g.delta_500k)} pp − Δ(100K) {pp(g.delta_100k)} pp = {pp(g.gap)} pp "
+        f"[lb {pp(g.lb)}, ub {pp(g.ub)}] (chats resampled within each scale, "
+        f"B={SCALE_GAP_RESAMPLES:,}) | Welch t({g.df}) [{pp(g.t_lb)}, {pp(g.t_ub)}] "
+        f"({g.chats_500k} and {g.chats_100k} chats)"
+    )
+
+
+def _surface_loses(ev: Evidence) -> tuple[bool, str]:
+    _, _, ub = interval(_comparison(ev.lme, "shipped_minus_both"))
+    loses = ub < SHIPPED_MARGIN_PP
+    return loses, f"shipped − both ub {pp(ub)} {'<' if loses else '≥'} {pp(SHIPPED_MARGIN_PP)} pp"
+
+
+def _listing_beats_band(ev: Evidence) -> tuple[bool, str]:
+    listing = ev.lme.analysis.get("listing")
+    if not listing:
+        raise Undecidable(f"the {ev.lme.title} record has no listing comparison (--listing-ab)")
+    g = listing["gate"]
+    if g["verdict"] == "withheld":
+        raise Undecidable(f"the listing comparison was withheld: {g['reason']}")
+    _, lb, _ = interval(g)
+    band = float(listing["band_pp"])
+    wins = lb > band
+    return wins, f"{LISTED_ARM} − shipped lb {pp(lb)} {'>' if wins else '≤'} A/A band ±{band:.1f}"
+
+
+def _tool_accuracy(result: Mapping[str, Any], history: bool) -> tuple[float | None, int]:
+    """Mean tool accuracy over an op-planning result's scored rows of the history tasks
+    (`history-…` ids) or of the existing ones, and how many tasks those rows cover."""
+    rows = [r for r in result["scored"] if str(r["id"]).startswith("history-") == history]
+    return mean(float(r["tool_acc"]) for r in rows), len({r["id"] for r in rows})
+
+
+def _op_planning_holds(ev: Evidence) -> tuple[bool, str]:
+    """Listing conversation.search costs no tool accuracy on the existing tasks; the
+    history tasks are printed beside them, never decided on."""
+    if ev.op_planning is None:
+        raise Undecidable("needs --op-planning <result> --op-planning-listed <result>")
+    plain, listed = ev.op_planning
+    before, tasks = _tool_accuracy(plain, history=False)
+    after, _ = _tool_accuracy(listed, history=False)
+    if before is None or after is None:
+        raise Undecidable("the op-planning results scored no existing task")
+    history = f"{_cell(_tool_accuracy(plain, True)[0], '.3f')} → "
+    history += _cell(_tool_accuracy(listed, True)[0], ".3f")
+    return after >= before, (
+        f"op-planning tool accuracy on {tasks} existing tasks {before:.3f} → {after:.3f} "
+        f"(history tasks {history})"
+    )
+
+
+def _straddles(ev: Evidence) -> tuple[bool, str]:
+    """The LongMemEval-S gate, or else the BEAM 500K gate, could not say."""
+    g = _comparison(ev.lme)
+    if g["verdict"] == "unresolved":
+        return True, _verdict_text(ev.lme, g)
+    beam = _need(ev.beam_500k, "--beam-500k")
+    b = _comparison(beam)
+    texts = f"{_verdict_text(ev.lme, g)} | {_verdict_text(beam, b)}"
+    return b["verdict"] == "unresolved", texts
+
+
+DECISION_RULES: tuple[DecisionRule, ...] = (
+    DecisionRule(
+        name="Raw is as good and cheaper",
+        condition=(
+            "The LongMemEval-S gate passes at −3 pp and the BEAM 500K gate at −5 pp, raw "
+            "sessions cost fewer tokens per question at every Q ≤ 10, and the lower bound of "
+            "`shipped − both` is at or above −5 pp"
+        ),
+        changes=(
+            "The install question defaults to recording on for the user's own namespaces. "
+            "Plugin extraction narrows to standing rules and decisions and stops extracting "
+            "episodic facts. The `loom_search` and `context.pack` conversation legs stay on "
+            "by default; in a shared namespace they serve the caller's own sessions unless "
+            "recording is on, with a one-time notice and attribution on every hit. "
+            "`cost.summary` extraction spend per session tracks the effect."
+        ),
+        moves_default=True,
+        conditions=(_lme_passes, _beam_passes, _raw_cheaper, _shipped_keeps_value),
+    ),
+    DecisionRule(
+        name="Raw is as good but dearer or slower",
+        condition=(
+            "Both gates pass as above, and raw sessions cost more tokens per question at some "
+            "Q ≤ 10 or their p95 question time on the tail items is more than twice extracted's"
+        ),
+        changes=("No default change. Session recall stays on the explicit and history-cue path."),
+        moves_default=False,
+        conditions=(_lme_passes, _beam_passes, _raw_dearer_or_slower),
+    ),
+    DecisionRule(
+        name="Both clearly best",
+        condition=(
+            "On LongMemEval-S the lower bounds of `both − extracted` and `both − raw_sessions` "
+            "are both above 0"
+        ),
+        changes=(
+            "Keep extraction and turn hits together. The history-cue hook pass becomes an "
+            "any-prompt pass when `shipped` confirms the gain. Recording is still asked only "
+            "through the install question."
+        ),
+        moves_default=True,
+        conditions=(_both_beats_extracted, _both_beats_raw),
+    ),
+    DecisionRule(
+        name="Raw clearly worse",
+        condition="The LongMemEval-S gate fails: its upper bound is below −3 pp",
+        changes=(
+            "Extraction stays the default. A question type where raw sessions win (lower "
+            "bound above 0) becomes a routing rule: `phrase` and identifiers go to the "
+            "lexical leg. Otherwise turn hits stay on the history-cue path only."
+        ),
+        moves_default=True,
+        conditions=(_raw_clearly_worse, _routing_candidates),
+    ),
+    DecisionRule(
+        name="Gap widens with scale",
+        condition=(
+            "On BEAM, Δ(500K) − Δ(100K) is below 0, and both its bootstrap upper bound (chats "
+            "resampled within each scale) and its Welch t upper bound are below 0"
+        ),
+        changes=(
+            'Extraction stays on for long-lived and shared namespaces even when "Raw is as '
+            'good and cheaper" holds.'
+        ),
+        moves_default=False,
+        conditions=(_gap_widens,),
+    ),
+    DecisionRule(
+        name="Surface loses the value",
+        condition="On LongMemEval-S the upper bound of `shipped − both` is below −5 pp",
+        changes=(
+            "No default change. Fix the surface first (hook gate, `answer_first`, "
+            "`loom_search` description), then run only `shipped` again, without re-ingesting."
+        ),
+        moves_default=False,
+        conditions=(_surface_loses,),
+    ),
+    DecisionRule(
+        name="Listing wins",
+        condition=(
+            "The lower bound of `shipped_listed − shipped` on the listing items is above the "
+            "A/A band, and op planning loses no tool accuracy on the existing tasks when "
+            "`conversation.search` is listed"
+        ),
+        changes=(
+            "List `conversation.search` in the `coding` and `core` toolsets, with its measured "
+            "token cost and a raised listing ceiling. Otherwise it stays unlisted."
+        ),
+        moves_default=True,
+        conditions=(_listing_beats_band, _op_planning_holds),
+    ),
+    DecisionRule(
+        name="Unresolved",
+        condition="The LongMemEval-S or the BEAM 500K interval straddles its margin",
+        changes="No default change. Add BEAM 1M; never run the same design again.",
+        moves_default=False,
+        conditions=(_straddles,),
+    ),
+)
+
+
+def decision_rules_sha256() -> str:
+    """The rows a plan is decided by: a paid run refuses a plan written under other rows."""
+    return sha256_text(canonical_json([[r.name, r.condition, r.changes] for r in DECISION_RULES]))
+
+
+def gate_deltas(record: StageRecord) -> list[PairedQuestion]:
+    """raw_sessions − extracted per question, over the questions the record's gate compared
+    and as it compared them: a question enters as its majority label (CORRECT = 1) or as
+    its mean score over repeats. Read from the rows and items beside the record."""
+    plan = record.data["plan"]
+    kind = plan["gate"]["kind"]
+    rows = read_jsonl(record.path.parent / "rows.jsonl")
+    items = read_jsonl(record.path.parent / "items.jsonl")
+    item_of, broken = broken_questions(plan, items)
+    a, b = outcomes(rows, GATE_A, kind), outcomes(rows, GATE_B, kind)
+    compare: Callable[..., GateResult | WithheldResult] = (
+        paired_score_gate if kind == "score" else paired_gate
+    )
+    g = compare(
+        a,
+        b,
+        expected=list(item_of),
+        clusters=item_of,
+        broken_a=broken,
+        broken_b=broken,
+        failure_limit=float(record.data["failure_limit"]),
+    )
+    if isinstance(g, WithheldResult):
+        raise Undecidable(f"the {record.title} record's gate was withheld: {g.reason}")
+    qtype = {r["question"]: r["qtype"] for r in rows}
+
+    def value(outcome: Sequence[Any]) -> float:
+        if kind == "score":
+            return mean(float(s) for s in outcome if s is not None) or 0.0
+        return float(_majority_correct(outcome))
+
+    return [PairedQuestion(q, item_of[q], qtype[q], value(b[q]) - value(a[q])) for q in g.keys]
+
+
+def per_type_wins(record: StageRecord) -> list[tuple[str, float]]:
+    """(question type, lower bound in pp) for each type where raw_sessions − extracted has
+    its lower bound above 0, resampled by item."""
+    by_type: dict[str, list[PairedQuestion]] = defaultdict(list)
+    for p in gate_deltas(record):
+        by_type[p.qtype].append(p)
+    wins = []
+    for qtype in sorted(by_type):
+        paired = by_type[qtype]
+        boot = paired_bootstrap([p.delta for p in paired], [p.item for p in paired])
+        if boot.lb > 0:
+            wins.append((qtype, 100 * boot.lb))
+    return wins
+
+
+@dataclass(frozen=True)
+class ScaleGap:
+    """Δ(500K) − Δ(100K) in pp. The two BEAM runs hold different chats, so the deltas are
+    two independent samples: the bootstrap draws chats within each scale, and the Welch t
+    interval over the chat means sits beside it, since few chats make the percentile
+    bootstrap undercover."""
+
+    delta_500k: float
+    delta_100k: float
+    gap: float
+    lb: float
+    ub: float
+    t_lb: float
+    t_ub: float
+    df: int
+    chats_500k: int
+    chats_100k: int
+
+
+def scale_gap(beam_500k: StageRecord, beam_100k: StageRecord) -> ScaleGap:
+    big, small = gate_deltas(beam_500k), gate_deltas(beam_100k)
+    d_big, c_big = [p.delta for p in big], [p.item for p in big]
+    d_small, c_small = [p.delta for p in small], [p.item for p in small]
+    means_big, means_small = cluster_means(d_big, c_big), cluster_means(d_small, c_small)
+    if min(len(means_big), len(means_small)) < 2:
+        raise Undecidable("a Welch t interval needs at least two chats at each scale")
+    boot = two_sample_cluster_bootstrap(
+        d_big, c_big, d_small, c_small, resamples=SCALE_GAP_RESAMPLES, seed=7
+    )
+    t_lb, t_ub = welch_t_interval(means_big, means_small)
+    return ScaleGap(
+        delta_500k=100 * statistics.fmean(d_big),
+        delta_100k=100 * statistics.fmean(d_small),
+        gap=100 * boot.mean,
+        lb=100 * boot.lb,
+        ub=100 * boot.ub,
+        t_lb=100 * t_lb,
+        t_ub=100 * t_ub,
+        df=welch_df(means_big, means_small),
+        chats_500k=len(means_big),
+        chats_100k=len(means_small),
+    )
+
+
+def read_rule(rule: DecisionRule, ev: Evidence) -> Reading:
+    """Matched when every condition holds; not matched at the first one that fails, with
+    its figures; otherwise not decidable, naming what is missing."""
+    held, missing = [], []
+    for condition in rule.conditions:
+        try:
+            ok, text = condition(ev)
+        except Undecidable as e:
+            missing.append(str(e))
+            continue
+        if not ok:
+            return Reading(False, text)
+        held.append(text)
+    if missing:
+        return Reading(None, "; ".join(missing))
+    return Reading(True, " | ".join(held))
+
+
+def decide(ev: Evidence) -> list[str]:
+    """The matched rows with their condition figures and what changes, then the rows the
+    records cannot decide and why, then the rows that did not match."""
+    matched: list[str] = []
+    undecided: list[str] = []
+    unmatched: list[str] = []
+    for rule in DECISION_RULES:
+        reading = read_rule(rule, ev)
+        if reading.matched is None:
+            undecided.append(f"not decidable: {rule.name} ({reading.detail})")
+        elif not reading.matched:
+            unmatched.append(f"not matched: {rule.name} ({reading.detail})")
+        else:
+            matched += [
+                f"decision row: {rule.name} ({METHODOLOGY})",
+                f"  condition: {reading.detail}",
+                f"  what changes: {rule.changes}",
+            ]
+            if rule is DECISION_RULES[0]:  # whether facts or kept chunks carried extracted
+                kinds = ev.lme.analysis["arms"][GATE_A]["evidence_by_kind"]
+                split = ", ".join(
+                    f"{kind} {pct(part, 0)}"
+                    for kind, part in sorted(kinds.items(), key=lambda kv: -kv[1])
+                )
+                matched.append(f"  evidence by kind ({GATE_A}): {split or 'none recorded'}")
+            if rule.moves_default:
+                version = claude_code()["claude_code_version"]
+                matched.append(f"  surface measured: Claude Code {version}; Codex not measured")
+    return matched + undecided + unmatched
+
+
+def slot_refusal(record: StageRecord, slot: str) -> str:
+    """ "" when the record belongs in `slot` ("lme", "500K" or "100K"), else why not."""
+    plan = record.data["plan"]
+    beam = record.data["harness"] == "beam"
+    scale = str(plan.get("scale") or "")
+    if beam and scale != slot:
+        return f"decide: {record.path} is a BEAM {scale} record; pass it as --beam-{scale.lower()}"
+    if not beam and slot != "lme":
+        return (
+            f"decide: {record.path} is a {record.title} {plan['stage']} record; "
+            f"--beam-{slot.lower()} takes the BEAM {slot} run's record"
+        )
+    if not beam and plan["stage"] != "lme":
+        return (
+            f"decide: {record.path} is a {record.title} {plan['stage']} record; LME_RECORD "
+            "takes the lme stage's record"
+        )
+    return ""
+
+
+def read_op_planning(path: Path, listed: bool) -> tuple[dict[str, Any], str]:
+    """An op_planning.py plan result, and "" or the refusal when the file is not the run
+    its flag takes: --profile plugin, with --with-tool conversation.search when `listed`."""
+    run = "op_planning.py plan --profile plugin" + (f" --with-tool {LISTED_OP}" if listed else "")
+    flag = "--op-planning-listed" if listed else "--op-planning"
+    wrong = f"decide: {path} is not a result of {run}; {flag} takes that run's --out file"
+    try:
+        result = json.loads(path.read_text())
+    except (OSError, ValueError) as e:
+        return {}, f"{wrong} ({_error_text(e)})"
+    if not isinstance(result, dict) or "scored" not in result:
+        return {}, wrong
+    want = [LISTED_OP] if listed else []
+    if result.get("profile") != "plugin" or list(result.get("with_tools") or []) != want:
+        return {}, wrong
+    return result, ""
+
+
 # ---------------------------------------------------------------- blind export
 
 
@@ -3386,14 +4045,18 @@ def blind_export(
     seed: int,
 ) -> int:
     """Pairs of gating-arm answers whose majority labels differ, for a person to grade
-    blind: `blind_pairs.csv` and the arm order in `blind_key.json`. Returns the count."""
+    blind: `blind_pairs.csv`, and in `blind_key.json` the arm behind each answer and the
+    judge's label of that answer (repeat 0's, the answer the pair shows). Returns the
+    count."""
     a, b = outcomes(rows, GATE_A), outcomes(rows, GATE_B)
     discordant = sorted(
         i for i in a if i in b and _majority_correct(a[i]) != _majority_correct(b[i])
     )
     rng = random.Random(seed)
     picked = rng.sample(discordant, min(sample, len(discordant)))
-    answers = {(r["question"], r["arm"]): r["answer"] for r in rows if r["repeat"] == 0}
+    first = [r for r in rows if r["repeat"] == 0]
+    answers = {(r["question"], r["arm"]): r["answer"] for r in first}
+    labels = {(r["question"], r["arm"]): r["label"] or "ERROR" for r in first}
     key: dict[str, Any] = {}
     with (out / "blind_pairs.csv").open("w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
@@ -3412,9 +4075,42 @@ def blind_export(
                     answers.get((item_id, order[1]), ""),
                 ]
             )
-            key[pair] = {"item": item_id, "answer_1": order[0], "answer_2": order[1]}
+            key[pair] = {
+                "item": item_id,
+                "answer_1": order[0],
+                "answer_2": order[1],
+                "judge_1": labels.get((item_id, order[0]), "ERROR"),
+                "judge_2": labels.get((item_id, order[1]), "ERROR"),
+            }
     (out / "blind_key.json").write_text(json.dumps(key, indent=1, sort_keys=True))
     return len(picked)
+
+
+def blind_score(pairs: Path, key: Path, grades: Path) -> list[str]:
+    """Per arm, how often the person's grade (`answer_<n>_correct`, yes/no or 1/0) agrees
+    with the judge's label of the same answer. Raises ValueError on a grade for a pair
+    the export does not hold."""
+    with pairs.open(newline="", encoding="utf-8") as f:
+        exported = {row["pair_id"] for row in csv.DictReader(f)}
+    arms_of_pair = json.loads(key.read_text())
+    agree: Counter[str] = Counter()
+    graded: Counter[str] = Counter()
+    with grades.open(newline="", encoding="utf-8") as f:
+        for row in csv.DictReader(f):
+            pair = row["pair_id"]
+            if pair not in exported or pair not in arms_of_pair:
+                raise ValueError(f"pair {pair} is not in {pairs.name} and {key.name}")
+            k = arms_of_pair[pair]
+            for n in ("1", "2"):
+                person = row[f"answer_{n}_correct"].strip().lower() in ("1", "yes", "true", "y")
+                arm = k[f"answer_{n}"]
+                graded[arm] += 1
+                agree[arm] += person == (k[f"judge_{n}"] == "CORRECT")
+    return [
+        f"blind-score: {arm}: the person and the judge agree on {agree[arm]} of {graded[arm]} "
+        f"answers ({pct(agree[arm] / graded[arm], 0)})"
+        for arm in sorted(graded)
+    ]
 
 
 # ---------------------------------------------------------------- heartbeat
@@ -3477,19 +4173,28 @@ async def heartbeat(
 # ---------------------------------------------------------------- run folder and resume
 
 
-def out_refusal(out: Path) -> str:
+def out_refusal(out: Path, plan: Mapping[str, Any]) -> str:
     """A fresh paid run never writes into a folder that holds one."""
     if not (out / "run.json").exists():
         return ""
-    if (out / "record.json").exists():
+    if not (out / "record.json").exists():
         return (
-            f"out: {out} holds a finished stage (record.json); to run this stage again, move it "
-            f"aside (mv {out} {out}.{free_suffix(out)}); the plans and the other stages' folders "
-            "stay where they are"
+            f"out: {out} holds an interrupted run; continue it with --resume {out} (make: "
+            f"RESUME=1), which also erases the namespaces it left; to drop it instead, "
+            f"{RUN_AGAIN_DOC}"
+        )
+    kept = "the plans and the other stages' folders stay where they are"
+    sibling = out.parent / "beam-100k"
+    if out.name == make_folder(plan) == "beam-500k" and (sibling / "record.json").exists():
+        # Moving beam-500k alone would run 500K again, then stop at the finished 100K run.
+        k = free_suffix(out, sibling)
+        return (
+            f"out: {out} holds a finished stage (record.json); to run the BEAM stage again, move "
+            f"both BEAM folders aside (mv {out} {out}.{k}; mv {sibling} {sibling}.{k}); {kept}"
         )
     return (
-        f"out: {out} holds an interrupted run; continue it with --resume {out}, which also "
-        "erases the namespaces it left"
+        f"out: {out} holds a finished stage (record.json); to run this stage again, move it "
+        f"aside (mv {out} {out}.{free_suffix(out)}); {kept}"
     )
 
 
@@ -3498,7 +4203,8 @@ def resume_refusals(args: argparse.Namespace, out: Path, commit: str) -> list[st
     if not (out / "plan.json").exists():
         return [
             f"resume: {out}/plan.json not found; resume the folder a paid run wrote (it holds "
-            "run.json and spend.jsonl); if the stage never started, run it without --resume"
+            "run.json and spend.jsonl); if the stage never started, run it without --resume "
+            "(make: without RESUME=1)"
         ]
     if not (out / "run.json").exists():
         return [
@@ -3513,14 +4219,14 @@ def resume_refusals(args: argparse.Namespace, out: Path, commit: str) -> list[st
             lines.append(
                 f"resume: {out} already holds record.json; the spend cap stopped it, and a "
                 f"resume cannot raise a cap; to run the stage again with a larger budget, move it "
-                f"aside ({mv}) and start it with --max-spend-usd <dollars>; it starts from its "
-                "first item"
+                f"aside ({mv}) and start it with --max-spend-usd <dollars> (make: "
+                "MAX_SPEND_USD=<dollars>); it starts from its first item"
             )
         else:
             lines.append(
                 f"resume: {out} already holds record.json; the run finished, so there is nothing "
                 f"to resume; to run the stage again, move it aside ({mv}) and start it without "
-                "--resume"
+                "--resume (make: without RESUME=1)"
             )
         return lines
     run_json = json.loads((out / "run.json").read_text())
@@ -3531,7 +4237,7 @@ def resume_refusals(args: argparse.Namespace, out: Path, commit: str) -> list[st
         lines.append(
             f"resume: {out} was planned at {run_json['git_commit'][:12]}, this checkout is "
             f"{commit[:12]}; check out {run_json['git_commit'][:12]} to resume these {left} "
-            "remaining items"
+            f"remaining items; to drop the run instead, {RUN_AGAIN_DOC}"
         )
     sha = hashlib.sha256(plan_bytes).hexdigest()
     if sha != run_json["plan_sha256"]:
@@ -3556,7 +4262,8 @@ def resume_refusals(args: argparse.Namespace, out: Path, commit: str) -> list[st
     if args.base_url.rstrip("/") != run_json["base_url"].rstrip("/"):
         lines.append(
             f"resume: {out} ran against {run_json['base_url']}, where its leftover namespaces "
-            f"are; pass --base-url {run_json['base_url']}"
+            f"are; pass --base-url {run_json['base_url']} (make: "
+            f"LOOM_BASE_URL={run_json['base_url']})"
         )
     return lines
 
@@ -3799,14 +4506,20 @@ def open_run(args: argparse.Namespace, commit: str) -> tuple[Opened | None, list
         return Opened(json.loads(plan_bytes), plan_bytes, out, run_json), []
     plan_path = Path(args.plan)
     if not plan_path.exists():
-        return None, [
+        line = (
             f"plan: {plan_path} not found; write it first with --dry --plan-out {plan_path}, "
             "with the --model, --org and --stage the run should use"
-        ]
+        )
+        if plan_path.name in {f"plan-{folder}.json" for folder in MAKE_FOLDERS}:
+            line += (
+                f" (make: {MAKE_TARGET} DRY=1 OUT={shlex.quote(str(plan_path.parent))}, with the "
+                "MODEL and ORG the stage should use)"
+            )
+        return None, [line]
     plan_bytes = plan_path.read_bytes()
     plan = json.loads(plan_bytes)
     out = Path(args.out)
-    refusal = out_refusal(out)
+    refusal = out_refusal(out, plan)
     return (None, [refusal]) if refusal else (Opened(plan, plan_bytes, out, None), [])
 
 
@@ -3926,7 +4639,7 @@ async def _run_paid(
     if lines:
         return _refuse(lines)
     out, plan = run.out, run.plan
-    command = resume_command(run.adapter, run.base_url, out)
+    command = resume_command(run.adapter, plan, run.base_url, out)
     resuming = opened.run_json is not None
     run_json = opened.run_json or _start_folder(run, opened.plan_bytes, seeded, commit, command)
     journal_path = out / "spend.jsonl"
@@ -4179,6 +4892,10 @@ def _finish(
         "cap_source": run.cap.source,
         "cap_source_text": _cap_source_text(run.cap),
         "cap_lowered_on_resume": run.cap_lowered_on_resume,
+        # The records whose spend this run's cap counted (a BEAM 100K run: the 500K one).
+        "spent_before": [
+            s["path"] for s in json.loads((out / "run.json").read_text())["spent_before"]
+        ],
         "spend": spend,
         "resumed": list(resumed),
         "full_context": {
@@ -4262,6 +4979,136 @@ def _fc_stats(
     }
 
 
+# ---------------------------------------------------------------- command line
+
+# A record's top-level fields the commands below read.
+RECORD_FIELDS = ("harness", "title", "plan", "analysis", "stage_health", "failure_limit")
+
+
+def load_record(path: Path) -> dict[str, Any]:
+    """A stage's record.json. Raises OSError, or ValueError saying what is wrong."""
+    data = json.loads(path.read_text())
+    if not isinstance(data, dict):
+        raise ValueError("not a JSON object")
+    if data.get("schema") != SCHEMA:
+        raise ValueError(f"schema {data.get('schema')!r}; this checkout reads schema {SCHEMA}")
+    missing = [name for name in RECORD_FIELDS if name not in data]
+    if missing:
+        raise ValueError(f"no {', '.join(missing)}")
+    return data
+
+
+def _error_text(e: Exception) -> str:
+    return f"{type(e).__name__}: {e}"
+
+
+def stage_check_command(path: Path) -> int:
+    """Prints whether the stage after this record may start: exit 0 healthy, 4 healthy with
+    BEAM skipped, 3 not healthy, 2 for a missing or unreadable record."""
+    if not path.exists():
+        print(missing_record_line(path))
+        return 2
+    try:
+        record = load_record(path)
+    except (OSError, ValueError) as e:
+        print(f"stage-check: {path} is not a stage record ({_error_text(e)})")
+        return 2
+    code, lines = stage_check(record, path.parent)
+    for line in lines:
+        print(line)
+    return code
+
+
+def decide_command(args: argparse.Namespace) -> int:
+    """Checks every record against its slot, then prints the decision rows."""
+    lines: list[str] = []
+    records: dict[str, StageRecord] = {}
+    for slot, given in (
+        ("lme", args.lme_record),
+        ("500K", args.beam_500k),
+        ("100K", args.beam_100k),
+    ):
+        if not given:
+            continue
+        path = Path(given)
+        try:
+            record = StageRecord(path, load_record(path))
+        except (OSError, ValueError) as e:
+            lines.append(f"decide: {path} is not a stage record ({_error_text(e)})")
+            continue
+        refusal = slot_refusal(record, slot)
+        if refusal:
+            lines.append(refusal)
+        records[slot] = record
+    op_planning = None
+    if bool(args.op_planning) != bool(args.op_planning_listed):
+        lines.append("decide: --op-planning and --op-planning-listed go together")
+    elif args.op_planning:
+        plain, refusal = read_op_planning(Path(args.op_planning), listed=False)
+        listed, listed_refusal = read_op_planning(Path(args.op_planning_listed), listed=True)
+        lines += [line for line in (refusal, listed_refusal) if line]
+        op_planning = (plain, listed)
+    if lines:
+        for line in lines:
+            print(line)
+        return 2
+    evidence = Evidence(records["lme"], records.get("500K"), records.get("100K"), op_planning)
+    for line in decide(evidence):
+        print(line)
+    return 0
+
+
+def blind_score_command(pairs: Path, key: Path, grades: Path) -> int:
+    try:
+        lines = blind_score(pairs, key, grades)
+    except (OSError, ValueError, KeyError) as e:
+        print(f"blind-score: unreadable input ({_error_text(e)})")
+        return 2
+    for line in lines:
+        print(line)
+    return 0
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="python -m bench.raw_sessions",
+        description="Read the records the raw sessions vs extracted memory stages wrote.",
+    )
+    commands = parser.add_subparsers(dest="command", required=True)
+    check = commands.add_parser(
+        "stage-check",
+        help="whether the next stage may start: exit 0 healthy, 4 healthy with BEAM skipped "
+        "(an lme record), 3 not healthy, 2 for a missing or unreadable record",
+    )
+    check.add_argument("record", help="the record.json a finished stage wrote")
+    rows = commands.add_parser("decide", help=f"the decision rows of {METHODOLOGY}")
+    rows.add_argument("lme_record", metavar="LME_RECORD", help="the lme stage's record.json")
+    rows.add_argument("--beam-500k", default="", help="the BEAM 500K run's record.json")
+    rows.add_argument("--beam-100k", default="", help="the BEAM 100K run's record.json")
+    rows.add_argument(
+        "--op-planning",
+        default="",
+        help="the --out file of op_planning.py plan --toolset coding --profile plugin",
+    )
+    rows.add_argument(
+        "--op-planning-listed",
+        default="",
+        help=f"the same run's --out file with --with-tool {LISTED_OP}",
+    )
+    blind = commands.add_parser(
+        "blind-score", help="how often a person's blind grades agree with the judge, per arm"
+    )
+    blind.add_argument("pairs", help="blind_pairs.csv")
+    blind.add_argument("key", help="blind_key.json")
+    blind.add_argument("grades", help="CSV: pair_id, answer_1_correct, answer_2_correct")
+    args = parser.parse_args(argv)
+    if args.command == "stage-check":
+        return stage_check_command(Path(args.record))
+    if args.command == "decide":
+        return decide_command(args)
+    return blind_score_command(Path(args.pairs), Path(args.key), Path(args.grades))
+
+
 __all__ = [
     "Adapter",
     "DatasetItem",
@@ -4276,3 +5123,6 @@ __all__ = [
     "stage_check",
     "token_claims_refusals",
 ]
+
+if __name__ == "__main__":
+    sys.exit(main())

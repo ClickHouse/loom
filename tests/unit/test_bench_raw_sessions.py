@@ -30,7 +30,7 @@ import httpx
 import pytest
 
 from bench import bench_namespaces, raw_sessions
-from bench._gate import DEFAULT_FAILURE_LIMIT
+from bench._gate import DEFAULT_FAILURE_LIMIT, paired_score_gate
 from bench.agent_arms import SHIPPED_SYSTEM_PROMPT, HookOutput, claude_code, plugin_descriptors
 from bench.agent_loop import CALIBRATION_KEY, TOOL_SEARCH, LoopLimits, SpendLedger, spend_cap
 from bench.raw_sessions import (
@@ -265,6 +265,28 @@ def test_paid_run_writes_plan_copy_and_run_json(
     keys = [line["key"] for line in journal if line["op"] == "reserve"]
     plan = json.loads(plan_path.read_text())
     assert keys == [CALIBRATION_KEY, *plan["items"], *(f"fc:{i}" for i in plan["items"])]
+
+
+def test_paid_run_in_make_layout_prints_make_resume(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, printed, _, _ = _stage(
+        tmp_path,
+        capsys,
+        plan={"plan_out": str(tmp_path / "plan-lme.json")},
+        out=str(tmp_path / "lme"),
+    )
+    assert code == 0, printed
+    command = f"make bench-raw-vs-extracted STAGE=lme RESUME=1 OUT={tmp_path} LOOM_BASE_URL={BASE}"
+    assert f"resume after an interruption: {command}" in printed.splitlines()
+    run_json = json.loads((tmp_path / "lme" / "run.json").read_text())
+    assert run_json["resume_command"] == command
+    record = json.loads((tmp_path / "lme" / "record.json").read_text())
+    assert record["spent_before"] == []
+    assert (
+        "next: the BEAM stage (make bench-raw-vs-extracted STAGE=beam), then PYTHONPATH=$PWD "
+        f".venv/bin/python -m bench.raw_sessions decide {tmp_path / 'lme' / 'record.json'} "
+    ) in printed
 
 
 def test_ingest_indexes_msg_id_and_orders_ts(
@@ -557,6 +579,29 @@ def test_dry_prints_next_command(
     assert world.log == []
 
 
+def test_dry_in_make_layout_prints_make_command(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    items = [make_item("q1"), make_item("q2")]
+    plan_out = str(tmp_path / "plan-lme.json")
+    plan_path = _plan(tmp_path, FakeAdapter(FakeWorld()), items, plan_out=plan_out)
+    assert capsys.readouterr().out.splitlines()[-2:] == [
+        "next (paid; needs the owner's yes): make bench-raw-vs-extracted STAGE=lme "
+        f"OUT={tmp_path} LOOM_BASE_URL={BASE}",
+        "  or: PYTHONPATH=$PWD .venv/bin/python bench/longmemeval.py --answerer agent "
+        f"--dataset data.json --base-url {BASE} --plan {plan_path} --out {tmp_path / 'lme'}",
+    ]
+    # The 100K plan's direct form counts the 500K run's spend, as the make target does.
+    beam = dataclasses.replace(FakeAdapter(FakeWorld()), harness="beam", command_args="")
+    plan = {"stage": "beam", "scale": "100K"}
+    lines = raw_sessions.next_lines(beam, plan, BASE, tmp_path / "plan-beam-100k.json", tmp_path)
+    assert lines[1] == (
+        f"  or: PYTHONPATH=$PWD .venv/bin/python bench/beam.py --answerer agent --base-url "
+        f"{BASE} --plan {tmp_path / 'plan-beam-100k.json'} --out {tmp_path / 'beam-100k'} "
+        f"--spent-before {tmp_path / 'beam-500k' / 'record.json'}"
+    )
+
+
 def test_plan_lists_arms_model_estimate_and_internal_line(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -585,8 +630,9 @@ def test_plan_flag_mismatch_refuses(tmp_path: Path, capsys: pytest.CaptureFixtur
     )
     assert code == 2 and world.log == []
     assert (
-        "plan: --model claude-opus-5-5 differs from the plan (claude-sonnet-5-5); drop it to run "
-        "the plan's value, or write new plans with it (--dry --model claude-opus-5-5)"
+        "plan: --model claude-opus-5-5 differs from the plan (claude-sonnet-5-5); drop it (make: "
+        "leave MODEL unset) to run the plan's value, or write new plans with it (--dry --model "
+        "claude-opus-5-5; make: DRY=1 MODEL=claude-opus-5-5)"
     ) in printed
     assert "plan: --repeats 3 differs from the plan (1); drop the flag, the plan sets it" in printed
     assert "plan: --agent-arms extracted,raw_sessions differs from the plan" in printed
@@ -644,6 +690,14 @@ def test_missing_plan_file_names_dry(tmp_path: Path, capsys: pytest.CaptureFixtu
     assert capsys.readouterr().out.strip() == (
         f"plan: {missing} not found; write it first with --dry --plan-out {missing}, with the "
         "--model, --org and --stage the run should use"
+    )
+    # In the make layout, the line names the dry run that writes every plan there.
+    missing = tmp_path / "fresh" / "plan-lme.json"
+    assert _paid(world, FakeAdapter(world), [], _args(tmp_path, plan=str(missing))) == 2
+    assert capsys.readouterr().out.strip() == (
+        f"plan: {missing} not found; write it first with --dry --plan-out {missing}, with the "
+        "--model, --org and --stage the run should use (make: make bench-raw-vs-extracted "
+        f"DRY=1 OUT={missing.parent}, with the MODEL and ORG the stage should use)"
     )
 
 
@@ -1426,7 +1480,7 @@ def test_rejudge_flip_rate() -> None:
     assert a["judge_flip_rate"] == 0.25
 
 
-def test_blind_export_and_score(tmp_path: Path) -> None:
+def test_blind_export_and_score(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     rows = [
         _row("q1", "extracted", "WRONG"),
         _row("q1", "raw_sessions", "CORRECT"),
@@ -1445,6 +1499,23 @@ def test_blind_export_and_score(tmp_path: Path) -> None:
     assert key["p001"]["item"] == "q1"
     assert {table[1][3], table[1][4]} == {"extracted on q1", "raw_sessions on q1"}
     assert table[1][3] == f"{key['p001']['answer_1']} on q1"
+    judged = {"extracted": "WRONG", "raw_sessions": "CORRECT"}
+    assert key["p001"]["judge_1"] == judged[key["p001"]["answer_1"]]
+    # The person marks both answers right: they agree with the judge on raw_sessions only.
+    grades = tmp_path / "grades.csv"
+    grades.write_text("pair_id,answer_1_correct,answer_2_correct\np001,yes,1\n")
+    pairs, key_path = tmp_path / "blind_pairs.csv", tmp_path / "blind_key.json"
+    assert raw_sessions.main(["blind-score", str(pairs), str(key_path), str(grades)]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "blind-score: extracted: the person and the judge agree on 0 of 1 answers (0%)",
+        "blind-score: raw_sessions: the person and the judge agree on 1 of 1 answers (100%)",
+    ]
+    grades.write_text("pair_id,answer_1_correct,answer_2_correct\np009,yes,no\n")
+    assert raw_sessions.main(["blind-score", str(pairs), str(key_path), str(grades)]) == 2
+    assert capsys.readouterr().out.strip() == (
+        "blind-score: unreadable input (ValueError: pair p009 is not in blind_pairs.csv and "
+        "blind_key.json)"
+    )
 
 
 # ------------------------------------------------------------------ stage check and heartbeat
@@ -1517,6 +1588,352 @@ def test_stage_check_prints_each_failed_condition(tmp_path: Path) -> None:
         "proof_failed",
         "50%",
     ]
+
+
+def test_pilot_record_never_skips_beam(tmp_path: Path) -> None:
+    record = _record_for_check(tmp_path, stage="pilot")
+    sha = record["stage_health"]["plan_sha256"][:8]
+    # A failing pilot gate is a smoke reading on 30 items: it never decides BEAM.
+    assert stage_check(record, tmp_path) == (
+        0,
+        [f"stage-check: healthy (stage pilot, plan {sha})"],
+    )
+
+
+def _stage_record(path: Path, data: dict[str, Any]) -> Path:
+    """`data` written as a stage record, with the fields the commands read."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    full = {
+        "schema": raw_sessions.SCHEMA,
+        "harness": "longmemeval",
+        "stage_health": {},
+        "failure_limit": DEFAULT_FAILURE_LIMIT,
+        **data,
+    }
+    path.write_text(json.dumps(full))
+    return path
+
+
+def test_stage_check_missing_record_names_previous_stage(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = tmp_path / "run"
+
+    def check(path: Path) -> tuple[int, str]:
+        code = raw_sessions.main(["stage-check", str(path)])
+        return code, capsys.readouterr().out.strip()
+
+    pilot = out / "pilot" / "record.json"
+    assert check(pilot) == (
+        2,
+        f"stage-check: {pilot} not found; the pilot stage has not run in this OUT: "
+        f"make bench-raw-vs-extracted STAGE=pilot OUT={out}",
+    )
+    beam = out / "beam-500k" / "record.json"
+    beam.parent.mkdir(parents=True)
+    (beam.parent / "run.json").write_text("{}")
+    assert check(beam) == (
+        2,
+        f"stage-check: {beam} not found; {beam.parent} holds an interrupted beam run; finish "
+        f"it first: make bench-raw-vs-extracted STAGE=beam RESUME=1 OUT={out}",
+    )
+    elsewhere = tmp_path / "mine" / "record.json"
+    assert check(elsewhere) == (
+        2,
+        f"stage-check: {elsewhere} not found; pass the record.json a finished stage wrote",
+    )
+    broken = out / "lme" / "record.json"
+    broken.parent.mkdir()
+    broken.write_text("{not json")
+    code, line = check(broken)
+    assert code == 2 and line.startswith(
+        f"stage-check: {broken} is not a stage record (JSONDecodeError: "
+    )
+    broken.write_text(json.dumps({"schema": raw_sessions.SCHEMA, "title": "LongMemEval-S"}))
+    assert check(broken)[1] == (
+        f"stage-check: {broken} is not a stage record (ValueError: no harness, plan, analysis, "
+        "stage_health, failure_limit)"
+    )
+    # A readable record prints stage_check's own line and exits with its code.
+    record = _record_for_check(broken.parent, gate_verdict="fail")
+    _stage_record(broken, record)
+    code, line = check(broken)
+    assert code == 4 and line.startswith("stage-check: healthy; BEAM skipped")
+
+
+# ------------------------------------------------------------------ decision rows
+
+
+def _lme_evidence(tmp_path: Path, **beam: Any) -> raw_sessions.Evidence:
+    """The golden lme record, with the per-namespace build figures cheaper reads."""
+    data = _golden_record("lme")
+    data["harness"] = "longmemeval"
+    arms = data["analysis"]["arms"]
+    arms["extracted"].update(build_tok_ns=2480.0, build_usd_ns=0.02)
+    arms["raw_sessions"].update(build_tok_ns=410.0, build_usd_ns=0.001, loop_tok=15000.0)
+    data["analysis"]["shipped_minus_both"] = _gate(-1.0, -4.1, 2.1, "unresolved")
+    lme = raw_sessions.StageRecord(tmp_path / "lme" / "record.json", data)
+    return raw_sessions.Evidence(lme, **beam)
+
+
+def _beam_record(
+    folder: Path, scale: str, chat_deltas: list[float], verdict: str = ""
+) -> raw_sessions.StageRecord:
+    """A BEAM run's folder: three questions per chat, raw_sessions scoring the chat's delta
+    above extracted (plus a small per-question spread), and the gate its rows give."""
+    chats = [f"{scale}-{n}" for n in range(len(chat_deltas))]
+    questions = {c: [f"{c}-q{k}" for k in range(3)] for c in chats}
+    rows = []
+    for chat, delta in zip(chats, chat_deltas, strict=True):
+        for k, q in enumerate(questions[chat]):
+            for arm, score in (("extracted", 0.5), ("raw_sessions", 0.5 + delta + 0.01 * k)):
+                rows.append(
+                    {"arm": arm, "question": q, "item": chat, "repeat": 0, "score": score}
+                    | {"qtype": "knowledge_update", "label": None}
+                )
+    items = [{"item": c, "broken": ""} for c in chats]
+    margin = -5.0 if scale == "500K" else None
+    plan = {
+        "stage": "beam",
+        "scale": scale,
+        "items": chats,
+        "questions": questions,
+        "gate": {"kind": "score", "margin_pp": margin, "repeats": 1},
+    }
+    folder.mkdir(parents=True)
+    raw_sessions.append_jsonl(folder / "rows.jsonl", rows)
+    raw_sessions.append_jsonl(folder / "items.jsonl", items)
+    item_of, broken = raw_sessions.broken_questions(plan, items)
+    gate = paired_score_gate(
+        raw_sessions.outcomes(rows, "extracted", "score"),
+        raw_sessions.outcomes(rows, "raw_sessions", "score"),
+        expected=list(item_of),
+        clusters=item_of,
+        min_delta_pp=margin or 0.0,
+    ).as_dict()
+    if verdict:
+        gate["verdict"] = verdict
+    data = {"harness": "beam", "title": f"BEAM {scale}", "plan": plan, "analysis": {"gate": gate}}
+    data["failure_limit"] = DEFAULT_FAILURE_LIMIT
+    return raw_sessions.StageRecord(_stage_record(folder / "record.json", data), data)
+
+
+def test_decide_prints_matching_rows(tmp_path: Path) -> None:
+    beam = _beam_record(tmp_path / "beam-500k", "500K", [0.01, -0.02, 0.0, 0.01], "pass")
+    lines = raw_sessions.decide(_lme_evidence(tmp_path, beam_500k=beam))
+    _, lb, ub = raw_sessions.interval(beam.analysis["gate"])
+    row = raw_sessions.DECISION_RULES[0]
+    assert lines[:5] == [
+        f"decision row: Raw is as good and cheaper ({raw_sessions.METHODOLOGY})",
+        "  condition: LongMemEval-S [lb −1.2, ub +4.4] vs −3.0 pp: pass | BEAM 500K "
+        f"[lb {raw_sessions.pp(lb)}, ub {raw_sessions.pp(ub)}] vs −5.0 pp: pass | raw cheaper "
+        "at Q ≤ 10 (tokens 15,410 vs 20,950, modelled $0.062 vs $0.081 at Q=1; tokens 15,041 "
+        "vs 18,718, modelled $0.061 vs $0.063 at Q=10) | shipped − both lb −4.1 ≥ −5.0 pp",
+        f"  what changes: {row.changes}",
+        "  evidence by kind (extracted): fact 61%, chunk_or_summary_only 27%, none 12%",
+        f"  surface measured: Claude Code {claude_code()['claude_code_version']}; Codex not "
+        "measured",
+    ]
+    assert lines[5] == "not decidable: Gap widens with scale (needs --beam-100k <record>)"
+    assert "not matched: Both clearly best (both − raw_sessions lb −1.4 ≤ 0)" in lines
+    assert (
+        "not decidable: Listing wins (needs --op-planning <result> --op-planning-listed <result>)"
+    ) not in lines  # the listing interval already fails, so the row is decided
+    assert "not matched: Listing wins (shipped_listed − shipped lb −3.0 ≤ A/A band ±3.1)" in lines
+    # Without the BEAM record the row cannot be decided, and the line names the flag.
+    lines = raw_sessions.decide(_lme_evidence(tmp_path))
+    assert "not decidable: Raw is as good and cheaper (needs --beam-500k <record>)" in lines
+
+
+def test_decide_cheaper_reads_tokens(tmp_path: Path) -> None:
+    beam = _beam_record(tmp_path / "beam-500k", "500K", [0.01, -0.02, 0.0, 0.01], "pass")
+    evidence = _lme_evidence(tmp_path, beam_500k=beam)
+    # Cheaper in modelled dollars at every Q, but not in tokens at Q=10: not cheaper.
+    evidence.lme.analysis["arms"]["raw_sessions"]["loop_tok"] = 19000.0
+    lines = raw_sessions.decide(evidence)
+    assert (
+        "not matched: Raw is as good and cheaper (raw not cheaper at Q ≤ 10 (tokens 19,410 vs "
+        "20,950, modelled $0.062 vs $0.081 at Q=1; tokens 19,041 vs 18,718, modelled $0.061 vs "
+        "$0.063 at Q=10))"
+    ) in lines
+    assert lines[0] == (
+        f"decision row: Raw is as good but dearer or slower ({raw_sessions.METHODOLOGY})"
+    )
+    assert "surface measured" not in lines[3]  # this row moves no default
+
+
+def test_decide_raw_clearly_worse_names_routing_candidates(tmp_path: Path) -> None:
+    data = _golden_record("lme")
+    data["analysis"]["gate"] = _gate(-9.0, -12.0, -6.0, "fail")
+    ids = [f"q{n}" for n in range(8)]
+    rows = []
+    for n, q in enumerate(ids):
+        wins = n < 4  # raw_sessions answers the assistant questions the extracted arm misses
+        qtype = "single-session-assistant" if wins else "knowledge-update"
+        rows += [
+            _row(q, "extracted", "WRONG" if wins else "CORRECT", qtype=qtype),
+            _row(q, "raw_sessions", "CORRECT" if wins else "WRONG", qtype=qtype),
+        ]
+    data["plan"].update(items=ids, questions={q: [q] for q in ids})
+    folder = tmp_path / "lme"
+    folder.mkdir()
+    raw_sessions.append_jsonl(folder / "rows.jsonl", rows)
+    raw_sessions.append_jsonl(folder / "items.jsonl", [{"item": q, "broken": ""} for q in ids])
+    data["failure_limit"] = DEFAULT_FAILURE_LIMIT
+    lme = raw_sessions.StageRecord(folder / "record.json", data)
+    lines = raw_sessions.decide(raw_sessions.Evidence(lme))
+    assert lines[:2] == [
+        f"decision row: Raw clearly worse ({raw_sessions.METHODOLOGY})",
+        "  condition: LongMemEval-S [lb −12.0, ub −6.0] vs −3.0 pp: fail | per-type routing "
+        "candidates (raw − extracted lb > 0): single-session-assistant (lb +100.0 pp)",
+    ]
+    assert "  evidence by kind" not in "\n".join(lines)  # that line follows row 1 only
+
+
+def test_decide_scale_gap_reads_both_beam_records(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    big = _beam_record(tmp_path / "beam-500k", "500K", [-0.1, -0.12, -0.08, -0.11, -0.09])
+    small = _beam_record(tmp_path / "beam-100k", "100K", [0.05, 0.04, 0.06, 0.05])
+    drawn: list[tuple[set[str], set[str]]] = []
+    original = raw_sessions.two_sample_cluster_bootstrap
+
+    def spy(d_a: Any, c_a: Any, d_b: Any, c_b: Any, **kw: Any) -> Any:
+        drawn.append((set(c_a), set(c_b)))
+        return original(d_a, c_a, d_b, c_b, **kw)
+
+    monkeypatch.setattr(raw_sessions, "two_sample_cluster_bootstrap", spy)
+    g = raw_sessions.scale_gap(big, small)
+    # Each scale's Δ is its own gate's; chats are drawn within each scale, never pooled.
+    assert g.delta_500k == pytest.approx(big.analysis["gate"]["delta_pp"])
+    assert g.delta_100k == pytest.approx(small.analysis["gate"]["delta_pp"])
+    assert g.gap == pytest.approx(g.delta_500k - g.delta_100k)
+    assert drawn == [(set(big.data["plan"]["items"]), set(small.data["plan"]["items"]))]
+    assert (g.chats_500k, g.chats_100k) == (5, 4) and g.ub < 0 and g.t_ub < 0
+    lines = raw_sessions.decide(_lme_evidence(tmp_path, beam_500k=big, beam_100k=small))
+    at = lines.index(f"decision row: Gap widens with scale ({raw_sessions.METHODOLOGY})")
+    assert lines[at + 1] == (
+        f"  condition: Δ(500K) {raw_sessions.pp(g.delta_500k)} pp − Δ(100K) "
+        f"{raw_sessions.pp(g.delta_100k)} pp = {raw_sessions.pp(g.gap)} pp [lb "
+        f"{raw_sessions.pp(g.lb)}, ub {raw_sessions.pp(g.ub)}] (chats resampled within each "
+        f"scale, B=10,000) | Welch t({g.df}) [{raw_sessions.pp(g.t_lb)}, "
+        f"{raw_sessions.pp(g.t_ub)}] (5 and 4 chats)"
+    )
+    # The same small effect at both scales: the gap's interval holds 0, so no match.
+    level = _beam_record(tmp_path / "beam-100k.1", "100K", [-0.1, -0.12, -0.08, -0.11])
+    lines = raw_sessions.decide(_lme_evidence(tmp_path, beam_500k=big, beam_100k=level))
+    assert any(
+        line.startswith("not matched: Gap widens with scale (Δ(500K) − Δ(100K) = ")
+        for line in lines
+    )
+    # A withheld gate names its reason instead.
+    level.analysis["gate"].update(verdict="withheld", reason="spend_cap")
+    lines = raw_sessions.decide(_lme_evidence(tmp_path, beam_500k=big, beam_100k=level))
+    assert (
+        "not decidable: Gap widens with scale (the BEAM 100K record's gate was withheld: spend_cap)"
+    ) in lines
+
+
+def test_decide_refuses_record_of_wrong_slot(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    pilot = _stage_record(tmp_path / "pilot" / "record.json", _golden_record("pilot"))
+    lme = _stage_record(tmp_path / "lme" / "record.json", _lme_evidence(tmp_path).lme.data)
+    small = _beam_record(tmp_path / "beam-100k", "100K", [0.05, 0.04]).path
+    missing = tmp_path / "nope.json"
+    code = raw_sessions.main(
+        ["decide", str(pilot), "--beam-500k", str(small), "--beam-100k", str(missing)]
+    )
+    lines = capsys.readouterr().out.splitlines()
+    assert code == 2
+    assert lines[:2] == [
+        f"decide: {pilot} is a LongMemEval-S pilot record; LME_RECORD takes the lme stage's record",
+        f"decide: {small} is a BEAM 100K record; pass it as --beam-100k",
+    ]
+    assert lines[2].startswith(f"decide: {missing} is not a stage record (FileNotFoundError: ")
+    assert raw_sessions.main(["decide", str(lme), "--beam-500k", str(lme)]) == 2
+    assert capsys.readouterr().out.strip() == (
+        f"decide: {lme} is a LongMemEval-S lme record; --beam-500k takes the BEAM 500K run's record"
+    )
+    plain = tmp_path / "plain.json"
+    plain.write_text(json.dumps({"profile": "plugin", "with_tools": [], "scored": []}))
+    assert raw_sessions.main(["decide", str(lme), "--op-planning-listed", str(plain)]) == 2
+    assert capsys.readouterr().out.strip() == (
+        "decide: --op-planning and --op-planning-listed go together"
+    )
+    assert (
+        raw_sessions.main(
+            ["decide", str(lme), "--op-planning", str(plain), "--op-planning-listed", str(plain)]
+        )
+        == 2
+    )
+    assert capsys.readouterr().out.strip() == (
+        f"decide: {plain} is not a result of op_planning.py plan --profile plugin --with-tool "
+        "conversation.search; --op-planning-listed takes that run's --out file"
+    )
+    assert raw_sessions.main(["decide", str(lme)]) == 0
+    assert "not decidable: Gap widens with scale" in capsys.readouterr().out
+
+
+def test_decide_listing_reads_op_planning_on_existing_tasks(tmp_path: Path) -> None:
+    evidence = _lme_evidence(tmp_path)
+    evidence.lme.analysis["listing"]["gate"] = _gate(6.0, 4.0, 8.0)
+
+    def result(existing: float, history: float, listed: bool) -> dict[str, Any]:
+        rows = [{"id": f"t{n}", "tool_acc": existing} for n in range(3)]
+        rows += [{"id": "history-why-01", "tool_acc": history}]
+        return {"scored": rows, "with_tools": ["conversation.search"] if listed else []}
+
+    found = dataclasses.replace(
+        evidence, op_planning=(result(0.9, 0.5, False), result(0.9, 1.0, True))
+    )
+    lines = raw_sessions.decide(found)
+    at = lines.index(f"decision row: Listing wins ({raw_sessions.METHODOLOGY})")
+    assert lines[at + 1] == (
+        "  condition: shipped_listed − shipped lb +4.0 > A/A band ±3.1 | op-planning tool "
+        "accuracy on 3 existing tasks 0.900 → 0.900 (history tasks 0.500 → 1.000)"
+    )
+    # A loss on the existing tasks is a regression the listing causes: no match.
+    lost = dataclasses.replace(
+        evidence, op_planning=(result(0.9, 0.5, False), result(0.8, 1.0, True))
+    )
+    assert (
+        "not matched: Listing wins (op-planning tool accuracy on 3 existing tasks 0.900 → 0.800 "
+        "(history tasks 0.500 → 1.000))"
+    ) in raw_sessions.decide(lost)
+
+
+def _methodology_tables() -> list[list[list[str]]]:
+    """The tables under methodology.md's decision rows heading, each as its body rows."""
+    text = (raw_sessions.REPO_ROOT / "docs" / "benchmarks" / "methodology.md").read_text()
+    section = text.split("## Raw sessions vs extracted memory: decision rows", 1)[1]
+    section = section.split("\n## ", 1)[0]
+    tables: list[list[list[str]]] = []
+    previous = ""
+    for line in section.splitlines():
+        if line.startswith("|") and not previous.startswith("|"):
+            tables.append([])  # a header row starts a table
+        elif line.startswith("|") and not set(line) <= set("|- "):
+            tables[-1].append([cell.strip() for cell in line.strip("|").split(" | ")])
+        previous = line
+    return tables
+
+
+def test_decision_rows_match_methodology() -> None:
+    from examples.software_factory.harbor import corrections_report
+
+    qa, corrections = _methodology_tables()
+    assert qa == [[r.name, r.condition, r.changes] for r in raw_sessions.DECISION_RULES]
+    assert [(name, changes) for name, _, changes in corrections] == [
+        (name, changes) for name, (changes, _) in corrections_report.DECISION_ROWS.items()
+    ]
+    assert corrections_report.METHODOLOGY == raw_sessions.METHODOLOGY
+
+
+def test_plan_pins_decision_rules(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    plan_path = _plan(tmp_path, FakeAdapter(FakeWorld()), [make_item("q1"), make_item("q2")])
+    plan = json.loads(plan_path.read_text())
+    assert plan["decision_rules_sha256"] == raw_sessions.decision_rules_sha256()
 
 
 def test_heartbeat_reports_ingest_progress() -> None:
@@ -1756,7 +2173,8 @@ def test_resume_without_plan_copy_refuses_with_line(
     assert _paid(world, FakeAdapter(world), [], _resume_args(tmp_path)) == 2
     assert capsys.readouterr().out.strip() == (
         f"resume: {out}/plan.json not found; resume the folder a paid run wrote (it holds "
-        "run.json and spend.jsonl); if the stage never started, run it without --resume"
+        "run.json and spend.jsonl); if the stage never started, run it without --resume "
+        "(make: without RESUME=1)"
     )
 
 
@@ -1769,8 +2187,9 @@ def test_fresh_run_refuses_out_with_a_run(
     assert _paid(world, adapter, items, _args(tmp_path, plan=str(plan_path))) == 2
     out = tmp_path / "out"
     assert capsys.readouterr().out.strip() == (
-        f"out: {out} holds an interrupted run; continue it with --resume {out}, which also "
-        "erases the namespaces it left"
+        f"out: {out} holds an interrupted run; continue it with --resume {out} (make: RESUME=1), "
+        'which also erases the namespaces it left; to drop it instead, see "Running a stage '
+        'again" in docs/benchmarks/running.md'
     )
 
 
@@ -1791,8 +2210,30 @@ def test_finished_stage_refusal_names_move_aside(
     assert _paid(world, adapter, items, _resume_args(tmp_path)) == 2
     assert (
         f"resume: {out} already holds record.json; the run finished, so there is nothing to "
-        f"resume; to run the stage again, move it aside (mv {out} {out}.2)"
+        f"resume; to run the stage again, move it aside (mv {out} {out}.2) and start it without "
+        "--resume (make: without RESUME=1)"
     ) in capsys.readouterr().out
+
+
+def test_finished_beam_500k_refusal_moves_both_folders(tmp_path: Path) -> None:
+    big, small = tmp_path / "beam-500k", tmp_path / "beam-100k"
+    for folder in (big, small):
+        folder.mkdir()
+        (folder / "run.json").write_text("{}")
+        (folder / "record.json").write_text("{}")
+    Path(f"{small}.1").mkdir()  # one suffix free for both paths
+    plan = {"stage": "beam", "scale": "500K"}
+    kept = "the plans and the other stages' folders stay where they are"
+    assert raw_sessions.out_refusal(big, plan) == (
+        f"out: {big} holds a finished stage (record.json); to run the BEAM stage again, move "
+        f"both BEAM folders aside (mv {big} {big}.2; mv {small} {small}.2); {kept}"
+    )
+    # With no finished 100K run, moving beam-500k alone runs the stage again.
+    (small / "record.json").unlink()
+    assert raw_sessions.out_refusal(big, plan) == (
+        f"out: {big} holds a finished stage (record.json); to run this stage again, move it "
+        f"aside (mv {big} {big}.1); {kept}"
+    )
 
 
 # ------------------------------------------------------------------ operator text
@@ -2001,7 +2442,8 @@ def _golden_record(stage: str) -> dict[str, Any]:
             "s_per_extraction": 12.1,
         },
         "cache_check": 1.0,
-        "out": "/tmp/loom_raw_vs_extracted/pilot",
+        "out": f"/tmp/loom_raw_vs_extracted/{stage}",
+        "spent_before": [],
         "transcripts": 10,
     }
 
