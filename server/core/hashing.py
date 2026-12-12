@@ -120,7 +120,7 @@ def _spell_as_written(value: Any, text: str, encoded: str) -> Any:
     # The column renders as a string what no number type of it holds, so a string is
     # compared by its path alone.
     same = len(ours) == len(theirs) and all(
-        path in theirs and (isinstance(part, str) or part == theirs[path])
+        path in theirs and (isinstance(part, str) or _same_number(part, theirs[path]))
         for path, _, _, part in ours
     )
     if not same and not _repeats_a_key(encoded):
@@ -130,6 +130,20 @@ def _spell_as_written(value: Any, text: str, encoded: str) -> Any:
         if isinstance(part, str) and isinstance(spelled, str):
             holder[place] = spelled
     return value
+
+
+def _same_number(ours: Any, theirs: Any) -> bool:
+    """Whether `ours`, a number or boolean of the column, is `theirs`, the leaf of the text
+    at its path. The column holds a float, and an integer beside a float in an array, as
+    a double, and renders a whole one from 2**53 up as an integer of its shortest digits,
+    so two numbers that differ are compared as doubles."""
+    if ours == theirs:
+        return True
+    try:
+        return isinstance(theirs, (int, float)) and float(ours) == float(theirs)
+    except OverflowError:
+        # An integer no double holds, which only a column not parsed from the text has.
+        return False
 
 
 def _no_repeated_key(members: list[tuple[str, Any]]) -> dict[str, Any]:

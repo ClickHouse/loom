@@ -58,12 +58,14 @@ ROWS: dict[str, tuple[str, str]] = {
     "another object in the column": ('{"a": "x", "n": 2}', '{"b": "y", "n": 1}'),
     "another number in the column": ('{"n": 2}', '{"n": 1}'),
     # What the column renders otherwise beside a date: an integer past 64 bits and a
-    # boolean beside a string as strings, and a boolean beside a number as a number.
+    # boolean beside a string as strings, a boolean beside a number as a number, a float
+    # from 2**53 up as an integer of its shortest digits, and an integer beside a float in
+    # an array as a double.
     "renderings": (
         '{"big": 12345678901234567890123, "flags": [true, "x"], "bits": [true, 2], '
-        '"day": "2024-1-1"}',
+        '"wide": 1.8446744073709552e+19, "mixed": [9007199254740993, 0.5], "day": "2024-1-1"}',
         '{"big": 12345678901234567890123, "flags": [true, "x"], "bits": [true, 2], '
-        '"day": "2024-1-1"}',
+        '"wide": 1.8446744073709552e+19, "mixed": [9007199254740993, 0.5], "day": "2024-1-1"}',
     ),
 }
 

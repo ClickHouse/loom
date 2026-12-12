@@ -3,10 +3,10 @@
 A row read from `loom.memory` carries its stored text beside its JSON column. The column of
 a row stored with date inference on renders a string that reads as a date in another
 spelling, and a read serves the string as the text holds it. Every other difference
-between the text and the column (a null member, an empty object, a whole float, the
-writer's spacing) is served as the column renders it, so the hash of a version written
-without a new value is the hash its head serves. A column that is not the object of its
-text, as a restore can store one, reads as the text's object.
+between the text and the column (a null member, an empty object, a whole float, a float
+past 2**53, the writer's spacing) is served as the column renders it, so the hash of a
+version written without a new value is the hash its head serves. A column that is not the
+object of its text, as a restore can store one, reads as the text's object.
 
 A refusal record and a refusal check read both the served value and the column's object:
 a build that reads the column alone records and checks by the column.
@@ -53,6 +53,11 @@ SHAPES: dict[str, tuple[str, str, str]] = {
     "a whole float": ('{"score": 1.0}', '{"score":1}', '{"score":1}'),
     "a null member": ('{"note": null, "a": 1}', '{"a":1}', '{"a":1}'),
     "an empty object": ('{"meta": {}, "a": 1}', '{"a":1}', '{"a":1}'),
+    "a float past 2**53": (
+        '{"n": 1.8446744073709552e+19}',
+        '{"n":18446744073709552000}',
+        '{"n":18446744073709552000}',
+    ),
 }
 
 
@@ -102,9 +107,9 @@ def test_an_object_is_read_with_its_strings_as_the_stored_text_spells_them() -> 
 def test_a_version_written_without_a_new_value_serves_the_hash_its_head_serves(shape: str) -> None:
     """Fails when a carried version reads another value than its head serves: the column
     alone differs for a date stored with inference on, and the text alone differs for a
-    whole float, a null member and an empty object, which a read serves as the JSON type
-    renders them. A commit check would then judge a pin, a lock or a new expiry as new
-    content."""
+    whole float, a null member, an empty object and a float past 2**53, which a read
+    serves as the JSON type renders them. A commit check would then judge a pin, a lock
+    or a new expiry as new content."""
     head = _head(*SHAPES[shape])
     carried = build_memory_version_row(head, pinned=1)
     assert (carried["value"], carried["value_json"]) == (SHAPES[shape][0], SHAPES[shape][2])
@@ -156,8 +161,15 @@ def test_a_string_is_found_by_its_path_and_a_text_that_is_no_object_changes_noth
         ('{"a": "x", "n": 2}', '{"b":"y","n":1}'),
         ('{"n": 2}', '{"n":1}'),
         ('{"policy": "p", "limit": 9000, "note": "x"}', '{"limit":30,"policy":"p"}'),
+        # No double holds the column's number, so it is compared as the integer it is.
+        ('{"n": 2}', '{"n":1' + "0" * 400 + "}"),
     ],
-    ids=["another member", "another number", "a member the column lacks"],
+    ids=[
+        "another member",
+        "another number",
+        "a member the column lacks",
+        "an integer past the float range",
+    ],
 )
 def test_a_column_that_holds_another_object_reads_as_the_text(text: str, column: str) -> None:
     """Fails when a row whose column is not the object of its text reads as the column. A
@@ -185,8 +197,26 @@ def test_a_column_that_holds_another_object_reads_as_the_text(text: str, column:
         # The column renders the key twice and a parse keeps the last, as the parse of
         # what a read serves does.
         ('{"a": 1, "a.b": "2024-1-1"}', '{"a":1,"a":{"b":"2024-01-01"}}', {"a": {"b": "2024-1-1"}}),
+        # The column holds a float as a double and renders one from 2**53 up as an integer
+        # of its shortest digits, and an integer beside a float in an array as a double.
+        (
+            '{"n": 1.8446744073709552e+19}',
+            '{"n":18446744073709552000}',
+            {"n": 18446744073709552000},
+        ),
+        (
+            '{"mixed": [9007199254740993, 0.5]}',
+            '{"mixed":[9007199254740992,0.5]}',
+            {"mixed": [9007199254740992, 0.5]},
+        ),
     ],
-    ids=["an integer past 64 bits", "a boolean in an array", "a key that starts a dotted key"],
+    ids=[
+        "an integer past 64 bits",
+        "a boolean in an array",
+        "a key that starts a dotted key",
+        "a float past 2**53",
+        "an integer past 2**53 beside a float",
+    ],
 )
 def test_what_the_column_renders_otherwise_is_still_the_object_of_its_text(
     text: str, column: str, served: Any
@@ -227,6 +257,8 @@ async def test_every_refusal_read_inspects_both_readings(monkeypatch: pytest.Mon
     row = {**_SCOPE, **STORED}
     other = {**_SCOPE, "value": '{"day": "2024-3-3"}', "value_json": '{"day":"2024-03-03"}'}
     assert await refusals.refused_rows(store, [other, row]) == [1]
+    # A record this build takes holds both digests, so both readings of the row match.
+    assert await refusals.refused_rows(_Policy(RENDERED, WRITTEN), [other, row]) == [1]
     assert await refusals._shared_values_refused(store, None, [row])
     assert not await refusals._shared_values_refused(store, None, [other])
 
