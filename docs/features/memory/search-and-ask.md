@@ -49,6 +49,7 @@ narrow to one author.
 | `score_components`                              | The main ranking terms (`explain=true` for more; `foreign=1.0` marks a hit from another namespace).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `namespace`                                     | The source namespace on a cross-namespace search.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `fact_scope`, `fact_branch`, `fact_scope_label` | Where a memory kept for one session, branch or person applies, its branch, and the label a line prints ([scoped memories](#memories-kept-for-one-session-branch-or-person)); absent on a row that applies everywhere.                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `fact_scope_ended`                              | A session memory whose session idled, or a branch memory written before its branch merged ([scoped memories](#memories-kept-for-one-session-branch-or-person)); absent otherwise.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 
 The response adds `abstain`, `abstain_code`, `retrieval_risk`, `candidates_total`,
 `namespaces_searched`, `pending_extraction`, `degraded` and `next`.
@@ -293,6 +294,20 @@ person it applies to (`(applies to one person)` when a teammate revised it last,
 search could not read the writer). An undecided memory's line names both,
 `(undecided, this session only)`. `memory.list` takes `applies` (`session`, `branch` or
 `person`) to list one scope's memories.
+
+A session memory ends once its session lineage has had no run open for
+`LOOM_MEMORY_SESSION_SCOPE_IDLE_SECONDS` (a day by default); a run opened again in the
+lineage reopens it. A branch memory ends when a pull request from its branch merges after
+it was written, as the code namespace's pull request history records it; a pull request
+from a fork ends nothing. An ended memory
+keeps its content and history. The automatic surfaces stop serving a branch memory on
+its branch once the branch merged. `memory.search`, `memory.list` and `loom_search`
+with `include_scoped` mark it with `fact_scope_ended`, and a search hit reads `(session
+ended)` or `(branch feat/x merged)`; another session's memory that has not ended reads
+`(applies to: session of 12 Dec, "fix flaky test")`, with the goal of that session's
+newest run when the run is on the record and the caller may read that user's rows.
+`memory.list` takes `applies: "ended"` to list the ended ones, and the coding plugins
+say once a week at session start how many of your session-only notes ended.
 
 The automatic surfaces (the startup primer and `context.pack`, `memory.for_file`, the
 memory stack, the procedures a pack or the stack matches, and `loom_search`) serve a

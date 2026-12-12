@@ -40,9 +40,10 @@ from server.memory.api.models_search import (
     MemoryAggregateOutput,
     _AggregateRow,
 )
+from server.memory.app import scope_ended
 from server.memory.app.get_output import duplicate_of_shown, reads_usage_totals, row_output
 from server.memory.app.provenance import writer_actor
-from server.memory.app.serve_line import person_label
+from server.memory.app.serve_line import current_serve_line, person_label
 from server.memory.app.served_superseded import ServedFlags, shown_successors
 from server.memory.domain import memory_stage
 from server.memory.domain import trust as _trust
@@ -223,11 +224,15 @@ _STATUS_FLAGS: tuple[
 class MemoryIdFilter(TypedDict):
     """The id filters of a list, as the store's list and count reads take them: the ref
     states an `instruction_state` matches (None = no such filter), the id prefix a
-    `marker` names ('' = none) and the scope `applies` asks for ('' = any)."""
+    `marker` names ('' = none), the scope `applies` asks for ('' = any) and, for
+    `applies="ended"`, the session lineages that ended and the merged branches as (repo
+    tag, branch tag, merged at)."""
 
     ref_states: list[str] | None
     id_prefix: str
     applies: str
+    ended_lineages: list[str]
+    merged: list[tuple[str, str, datetime]]
 
 
 # The ref states each `instruction_state` lists: a line a reviewer kept is still in the file.
@@ -241,8 +246,9 @@ async def _memory_id_filter(input: MemoryListInput) -> MemoryIdFilter | None:
     """The id filters `instruction_state`, `marker` and `applies` ask for, or None when no
     memory is in the asked state, so the list reads nothing in loom.memory. The state is
     gated by the per-replica cache the entries' refs read behind, so the two agree, and an
-    org that never synced pays no refs read. The marker and the scope need no read: a marker
-    in an open rules PR has no ref yet, so the list matches it against loom.memory itself."""
+    org that never synced pays no refs read. The marker and a scope need no read: a marker
+    in an open rules PR has no ref yet, so the list matches it against loom.memory itself.
+    `applies="ended"` reads which sessions and branches of the namespace ended first."""
     from server.memory.app import instruction_hide
     from server.memory.store import instructions as refs_store
 
@@ -255,7 +261,19 @@ async def _memory_id_filter(input: MemoryListInput) -> MemoryIdFilter | None:
         ):
             return None
     id_prefix = uuid_prefix(parse_marker(input.marker)[0]) if input.marker else ""
-    return {"ref_states": ref_states, "id_prefix": id_prefix, "applies": input.applies}
+    ended_lineages: list[str] = []
+    merged: list[tuple[str, str, datetime]] = []
+    if input.applies == "ended":
+        ended_lineages, merged = await scope_ended.ended_filter(input.org, input.namespace)
+        if not (ended_lineages or merged):
+            return None
+    return {
+        "ref_states": ref_states,
+        "id_prefix": id_prefix,
+        "applies": input.applies,
+        "ended_lineages": ended_lineages,
+        "merged": merged,
+    }
 
 
 async def _instruction_refs(
@@ -350,7 +368,8 @@ async def _handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
         ids = await _memory_id_filter(input)
         if ids is None:
             return _project_entries(MemoryListOutput(entries=[], truncated=False), keep)
-        return _project_entries(await _list_by_score(input, tag_filter, _served, ids), keep)
+        scored = await _list_by_score(input, tag_filter, _served, ids)
+        return _project_entries(await _ended_marked(input, scored), keep)
 
     # The namespace's newest version is the change watermark. A poller that sends the one it
     # has learns "nothing moved" from this one small read instead of the page, the total and the
@@ -421,58 +440,64 @@ async def _handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
         input, identity, tag_filter, _served, scope, namespace_version, ids
     )
     preview_chars = _preview_chars(input)
-    return _project_entries(
-        MemoryListOutput(
-            total=total,
-            today=today,
-            namespace_version=namespace_version,
-            **await _hidden_under_prefix(input, identity, tag_filter, _served, total, ids),
-            entries=[
-                _MemoryListEntry(
-                    memory_key=r.memory_key,
-                    memory_type=r.memory_type,
-                    confidence=r.confidence,
-                    version=r.version,
-                    created_at=r.created_at,
-                    updated_at=r.updated_at or r.created_at,
-                    expires_at=r.expires_at,
-                    valid_at=r.valid_at,
-                    tombstoned_at=r.tombstoned_at,
-                    status=r.status or "active",
-                    pinned=r.pinned,
-                    verified_by=r.verified_by,
-                    verification=_trust.verification_state(
-                        r.verified_by,
-                        r.verified_sha256,
-                        _trust.row_content_sha256(r),
-                    ),
-                    evidence_count=r.evidence_count,
-                    recall_count=r.recall_count,
-                    last_recalled_at=r.last_recalled_at,
-                    sensitivity=r.sensitivity,
-                    tags=list(r.tags or []),
-                    # A row labelled high after the extractor ran keeps entities mined from
-                    # its value.
-                    entities=[] if r.sensitivity == "high" else public_entities(r.entities),
-                    agent=r.agent or "",
-                    user_id=r.user_id or "",
-                    session_id=r.session_id or "",
-                    source_trace=r.source_trace,
-                    value=pv,
-                    value_truncated=pcut,
-                    # A short secret's hash can be guessed; a high row's comes with the value.
-                    content_sha256="" if r.sensitivity == "high" else _trust.row_content_sha256(r),
-                    char_limit=r.char_limit,
-                    instruction_refs=refs.get(str(r.memory_id), []),
-                    fact_scope_label=person_label(input.org, r.tags, r.actor),
-                )
-                for r, (pv, pcut) in ((r, _preview_for_list(r, preview_chars)) for r in rows)
-            ],
-            truncated=truncated,
-            rows_read=rows_read,
-        ),
-        keep,
+    out = MemoryListOutput(
+        total=total,
+        today=today,
+        namespace_version=namespace_version,
+        **await _hidden_under_prefix(input, identity, tag_filter, _served, total, ids),
+        entries=[
+            _MemoryListEntry(
+                memory_key=r.memory_key,
+                memory_type=r.memory_type,
+                confidence=r.confidence,
+                version=r.version,
+                created_at=r.created_at,
+                updated_at=r.updated_at or r.created_at,
+                expires_at=r.expires_at,
+                valid_at=r.valid_at,
+                tombstoned_at=r.tombstoned_at,
+                status=r.status or "active",
+                pinned=r.pinned,
+                verified_by=r.verified_by,
+                verification=_trust.verification_state(
+                    r.verified_by,
+                    r.verified_sha256,
+                    _trust.row_content_sha256(r),
+                ),
+                evidence_count=r.evidence_count,
+                recall_count=r.recall_count,
+                last_recalled_at=r.last_recalled_at,
+                sensitivity=r.sensitivity,
+                tags=list(r.tags or []),
+                # A row labelled high after the extractor ran keeps entities mined from
+                # its value.
+                entities=[] if r.sensitivity == "high" else public_entities(r.entities),
+                agent=r.agent or "",
+                user_id=r.user_id or "",
+                session_id=r.session_id or "",
+                source_trace=r.source_trace,
+                value=pv,
+                value_truncated=pcut,
+                # A short secret's hash can be guessed; a high row's comes with the value.
+                content_sha256="" if r.sensitivity == "high" else _trust.row_content_sha256(r),
+                char_limit=r.char_limit,
+                instruction_refs=refs.get(str(r.memory_id), []),
+                fact_scope_label=person_label(input.org, r.tags, r.actor),
+            )
+            for r, (pv, pcut) in ((r, _preview_for_list(r, preview_chars)) for r in rows)
+        ],
+        truncated=truncated,
+        rows_read=rows_read,
     )
+    return _project_entries(await _ended_marked(input, out), keep)
+
+
+async def _ended_marked(input: MemoryListInput, out: MemoryListOutput) -> MemoryListOutput:
+    """`out` with its session and branch entries off the request's line marked as ended
+    when they are (`scope_ended.mark_ended`)."""
+    line = await current_serve_line(input.org, input.namespace)
+    await scope_ended.mark_ended(input.org, input.namespace, out.entries, line, op="memory.list")
+    return out
 
 
 async def _list_counts(
@@ -516,7 +541,9 @@ async def _list_counts(
         namespace_version,
         _today_start.date().isoformat(),
     )
-    remembered = bool(namespace_version) and ids["ref_states"] is None
+    # Not under `applies="ended"` either: what has ended moves with time, not with the
+    # namespace version.
+    remembered = bool(namespace_version) and ids["ref_states"] is None and ids["applies"] != "ended"
     cached = _list_counts_cache.get(count_key) if remembered else None
     if cached is not None:
         total, today = cached

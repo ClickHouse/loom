@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from server.core import bm25, request_work
 from server.core.background import gather_or_cancel
+from server.core.datetimes import to_naive_utc
 from server.core.diagnostics import private_work
 from server.core.hashing import served_content_sha256
 from server.core.naming import SENTINEL as _WM_SENTINEL
@@ -38,6 +39,7 @@ from server.memory.api.models_context import (
     ContextPackInput,
     ContextPackOutput,
     ContextUseGuidance,
+    ScopedEnded,
 )
 from server.memory.api.models_lifecycle import MemoryStackInput
 from server.memory.api.models_procedure import ProcedureMatchInput
@@ -47,6 +49,7 @@ from server.memory.api.models_working_memory import WorkingMemoryRenderInput
 from server.memory.app.instruction_hide import drop_stated
 from server.memory.app.provenance import writer_actor
 from server.memory.app.read_receipts import document_item, hit_item, note_row, other_claims
+from server.memory.app.scope_ended import scoped_ended
 from server.memory.app.search import taken_up
 from server.memory.app.search.payload import _get_call
 from server.memory.app.serve_line import (
@@ -280,6 +283,9 @@ class _PackState:
     asked_taken_up: bool = False
     # The loop time at which the sections stop (`_sections_until`); None without a deadline.
     sections_until: float | None = None
+    # The weekly count of the caller's ended session and branch memories
+    # (`ContextPackOutput.scoped_ended`).
+    scoped_ended: ScopedEnded | None = None
 
     async def taken_up_others(self) -> list[str]:
         """The other memory namespaces of the caller's fan-out that the caller took up
@@ -1817,7 +1823,17 @@ def _section_work(
         "knowledge": _pack_knowledge(st, request, plan),
         "conversations": _pack_conversations(st),
         "runs": _pack_runs(st),
+        "scoped_ended": _pack_scoped_ended(st),
     }
+
+
+async def _pack_scoped_ended(st: _PackState) -> None:
+    """A startup pack that names `scoped_ended_since` counts the caller's session and
+    branch memories that ended since then; it renders no section."""
+    input = st.input
+    if input.mode == "startup" and input.scoped_ended_since is not None:
+        since = to_naive_utc(input.scoped_ended_since)
+        st.scoped_ended = await scoped_ended(input.org, input.namespace, since)
 
 
 # The sections a `reviewed_only` pack never serves: listings and other planes, which hold
@@ -1955,6 +1971,7 @@ def _clone_pack(prefix: _PackState) -> _PackState:
         item_receipts={name: list(items) for name, items in prefix.item_receipts.items()},
         item_guidance={name: list(items) for name, items in prefix.item_guidance.items()},
         cut=list(prefix.cut),
+        scoped_ended=prefix.scoped_ended,
     )
 
 
@@ -2044,6 +2061,7 @@ def _render_checked_pack(
         partial_reason=(
             f"deadline {input.deadline_ms} ms: {', '.join(st.cut)} not finished" if st.cut else ""
         ),
+        scoped_ended=st.scoped_ended,
     )
     out._served_rows = served_rows(rendered, shown, st.item_rows)
     # A listed guidance that holds a dispute mark serves the other definitions' text, so

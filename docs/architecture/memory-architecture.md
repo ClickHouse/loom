@@ -1922,7 +1922,8 @@ dropping the refs of memories that are gone and the tombstones older than seven 
 
 No item state is stored. A read asks the mirror for each cued ref's item: a number's PR
 or issue, and for a branch the newest PR merged from it (`code_pr_history.head_ref`,
-filled by the PR-history sync from the forge's `head.ref`). A branch read that fails
+filled by the PR-history sync from the forge's `head.ref` when the head branch is in the
+repository itself, `''` for a fork's PR). A branch read that fails
 leaves only the branch refs unmarked and notes `event_refs: branch_state_unknown`. It
 marks the memory (`marks`) when the ref is cued with a class the build knows, of a
 repository indexed here, made from the memory's current inputs; the item merged or closed
@@ -2781,6 +2782,36 @@ person. Tags match as stored, case-sensitively.
   key also lists a deleted memory's versions). A row named by id is found through
   `namespace_for_id` with the writer role and by key through `row_reach`; a row the
   caller cannot write answers `not_found`, as a missing one does.
+- **Ending.** A session row ends once its lineage has had no run open for
+  `memory_session_scope_idle_seconds` (default a day): its runs in `loom.agent_runs`,
+  those of the lineage's own id and of each session of the lineage that wrote a row
+  read, exist, none is active, and the last ended that long ago. A run opened again in
+  the lineage reopens them. A branch row ends when a pull request from its branch merged at
+  or after the row was written, as the code namespace's `code_pr_history` records it:
+  `head_ref` holds the head branch only when it is in the repository itself, so a fork's
+  pull request ends nothing (`server/clients/github.py::pr_head_ref`, which the Forgejo
+  client shares; a PR an older build synced holds a fork's branch too). Ending changes how a row is served and labelled, never its content or
+  its history (`server/memory/app/scope_ended.py`, statements in
+  `server/memory/store/scope_ended.py`). On the automatic surfaces the request's line
+  carries when its branch merged (`ServeLine.branch_merged_at`, read once a minute per
+  branch), and `in_line` / `in_line_sql` leave out the branch's rows written by then; a
+  session row of another lineage is off the line already. The explicit reads label what
+  ended: `mark_ended` runs after `memory.search`, `memory.list` and `loom_search` with
+  `include_scoped`, sets `fact_scope_ended` and, on a search hit, the label
+  `(session ended)` or `(branch <b> merged)`; a session that has not ended reads
+  `(applies to: session of 12 Dec, "<goal>")`, the goal of its newest run, cleaned and cut
+  to 40 characters, only when that run is on the record and its user is in the caller's
+  read scope. `memory.list`'s `applies: "ended"` resolves the namespace's ended lineages
+  and merged branches first and binds them to its list and count reads, and its counts
+  are not remembered, since what has ended moves with time. A startup `context.pack` that
+  names `scoped_ended_since` answers `scoped_ended` (how many of the caller's session and
+  branch rows of the request's repository ended since then, and the first five keys),
+  which the plugins print as a weekly attention line. Runs are read through
+  `agent_runs`' `session_id` bloom index; each read is cached a minute per session or
+  branch, and a read that fails ends nothing and notes `fact_scope_unverified` as
+  partial. `context.pack`, prompt recall, `memory.for_file`, the default `loom_search`
+  and `memory.ask` read no run and no pull request for it beyond the cached merge of the
+  request's own branch.
 - **Cost.** The line comes from request state and one SHA-256; the SQL surfaces add one
   array predicate over rows their key prefix already reads (a negated `hasAny` cannot use
   the skip index), and the Python surfaces scan at most `top_k` plus ten hits.
@@ -2831,8 +2862,10 @@ person. Tags match as stored, case-sensitively.
   scope key, and an `apply_everywhere` revision is checked against everywhere peers. A
   peer row read without its scope tags is never a peer.
 - **Rolling upgrade.** N-1 ignores the headers and serves scoped rows on every line
-  ([rule 224](rolling-upgrades.md#the-rules)), and N stamps no scope tag until every
-  replica has the one-scope rules ([rule 232](rolling-upgrades.md#the-rules)).
+  ([rule 224](rolling-upgrades.md#the-rules)), N stamps no scope tag until every
+  replica has the one-scope rules ([rule 232](rolling-upgrades.md#the-rules)), and a
+  fork's pull request that N-1 synced can end a branch row
+  ([rule 235](rolling-upgrades.md#the-rules)).
 
 ## Audit rows
 

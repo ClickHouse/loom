@@ -1197,6 +1197,12 @@ The memory plane outside search/ask/extraction: writes, conflicts, lifecycle, wo
 | --- | --- | --- | --- | --- |
 | `LOOM_MEMORY_FOR_FILE_WHOLE_TOKENS` | `int` | `1500` | live | Tokens (4 characters each) memory.for_file gives its decision and constraint rows, which print whole outside token_budget; a row past it is left out and named. |
 
+### Scoped memories
+
+| Variable | Type | Default | Live | Meaning |
+| --- | --- | --- | --- | --- |
+| `LOOM_MEMORY_SESSION_SCOPE_IDLE_SECONDS` | `int` | `86400` |  | Seconds a session lineage has had no run open after which its session-only memories have ended: explicit reads label them `(session ended)`, memory.list's `applies="ended"` lists them, and the weekly session-start item counts them. A run opened again in the lineage reopens them. At least an hour. |
+
 ### Instruction files
 
 | Variable | Type | Default | Live | Meaning |

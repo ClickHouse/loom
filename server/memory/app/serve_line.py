@@ -5,8 +5,9 @@ stack, the procedures a pack or the stack matches, and `loom_search` unless it a
 `include_scoped`) serve a row scoped to a session, a branch or a person only on that line
 (`fact_scope.in_line`): in SQL where the surface reads rows itself, here where it serves
 search hits. A hit whose row tags were not read is left out and noted as a partial answer
-(`fact_scope_unverified`): a scoped row is never served for want of its tags. The explicit
-reads serve every row, labelled.
+(`fact_scope_unverified`): a scoped row is never served for want of its tags. A branch row
+written before its branch merged is off the line (`scope_ended.branch_merged_at`). The
+explicit reads serve every row, labelled.
 """
 
 from __future__ import annotations
@@ -15,7 +16,9 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
+from server.core.datetimes import parse_iso_dt
 from server.memory.api.models_search import _MemorySearchHit
+from server.memory.app import scope_ended
 from server.memory.app.provenance import session_owner
 from server.memory.app.search_tag_filter import tagged_row_hit
 from server.memory.domain import fact_scope, served_label
@@ -39,13 +42,18 @@ def _person(org: str) -> str:
 
 async def current_serve_line(org: str, namespace: str) -> ServeLine:
     """The line of the request addressed to (`org`, `namespace`): its lineage, repository
-    and branch headers (a branch only with a repository) and its session owner."""
+    and branch headers (a branch only with a repository), when that branch merged, and its
+    session owner."""
     repo = current_request_repo()
+    branch = current_request_branch() if repo else ""
     return ServeLine(
         lineage=current_request_lineage(),
         repo=repo,
-        branch=current_request_branch() if repo else "",
+        branch=branch,
         person=_person(org),
+        branch_merged_at=(
+            await scope_ended.branch_merged_at(org, namespace, repo, branch) if branch else None
+        ),
     )
 
 
@@ -53,17 +61,21 @@ def _get(hit: Any, name: str) -> Any:
     return hit.get(name) if isinstance(hit, Mapping) else getattr(hit, name, None)
 
 
-def _stored_row(hit: Any) -> tuple[Sequence[str] | None, str] | None:
-    """(tags, session id) of the memory row a hit serves, tags None when no read gave
-    them; None for a hit that serves no memory row a scope can hold: a chunk, a digest or
-    another derived hit, and a shared copy (`loom.shared` holds no tags). A search hit is
-    judged on the tags its scope label came from (`_scope_tags`: the head read's, fresher
-    than a leg's), else on the ones a leg or the `include_tags` point read stamped
-    (`_row_tags`). A memory.for_file row (a dict) carries its own. A search hit's wire
-    `tags` are never read: a failed point read leaves them [], and a leg's copy can lag the
-    head."""
+def _stored_row(hit: Any) -> tuple[Sequence[str] | None, str, datetime | None] | None:
+    """(tags, session id, written at) of the memory row a hit serves, tags None when no
+    read gave them and the time None when it is not known; None for a hit that serves no
+    memory row a scope can hold: a chunk, a digest or another derived hit, and a shared
+    copy (`loom.shared` holds no tags). A search hit is judged on the tags its scope label
+    came from (`_scope_tags`: the head read's, fresher than a leg's), else on the ones a
+    leg or the `include_tags` point read stamped (`_row_tags`). A memory.for_file row (a
+    dict) carries its own. A search hit's wire `tags` are never read: a failed point read
+    leaves them [], and a leg's copy can lag the head."""
     if isinstance(hit, Mapping):
-        return hit.get("tags"), str(hit.get("session_id") or "")
+        return (
+            hit.get("tags"),
+            str(hit.get("session_id") or ""),
+            parse_iso_dt(hit.get("created_at")),
+        )
     if not tagged_row_hit(hit) or is_shared_row(hit) or getattr(hit, "governed", None):
         return None
     tags = getattr(hit, "_scope_tags", None)
@@ -71,6 +83,7 @@ def _stored_row(hit: Any) -> tuple[Sequence[str] | None, str] | None:
     return (
         tags if tags is not None else getattr(hit, "_row_tags", None),
         identity[2] if identity else str(getattr(hit, "session_id", "") or ""),
+        parse_iso_dt(getattr(hit, "created_at", None)),
     )
 
 
@@ -82,7 +95,7 @@ def on_line(hit: Any, line: ServeLine) -> bool | None:
         return True
     if stored[0] is None:
         return None
-    return fact_scope.in_line(stored[0], stored[1], line)
+    return fact_scope.in_line(stored[0], stored[1], line, created_at=stored[2])
 
 
 def drop_out_of_line(hits: list[Any], line: ServeLine, *, op: str, surface: str) -> int:
@@ -132,9 +145,12 @@ async def drop_off_line_search_hits(
     org: str, namespace: str, hits: list[Any], include_scoped: bool
 ) -> None:
     """`loom_search`'s memory hits, in place: the ones off the request's line leave
-    unless the call asked for `include_scoped`, which serves them labelled."""
-    if not include_scoped:
-        line = await current_serve_line(org, namespace)
+    unless the call asked for `include_scoped`, which serves them labelled, an ended one
+    as ended."""
+    line = await current_serve_line(org, namespace)
+    if include_scoped:
+        await scope_ended.mark_ended(org, namespace, hits, line, op="search.query")
+    else:
         drop_out_of_line(hits, line, op="search.query", surface="loom_search")
 
 
@@ -157,15 +173,6 @@ def person_label(org: str, tags: Sequence[str], actor: str) -> str:
     return _owner_label(org, tags, actor, _person(org))
 
 
-def _written(created_at: str) -> str:
-    """`12 Dec` for an ISO time, "" when it reads as none."""
-    try:
-        at = datetime.fromisoformat(created_at)
-    except ValueError:
-        return ""
-    return f"{at.day} {at:%b}"
-
-
 def mark_hits(org: str, hits: Sequence[_MemorySearchHit], line: ServeLine) -> None:
     """Set the scope label each scoped search hit of `org` prints (`fact_scope_label`), on
     `line`. The transports print hits as dicts, so the label is computed here, where the
@@ -185,7 +192,7 @@ def mark_hits(org: str, hits: Sequence[_MemorySearchHit], line: ServeLine) -> No
             hit.fact_scope,
             here=fact_scope.in_line(tags, session, line),
             branch=hit.fact_branch,
-            written=_written(hit.created_at),
+            written=served_label.written_day(parse_iso_dt(hit.created_at)),
         )
 
 

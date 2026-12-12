@@ -12,7 +12,7 @@ import logging
 from typing import Any
 
 from server.core.ch import own_write_reads
-from server.core.datetimes import naive_utc_now
+from server.core.datetimes import naive_utc_now, parse_iso_dt
 from server.core.errors import NotFoundError, ValidationError
 from server.identity.app.request_scope import request_scope
 from server.memory.api.models_crud import MemoryGetInput, MemoryListInput, MemorySetInput
@@ -232,11 +232,15 @@ async def _procedure_rows(
 def _on_line(
     rows: dict[tuple[str, str], Any], line: fact_scope.ServeLine | None
 ) -> dict[tuple[str, str], Any]:
-    """`rows` less the ones kept for a session, branch or person off `line`; all of them
-    with no line."""
+    """`rows` less the ones kept for a session, branch or person off `line`, a branch's
+    written by the time it merged included; all of them with no line."""
     if line is None:
         return rows
-    kept = {k: r for k, r in rows.items() if fact_scope.in_line(r.tags, r.session_id, line)}
+    kept = {
+        k: r
+        for k, r in rows.items()
+        if fact_scope.in_line(r.tags, r.session_id, line, created_at=parse_iso_dt(r.created_at))
+    }
     if dropped := len(rows) - len(kept):
         record_memory_drop(stage=fact_scope.DROP_STAGE, reason="procedures", n=dropped)
     return kept

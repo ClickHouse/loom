@@ -870,6 +870,10 @@ class _MemorySearchHit(BaseModel):
     # The scope label a printed line carries, such as `(this session only)`; only on a
     # scoped hit.
     fact_scope_label: str = ""
+    # A session or branch hit whose session idled or whose branch merged, labelled
+    # `(session ended)` or `(branch feat/x merged)`; set by memory.search and by
+    # search.query with `include_scoped`, only when true.
+    fact_scope_ended: bool = False
     # For a digest hit (source="summary"): the memory keys it compressed;
     # empty for every other row.
     derived_from: list[str] = Field(default_factory=list)

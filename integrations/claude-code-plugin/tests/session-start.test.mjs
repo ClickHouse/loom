@@ -26,12 +26,13 @@ import {
   renderPrimer,
   repoTagLine,
   runsLimit,
+  scopedEndedSince,
   sessionStartOutput,
   staleMirrorLine,
   startPackBody,
   wantsRuns,
 } from "../lib/session-start.mjs";
-import { HEADER, tokensOf } from "../lib/attention.mjs";
+import { HEADER, WEEK_MS, compose, endedScopeAttention, tokensOf } from "../lib/attention.mjs";
 import { writeRecording } from "../lib/recording.mjs";
 import { recalledDataBlock } from "../lib/prompt-recall.mjs";
 import { SWITCHES_LINE } from "../lib/session-switches.mjs";
@@ -74,6 +75,23 @@ test("the session-start pack leaves the runs manifest out by default, so the pri
   const off = startPackBody(scope, { session_id: "s1", cwd: "/repo" }, { tokenBudget: 1200, runId: "cc-s1", env: {} });
   assert.equal(off.include_runs, undefined);
   assert.equal(wantsRuns({}), false);
+});
+
+test("the start pack asks for the ended scoped memories since the weekly item last showed", (t) => {
+  const durable = fs.mkdtempSync(path.join(os.tmpdir(), "loom-ended-since-"));
+  t.after(() => fs.rmSync(durable, { recursive: true, force: true }));
+  const now = Date.UTC(2026, 11, 12, 9, 0);
+  const key = "https://loom.example|o|coding";
+  // Never shown: the last week.
+  assert.equal(scopedEndedSince(key, { now, durable }), now - WEEK_MS);
+  const body = startPackBody(scope, { session_id: "s1" }, { env: {}, endedSince: now - WEEK_MS });
+  assert.equal(body.scoped_ended_since, "2026-12-05T09:00:00.000Z");
+  assert.equal(startPackBody(scope, { session_id: "s1" }, { env: {} }).scoped_ended_since, undefined);
+  // Shown now: not asked again for a week, then since that showing.
+  const items = endedScopeAttention({ scopedEnded: { count: 1 }, since: now - WEEK_MS });
+  compose({ items, scopeKey: key, now, durable, tmp: durable });
+  assert.equal(scopedEndedSince(key, { now: now + 3600 * 1000, durable }), 0);
+  assert.equal(scopedEndedSince(key, { now: now + WEEK_MS, durable }), now);
 });
 
 test("LOOM_CONTEXT_RUNS=on asks for the runs manifest", () => {

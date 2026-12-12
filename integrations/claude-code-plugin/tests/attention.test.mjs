@@ -15,6 +15,7 @@ import {
   conflictsAttention,
   countLabel,
   durableStateDir,
+  endedScopeAttention,
   gapLine,
   markQuestionAsked,
   partialLine,
@@ -22,6 +23,7 @@ import {
   resetShown,
   serverGaps,
   tokensOf,
+  weeklyShownAt,
 } from "../lib/attention.mjs";
 import { namespaceNotices, namespaceStateFrom } from "../lib/recording.mjs";
 import { START_LOST_NOTICE, SWITCHES_NOTICE } from "../lib/session-switches.mjs";
@@ -272,6 +274,41 @@ test("a weekly item folded into Also waiting is not marked as printed", (t) => {
   const first = run({ items: [...filler, ...gap] });
   assert.match(first.section, /Also waiting: 1 operator gap\.$/);
   assert.deepEqual(run({ items: gap, now: NOW + HOUR }).printed, ["gap-embedder"]);
+});
+
+test("ended scoped memories: one weekly line, singular or plural, dated by its since", () => {
+  const since = Date.UTC(2026, 11, 5, 23, 30);
+  const one = endedScopeAttention({ scopedEnded: { count: 1, keys: ["test_policy"] }, since });
+  assert.deepEqual(one, [
+    {
+      slot: 6,
+      key: "scoped-ended",
+      line: "1 session-only note ended since 5 Dec; offer to apply one everywhere with loom_op memory.apply_everywhere.",
+      noun: ["ended session-only note", "ended session-only notes"],
+      count: 1,
+      weekly: true,
+    },
+  ]);
+  const many = endedScopeAttention({ scopedEnded: { count: 3, keys: [] }, since });
+  assert.equal(
+    many[0].line,
+    "3 session-only notes ended since 5 Dec; offer to apply one everywhere with loom_op memory.apply_everywhere.",
+  );
+  // None ended, an older server's answer without the field, or a count that is no count.
+  for (const scopedEnded of [{ count: 0, keys: [] }, null, undefined, { count: "many" }, { count: 1.5 }]) {
+    assert.deepEqual(endedScopeAttention({ scopedEnded, since }), [], JSON.stringify(scopedEnded));
+  }
+});
+
+test("the ended item's weekly marker says when it was last shown", (t) => {
+  const where = dirs(t);
+  const run = composer(where);
+  assert.equal(weeklyShownAt("scoped-ended", { scopeKey: SCOPE, durable: where.durable }), 0);
+  const items = endedScopeAttention({ scopedEnded: { count: 2 }, since: NOW - WEEK_MS });
+  assert.deepEqual(run({ items }).printed, ["scoped-ended"]);
+  assert.equal(weeklyShownAt("scoped-ended", { scopeKey: SCOPE, durable: where.durable }), NOW);
+  assert.equal(weeklyShownAt("scoped-ended", { scopeKey: "other", durable: where.durable }), 0);
+  assert.equal(run({ items, now: NOW + HOUR }).section, "", "weekly");
 });
 
 test("gap weekly: one unavailable line naming the operator's setting, none for a fake LLM", (t) => {

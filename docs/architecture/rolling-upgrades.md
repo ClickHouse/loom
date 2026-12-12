@@ -4610,6 +4610,28 @@ full stop covers it.
      `tests/unit/test_code_agent_use_migration.py` checks the table, and the
      mixed-version gate does not check this rule.
 
+235. **Session and branch rows end** (no migration): N ends a branch row written
+     by the time a pull request from its branch merged, as `code_pr_history.head_ref`
+     records it: the automatic surfaces stop serving it on that branch, and
+     `memory.search`, `memory.list` and `loom_search` with `include_scoped` label it
+     `(branch <b> merged)`. N's PR history worker writes `head_ref` only when the head
+     branch is in the repository itself, and `''` for a fork's PR. N-1 writes a fork's
+     head branch too, so a fork's PR that an N-1 worker synced, or that was mirrored
+     before the upgrade, ends the rows of a branch of the same name and marks a memory
+     that names it (rule 220); nothing refetches that PR (`walk_window` skips PRs the
+     ledger holds). A session row ends once its lineage had no run open for
+     `memory_session_scope_idle_seconds`, read from `agent_runs`, which both builds
+     write. N-1 serves the ended rows as before and labels nothing ended.
+     `fact_scope_ended` comes with every list entry and no reader asks for it by name,
+     so no N-1 replica answers 422 for it. N-1's `memory.list` refuses
+     `applies: "ended"` with 422, or names `applies` in `ignored_args` when it predates
+     the filter, and the dashboard then says the ended filter needs a newer server.
+     N-1's `context.pack` names `scoped_ended_since` in `ignored_args`, so the plugin
+     shows no weekly ended count. A rollback changes no data.
+     `tests/unit/test_scope_ended.py` and `tests/integration/test_scope_ending.py` check
+     N's side, and the mixed-version gate does not check this rule
+     ([scoped memories](memory-architecture.md#scoped-memories)).
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

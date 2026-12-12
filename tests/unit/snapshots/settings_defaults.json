@@ -1041,6 +1041,7 @@
  "memory_sensitive_retention_days": 0,
  "memory_sensitivity_autodetect": true,
  "memory_session_digest_max_input_chars": 3000,
+ "memory_session_scope_idle_seconds": 86400,
  "memory_set_chunk_max_chunks": 48,
  "memory_shared_definitions_max": 500,
  "memory_structured_answer_excerpt_limit": 4096,

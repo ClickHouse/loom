@@ -124,6 +124,13 @@ export function markQuestionAsked(sessionId, opts = {}) {
   return writeCursor(sessionStatePath("attention-question", sessionId, opts), Date.now());
 }
 
+/** When the weekly item `key` was last printed in this scope, in ms; 0 for never. */
+export function weeklyShownAt(key, { scopeKey = "", durable = durableStateDir() } = {}) {
+  const marker = readJsonFile(weeklyMarkerPath(key, { scopeKey, durable }), null);
+  const at = Number(marker?.at);
+  return Number.isFinite(at) && at > 0 ? at : 0;
+}
+
 /** Forget that `key` was shown in this scope (its weekly marker and its
  *  throttle): a count back at zero, so what comes back is told at once. */
 export function resetShown(scopeKey, key, { tmp = os.tmpdir(), durable = durableStateDir() } = {}) {
@@ -168,6 +175,33 @@ export function conflictsAttention({ count, serverUrl, namespace }) {
       },
     ],
   };
+}
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const OFFER_EVERYWHERE = "offer to apply one everywhere with loom_op memory.apply_everywhere.";
+
+/** Slot 6 from a startup pack's `scoped_ended` ({count, keys}): the memories kept for a
+ *  session or branch of this repository that ended since `since` (ms), weekly. Nothing
+ *  for none, or from an older server, which answers no such field. */
+export function endedScopeAttention({ scopedEnded, since }) {
+  const n = Number(scopedEnded?.count);
+  if (!Number.isSafeInteger(n) || n <= 0) return [];
+  const at = new Date(since);
+  const day = `${at.getUTCDate()} ${MONTHS[at.getUTCMonth()]}`;
+  const line =
+    n === 1
+      ? `1 session-only note ended since ${day}; ${OFFER_EVERYWHERE}`
+      : `${n} session-only notes ended since ${day}; ${OFFER_EVERYWHERE}`;
+  return [
+    {
+      slot: 6,
+      key: "scoped-ended",
+      line,
+      noun: ["ended session-only note", "ended session-only notes"],
+      count: n,
+      weekly: true,
+    },
+  ];
 }
 
 /** Slot 6 from the `/v1/health` body: the first session-search gap the

@@ -3217,6 +3217,13 @@ class MemorySettings(BaseModel):
     # print whole outside token_budget; a row past it is left out and named.
     memory_for_file_whole_tokens: Annotated[int, LIVE] = Field(default=1500, ge=50, le=4000)
 
+    # ---- scoped memories ----
+    # Seconds a session lineage has had no run open after which its session-only memories
+    # have ended: explicit reads label them `(session ended)`, memory.list's
+    # `applies="ended"` lists them, and the weekly session-start item counts them. A run
+    # opened again in the lineage reopens them. At least an hour.
+    memory_session_scope_idle_seconds: int = Field(default=86400, ge=3600)
+
     # ---- instruction files ----
     # Rows of loom.memory one locate statement of memory.instructions_sync may read; past it
     # the ids it looks up stay unmatched and the answer notes locate_too_broad.

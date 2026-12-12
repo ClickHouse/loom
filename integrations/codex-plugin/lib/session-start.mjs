@@ -13,7 +13,7 @@
 // is the client that opts in, at session start, where the agent orients.
 // LOOM_CONTEXT_RUNS=false leaves it out; LOOM_CONTEXT_RUNS_LIMIT bounds the rows.
 
-import { tokensOf } from "./attention.mjs";
+import { WEEK_MS, durableStateDir, tokensOf, weeklyShownAt } from "./attention.mjs";
 import { hookClient } from "./hook-client.mjs";
 import { envNumber, envSwitch, planeEnabled, promptRecallMode } from "./loom-client.mjs";
 import { recalledDataBlock } from "./prompt-recall.mjs";
@@ -60,14 +60,24 @@ export function recallFollows(env = process.env, client = hookClient(process.arg
   return ownsMcpEntry(env, client) || client === "codex";
 }
 
+/** Since when the start pack counts the memories kept for a session or branch that
+ *  ended (`scoped_ended_since`), in ms: when the weekly item last showed that count in
+ *  this scope, or a week ago if it never did; 0 while it showed less than a week ago. */
+export function scopedEndedSince(scopeKey, { now = Date.now(), durable = durableStateDir() } = {}) {
+  const shown = weeklyShownAt("scoped-ended", { scopeKey, durable });
+  if (!shown) return now - WEEK_MS;
+  return now - shown >= WEEK_MS ? shown : 0;
+}
+
 /** The body of the session-start pack. `runId` is the run hook's id for the
  *  session ("" when none); `bookmark: false` asks for no project's bookmark;
  *  `recallAhead` leaves the search to the prompt recall: with no query a
- *  startup pack lists pinned and recent memories, and matches no procedure. */
+ *  startup pack lists pinned and recent memories, and matches no procedure.
+ *  `endedSince` (ms, 0 for none) asks for the count of `scopedEndedSince`. */
 export function startPackBody(
   scope,
   payload,
-  { tokenBudget = 1200, runId = "", env = process.env, bookmark = true, recallAhead = false } = {},
+  { tokenBudget = 1200, runId = "", env = process.env, bookmark = true, recallAhead = false, endedSince = 0 } = {},
 ) {
   const sessionId = payload.session_id || "";
   const body = {
@@ -89,6 +99,7 @@ export function startPackBody(
     // The session's own id and the run hook's run id (sessionRunId), so
     // the primer's exposure row joins the session's judged outcome.
     ...(sessionId ? { session_id: String(sessionId), run_id: sessionRunId(sessionId) } : {}),
+    ...(endedSince ? { scoped_ended_since: new Date(endedSince).toISOString() } : {}),
   };
   if (wantsRuns(env)) {
     body.include_runs = true;
