@@ -432,7 +432,7 @@
       "visible_selectors": [
         "tests/test_config.py::test_config_from_pyfile",
         "tests/test_config.py::test_config_from_object",
-        "tests/test_config.py::test_config_from_file_json"
+        "tests/test_config.py::test_config_from_mapping"
       ],
       "requirements": [
         "Jinja2==3.0.3",
