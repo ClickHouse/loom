@@ -18,7 +18,10 @@ diversifying graph expansion and naming a namespace's topics. A hierarchy
 from __future__ import annotations
 
 import asyncio
+import bisect
+import json
 import logging
+import time
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Protocol
@@ -315,11 +318,26 @@ def rows_for_namespace(
     return rows, comms
 
 
+def _walk_from(
+    pairs: list[tuple[str, str]], after: tuple[str, str] | None
+) -> list[tuple[str, str]]:
+    """Sorted `pairs` past `after` to the end, or all of them when none is past it: a new
+    walk. A namespace no longer selected still places the start: the next one in order."""
+    if after is not None:
+        rest = pairs[bisect.bisect_right(pairs, after) :]
+        if rest:
+            return rest
+    return pairs
+
+
 async def run_entity_communities(
-    cfg: EntityCommunitiesConfig | None = None, ch: _CHClient | None = None
+    cfg: EntityCommunitiesConfig | None = None,
+    ch: _CHClient | None = None,
+    seconds: float | None = None,
 ) -> EntityCommunitiesResult:
-    """One pass: for every selected namespace (opted-in + walked),
-    recompute from its strongest edges and write."""
+    """One pass: recompute and write the communities of the selected namespaces (opted-in +
+    walked) in (org, namespace) order, from after the last one the previous pass reached to
+    the end, starting none once `seconds` have passed (None: no budget)."""
     cfg = cfg or EntityCommunitiesConfig()
     if ch is None:
         from server.core.ch import get_client
@@ -327,53 +345,89 @@ async def run_entity_communities(
         ch = get_client()
     result = EntityCommunitiesResult()
     now = naive_utc_now()
+    stop_at = None if seconds is None else time.monotonic() + seconds
     refused = await org_registry.work_refused()
     if refused is None:  # a shut cell gate: nothing may be taken
         return result
-    for org, ns in await _namespaces_with_edges(ch, cfg):
+    pairs = sorted(await _namespaces_with_edges(ch, cfg))
+    walk = _walk_from(pairs, pass_context.resume_pair())
+    for i, (org, ns) in enumerate(walk):
         pass_context.check_stop()
-        if not org_registry.takes_work(org, refused):
-            continue  # its org is not active on this cell
-        key = f"{org}/{ns}"
-        try:
-            raw = await _edges(ch, org, ns, cfg)
-            if len(raw) > cfg.max_edges_per_namespace:
-                # Keep the strongest max_edges pairs (the read is
-                # weight-descending), as the Graph page does.
-                raw = raw[: cfg.max_edges_per_namespace]
-                result.truncated[key] = True
-                log.info(
-                    "entity_communities: %s/%s over %d pairs; strongest %d kept (min weight %s)",
-                    org,
-                    ns,
-                    cfg.max_edges_per_namespace,
-                    len(raw),
-                    raw[-1]["w"] if raw else None,
-                )
-            edges = [(str(r["entity_a"]), str(r["entity_b"]), float(r["w"] or 0)) for r in raw]
-            # Hub drop + propagation (escalated up to ~5 partitions) is seconds
-            # of CPU on a max_edges graph: run it in a thread so the loop keeps
-            # serving requests and other workers. Only this coroutine touches
-            # `result`, and it is suspended while the thread writes to it.
-            rows, comms = await asyncio.to_thread(_partition, org, ns, edges, cfg, result, now)
-            pass_context.check_stop()  # the thread ran on past a lost lease
-            if not rows:
-                continue
-            await ch.insert(TABLE, rows, settings={"async_insert": 0, "wait_for_async_insert": 1})
-        # PassStopped and a cancel are BaseExceptions: they still end the pass.
-        except Exception as e:  # one namespace's failure must not skip the rest
-            # The result names a namespace that raised only in `failed`.
-            for recorded in (result.truncated, result.hubs_dropped, result.hub_fraction_used):
-                recorded.pop(key, None)
-            result.giant[:] = [g for g in result.giant if g != key]
-            result.failed.append(key)
-            log.warning("entity_communities: %s/%s failed", org, ns, exc_info=True)
-            pass_context.note_failure(e, key)
-            continue
-        result.namespaces += 1
-        result.rows_written += len(rows)
-        result.per_namespace[key] = len(comms)
+        if stop_at is not None and time.monotonic() >= stop_at:
+            log.info(
+                "entity_communities: pass budget reached; %d namespaces left from %s/%s",
+                len(walk) - i,
+                org,
+                ns,
+            )
+            # The rest of the walk follows after the behind interval, after a failed
+            # namespace too: the cursor is past it.
+            pass_context.mark_behind(despite_failures=True)
+            return result
+        # Only an org active on this cell is computed.
+        if org_registry.takes_work(org, refused):
+            await _compute_namespace(ch, org, ns, cfg, result, now)
+        # The cursor passes a failed namespace too: it waits for the next walk.
+        pass_context.set_cursor(json.dumps([org, ns]))
+    # The walk is done, so the next one starts at the first namespace. "[]" is a cursor
+    # that names none: an empty one would keep the last pass's.
+    pass_context.set_cursor("[]")
+    if len(walk) < len(pairs):
+        # A walk of several passes: a namespace that failed in this one waits for the next
+        # walk, as one that failed in an earlier pass does. A sooner retry would rerun the
+        # whole walk without backing off: its clean passes reset the failure streak.
+        pass_context.skip_partial_retry()
     return result
+
+
+async def _compute_namespace(
+    ch: _CHClient,
+    org: str,
+    ns: str,
+    cfg: EntityCommunitiesConfig,
+    result: EntityCommunitiesResult,
+    now: datetime,
+) -> None:
+    """Read one namespace's edges, partition them and write its communities."""
+    key = f"{org}/{ns}"
+    try:
+        raw = await _edges(ch, org, ns, cfg)
+        if len(raw) > cfg.max_edges_per_namespace:
+            # Keep the strongest max_edges pairs (the read is
+            # weight-descending), as the Graph page does.
+            raw = raw[: cfg.max_edges_per_namespace]
+            result.truncated[key] = True
+            log.info(
+                "entity_communities: %s/%s over %d pairs; strongest %d kept (min weight %s)",
+                org,
+                ns,
+                cfg.max_edges_per_namespace,
+                len(raw),
+                raw[-1]["w"] if raw else None,
+            )
+        edges = [(str(r["entity_a"]), str(r["entity_b"]), float(r["w"] or 0)) for r in raw]
+        # Hub drop + propagation (escalated up to ~5 partitions) is seconds
+        # of CPU on a max_edges graph: run it in a thread so the loop keeps
+        # serving requests and other workers. Only this coroutine touches
+        # `result`, and it is suspended while the thread writes to it.
+        rows, comms = await asyncio.to_thread(_partition, org, ns, edges, cfg, result, now)
+        pass_context.check_stop()  # the thread ran on past a lost lease
+        if not rows:
+            return
+        await ch.insert(TABLE, rows, settings={"async_insert": 0, "wait_for_async_insert": 1})
+    # PassStopped and a cancel are BaseExceptions: they still end the pass.
+    except Exception as e:  # one namespace's failure must not skip the rest
+        # The result names a namespace that raised only in `failed`.
+        for recorded in (result.truncated, result.hubs_dropped, result.hub_fraction_used):
+            recorded.pop(key, None)
+        result.giant[:] = [g for g in result.giant if g != key]
+        result.failed.append(key)
+        log.warning("entity_communities: %s/%s failed", org, ns, exc_info=True)
+        pass_context.note_failure(e, key)
+        return
+    result.namespaces += 1
+    result.rows_written += len(rows)
+    result.per_namespace[key] = len(comms)
 
 
 def largest_share(comms: list[Community]) -> float:

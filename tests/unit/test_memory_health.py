@@ -1,5 +1,7 @@
 from datetime import UTC, datetime, timedelta
 
+import pytest
+
 from server.memory.app.health import footprint, summarise
 
 _NOW = datetime.now(UTC).replace(tzinfo=None)
@@ -133,3 +135,124 @@ def test_a_recall_credit_counts_for_its_own_row_only() -> None:
     rows = [_r("k", rc=5, age=40), _r("k", age=40)]
     out = summarise(rows, silent_after_days=30, top_k=5)
     assert (out["recalled_ever"], out["silent"]) == (1, 1)
+
+
+# --- the out-of-date memories (`staleness.event_*`) ---------------------------------------
+
+WIDGETS = "https://github.com/acme/widgets.git"
+
+
+class _NoRows:
+    """A ClickHouse client whose every read answers no rows; the statements it was asked."""
+
+    def __init__(self) -> None:
+        self.sqls: list[str] = []
+
+    async def query_all(self, sql: str, params: object = None) -> list[dict]:
+        self.sqls.append(sql)
+        return []
+
+
+async def _health(monkeypatch, *, events_only: bool = True, repo: str = ""):
+    from server.memory.api.models_admin import MemoryHealthInput
+    from server.memory.app import health
+    from server.memory.domain import request_repo
+
+    ch = _NoRows()
+    monkeypatch.setattr(health, "get_client", lambda: ch)
+    token = request_repo.set_request_repo(repo)
+    try:
+        out = await health.handle_memory_health(
+            MemoryHealthInput(org="o", namespace="personal", events_only=events_only)
+        )
+    finally:
+        request_repo._REQUEST_REPO.reset(token)
+    return out, ch
+
+
+@pytest.fixture
+def _widgets(monkeypatch):
+    """The widgets repository is configured and named by the namespace's refs; three of
+    its memories are out of date, and more were not read."""
+    from server.auth import authz
+    from server.code.domain.index.repos import set_registry_repos
+    from server.memory.app import event_ref_reads
+    from server.memory.store import event_refs
+    from server.settings import settings
+    from tests.unit.event_ref_fakes import marked, repo_entry
+
+    async def marked_memories(org, ns, **kw):
+        return [marked(n) for n in (1, 2, 3)], True
+
+    async def code_namespaces_of(org, ns, *, limit):
+        return ["code-widgets"]
+
+    async def row_reach(org, namespace, role=None):
+        return True
+
+    for name in ("code_pr_history_enabled", "code_gh_items_enabled", "memory_code_links_enabled"):
+        monkeypatch.setattr(settings, name, True)
+    monkeypatch.setattr(event_ref_reads, "marked_memories", marked_memories)
+    monkeypatch.setattr(event_refs, "code_namespaces_of", code_namespaces_of)
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    set_registry_repos([repo_entry(WIDGETS, "code-widgets", "acme/widgets")], frozenset())
+    yield
+    set_registry_repos([], frozenset())
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("_widgets")
+async def test_event_fields_ride_the_staleness_section(monkeypatch) -> None:
+    from server.code.domain.index.remote import repo_tag
+
+    out, ch = await _health(monkeypatch, events_only=False)
+    s = out.staleness
+    assert (s.event_flagged, s.event_flagged_lower_bound) == (3, True)
+    assert [r.memory_key for r in s.event_flagged_rows] == [
+        f"project/status/{n}" for n in (1, 2, 3)
+    ]
+    assert s.event_flagged_rows[0].phrase and s.event_flagged_rows[0].by == "human:ana"
+    assert [(c.repo, c.repo_tag, c.state) for c in s.event_coverage] == [
+        ("github.com/acme/widgets", repo_tag(WIDGETS), "on")
+    ]
+    assert len(ch.sqls) == 1  # the live-row scan ran beside them
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("_widgets")
+async def test_events_only_skips_the_live_row_scan(monkeypatch) -> None:
+    out, ch = await _health(monkeypatch)
+    assert ch.sqls == [] and out.live == 0 and out.staleness.event_flagged == 3
+
+
+@pytest.mark.asyncio
+async def test_an_unread_registry_leaves_the_event_fields_empty_and_says_so(monkeypatch) -> None:
+    from server.code.domain.index import repos
+    from server.observability import degradations
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "code_self_service_enabled", True)
+    monkeypatch.setattr(repos, "_registry_loaded", False)
+    degradations.begin()
+    out, _ = await _health(monkeypatch)
+    s = out.staleness
+    assert (s.event_flagged, s.event_flagged_rows, s.event_coverage) == (0, [], [])
+    assert any(n.startswith("memory.health: events_unread") for n in degradations.current())
+
+
+@pytest.mark.asyncio
+async def test_event_coverage_without_any_repository(monkeypatch) -> None:
+    """No repository is configured: nothing is read, and the coverage says so once, as
+    the entry of the X-Loom-Repo repository when the request names one."""
+    from server.code.app.event_coverage import event_coverage
+    from server.code.domain.event_coverage import NO_REPOSITORY
+    from server.code.domain.index.remote import repo_tag
+
+    out, _ = await _health(monkeypatch)
+    assert out.staleness.event_coverage == [NO_REPOSITORY]
+    assert out.staleness.event_flagged == 0
+
+    tag = repo_tag(WIDGETS)
+    out, _ = await _health(monkeypatch, repo=tag)
+    assert out.staleness.event_coverage == [await event_coverage("o", tag, cfg=None)]
+    assert out.staleness.event_coverage[0].cause == "repo_not_indexed"

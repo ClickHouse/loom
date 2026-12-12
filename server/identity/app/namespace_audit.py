@@ -246,8 +246,10 @@ _TEXT: dict[str, tuple[str, str]] = {
         "Searchable rows the embedding worker gave up on (no vector, an embed error of the "
         "row's own): "
         "invisible to memory.search however well the key is chosen.",
-        "Shorten or split the value (`knowledge.upsert` for documents), then memory.set "
-        "the row again; `namespace.validate` lists them among its `unembedded` rows.",
+        "An admin's `memory.reindex` on the namespace re-embeds them from their stored "
+        "values; one still refused needs its value shortened or split (`knowledge.upsert` "
+        "for documents) and memory.set again. `namespace.validate` lists them among its "
+        "`unembedded` rows.",
     ),
     "hash_keys": (
         "Live keys whose last segment is 24+ hex chars, or any segment a 40+ hex sha: "

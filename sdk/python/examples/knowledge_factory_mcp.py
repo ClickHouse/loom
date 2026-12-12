@@ -182,7 +182,8 @@ class Session:
 
     async def tool(self, op: str, name: str, arguments: dict[str, Any]) -> Any:
         """One call of the tool `name` for `op`, recorded in the result's `reach` as it
-        ended. A call whose result is the rate limiter's refusal is sent again after its
+        ended when the session is the reader's: `reach` lists that token's calls alone.
+        A call whose result is the rate limiter's refusal is sent again after its
         wait (`rate_wait`). A 429 of the request itself is the call's answer: the SDK
         has waited it out. The session keeps the text of its result until the next call."""
         params = {"name": name, "arguments": arguments}
@@ -197,7 +198,8 @@ class Session:
             await asyncio.sleep(wait)
             waited += wait
         self.text = text_of(result)
-        self.run.reached("mcp", op, answer, name)
+        if self.role == READER:
+            self.run.reached("mcp", op, answer, name)
         return answer
 
     async def call(self, op: str, /, **arguments: Any) -> Any:

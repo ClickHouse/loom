@@ -264,6 +264,7 @@ async def test_a_recording_stores_every_column_and_an_open_erasure_stops_it() ->
         "user_id": "-",
         "asker": "alice",
         "normalized": "what is arr",
+        "recorded_rule": 1,
     }
 
     async def insert(normalized: str) -> None:

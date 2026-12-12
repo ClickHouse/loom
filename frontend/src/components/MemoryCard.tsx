@@ -98,6 +98,10 @@ interface MemoryCardProps {
   onTagClick?: (tag: string) => void;
   /** Tags the list is filtered by, lowercased: their chips read as pressed. */
   activeTags?: ReadonlySet<string>;
+  /** Pressing an undecided row's "undecided" chip calls this (the list's Undecided status). */
+  onStageClick?: () => void;
+  /** The list shows undecided rows only: the "undecided" chip reads as pressed. */
+  stageActive?: boolean;
   /** When set, the card omits its own border + background + padding so
    *  a parent wrapper can host the visual card (e.g. the Recent view's
    *  bulk-select row, where the checkbox lives inside the same card
@@ -129,6 +133,8 @@ export const MemoryCard = memo(function MemoryCard({
   hasConflict = false,
   onTagClick,
   activeTags,
+  onStageClick,
+  stageActive,
   embedded = false,
   value: preloaded,
   meta,
@@ -217,6 +223,14 @@ export const MemoryCard = memo(function MemoryCard({
                 <span className="sr-only">, conflicts with another memory in the namespace — open to review</span>
               </span>
             )}
+            {/* The server's stage, never a tag: a pin decides a row whatever its tags. The
+                focusable "undecided" chip below carries what it means. */}
+            {entry.stage === "undecided" && (
+              <span className="inline-flex shrink-0">
+                <Badge text="Undecided" state="neutral" size="sm" aria-hidden="true" />
+                <span className="sr-only">, undecided: put forward in a session, never decided</span>
+              </span>
+            )}
             {entry.verification === "stale" && (
               <span className="inline-flex shrink-0">
                 <Badge text="Stale verification" state="warning" size="sm" aria-hidden="true" />
@@ -286,6 +300,9 @@ export const MemoryCard = memo(function MemoryCard({
         tags={entry.tags ?? []}
         onTagClick={onTagClick}
         activeTags={activeTags}
+        stage={entry.stage}
+        onStageClick={onStageClick}
+        stageActive={stageActive}
         className="mt-2 pointer-events-none [&>*]:pointer-events-auto"
       />
     </>

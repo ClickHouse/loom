@@ -18,6 +18,7 @@ from server.memory.domain import proposal_policy as pp
 from server.memory.domain import proposal_triage as triage
 from server.memory.store.pg_memory import AdmissionContendedError
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
+from tests.unit.proposal_caller import decide_as_caller, own_namespace
 from tests.unit.proposal_history import no_text_history
 from tests.unit.single_user import NOT_LOCAL, NOT_THE_USER, from_peer, serve
 
@@ -74,7 +75,7 @@ class _Bench:
     async def decide(
         self, decision: str, hashes: dict[str, str] | None, *keys: str, **more: Any
     ) -> list[p.DecideResult]:
-        return await p.decide(
+        return await decide_as_caller(
             "o",
             "n",
             list(keys) or list(hashes or {}),
@@ -123,8 +124,9 @@ def bench(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> _Bench:
     )
     monkeypatch.setattr(authz.CachedGate, "admits", admits)
     monkeypatch.setattr(aliases, "read_aliases", no_alias)
+    own_namespace(monkeypatch, False)
 
-    async def mirror(batch: list[dict[str, Any]], *, ch: Any = None) -> int:
+    async def mirror(batch: list[dict[str, Any]], *, ch: Any = None, **_: Any) -> int:
         bench.mirrored.extend(r["memory_key"] for r in batch)
         return len(batch)
 
@@ -377,7 +379,14 @@ async def test_the_owner_policy_leaves_a_shared_key_to_a_person(
     assert table[("shared", _id(2))] == ("proposed", 1)
     assert table[("shared", _id(3))] == ("proposed", 2)
     [left] = await p.decide(
-        "o", "n", ["shared"], "reject", actor="process:proposal_policy", policy=policy, ch=bench.ch
+        "o",
+        "n",
+        ["shared"],
+        "reject",
+        actor="process:proposal_policy",
+        decider=p.INTERNAL,
+        policy=policy,
+        ch=bench.ch,
     )
     assert (left.decided, left.code) == (False, "ambiguous")
     assert left.reason == "several pending proposals of this key match"
@@ -510,7 +519,7 @@ async def test_the_local_single_user_accepts_any_proposer(
         "stale": sha256_value("something else"),
     }
     with from_peer():
-        out = await p.decide(
+        out = await decide_as_caller(
             "o", "n", list(hashes), "accept", actor="human:you", approved_sha256=hashes, ch=bench.ch
         )
     assert [(r.memory_key, r.decided, r.status) for r in out] == [
@@ -553,7 +562,7 @@ async def test_no_single_user_accept_elsewhere(
     monkeypatch.setattr(context, "current_auth", lambda: None)
     ch = RecordingCH()
     with from_peer(peer), pytest.raises(HTTPException) as refused:
-        await p.decide("o", "n", ["k"], "accept", actor="human:you", ch=ch)
+        await decide_as_caller("o", "n", ["k"], "accept", actor="human:you", ch=ch)
     assert refused.value.status_code == 403
     assert ch.statements() == []
 

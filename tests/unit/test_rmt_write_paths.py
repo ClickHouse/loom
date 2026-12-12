@@ -165,6 +165,7 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "memory_event_refs": ("builder", "test_repository_column_sets_match_schema.py"),
     "memory_evidence": ("gap", "memory"),
     "memory_extraction_queue": ("gap", "memory"),
+    "memory_instruction_refs": ("builder", "test_instruction_refs_store.py"),
     "memory_record_conflicts": ("gap", "memory"),
     "memory_record_fields": ("gap", "memory"),
     "memory_record_versions": ("view", "memory_record_versions_mv"),

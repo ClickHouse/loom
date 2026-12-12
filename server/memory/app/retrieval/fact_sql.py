@@ -145,6 +145,7 @@ async def _fact_leg_sql(
     # granules, and ClickHouse sorts their distances exactly.
     codes_first = await fact_codes_first(ch, settings_obj=_vs_settings)
     codes_sql = vector_search_settings(
+        limit=internal_limit,
         fetch_multiplier=float(_vs_settings.memory_search_fact_codes_fetch_multiplier),
         quantized=codes_first,
     )

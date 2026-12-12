@@ -28,7 +28,7 @@ record hashes, source commits, test and dependency image inputs, package hashes,
 compiler toolchain and model. [Harbor requirements](../../harbor/requirements.txt)
 pin Harbor 0.27.0 separately from server dependencies. Original source license
 hashes and downloaded dataset attributions remain in the asset receipt.
-Two task records come from that dataset. Task 4230 is pinned separately in
+Seven task records come from that dataset. Task 4230 is pinned separately in
 [the upstream record](data/upstream-4230.json), with its original issue, source
 patch and regression test. The controller selects complete test functions,
 including every published parameterization. This also avoids truncated selector
@@ -36,9 +36,21 @@ strings in the original CLI record without dropping cases.
 
 | Public task           | Exact Flask base                           |
 | --------------------- | ------------------------------------------ |
+| `pallets__flask-4045` | `d8c37f43724cd9fb0870f77877b7c4c7e38a19e0` |
 | `pallets__flask-4074` | `a541c2ac8b05c2b23e11bd8540088fce1abc2373` |
 | `pallets__flask-4230` | `4346498c85848c53843b810537b83a8f6124c9d3` |
+| `pallets__flask-4575` | `bd56d19b167822a9a23e2e9e2a07ccccc36baa8d` |
 | `pallets__flask-4642` | `97298e06fe19298c3ff9d2e0ed9ba70bb3fda2c8` |
+| `pallets__flask-4935` | `fa1ee7066807c21256e90089731c548b313394d2` |
+| `pallets__flask-4992` | `4c288bc97ea371817199908d0d9b12de9dae327e` |
+| `pallets__flask-5014` | `7ee9ceb71e868944a46e1ff00b506772a53a4f1d` |
+
+The suite lock lists the tasks in base-commit order, the order the corrections study
+runs them in; the five-arm study runs only its `primary_tasks`, 4074, 4230 and 4642.
+The five tasks added for the corrections series (4045, 4575, 4935, 4992, 5014) were
+qualified with [qualify.py](qualify.py): each one's visible tests pass at the base,
+its failing tests fail there, and the reference patch makes every selected test pass
+([historical-candidates.json](historical-candidates.json)).
 
 [Historical cases](memory/historical_cases.json) pair those exact issues with
 [the historical corpus](memory/historical_memories.json). Every note names its
@@ -108,7 +120,7 @@ overrides are supplied. Each attempt has separate credentials and each memory
 attempt has separate writable state. Base/reference controls must qualify the
 same frozen protocol before inference. Harbor retries are disabled; Claude Code
 keeps its native provider behavior. Blind fixed judgments run after coding without
-sending feedback to the solver. The default schedule uses twelve judgments.
+sending feedback to the solver. The default schedule uses nine judgments.
 
 Native MCP connections send `Connection: close`. The pinned egress proxy can reuse
 an upstream HTTP connection after the server has closed it, causing the next tool
@@ -135,9 +147,10 @@ configured viewer; the original measured jobs remain untouched.
 
 ## Interpretation
 
-These three harder issues were selected before their solver outcomes were
-measured. Earlier development outcomes informed harness changes. Five arms run
-under one frozen implementation; older scores are not current controls.
+Every issue was selected before its solver outcomes were measured: three harder
+issues for the five-arm comparison, then five more to give the corrections study an
+eight-task series. Earlier development outcomes informed harness changes. Five arms
+run under one frozen implementation; older scores are not current controls.
 Repeated attempts are not independent tasks, and three issues cannot establish
 a general result across repositories.
 

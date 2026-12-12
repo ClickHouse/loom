@@ -39,6 +39,7 @@ admin with a whole-namespace read scope before any read here
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from collections import Counter
 from collections.abc import Collection, Mapping
@@ -99,6 +100,8 @@ from server.tasks.app import reminders as reminder_tasks
 from server.tasks.app import run
 from server.tasks.app.budget_notifications import inbox_owned_by
 from server.tasks.domain.session_runs import pass_started_s, request_filed_s
+
+log = logging.getLogger(__name__)
 
 # A flagged fact is an accepted one: served, and not in a conflict, which the conflicts
 # list already holds.
@@ -210,6 +213,8 @@ async def _status(input: CuratorStatusInput) -> CuratorStatusOutput:
         next_due_at=running.next_due_at,
         last_pass=running.last_pass,
         setup=running.setup,
+        mirrored_source=running.mirrored,
+        mirrored_source_note=codes.MIRRORED_SOURCE_NOTE if running.mirrored else "",
         proposals=proposals,
         flagged=_flagged_findings(org, ns, flagged, revisions),
         stale=_findings(org, ns, stale, revisions),
@@ -328,6 +333,20 @@ class _Running:
     next_due_at: str | None
     last_pass: CuratorLastPass | None
     setup: list[CuratorSetup]
+    # Whether the namespace has an active mirrored source.
+    mirrored: bool
+
+
+async def _mirrored(org: str, ns: str) -> bool:
+    """Whether the namespace has an active mirrored source, as the question walk reads
+    it. A registration that cannot be read answers true, as the walk counts it, and the
+    answer's `degraded` says so, as for an unread prerequisite."""
+    try:
+        return bool(await gates.mirrored_source(org, ns))
+    except Exception as e:  # noqa: BLE001 — an unread registration counts as mirrored
+        log.warning("curator: mirrored_source could not be read: %s", type(e).__name__)
+        degradations.partial("curator.status", "prerequisite_unread", "mirrored_source")
+        return True
 
 
 def _at(at: datetime) -> str:
@@ -338,12 +357,16 @@ def _at(at: datetime) -> str:
 async def _running(org: str, ns: str) -> _Running:
     """The state of the scheduled pass in the namespace: one read of its registry row
     and one of its newest pass row, of any age, through the statement every read of a
-    pass uses, beside the read of every prerequisite. A pass can run on a deployment
+    pass uses, beside the read of every prerequisite and of the namespace's mirrored
+    sources. A pass can run on a deployment
     whose switch is set and whose every live replica has the mode's migration, which is
     what a tick waits for: the state takes both from the `setup` entries the answer
     lists, so it never reads `ok` where the list says a pass cannot run."""
-    mode, rows, setup = await asyncio.gather(
-        store.pass_mode(org, ns), run.pass_rows(org, [ns], 0, 1), gates.setup(org, ns)
+    mode, rows, setup, mirrored = await asyncio.gather(
+        store.pass_mode(org, ns),
+        run.pass_rows(org, [ns], 0, 1),
+        gates.setup(org, ns),
+        _mirrored(org, ns),
     )
     met = {entry.code: entry.met for entry in setup}
     row = rows[0] if rows else None
@@ -361,6 +384,7 @@ async def _running(org: str, ns: str) -> _Running:
         next_due_at=None if due_s is None else _at(datetime.fromtimestamp(due_s, UTC)),
         last_pass=None if row is None else _last_pass(row),
         setup=setup,
+        mirrored=mirrored,
     )
 
 

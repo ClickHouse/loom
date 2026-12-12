@@ -361,7 +361,7 @@ async def test_the_required_suite_stage_passes_and_its_entry_reads_exercised(
         f"{held.format('b')} is required: {WHY['outdated']}",
         f"  {STAGE}: text b accepted",
     ]
-    assert said[-1] == "15 of 25 coverage entries exercised; qualified: true"
+    assert said[-1] == "15 of 26 coverage entries exercised; qualified: true"
     assert result["stages_selected"] == [STAGE]
     assert [entry["stage"] for entry in result["stages"]] == [*kf.STAGES, STAGE]
     entry = stage(result, STAGE)

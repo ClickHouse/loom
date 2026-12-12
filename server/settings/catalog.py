@@ -1008,6 +1008,9 @@ class ClickHouseSettings(BaseModel):
     # Over-fetch for the codes-first read: stage 1 keeps LIMIT × this by code
     # distance, stage 2 rescores. Only read when the codes setting is sent.
     vector_search_quantized_fetch_multiplier: float = 3.0
+    # Fewest rows a codes-first read rescores when LIMIT × multiplier is fewer; 0 = no
+    # floor. At most 1000, ClickHouse's largest multiplier, which a LIMIT 1 read needs.
+    vector_search_quantized_min_shortlist: Annotated[int, LIVE] = Field(default=90, ge=0, le=1000)
     # Seconds between re-reads of which vector columns are coded and which
     # coded tables carry patch parts. A write that embeds reads again on its own
     # when the reading is older than a few seconds (codes_state.FRESH_READING_S).
@@ -2577,12 +2580,17 @@ class KnowledgeSettings(BaseModel):
     # conversation.search cosine floor; without it the top_k nearest threads
     # return however far. Stricter than memory recall: chat excerpts are noisy.
     conversation_search_min_similarity: Annotated[float, LIVE] = 0.30
-    # Characters of a turn a conversation search hit or a saved-message listing shows;
-    # it changes no stored row. At most 2048, the most an embedding row stores
-    # (EMBEDDED_EXCERPT_CHARS), so the vector path can always fill it. A saved-message
+    # Characters of a turn a conversation search hit or a saved-message listing shows,
+    # centred on the first match in a search hit; it changes no stored row. A saved-message
     # listing reads this many characters and a fixed margin past them, and checks them
     # all for a high shape before it cuts the excerpt.
-    conversation_search_excerpt_chars: Annotated[int, LIVE] = Field(default=240, ge=1, le=2048)
+    conversation_search_excerpt_chars: Annotated[int, LIVE] = Field(default=200, ge=1, le=2048)
+    # The most turns one words ranking of conversation.search scores. When the word
+    # statistics count more matches, the newest months are scored and the answer sets
+    # `lexical_truncated`.
+    conversation_search_max_candidates: Annotated[int, LIVE] = Field(
+        default=50_000, ge=1_000, le=5_000_000
+    )
 
     # LLM-title untitled threads in namespaces with conversation_logging_enabled
     # (the Record conversations switch on the dashboard's Conversations page is the
@@ -3201,6 +3209,13 @@ class MemorySettings(BaseModel):
     # print whole outside token_budget; a row past it is left out and named.
     memory_for_file_whole_tokens: Annotated[int, LIVE] = Field(default=1500, ge=50, le=4000)
 
+    # ---- instruction files ----
+    # Rows of loom.memory one locate statement of memory.instructions_sync may read; past it
+    # the ids it looks up stay unmatched and the answer notes locate_too_broad.
+    memory_instructions_locate_max_rows_to_read: Annotated[int, LIVE] = Field(
+        default=10_000_000, ge=1
+    )
+
     # ---- deployment-specific names the fact filters recognise ----
     # Comma-separated names of the people whose sessions this deployment records
     # ("jane,jane doe"). The junk-fact filters read "Jane ran a command …" like
@@ -3623,8 +3638,12 @@ class MemorySettings(BaseModel):
     # namespace, into loom.entity_communities (read by namespace.taxonomy and
     # graph-mode expansion). A CPU pass over every namespace's edges.
     entity_communities_enabled: bool = False
-    # Seconds between community partition passes.
+    # Seconds between walks of the namespaces: the wait after the pass that reaches the end.
     entity_communities_interval_seconds: int = 6 * 3600
+    # Seconds between community passes while a walk of the namespaces is unfinished (a
+    # pass stops at three quarters of its deadline), instead of
+    # `entity_communities_interval_seconds`.
+    entity_communities_behind_interval_seconds: int = Field(default=60, ge=1)
     # Entity pairs read per namespace, strongest first; past it the rest are dropped and
     # the namespace is reported truncated.
     entity_communities_max_edges: int = 200_000
@@ -6910,18 +6929,22 @@ class TrackerSettings(BaseModel):
 
 # ===== Operation latency budgets ===============================================
 #
-# Each operation's p99 latency target in milliseconds, keyed by op name: a request
-# that runs longer emits a `budget.violated` event (`memory.budget_violations`). Every
-# registered op has an entry (tests/unit/test_op_budgets.py). A deployment tunes them
-# without editing this table: `latency_budget_overrides` (one op, in ms or "<n>x"),
-# `latency_budget_overrides_by_consumer` (one consumer), `latency_budget_multiplier`
-# (all of them), and `POST /v1/admin/budget.set` while Loom runs. Each batched or
-# waited async insert an op awaits adds up to `ch_batched_insert_wait_max_ms`; the
-# budgets assume its default. A budget is raised where one such wait is a large share
-# of it ("+ ... wait" below names those waits); budgets of 400 ms or more absorb it. A wait
-# the op's usual call does not make is priced as a shape in OP_SHAPE_BUDGETS_P99_MS. The
-# restricted-access audit row's wait sits in the transport's admission gate, before
-# the handler time a budget measures.
+# Each operation's p99 latency target in milliseconds, keyed by op name: a request that runs
+# longer, from the outermost ASGI layer to its handler's return, emits a `budget.violated`
+# event (`memory.budget_violations`). Every registered op has an entry
+# (tests/unit/test_op_budgets.py). A deployment tunes them without editing this table:
+# `latency_budget_overrides` (one op, in ms or "<n>x"),
+# `latency_budget_overrides_by_consumer` (one consumer), `latency_budget_multiplier` (all of
+# them), and `POST /v1/admin/budget.set` while Loom runs. Each batched or waited async
+# insert an op awaits adds up to `ch_batched_insert_wait_max_ms`; the budgets assume its
+# default. A budget is raised where one such wait is a large share of it ("+ ... wait" below
+# names those waits); budgets of 400 ms or more absorb it. A wait the op's usual call does
+# not make is priced as a shape in OP_SHAPE_BUDGETS_P99_MS. A gate's wait that depends on
+# the caller or the namespace rather than on the op is measured instead: the MCP rate tier's
+# retry sleep, the restricted-access audit row, the first-write namespace registration, the
+# history policy's reads and, for a call that sends an idempotency key, the claim and the
+# replay read. The budget a request is judged by gains their time
+# (`budgets.judged_budget_ms`), so they count in its `latency_ms` but not against its op.
 
 OP_BUDGETS_P99_MS: dict[str, int] = {
     # Own connection listing rechecks current identity and provider registration;
@@ -7321,7 +7344,10 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # commit that reports revoked access is the shape `revoked`.
     "knowledge.source.worker.commit": 1000,
     # The turn's proof (three reads), the address read, a count for a new address, then
-    # one upsert: an embedding call for the document's chunks and two inserts.
+    # one upsert: an embedding call for the document's chunks and two inserts. A put
+    # that changes the source's record of held puts adds up to 1 s once for the
+    # namespace's lease, the turn's proof again (two reads), one read of the state and
+    # one insert; a put a required suite holds embeds and stores nothing.
     "knowledge.source.worker.put": 3000,
     # The turn's proof, then two reads of one page of the source's key range, 500 rows
     # at most: the page's addresses, and the copies with the chunks of that page.
@@ -7329,6 +7355,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "knowledge.source.worker_accounts": 400,
     # A few reads, then up to 5 s once for the namespace's lease and one insert.
     "knowledge.source.worker_assign": 1000,
+    # The assignment's reads, with no lease and no insert.
+    "knowledge.source.worker_assign_preview": 400,
     "knowledge.source.worker_approve": 400,
     # One worker call under the live deadline.
     "knowledge.source.worker_capabilities": 8000,
@@ -7460,6 +7488,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # The refs of one repository (a key-prefix read under FINAL), at most one locate of
     # the markers no ref knows and one head read, then one insert.
     "memory.instructions_sync": 500,
+    # One locate of the repository's keys, the refs, one served-days read and one head
+    # read, then one embedding call of up to 430 short texts (3 s timeout).
+    "memory.instructions_plan": 4000,
     # Bounded by namespace size.
     "memory.keys": 2000,
     # Bounded queries: shared point-lookup, audit by request_id, learnings_queue

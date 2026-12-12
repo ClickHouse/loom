@@ -130,6 +130,13 @@ class HealthState:
     # link pass may take (`server.memory.app.code_link_lag.behind`): None = not read
     # here, or linking is off.
     memory_links_behind: int | None = None
+    # Why out-of-date checks do not run for the repositories whose memories name a PR or
+    # issue, one row per cause (`server.memory.app.event_coverage_gaps.gaps`): cause, word,
+    # reason (with `{host}` unfilled), hosts, setting, action, names. None = not read here.
+    out_of_date_gaps: tuple[Mapping[str, Any], ...] | None = None
+    # Whether the `out_of_date_checks_*` problems name the repositories and forge hosts and
+    # give the operator's own fix (`loom doctor`), or carry counts only (`/v1/health`).
+    out_of_date_names: bool = False
     env: Mapping[str, str] = field(default_factory=lambda: os.environ)
     # Saved keys take precedence over the environment, including explicit empty keys.
     saved_keys: Mapping[str, bool] = field(default_factory=saved_key_presence)
@@ -1178,6 +1185,51 @@ def _memory_link_problems(st: HealthState) -> list[Problem]:
     ]
 
 
+# How many repositories and forge hosts the doctor's `out_of_date_checks_*` problem names.
+_OUT_OF_DATE_NAMED = 5
+
+
+def _first_few(items: tuple[str, ...]) -> str:
+    """Up to `_OUT_OF_DATE_NAMED` items joined with commas, then `, …` for the rest."""
+    more = ", …" if len(items) > _OUT_OF_DATE_NAMED else ""
+    return ", ".join(items[:_OUT_OF_DATE_NAMED]) + more
+
+
+def _out_of_date_problems(st: HealthState) -> list[Problem]:
+    """One `out_of_date_checks_<cause>` problem per row of the coverage gaps. Every one is
+    `info`: a coverage switch left off is a configuration choice, and `warn` would put a
+    banner on every signed-in user's dashboard. `/v1/health` answers anyone, so only the
+    doctor (`out_of_date_names`) names the repositories and forge hosts; elsewhere
+    `{host}` reads `their`, after the count it refers to. The doctor grades `info` as
+    PASS, so its message starts `(optional) `, which keeps a line that starts
+    `unavailable:` from reading as working."""
+    named = st.out_of_date_names
+    problems = []
+    for row in st.out_of_date_gaps or ():
+        names, hosts = tuple(row["names"]), tuple(row["hosts"])
+        reason = str(row["reason"]).replace(
+            "{host}", _first_few(hosts) if named and hosts else "their"
+        )
+        if names:
+            noun = "repository" if len(names) == 1 else "repositories"
+            message = (
+                f"{row['word']}: out-of-date checks — {len(names)} {noun} whose memories "
+                f"name a PR or issue: {reason}"
+            )
+        else:  # the link worker is off: no repository is read
+            message = f"{row['word']}: out-of-date checks — {reason}, so no memory is checked"
+        if named:
+            message = f"(optional) {message}" + (f" ({_first_few(names)})" if names else "")
+        if row["setting"]:
+            fix = f"set {row['setting']}" if named else f"the Loom operator sets {row['setting']}"
+        else:
+            fix = str(row["action"])
+        problems.append(
+            Problem(f"out_of_date_checks_{row['cause']}", "info", message, fix, source="workers")
+        )
+    return problems
+
+
 # Problems about the data a deployment holds, not the deployment: they are listed, and
 # never make `status` degraded (a repository's failing code-index tier would otherwise
 # fail `loom up`, `helm test` and every health gate over a missing token).
@@ -1209,6 +1261,7 @@ def collect_problems(settings: Any, state: HealthState | None = None) -> list[Pr
         + _participant_problems(st)
         + _code_tier_problems(st)
         + _memory_link_problems(st)
+        + _out_of_date_problems(st)
     )
     # within a severity, the deployment's own problems first
     return sorted(

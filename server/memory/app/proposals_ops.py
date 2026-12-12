@@ -31,9 +31,10 @@ from server.memory.api.models_proposals import (
     ProposalAdviceReason,
     ProposalChecks,
 )
-from server.memory.app import proposal_citations, proposal_sources
+from server.memory.app import capture_review, proposal_citations, proposal_sources
 from server.memory.app.conflicts_ops import forget_review_counts
-from server.memory.domain import proposal_advice
+from server.memory.app.provenance import deciding_actor
+from server.memory.domain import memory_stage, proposal_advice
 from server.memory.domain.delete_marks import copy_rule_of
 from server.memory.domain.proposal_policy import ProposalPolicy
 from server.memory.domain.trust import hash_is_set
@@ -51,12 +52,16 @@ def _asked_keys(input: MemoryProposalsInput) -> list[str]:
 
 
 def _cursor_scope(
-    input: MemoryProposalsInput, scope: ReadFilters, asked_keys: list[str]
+    input: MemoryProposalsInput, scope: ReadFilters, asked_keys: list[str], me: str
 ) -> tuple[str, ...]:
     """What a cursor of this listing is bound to: the op, the namespace, the order,
     `only`, the caller's read scope and a digest of the filters, which are too long to
-    name. `limit` is left out: a later page may ask for another size."""
-    filters = json.dumps([input.prefix, sorted(set(input.tags)), asked_keys])
+    name. A `mine` listing also binds the caller (`me`), whose rows it pages. `limit` is
+    left out: a later page may ask for another size."""
+    named: list[Any] = [input.prefix, sorted(set(input.tags)), asked_keys]
+    if input.mine:
+        named.append(["mine", me])
+    filters = json.dumps(named)
     return (
         "memory.proposals",
         input.org,
@@ -130,6 +135,14 @@ async def _page_rows(
     return ready[: input.limit], counts, len(ready) > input.limit
 
 
+async def _captures(input: MemoryProposalsInput, me: str) -> str | None:
+    """Whose captures a `mine` listing holds (`capture_review.captures_of`); None for a
+    listing of every proposal."""
+    if not input.mine:
+        return None
+    return await capture_review.captures_of(input.org, input.namespace, me)
+
+
 async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposalsOutput:
     from server.memory.app import proposals as _p
 
@@ -142,6 +155,10 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
     asked_keys = _asked_keys(input)
     if not ch_params.fits(asked_keys):
         raise ValidationError("memory_keys is too long for one read; send fewer or shorter keys")
+    me = deciding_actor()
+    if input.mine and not me:
+        # No writer behind the call: no session memory waits for its review.
+        return MemoryProposalsOutput()
     ch = get_client()
     scope = request_scope()
     if input.count_only:
@@ -154,11 +171,12 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
                 tags=input.tags,
                 keys=asked_keys,
                 scope=scope,
+                captures_of=await _captures(input, me),
             ),
             policy=await _p.policy_for(input.org, input.namespace, ch=ch),
         )
     # Before any read of proposals: a cursor that does not verify reads no page.
-    bound = _cursor_scope(input, scope, asked_keys)
+    bound = _cursor_scope(input, scope, asked_keys, me)
     after = decode_bound_cursor(input.cursor, bound) if input.cursor else None
     cap = settings.memory_proposals_scan_cap
     located = await proposals_repo.locate_pending(
@@ -172,6 +190,7 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
         cap=cap,
         oldest_first=input.order == "oldest",
         after=after,
+        captures_of=await _captures(input, me),
     )
     policy = await _p.policy_for(input.org, input.namespace, ch=ch)
     rows, counts, left_over = await _page_rows(ch, input, located, policy, scope)
@@ -212,6 +231,12 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
             conflict_with=[str(x) for x in (r.get("conflict_with") or []) if x],
             copied_from=copied_from,
             copy_rule=copy_rule,
+            # The tags a keep of the capture writes, so an edit of it writes the same.
+            kept_tags=(
+                memory_stage.adopted_tags(r.get("tags") or [], roles=("user",))
+                if input.mine
+                else []
+            ),
         )
         kept.append((proposal, int(r["version"])))
     # The text is read for the rows this answer returns; a high value is readable by key
@@ -394,14 +419,16 @@ async def handle_memory_proposal_decide(
     input: MemoryProposalDecideInput,
 ) -> MemoryProposalDecideOutput:
     from server.memory.app import proposals as _p
-    from server.memory.app.provenance import deciding_actor
 
+    actor = deciding_actor() or "-"
+    decider = await _p.decider_for(input.org, input.namespace, input.decision, actor)
     results = await _p.decide(
         input.org,
         input.namespace,
         list(input.memory_keys),
         input.decision,
-        actor=deciding_actor() or "-",
+        actor=actor,
+        decider=decider,
         reason=input.reason,
         approved_sha256=input.approved_sha256,
     )

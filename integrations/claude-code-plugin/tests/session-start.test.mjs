@@ -44,7 +44,7 @@ import {
   readCache,
   writeCache,
 } from "../lib/repo-scope.mjs";
-import { askedStatePath } from "../lib/loom-client.mjs";
+import { askedStatePath, repoIdentity } from "../lib/loom-client.mjs";
 import { blockKeyFor, buildSessionState, parseGitStatus } from "../lib/working-memory.mjs";
 import { instructionBlock } from "../lib/agent-instructions.mjs";
 import { installPointers } from "../lib/plugin-options.mjs";
@@ -541,7 +541,8 @@ const REPOS = {
 };
 
 /** A fake Loom that knows one indexed repository, x/y, and has no primer to give
- *  unless `pack` answers a `context.pack` body; `packs` holds the bodies it was sent.
+ *  unless `pack` answers a `context.pack` body; `packs` holds the bodies it was sent,
+ *  and `headers` each op's last request headers.
  *  `repos` is its `code.repos` answer: null is one the hook reads as no answer.
  *  `answers` maps any other op (`health` for GET /v1/health) to a function of
  *  no argument that returns its body, null for a refusal (403); an op it does
@@ -557,12 +558,14 @@ async function fakeLoom({
   const ops = [];
   const packs = [];
   const bodies = {};
+  const headers = {};
   const srv = http.createServer((req, res) => {
     let sent = "";
     req.on("data", (c) => (sent += c));
     req.on("end", () => {
       const op = req.url.replace(/^\/v1\//, "");
       ops.push(op);
+      headers[op] = req.headers;
       if (sent) bodies[op] = JSON.parse(sent);
       if (op === "context.pack") packs.push(JSON.parse(sent));
       const body =
@@ -590,6 +593,7 @@ async function fakeLoom({
     ops,
     packs,
     bodies,
+    headers,
     close: () => {
       srv.closeAllConnections();
       srv.close();
@@ -959,32 +963,37 @@ test("a stalled mirror is said on a connection that carries the checkout, with t
   );
 });
 
+/** The headers the plugin's MCP headers helper gives the entry at `endpoint`,
+ *  started as Claude Code starts it, beside the session's hooks. */
+function helperHeaders(loom, endpoint, home) {
+  const helper = fileURLToPath(new URL("../bin/loom-mcp-headers.mjs", import.meta.url));
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [helper], {
+      cwd: home,
+      env: hostEnv({
+        PATH: process.env.PATH,
+        HOME: home,
+        TMPDIR: home,
+        LOOM_BASE_URL: loom.url,
+        LOOM_API_KEY: TOKEN,
+        CLAUDE_CODE_MCP_SERVER_URL: endpoint,
+        // Above a slow host's process queries and the hook's start, both inside the wait.
+        LOOM_MCP_CONTEXT_WAIT_MS: "10000",
+      }),
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    let out = "";
+    child.stdout.on("data", (c) => (out += c));
+    child.on("close", () => resolve(JSON.parse(out)));
+  });
+}
+
 test("the session's first hook and its MCP headers helper, started together, ask the server at most once each and scope the checkout", async (t) => {
   // Slow enough that both have started before either is answered.
   const loom = await fakeLoom({ delayMs: 400 });
   t.after(loom.close);
-  const helper = fileURLToPath(new URL("../bin/loom-mcp-headers.mjs", import.meta.url));
   const endpoint = pluginEndpoint(loom.url, "code");
-  const headers = (home) =>
-    new Promise((resolve) => {
-      const child = spawn(process.execPath, [helper], {
-        cwd: home,
-        env: hostEnv({
-          PATH: process.env.PATH,
-          HOME: home,
-          TMPDIR: home,
-          LOOM_BASE_URL: loom.url,
-          LOOM_API_KEY: TOKEN,
-          CLAUDE_CODE_MCP_SERVER_URL: endpoint,
-          // Above a slow host's process queries and the hook's start, both inside the wait.
-          LOOM_MCP_CONTEXT_WAIT_MS: "10000",
-        }),
-        stdio: ["ignore", "pipe", "ignore"],
-      });
-      let out = "";
-      child.stdout.on("data", (c) => (out += c));
-      child.on("close", () => resolve(JSON.parse(out)));
-    });
+  const headers = (home) => helperHeaders(loom, endpoint, home);
   const primer = (dir, home) =>
     startSession(loom.url, dir, home, {
       env: { ...PLUGIN, CLAUDE_PLUGIN_OPTION_SERVER_URL: endpoint },
@@ -1031,6 +1040,52 @@ test("the session's first hook and its MCP headers helper, started together, ask
       loom.ops.slice(from).join(", "),
     );
   }
+});
+
+// The server leaves out what the checkout's instruction file already says, for
+// the client that loads it: `X-Loom-Repo` names the repository by the tag the
+// captures carry, `X-Loom-Client` the coding agent.
+const XY_REPO = `repo:${repoIdentity("git@github.com:x/y.git").id}`;
+
+test("the primer's pack names the session's repository and the hook's client, and no other request does", async (t) => {
+  const loom = await fakeLoom();
+  t.after(loom.close);
+  const { home, dir } = checkout(t);
+  for (const [client, expected] of [
+    ["", "claude-code"],
+    ["codex", "codex"],
+  ]) {
+    await startSession(loom.url, dir, home, { client });
+    const pack = loom.headers["context.pack"];
+    assert.deepEqual([pack["x-loom-repo"], pack["x-loom-client"]], [XY_REPO, expected], client);
+    // Each request carries what its caller passes: no header is set for the whole process.
+    assert.equal(loom.headers["namespace.get"]["x-loom-repo"], undefined, client);
+  }
+  // Outside a checkout there is no repository to name, and so no client either.
+  const outside = checkout(t, null);
+  await startSession(loom.url, outside.dir, outside.home);
+  const pack = loom.headers["context.pack"];
+  assert.deepEqual([pack["x-loom-repo"], pack["x-loom-client"]], [undefined, undefined]);
+});
+
+test("in memory mode SessionStart publishes the checkout, and the MCP connection names its repository", async (t) => {
+  const loom = await fakeLoom();
+  t.after(loom.close);
+  const { home, dir } = checkout(t);
+  const endpoint = pluginEndpoint(loom.url, "memory");
+  // The helper starts first and waits for the context the hook publishes.
+  const carried = helperHeaders(loom, endpoint, home);
+  await new Promise((r) => setTimeout(r, 150));
+  await startSession(loom.url, dir, home, {
+    env: { ...PLUGIN, CLAUDE_PLUGIN_OPTION_SERVER_URL: endpoint },
+    source: "startup",
+  });
+  const sent = await carried;
+  assert.deepEqual([sent["X-Loom-Repo"], sent["X-Loom-Client"]], [XY_REPO, "claude-code"]);
+  // Memory mode binds no code namespace and looks no index up.
+  assert.equal(sent["X-Loom-Code-Scope"], undefined);
+  assert.equal(loom.ops.includes("code.repos"), false, loom.ops.join(", "));
+  assert.equal(loom.headers["context.pack"]["x-loom-repo"], XY_REPO);
 });
 
 test("a lookup waits for another process's answer no longer than its own bound, and asks when none comes", async (t) => {

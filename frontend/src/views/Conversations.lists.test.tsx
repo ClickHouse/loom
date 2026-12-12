@@ -63,10 +63,10 @@ const THREADS = [
   thread({ thread_id: "t-release", last_role: "user", last_content_excerpt: "Can you draft the release notes?" }),
   thread({ thread_id: UUID }),
 ];
-const hit = (thread_id: string, msg_id: string, role: ConversationHit["role"], content_excerpt: string) => ({
+const hit = (thread_id: string, msg_id: string, said: ConversationHit["said"], content_excerpt: string) => ({
   thread_id,
   msg_id,
-  role,
+  said,
   content_excerpt,
   ts: now,
 });

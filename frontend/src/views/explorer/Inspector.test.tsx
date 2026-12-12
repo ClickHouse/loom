@@ -181,6 +181,62 @@ describe("Inspector lists", () => {
   });
 });
 
+// A source row of a deleted memory is named in words: the struck key alone reads the same
+// for a superseded row.
+describe("Inspector sources", () => {
+  const fact = (sources: { memory_key: string; status: string }[], stale: boolean) => ({
+    subject: "mergetree",
+    relation: "uses",
+    object: "keeper",
+    co_occur: 1,
+    provenance: "",
+    last_seen: "",
+    stale,
+    source_keys: sources.map((s) => s.memory_key),
+    sources,
+  });
+  const serve = (rows: unknown[]) =>
+    vi.mocked(listFacts).mockImplementation(async () => ({ rows, truncated: false }) as never);
+
+  it("labels a deleted source beside its key, and no other source", async () => {
+    serve([
+      fact(
+        [
+          { memory_key: "notes/gone", status: "deleted" },
+          { memory_key: "notes/kept", status: "active" },
+        ],
+        false,
+      ),
+    ]);
+    const { container } = mount();
+    const gone = await screen.findByRole("button", { name: "Open notes/gone (deleted)" });
+    expect(gone.nextElementSibling).toHaveTextContent(/^deleted$/);
+    expect(screen.getByRole("button", { name: "Open notes/kept (active)" }).nextElementSibling).toBeNull();
+    expect(screen.getAllByText("deleted")).toHaveLength(1);
+    expect(await axeViolations(container)).toEqual([]);
+    vi.mocked(listFacts).mockImplementation(async () => facts as never);
+  });
+
+  it("counts the deleted sources of a stale fact, and says nothing of them when there are none", async () => {
+    serve([
+      fact(
+        [
+          { memory_key: "notes/gone", status: "deleted" },
+          { memory_key: "notes/old", status: "superseded" },
+        ],
+        true,
+      ),
+    ]);
+    const view = mount();
+    expect(await screen.findByText(/stale — 2 source rows, none active · 1 deleted/)).toBeInTheDocument();
+    serve([fact([{ memory_key: "notes/old", status: "superseded" }], true)]);
+    view.rerender(inspector({ selection: { kind: "node", entity: "keeper" } }));
+    const line = await screen.findByText(/stale — 1 source row, none active/);
+    expect(line).not.toHaveTextContent("deleted");
+    vi.mocked(listFacts).mockImplementation(async () => facts as never);
+  });
+});
+
 describe("Inspector hints", () => {
   it("says how each typed fact was found, in the words its badge uses", async () => {
     mount();

@@ -274,6 +274,11 @@ settings:
   # stage 2 rescores. Only read when the codes setting is sent. [restart]
   # vector_search_quantized_fetch_multiplier: 3.0
 
+  # Fewest rows a codes-first read rescores when LIMIT × multiplier is fewer; 0 = no
+  # floor. At most 1000, ClickHouse's largest multiplier, which a LIMIT 1 read needs.
+  # [live]
+  # vector_search_quantized_min_shortlist: 90
+
   # Seconds between re-reads of which vector columns are coded and which coded tables
   # carry patch parts. A write that embeds reads again on its own when the reading is
   # older than a few seconds (codes_state.FRESH_READING_S). [restart]
@@ -3062,12 +3067,16 @@ settings:
   # however far. Stricter than memory recall: chat excerpts are noisy. [live]
   # conversation_search_min_similarity: 0.3
 
-  # Characters of a turn a conversation search hit or a saved-message listing shows; it
-  # changes no stored row. At most 2048, the most an embedding row stores
-  # (EMBEDDED_EXCERPT_CHARS), so the vector path can always fill it. A saved-message
-  # listing reads this many characters and a fixed margin past them, and checks them all
-  # for a high shape before it cuts the excerpt. [live]
-  # conversation_search_excerpt_chars: 240
+  # Characters of a turn a conversation search hit or a saved-message listing shows,
+  # centred on the first match in a search hit; it changes no stored row. A
+  # saved-message listing reads this many characters and a fixed margin past them, and
+  # checks them all for a high shape before it cuts the excerpt. [live]
+  # conversation_search_excerpt_chars: 200
+
+  # The most turns one words ranking of conversation.search scores. When the word
+  # statistics count more matches, the newest months are scored and the answer sets
+  # `lexical_truncated`. [live]
+  # conversation_search_max_candidates: 50000
 
   # LLM-title untitled threads in namespaces with conversation_logging_enabled (the
   # Record conversations switch on the dashboard's Conversations page is the
@@ -3715,6 +3724,12 @@ settings:
   # which print whole outside token_budget; a row past it is left out and named. [live]
   # memory_for_file_whole_tokens: 1500
 
+  # --- instruction files ---
+
+  # Rows of loom.memory one locate statement of memory.instructions_sync may read; past
+  # it the ids it looks up stay unmatched and the answer notes locate_too_broad. [live]
+  # memory_instructions_locate_max_rows_to_read: 10000000
+
   # --- deployment-specific names the fact filters recognise ---
 
   # Comma-separated names of the people whose sessions this deployment records
@@ -4242,8 +4257,14 @@ settings:
   # A CPU pass over every namespace's edges. [restart]
   # entity_communities_enabled: false
 
-  # Seconds between community partition passes. [restart]
+  # Seconds between walks of the namespaces: the wait after the pass that reaches the
+  # end. [restart]
   # entity_communities_interval_seconds: 21600
+
+  # Seconds between community passes while a walk of the namespaces is unfinished (a
+  # pass stops at three quarters of its deadline), instead of
+  # `entity_communities_interval_seconds`. [restart]
+  # entity_communities_behind_interval_seconds: 60
 
   # Entity pairs read per namespace, strongest first; past it the rest are dropped and
   # the namespace is reported truncated. [restart]

@@ -104,7 +104,8 @@ export interface KnowledgeSource {
   kind: string;
   /** "shared", "connected", "crawl" or "worker"; a later build may write another, which
    *  this one serves no action for but Retire. A worker source is paused, resumed,
-   *  refreshed and retired, and a registration's selection is edited (`sourceActions`). */
+   *  refreshed and retired, a registration's selection is edited and an assigned source's
+   *  assignment is edited by the subject that assigned it (`sourceActions`). */
   credential_mode: string;
   /** Who connected a connected source, as the server answers its verified owner and the
    *  place's administrators; "" or absent to anyone else. */
@@ -130,9 +131,11 @@ export interface KnowledgeSource {
   created_by: string;
   created_at: string;
   sync: KnowledgeSourceSync;
-  /** Only on a source assigned to a worker subject: the subject whose token syncs it and
-   *  the subject that assigned it, which alone changes it. Absent or "" on any other. */
+  /** Only on a source assigned to a worker subject: the subject whose token syncs it, the
+   *  reader that worker runs, and the subject that assigned it, which alone changes it.
+   *  Absent or "" on any other. */
   worker_subject?: string;
+  reader?: string;
   managed_by?: string;
   /** Only on an assigned source: the most documents it imports. */
   max_documents?: number;
@@ -191,6 +194,16 @@ export interface KnowledgeSourceDocument {
 /** knowledge.source.inspect: the source and the documents it wrote. */
 export interface KnowledgeSourceDetail extends KnowledgeSource {
   documents: KnowledgeSourceDocument[];
+  /** What the subject that assigned a source wrote for it, answered to that subject alone:
+   *  the host's connection and its generation, the approved profile, how the items are
+   *  read and whether a pass asks only for changes. Null or absent to anyone else. */
+  assignment?: {
+    ref: string;
+    generation: number;
+    profile_digest: string;
+    selection: string;
+    changed_since: boolean;
+  } | null;
   /** Whether the read check holds a current listing of the provider's permissions:
    *  "fresh", "stale" or "unknown". The server answers a connected source's to its owner,
    *  and that of a shared or crawl source those permissions decide to the place's
@@ -1197,7 +1210,8 @@ export function isWorkerSource(s: Pick<KnowledgeSource, "kind">): boolean {
 }
 
 /** A worker row an administrator assigned to a worker subject: the server names who syncs
- *  it and who manages it. The subject that assigned it pauses, resumes and removes it. */
+ *  it and who manages it. The subject that assigned it edits, pauses, resumes and removes
+ *  it. */
 export function isAssignedSource(s: Pick<KnowledgeSource, "kind" | "worker_subject" | "managed_by">): boolean {
   return isWorkerSource(s) && !!s.worker_subject && !!s.managed_by;
 }
@@ -1227,7 +1241,7 @@ export interface SourceCaller {
 
 /** One item of a worker source's row menu. `reason`: why it cannot be used now. */
 export interface SourceAction {
-  action: "edit-selection" | "pause" | "resume" | "sync" | "retire";
+  action: "edit-assignment" | "edit-selection" | "pause" | "resume" | "sync" | "retire";
   reason?: string;
 }
 
@@ -1250,9 +1264,11 @@ function syncRefusal(s: Pick<KnowledgeSource, "paused" | "managed_by" | "sync">,
  *    that owner alone, Edit selection first, when the entry carries the registration's
  *    id: the server answers it only where it replaces selections, and answers an
  *    administrator's replacement `denied`.
- *  - A source assigned to a worker subject: to the subject that assigned it, Pause with
- *    the writer role and Resume with the admin role, as the server asks of each; Sync now
- *    to any writer; Retire to that subject or a platform admin.
+ *  - A source assigned to a worker subject: to the subject that assigned it, Edit
+ *    assignment first with the admin role (the server refuses everyone else, a platform
+ *    admin included), then Pause with the writer role and Resume with the admin role, as
+ *    the server asks of each; Sync now to any writer; Retire to that subject or a platform
+ *    admin.
  *  - Pause, Resume and a registration's Sync now need the entry's `paused`: a server that
  *    sends none does not serve them. A registration's also need its `worker` block: a
  *    worker row the server reads as neither kind carries none, and is only removed.
@@ -1277,6 +1293,7 @@ export function sourceActions(
   const edits = kind === "registered" && s.owned_by_caller === true && caller.writer && !!s.worker?.source_id;
   const reason = syncRefusal(s, kind);
   return [
+    ...(registrant && caller.admin ? [{ action: "edit-assignment" } as const] : []),
     ...(edits ? [{ action: "edit-selection" } as const] : []),
     ...(pauses ? [{ action: s.paused ? "resume" : "pause" } as const] : []),
     ...(syncs ? [{ action: "sync", ...(reason ? { reason } : {}) } as const] : []),
@@ -1303,6 +1320,71 @@ export function copiesWords(out: SourceCopies, action?: SourceAction["action"]):
   }
   const words = COPIES_WORDS.get(word) ?? word;
   return word === "kept" && action === "pause" ? `${words} They are not served while it is paused.` : words;
+}
+
+/** What the server behind a worker account supports, as its panel shows it: the keys of
+ *  the answer in the panel's order, each with its label and one sentence. A key that is
+ *  not listed here has no row. */
+export const CAPABILITY_ROWS = [
+  {
+    key: "listing",
+    label: "Lists its resources",
+    sentence: "Loom can show what this account can read, so you can pick from a list.",
+  },
+  { key: "search", label: "Search", sentence: "Loom can search this server for resources by words." },
+  {
+    key: "revisions",
+    label: "Revisions",
+    sentence: "A read names a revision. Without one, Loom tells a change by comparing content.",
+  },
+  {
+    key: "subscriptions",
+    label: "Change notices for a resource",
+    sentence: "The server can tell Loom that a resource changed, so a refresh comes sooner.",
+  },
+  {
+    key: "list_changes",
+    label: "Change notices for the list",
+    sentence: "The server can tell Loom that its list of resources changed.",
+  },
+  {
+    key: "complete_enumeration",
+    label: "A complete list",
+    sentence: "Nothing in a list promises to be everything this account can read.",
+  },
+  {
+    key: "removal_evidence",
+    label: "Proof that a resource was removed",
+    sentence:
+      "The server gives no proof that a resource is gone. A stored copy is removed only when the server denies the read.",
+  },
+  {
+    key: "document_permissions",
+    label: "Per-document permissions",
+    sentence: "Loom cannot read who may see a document on this server, so copies stay with their owner.",
+  },
+] as const;
+
+export type CapabilityKey = (typeof CAPABILITY_ROWS)[number]["key"];
+
+export interface CapabilityWord {
+  text: string;
+  tone: Extract<SyncTone, "ok" | "muted">;
+}
+
+// A map, so a word that happens to name an object member reads as not known.
+const CAPABILITY_WORDS = new Map<unknown, CapabilityWord>([
+  ["supported", { text: "Yes", tone: "ok" }],
+  ["unsupported", { text: "No", tone: "muted" }],
+]);
+
+const NOT_KNOWN: CapabilityWord = { text: "Not known", tone: "muted" };
+
+/** One capability's word and its tone. Whatever this dashboard cannot place (`unknown`, a
+ *  later server's word, an absent key) reads "Not known", so nothing but `supported` is
+ *  ever shown as support. */
+export function capabilityWord(value: unknown): CapabilityWord {
+  return CAPABILITY_WORDS.get(value) ?? NOT_KNOWN;
 }
 
 /** What a pause, a resume or a refresh of a worker source says when the server that

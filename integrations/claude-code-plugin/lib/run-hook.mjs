@@ -188,12 +188,13 @@ export function servedMemoryKeys(body) {
   return [...new Set(out)];
 }
 
-/** The last assistant text block in transcript JSONL objects (sidechains
- *  skipped); "" when none. */
+/** The last assistant text block in transcript JSONL objects; "" when none.
+ *  Sidechain rows are skipped, and so is the client's report of a failed
+ *  request (`isApiErrorMessage`): its text is an error, not a reply. */
 export function lastAssistantText(objs) {
   let last = "";
   for (const o of objs || []) {
-    if (!o || o.type !== "assistant" || o.isSidechain) continue;
+    if (!o || o.type !== "assistant" || o.isSidechain || o.isApiErrorMessage) continue;
     const content = o.message && o.message.content;
     if (typeof content === "string") {
       if (content.trim()) last = content.trim();

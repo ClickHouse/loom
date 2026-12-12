@@ -217,7 +217,7 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "messages there",
     ),
     # ---- a repository's instruction files, read from a checkout
-    dict.fromkeys(("memory.instructions_sync",), NEEDS_CHECKOUT),
+    dict.fromkeys(("memory.instructions_plan", "memory.instructions_sync"), NEEDS_CHECKOUT),
     # ---- the dashboard does this through another op
     {
         "grants.share_agent": (
@@ -300,13 +300,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         ),
         "knowledge.source.worker_approve": (
             "Experimental source worker setup; the dashboard has no worker approval view yet"
-        ),
-        "knowledge.source.worker_assign": (
-            "an account host's control plane assigns a source and is the only place it is "
-            "changed; the Sources page lists the source and who manages it"
-        ),
-        "knowledge.source.worker_capabilities": (
-            "Experimental source worker setup; the dashboard has no capabilities panel yet"
         ),
         "knowledge.source.worker_enroll": (
             "Experimental source worker setup; the dashboard has no account enrollment view yet"

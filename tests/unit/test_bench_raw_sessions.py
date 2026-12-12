@@ -31,7 +31,8 @@ import pytest
 
 from bench import bench_namespaces, raw_sessions
 from bench._gate import DEFAULT_FAILURE_LIMIT
-from bench.agent_loop import CALIBRATION_KEY, LoopLimits, SpendLedger, spend_cap
+from bench.agent_arms import SHIPPED_SYSTEM_PROMPT, HookOutput, claude_code, plugin_descriptors
+from bench.agent_loop import CALIBRATION_KEY, TOOL_SEARCH, LoopLimits, SpendLedger, spend_cap
 from bench.raw_sessions import (
     MINT_HINT,
     DatasetItem,
@@ -45,8 +46,11 @@ from bench.raw_sessions import (
     token_claims_refusals,
 )
 from server.llm import traits
+from tests.unit import raw_sessions_fakes
 from tests.unit.raw_sessions_fakes import (
     CLAIMS,
+    CONVERSATION_SEARCH,
+    MCP_SESSION,
     MODEL,
     FakeAdapter,
     FakeWorld,
@@ -743,6 +747,323 @@ def test_probe_refuses_old_surface(
     assert world.erased  # the probe namespace still goes
 
 
+# ------------------------------------------------------------------ shipped arms
+
+PREFIX = claude_code()["tool_prefix"]
+SHIPPED_ARMS = ["extracted", "raw_sessions", "both", "shipped"]
+
+
+@pytest.fixture
+def hooks(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, str, dict[str, Any]]]:
+    """The plugin's hooks, stubbed (test_bench_agent_arms.py runs the real ones with node):
+    the primer names a memory, the prompt recall the gold turn's ref."""
+    calls: list[tuple[Any, str, dict[str, Any]]] = []
+
+    async def run_event(env: Any, event: str, payload: Any, sem: Any) -> HookOutput:
+        calls.append((env, event, dict(payload)))
+        assert sem is not None and (env.home / "work").is_dir()
+        if event == "SessionStart":
+            return HookOutput("# Loom memory primer — project: work", ms=12)
+        item = payload["prompt"].split()[-1].rstrip("?")  # "What did I drink in q1?"
+        return HookOutput(f"Loom recall for this prompt:\n- [session:{item}-a#1] tea", ms=8)
+
+    async def node_runs() -> bool:
+        return True
+
+    monkeypatch.setattr(raw_sessions, "run_event", run_event)
+    monkeypatch.setattr(raw_sessions, "_node_runs", node_runs)
+    return calls
+
+
+def _shipped_stage(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], world: FakeWorld | None = None, **plan: Any
+) -> tuple[int, str, FakeWorld, Path]:
+    flags = {"agent_arms": SHIPPED_ARMS, "listing_ab": True, **plan}
+    return _stage(tmp_path, capsys, world, plan=flags)
+
+
+def test_shipped_stage_runs_hooks_listing_and_mcp(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], hooks: list[Any]
+) -> None:
+    code, printed, world, out = _shipped_stage(tmp_path, capsys)
+    assert code == 0, printed
+    plan = json.loads((tmp_path / "plans" / "lme.json").read_text())
+    shipped = plan["arms"]["shipped"]
+    assert shipped["upfront"] == [TOOL_SEARCH]
+    assert shipped["deferred"] == len(plugin_descriptors()) == len(shipped["listing_tools"])
+    assert shipped["hooks"] == [
+        "SessionStart: node <plugin>/hooks/loom-session-start.mjs SessionStart",
+        "UserPromptSubmit: node <plugin>/hooks/loom-record.mjs UserPromptSubmit",
+    ]
+    assert plan["arms"]["shipped_listed"]["added"]["tool"] == PREFIX + CONVERSATION_SEARCH
+    assert plan["shipped_system_prompt_sha256"] and plan["claude_code_fixture_sha256"]
+    assert sorted(plan["listing_items"]) == ["q1", "q2"]
+    rows = raw_sessions.read_jsonl(out / "rows.jsonl")
+    ns = {i["item"]: i["namespace"] for i in raw_sessions.read_jsonl(out / "items.jsonl")}
+    loops = [r for r in rows if r["arm"] in ("shipped", "shipped_listed")]
+    assert sorted((r["item"], r["arm"]) for r in loops) == [
+        ("q1", "shipped"),
+        ("q1", "shipped_listed"),
+        ("q2", "shipped"),
+        ("q2", "shipped_listed"),
+    ]
+    for r in loops:
+        assert r["label"] == "CORRECT" and r["turn_reached"] and r["first_turn_loom_call"]
+        assert (r["tool_search_calls"], r["calls"], r["tool_errors"]) == (1, 1, 0)
+        assert r["calls_by_tool"] == {TOOL_SEARCH: 1, PREFIX + "loom_search": 1}
+        assert r["hooks"]["UserPromptSubmit"]["refs"] == [f"session:{r['item']}-a#1"]
+        assert r["evidence_touched"] and r["first_search_gold"] is True
+    # One fresh home per question, removed after its loop; the hooks ran in the item's
+    # namespace with the question as the prompt.
+    homes = {env.home for env, _, _ in hooks}
+    assert len(homes) == len(loops) and not any(h.exists() for h in homes)
+    assert {(env.namespace, p.get("prompt")) for env, e, p in hooks if e == "UserPromptSubmit"} == {
+        (ns[i], f"What did I drink in {i}?") for i in ("q1", "q2")
+    }
+    # MCP as Claude Code opens it: the plugin headers and the writer label; every call in
+    # the item's namespace; every session ended.
+    inits = world.ops("mcp.initialize")
+    assert len(inits) == len(loops) + 1  # the preflight's session, then one per question
+    assert all(i["headers"]["x-loom-tool-loading"] == "on-demand" for i in inits)
+    assert all(i["params"]["clientInfo"]["name"] == "lme-bench" for i in inits)
+    calls = [c["params"] for c in world.ops("mcp.tools/call")]
+    probe, *searches = calls
+    assert probe["name"] == CONVERSATION_SEARCH  # the listed arm's tool, checked at preflight
+    assert sorted(c["arguments"]["namespace"] for c in searches) == sorted([ns["q1"], ns["q2"]] * 2)
+    assert all(c["arguments"]["namespace_scope"] == "this" for c in searches)
+    assert [d["session"] for d in world.ops("mcp.delete")] == [MCP_SESSION] * len(inits)
+    # The model requests carry Claude Code's beta header, the neutral prompt and the
+    # hooks' context after the question.
+    beta = claude_code()["request"]["headers"]["anthropic-beta"]
+    asked = [b for op, b in world.log if op == "anthropic.messages" and "tools" in b]
+    shipped_asks = [b for b in asked if any(t["name"] == TOOL_SEARCH for t in b["tools"])]
+    assert len(shipped_asks) == 3 * len(loops)
+    assert all(b["system"][0]["text"] == SHIPPED_SYSTEM_PROMPT for b in shipped_asks)
+    context = shipped_asks[0]["messages"][1]
+    assert context["role"] == claude_code()["context_message"]["role"]
+    assert "Loom memory primer" in context["content"][0]["text"]
+    assert sum(h.get("anthropic-beta") == beta for h in world.anthropic_headers) >= len(
+        shipped_asks
+    )
+    record = json.loads((out / "record.json").read_text())
+    a = record["analysis"]
+    assert a["proofs"]["shipped"]["passed"] and a["proofs"]["shipped_listed"]["passed"]
+    assert a["arms"]["shipped"]["delivery"]["first_turn_loom_call"] == 1.0
+    assert "shipped       hook: recall block on 100% of questions" in printed
+    assert "listing (2 items × 1): shipped_listed − shipped" in printed
+
+
+def test_shipped_refusal_of_forced_field_fails_proof(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], hooks: list[Any]
+) -> None:
+    """A server that refuses the scope the dispatcher forces withholds the shipped arm by
+    name, however few calls it refused."""
+    world = FakeWorld()
+    world.mcp_refused = {"loom_search": "namespace_scope"}
+    code, printed, world, out = _shipped_stage(tmp_path, capsys, world, listing_ab=False)
+    proof = json.loads((out / "record.json").read_text())["analysis"]["proofs"]["shipped"]
+    assert not proof["passed"], printed
+    assert proof["detail"] == "tool_errors: the server refused the forced field namespace_scope"
+
+
+def test_listing_that_differs_from_plan_names_moved_tools(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    hooks: list[Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def changed() -> list[dict[str, Any]]:
+        tools = plugin_descriptors()
+        for t in tools:
+            if t["name"] == "loom_search":
+                t["description"] += " Now with more."
+        return tools
+
+    monkeypatch.setattr(raw_sessions_fakes, "plugin_descriptors", changed)
+    code, printed, world, _ = _shipped_stage(tmp_path, capsys, listing_ab=False)
+    assert code == 2
+    assert "surface: tools/list differs from the plan: changed loom_search; re-run --dry" in printed
+    assert _item_namespaces(world) == []
+
+
+def test_probe_refuses_hidden_search_for_listing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], hooks: list[Any]
+) -> None:
+    world = FakeWorld()
+    world.mcp_errors = {CONVERSATION_SEARCH}
+    code, printed, _, _ = _shipped_stage(tmp_path, capsys, world)
+    assert code == 2
+    assert "surface: conversation.search is not callable over MCP" in printed
+
+
+def test_shipped_shape_checked_with_count_tokens(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], hooks: list[Any]
+) -> None:
+    world = FakeWorld()
+    world.refuse_tool_references = True
+    code, printed, world, _ = _shipped_stage(tmp_path, capsys, world, listing_ab=False)
+    assert code == 2
+    assert "surface: the API refused the shipped request shape (400)" in printed
+    assert _item_namespaces(world) == []
+
+
+def test_instructions_without_default_namespace_refused(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    hooks: list[Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        raw_sessions_fakes, "MCP_INSTRUCTIONS", "This token has no default namespace; pass one."
+    )
+    code, printed, _, _ = _shipped_stage(tmp_path, capsys, listing_ab=False)
+    assert code == 2
+    assert "surface: the server sees no default namespace for the bench token" in printed
+
+
+def test_node_required_for_shipped(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PATH", "")
+    assert asyncio.run(raw_sessions._node_runs()) is False
+
+
+def test_listing_ab_needs_shipped(tmp_path: Path) -> None:
+    args = _args(tmp_path, dry=True, model=MODEL, stage="lme", listing_ab=True)
+    args.agent_arms = ["extracted", "raw_sessions"]
+    assert agent_flag_refusals(args, {}) == [
+        "--listing-ab compares shipped_listed with shipped; add shipped to --agent-arms"
+    ]
+
+
+def test_plan_check_names_moved_listing_tools() -> None:
+    plan = {
+        "arms": {
+            "shipped": {"listing_tools": {PREFIX + "loom_search": "a", PREFIX + "loom_op": "b"}}
+        }
+    }
+    current = {
+        "arms": {
+            "shipped": {"listing_tools": {PREFIX + "loom_search": "a2", PREFIX + "loom_op": "b"}}
+        }
+    }
+    (line,) = raw_sessions.check_plan(plan, {}, current)
+    assert line.startswith(
+        "plan: arms at this checkout differs from the plan's (shipped listing: changed loom_search)"
+    )
+
+
+def _shipped_row(
+    item: str, *, first: str = "", refs: bool = False, hook: bool = False, **kw: Any
+) -> dict[str, Any]:
+    trace: list[dict[str, Any]] = [{"tool": TOOL_SEARCH, "op": "", "refs": [], "is_error": False}]
+    if first:
+        op = "conversation.search" if first == "loom_op" else ""
+        trace.append(
+            {
+                "tool": PREFIX + first,
+                "op": op or "search.query",
+                "refs": ["session:x#1"] if refs else [],
+                "is_error": False,
+            }
+        )
+    return {
+        "item": item,
+        "question": item,
+        "arm": "shipped",
+        "qtype": "single-session-assistant",
+        "trace": trace,
+        "hooks": {"UserPromptSubmit": {"refs": ["session:x#2"] if hook else []}},
+        "turn_reached": refs or hook,
+        **kw,
+    }
+
+
+def test_wrong_tool_rate() -> None:
+    rows = [
+        _shipped_row("q1", first="loom_search"),
+        _shipped_row("q2", first="loom_memory_get"),
+        _shipped_row("q3", first="loom_op"),
+        _shipped_row("q4", first="loom_conversation_search"),
+        _shipped_row("q5"),  # answered from the hook block: no Loom call
+        _shipped_row("q6", first="loom_memory_get", qtype="multi-session"),  # gold is not a turn
+    ]
+    assert raw_sessions.wrong_tool_rate(rows) == 0.25
+
+
+def test_first_turn_loom_call_share() -> None:
+    called = [
+        {"role": "user", "content": []},
+        {"role": "assistant", "content": [{"type": "tool_use"}]},
+    ]
+    answered = [
+        {"role": "user", "content": []},
+        {"role": "assistant", "content": [{"type": "text"}]},
+    ]
+    assert raw_sessions.first_turn_called(called) and not raw_sessions.first_turn_called(answered)
+    assert not raw_sessions.first_turn_called([])
+    rows = [
+        {**_shipped_row("q1", first="loom_search", refs=True), "first_turn_loom_call": True},
+        {**_shipped_row("q2", hook=True), "first_turn_loom_call": False},
+    ]
+    for r in rows:
+        r.update(
+            writes_refused=0,
+            hooks={
+                "SessionStart": _hook_out(),
+                "UserPromptSubmit": {**_hook_out(), **r["hooks"]["UserPromptSubmit"]},
+            },
+        )
+    summary = raw_sessions.shipped_summary(rows)
+    assert summary["delivery"]["first_turn_loom_call"] == 0.5
+    assert summary["delivery"]["turn_reached"] == 1.0
+
+
+def _hook_out() -> dict[str, Any]:
+    return {"chars": 300, "ms": 900, "timed_out": False, "previewed": False, "refs": []}
+
+
+def test_shipped_proof_line_names_channels() -> None:
+    rows = [_shipped_row(f"q{i}", first="loom_search", refs=True) for i in range(6)]
+    rows += [_shipped_row(f"h{i}", hook=True) for i in range(3)]
+    rows += [_shipped_row("n0")]
+    items = [{"item": r["item"]} for r in rows]
+    ids = [r["item"] for r in rows]
+    questions = {i: [i] for i in ids}
+    plan = {"arms": {"shipped": None}, "items": ids, "aa_items": [], "questions": questions}
+    proof = raw_sessions.proofs(rows, items, plan)["shipped"]
+    channels = "hook block 3/10, loom_search refs 6/10, loom_op conversation.* 0/10, none 1/10"
+    assert proof["used"] == f"turn reached 9/10 ({channels})"
+    assert not proof["passed"]
+    assert proof["detail"] == f"turns reached the model on 90%: {channels}"
+    # Tool searches are not Loom calls: they never count as tool errors.
+    assert proof["calls"] == 6
+
+
+def test_hook_calls_attributed_to_shipped_arms() -> None:
+    """Calls cost.summary counted beyond what the harness sent are the hooks': they go to
+    the shipped loops, and a tool's calls to the same op still split by call share."""
+    construction = {
+        "sent": {"conversation.search": 2, "memory.list": 2},
+        "query": {
+            "conversation.search": {"tokens": 0, "embed_tokens": 40, "cost_usd": 0.004, "ops": 4},
+            "context.pack": {"tokens": 0, "embed_tokens": 20, "cost_usd": 0.002, "ops": 2},
+            "memory.list": {"tokens": 0, "embed_tokens": 0, "cost_usd": 0.0, "ops": 2},
+        },
+    }
+    hook_calls = raw_sessions.hook_calls_of(construction)
+    assert hook_calls == {"conversation.search": 2, "context.pack": 2}
+    rows = [
+        {"arm": "raw_sessions", "trace": [{"op": "conversation.search"}] * 2},
+        {"arm": "shipped", "trace": []},
+        {"arm": "shipped_listed", "trace": []},
+    ]
+    query = construction["query"]
+    raw = raw_sessions._attributed_query("raw_sessions", rows, query, hook_calls)
+    shipped = raw_sessions._attributed_query("shipped", rows, query, hook_calls)
+    assert raw[:2] == (20.0, pytest.approx(0.002))
+    assert shipped[:2] == (20.0, pytest.approx(0.002))  # half of the hooks' two ops
+    assert shipped[2] == {"conversation.search", "context.pack"}
+
+
 # ------------------------------------------------------------------ charging
 
 
@@ -827,8 +1148,11 @@ def _call(op: str, **kw: Any) -> dict[str, Any]:
 
 
 def _proofs(rows: list[dict[str, Any]], arms: tuple[str, ...]) -> dict[str, Any]:
+    """A LongMemEval plan: each question is its own item."""
+    rows = [{"question": r["item"], **r} for r in rows]
     items = sorted({r["item"] for r in rows})
     plan = {"arms": dict.fromkeys(arms), "items": items, "aa_items": []}
+    plan["questions"] = {i: [i] for i in items}
     return raw_sessions.proofs(rows, [{"item": i} for i in items], plan)
 
 
@@ -926,6 +1250,21 @@ def test_hit_kind_split(keys: list[str], kind: str) -> None:
     assert raw_sessions.decompose(_state(), _Q, "extracted", trace)["evidence_by_kind"] == kind
 
 
+@pytest.mark.parametrize(
+    ("hit", "gold"),
+    [
+        ({"memory_keys": ["fact-1"]}, True),
+        ({"chunk_sessions": ["s1"]}, True),
+        ({"memory_keys": ["fact-9"]}, False),
+    ],
+)
+def test_shipped_first_search_is_loom_search(hit: dict[str, Any], gold: bool) -> None:
+    """`loom_search` is search.query: a shipped loop's first search is read from it."""
+    trace = [_entry(op="search.query", matches={}, **hit)]
+    d = raw_sessions.decompose(_state(), _Q, "shipped", trace)
+    assert d["first_search_gold"] is gold and d["first_search_gold_match"] == ""
+
+
 # ------------------------------------------------------------------ gates and analysis
 
 
@@ -954,8 +1293,9 @@ def _plan_for(
     return {
         "arms": dict.fromkeys(arms),
         "items": items,
+        "questions": {i: [i] for i in items},
         "aa_items": aa or [],
-        "gate": {"margin_pp": -3.0, "repeats": 1},
+        "gate": {"kind": "majority", "margin_pp": -3.0, "repeats": 1, "few_clusters": 0},
         "latency_tail_items": items[-1:],
         "expectations": {},
         "model": MODEL,
@@ -1329,7 +1669,7 @@ def test_resume_reruns_an_item_whose_done_line_was_cut(
     assert sorted(i["item"] for i in raw_sessions.read_jsonl(done)) == sorted(plan["items"])
     rows = raw_sessions.read_jsonl(out / "rows.jsonl")
     assert sorted((r["item"], r["arm"]) for r in rows) == sorted(
-        (i, a) for i in plan["items"] for a in raw_sessions.ARMS
+        (i, a) for i in plan["items"] for a in raw_sessions.arms_of(plan)
     )
 
 
@@ -1516,6 +1856,26 @@ def _arm_stats(arm: str, acc: float, build: float, items: int = 500) -> dict[str
     }
 
 
+def _shipped_stats(arm: str, acc: float, items: int) -> dict[str, Any]:
+    stats = _arm_stats(arm, acc, 2890.0, items)
+    stats["first_search_gold_match"] = {}  # an MCP result carries no match
+    stats["evidence_by_kind"] = {"fact": 0.55, "chunk_or_summary_only": 0.3, "none": 0.15}
+    stats["hook"] = {
+        "recall_block": 0.92,
+        "tokens": 2140.0,
+        "p95_s": {"SessionStart": 1.8, "UserPromptSubmit": 2.6},
+        "timed_out": 0,
+        "previewed": 0,
+    }
+    stats["delivery"] = {
+        "turn_reached": 0.96,
+        "channels": {"hook block": 0.7, "loom_search refs": 0.58, "loom_op conversation.*": 0.04},
+        "first_turn_loom_call": 0.41,
+        "writes_refused": 0,
+    }
+    return stats
+
+
 def _gate(delta: float, lb: float, ub: float, verdict: str = "pass") -> dict[str, Any]:
     return {"verdict": verdict, "delta_pp": delta, "lb_pp": lb, "ub_pp": ub}
 
@@ -1523,17 +1883,23 @@ def _gate(delta: float, lb: float, ub: float, verdict: str = "pass") -> dict[str
 def _golden_record(stage: str) -> dict[str, Any]:
     pilot = stage == "pilot"
     n = 30 if pilot else 500
-    arms = ["extracted", "raw_sessions", "both"] + ([] if pilot else ["raw_sessions_aa"])
+    arms = ["extracted", "raw_sessions", "both", "shipped"]
+    arms += [] if pilot else ["shipped_listed", "raw_sessions_aa"]
     proof = {
         "extracted": "memory.search 30/30, conversation ops 0",
         "raw_sessions": "conversation op 30/30, memory ops 0",
         "both": "used both 29/30",
+        "shipped": "turn reached 29/30 (hook block 21/30, loom_search refs 17/30, "
+        "loom_op conversation.* 2/30, none 1/30)",
+        "shipped_listed": "turn reached 97/100",
         "raw_sessions_aa": "conversation op 100/100, memory ops 0",
     }
     stats = {
         "extracted": _arm_stats("extracted", 0.714, 2480.0, n),
         "raw_sessions": _arm_stats("raw_sessions", 0.73, 410.0, n),
         "both": _arm_stats("both", 0.742, 2890.0, n),
+        "shipped": _shipped_stats("shipped", 0.708, n),
+        "shipped_listed": _shipped_stats("shipped_listed", 0.716, 100),
         "raw_sessions_aa": _arm_stats("raw_sessions_aa", 0.726, 410.0, 100),
     }
     main = _gate(1.6, -1.2, 4.4)
@@ -1545,7 +1911,7 @@ def _golden_record(stage: str) -> dict[str, Any]:
             "stage": stage,
             "arms": dict.fromkeys(arms),
             "items": [f"q{i}" for i in range(n)],
-            "gate": {"repeats": 3, "margin_pp": -3.0},
+            "gate": {"kind": "majority", "repeats": 3, "margin_pp": -3.0},
             "model": MODEL,
             "org": "dev",
             "full_context": not pilot,
@@ -1563,6 +1929,17 @@ def _golden_record(stage: str) -> dict[str, Any]:
             "both_minus_extracted": _gate(2.8, 0.3, 5.3),
             "both_minus_raw_sessions": _gate(1.2, -1.4, 3.8),
             "both_clearly_best": False,
+            "shipped_minus_both": _gate(-3.4, -6.3, -0.5, "fail"),
+            "listing": None
+            if pilot
+            else {
+                "gate": _gate(0.8, -3.0, 4.6, "unresolved"),
+                "band_pp": 3.1,
+                "items": 100,
+                "wrong_tool_rate": {"shipped": 0.12, "shipped_listed": 0.09},
+                "calls": {"shipped": 2.4, "shipped_listed": 2.6},
+                "added_tokens": [8, 210],
+            },
             "aa": None if pilot else _gate(0.3, -3.1, 2.9, "unresolved"),
             "full_context": None if pilot else _gate(-7.0, -10.4, -3.6, "fail"),
             "band_pp": 4.0 if pilot else 1.4,

@@ -462,20 +462,17 @@ async def _project_extraction(
 ) -> int:
     """The projections of a pipeline write — evidence links, verbatim chunks,
     the session summary — run together; returns the belief-source links
-    made."""
-    evidence_ids_by_memory_key = _evidence_ids_by_memory_key(
-        msgs,
-        state.extracted_facts,
-        evidence_ids,
-    )
+    made. A memory the capture adopted is linked to the turns that decided it."""
+    # An adopted memory keeps its key: its fact's refs are filed under it.
+    adopted_facts = [dict(f, key=k) for k, _, f in state.adopted_links]
+    linked_facts = [*state.extracted_facts, *adopted_facts]
+    evidence_ids_by_memory_key = _evidence_ids_by_memory_key(msgs, linked_facts, evidence_ids)
     # Cited indices first, then the lexical fallback, then the whole window. The extractor
     # omits `source_message_indices` for most facts (0 of 27 on one session), and a
     # whole-window link under a (0,0) span makes a fact's evidence ~100x its own length. The
     # scope split is counted in the drop ledger so the fallback rate stays visible.
     evidence_refs_by_memory_key, evidence_scope_by_memory_key = _scoped_evidence_refs(
-        msgs,
-        state.extracted_facts,
-        evidence_ids,
+        msgs, linked_facts, evidence_ids
     )
     written_keys = {str(w["memory_key"]) for w in state.written}
     scope_counts: dict[str, int] = {}
@@ -500,6 +497,7 @@ async def _project_extraction(
                         evidence_ids_by_memory_key=evidence_ids_by_memory_key,
                         evidence_refs_by_memory_key=evidence_refs_by_memory_key,
                         evidence_scope_by_memory_key=evidence_scope_by_memory_key,
+                        known_links=[(k, mid) for k, mid, _ in state.adopted_links],
                     )
                     or 0
                 )
@@ -736,6 +734,7 @@ async def _set_from_messages(
         about_other=int(getattr(state, "about_other", 0) or 0),
         premise_facts=int(getattr(state, "premise_facts", 0) or 0),
         learning_candidates=state.learning_candidates,
+        adopted=state.adopted,
         segmenter=str(getattr(state, "segmenter", "") or "whole"),
         cached_tokens_in=int(getattr(state, "cached_tokens_in", 0) or 0),
         ontology_warnings=ontology_warnings,

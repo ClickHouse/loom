@@ -72,8 +72,8 @@ class RatelimitSetInput(BaseModel):
     namespace: str | None = None
     org: str | None = None
     op_class: str
-    # Finite: stored and adopted by every process.
-    capacity: float | None = Field(None, gt=0, allow_inf_nan=False)
+    # Finite: stored and adopted by every process. At least the one token a call costs.
+    capacity: float | None = Field(None, ge=1, allow_inf_nan=False)
     rate: float | None = Field(None, ge=0, allow_inf_nan=False)
     clear: bool = False
 

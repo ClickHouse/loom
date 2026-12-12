@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import logging
+import math
 import os
 import shutil
 import socket
@@ -711,6 +712,9 @@ def org_registry_unread(monkeypatch: pytest.MonkeyPatch) -> None:
         return {}
 
     org_registry._reset_for_tests()
+    # The directory copy's first read is due on any clock: a manual clock a test installs
+    # as `time.monotonic` reads lower than the process clock did here.
+    org_registry._local._reset_for_tests(None, read_age_s=None, due_in_s=-math.inf)
     cell._reset_for_tests()
     monkeypatch.setattr(org_registry, "_read_row", _no_row)
     monkeypatch.setattr(org_registry._local, "_read", _none_suspended)
@@ -743,6 +747,17 @@ def _tier_health_unheld() -> Iterator[None]:
     tier_health.reset_for_tests()
     yield
     tier_health.reset_for_tests()
+
+
+@pytest.fixture(autouse=True)
+def _no_coverage_gaps_read() -> Iterator[None]:
+    """Each test starts as a process that has not read the out-of-date coverage gaps, so
+    a refresh one test ran never adds problems to the next test's list."""
+    from server.memory.app import event_coverage_gaps
+
+    event_coverage_gaps.reset_for_tests()
+    yield
+    event_coverage_gaps.reset_for_tests()
 
 
 @pytest.fixture(autouse=True)
@@ -1009,11 +1024,12 @@ def _no_overtaken_check(request: pytest.FixtureRequest) -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 def _no_relink_cursor(request: pytest.FixtureRequest) -> Iterator[None]:
-    """A walk or a path over pairs reads the relink worker's cursor to learn whether
-    a sweep that keys links has gone past its namespace (`server/memory/app/graph_support.py`),
-    and fails when the read does. The unit fakes hold no status row, so here no sweep
-    has gone past any namespace and the read follows every open pair, unless a test is
-    marked `relink_cursor` and answers the read."""
+    """A graph read (`facts.list`, `facts.related`, a walk, a path over pairs) reads the
+    relink worker's cursor to learn whether a sweep that keys links has gone past its
+    namespace (`server/memory/app/graph_support.py`), and fails when the read does. The
+    unit fakes hold no status row, so here no sweep has gone past any namespace and the
+    read serves every open pair and relation, unless a test is marked `relink_cursor`
+    and answers the read."""
     from server.memory.app import graph_support
 
     if request.node.get_closest_marker("relink_cursor"):

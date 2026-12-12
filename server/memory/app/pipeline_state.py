@@ -98,8 +98,16 @@ class WorkflowState:
     llm_cache_hits: int = 0
     llm_cache_misses: int = 0
 
+    # Populated by verify_durable step: (fact, memory_id) of each stored undecided
+    # memory a user's decision adopts, one fact per memory.
+    adopting: list[tuple[dict[str, Any], str]] = field(default_factory=list)
+
     # Populated by bulk_write step
     written: list[dict[str, Any]] = field(default_factory=list)
+    # Stored undecided memories revised into the decision a user turn made (adopted),
+    # and (memory_key, memory_id, fact) of each, for its evidence links.
+    adopted: int = 0
+    adopted_links: list[tuple[str, str, dict[str, Any]]] = field(default_factory=list)
     # The facts not written: {memory_key, verdict} for each entry bulk_set refused and
     # each one skipped before it for a value its writer deleted.
     refused: list[dict[str, str]] = field(default_factory=list)

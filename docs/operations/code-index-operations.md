@@ -1537,7 +1537,7 @@ watermark alone. Files whose content is unchanged keep their chunks and embeddin
 symbols, facets and edges are re-derived. Add `--edges-second-pass` when many files gained
 symbols at once.
 
-**After the doc rows (migration.198).** `code_chunks.doc_lines` is the 1-indexed rows of a
+**After the doc rows (migration.202).** `code_chunks.doc_lines` is the 1-indexed rows of a
 chunk's `content` that hold the unit's doc comment: the copy the chunker writes ahead of
 the declaration, and the copy the source keeps inside the chunk, whose rows the parser
 puts on the symbol, and for a lane chunk (Ruby and the other languages the lane

@@ -2,7 +2,7 @@ import { lazy, Suspense, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Unavailable } from "../components/ui/Unavailable";
 import { useOpReason } from "../lib/useOpReason";
-import type { ReportProblemProps } from "./ReportProblemDialog";
+import type { ReportMissingProps, ReportProblemProps } from "./ReportProblemDialog";
 
 // The dialog loads when a control first opens it: a list that is only read never fetches it.
 const ReportProblemDialog = lazy(() =>
@@ -37,6 +37,28 @@ export function ReportProblemButton({
               onClosed?.();
             }}
           />
+        </Suspense>
+      )}
+    </>
+  );
+}
+
+/** "Report missing knowledge…" under a search that abstained or found nothing: it opens
+ *  the report dialog with no item, for the namespace the search read. It stays in view for
+ *  a person who cannot write that namespace, unavailable with the role a report needs. */
+export function ReportMissingButton(report: Omit<ReportMissingProps, "onClose">) {
+  const reason = useOpReason("knowledge.reports.submit", report.place.namespace);
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <Unavailable reason={reason}>
+        <Button type="empty" htmlType="button" onClick={() => setOpen(true)}>
+          Report missing knowledge…
+        </Button>
+      </Unavailable>
+      {open && (
+        <Suspense fallback={null}>
+          <ReportProblemDialog {...report} onClose={() => setOpen(false)} />
         </Suspense>
       )}
     </>

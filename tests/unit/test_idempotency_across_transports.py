@@ -231,13 +231,26 @@ def test_a_read_only_op_keeps_no_replay(
     assert env["ran"] == ["hi", "hi"]
 
 
-def test_a_replay_is_ledgered_with_the_time_its_lookup_took(
+def test_a_replay_is_ledgered_from_the_requests_start(
     env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Not 0 ms: a replay's latency is among the SLI's successful ones."""
+    """Not 0 ms: a replay is timed from the request's start, its lookup included, and its
+    latency is among the SLI's successful ones."""
     import time
 
+    from server.core import request_work
     from server.transport import http as http_mod
+    from server.transport.request_scope import HTTPApplication
+
+    # Served as in production: the outermost ASGI layer stamps the request's start.
+    app = HTTPApplication()
+    app.include_router(http_mod.build_router())
+    env = {**env, "http": TestClient(app)}
+
+    async def _mcp_in_a_request() -> dict[str, Any]:
+        params = {"name": TOOL, "arguments": {**BODY, "_idempotency_key": "k-latency"}}
+        with request_work.http_owner({}):
+            return (await mcp_call._call_tool(1, params, auth=env["alice"]))["result"]
 
     check = idempotency.check
 
@@ -257,7 +270,7 @@ def test_a_replay_is_ledgered_with_the_time_its_lookup_took(
     assert _http(env, BODY, "k-latency").status_code == 200
     latencies.clear()  # the first call ran its handler
     assert _http(env, BODY, "k-latency").headers.get("X-Idempotent-Replay") == "true"
-    assert _mcp(env, BODY, "k-latency")["_meta"]["idempotentReplay"] is True
+    assert asyncio.run(_mcp_in_a_request())["_meta"]["idempotentReplay"] is True
     assert len(latencies) == 2 and all(
         20 <= ms <= (time.perf_counter() - start) * 1000 for ms in latencies
     )

@@ -601,7 +601,10 @@ gateway.
   first token exchange). Only the deployment's own calls (`customer.system()`) name no one.
 - **One identity per call.** A job that batches rows (the embedding worker, `loom reembed`, a
   model rebuild) groups them by the identity they render (`customer.groups`), so one call never
-  carries two agents' texts, and one agent's rows in several namespaces share a call.
+  carries two agents' texts, and one agent's rows in several namespaces share a call. The
+  entity extractor also groups by namespace, user and session: its cost cap and cost events
+  count by namespace, and each answer is served to readers scoped to its row's user or
+  session.
 - **Reads.** A trust's claims (`loom.machine_identities`), a namespace's owner and an account's email are read at
   most once a minute per process. A failed read serves the copy in hand; with none the call is
   held (`identity.IdentityUnread`, one of `customer.HOLDS`): it waits rather than go out as

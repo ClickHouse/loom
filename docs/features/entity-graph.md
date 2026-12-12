@@ -43,28 +43,28 @@ edges of the entities its writer declared, never its text.
 
 1. **Entities.** The writer passes `entities` on `memory.set`, or `memory.set_from_messages` extracts them. The
    `entity_extractor` worker (`LOOM_ENTITY_EXTRACT_ENABLED`, on) tags rows written without them, off the write path; it
-   needs a real LLM provider. Entity text is canonicalised the same way on write and read (articles and possessives
-   stripped, head noun singularised, first person mapped to `user`), so "The Billing Service's" and "billing service"
-   are one node. The head noun loses a plural ending only when what is left is an English common noun and the name
-   does not end in a proper noun, per a noun lexicon derived from WordNet 3.0 that ships with the server: `kits` is
-   `kit` and `Billing Services` is `billing service`, while `Texas`, `United States`, `Tomas`, `Kubernetes` and
-   `Postgres` keep their "s". A name that is also an ordinary plural folds unless it is a place, a natural object
-   or an acronym: `Gates` and `Windows` are `gate` and `window`, while `Wales` and `AIDS` are kept. The lexicon
-   holds names in lower case, so a name that ends in such a word keeps its "s" as well (`hearing aids`). A word the
-   lexicon does not know keeps its "s" too (`repos`, `webhooks`). A
-   `commit:<sha>` or `error:<name>` name is an identifier, canonicalised the same way but never
-   singularised: `error:Timeouts`, or the same name in backticks or quotes, is the node `error:timeouts`. A blank or
-   markup right after the colon (`Error: the build failed`, ``error:`Timeouts` ``) makes it prose. Pronouns,
+   needs a real LLM provider. It sends up to 20 values of one namespace, user and session in one model call, and sends a
+   value in a call of its own when the answer leaves it out or garbles it, or when the provider rejects the call for
+   what it carries. Entity text is canonicalised the same way on write and read (articles and possessives stripped, head
+   noun singularised, first person mapped to `user`), so "The Billing Service's" and "billing service" are one node. The
+   head noun loses a plural ending only when what is left is an English common noun and the name does not end in a
+   proper noun, per a noun lexicon derived from WordNet 3.0 that ships with the server: `kits` is `kit` and
+   `Billing Services` is `billing service`, while `Texas`, `United States`, `Tomas`, `Kubernetes` and `Postgres` keep
+   their "s". A name that is also an ordinary plural folds unless it is a place, a natural object or an acronym: `Gates`
+   and `Windows` are `gate` and `window`, while `Wales` and `AIDS` are kept. The lexicon holds names in lower case, so a
+   name that ends in such a word keeps its "s" as well (`hearing aids`). A word the lexicon does not know keeps its "s"
+   too (`repos`, `webhooks`). A `commit:<sha>` or `error:<name>` name is an identifier, canonicalised the same way but
+   never singularised: `error:Timeouts`, or the same name in backticks or quotes, is the node `error:timeouts`. A blank
+   or markup right after the colon (`Error: the build failed`, ``error:`Timeouts` ``) makes it prose. Pronouns,
    interjections, light verbs and two-character tokens are dropped, and so is text longer than 256 characters as written
    or once normalised (NFKC turns `ﬁ` into `fi`), on write and in an `entity_filter`; a point write refuses such a fact
-   subject or object instead. Within a namespace, a new mention spelled almost like a known entity
-   (`Billing_Service`, `billing service`) joins it when one candidate clearly wins (`loom.entity_canonical_map`).
-   An identifier (a path, URL, version, commit or error name) joins only another spelling of itself (`a/server/x.py`,
-   `server/x.py:469` and `server/x.py`; never `x.py` and `x.pyi`), and names whose numbers differ stay apart
-   (`shard-12` and `shard-13`, `windows 10` and `windows 1.0`, `ghcr.io/acme/api:16` and `ghcr.io/acme/api:15`). A
-   `.js` name without a slash (`node.js`) and a date (`2024/01/05`) are names, not identifiers. A stored mapping that
-   breaks that rule is split the next time a write names the mention; the rows already written keep the entity they
-   were stored with.
+   subject or object instead. Within a namespace, a new mention spelled almost like a known entity (`Billing_Service`,
+   `billing service`) joins it when one candidate clearly wins (`loom.entity_canonical_map`). An identifier (a path,
+   URL, version, commit or error name) joins only another spelling of itself (`a/server/x.py`, `server/x.py:469` and
+   `server/x.py`; never `x.py` and `x.pyi`), and names whose numbers differ stay apart (`shard-12` and `shard-13`,
+   `windows 10` and `windows 1.0`, `ghcr.io/acme/api:16` and `ghcr.io/acme/api:15`). A `.js` name without a slash
+   (`node.js`) and a date (`2024/01/05`) are names, not identifiers. A stored mapping that breaks that rule is split the
+   next time a write names the mention; the rows already written keep the entity they were stored with.
 2. **Edges.** Every pair of a memory's entities becomes one observation row, at most 100 pairs per memory.
 3. **Triples.** An extracted fact's relations become triples, at most 8 per memory. Verbs are normalised to
    `lower_snake`. `namespace.register_ontology` (admin) registers preferred entity types, verbs and attributes with a
@@ -75,8 +75,9 @@ edges of the entities its writer declared, never its text.
 4. **Supersession closes triples.** When a row supersedes another, the old row's open triples that the new one does
    not attest get `invalid_at`. For a `one` relation (employer, location), the newer value stays current and the older
    one closes when the newer starts. A write that states the older value again while that close runs keeps it open.
-   - Values order by the day they start (an undated value starts when it arrives), then by arrival to the
-     microsecond, so racing writers agree on one current value. Within one write, the later-stated value is newer.
+   - Values order by the day they start (an undated value starts when it arrives, or a second before its end when
+     that end had passed by then), then by arrival to the microsecond, so racing writers agree on one current value.
+     Within one write, the later-stated value is newer.
    - Within one write, an undated value in the past tense (`lived_in`, `worked_at`) is older than a dated one, in
      either order: "user lived_in london" next to Paris from Oct 1 leaves Paris current.
    - A value is judged at its newest row: "London from Oct 15, Paris from Oct 14, London from Oct 13" leaves London
@@ -87,6 +88,16 @@ edges of the entities its writer declared, never its text.
      start ("moving to Berlin on Dec 1"). The other value closes, and its row stays live. A value dated on a later
      day still wins, and so does a value stated after the Undo. Undoing back and forth adds no weight.
    - A failed close is replayed as of the write or Undo that made it, so a value stated since stays current.
+   - A delete and a rejection close none of the row's triples: the value stops being served because no live row
+     states it. A write that makes a row `high` through `memory.set`, `memory.update`, `memory.bulk_set` or the
+     sensitivity sweep closes the triples no other live row states and keeps one value current itself. Where a
+     deleted or rejected row's value was the current one of a `one` relation, the newest value a live row still
+     states is stated again shortly after the response: with the row that said London live, deleting the row that
+     said Paris leaves London current. Where no live row states another value the relation stays empty. A row that
+     expires by time is settled when the expiry sweep writes it.
+   - A row that states its value again without a new write of it (a restore, a rollback, a touch that extends an
+     expired row, a `high` row written plain again) ends the value stated while it was away when its own is the
+     newer, so the relation keeps one current value.
 
    How an Undo restates its facts and edges, weighs them and is replayed is in
    [memory architecture](../architecture/memory-architecture.md#undo).
@@ -216,10 +227,71 @@ Unfiltered, it returns the top triples by `co_occur`; `sort_by="recency"` orders
 
 | Field                   | Effect                                                                                               |
 | ----------------------- | ---------------------------------------------------------------------------------------------------- |
-| `include_sources`       | Adds up to about ten source memory keys per triple.                                                  |
-| `include_source_status` | Reads each source row; marks a triple `stale` when it is open but every row behind it is superseded. |
+| `include_sources`       | Adds `source_keys`: up to ten keys of the memories behind each triple.                               |
+| `include_source_status` | Adds `sources`, each source key with its row's status (`deleted` for a deleted memory), and `stale`. |
 | `provenance`            | `extracted` (both ends in the source text), `inferred`, or `facet` (a navigation edge Loom minted).  |
-| `as_of`                 | Keeps triples valid at that instant.                                                                 |
+| `as_of`                 | Keeps triples whose interval holds that instant.                                                     |
+
+**What is current.** `facts.list`, `facts.related` and a walk over typed triples (`facts.traverse` with `labeled` or
+`relations`) serve a triple only while a live row states it in its current value: a row that is not deleted, has a
+live status, has not expired, whose validity has not ended and whose sensitivity is not `high`, linked to the triple
+at the value it holds now (`loom.entity_triple_rows`). The triple's own interval is tested as well, and it is
+half-open: a triple is served from its `valid_from` up to, not including, its `valid_to`. The read decides it,
+whatever a retirement wrote to the graph:
+
+- A delete, an expiry, a rejection, a supersession and an ended validity stop the triples only that row stated. A
+  triple another live row states stays, until that row is retired too.
+- After a revision the row's triples are those of the new value: one the new value still states is served at once,
+  and one it no longer states is not served on the strength of that row.
+- A restored row's triples are served again.
+
+The test is applied before the rank, so a page holds `limit` triples a live row states when the read has that many,
+and `facts.related` returns no neighbour that only a retired row related. A read with nothing to serve answers
+`rows: []` with `truncated: false`, except a list of the whole namespace that stopped at its last tested candidate
+(below). A triple stored only as facet edges has no row link: it is served on its interval, its sources are the keys
+that name it, and `stale` marks it when none of those memories is live.
+
+**Sources.** `source_keys` and `sources` list the rows behind the served triple: the rows that state it now, or with
+`as_of` the rows that stated it. A key whose memory was deleted, or revised to a value that no longer states the
+triple, is not listed.
+
+**`as_of`.** A triple is served when its interval holds `as_of` and a row stands behind it. An observation with no
+recorded end counts while a live row states the triple now. An observation with a recorded end counts while a row
+that stated the triple, at any of its values, is not deleted, not rejected, not a proposal nobody accepted and not
+`high`, and the version that stated it is not redacted. A deleted row's triples are served at no time. A triple that
+only a value written before rows were linked to triples stated is not served at a past time when that value was
+replaced before the `graph_relink` worker linked its row.
+
+**A list of the whole namespace.** A list filtered by `subject`, `object`, `entity` or `relation` tests every triple
+the filter keeps and is exact. A list with none of them ranks the namespace's triples and tests the strongest
+`4 × (limit + 1)`; when those hold fewer than a page it tests the strongest `50 × (limit + 1)` and answers with
+what it found. `truncated: true` on such a list that returns fewer than `limit` rows means it stopped there: filter
+by a name for the exact list. Those second reads are counted in `loom.memory.graph.support_rereads`
+([telemetry](observability/telemetry.md#retrieval-quality)).
+
+**The neighbours of an entity.** `facts.related` ranks an entity's neighbours by the `co_occur` of every triple in
+the interval, one row a neighbour and side, and tests the triples of the strongest `8 × top_k` rows. A row keeps its
+place before every row past those when all of its triples pass, or when the ones that pass outweigh the first row
+past them. While `2 × top_k` rows keep their place, the answer is the one a test of every triple gives. Otherwise the
+read is made again with every triple of the entity tested, and counted in the same counter. Equal sums are ranked by
+name.
+
+**Before a namespace's rows are linked.** A namespace is read this way once the `graph_relink` worker's sweep has
+gone past it, as a walk over pairs is ([below](#factstraverse)). Until then it serves every triple whose interval is
+open: `include_source_status` then reports a deleted memory's key as `deleted` and marks `stale` a triple with no
+live row behind it.
+
+**Consistency.** `facts.list` and `facts.related` read with sequential consistency inside the replication window
+after the namespace's last graph write, as a walk does, so a list sent to another replica right after a write reads
+it. Under the Postgres memory authority the test reads ClickHouse's copy of the row, so a delete shows once it is
+published: `loom.pg.projection_lag_ms` is that lag ([telemetry](observability/telemetry.md)).
+
+From the command line, the triples about one entity with their sources, and the list at a past instant:
+
+```bash
+loom call facts.list --namespace local subject=alice include_source_status:=true
+loom call facts.list --namespace local as_of="$AS_OF"
+```
 
 ### `facts.traverse`
 
@@ -283,7 +355,8 @@ memory has gone past it ([workers](../reference/workers.md)), so a deployment th
 test. The switch is read from the worker's newest status rows and kept by each process. The row is kept for 30 days: where no worker ran for
 that long, a process started afterwards reads a namespace as before the sweep until the worker's next sweep has gone
 past it. A walk or a path that cannot read that row fails. A walk over typed triples (`labeled`, `relations`) follows
-every open triple.
+a triple under the test `facts.list` serves it by ([above](#factslist)), with the same window a hop over pairs tests,
+and it is read as before the sweep in a namespace the sweep has not passed.
 
 **Remembered walks.** A walk is remembered for `LOOM_MEMORY_FACTS_TRAVERSE_TTL_S` (60 seconds) per seed and
 arguments, and dropped when the namespace's graph is written. An insert into a graph table records a write. So does
@@ -350,6 +423,15 @@ The `entity_communities` worker runs label propagation per namespace into `loom.
 walked in the last `LOOM_ENTITY_COMMUNITIES_WALKED_DAYS` (14). It drops the highest-degree entities first
 (`LOOM_ENTITY_COMMUNITIES_HUB_DROP_FRACTION`) and doubles that fraction while one community holds more than
 `LOOM_ENTITY_COMMUNITIES_GIANT_SHARE` of the entities, so generic tokens cannot fuse the graph into one community.
+A pass takes the namespaces in (org, namespace) order, from after the last one the previous pass reached to the end, and
+the walk after that starts again at the first. A pass starts no namespace past three quarters of its deadline, and the
+next one follows `LOOM_ENTITY_COMMUNITIES_BEHIND_INTERVAL_SECONDS` (60) later instead of an interval later, so a walk
+longer than one pass still ends within about one interval. A namespace that fails waits for the next walk, which a walk
+of one pass brings forward as any worker's partial pass does
+([`LOOM_WORKER_PARTIAL_RETRY_S`](../reference/workers.md#how-workers-run)). A longer walk does not bring it forward,
+since a retry would rerun the whole walk and the walk's clean passes would reset its backoff. A namespace that fails in
+every walk makes one partial pass a walk: the streak never reaches three, so the worker is not DEGRADED and
+`LoomWorkerFailing` does not fire for it; the failure shows on that pass's status row and in the log.
 
 ## Settings
 
@@ -367,8 +449,16 @@ walked in the last `LOOM_ENTITY_COMMUNITIES_WALKED_DAYS` (14). It drops the high
 - **The graph is only as good as the entities.** Rows without entities add no edges until the `entity_extractor`
   worker reaches them.
 - **Walks are bounded.** Read `truncated` before concluding two entities are not connected.
-- **Triples can lag a superseded row.** `facts.list(include_source_status=true)` shows triples still open. A walk
-  or a path over pairs does not lag: it follows a pair only while a live row names it.
+- **A typed path follows every open triple.** `facts.path` with `labeled` or `relations` crosses a triple on its
+  interval alone, so it can cross one whose row was deleted. `facts.list`, `facts.related`, a walk and a path over
+  pairs do not: they serve a fact only while a live row states it.
+- **A rollback restates no triple.** A triple a revision ended stays ended when `memory.rollback` or
+  `namespace.rollback` brings the earlier value back: it is listed again once a later write states it.
+- **The neighbours of a hub cost its triples.** `facts.related` sums every triple an entity is an end of before it
+  ranks, with the test or without it. On synthetic rows an entity with 100,000 triples, a tenth of them stated by
+  deleted rows, answered in 0.5 s (0.2 s where the test does not apply). Where the entity's strongest neighbours
+  have all lost their rows the read is made again with every one of its triples tested, which took 5.7 s on those
+  rows.
 - **Degree counts every open pair.** The `cosine` and `specificity` rankings, the hub rule (`hub_share`,
   `hub_degree`) and a node's reported `degree` read a neighbour's degree, which still counts a pair no live row
   names any more. Such a pair is not followed, but it can lower the rank of a neighbour that live rows name, or
@@ -377,6 +467,12 @@ walked in the last `LOOM_ENTITY_COMMUNITIES_WALKED_DAYS` (14). It drops the high
   holds and of the summaries built from that user's memories. Where another user's memory under the same key name
   names a pair and no other key name links it, the pair is removed with them: no walk reaches it until a new value
   names the pair.
+- **A settle has no record.** The value a retirement brings back is written by a task of the process that wrote the
+  retired row. If that process dies before the task runs, the relation reads empty, never the retired value, until
+  the next retirement of a row that links a value of it, the next revision that drops one, or a new value
+  ([consistency boundaries](../architecture/failure-and-recovery.md#consistency-boundaries)). An erasure of a user
+  retires that user's rows with no insert and runs no settle: a relation whose current value only the erased user
+  stated reads empty until the next write that touches it.
 - **Validity is valid time.** `as_of` reads when a fact held, not when Loom learned it.
 - **The graph keeps no history.** `as_of` filters the graph as it is projected today: the interval is read at
   `as_of`, and which rows stand behind a pair is read now. An answer to a

@@ -163,9 +163,12 @@ def _dataset(tmp_path: Path, n: int) -> Path:
 
 
 def _dry(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, data: Path, *extra: str) -> Path:
+    """A plan of the isolated arms: the shipped arm runs the plugin's hooks with node,
+    which test_bench_raw_sessions.py covers with the hooks stubbed."""
     plan = tmp_path / "plans" / "lme.json"
     argv = ["--answerer", "agent", "--dataset", str(data), "--dry", "--stage", "lme"]
-    argv += ["--model", MODEL, "--repeats", "1", "--no-aa", "--plan-out", str(plan), *extra]
+    argv += ["--model", MODEL, "--repeats", "1", "--no-aa", "--plan-out", str(plan)]
+    argv += ["--agent-arms", "extracted,raw_sessions,both", *extra]
     assert _main(monkeypatch, argv) == 0
     return plan
 

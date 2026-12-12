@@ -73,3 +73,14 @@ def test_the_lifespan_freezes_once_its_workers_are_built_and_before_they_run() -
         if isinstance(n, (ast.Await, ast.AsyncWith, ast.AsyncFor)) and start <= n.lineno <= freeze
     ]
     assert suspensions == []
+
+
+def test_every_serving_process_freezes_whether_or_not_it_holds_the_lease() -> None:
+    # A freeze nested in `if lease.held:` (or any other block) would leave the processes
+    # that skip it serving on an unfrozen heap: it is a statement of the lifespan's body.
+    assert any(
+        isinstance(s, ast.Expr)
+        and isinstance(s.value, ast.Call)
+        and ast.unparse(s.value.func) == "boot.freeze_startup_heap"
+        for s in lifespan_node().body
+    )

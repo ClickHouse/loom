@@ -252,7 +252,7 @@ _LIVE_VECTORS = """
           AND embedding_dim = {dim:UInt16} AND embedding.size0 = {dim:UInt16}"""
 
 
-def _nearest_sql() -> str:
+def _nearest_sql(limit: int) -> str:
     """The row's nearest vectors in its subject: the same user (the anonymous user is
     one subject per agent), its own vector left out. A named user's other sessions are
     peers like any other; the anonymous user's are separate tasks, so only its own
@@ -267,7 +267,7 @@ def _nearest_sql() -> str:
         ORDER BY dist ASC
         LIMIT {lim:UInt32}
         """
-        + vector_search_settings(table="loom.memory_embeddings")
+        + vector_search_settings(limit=limit, table="loom.memory_embeddings")
     )
 
 
@@ -393,7 +393,8 @@ async def cluster_peers(
         "lim": 4 * max(int(limit), 1),
     }
     half = max(int(limit) // 2, 1)
-    near = [c for c in await ch.query_all(_nearest_sql(), params=params) if 1 - c["dist"] >= floor]
+    nearest = await ch.query_all(_nearest_sql(params["lim"]), params=params)
+    near = [c for c in nearest if 1 - c["dist"] >= floor]
     anchored = await ch.query_all(_ANCHORED_SQL, params={**params, "same_lim": half})
     above_floor = {key_identity(c) for c in near}
     found = {key_identity(c): c for c in [*anchored, *near]}

@@ -792,7 +792,7 @@ async def test_vector_leg_keeps_its_distance_read(ch_client) -> None:
         sql, params = store.vector_leg(
             _as_of(), q.org, q.namespace, q.embedding_model, q.query_vec, 60
         )
-        then = (sql + await store.codes_settings(ch), params)
+        then = (sql + await store.codes_settings(60, ch), params)
     finally:
         set_quantized_codes_supported(None)
         patch_parts.reset()

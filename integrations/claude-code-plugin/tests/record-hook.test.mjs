@@ -24,6 +24,7 @@ import { placeCache, seedCache } from "./seeded-cache.mjs";
 import { readRunState, writeRunBegun } from "../lib/run-hook.mjs";
 import { venvPython } from "../lib/test-gate.mjs";
 import { sessionStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
+import { JOURNAL_MAX_CHARS, appendTurn } from "../lib/turn-journal.mjs";
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const HOOK = path.join(root, "hooks", "loom-record.mjs");
@@ -37,10 +38,11 @@ const TOKEN = [
 
 /** A fake Loom that records each op as it arrives and answers none of them
  *  until `release()`, except the ops in `now`; `replies` is what an op
- *  answers when it has more to say than an empty result. `close()` drops
- *  whatever is still held. */
+ *  answers when it has more to say than an empty result; `notes` are the
+ *  working-memory notes it was sent. `close()` drops whatever is still held. */
 async function heldLoom({ replies = {}, now = [] } = {}) {
   const ops = [];
+  const notes = [];
   const held = [];
   const sockets = new Set();
   let open = false;
@@ -49,9 +51,11 @@ async function heldLoom({ replies = {}, now = [] } = {}) {
     res.end(JSON.stringify(replies[op] || { rendered: "", results: [], repos: [] }));
   };
   const server = http.createServer((req, res) => {
-    req.resume();
+    let sent = "";
+    req.on("data", (chunk) => (sent += chunk));
     req.on("end", () => {
       const op = String(req.url).replace("/v1/", "");
+      if (op === "working_memory.set") notes.push(JSON.parse(sent).content);
       ops.push(op);
       if (open || now.includes(op)) answer(res, op);
       else held.push([res, op]);
@@ -65,6 +69,7 @@ async function heldLoom({ replies = {}, now = [] } = {}) {
   return {
     url: `http://127.0.0.1:${server.address().port}`,
     ops,
+    notes,
     release() {
       open = true;
       for (const [res, op] of held.splice(0)) answer(res, op);
@@ -1465,6 +1470,241 @@ test("with LOOM_SESSION_END_WAIT the SessionEnd hook returns with its records se
   }
 });
 
+const said = (uuid, content, stop) => ({
+  type: "assistant",
+  uuid,
+  message: { role: "assistant", content, stop_reason: stop },
+});
+const result = (uuid, id, content) => ({
+  type: "user",
+  uuid,
+  message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content }] },
+});
+/** JSONL of `rows`, the prompt, tool result and reply rows written at `at`. */
+const jsonl = (rows, at = new Date()) =>
+  rows.map((row) => JSON.stringify(row.message ? { ...row, timestamp: at.toISOString() } : row)).join("\n") + "\n";
+/** Rows the client writes after a turn's last message row. */
+const BOOKKEEPING = [{ type: "last-prompt" }, { type: "cost-state" }];
+
+/** The transcript of a session that ended inside its turn, as a turn limit
+ *  or a signal leaves one: an edit, a test run of over a minute, then words,
+ *  a call and its result, with no reply after it. */
+function cutTranscript(box, at, after = []) {
+  fs.writeFileSync(
+    box.transcript,
+    jsonl(
+      [
+        { type: "user", uuid: "u1", message: { role: "user", content: "fix add_totals, then make safe_divide raise" } },
+        said(
+          "a1",
+          [{ type: "tool_use", id: "t1", name: "Edit", input: { file_path: path.join(box.cwd, "calc.py") } }],
+          "tool_use",
+        ),
+        result("u2", "t1", "edited"),
+        said(
+          "a2",
+          [{ type: "tool_use", id: "t2", name: "Bash", input: { command: "python -m pytest tests -q" } }],
+          "tool_use",
+        ),
+        result("u3", "t2", "..\n===== 2 passed in 62.27s (0:01:02) =====\n"),
+        said(
+          "a3",
+          [{ type: "text", text: "add_totals is fixed. Next: safe_divide must raise ValueError on a zero divisor." }],
+          "tool_use",
+        ),
+        said("a4", [{ type: "tool_use", id: "t3", name: "Grep", input: { pattern: "safe_divide" } }], "tool_use"),
+        result("u4", "t3", "calc.py:9:def safe_divide(a, b):"),
+        ...after,
+        ...BOOKKEEPING,
+      ],
+      at,
+    ),
+  );
+}
+
+/** A transcript whose one turn finished, at `file`: a prompt, then a reply
+ *  the model ended, then the rows the client writes after a Stop. */
+function finishedTranscript(file, prompt) {
+  fs.writeFileSync(
+    file,
+    jsonl([
+      { type: "user", uuid: "u1", message: { role: "user", content: prompt } },
+      said("a1", [{ type: "text", text: `Done: ${prompt}.` }], "end_turn"),
+      { type: "system", subtype: "stop_hook_summary" },
+      ...BOOKKEEPING,
+    ]),
+  );
+}
+
+/** Run the launcher for `event` of the session `id`, whose transcript is `file`. */
+function runFor(event, box, url, id, file, extra = {}) {
+  const hookEnv = env(box, url, { LOOM_NAMESPACE_HEALTH: "off" });
+  return runLauncher([event], hookEnv, payload(event, box, { session_id: id, transcript_path: file, ...extra }));
+}
+
+test("a session that ended inside a turn leaves its note at SessionEnd", async () => {
+  const box = sandbox();
+  cutTranscript(box);
+  const loom = await heldLoom();
+  loom.release();
+  try {
+    assert.deepEqual(await runHook("SessionEnd", box, loom.url), { code: 0, stdout: "", stderr: "" });
+    await arrived(loom, ["working_memory.set"]);
+    const [note] = loom.notes;
+    assert.match(note, /^# Session state — written by the SessionEnd hook at /);
+    assert.match(note, /\ngoal: fix add_totals, then make safe_divide raise\n/);
+    assert.match(note, /\nedited this session: calc\.py$/);
+    assert.match(note, /\nlast check: python -m pytest tests -q — 2 passed in 62\.27s \(0:01:02\)\n/);
+    assert.match(
+      note,
+      /\nlast reply \(the previous turn's words, not a fact\): add_totals is fixed\. Next: safe_divide/,
+    );
+    assert.ok(await recorded(box), `left behind: ${handedOff(box)}`);
+
+    // A host that ends with the client has the note sent when its hook returns.
+    const waiting = { ...dyingCopy(box), LOOM_SESSION_END_WAIT: "true" };
+    const cut = payload("SessionEnd", box, { session_id: "record-session-waited" });
+    assert.deepEqual(await runLauncher(["SessionEnd"], env(box, loom.url, waiting), cut), {
+      code: 0,
+      stdout: "",
+      stderr: "",
+    });
+    assert.equal(loom.notes.length, 2, "sent in the hook");
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("a turn a failed request ended leaves the model's last words in its note, not the client's error", async () => {
+  const box = sandbox();
+  cutTranscript(box, undefined, [
+    { ...said("a5", [{ type: "text", text: "API Error: 529 Overloaded" }], "stop_sequence"), isApiErrorMessage: true },
+  ]);
+  const loom = await heldLoom();
+  loom.release();
+  try {
+    assert.deepEqual(await runHook("SessionEnd", box, loom.url), { code: 0, stdout: "", stderr: "" });
+    await arrived(loom, ["working_memory.set"]);
+    assert.match(loom.notes[0], /\nlast reply \(the previous turn's words, not a fact\): add_totals is fixed\./);
+    assert.doesNotMatch(loom.notes[0], /API Error/);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("a check in the head of a transcript too long to read whole is not the note's last check", async () => {
+  const box = sandbox();
+  cutTranscript(box);
+  // The run is in the first rows; more than the head and the tail together
+  // follow it, so what came between the run and the session's end is unread.
+  const filler = said("pad", [{ type: "text", text: "x".repeat(64 * 1024) }], "tool_use");
+  const rows = fs.readFileSync(box.transcript, "utf8").trimEnd().split("\n");
+  const pad = Array.from({ length: 24 }, () => JSON.stringify({ ...filler, timestamp: new Date().toISOString() }));
+  fs.writeFileSync(box.transcript, [...rows.slice(0, 5), ...pad, ...rows.slice(5)].join("\n") + "\n");
+  const loom = await heldLoom();
+  loom.release();
+  try {
+    assert.deepEqual(await runHook("SessionEnd", box, loom.url), { code: 0, stdout: "", stderr: "" });
+    await arrived(loom, ["working_memory.set"]);
+    assert.match(loom.notes[0], /\ngoal: fix add_totals/);
+    assert.doesNotMatch(loom.notes[0], /\nlast check: /);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("a session closed after another's Stop leaves that session's note", async () => {
+  const box = sandbox();
+  const loom = await heldLoom();
+  loom.release();
+  const [first, second] = [path.join(box.dir, "first.jsonl"), path.join(box.dir, "second.jsonl")];
+  finishedTranscript(first, "rename the parser module");
+  finishedTranscript(second, "bump the lockfile");
+  try {
+    await runFor("Stop", box, loom.url, "record-session-first", first);
+    assert.ok(await until(() => loom.notes.length === 1));
+    await runFor("Stop", box, loom.url, "record-session-second", second);
+    assert.ok(await until(() => loom.notes.length === 2));
+    assert.ok(await quiet(box), `left behind: ${fs.readdirSync(box.tmp)}`);
+    // The tree has moved since the first session's Stop: its note would differ from the one it wrote.
+    fs.writeFileSync(path.join(box.cwd, "new.py"), "");
+    await runFor("SessionEnd", box, loom.url, "record-session-first", first);
+    await arrived(loom, ["memory.set_from_messages"]);
+    assert.ok(await quiet(box), `left behind: ${fs.readdirSync(box.tmp)}`);
+    assert.equal(loom.notes.length, 2);
+    assert.match(loom.notes.at(-1), /\ngoal: bump the lockfile\n/);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("a session left inside a turn and closed long after leaves a newer session's note", async () => {
+  const box = sandbox();
+  const loom = await heldLoom();
+  loom.release();
+  // Interrupted an hour ago and left open: no Stop wrote a note for it.
+  cutTranscript(box, new Date(Date.now() - 3600 * 1000));
+  const newer = path.join(box.dir, "newer.jsonl");
+  finishedTranscript(newer, "bump the lockfile");
+  try {
+    await runFor("Stop", box, loom.url, "record-session-newer", newer);
+    assert.ok(await until(() => loom.notes.length === 1));
+    assert.ok(await quiet(box), `left behind: ${fs.readdirSync(box.tmp)}`);
+    await runHook("SessionEnd", box, loom.url);
+    await arrived(loom, ["memory.set_from_messages"]);
+    assert.ok(await quiet(box), `left behind: ${fs.readdirSync(box.tmp)}`);
+    assert.equal(loom.notes.length, 1);
+    assert.match(loom.notes[0], /\ngoal: bump the lockfile\n/);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("a session whose last turn finished writes no note at SessionEnd, with no note of its own on record", async () => {
+  const box = sandbox();
+  const loom = await heldLoom();
+  loom.release();
+  finishedTranscript(box.transcript, "rename the parser module");
+  try {
+    // No Stop of this session ran here, as for one resumed after its state was swept.
+    await runHook("SessionEnd", box, loom.url);
+    await arrived(loom, ["memory.set_from_messages"]);
+    assert.ok(await quiet(box), `left behind: ${fs.readdirSync(box.tmp)}`);
+    assert.deepEqual(loom.notes, []);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("a client with no transcript writes its note at Stop alone, whatever its journal kept of the reply", async () => {
+  const box = sandbox();
+  const loom = await heldLoom();
+  loom.release();
+  const id = "record-session-journal";
+  // Longer than the journal's copy of a reply.
+  const reply = `Done. ${"detail ".repeat(JOURNAL_MAX_CHARS / 7 + 100)}Left: the lockfile.`;
+  try {
+    appendTurn(id, "user", "bump the lockfile", { dir: box.tmp });
+    await runFor("Stop", box, loom.url, id, "", { last_assistant_message: reply });
+    assert.ok(await until(() => loom.notes.length === 1));
+    assert.match(loom.notes[0], /Left: the lockfile\.$/);
+    assert.ok(await quiet(box), `left behind: ${fs.readdirSync(box.tmp)}`);
+    await runFor("SessionEnd", box, loom.url, id, "");
+    await arrived(loom, ["memory.set_from_messages"]);
+    assert.ok(await quiet(box), `left behind: ${fs.readdirSync(box.tmp)}`);
+    assert.equal(loom.notes.length, 1);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
 test("the SessionEnd hook does not wait on a stdin its host leaves open", async () => {
   const box = sandbox();
   const loom = await heldLoom();
@@ -1487,7 +1727,8 @@ test("the SessionEnd hook does not wait on a stdin its host leaves open", async 
   }
 });
 
-// SessionEnd: five scripts in the copy ask for the scope. A prompt: three
+// SessionEnd: five scripts in the copy ask for the scope, and the note's
+// too where the turn was left open. A prompt: three
 // scripts in the hook, two recorders in the copy. Asked once per script,
 // their git calls would keep the first script's request from leaving.
 for (const [event, processes] of [
