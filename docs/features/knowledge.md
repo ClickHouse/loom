@@ -259,7 +259,7 @@ error as it came back. A shared credential is typed into a password field, sent 
 request and never shown again; changing the kind or the account clears it, so it only
 goes to the store it was typed for.
 
-A worker source's row menu holds up to four items, by the source's kind and the caller.
+A worker source's row menu holds up to five items, by the source's kind and the caller.
 The server authorizes each call, and a refusal is shown as it came back:
 
 | Worker source                         | Caller                                               | Items                                                                                           |
@@ -268,6 +268,11 @@ The server authorizes each call, and a refusal is shown as it came back:
 | A source assigned to a worker subject | The subject that assigned it                         | Pause with the writer role or Resume with the admin role, Sync now with the writer role, Retire |
 | A source assigned to a worker subject | Any other writer of the namespace                    | Sync now                                                                                        |
 | A source assigned to a worker subject | A platform admin                                     | Retire                                                                                          |
+
+The owner of a source worker's registration, with the writer role, also gets **Edit
+selection**, first in the menu, when the list entry carries `worker.source_id`
+([changing a source worker's selection](#changing-a-source-workers-selection)). A
+namespace admin who is not the owner does not: the server answers that preview `denied`.
 
 Anyone else gets no menu, and a place that takes no new source offers Retire alone.
 Pause, Resume and a registration's Sync now show only when the list entry carries
@@ -280,18 +285,18 @@ admin how its last turn ended, when it ended and when a refresh was requested; a
 registration takes no turn, and its row says nothing of one while none is recorded. Any
 other reader sees "Sync state is not shown for worker sources".
 
-Each of the four asks first, then says what the server answered of the stored copies,
-from the answer's `copies`: "Stored copies are kept." (after a pause, with "They are not
-served while it is paused."), "Its copies are withheld after … and deleted on … unless it
-is resumed and verified." with the answer's two times, "Its stored copies will be
-removed." or "Nothing is stored for this source." Retire of an assigned source that held
-copies says how many are still being removed, or that they are removed, from the
-answer's `documents_pending`. An answer without the word says nothing of the copies after
-a pause, a resume or a sync request; Retire then keeps the sentence the source's access
-gives. The pause of an assigned source shows the two times of its list entry before the
-person confirms. Retire offers no choice for a worker source, whose copies always go: a
-registration's are read only by its owner, and an assigned source's by every reader of
-the namespace.
+Pause, Resume, Sync now and Retire each ask first, then say what the server answered of
+the stored copies, from the answer's `copies`: "Stored copies are kept." (after a pause,
+with "They are not served while it is paused."), "Its copies are withheld after … and
+deleted on … unless it is resumed and verified." with the answer's two times, "Its stored
+copies will be removed." or "Nothing is stored for this source." Retire of an assigned
+source that held copies says how many are still being removed, or that they are removed,
+from the answer's `documents_pending`. An answer without the word says nothing of the
+copies after a pause, a resume or a sync request; Retire then keeps the sentence the
+source's access gives. The pause of an assigned source shows the two times of its list
+entry before the person confirms. Retire offers no choice for a worker source, whose
+copies always go: a registration's are read only by its owner, and an assigned source's
+by every reader of the namespace.
 
 In the Library, Add a source also chooses the destination. The **Destination** select
 lists the place the dialog opened from first, then every collection the person writes or
@@ -601,6 +606,28 @@ the worker could not finish; start again). Loom passes the code to the worker an
 holds the token
 ([a person's own authorization](../architecture/mcp-source-worker-boundary.md#a-persons-own-authorization)).
 
+In the dashboard, the Library's open Sources section shows **Worker accounts** beside
+Add a source wherever the server answers the member's accounts; a deployment with no
+source worker shows nothing. The `connect_url` of a profile opens that section, on a
+collection that has no source yet too. The dialog lists each approved profile by its
+worker and profile ids, with its approved modes, whether team reads are approved, and
+whether the member's account is connected. **Connect my account**, on a profile a
+person authorizes, opens the authorization server's page; "Connecting is not available
+here" means the server refused the start. A profile an operator provisions shows the `worker-enroll` command
+for the connection the operator gives. The browser returns to the Library of the
+collection, whose Sources section says once how the attempt ended: "Your account is
+connected.", "You declined; nothing was connected." or "The account could not be
+connected." A collection that has no source yet shows the section for that sentence,
+also where it offers no **Worker accounts**. An expired attempt stays on the return page,
+which says to connect again.
+**Disconnect** asks first and then says what became of the credential, as below; after
+`pending` the row offers **Try again**.
+
+From a terminal, `loom knowledge source worker-connect --namespace <ns>` prints one line
+for each profile a person authorizes: the worker id, the profile digest, `connected` or
+`not connected`, and the address to open in a browser. It starts no connection: the
+browser that starts one must finish it.
+
 A member disconnects their own account on a profile with
 `knowledge.source.worker_disconnect`, or `loom knowledge source worker-disconnect
 --namespace <ns> --worker-id <id> --profile-digest <digest>`. Loom stops reading through
@@ -758,6 +785,28 @@ answered `denied`. A caller in a declared session sends the same fields to
 `knowledge.source.worker_preview` and `knowledge.source.worker_register`. The operations
 and their checks are in
 [replacing a selection](../architecture/mcp-source-worker-boundary.md#replacing-a-selection).
+
+On the dashboard, the owner opens **Edit selection** in the source's row menu
+([document sources](#document-sources)). The dialog reads the source, says how it reads
+and whether Loom keeps a copy, and lists the selected resource ids one a line, in their
+stored order. Only the list is edited: the worker, profile, account, mode, interval and
+team access go back as the server answered them. **Preview** cannot be used while the
+list is empty, repeats an id, holds more than 240 ids or equals the stored selection.
+The preview can take a few minutes for a large selection, and **Cancel** stops it. Its
+answer is shown before anything is saved:
+
+- "Adds 2, removes 1, keeps 3.";
+- how many stored copies will be removed, or "No stored copy is removed.";
+- what the source's mode reads and keeps;
+- for a source shared with the team, "Members who linked this source must link it again."
+
+**Save** registers the previewed selection with that preview's proof and says what
+becomes of the stored copies. A change to the list discards the preview, and so does its
+expiry or a `stale` answer: "The source changed, or the preview expired: preview again."
+A `denied` answer adds "Only the selection changes here: to change the mode, interval,
+connection or team access, retire the source and register it again.", and `name_taken`
+reads "This server is being upgraded: try again." The ids stay in the dialog: the
+dashboard writes them to neither browser store nor the address.
 
 ### A source assigned to a worker subject
 
@@ -3845,6 +3894,16 @@ missing knowledge, is resolved by naming the memory or document that now holds i
 server stores the revision it read there. A reporter lists the reports they
 filed with the same `knowledge.reports.list`, which serves anyone below admin their own
 reports alone, and adds evidence to their own report with `knowledge.reports.evidence`.
+
+A report with no target can also name the search that found nothing usable, in `search`:
+the `X-Request-Id` of the search's response, its op, the verdict the answer carried
+(`abstain_code`, `term_leg`, `retrieval_risk`, `degraded`) and up to 20 of the hits it
+served. It holds no query. The server stores it as the caller's account and confirms
+none of it: `knowledge.reports.get` serves it with `client_reported: true`, and marks a
+hit `recorded` when the read record held it under that request id as the report was
+filed. The reporter reads every hit they sent; an admin reads the hits the report's
+namespace itself holds
+([the search a report names](../architecture/knowledge-reports.md#the-search-a-report-names)).
 
 Deleting a report's target deletes no report: the target then reads as gone, the reporter
 still reads their own words, and a maintainer's reason is shown to nobody while the target

@@ -2659,6 +2659,8 @@ export interface ConversationAppendOutput {
   ts: string; // date-time
   stored?: boolean;
   reason?: "" | "duplicate" | "logging_disabled" | "deleted";
+  indexed?: boolean;
+  not_indexed?: "" | "embed_failed" | "high_sensitivity" | "role";
 }
 
 export interface ConversationCompactInput {
@@ -5694,6 +5696,30 @@ export interface KnowledgeReportDetail {
   target_user_id?: string;
   /** The session_id of that memory row; empty as target_agent is. */
   target_session_id?: string;
+  /** For a report with no target: the search its reporter named; none when they named none. */
+  search?: KnowledgeReportSearchServed | null;
+}
+
+export interface KnowledgeReportSearchServed {
+  /** Always true: the caller stated these fields. */
+  client_reported?: boolean;
+  request_id: string;
+  op: string;
+  abstain_code?: string;
+  term_leg?: string;
+  retrieval_risk?: string;
+  degraded?: string[];
+  /** The hits the reporter named that you may know of; the rest are left out with no count. */
+  hits?: KnowledgeReportSearchHitServed[];
+}
+
+export interface KnowledgeReportSearchHitServed {
+  kind: string;
+  key: string;
+  version?: number;
+  version_text?: string;
+  /** True when, as the report was filed, the read record held this item under the report's request id and the reporter's token. */
+  recorded?: boolean;
 }
 
 export interface KnowledgeReportsGetOutput {
@@ -5738,6 +5764,31 @@ export interface KnowledgeReportsListOutput {
   truncated?: boolean;
 }
 
+export interface KnowledgeReportSearch {
+  /** The X-Request-Id of the search's response. */
+  request_id: string;
+  /** The op that searched. */
+  op: "search.query" | "memory.search" | "knowledge.search";
+  /** The answer's abstain_code. */
+  abstain_code?: string;
+  /** The answer's term_leg. */
+  term_leg?: string;
+  /** The answer's retrieval_risk. */
+  retrieval_risk?: string;
+  /** The answer's degraded entries. */
+  degraded?: string[];
+  /** The hits the answer served that were not usable. */
+  hits?: KnowledgeReportSearchHit[];
+}
+
+export interface KnowledgeReportSearchHit {
+  kind: "memory" | "document";
+  /** The memory key, or the document's source URI. */
+  key: string;
+  /** The hit's version or revision; a decimal string keeps a memory version exact in JavaScript. */
+  version?: number | string;
+}
+
 export interface KnowledgeReportsSubmitInput {
   org: string;
   namespace: string;
@@ -5764,6 +5815,8 @@ export interface KnowledgeReportsSubmitInput {
   evidence?: string[];
   /** Other report ids about the same problem. */
   related?: string[];
+  /** For a report with no target: the search that found nothing usable, as you report it. Stored once, with the first filing. */
+  search?: KnowledgeReportSearch | null;
 }
 
 export interface KnowledgeReportsSubmitOutput {
@@ -9265,6 +9318,7 @@ export interface MemoryHistoryRow {
   agent?: string;
   written_at?: string | null;
   status?: string;
+  rejection_reason?: string | null;
   conflict_with?: string[];
   tags?: string[];
   verified_at?: string | null;

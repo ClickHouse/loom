@@ -1,0 +1,438 @@
+import "./temp-home.mjs";
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import {
+  HEADER,
+  MAX_LINE_TOKENS,
+  MAX_LINES,
+  MAX_TOKENS,
+  NOTICE_INTERVAL_MS,
+  WEEK_MS,
+  compose,
+  conflictsAttention,
+  countLabel,
+  durableStateDir,
+  gapLine,
+  markQuestionAsked,
+  partialLine,
+  questionAsked,
+  resetShown,
+  serverGaps,
+  tokensOf,
+} from "../lib/attention.mjs";
+import { namespaceNotices, namespaceStateFrom } from "../lib/recording.mjs";
+
+const SCOPE = "https://loom.example|acme|team";
+const NOW = 1_000_000_000_000;
+const HOUR = 3600 * 1000;
+
+/** A fresh tmp dir and ~/.loom/state for one test, removed after it. */
+function dirs(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "loom-attention-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const tmp = path.join(root, "tmp");
+  fs.mkdirSync(tmp);
+  return { tmp, durable: path.join(root, "home", ".loom", "state") };
+}
+
+/** compose in this test's directories and scope, at NOW unless told. */
+const composer =
+  (where) =>
+  ({ now = NOW, ...rest }) =>
+    compose({ scopeKey: SCOPE, now, ...where, ...rest });
+
+const item = (slot, key, extra = {}) => ({ slot, key, line: `Do ${key}.`, noun: ["thing", "things"], ...extra });
+const sectionLines = (section) => section.split("\n").slice(1);
+/** A line of `tokens` tokens by tokensOf, words of four characters. */
+const wordsOf = (tokens) => "abc ".repeat(tokens).trimEnd() + ".";
+
+test("three item lines in slot order, the rest counted in one Also waiting line", (t) => {
+  const run = composer(dirs(t));
+  const out = run({
+    items: [
+      item(4, "d", { noun: "plan entry", count: 7 }),
+      item(1, "a"),
+      item(4, "e", { noun: "plan entry", count: 5 }),
+      item(2, "b"),
+      item(3, "c"),
+      item(6, "f", { noun: ["operator gap", "operator gaps"] }),
+    ],
+  });
+  assert.deepEqual(out.section.split("\n"), [
+    HEADER,
+    "Do a.",
+    "Do b.",
+    "Do c.",
+    "Also waiting: 9+ plan entry; 1 operator gap.",
+  ]);
+  assert.deepEqual(out.printed, ["a", "b", "c"]);
+  assert.equal(out.notice, "");
+  assert.equal(out.noticeKey, "");
+  assert.equal(countLabel(9), "9");
+  assert.equal(countLabel(10), "9+");
+});
+
+test("nothing to say is no section", (t) => {
+  const out = composer(dirs(t))({ items: [] });
+  assert.deepEqual(out, { section: "", notice: "", printed: [], noticeKey: "" });
+});
+
+test("items keep their order inside a slot, and the slot's first trailer follows its last printed item", (t) => {
+  const run = composer(dirs(t));
+  const out = run({
+    items: [item(2, "c"), item(1, "a", { trailer: "Then ask the user." }), item(1, "b", { trailer: "Ignored." })],
+  });
+  assert.deepEqual(sectionLines(out.section), ["Do a.", "Do b.", "Then ask the user.", "Do c."]);
+  assert.deepEqual(out.printed, ["a", "b", "c"]);
+});
+
+test("an item of a slot with a trailer prints only when the trailer fits too", (t) => {
+  const run = composer(dirs(t));
+  const trailer = wordsOf(70);
+  const out = run({
+    items: [item(1, "a", { line: wordsOf(38), trailer }), item(1, "b", { line: wordsOf(38) })],
+  });
+  assert.deepEqual(sectionLines(out.section), [wordsOf(38), trailer, "Also waiting: 1 thing."]);
+  assert.deepEqual(out.printed, ["a"]);
+  assert.ok(tokensOf(out.section) <= MAX_TOKENS);
+});
+
+test("the Also waiting line takes the last item line's place when it would not fit", (t) => {
+  const run = composer(dirs(t));
+  // Three of these fit in 148 tokens; the Also waiting line would bring them to 154.
+  const long = (slot, key) => item(slot, key, { line: `${wordsOf(40)} https://x.example/abcdefgh.` });
+  const out = run({ items: [long(1, "a"), long(2, "b"), long(2, "c"), long(2, "d")] });
+  assert.ok(tokensOf(out.section) <= MAX_TOKENS, out.section);
+  assert.deepEqual(out.printed, ["a", "b"]);
+  assert.equal(sectionLines(out.section).at(-1), "Also waiting: 2 things.");
+});
+
+test("a slot's trailer goes with its last item line into Also waiting", (t) => {
+  const run = composer(dirs(t));
+  // a, b and b's trailer take 149 tokens, so "Also waiting: 1 thing." for c does not fit.
+  const out = run({
+    items: [
+      item(1, "a", { line: wordsOf(38) }),
+      item(2, "b", { line: wordsOf(38), trailer: wordsOf(66) }),
+      item(3, "c", { line: wordsOf(30) }),
+    ],
+  });
+  assert.deepEqual(sectionLines(out.section), [wordsOf(38), "Also waiting: 2 things."]);
+  assert.deepEqual(out.printed, ["a"]);
+});
+
+test("count-only item: an item with no line takes none, is counted in Also waiting and is not printed", (t) => {
+  const run = composer(dirs(t));
+  const nouns = ["out-of-date memory", "out-of-date memories"];
+  const out = run({
+    items: [
+      item(1, "a", { noun: nouns }),
+      item(1, "rest", { line: "", noun: nouns, count: 4 }),
+      item(2, "b"),
+      item(3, "c"),
+      item(4, "d", { noun: nouns }),
+    ],
+  });
+  assert.deepEqual(sectionLines(out.section), ["Do a.", "Do b.", "Do c.", "Also waiting: 5 out-of-date memories."]);
+  assert.deepEqual(out.printed, ["a", "b", "c"]);
+  const alone = run({ items: [item(2, "offer", { line: "", noun: "memories that could become rules", count: 3 })] });
+  assert.deepEqual(alone, {
+    section: `${HEADER}\nAlso waiting: 3 memories that could become rules.`,
+    notice: "",
+    printed: [],
+    noticeKey: "",
+  });
+});
+
+test("slot 1 never folds: Also waiting drops its groups from the highest slot down, then itself", (t) => {
+  const run = composer(dirs(t));
+  const leftovers = [
+    item(2, "review", { line: wordsOf(30), noun: ["memory to review", "memories to review"], count: 3 }),
+    item(4, "offer", { line: wordsOf(30), noun: "memories that could become rules", count: 5 }),
+    item(5, "conflicts", { line: wordsOf(30), noun: ["conflicting memory", "conflicting memories"], count: 12 }),
+    item(6, "gap", { line: wordsOf(30), noun: ["operator gap", "operator gaps"] }),
+  ];
+  const withTrailer = (trailer) =>
+    run({ items: [item(1, "a", { line: wordsOf(38), trailer }), item(1, "b", { line: wordsOf(38) }), ...leftovers] });
+  // The slot-1 lines and their trailer take 132 tokens. The 18 left hold neither
+  // four groups nor three: the slot-6 and slot-5 groups go, the slot-1 lines stay.
+  const some = withTrailer(wordsOf(49));
+  assert.equal(tokensOf(some.section.split("\n").slice(0, 4).join("\n")), 132);
+  assert.deepEqual(sectionLines(some.section), [
+    wordsOf(38),
+    wordsOf(38),
+    wordsOf(49),
+    "Also waiting: 3 memories to review; 5 memories that could become rules.",
+  ]);
+  assert.deepEqual(some.printed, ["a", "b"]);
+  assert.ok(tokensOf(some.section) <= MAX_TOKENS);
+  // With 7 tokens left no group fits: no Also waiting line, and still both slot-1 lines.
+  const none = withTrailer(wordsOf(60));
+  assert.deepEqual(sectionLines(none.section), [wordsOf(38), wordsOf(38), wordsOf(60)]);
+  assert.deepEqual(none.printed, ["a", "b"]);
+});
+
+test("with no item line printed, an Also waiting line that does not fit is left out", (t) => {
+  const run = composer(dirs(t));
+  // A Codex notice line of 135 tokens leaves room for no item line and no Also waiting line.
+  const out = run({
+    items: [item(5, "conflicts", { line: wordsOf(30), noun: ["conflicting memory", "conflicting memories"] })],
+    notices: [{ priority: 1, key: "long", text: wordsOf(130), once: true }],
+  });
+  assert.deepEqual(sectionLines(out.section), [`Tell the user once: ${wordsOf(130)}`]);
+  assert.deepEqual(out.printed, []);
+  assert.ok(tokensOf(out.section) <= MAX_TOKENS);
+});
+
+test("a line over the cap is cut at a word; a trailing link is never cut and is outside the cap", (t) => {
+  const run = composer(dirs(t));
+  const link = " https://loom.example/admin/review_queue?namespace=team.";
+  const printed = (line) => sectionLines(run({ items: [item(1, "x", { line })] }).section)[0];
+  const cut = printed(wordsOf(60));
+  const linked = printed(`${wordsOf(39)}${link}`);
+  const cutLinked = printed(`${wordsOf(60)}${link}`);
+  assert.ok(cut.endsWith("abc…"), cut);
+  assert.ok(tokensOf(cut) <= MAX_LINE_TOKENS);
+  assert.equal(linked, `${wordsOf(39)}${link}`);
+  assert.ok(cutLinked.endsWith(`abc…${link}`), cutLinked);
+  assert.ok(tokensOf(cutLinked.slice(0, -link.length)) <= MAX_LINE_TOKENS);
+});
+
+test("the built-in lines need no cut and no noun says waiting", () => {
+  const conflicts = conflictsAttention({
+    count: 123,
+    serverUrl: "https://loom.example.com",
+    namespace: "a-namespace-of-24-chars-",
+  });
+  const items = [
+    ...conflicts.items,
+    ...serverGaps({ extraction_queue_enabled: false }),
+    ...serverGaps({ fake_embedding: true }),
+  ];
+  assert.equal(items.length, 3);
+  for (const { line, noun } of items) {
+    const text = line.replace(/\shttps?:\/\/\S+$/, "");
+    assert.ok(tokensOf(text) <= MAX_LINE_TOKENS, `${tokensOf(text)} tokens: ${text}`);
+    for (const word of [noun].flat()) assert.doesNotMatch(word, /waiting|attention/);
+  }
+});
+
+test("the conflicts line and review notice link the namespace's review queue", () => {
+  const { items, notices } = conflictsAttention({
+    count: 8,
+    serverUrl: "https://loom.example/base/",
+    namespace: "team space",
+  });
+  const queue = "https://loom.example/admin/review_queue?namespace=team+space";
+  assert.equal(
+    items[0].line,
+    `8 memories in team space conflict; if a recalled memory looks contradictory, tell the user and link ${queue}.`,
+  );
+  assert.deepEqual([items[0].slot, items[0].count, items[0].weekly], [5, 8, true]);
+  assert.equal(
+    notices[0].text,
+    `Loom memory review needed: 8 conflicted rows need attention. Review the namespace queue: ${queue}`,
+  );
+  assert.deepEqual([notices[0].priority, notices[0].state], [4, { count: 8 }]);
+  const one = conflictsAttention({ count: 1, serverUrl: "https://loom.example", namespace: "team" });
+  assert.match(one.items[0].line, /^1 memory in team conflicts;/);
+  assert.match(one.notices[0].text, /^Loom memory review needed: 1 conflicted row needs attention\. /);
+});
+
+test("no conflicts line or notice for an empty, invalid or unscoped count", () => {
+  const none = { items: [], notices: [] };
+  const base = { serverUrl: "https://loom.example", namespace: "team" };
+  for (const count of [0, -1, "not a count", null, undefined, 1.5]) {
+    assert.deepEqual(conflictsAttention({ ...base, count }), none, String(count));
+  }
+  assert.deepEqual(conflictsAttention({ serverUrl: base.serverUrl, count: 2 }), none);
+  assert.deepEqual(conflictsAttention({ serverUrl: "not a url", namespace: "team", count: 2 }), none);
+});
+
+test("conflicts weekly unless risen: an unchanged count prints no line until a week passes", (t) => {
+  const run = composer(dirs(t));
+  const conflicts = (count) =>
+    conflictsAttention({ count, serverUrl: "https://loom.example", namespace: "team" }).items;
+  assert.deepEqual(run({ items: conflicts(3) }).printed, ["conflicts"]);
+  assert.equal(run({ items: conflicts(3), now: NOW + HOUR }).section, "");
+  assert.equal(run({ items: conflicts(2), now: NOW + 2 * HOUR }).section, "", "a lower count is not news");
+  assert.deepEqual(run({ items: conflicts(4), now: NOW + 3 * HOUR }).printed, ["conflicts"], "a rise is");
+  assert.equal(run({ items: conflicts(4), now: NOW + 4 * HOUR }).section, "");
+  assert.deepEqual(run({ items: conflicts(4), now: NOW + 3 * HOUR + WEEK_MS }).printed, ["conflicts"]);
+});
+
+test("a weekly item folded into Also waiting is not marked as printed", (t) => {
+  const run = composer(dirs(t));
+  const filler = ["a", "b", "c"].map((key) => item(1, key));
+  const gap = serverGaps({ fake_embedding: true });
+  const first = run({ items: [...filler, ...gap] });
+  assert.match(first.section, /Also waiting: 1 operator gap\.$/);
+  assert.deepEqual(run({ items: gap, now: NOW + HOUR }).printed, ["gap-embedder"]);
+});
+
+test("gap weekly: one unavailable line naming the operator's setting, none for a fake LLM", (t) => {
+  const extraction = serverGaps({ extraction_queue_enabled: false, fake_embedding: true });
+  assert.equal(extraction.length, 1);
+  assert.equal(
+    extraction[0].line,
+    "unavailable: session search over extracted turns — the server's extraction worker is off; " +
+      "the Loom operator sets LOOM_EXTRACTION_QUEUE_ENABLED=true",
+  );
+  assert.equal(
+    serverGaps({ fake_embedding: true })[0].line,
+    "unavailable: session search by meaning — the server has no embedder; the Loom operator sets LOOM_EMBEDDING_MODEL",
+  );
+  for (const body of [{ fake_llm: true, extraction_queue_enabled: true }, {}, null]) {
+    assert.deepEqual(serverGaps(body), [], JSON.stringify(body));
+  }
+  const run = composer(dirs(t));
+  assert.deepEqual(run({ items: extraction }).printed, ["gap-extraction"]);
+  assert.equal(run({ items: extraction, now: NOW + 24 * HOUR }).section, "");
+  assert.deepEqual(run({ items: extraction, now: NOW + WEEK_MS }).printed, ["gap-extraction"]);
+  assert.equal(gapLine("f", "c", "x"), "unavailable: f — c; x");
+  assert.equal(partialLine("f", "c", "x"), "partial: f — c; x");
+});
+
+test("one notice per start: the lowest priority number; the other waits for a later start", (t) => {
+  const run = composer(dirs(t));
+  const notices = [
+    { priority: 4, key: "review", text: "Review.", state: { count: 2 } },
+    { priority: 2, key: "token", text: "Token.", once: true },
+  ];
+  const first = run({ notices, systemMessage: true });
+  assert.deepEqual([first.notice, first.noticeKey, first.section], ["Token.", "token", ""]);
+  const second = run({ notices, systemMessage: true, now: NOW + HOUR });
+  assert.deepEqual([second.notice, second.noticeKey], ["Review.", "review"]);
+  assert.equal(run({ notices, systemMessage: true, now: NOW + 2 * HOUR }).notice, "");
+});
+
+test("a person's text is a priority 3 notice, below a priority 2 one", (t) => {
+  const run = composer(dirs(t));
+  const items = [item(4, "plan", { person: "Your plan waits." })];
+  assert.equal(run({ items, notices: [{ priority: 2, key: "token", text: "Token.", once: true }] }).notice, "");
+  const out = run({ items, systemMessage: true, now: NOW + HOUR });
+  assert.deepEqual([out.notice, out.noticeKey], ["Your plan waits.", "plan"]);
+});
+
+test("the review throttle: an unchanged backlog waits a day, a changed count does not", (t) => {
+  const where = dirs(t);
+  const run = composer(where);
+  const review = (count) => conflictsAttention({ count, serverUrl: "https://loom.example", namespace: "team" }).notices;
+  assert.match(run({ notices: review(4), systemMessage: true }).notice, /4 conflicted rows/);
+  assert.equal(run({ notices: review(4), systemMessage: true, now: NOW + 1 }).notice, "");
+  assert.match(run({ notices: review(5), systemMessage: true, now: NOW + 2 }).notice, /5 conflicted rows/);
+  const later = NOW + 2 + NOTICE_INTERVAL_MS;
+  assert.match(run({ notices: review(5), systemMessage: true, now: later }).notice, /5 conflicted rows/);
+  // The throttle's marker keeps the review notice's shape, in the tmp dir.
+  const [marker] = fs.readdirSync(where.tmp).filter((name) => name.startsWith("loom-attention-notice-"));
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(where.tmp, marker), "utf8")), {
+    count: 5,
+    notified_at: later,
+  });
+});
+
+test("a count back at zero starts over: conflicts that return are told at once", (t) => {
+  const where = dirs(t);
+  const run = composer(where);
+  const conflicts = conflictsAttention({ count: 3, serverUrl: "https://loom.example", namespace: "team" });
+  const first = run({ ...conflicts, systemMessage: true });
+  assert.deepEqual([first.printed, first.noticeKey], [["conflicts"], "conflicts"]);
+  resetShown(SCOPE, "conflicts", where);
+  const back = run({ ...conflicts, systemMessage: true, now: NOW + HOUR });
+  assert.deepEqual([back.printed, back.noticeKey], [["conflicts"], "conflicts"]);
+});
+
+test("once markers are durable: a cleared tmp dir does not show a once notice again", (t) => {
+  const where = dirs(t);
+  const run = composer(where);
+  const notices = [{ priority: 2, key: "token", text: "Token.", once: true }];
+  assert.equal(run({ notices, systemMessage: true }).notice, "Token.");
+  fs.rmSync(where.tmp, { recursive: true });
+  fs.mkdirSync(where.tmp);
+  assert.equal(run({ notices, systemMessage: true, now: NOW + WEEK_MS }).notice, "");
+  assert.equal(fs.readdirSync(where.durable).length, 1);
+  if (process.platform !== "win32") assert.equal(fs.statSync(where.durable).mode & 0o777, 0o700);
+  assert.equal(durableStateDir({ HOME: "/home/a" }), path.join("/home/a", ".loom", "state"));
+});
+
+test("a versioned once notice shows again only for a greater version", (t) => {
+  const run = composer(dirs(t));
+  const at = (version, now) =>
+    run({ notices: [{ priority: 1, key: "x8", text: `v${version}`, once: true, version }], systemMessage: true, now })
+      .notice;
+  assert.equal(at(5, NOW), "v5");
+  assert.equal(at(5, NOW + 1), "");
+  assert.equal(at(0, NOW + 2), "", "a lower version never shows again");
+  assert.equal(at(7, NOW + 3), "v7");
+});
+
+test("Codex shows the notice as the section's first line, within its 3 lines and 150 tokens", (t) => {
+  const run = composer(dirs(t));
+  const text = wordsOf(68);
+  const items = ["a", "b", "c"].map((key) => item(1, key, { line: wordsOf(30) }));
+  const out = run({ items, notices: [{ priority: 1, key: "x8", text, once: true }] });
+  const lines = sectionLines(out.section);
+  assert.equal(lines[0], `Tell the user once: ${text}`, "exempt from the line cap");
+  assert.equal(out.notice, "");
+  assert.equal(out.noticeKey, "x8");
+  assert.ok(tokensOf(out.section) <= MAX_TOKENS, `${tokensOf(out.section)} tokens`);
+  // The notice line is one of the 3: the third item waits.
+  assert.equal(lines.filter((line) => line.startsWith("abc")).length, MAX_LINES - 1);
+  assert.deepEqual(out.printed, ["a", "b"]);
+  assert.equal(lines.at(-1), "Also waiting: 1 thing.");
+});
+
+const NAMESPACE_GET = {
+  found: true,
+  conversation_logging_enabled: false,
+  own: false,
+  own_with_personal_token: true,
+};
+const TOKEN_NOTICE =
+  "Loom: this token writes as itself, so in alice it finds only the sessions it wrote. " +
+  'Create a "My coding agent" token (Settings → Tokens) and use it here to find all of yours.';
+
+test("personal token notice without record_sessions: shown once while recording is off", (t) => {
+  const notices = namespaceNotices(namespaceStateFrom(NAMESPACE_GET), { namespace: "alice" });
+  assert.deepEqual(notices, [{ priority: 2, key: "personal-token", once: true, version: 1, text: TOKEN_NOTICE }]);
+  assert.ok(tokensOf(TOKEN_NOTICE) <= 50);
+  const run = composer(dirs(t));
+  assert.equal(run({ notices, systemMessage: true }).notice, TOKEN_NOTICE);
+  assert.equal(run({ notices, systemMessage: true, now: NOW + WEEK_MS }).notice, "");
+});
+
+test("no personal token notice with recording on, in an own namespace, or for another token", () => {
+  for (const change of [
+    { conversation_logging_enabled: true },
+    { conversation_logging_enabled: undefined },
+    { own: true },
+    { own_with_personal_token: false },
+    { found: false },
+  ]) {
+    const state = namespaceStateFrom({ ...NAMESPACE_GET, ...change });
+    assert.deepEqual(namespaceNotices(state, { namespace: "alice" }), [], JSON.stringify(change));
+  }
+});
+
+test("no notice without own: an older server answers neither ownership field", () => {
+  const older = { found: true, conversation_logging_enabled: false };
+  assert.deepEqual(namespaceStateFrom(older), {
+    on: false,
+    own: false,
+    ownKnown: false,
+    ownWithPersonalToken: false,
+  });
+  assert.deepEqual(namespaceNotices(namespaceStateFrom(older), { namespace: "alice" }), []);
+  assert.deepEqual(namespaceNotices(null, { namespace: "alice" }), []);
+});
+
+test("the attention question is asked once a session", (t) => {
+  const { tmp } = dirs(t);
+  assert.equal(questionAsked("s1", { tmp }), false);
+  assert.equal(markQuestionAsked("s1", { tmp }), true);
+  assert.equal(questionAsked("s1", { tmp }), true);
+  assert.equal(questionAsked("s2", { tmp }), false);
+});

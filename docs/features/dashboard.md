@@ -268,6 +268,11 @@ deleted
 The open section is in the address, so a reload and a copied link show it:
 `/library?namespace=<namespace>&sources=open`. A switch of namespace closes it.
 
+Where the server answers a member's own source worker accounts, the open section shows
+**Worker accounts**: the worker profiles the collection approves, with **Connect my
+account** and **Disconnect** for the member's account on each
+([document sources](knowledge.md#document-sources)).
+
 Above the rows the section says how many of the place's sources assigned to a worker
 subject were not verified for more than a day, and how many lost their copies to the age
 bound this week; the line is absent when both are zero. A silent source's row says for
@@ -288,11 +293,15 @@ the callers the server serves each for: a source worker's registration to its ow
 the writer role or a namespace admin, and a source assigned to a worker subject to the
 subject that assigned it, who pauses it with the writer role and resumes it with the
 admin role, with Sync now for any writer and Retire for a platform admin.
-Each asks first and then says what the server answered of the stored copies. A paused
-source carries a **Paused** badge for every reader, and its **Sync now** stays listed and
-cannot be chosen, with the reason "Paused" (for an assigned source, "Paused by" the
-subject that assigned it). A registration's row shows its owner and a namespace admin how
-its last turn ended and when. See
+Each asks first and then says what the server answered of the stored copies. The owner
+of a source worker's registration, with the writer role, also gets **Edit selection**: a
+dialog lists the source's resource ids, previews how many resources a change adds,
+removes and keeps and how many stored copies go, and saves only a previewed selection
+([changing a source worker's selection](knowledge.md#changing-a-source-workers-selection)).
+A paused source carries a **Paused** badge for every reader, and its **Sync now** stays
+listed and cannot be chosen, with the reason "Paused" (for an assigned source, "Paused
+by" the subject that assigned it). A registration's row shows its owner and a namespace
+admin how its last turn ended and when. See
 [a worker source's row menu](knowledge.md#document-sources).
 
 A source connected with another person's account, whose sync state is not shown to
@@ -379,6 +388,31 @@ hours, and each thing the curator still needs, with what it is needed for and wh
 change it. Saving is allowed while some are missing. The pass runs only where the
 deployment's operator has turned the curator on. On a person's own namespace the control
 is disabled and says why.
+
+On a memory namespace the dialog's **Independent review** turns the namespace's
+[review rule](memory/writing.md#the-review-rule) **On** or **Off**. Under it the dialog
+says who the rule covers: "Shared-memory writes by service accounts (tokens made for
+agents, scripts and CI) and by Loom's own pipelines wait for a person. An agent signed in
+as a person writes as that person and is not covered." A pick of **On** first lists what
+changes and saves from **Save**: new shared facts from service accounts and pipelines
+become proposals; they cannot revise a shared fact, settle a conflict between shared rows
+or save the namespace guide; a fact is changed through a correction that a person
+accepts, or by a person. A pick of **Off** saves at once. A stored rule the dashboard
+does not set is listed under its own name and reads as on. The server takes a change
+only from a signed-in person who administers the namespace
+([registering a namespace](namespaces-and-sharing.md#registering-a-namespace)), so for
+anyone else the control shows the stored rule read-only, with one reason: "Sign-in is off
+on this server, so independent review cannot be turned on.", "A service account cannot
+change this. Sign in as a person.", or the dialog's own reason for a caller who may not
+change its settings. A turn-on that the server refuses while a rollout is under way says
+"Not every replica enforces the policy yet. Try again when the rollout is done." under
+the control, and any other refusal shows the server's message there. After a refusal the
+control shows the rule the namespace holds. Under the rule a person edits the
+namespace's [guide](namespaces-and-sharing.md#a-namespaces-guide): to a service account
+that may otherwise edit it, **Edit** and **Restore** in the guide's dialog stay in view,
+unavailable, with "This namespace requires independent review: a person saves the
+guide." From a terminal, `loom proposals review-policy` reads and sets the rule
+([without the dashboard](../guides/without-the-dashboard.md)).
 
 For whoever can manage a memory namespace, the dialog's **Extraction rules** block shows,
 read-only, what extraction never stores there: the rules **For the org**, those **Added
@@ -1662,7 +1696,9 @@ admin, and for anyone else the reports they filed (under the heading **Reports y
 filed** where the dashboard knows the caller is below admin). It opens on the reports that are open, taken or waiting for evidence, and
 filters by state and by kind; an admin also filters to the reports assigned to them. A
 row opens the report in a dialog: the item and the revision it is about,
-whether that item changed or went away since, the reporter's words, the evidence, the
+whether that item changed or went away since, the reporter's words, the
+[search that found nothing usable](../architecture/knowledge-reports.md#the-search-a-report-names)
+as its caller reported it when the report names one, the evidence, the
 related reports and what a maintainer decided. `/admin/review_queue?tab=reports&report=<id>`
 opens one report, and `/admin/review_queue?tab=reports&key=<target key>`, the key
 percent-encoded, lists the reports about one memory or document. A report that does not

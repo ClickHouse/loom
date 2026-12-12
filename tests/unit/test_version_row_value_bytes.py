@@ -26,6 +26,7 @@ from server.memory.app import restore as _restore_mod
 from server.memory.app import restore as restore_mod
 from server.memory.app import stack as _stack_mod
 from server.memory.store import MEMORY_PERSISTED_COLS, MemoryRow
+from server.memory.store.sql import SERVED_VALUE
 from tests.unit.claims_fake import fake_key_locks
 
 pytestmark = pytest.mark.usefixtures("no_blacklisted_values")
@@ -250,7 +251,6 @@ def test_hydrate_carries_no_text_for_a_preview_page() -> None:
 
 
 def test_the_final_projection_selects_the_raw_column_beside_the_rendering() -> None:
-    from server.memory.store.sql import SERVED_VALUE
 
     proj = mr._MEMORY_FINAL_PROJECTION
     assert "loom.memory.value AS value_text" in proj

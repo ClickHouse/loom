@@ -181,10 +181,21 @@ decides it, whatever a retirement wrote to the graph:
 - A restored row's pairs are walked again, and a proposal's pairs are walked once it is accepted.
 - After a revision the row's pairs are those of the new value.
 
-The test runs on the pairs a hop read, before the per-parent trim, so a parent whose strongest pairs lost their rows
-still yields its weaker ones. A seed whose pairs all lost their rows returns no node, with `truncated: false`. A
-pair's `via_co_occur` still counts a retired row's observations while another row keeps the pair. Under the Postgres
-memory authority the test reads ClickHouse's copy of the row, so a delete shows once it is published.
+A parent whose strongest pairs lost their rows still yields its weaker ones: a hop keeps each parent's first
+`top_k_per_hop` pairs, in rank order, that a live row names. A seed whose pairs all lost their rows returns no node,
+with `truncated: false`. A pair's `via_co_occur` still counts a retired row's observations while another row keeps the
+pair. Under the Postgres memory authority the test reads ClickHouse's copy of the row, so a delete shows once it is
+published.
+
+A hop tests only the pairs a parent can keep. It ranks a parent's pairs, tests the first `4 × top_k_per_hop` of them
+and keeps the first `top_k_per_hop` that pass, which are the pairs a test of every pair would keep whenever the parent
+has no more pairs than that or `top_k_per_hop` of them pass. A parent with more pairs and fewer passing ones may hold
+live pairs further down its rank, so the hop is then read a second time with every pair tested before the trim. A
+`facts.path` frontier does the same, and is also read a second time when a parent's tested pairs cannot tell it
+whether a trim happened. A walk from an entity with thousands of pairs therefore tests a few dozen of them, and the
+answer is the one a test of every pair gives. The second reads are counted by operation in
+`loom.memory.graph.support_rereads` ([telemetry](observability/telemetry.md#retrieval-quality)): they are frequent
+only where most of an entity's strongest pairs belong to rows that are gone.
 
 With `as_of`, a pair's recorded interval is tested at `as_of` and its rows are tested now. An observation with no
 recorded end counts while a live row names the pair now. An observation with a recorded end counts while a row that

@@ -1183,8 +1183,12 @@ async def _write_revision(
         **({"expires_at": None} if input.revive else {}),
         **({} if files is None else {"files": list(files)}),
         **({"confidence": float(new_confidence)} if new_confidence is not None else {}),
-        # A new value is not the redacted one.
-        **({"redacted_at": None, "redaction_reason": ""} if input.value is not None else {}),
+        # A new value is not the redacted one, nor the one a rejection's reason was about.
+        **(
+            {"redacted_at": None, "redaction_reason": "", "rejection_reason": ""}
+            if input.value is not None
+            else {}
+        ),
         **status_cols,
     )
     mark = await same_key_mark(
