@@ -289,43 +289,53 @@ and `conflict_with` written. No value. The Review queue reads these rows once pe
 (`frontend/src/views/admin/restates.ts`): a row whose one open conflict is the
 restatement, at the hash and `conflict_with` the flag wrote, is decided against the
 successor with `allow` or `contract`; a row with another open conflict keeps the usual
-decisions and shows the restatement as a note. The queue compares `conflict_with`, not
-the version: a later flag or unlink of the row writes at its read version + 1, which an
-epoch-nanosecond version read as a JSON number does not show. `memory.health` reports
+decisions and shows the restatement as a note, as does a row whose `conflict_with` the
+reader's scope cut (`conflict_with_hidden`), since a later flag may be the id cut. The
+queue compares `conflict_with`, not the version: a later flag or unlink of the row
+writes at its read version + 1, which an epoch-nanosecond version read as a JSON number
+does not show. `memory.health` reports
 `conflicted` (`conflicts_ops.conflicted_count`): the count the session primer's
 conflicts line and the Review queue badge read, cached per read scope for
 `LOOM_MEMORY_CONFLICTS_COUNT_TTL_S`.
+
+**After the response.** The probe's reads run before the write answers; the mark and
+its audit row run in a task after it (`after_write.schedule`), at most
+`LOOM_BULK_CONFLICT_CHECK_CONCURRENCY` probes of a batch at a time. Nothing the write
+answers depends on the mark, which waits for key write locks and writes about fifteen
+statements, so a write that flags rows costs its answer only the reads. It also holds no
+lock the mark waits for: a conditional write or a pin holds its own key's lock until it
+answers, and the conflict resolver, which can hold a restater's lock while it waits for
+that key, gets it then.
 
 **Lock.** A mark holds the key write lock of each row it flags over its write and its
 audit row, taken in lock-name order as the conflict resolver takes a pair's
 (`restates._key_locks`). A writer that holds a row's lock (the resolver settling it,
 another probe's mark) writes the row wholly before the mark reads it or after the mark
 wrote it, so neither change is lost: probes that share a restater write it in turn and
-all land, and the marks of other restaters run at once. A mark waits for each lock as
-long as the lock's own wait, except the mark of a write that holds its own key's lock
-across its probe (a conditional write, a pin): the resolver settling a restater against
-the replaced row takes both keys' locks in lock-name order, so it can hold the
-restater's lock while it waits for that key. That mark waits for each restater's lock
-for at most a second (`restates.LOCK_WAIT_S`). A row whose lock is not taken is left out
-of the mark, the probe's other rows are flagged, and the response's `degraded` names
-`restates_unflagged`.
+all land, and the marks of other restaters run at once. A mark waits for all its locks
+within one of the lock's waits, each lock for what the ones before it left. A row whose
+lock is not taken in that time is left out of the mark, the probe's other rows are
+flagged, and the rows left out are logged and recorded as a `restates.mark` drop
+(`lock_busy`).
 
-**Cost.** A replacement that probes adds one text to its embed request, then the head
-read (two statements) and the peer read (two or three), run together, and, when a row is
-flagged, each flagged row's key write lock (three statements, taken one after another),
-the guarded write of the flagged rows (about fifteen statements, one insert) and one
-audit row. Under `append_only` a point write still adds the replaced text to its embed
-request, since it reads the policy beside that request, and probes nothing; a batch reads
-its namespace row before its embed request and adds none.
-`memory.update_by_id` runs the probe beside same-key supersession
-(`update._supersede_and_probe`), and `memory.set` beside its projections and chunks. A
-batch probes at most its conflict-check cap of revisions and other-session retirements
-together, `LOOM_BULK_CONFLICT_CHECK_CONCURRENCY` at a time, after the settlement of its
-own verdicts, which can write the same rows. The retired rows' texts take one more embed
-request after the insert.
+**Cost.** A replacement that probes adds one text to its embed request and, before it
+answers, the head read (two statements) and the peer read (two or three), run together.
+When a row is flagged, the mark after the response adds each flagged row's key write
+lock (three statements, taken one after another), the guarded write of the flagged rows
+(about fifteen statements, one insert) and one audit row. Under `append_only` a point
+write still adds the replaced text to its embed request, since it reads the policy
+beside that request, and probes nothing; a batch reads its namespace row before its
+embed request and adds none. `memory.update_by_id` runs the probe's reads beside
+same-key supersession (`update._supersede_and_probe`), and `memory.set` beside its
+projections and chunks. A batch probes at most its conflict-check cap of revisions and
+other-session retirements together, `LOOM_BULK_CONFLICT_CHECK_CONCURRENCY` at a time,
+after the settlement of its own verdicts, which can write the same rows. The retired
+rows' texts take one more embed request after the insert.
 
-**Failure.** The probe never raises: a failure leaves the rows unflagged and the write's
-answer as it was, and the response's `degraded` names `restates_unflagged`. A
+**Failure.** The probe never raises: a failed read leaves the rows unflagged and the
+write's answer as it was, and the response's `degraded` names `restates_unflagged`. A
+mark that fails after the response leaves its rows unflagged, logs a warning and records
+them as a `restates.mark` drop (`failed`) in `loom.memory_drops`. A
 `memory.health` whose count cannot be read answers without `conflicted` and names
 `conflicted_unread`.
 

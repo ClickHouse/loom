@@ -138,6 +138,15 @@ describe("restateNoteOf and restateOf", () => {
     expect(restateOf(r, flagged, [r])).toBeNull();
   });
 
+  it("a restater whose read scope hides a peer is a note, not a restate", () => {
+    // A write outside the reader's scope flagged R after its restate flag: R stores [S, W],
+    // and the reader is served [S], as the flag wrote it.
+    const r = row(R, [S], { conflict_with_hidden: true });
+    expect(restateNoteOf(r, restates)).not.toBeNull();
+    expect(restateOf(r, restates, [r])).toBeNull();
+    expect(restateOf(row(R, [S], { conflict_with_hidden: false }), restates, [])?.successorId).toBe(S);
+  });
+
   it("a restater unlinked from a row it named when flagged is a note, not a restate", () => {
     // R named T from a settled pair when it was flagged; the resolver then unlinked T.
     const flagged = restatesFrom([event(S, "staging_deploy_day", [item({ conflict_with: [T, S] })])]);

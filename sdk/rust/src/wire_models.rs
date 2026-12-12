@@ -19822,6 +19822,12 @@ pub struct ConflictRow {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub conflict_with_hidden: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub content_sha256: Option<String>,
     #[serde(
         default,

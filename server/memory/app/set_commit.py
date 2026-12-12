@@ -1195,7 +1195,8 @@ async def _set_after_write(
             return 0
         return await _set_chunks.write_set_chunks_fail_open(input, ch=ch, embedder=embedder)
 
-    # The restate probe runs beside them: it writes rows of other keys only.
+    # The restate probe reads beside them: it reads rows of other keys only, and flags
+    # them after the response.
     _, chunks_written, _ = await after_write.await_followups(
         [_projections(), _chunks(), restates.after_set(w, conflict_result, _cfg)]
     )

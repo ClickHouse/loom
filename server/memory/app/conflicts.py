@@ -1165,8 +1165,7 @@ async def mark_restaters(
     by now, or is already flagged against the successor is left as it is; nothing is
     written once the successor no longer holds `successor_sha`. The caller holds each
     restater's key write lock (`restates`), so the restater is read and written with no
-    other locking writer between, and lands at its read version + 1. Ids are recorded in
-    dicts: `skip` and `change` may run again."""
+    other locking writer between, and lands at its read version + 1."""
     import server.memory.store as memory_repo
 
     flagged: dict[str, FlaggedRestater] = {}

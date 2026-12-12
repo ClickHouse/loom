@@ -4414,18 +4414,21 @@ full stop covers it.
      that `code_tables_keyed_by_namespace` leaves it out and that it holds no memory
      content, and the mixed-version gate does not check this rule.
 
-227. **A replaced value's restatements are flagged by N** (no migration): a write N
-     serves that replaces a value flags the live rows of other keys that restate it,
-     one-sided, against the row that replaced it, and `memory.health` answers
-     `conflicted`. N-1 runs no probe, and its `memory.health` omits `conflicted`, which
-     the SDKs read as null (unknown). N's flags are conflicted rows that N-1 lists and
-     resolves. A resolve of a restater that N-1 serves still writes the row that replaced
-     the value when that row awaits a decision of its own (`revise` tombstones it,
-     `contract` and `allow` make it active), and an N-1 `allow` of a restater that still
-     names the retired row records its pair by key, so decide restate rows once every
-     replica runs N. A rollback leaves the flags, which a person resolves as conflicts.
-     `tests/unit/test_restate_flags.py` and `tests/unit/test_conflicts_resolve_writes.py`
-     check it, and the mixed-version gate does not check this rule
+227. **A replaced value's restatements are flagged by N** (no migration): a write N serves
+     that replaces a value flags the live rows of other keys that restate it, one-sided,
+     against the row that replaced it, and `memory.health` answers `conflicted`. N-1 runs
+     no probe, and its `memory.health` omits `conflicted`, which the SDKs read as null
+     (unknown). N's `conflicts.list` says `conflict_with_hidden` when a narrowed read scope
+     cut a row's `conflict_with`; N-1 omits it, so N's dashboard served by N-1 cannot tell
+     such a row from one whose restatement is its one open conflict. N's flags are
+     conflicted rows that N-1 lists and resolves. A resolve of a restater that N-1 serves
+     still writes the row that replaced the value when that row awaits a decision of its
+     own (`revise` tombstones it, `contract` and `allow` make it active), and an N-1
+     `allow` of a restater that still names the retired row records its pair by key, so
+     decide restate rows once every replica runs N. A rollback leaves the flags, which a
+     person resolves as conflicts. `tests/unit/test_restate_flags.py` and
+     `tests/unit/test_conflicts_resolve_writes.py` check it, and the mixed-version gate
+     does not check this rule
      ([a replaced value's restatements](../features/memory/conflicts-and-refusal.md#a-replaced-values-restatements)).
 
 ## What checks them

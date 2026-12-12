@@ -4,10 +4,10 @@ that never stated it untouched.
 
 O states the deploy day; R restates O under another key; U is unrelated. R was flagged
 against O when it was written and an allow settled the pair. O is then replaced by S,
-which R does not restate: R is flagged `conflicted` against the row that replaced O, the
-revised row is written by nobody but its writer, U is never read as a restater, and a
-resolve of R decides R alone. Under the Postgres authority, a restater an erasure removed
-there is never flagged.
+which R does not restate: R is flagged `conflicted` against the row that replaced O, after
+the replacement answers, the revised row is written by nobody but its writer, U is never
+read as a restater, and a resolve of R decides R alone. Under the Postgres authority, a
+restater an erasure removed there is never flagged.
 """
 
 from __future__ import annotations
@@ -114,6 +114,12 @@ async def _restate_rows(agent: Any) -> list[dict[str, Any]]:
     return rows
 
 
+async def _marked(agent: Any) -> list[dict[str, Any]]:
+    """The restate audit rows, once there is one: the mark runs after the replacement
+    answers, and its audit row is the last thing it writes."""
+    return await eventually(lambda: _restate_rows(agent), description="the restate mark")
+
+
 async def _write(agent: Any, key: str, value: str, *, session: str | None) -> str:
     """`value` under `key`; memory.bulk_set for a session's writes, as a capture does."""
     if session is None:
@@ -174,6 +180,7 @@ async def test_a_replaced_value_flags_its_restater_and_not_an_unrelated_row(
         before = await _stored(ns, o_id, r_id, u_id)
         s_id = await _replace(a, path, o_id)
         assert (s_id == o_id) is not other_session
+        (audit,) = await _marked(a)
 
         after = await _stored(ns, o_id, r_id, u_id, s_id)
         restater = after[r_id]
@@ -191,7 +198,6 @@ async def test_a_replaced_value_flags_its_restater_and_not_an_unrelated_row(
 
         listed = await _conflicts(a)
         assert list(listed) == [r_id]
-        (audit,) = await _restate_rows(a)
         assert (audit["memory_id"], audit["retired_sha256"]) == (
             s_id,
             before[o_id]["content_sha256"],
@@ -230,6 +236,7 @@ async def test_contract_on_a_restater_removes_only_it(
         await a.namespaces.register(owner_email="itest@loom", conflict_threshold=THRESHOLD)
         o_id, r_id, u_id = await _settled_restater(a, ns, session=None)
         await _replace(a, "update_by_id", o_id)
+        await _marked(a)
         out = await a.conflicts.resolve(r_id, "contract", reason="restates the old day")
         assert out["resolved"] is True and out["affected_memory_ids"] == [r_id]
         rows = await _stored(ns, o_id, r_id, u_id)
@@ -274,5 +281,6 @@ async def test_conflicts_count_and_health_include_the_restater(
         assert (await _post(a, "conflicts.list", count_only=True))["total"] == 0
         assert (await _post(a, "memory.health", events_only=True))["conflicted"] == 0
         await _replace(a, "update_by_id", o_id)
+        await _marked(a)
         assert (await _post(a, "conflicts.list", count_only=True))["total"] == 1
         assert (await _post(a, "memory.health", events_only=True))["conflicted"] == 1

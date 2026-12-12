@@ -2008,6 +2008,25 @@ describe("ReviewQueue", () => {
       expect(screen.getByText("B · conflicting peer")).toBeInTheDocument();
       expect(getMemoryById).not.toHaveBeenCalledWith(ORG, SUCCESSOR, expect.anything());
     });
+
+    it("a note row shows as side B the peer flagged against it, not a settled one it names first", async () => {
+      // R named the row it superseded (RETIRED) and SUCCESSOR when flagged; a later write W
+      // flagged it two-sided since. The resolve writes W alone, so side B is W.
+      const RETIRED = "o-0000000000000000";
+      const later = { ...conflict("later_write"), conflict_with: ["id-deploy_schedule_note"] };
+      vi.mocked(listConflicts).mockResolvedValue({
+        rows: [restater([RETIRED, SUCCESSOR, later.memory_id]), later],
+        next_before_version: null,
+      });
+      vi.mocked(useRestates).mockReturnValue(flagged(false, [RETIRED, SUCCESSOR]));
+      seed("ns-a", "admin");
+      render(<ReviewQueue />);
+      await screen.findByText(/This memory also restates the replaced value of/, {}, WAIT);
+      const peer = screen.getByText("B · conflicting peer").parentElement as HTMLElement;
+      expect(peer.textContent).toContain("later_write");
+      expect(peer.textContent).toContain("value of later_write");
+      expect(getMemoryById).not.toHaveBeenCalled();
+    });
   });
 
   it("clears the decision reason and advances after resolving a middle conflict", async () => {

@@ -185,11 +185,14 @@ never flagged, nor a row the write's own verdict already flagged, nor one whose 
 allowed against the new text ([what an exception binds](#what-an-exception-binds)). A row
 whose pair was allowed against the old text is flagged: the allow was about that text.
 
-The probe runs once the write is in, before the response, and never changes the verdict.
-When it fails, the write stands, the rows stay unflagged and the response's `degraded`
-names `restates_unflagged`. The rows it flags are recorded in one
-`memory.restates_flagged` audit row, by id, key, identity and content hash, never by
-value.
+The probe reads once the write is in, before the response, and never changes the
+verdict. The flags are written after the response, each row under its key's write lock,
+so a read made right after the write may not show them yet. When a read fails, the write
+stands, the rows stay unflagged and the response's `degraded` names
+`restates_unflagged`; rows a flag write leaves unflagged are logged and counted as
+`restates.mark` [drops](../../operations/maintenance.md#memory-ingest-drops). The
+rows a write flags are recorded in one `memory.restates_flagged` audit row, by id, key,
+identity and content hash, never by value.
 
 With the [conflict resolver](#the-conflict-resolver) on, the resolver reads a
 restatement whose value it has not judged yet and judges it against the row that
@@ -211,6 +214,11 @@ restatement of the old value and the new value seldom are.
 | `conflicts.resolve`          | admin  | Apply a decision to a row and its peers, or to one `peer_id`.                            |
 | `conflicts.allowlist_list`   | viewer | Pairs marked as known-distinct.                                                          |
 | `conflicts.allowlist_remove` | admin  | Remove a pair; it is flagged again on later writes.                                      |
+
+A token whose read scope is narrowed to one user or session gets in a row's
+`conflict_with` only the peers inside that scope, never the id of another, and
+`conflict_with_hidden: true` when it left one out. A `conflicts.resolve` without
+`peer_id` still writes every peer flagged against the row.
 
 All five are HTTP, SDK (`agent.conflicts.*`) and dashboard operations. `conflicts.list`
 and `conflicts.resolve` are MCP tools too: the `all` toolset lists both, `readonly` lists
@@ -480,7 +488,9 @@ still hold** (`allow`) returns the row to `active` and allows the pair at the tw
 **Remove this restatement** (`contract`) tombstones it. Neither writes the row that
 replaced the value. A restater that also awaits another decision keeps the usual three
 decisions against that peer, with the restatement as a note: deciding the row clears
-both flags. The queue reads the namespace's `memory.restates_flagged` audit rows once per
+both flags. A restater whose `conflict_with` the reader's scope cut
+(`conflict_with_hidden`) gets that view too, since the peer cut may be another open
+conflict. The queue reads the namespace's `memory.restates_flagged` audit rows once per
 visit; without them, every row shows the usual view.
 
 **Show resolver suggestions** on the Conflicts tab reads the resolver's recent judgements and

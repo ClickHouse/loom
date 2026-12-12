@@ -232,8 +232,8 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
     revision's entity projection, whose dropped facts they close. A long value is also split
     into `memory_chunks`, fail-open, while those steps run, since neither reads what the
     other writes; a failure of those steps is raised once the chunk write has ended.
-    The restate probe runs beside them, since it reads and writes rows of other keys
-    only.
+    The restate probe's reads run beside them, since they read rows of other keys only;
+    the flags it finds are written after the response.
 
 **Restatements of a replaced value** (`server/memory/app/restates.py`). A write that
 replaces a live value also probes the replaced text against the rows of other keys and

@@ -60,6 +60,10 @@ class _ConflictRow(ProjectedRow):
     pinned: bool
     created_at: datetime
     conflict_with: list[str]
+    # True when the caller's read scope left out a peer this row names: `conflict_with`
+    # then lists only the peers in that scope, and a resolve without `peer_id` still
+    # writes the others flagged against the row.
+    conflict_with_hidden: bool = False
     content_sha256: str = ""  # "" for a high row
     # Sensitivity tier ('' | low | medium | high); a high row comes without its value.
     sensitivity: str = ""
@@ -109,11 +113,12 @@ class ConflictsResolveInput(BaseModel):
     # `namespace`.
     memory_id: str
     # `revise` keeps it and tombstones the peers flagged against it; `contract` tombstones
-    # it and reactivates them; `allow` reactivates all and allowlists each key pair for the
-    # two texts it read; `confirm` records that two definitions disagree. An `allow` records
-    # no pair for a peer that was superseded or is a duplicate. A later edit of either
-    # memory of an allowed pair is checked again, and a `confirm` settles no conflict: it
-    # takes the two definitions `memory_id` and `peer_id` name as they read now.
+    # it and reactivates them; `allow` reactivates it and them and allowlists each key pair
+    # for the two texts it read; `confirm` records that two definitions disagree. An
+    # `allow` records no pair for a peer that was superseded or is a duplicate. A later
+    # edit of either memory of an allowed pair is checked again, and a `confirm` settles no
+    # conflict: it takes the two definitions `memory_id` and `peer_id` name as they read
+    # now.
     decision: ResolveDecision
     # Optional: scope the resolve to one specific peer (revise against just that one),
     # which must be flagged against it too: conflicted and naming it in its own

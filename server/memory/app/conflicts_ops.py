@@ -218,6 +218,7 @@ async def handle_conflicts_list(
             pinned=bool(r["pinned"]),
             created_at=r["created_at"],
             conflict_with=[str(p) for p in r["conflict_with"]],
+            conflict_with_hidden=bool(r.get("conflict_with_hidden")),
             content_sha256=_sha256(r["value"]) if r["value"] else "",
             sensitivity=r["sensitivity"],
             capture_origin=str(r.get("capture_origin") or ""),

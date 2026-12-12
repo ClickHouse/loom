@@ -672,11 +672,11 @@ async def _bulk_revision(monkeypatch, *, dry_run: bool = False, policy: str = ""
     wire_stubs(monkeypatch, ch, embedder, [])
     probes: list[Any] = []
 
-    async def flag(probe: Any, **_: Any) -> list[str]:
+    async def read(probe: Any, *_: Any) -> list[dict[str, Any]]:
         probes.append(probe)
         return []
 
-    monkeypatch.setattr(restates, "flag_restaters", flag)
+    monkeypatch.setattr(restates, "_read_restaters", read)
     await mem_extract.handle_memory_bulk_set(
         MemoryBulkSetInput(
             org="test",
@@ -722,3 +722,33 @@ async def test_an_append_only_batch_embeds_no_replaced_value(monkeypatch) -> Non
     (batch,) = embedder.batches
     assert len(batch) == 4 and all("red" not in text for text in batch)
     assert probes == []
+
+
+async def test_a_batch_reads_its_namespace_row_as_its_verdicts_read_their_peers(
+    monkeypatch,
+) -> None:
+    """Under Postgres the row is read with sequential consistency, as the verdicts read."""
+    from types import SimpleNamespace
+
+    from server.core import ch as ch_mod
+    from server.core import pg
+    from server.memory.app import bulk_set
+    from server.memory.app.bulk_rows import _BulkWriteState
+    from server.memory.store import conflicts as conflicts_store
+
+    sequential: list[bool] = []
+
+    async def namespace_row(*_: Any, **__: Any) -> dict[str, Any]:
+        sequential.append(ch_mod.sequential_reads_active())
+        return {"default_conflict_policy": "auto_reinforce"}
+
+    monkeypatch.setattr(conflicts_store, "namespace_write_row", namespace_row)
+    monkeypatch.setattr(bulk_set, "get_client", lambda: object())
+    batch = SimpleNamespace(org="test", namespace="personal")
+    state = _BulkWriteState(memory_rows=[{"memory_key": "user_favorite_color"}])
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    await bulk_set._bulk_namespace_row(batch, state)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    await bulk_set._bulk_namespace_row(batch, state)
+    assert sequential == [False, True]
+    assert state.namespace_row == {"default_conflict_policy": "auto_reinforce"}

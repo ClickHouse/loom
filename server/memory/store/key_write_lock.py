@@ -64,6 +64,11 @@ class KeyWriteLocks:
     def ch(self) -> _CHClient:
         return self._ch or _default_client()
 
+    @property
+    def wait_s(self) -> float:
+        """How long `hold` and `lease` wait for a lock unless told otherwise."""
+        return self._wait_s
+
     @asynccontextmanager
     async def hold(
         self,

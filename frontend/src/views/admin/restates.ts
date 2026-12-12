@@ -75,13 +75,16 @@ export function restateNoteOf(row: ConflictRow, restates: Restates): RestateEntr
 /** The flag of a row whose one open conflict, as far as the page shows, is that it
  *  restates a replaced value: it awaited no other decision when flagged, its
  *  `conflict_with` is still the one the flag wrote (a later flag adds an id, a resolver
- *  unlink removes one), and no loaded row it names names it back (a resolve would write
- *  that row too). Null otherwise. A later flag against a row it already names leaves
+ *  unlink removes one) and lists every peer (a read scope that leaves one out may hide a
+ *  later flag), and no loaded row it names names it back (a resolve would write that row
+ *  too). Null otherwise. A later flag against a row it already names leaves
  *  `conflict_with` as it was and shows only when that row is loaded. The version cannot
  *  tell: read as a JSON number, an epoch-nanosecond version loses the + 1 of a later write. */
 export function restateOf(row: ConflictRow, restates: Restates, rows: ConflictRow[]): RestateEntry | null {
   const entry = restateNoteOf(row, restates);
-  if (!entry || entry.wasConflicted || !sameIds(row.conflict_with, entry.conflictWith)) return null;
+  if (!entry || entry.wasConflicted || row.conflict_with_hidden || !sameIds(row.conflict_with, entry.conflictWith)) {
+    return null;
+  }
   const namedBack = rows.some(
     (p) =>
       p.memory_id !== row.memory_id &&

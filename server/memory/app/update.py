@@ -172,16 +172,12 @@ async def _supersede_and_probe(
     retired_vec: list[float],
     landed: Any,
     op: str,
-    holds_key_lock: bool,
 ) -> None:
     """Same-key supersession, exactly as memory.set runs it after its insert: a writer's own
     revision retires the older rows of its key, one nobody asked for retires none. Beside
-    it, the restate probe of the value the revision replaced (`restates`), which reads and
-    writes rows of other keys only. `holds_key_lock`: the revision is conditional and holds
-    its key's write lock (`_update_live_row`)."""
-    probe = restates.revision_probe(
-        existing, memory_row, retired_vec, op=op, cfg=cfg, holds_key_lock=holds_key_lock
-    )
+    it, the restate probe of the value the revision replaced (`restates`), which reads rows
+    of other keys only and flags them after the response."""
+    probe = restates.revision_probe(existing, memory_row, retired_vec, op=op, cfg=cfg)
     jobs: list[Awaitable[Any]] = [restates.after_revision(probe, landed)]
     if not pipeline:
         jobs.append(
@@ -1383,7 +1379,6 @@ async def _write_revision(
             retired_vec=retired_vec,
             landed=conflict_result,
             op=op,
-            holds_key_lock=bool(input.if_match_sha256),
         )
         await _revised_edges(
             existing, memory_row, new_value, new_sha, sensitivity, entities, declared, op=op, ch=ch
