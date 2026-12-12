@@ -15,7 +15,7 @@ from collections import Counter
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from server.core.datetimes import as_aware_utc, parse_iso_dt
+from server.core.datetimes import parse_iso_dt
 from server.core.errors import caller_text
 from server.core.hashing import hash_text
 from server.memory.api.models_bulk import (
@@ -1310,12 +1310,12 @@ async def _adopt(
 def _stand_in_start(
     fact: dict[str, Any], state: WorkflowState, end: datetime | None
 ) -> datetime | None:
-    """The start of a fact the extractor gave none, or one after its end: the call's
-    `valid_at`, else (with an observation date) the fact's `temporal_anchor` when it is
-    not in the future, since a plan holds from when it was stated, else the observation
-    date. The first of them before the end the text gave: all fall on or after it for a
-    fact that ended before it was said. A foresight end, set later, is not tested:
-    "until tonight" ends at midnight of the day it was said."""
+    """The start of a fact the extractor gave none, or one on a later day than its end:
+    the call's `valid_at`, else (with an observation date) the fact's `temporal_anchor`
+    when it is not in the future, since a plan holds from when it was stated, else the
+    observation date. The first of them before the end the text gave: all fall on or
+    after it for a fact that ended before it was said. A foresight end, set later, is
+    not tested: "until tonight" ends at midnight of the day it was said."""
     fallbacks = [state.valid_at]
     obs_dt = parse_iso_dt(state.observation_date)
     if obs_dt is not None:
@@ -1424,11 +1424,13 @@ async def _step_bulk_write(
         if verdict in ("UNCERTAIN", "CORRECT"):
             trace = f"{trace}|verdict={verdict.lower()}"
         fact_valid_to = parse_iso_dt(fact.get("valid_to"))
-        # A stated start after the fact's end makes it true at no time: it gives way to a
-        # stand-in before that end, or none, as for a fact that ended before it was said.
-        # A start on its end stays: without it a one-day event would hold from any time.
+        # A stated start on a later day than the fact's end (the day it was said, for a
+        # fact that ended before) gives way to a stand-in before that end, or none, as for
+        # a fact that ended before it was said. A start on the end's day stays: the row
+        # then holds at no time either, but without it would hold at every date before
+        # its end. `valid_to` is a date, so the day decides, not the time a start gives.
         stated = parse_iso_dt(fact.get("valid_at"))
-        if stated and fact_valid_to and as_aware_utc(stated) > as_aware_utc(fact_valid_to):
+        if stated and fact_valid_to and stated.date() > fact_valid_to.date():
             stated = None
         fact_valid_at = stated or _stand_in_start(fact, state, fact_valid_to)
         # Ownership: a fact about someone other than the user

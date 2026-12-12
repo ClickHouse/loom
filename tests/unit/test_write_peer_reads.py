@@ -398,6 +398,57 @@ async def test_a_value_update_row_whose_peer_read_fails_counts_one_error_and_the
 
 
 @pytest.mark.asyncio
+async def test_a_set_fact_with_an_end_and_no_start_is_dated_by_its_end(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`memory.set` hands the conflict check the same date as `memory.bulk_set`: a fact
+    with an end and no start, past or still to come, is dated a second before its end,
+    so it does not retire a peer that starts at or after that end. Fails when an end
+    still to come reaches the check undated."""
+    from datetime import datetime
+
+    from server.memory.app import set_commit
+
+    seen: list[Any] = []
+
+    class _Stop(Exception):
+        pass
+
+    async def check(**kw: Any) -> Any:
+        seen.append(kw["new_valid_at"])
+        raise _Stop
+
+    async def cfg() -> Any:
+        return SimpleNamespace(check_kwargs=lambda: {})
+
+    monkeypatch.setattr(conflicts, "check_on_commit", check)
+    for end in (datetime(2026, 3, 1), datetime(2099, 3, 1)):
+        inp = SimpleNamespace(
+            org="o",
+            namespace="n",
+            agent="bot",
+            user_id="-",
+            run_id="-",
+            memory_type="semantic",
+            memory_key="k0",
+            valid_at=None,
+            valid_to=end,
+        )
+        w = SimpleNamespace(
+            input=inp,
+            retyped_from=None,
+            memory_id="m",
+            new_sha="s",
+            serialized_value="Checkout uses Adyen until March",
+            embedding=[0.1, 0.2],
+            peer_rows=None,
+        )
+        with pytest.raises(_Stop):
+            await set_commit._set_conflict_verdict(w, cfg())
+    assert seen == [datetime(2026, 2, 28, 23, 59, 59), datetime(2099, 2, 28, 23, 59, 59)]
+
+
+@pytest.mark.asyncio
 async def test_a_bulk_fact_with_an_end_and_no_start_is_dated_by_its_end(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

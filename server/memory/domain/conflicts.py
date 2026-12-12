@@ -377,11 +377,12 @@ def conflict_date(
 ) -> datetime | None:
     """The date a new fact is ordered against its peers by: its start; else, for a fact
     with an end and no start, a second before that end, so a peer that starts at or after
-    the end (the fact that replaced it, or a later plan) is later and `later_valid_peers`
-    never retires it. The triple interval repair passes the time the fact `arrived`, since
-    the date it returns is the start the repair closes older values at: there a fact
-    whose end was still to come has no date and starts at its arrival, and as the repair
-    compares start days, it never closes a value that starts on a later day."""
+    the end (the fact that replaced it, or a later plan) is later: `later_valid_peers`
+    lists it, and the substitution check keeps it as a conflict. The triple interval
+    repair passes the time the fact `arrived`, since the date it returns is the start the
+    repair closes older values at: there a fact whose end was still to come has no date
+    and starts at its arrival, and as the repair compares start days, it never closes a
+    value that starts on a later day."""
     if valid_at is not None or valid_to is None:
         return valid_at
     if arrived is not None and as_aware_utc(valid_to) > as_aware_utc(arrived):

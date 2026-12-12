@@ -92,8 +92,8 @@ A fact the text says ended (`valid_to`) takes no stand-in start on or after that
 the cited turn's time, the call's `valid_at`, the fact's `temporal_anchor` or the
 observation date. With none before the end, the row keeps no `valid_at`, nor its edges
 and triples a `valid_from`: the fact held from an unknown time until that end. A start
-the extractor stated is kept on or before the end, as is a foresight row's; one after the
-end, which would make the fact true at no time, gives way like a stand-in.
+the extractor stated on or before the end's day is kept, as is a foresight row's; one on
+a later day gives way like a stand-in.
 
 **Coding captures** are requests whose `extra_tags` carry `source:claude-code`,
 `source:codex` or `source:cursor` (the plugins tag every capture), or a trajectory replay

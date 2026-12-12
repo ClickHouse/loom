@@ -1080,8 +1080,9 @@ what Loom had recorded by T: each key's newest version at T
 
 Under `newest_wins`, a templated substitution retires the peer only if the peer's
 `valid_at` is not later than the new row's (a new row with a `valid_to` and no start is
-dated a second before it), so a backfill of old facts does not retire current ones. This is valid time plus a retirement stamp, not a bi-temporal model:
-supersession, not exclusion by date, decides which of two rows is current. A full
+dated a second before it), so a backfill of old facts does not retire current ones.
+This is valid time plus a retirement stamp, not a bi-temporal model: supersession, not
+exclusion by date, decides which of two rows is current. A full
 interval model would need every writer to state when each fact ended, which agents
 rarely know.
 
