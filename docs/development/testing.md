@@ -161,7 +161,10 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   no time field (`READS`), with the files under `tests/snapshots/write_statement_shapes/`:
   after a change to one of those statements, run `make write-shapes` against a server
   from the changed tree under the ClickHouse storage authority, and commit the rewritten
-  files with the change.
+  files with the change. Give that server the default code namespace CI's server has
+  (`LOOM_CODE_ORG`, `LOOM_CODE_NAMESPACE` and `LOOM_CODE_REPO` in
+  `.github/workflows/ci.yml`): without one, `memory.search` sends no code-link read and
+  its file loses that line.
 - `tests/integration/test_document_object_store_live.py` also needs an S3-compatible store
   in `LOOM_TEST_S3_ENDPOINT` (CI runs a local one, see `.github/workflows/ci.yml`) and
   skips without it.
