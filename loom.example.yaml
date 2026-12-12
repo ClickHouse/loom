@@ -70,6 +70,11 @@ settings:
   # [restart]
   # ch_secure: null
 
+  # Set to true for replicated MergeTree tables. Create both databases as `Replicated`
+  # first. When unset, follow the `_migrations` engine or use the original DDL on a
+  # fresh install. [restart]
+  # ch_replicated_mergetree: null
+
   # Append `sql:<shape12> <first 200 chars>` of each statement to its `log_comment`
   # ("<op> <request_id>"), so query_log rows group by shape. A statement that carries a
   # secret, or one run as the analyst, gets its shape alone. Off by default: readers

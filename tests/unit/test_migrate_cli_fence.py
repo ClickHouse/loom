@@ -142,6 +142,7 @@ def runner(monkeypatch: pytest.MonkeyPatch, tmp_path):
     monkeypatch.setattr(migrate, "client", lambda: object())
     monkeypatch.setattr(migrate, "_check_server", lambda args: None)
     monkeypatch.setattr(migrate, "_plain_install_refused", lambda ch: False)
+    monkeypatch.setattr(migrate, "ledger_uses_replicated_mergetree", Mock(return_value=False))
     applied: dict[str, str] = {}
     monkeypatch.setattr(migrate, "applied_migrations", lambda ch: applied)
     monkeypatch.setattr(migrate, "_apply_pending", Mock(return_value=0))
