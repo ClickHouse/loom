@@ -266,7 +266,7 @@ reproduction with its queries, symbols and file names.
 ### Off the record
 
 Type a switch as the first line of a prompt, alone or with the prompt after it, on its
-line (`loom: off the record, fix the login bug`) or on the next. Plugin 1.2.270 and later
+line (`loom: off the record, fix the login bug`) or on the next. Plugin 1.2.274 and later
 read them, in Claude Code and in Codex:
 
 | Switch             | What it does                                                                              |
@@ -303,7 +303,7 @@ What off the record does not stop:
 - Claude Code auto memory and Codex memories;
 - another terminal's session, which has a record of its own;
 - an agent that holds its own Loom token and calls Loom outside the plugin;
-- a plugin older than 1.2.270, which does not read the switches;
+- a plugin older than 1.2.274, which does not read the switches;
 - `loom-brief` run where it cannot find its session.
 
 Codex runs a plugin hook only once you trust it (`/hooks`). Until the prompt hook is
