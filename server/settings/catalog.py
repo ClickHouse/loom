@@ -1008,6 +1008,9 @@ class ClickHouseSettings(BaseModel):
     # Over-fetch for the codes-first read: stage 1 keeps LIMIT × this by code
     # distance, stage 2 rescores. Only read when the codes setting is sent.
     vector_search_quantized_fetch_multiplier: float = 3.0
+    # Fewest rows a codes-first read rescores when LIMIT × multiplier is fewer; 0 = no
+    # floor. At most 1000, ClickHouse's largest multiplier: a LIMIT 1 read sends the floor.
+    vector_search_quantized_min_shortlist: Annotated[int, LIVE] = Field(default=90, ge=0, le=1000)
     # Seconds between re-reads of which vector columns are coded and which
     # coded tables carry patch parts. A write that embeds reads again on its own
     # when the reading is older than a few seconds (codes_state.FRESH_READING_S).

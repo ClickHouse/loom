@@ -22,13 +22,13 @@ def _reset_probe():
 
 
 def test_unprobed_server_gets_no_codec_setting() -> None:
-    assert search_sql.vector_search_settings() == ""
+    assert search_sql.vector_search_settings(limit=60) == ""
 
 
 def test_probed_support_adds_the_setting_once_after_the_multiplier(monkeypatch) -> None:
     quantized_setting.set_quantized_codes_supported(True)
     monkeypatch.setattr(settings, "vector_search_quantized_codes", True)
-    frag = search_sql.vector_search_settings(fetch_multiplier=3)
+    frag = search_sql.vector_search_settings(limit=60, fetch_multiplier=3)
     assert frag == f"SETTINGS vector_search_index_fetch_multiplier = 3.0, {_NAME} = 1"
 
 
@@ -38,13 +38,32 @@ def test_quantized_reads_use_their_own_smaller_multiplier(monkeypatch) -> None:
     quantized_setting.set_quantized_codes_supported(True)
     monkeypatch.setattr(settings, "vector_search_quantized_codes", True)
     monkeypatch.setattr(settings, "vector_search_quantized_fetch_multiplier", 3.0)
-    assert "vector_search_index_fetch_multiplier = 3.0" in search_sql.vector_search_settings()
+    assert "vector_search_index_fetch_multiplier = 3.0" in search_sql.vector_search_settings(
+        limit=60
+    )
     monkeypatch.setattr(settings, "vector_search_quantized_codes", False)
-    assert search_sql.vector_search_settings() == ""
+    assert search_sql.vector_search_settings(limit=60) == ""
     monkeypatch.setattr(settings, "vector_search_quantized_codes", True)
     assert "vector_search_index_fetch_multiplier = 7.0" in search_sql.vector_search_settings(
-        fetch_multiplier=7
+        limit=60, fetch_multiplier=7
     )
+
+
+def test_a_short_limit_shortlists_at_least_the_floor(settings_override) -> None:
+    """A codes-first read rescores max(LIMIT x multiplier, the floor) rows: LIMIT 10 at
+    x4 would rescore 40, too few to keep the exact top hits."""
+    quantized_setting.set_quantized_codes_supported(True)
+    settings_override(vector_search_quantized_codes=True)
+    assert settings.vector_search_quantized_min_shortlist == 90
+    frag = search_sql.vector_search_settings(limit=10, fetch_multiplier=4)
+    assert frag == f"SETTINGS vector_search_index_fetch_multiplier = 9.0, {_NAME} = 1"
+    assert "multiplier = 4.0," in search_sql.vector_search_settings(limit=50, fetch_multiplier=4)
+    # a LIMIT the floor does not divide still shortlists the whole floor
+    for limit in range(1, 91):
+        assert limit * search_sql.shortlist_multiplier(limit, 1.0) >= 90, limit
+    assert search_sql.shortlist_multiplier(0, 3.0) == 90.0
+    settings_override(vector_search_quantized_min_shortlist=0)
+    assert search_sql.shortlist_multiplier(10, 4.0) == 4.0
 
 
 def test_default_is_on_but_gated_by_the_replica_probe() -> None:
@@ -53,9 +72,9 @@ def test_default_is_on_but_gated_by_the_replica_probe() -> None:
     which keeps the name off the fragment until every replica knows it."""
     assert settings.vector_search_quantized_codes is True
     quantized_setting.set_quantized_codes_supported(False)
-    assert _NAME not in search_sql.vector_search_settings()
+    assert _NAME not in search_sql.vector_search_settings(limit=60)
     quantized_setting.set_quantized_codes_supported(True)
-    assert _NAME in search_sql.vector_search_settings()
+    assert _NAME in search_sql.vector_search_settings(limit=60)
 
 
 class _CH:

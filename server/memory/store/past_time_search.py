@@ -222,13 +222,15 @@ def vector_leg(
     return sql, params
 
 
-async def codes_settings(ch: _CHClient | None = None) -> str:
-    """The `SETTINGS` fragment of the vector leg, as the fact leg of a search with no
-    time field carries it: the codes-first read when it applies, else none."""
+async def codes_settings(limit: int, ch: _CHClient | None = None) -> str:
+    """The `SETTINGS` fragment of a vector leg of `limit` rows, as the fact leg of a
+    search with no time field carries it: the codes-first read when it applies, else
+    none."""
     from server.settings import settings
 
     ch = ch or _default_client()
     return vector_search_settings(
+        limit=limit,
         fetch_multiplier=float(settings.memory_search_fact_codes_fetch_multiplier),
         quantized=await fact_codes_first(ch, settings_obj=settings),
     )

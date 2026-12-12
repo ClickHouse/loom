@@ -1442,6 +1442,7 @@
  "vector_codes_state_probe_seconds": 60,
  "vector_search_quantized_codes": true,
  "vector_search_quantized_fetch_multiplier": 3.0,
+ "vector_search_quantized_min_shortlist": 90,
  "vertex_location": "",
  "vertex_project": "",
  "web_workers": 1,

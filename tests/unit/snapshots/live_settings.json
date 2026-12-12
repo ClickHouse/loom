@@ -461,6 +461,7 @@
  "usage_meter_flush_interval_s",
  "usage_reconcile_interval_seconds",
  "usage_reconcile_slice_rows",
+ "vector_search_quantized_min_shortlist",
  "worker_backoff_base_s",
  "worker_backoff_cap_s",
  "worker_partial_retry_s",
