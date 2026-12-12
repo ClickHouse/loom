@@ -3613,7 +3613,7 @@
           "default": 500,
           "minimum": 1,
           "type": "integer",
-          "description": "Namespaces one pass groups, at most; the ones with the most misses first."
+          "description": "Namespaces one pass groups, at most: the ones never built first, then the oldest build, so past the cap each namespace still gets a turn."
         },
         "knowledge_gaps_max_pass_seconds": {
           "default": 3600,

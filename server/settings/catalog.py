@@ -2674,7 +2674,8 @@ class KnowledgeSettings(BaseModel):
     # Miss recordings in flight in one process, at most; past it a miss is dropped
     # and counted, so a burst of abstentions cannot pile up background reads.
     knowledge_gaps_max_in_flight: Annotated[int, LIVE] = Field(default=256, ge=1)
-    # Namespaces one pass groups, at most; the ones with the most misses first.
+    # Namespaces one pass groups, at most: the ones never built first, then the oldest
+    # build, so past the cap each namespace still gets a turn.
     knowledge_gaps_max_namespaces: Annotated[int, LIVE] = Field(default=500, ge=1)
 
     # ---- query-history definitions ----

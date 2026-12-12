@@ -3182,7 +3182,8 @@ settings:
   # counted, so a burst of abstentions cannot pile up background reads. [live]
   # knowledge_gaps_max_in_flight: 256
 
-  # Namespaces one pass groups, at most; the ones with the most misses first. [live]
+  # Namespaces one pass groups, at most: the ones never built first, then the oldest
+  # build, so past the cap each namespace still gets a turn. [live]
   # knowledge_gaps_max_namespaces: 500
 
   # --- query-history definitions ---

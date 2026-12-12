@@ -123,8 +123,10 @@ counted it and a user erasure always finds the namespaces it must clear.
 The `knowledge_gaps` worker (`server/knowledge/workers/knowledge_gaps.py`) runs once a day
 for up to `knowledge_gaps_max_namespaces` namespaces with misses in the window or a live
 build that still holds a gap; a namespace left with neither gets one empty build and then
-drops out. A restart runs a pass at once only when no build is newer than
-`knowledge_gaps_interval_seconds`.
+drops out. It takes the namespaces never built first, then the ones whose latest finished
+build is oldest, the most misses first among equals, so a namespace built today waits
+behind every one built before it and past the cap each still gets a turn. A restart runs a
+pass at once only when no build is newer than `knowledge_gaps_interval_seconds`.
 
 **Consent first.** It re-reads the namespace's capture level uncached
 (`capture_consent.level_uncached`). A level that cannot be read skips the namespace, with
@@ -167,11 +169,12 @@ its groups'. It writes the result as a new build in `loom.knowledge_gaps`:
 build that has its marker, so a build with no gap left still replaces the last one. Builds
 expire after 7 days, and `knowledge.gaps.list` ignores a build whose marker is older, so
 an old one is never served when passes stop. The interval (at most 3 days) and the pass
-deadline (at most 6 hours) are capped so that two of each, the wait a restart can add,
-fit in a build's life. A namespace whose build fails (past the ClickHouse client's and the
+deadline (at most 6 hours) are capped so that two of each, the wait a restart can add, fit
+in a build's life. A namespace whose build fails (past the ClickHouse client's and the
 embedder's own retries), or that a pass cut short never reached, keeps its last build
-until a later pass, and its list is empty if that build expires first; the pass does not
-try it again, since a retry would embed every head again.
+until a later pass, which takes it before the namespaces built since, and its list is
+empty if that build expires first; the pass does not try it again, since a retry would
+embed every head again.
 
 **The pass's erasure fence.** A pass whose read raced an erasure's delete could write
 erased rows back. After writing its gaps and before the marker, the worker reads the

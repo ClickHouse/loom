@@ -1,6 +1,7 @@
 """Knowledge gaps: the query normalisation, the merge of near-identical groups, the
 recording gate (the switch, the invoked op, an asker from the token, a namespace-wide
-read), each search op's miss rule, and the worker's build with its erasure fence."""
+read), each search op's miss rule, the order a pass takes namespaces in, and the
+worker's build with its erasure fence."""
 
 from __future__ import annotations
 
@@ -18,6 +19,7 @@ from server.knowledge.domain.gaps import Group, gap_id, merge_groups, normalize_
 from server.knowledge.store import gaps as gaps_store
 from server.knowledge.workers import knowledge_gaps as worker
 from server.settings import settings
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
 T0 = datetime(2026, 1, 1, 12, 0, 0)
 T1 = datetime(2026, 1, 2, 12, 0, 0)
@@ -1134,6 +1136,29 @@ async def test_a_restart_runs_no_pass_right_after_a_build(monkeypatch: pytest.Mo
     monkeypatch.setattr(gaps_store, "namespaces_to_build", namespaces_to_build)
     monkeypatch.setattr(gaps_store, "seconds_since_last_build", seconds_since_last_build)
     assert [await worker.first_pass_due() for _ in range(3)] == [False, True, True]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_pass_takes_the_namespaces_built_longest_ago_first() -> None:
+    # 501 namespaces with three misses each and yesterday's build fill the cap of 500 on
+    # misses alone. A namespace built three days ago and two never built have fewer.
+    insert_miss = "INSERT INTO loom.search_misses (org, namespace, miss_id, asker, normalized)"
+    insert_marker = "INSERT INTO loom.knowledge_gaps (org, namespace, build, gap_id, built_at)"
+    ch = LocalCH(
+        ddl("search_misses"),
+        ddl("knowledge_gaps"),
+        f"{insert_miss} SELECT 'o', concat('busy', toString(number % 501)), toString(number),"
+        " 'a', 'q' FROM numbers(1503)",
+        f"{insert_miss} VALUES ('o', 'stale', 's', 'a', 'q'), ('o', 'new', 'n', 'a', 'q'),"
+        " ('o', 'asked', 'a1', 'a', 'q'), ('o', 'asked', 'a2', 'a', 'q')",
+        f"{insert_marker} SELECT 'o', concat('busy', toString(number)), 2, '',"
+        " now() - INTERVAL 1 DAY FROM numbers(501)",
+        f"{insert_marker} VALUES ('o', 'stale', 1, '', now() - INTERVAL 3 DAY)",
+    )
+    pairs = await gaps_store.namespaces_to_build(gaps_store.MISS_DAYS, 500, refused=(), ch=ch)
+    assert len(pairs) == 500
+    # Never built first, the more asked of those first, then the oldest build.
+    assert pairs[:3] == [("o", "asked"), ("o", "new"), ("o", "stale")]
 
 
 def test_namespace_defaults_and_soft_tags_still_record_a_memory_miss(

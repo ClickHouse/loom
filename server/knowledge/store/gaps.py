@@ -48,27 +48,37 @@ async def namespaces_to_build(
     days: int, limit: int, *, refused: Sequence[str], ch: _CHClient | None = None
 ) -> list[tuple[str, str]]:
     """The (org, namespace) pairs with a miss in the last `days` days or whose latest
-    finished build still holds a gap, at most `limit`, those with the most misses first.
-    A namespace whose misses left the window gets passes until an empty build replaces
-    its gaps, and then drops out. The `refused` orgs' namespaces wait and take no slot."""
+    finished build still holds a gap, at most `limit`: the ones never built first, then
+    the one whose latest build is oldest, the most misses first among equals, so past
+    `limit` namespaces each still gets a turn. A namespace whose misses left the window
+    gets passes until an empty build replaces its gaps, and then drops out. The
+    `refused` orgs' namespaces wait and take no slot."""
     params: dict[str, Any] = {"days": days, "lim": limit}
     left_out = org_registry.ch_refused_sql("org", refused, params)
+    # ifNull: with join_use_nulls a namespace never built reads NULL, which sorts last.
     rows = await (ch or _default_client()).query_all(
         f"""
-        SELECT org, namespace, sum(n) AS misses
+        SELECT c.org AS org, c.namespace AS namespace
         FROM (
-            SELECT org, namespace, count() AS n FROM {MISSES}
-            WHERE ts > now() - toIntervalDay({{days:UInt32}}){left_out}
-            GROUP BY org, namespace
-            UNION ALL
-            SELECT DISTINCT org, namespace, toUInt64(0) AS n FROM {GAPS}
-            WHERE gap_id != ''{left_out} AND (org, namespace, build) IN (
-                SELECT org, namespace, max(build) FROM {GAPS} WHERE gap_id = ''
+            SELECT org, namespace, sum(n) AS misses
+            FROM (
+                SELECT org, namespace, count() AS n FROM {MISSES}
+                WHERE ts > now() - toIntervalDay({{days:UInt32}}){left_out}
                 GROUP BY org, namespace
+                UNION ALL
+                SELECT DISTINCT org, namespace, toUInt64(0) AS n FROM {GAPS}
+                WHERE gap_id != ''{left_out} AND (org, namespace, build) IN (
+                    SELECT org, namespace, max(build) FROM {GAPS} WHERE gap_id = ''
+                    GROUP BY org, namespace
+                )
             )
-        )
-        GROUP BY org, namespace
-        ORDER BY misses DESC, org, namespace
+            GROUP BY org, namespace
+        ) AS c
+        LEFT JOIN (
+            SELECT org, namespace, max(build) AS last_build FROM {GAPS} WHERE gap_id = ''
+            GROUP BY org, namespace
+        ) AS b ON c.org = b.org AND c.namespace = b.namespace
+        ORDER BY ifNull(b.last_build, 0), c.misses DESC, c.org, c.namespace
         LIMIT {{lim:UInt32}}
         """,
         params,
