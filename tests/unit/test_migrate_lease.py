@@ -88,7 +88,12 @@ def test_sibling_bootstraps_replicated_ledger_before_we_get_lease(
     acquired = False
     applied = []
 
-    def query(sql):
+    def query(sql, *, parameters=None):
+        if "system.databases" in sql:
+            assert parameters["names"] == ["loom", "loom_telemetry"]
+            return SimpleNamespace(
+                result_rows=[(name, "Replicated") for name in parameters["names"]]
+            )
         assert sql == LEDGER_ENGINE_SQL
         rows = [("ReplicatedReplacingMergeTree",)] if acquired else []
         return SimpleNamespace(result_rows=rows)
@@ -118,6 +123,43 @@ def test_sibling_bootstraps_replicated_ledger_before_we_get_lease(
         assert "conflicts with the existing _migrations engine" in capsys.readouterr().err
         assert applied == []
         assert recorded == []
+
+
+@pytest.mark.parametrize(
+    ("invalid", "engine"),
+    [("loom", "Atomic"), ("loom_telemetry", "Atomic"), ("loom_telemetry", None)],
+)
+def test_replicated_mergetree_rejects_invalid_database(
+    monkeypatch, tmp_path, capsys, invalid, engine
+) -> None:
+    from server.core.schema.replicated_mergetree import (
+        LEDGER_ENGINE_SQL,
+        ledger_uses_replicated_mergetree,
+    )
+    from server.settings import settings
+
+    lease = FakeLease("held")
+    directory, applied, recorded = _runner(monkeypatch, tmp_path, applied_reads=[{}], lease=lease)
+
+    def query(sql, *, parameters=None):
+        if sql == LEDGER_ENGINE_SQL:
+            return SimpleNamespace(result_rows=[])
+        assert "system.databases" in sql
+        rows = [(name, "Replicated") for name in parameters["names"] if name != invalid]
+        if engine:
+            rows.append((invalid, engine))
+        return SimpleNamespace(result_rows=rows)
+
+    monkeypatch.setattr(settings, "ch_replicated_mergetree", True)
+    monkeypatch.setattr(mig, "client", lambda: SimpleNamespace(query=query))
+    monkeypatch.setattr(mig, "ledger_uses_replicated_mergetree", ledger_uses_replicated_mergetree)
+
+    assert mig.main(["--migrations-dir", str(directory)]) == 1
+    error = capsys.readouterr().err
+    assert f"{invalid} to use ENGINE = Replicated" in error
+    assert ("found Atomic" if engine else "missing or not visible") in error
+    assert applied == [] and recorded == []
+    assert lease.released
 
 
 def test_main_applies_once_when_it_holds_the_lease_and_renews_between_files(

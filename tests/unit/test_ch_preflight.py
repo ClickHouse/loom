@@ -237,6 +237,49 @@ def test_a_missing_database_is_created_only_when_asked() -> None:
         preflight.check(FakeCH(database=False), need="read")
 
 
+def test_replicated_mergetree_requires_a_precreated_database(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "ch_replicated_mergetree", True)
+    ch = FakeCH(database=False)
+
+    with pytest.raises(preflight.PreflightError, match="ENGINE = Replicated") as e:
+        preflight.check(ch, need="server")
+
+    assert not e.value.needs_admin
+    assert not any(sql.startswith("CREATE DATABASE") for sql in ch.ran)
+
+
+@pytest.mark.parametrize("engine", [None, "Atomic", "Replicated"])
+def test_replicated_preflight_checks_the_configured_telemetry_database(
+    monkeypatch: pytest.MonkeyPatch, engine: str | None
+) -> None:
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "ch_replicated_mergetree", True)
+    monkeypatch.setattr(settings, "ch_telemetry_database", "custom_telemetry")
+
+    class Databases(FakeCH):
+        def query(self, sql: str, **kwargs: Any) -> SimpleNamespace:
+            if "system.databases" in sql:
+                assert kwargs["parameters"]["names"] == ["loom", "custom_telemetry"]
+                rows = [("loom", "Replicated")]
+                if engine is not None:
+                    rows.append(("custom_telemetry", engine))
+                return SimpleNamespace(result_rows=rows)
+            return super().query(sql, **kwargs)
+
+    ch = Databases()
+    if engine == "Replicated":
+        preflight.check(ch, need="server")
+    else:
+        with pytest.raises(preflight.PreflightError, match="custom_telemetry.*ENGINE = Replicated"):
+            preflight.check(ch, need="server")
+    assert not any(sql.startswith("CREATE DATABASE") for sql in ch.ran)
+
+
 def test_the_admin_pointer_is_in_the_message_but_not_the_reason() -> None:
     e = preflight.PreflightError("an admin has to run Loom's setup SQL", needs_admin=True)
     assert "`loom ch-setup --print-sql` prints it" in str(e)

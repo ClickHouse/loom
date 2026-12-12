@@ -70,9 +70,9 @@ settings:
   # [restart]
   # ch_secure: null
 
-  # Create MergeTree-family tables with replicated engines when true. When unset, follow
-  # the migrations ledger's engine, or use the original DDL on a fresh install.
-  # [restart]
+  # Set to true for replicated MergeTree tables. Create both databases as `Replicated`
+  # first. When unset, follow the `_migrations` engine or use the original DDL on a
+  # fresh install. [restart]
   # ch_replicated_mergetree: null
 
   # Append `sql:<shape12> <first 200 chars>` of each statement to its `log_comment`

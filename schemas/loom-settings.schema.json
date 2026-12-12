@@ -568,7 +568,7 @@
             }
           ],
           "default": null,
-          "description": "Create MergeTree-family tables with replicated engines when true. When unset, follow the migrations ledger's engine, or use the original DDL on a fresh install."
+          "description": "Set to true for replicated MergeTree tables. Create both databases as `Replicated` first. When unset, follow the `_migrations` engine or use the original DDL on a fresh install."
         },
         "ch_restore_batch_rows": {
           "default": 1000,
