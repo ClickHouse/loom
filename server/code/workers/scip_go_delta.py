@@ -99,6 +99,7 @@ from server.settings import settings
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
+    from datetime import datetime
 
     from server.code.domain.index.repos import RepoConfig
     from server.code.domain.index.tier_health import TierHealth
@@ -428,9 +429,18 @@ async def _retire_owed(
 ) -> None:
     """Retire the Go deletions of the window to `target` from each commit `DELETED_SINCE`
     holds (`kept`) and from the commit of an upload's watermark (`batch_commit`, "" for
-    none), then empty the key: no later pass owes them."""
+    none). The key is emptied with the watermark (`_move_watermark`): a pass that stops
+    before it retires them again, to its own target."""
     for base in sorted({*kept, batch_commit} - {""}):
         await _retire_deleted(repo, cfg, checkout, base, target)
+
+
+async def _move_watermark(
+    repo: CodeRepo, cfg: RepoConfig, target: str, stamp: datetime, kept: list[str]
+) -> None:
+    """Move the watermark to `target`, stamped `stamp`, then empty `DELETED_SINCE` when it
+    holds the `kept` commits: the pass retired their windows' deletions (`_retire_owed`)."""
+    await repo.set_state(cfg.org, cfg.namespace, WATERMARK, target, updated_at=stamp)
     if kept:
         await repo.set_state(cfg.org, cfg.namespace, DELETED_SINCE, "")
 
@@ -512,7 +522,7 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
                 runs.setdefault(scip_commit, []).extend(window)
         if not runs:
             logger.info("code_scip_go_delta: %s no Go change in window", cfg.namespace)
-            await repo.set_state(cfg.org, cfg.namespace, WATERMARK, target, updated_at=stamp)
+            await _move_watermark(repo, cfg, target, stamp, kept)
             return not await _kept_when_nothing_built(repo, cfg)
 
     broken, unreachable, held, still_failing, applied = await _build(
@@ -523,7 +533,7 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
     if still_failing or retry:
         value = json.dumps(still_failing, sort_keys=True) if still_failing else ""
         await repo.set_state(cfg.org, cfg.namespace, RETRY, value)
-    await repo.set_state(cfg.org, cfg.namespace, WATERMARK, target, updated_at=stamp)
+    await _move_watermark(repo, cfg, target, stamp, kept)
     result.deltas_applied += 1
     logger.info(
         "code_scip_go_delta: %s %s..%s: %d module deltas",

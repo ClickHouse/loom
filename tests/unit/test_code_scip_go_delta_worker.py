@@ -785,11 +785,11 @@ async def _marking_pass(
     rows: set[str],
     changed: list[str] | None = None,
 ) -> tuple[AsyncMock, list[str]]:
-    """One pass over `lib`, `svc` and `svc/sub` that changed `changed` (`_CHANGED`), the tier holding
-    compiler rows for `rows` and its marks in `state`; `svc` builds (`ok`), has no Go
-    change in its window (`unchanged`), fails (`broken`), cannot fetch a dependency
-    (`unavailable`) or is a retry from `a` whose run is held (`held`). The repository,
-    and the state keys and marks in the order written."""
+    """One pass over `lib`, `svc` and `svc/sub` that changed `changed` (default
+    `_CHANGED`), the tier holding compiler rows for `rows` and its marks in `state`; `svc`
+    builds (`ok`), has no Go change in its window (`unchanged`), fails (`broken`), cannot
+    fetch a dependency (`unavailable`) or is a retry from `a` whose run is held (`held`).
+    The repository, and the state keys and marks in the order written."""
     logs = {
         "ok": "done svc\n",
         "unchanged": "skip svc (no Go change in window)\n",
@@ -833,7 +833,8 @@ async def _marking_pass(
     monkeypatch.setattr(w, "_run_harness", fake_harness)
     monkeypatch.setattr(w, "refusal_held", held)
     monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=["lib", "svc", "svc/sub"]))
-    monkeypatch.setattr(w, "_changed_paths", AsyncMock(return_value=changed or _CHANGED))
+    window = _CHANGED if changed is None else changed
+    monkeypatch.setattr(w, "_changed_paths", AsyncMock(return_value=window))
     monkeypatch.setattr(w, "_tracked_files", tracked)
     repo = _stateful_repo(state)
     repo.consistent = []
@@ -1730,6 +1731,55 @@ async def test_a_pass_that_stops_after_clearing_the_watermark_still_owes_its_del
     assert built == [("--full", [])]
     assert [c.args[3].deleted_files for c in applied.await_args_list] == [["a/gone.go"]]
     assert state[w.WATERMARK] == _T and state[w.DELETED_SINCE] == ""
+
+
+@pytest.mark.asyncio
+async def test_a_full_run_that_stops_after_retiring_still_owes_the_deletions_to_its_next_target(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The kept commit stays until the watermark moves: a full run that retires the window's
+    deletions and then stops (here the harness times out) leaves it, so the next pass, at a
+    target the branch moved to since, retires the deletions from that commit to the new
+    target, a file deleted after the first pass's target included."""
+    from server.code.domain.index import tier_health
+
+    t1, t2 = "1" * 40, "2" * 40
+    t0 = datetime(2026, 1, 1, tzinfo=UTC)
+    record = tier_health.failed(None, "go", "TierDegraded: a: scip-go failed:", t0)
+    state = {"git_head": t1, w.WATERMARK: _B, "tier_health:go": record.to_json()}
+    repo = _stateful_repo(state)
+    repo.paths_written_after.return_value = []
+    windows: list[tuple[str, str]] = []
+    logs: list[str | BaseException] = [TimeoutError("harness timed out"), "done a\n"]
+
+    async def fake_harness(co, base, head, out_dir, modules, cfg):
+        log = logs.pop(0)
+        if isinstance(log, BaseException):
+            raise log
+        return Unmasked(log.encode())
+
+    async def changed(co, base, head, *, deleted_only: bool = False) -> list[str]:
+        assert deleted_only
+        windows.append((base, head))
+        return ["a/gone.go"]
+
+    _host(monkeypatch, tmp_path)
+    monkeypatch.setattr(w, "git", AsyncMock())
+    monkeypatch.setattr(w, "_run_harness", fake_harness)
+    monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=["a"]))
+    monkeypatch.setattr(w, "_changed_paths", changed)
+    monkeypatch.setattr("server.code.app.index.scip_delta.apply_delta", AsyncMock())
+    p1, p2 = _patched(repo, [_Cfg()])
+    with p1, p2:
+        first = await w.run_pass()
+    assert first.errors and state[w.WATERMARK] == ""
+    assert json.loads(state[w.DELETED_SINCE]) == [_B]  # retired once, still kept
+    state["git_head"] = t2
+    with p1, p2:
+        second = await w.run_pass()
+    assert not second.errors, second.errors
+    assert windows == [(_B, t1), (_B, t2)]
+    assert state[w.WATERMARK] == t2 and state[w.DELETED_SINCE] == ""
 
 
 @pytest.mark.asyncio

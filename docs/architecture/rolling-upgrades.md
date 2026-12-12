@@ -4298,7 +4298,8 @@ full stop covers it.
      batch did not build can read as current with older edges. When N clears
      `scip_commit_go` for a module failure, an upload's or its own, it first keeps the
      cleared commit under `scip_commit_go_deleted_since` (no migration), and the pass
-     that retires the Go files deleted since then empties it. N-1 neither writes nor
+     that retires the Go files deleted since then empties it as it moves the watermark,
+     so a pass that stops before that retires them again. N-1 neither writes nor
      reads the key, so a full run N-1 makes from the cleared watermark leaves them until
      N's next pass that moves the watermark. N's harness builds a module whose own
      `go.mod` or `go.sum` a window changed and applies every file of it; N-1's skips

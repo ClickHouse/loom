@@ -676,38 +676,6 @@ def test_a_nested_modules_go_mod_rebuilds_that_module_alone(tmp_path: Path) -> N
     assert [f["path"] for f in delta["files"]] == ["sub/x.go"]
 
 
-@pytest.mark.parametrize(
-    ("module", "sibling"),
-    [("svc[old]", "svco"), ("svc*", "svc-new"), ("svc?", "svcs"), ("a\\b", "ab"), (":svc", "svc")],
-    ids=["brackets", "star", "question mark", "backslash", "leading colon"],
-)
-def test_a_module_file_is_matched_literally_in_its_window(
-    tmp_path: Path, module: str, sibling: str
-) -> None:
-    """The module file is named by its directory as written: a change to the sibling's
-    `go.mod`, which the directory read as a pattern would match, builds no other module,
-    and one to the module's own builds it."""
-    w = _Window(tmp_path, "go")
-    for d in (module, sibling):
-        (w.repo / d / "pkg").mkdir(parents=True)
-        (w.repo / d / "go.mod").write_text("module example.com/m\n")
-        (w.repo / d / "pkg" / "x.go").write_text("package pkg\n")
-    w.base = _commit(w.repo, "add the modules")
-    out = tmp_path / "out" / f"{module}.json"
-
-    (w.repo / sibling / "go.mod").write_text("module example.com/m\n\ngo 1.22\n")
-    head = _commit(w.repo, f"edit {sibling}/go.mod")
-    w.run(head, ["pkg/x.go"])
-    assert not out.exists(), w.output
-
-    (w.repo / module / "go.mod").write_text("module example.com/m\n\ngo 1.22\n")
-    w.base, head = head, _commit(w.repo, f"edit {module}/go.mod")
-    w.run(head, ["pkg/x.go"])
-    assert out.exists(), w.output
-    delta = json.loads(out.read_text())
-    assert [f["path"] for f in delta["files"]] == [f"{module}/pkg/x.go"]
-
-
 def test_a_go_window_that_cannot_be_diffed_fails_the_run(tmp_path: Path) -> None:
     """A git failure reading the module's window fails the run: read as no change, the
     module would be skipped and the worker would move its watermark past the window."""
@@ -730,14 +698,16 @@ def test_a_go_window_that_cannot_be_diffed_fails_the_run(tmp_path: Path) -> None
     [("svc[old]", "svco"), ("svc*", "svc-new"), ("svc?", "svcs"), ("a\\b", "ab"), (":svc", "svc")],
     ids=["brackets", "star", "question mark", "backslash", "leading colon"],
 )
+@pytest.mark.parametrize("edited", ["pkg/x.go", "go.mod"])
 def test_a_module_directory_is_matched_literally_in_its_window(
-    tmp_path: Path, module: str, sibling: str
+    tmp_path: Path, module: str, sibling: str, edited: str
 ) -> None:
-    """The module's window is a Git pathspec: its directory, then a glob for the suffix.
-    A directory holding `[`, `*`, `?` or `\\`, or starting with `:` (pathspec magic), is
-    read as written: the window holds the module's own files and no other directory's.
-    Read as a pattern, the window of `svc[old]` misses `svc[old]/pkg/x.go`, so the run
-    skips the module and the worker advances its watermark past the edit."""
+    """The module's window is a Git pathspec: its directory, then a glob for the suffix,
+    or its module file. A directory holding `[`, `*`, `?` or `\\`, or starting with `:`
+    (pathspec magic), is read as written: the window holds the module's own files and no
+    other directory's. Read as a pattern, the window of `svc[old]` misses
+    `svc[old]/pkg/x.go`, so the run skips the module and the worker advances its
+    watermark past the edit."""
     w = _Window(tmp_path, "go")
     for d in (module, sibling):
         (w.repo / d / "pkg").mkdir(parents=True)
@@ -746,12 +716,14 @@ def test_a_module_directory_is_matched_literally_in_its_window(
     w.base = _commit(w.repo, "add the modules")
     out = tmp_path / "out" / f"{module}.json"
 
-    (w.repo / sibling / "pkg" / "x.go").write_text("package pkg\n\nvar X = 1\n")
+    with (w.repo / sibling / edited).open("a") as f:
+        f.write("// edited\n")  # a comment in a .go file or a go.mod
     head = _commit(w.repo, f"edit {sibling}")
     w.run(head, ["pkg/x.go"])
     assert not out.exists(), w.output
 
-    (w.repo / module / "pkg" / "x.go").write_text("package pkg\n\nvar X = 1\n")
+    with (w.repo / module / edited).open("a") as f:
+        f.write("// edited\n")  # a comment in a .go file or a go.mod
     w.base, head = head, _commit(w.repo, f"edit {module}")
     w.run(head, ["pkg/x.go"])
     assert out.exists(), w.output
