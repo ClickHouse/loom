@@ -636,6 +636,9 @@ _CODE_ONLY_GREP_OMITTED_ARGS = _COMPACT_CODING_GREP_OMITTED_ARGS | {
 # A plugin's listing keeps `namespace`: its session start names the checkout's,
 # and a call may name another repository's.
 _PLUGIN_GREP_OMITTED_ARGS = _CODE_ONLY_GREP_OMITTED_ARGS - {"namespace"}
+# The compact listings leave out `repo_group`, which only a read across a repository
+# group's members takes; the call accepts it.
+_REPO_GROUP_TOOLS = frozenset({"code.search", "code.grep", "code.symbol"})
 
 
 def listing_plane(toolset: str | None, schema_profile: str | None) -> str:
@@ -764,6 +767,8 @@ async def _tools_descriptor(
             # descriptions say to pass them: a compact profile keeps one sentence of each
             # and drops the tool description's ARGS line.
             input_schema = _with_identity(input_schema, op, _NEXT_IDENTITY_ARGS)
+        if compact_shapes(profile) and op.name in _REPO_GROUP_TOOLS:
+            input_schema = _without(input_schema, {"repo_group"})
         if compact_shapes(profile) and toolset == "coding" and op.name == "code.grep":
             input_schema = _without(
                 input_schema,

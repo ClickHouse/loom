@@ -2318,11 +2318,14 @@ settings:
   # Units kept in a cursor's ranked pool; capped at 200. [restart]
   # code_search_cursor_pool: 100
 
-  # Wall deadline (ms) per namespace in a multi-namespace search; a late namespace is
-  # dropped and named in `fanout.dropped`. [restart]
+  # Wall deadline (ms) of a search or presence check over several namespaces, the wait
+  # for a turn included; a late namespace is dropped and named in `fanout.dropped`.
+  # [restart]
   # code_search_fanout_timeout_ms: 3000
 
-  # Max namespaces one request fans out to; can only lower the wire cap of 8. [restart]
+  # Max namespaces a `namespaces` list may name, and how many namespaces one request
+  # reads at once (a repository group's up to 16 members take turns); can only lower the
+  # wire cap of 8. [restart]
   # code_search_fanout_max_namespaces: 8
 
   # A `pattern` admitting more files than this is refused with `pattern_too_broad` and

@@ -102,8 +102,13 @@ async def _code_grep(
         raise ValidationError("regex=true and message mode each require one pattern string")
     if input.include_body and input.mode != "matches":
         raise ValidationError("include_body on code.grep requires mode: 'matches'")
-    # Presence on several namespaces: which of them contain the pattern, one row each. Unset:
-    # matches / files on the one namespace.
+    if input.repo_group.strip() and input.mode != "presence":
+        raise ValidationError(
+            "code.grep: repo_group works in mode 'presence' (which repositories contain the "
+            "pattern); for lines, call code.grep with namespace set to one member"
+        )
+    # Presence on several namespaces or a repository group's members: which of them contain
+    # the pattern, one row each. Unset: matches / files on the one namespace.
     if input.mode == "presence":
         from server.code.app import presence as code_presence
 

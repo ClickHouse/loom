@@ -8383,6 +8383,7 @@ class CodeGrepInput(TypedDict, total=False):
     exclude_globs: NotRequired[list[str]]
     langs: NotRequired[list[str]]
     namespaces: NotRequired[list[str]]
+    repo_group: NotRequired[str]
     neighbours: NotRequired[Optional[bool]]
     neighbour_k: NotRequired[int]
     deadline_ms: NotRequired[Optional[int]]
@@ -8419,6 +8420,7 @@ class CodeGrepBody(TypedDict, total=False):
     exclude_globs: NotRequired[list[str]]
     langs: NotRequired[list[str]]
     namespaces: NotRequired[list[str]]
+    repo_group: NotRequired[str]
     neighbours: NotRequired[Optional[bool]]
     neighbour_k: NotRequired[int]
     deadline_ms: NotRequired[Optional[int]]
@@ -9715,6 +9717,7 @@ class CodeSearchInput(TypedDict, total=False):
     llm_legs: NotRequired[Optional[Literal["auto", "none"]]]
     deadline_ms: NotRequired[Optional[int]]
     namespaces: NotRequired[list[str]]
+    repo_group: NotRequired[str]
 
 
 class CodeSearchBody(TypedDict, total=False):
@@ -9757,6 +9760,7 @@ class CodeSearchBody(TypedDict, total=False):
     llm_legs: NotRequired[Optional[Literal["auto", "none"]]]
     deadline_ms: NotRequired[Optional[int]]
     namespaces: NotRequired[list[str]]
+    repo_group: NotRequired[str]
 
 
 class CodeSearchOutput(TypedDict, total=False):
@@ -9865,6 +9869,7 @@ class CodeSymbolInput(TypedDict, total=False):
     near_paths: NotRequired[list[str]]
     pr_number: NotRequired[int]
     namespaces: NotRequired[list[str]]
+    repo_group: NotRequired[str]
     presence: NotRequired[bool]
     neighbours: NotRequired[Optional[bool]]
     neighbour_k: NotRequired[int]
@@ -9896,6 +9901,7 @@ class CodeSymbolBody(TypedDict, total=False):
     near_paths: NotRequired[list[str]]
     pr_number: NotRequired[int]
     namespaces: NotRequired[list[str]]
+    repo_group: NotRequired[str]
     presence: NotRequired[bool]
     neighbours: NotRequired[Optional[bool]]
     neighbour_k: NotRequired[int]

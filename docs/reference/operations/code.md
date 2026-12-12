@@ -792,6 +792,7 @@ Literal or regex search of indexed source with enclosing symbols and coverage.
 | `exclude_globs` | `list[str]` | *(computed)* | Drop paths matching any of these rg-style globs. |
 | `langs` | `list[str]` | *(computed)* | Keep only files with these languages' extensions (rg `-t` names: cpp, py, ts, go, …); an unknown name is a 422 that lists the known ones. |
 | `namespaces` | `list[str]` | *(computed)* | Several namespaces, mode="presence" only: at most 8, trimmed, duplicates removed; `namespace`, when set and absent, leads the list. |
+| `repo_group` | `str` | `''` | A repository group (code.repo_group.list), mode="presence" only: every indexed member, all of which the caller must read, up to 16 members. |
 | `neighbours` | `bool \| None` | `None` | The neighbours graph block in the SAME call, matches mode only: the hits' enclosing functions become anchors (at most 20, first appearance) and each carries up to `neighbour_k` callers, callees and mapped tests at edge confidence >= 0.8… |
 | `neighbour_k` | `int` | `5` | With `neighbours`: at most this many callers and callees per anchor (1..20). |
 | `deadline_ms` | `int \| None` | `None` | The request's wall-clock budget in ms, from arrival (values under 200 read as 200). |
@@ -1666,6 +1667,7 @@ Find implementations by question, behavior or identifier using `query`.
 | `llm_legs` | `Literal['auto', 'none'] \| None` | `None` | `none` skips the model-backed legs — HyDE (an LLM passage, a second embed and a full scan) and a model-named concept source; `auto` (None = the deployment default, LOOM_CODE_SEARCH_LLM_LEGS_DEFAULT) runs what the deployment configures. |
 | `deadline_ms` | `int \| None` | `None` | The request's wall-clock budget in ms, from arrival (values under 200 read as 200). |
 | `namespaces` | `list[str]` | *(computed)* | Several namespaces at once: the single-namespace search runs once per entry, concurrently, and the rankings are interleaved by RANK in this order — scores are not comparable across namespaces (the lexical idf is per namespace). |
+| `repo_group` | `str` | `''` | A repository group (code.repo_group.list): every indexed member, all of which the caller must read, searched as `namespaces` is, up to 16 members. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1694,7 +1696,7 @@ Find implementations by question, behavior or identifier using `query`.
 | `trace_run_id` | `str` | Id of the loom.code_search_trace row the server writes for this call. |
 | `top_similarity` | `float` | Raw cosine of the top vector-leg hit (0.0 when the vector leg did not run or the route was symbol_exact). |
 | `tracked` | `dict[str, Any]` | track_path diagnostic: {path, verdict, chunks, pool, best: {chunk_id, scope, start_line, lexical_rank, vector_rank, lex_score, distance, served_rank}, lexical_floor, vector_ceiling}. |
-| `fanout` | `dict[str, Any]` | Fan-out disclosure: {namespaces, interleave: "rank", timeout_ms, per_namespace: {ns: {ms, results, abstain, route, commit, trace_run_id}}, dropped: [ns...]}. |
+| `fanout` | `dict[str, Any]` | Fan-out disclosure: {namespaces, interleave: "rank", timeout_ms, per_namespace: {ns: {ms, results, abstain, route, commit, trace_run_id}}, dropped: [ns...]}, and `repo_group` when the request named one. |
 | `note` | `str` | Caller-facing warning when retrieval is unavailable or vector indexing is incomplete; empty when neither limitation applies. |
 | `legs_timed_out` | `list[str]` | The legs the deadline (or the model-leg grace) dropped — their rows are not in the ranking — and `epistemic` "partial" then, or when a content leg failed (`retrieval_work` names it). |
 | `epistemic` | `Literal['', 'partial']` | "partial" when a leg timed out or a content leg failed; off the wire otherwise. |
@@ -1761,6 +1763,7 @@ Find an exact definition by name or path:line.
 | `near_paths` | `list[str]` | *(computed)* | When several definitions match, rank them by the change at hand — the files in `near_paths` (<= 20) or the merged PR's file list for `pr_number` from the ledger: same file, same directory, co-change in code_pr_history, then path distance. |
 | `pr_number` | `int` | `0` | A merged PR whose file list (from the PR ledger) ranks several matching definitions; 0 = no PR ranking. |
 | `namespaces` | `list[str]` | *(computed)* | Presence on several namespaces: `presence: true` runs the resolve once per entry of `namespaces` (at most 8; `namespace`, when set and absent, leads the list; unset list = the addressed namespace alone), concurrently under… |
+| `repo_group` | `str` | `''` | A repository group (code.repo_group.list), with `presence` only: every indexed member, all of which the caller must read, up to 16 members. |
 | `presence` | `bool` | `False` | Answer per namespace in `namespaces` whether the definition is there (the `presence` / `summary` blocks) instead of returning definitions. |
 | `neighbours` | `bool \| None` | `None` | The neighbours graph block for the resolved definitions themselves — k callers, callees, tests and citing documents per definition, in the same call. |
 | `neighbour_k` | `int` | `5` | How many callers, callees, tests and citing documents (each) the `neighbours` block lists per definition. |

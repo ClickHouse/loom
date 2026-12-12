@@ -65,6 +65,19 @@ async def handle_code_search(input: CodeSearchInput) -> CodeSearchOutput:
 
 async def _code_search(input: CodeSearchInput) -> CodeSearchOutput:
     require_code_intel()
+    # A repository group: its members, every one readable, searched as `namespaces` is; a
+    # group with one indexed member left is the single-namespace search on it.
+    if group := input.repo_group.strip():
+        from server.code.app import groups
+        from server.code.app import search_fanout as fanout
+
+        org, members = await groups.scope_of(input, op="code.search")
+        input = input.model_copy(update={"org": org, "repo_group": ""})
+        if len(members) >= 2:
+            return await fanout.fan_out(
+                input.model_copy(update={"namespaces": members}), handle_code_search, group=group
+            )
+        input = input.model_copy(update={"namespace": members[0]})
     # Several namespaces: each authorized, the single-namespace search run per namespace, the
     # ranks interleaved under one budget and one deadline. Unset: the single-namespace search.
     if input.namespaces:

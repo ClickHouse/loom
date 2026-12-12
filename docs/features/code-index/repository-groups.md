@@ -1,6 +1,6 @@
 # Repository groups
 
-A repository group is a named set of 2 to 16 code namespaces of one org, such as the services that call each other. A maintainer of every member creates, changes and deletes it, with `loom repo-group` or the `code.repo_group.*` operations. This page covers what a group holds, who sees and edits one, the commands, the limits and the refusals. How groups are stored and kept consistent is in [repository groups architecture](../../architecture/repository-groups.md).
+A repository group is a named set of 2 to 16 code namespaces of one org, such as the services that call each other. A maintainer of every member creates, changes and deletes it, with `loom repo-group` or the `code.repo_group.*` operations, and a reader of every member searches them all in one call. This page covers what a group holds, who sees and edits one, the reads that take one, the commands, the limits and the refusals. How groups are stored and kept consistent is in [repository groups architecture](../../architecture/repository-groups.md).
 
 ## What a group holds
 
@@ -36,6 +36,31 @@ Each edit is written to the audit log (`audit.list`) with the group, its members
 
 Another server replica shows an edit within 30 seconds.
 
+## Reads across a group
+
+`repo_group` on a read stands for the group's indexed members, in the group's order:
+
+| Op            | Takes `repo_group`  | Answers                                                                                             |
+| ------------- | ------------------- | --------------------------------------------------------------------------------------------------- |
+| `code.search` | always              | the members' rankings interleaved by rank, as for `namespaces`; `fanout.repo_group` names the group |
+| `code.grep`   | in `mode: presence` | one row per member: whether it contains the pattern, with the first matching file                   |
+| `code.symbol` | with `presence`     | one row per member: whether it defines the name, with the definition's path and span                |
+
+```bash
+curl -fsS -X POST "$LOOM_BASE_URL/v1/code.grep" \
+  -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"org":"acme","pattern":"retry budget exhausted","mode":"presence","repo_group":"checkout"}'
+```
+
+- You must read every indexed member. A group whose members you read none of answers as a group that does not exist, so a read cannot tell you which group names are taken.
+- `namespace`, when you set it, must be a member, and leads the answer. `repo_group` and `namespaces` are exclusive.
+- At most 8 members run at once (`LOOM_CODE_SEARCH_FANOUT_MAX_NAMESPACES`); the others wait their turn within the same 3-second deadline (`LOOM_CODE_SEARCH_FANOUT_TIMEOUT_MS`). A member that has not answered by then is listed in `fanout.dropped` by `code.search`, and answers `unknown` with reason `deadline` in a presence check.
+- `code.search` takes no `cursor` with a group, as with `namespaces`. A group with one indexed member left is a plain search of that member.
+- Each member's search writes its own trace row, as a single-namespace call does.
+- The compact and plugin MCP listings leave `repo_group` out of the schema; the call accepts it.
+
+For lines rather than a verdict, call `code.grep` or `code.symbol` again with `namespace` set to the member.
+
 ## The command
 
 `loom repo-group` uses the stored session (`loom login`) and acts in its org, or in `--org`.
@@ -63,20 +88,26 @@ The full flags are in the [CLI reference](../../reference/cli.md).
 | Characters of a member's name | 200   |
 | Characters of a description   | 280   |
 | Live groups of an org         | 200   |
+| Members a read runs at once   | 8     |
 
 ## Refusals
 
-| Refusal                                                                          | Cause                                                          | What to do                                                                             |
-| -------------------------------------------------------------------------------- | -------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
-| 403 `AUTH_INSUFFICIENT`: "you do not maintain these members of repository group" | you are not admin on a member, stored or sent                  | ask a maintainer of those repositories to make the change                              |
-| 422 `VALIDATION_FAILED`: "not indexed code namespaces of org"                    | a member sent is not an indexed code namespace of the org      | add the repository first ([adding repositories](repositories.md)), or correct the name |
-| 422 `VALIDATION_FAILED`: "needs at least 2 distinct members"                     | fewer than 2 members once blanks and repeats are dropped       | name two or more                                                                       |
-| 422 `VALIDATION_FAILED`: "this org has 200 repository groups"                    | the org is at its limit                                        | delete a group first                                                                   |
-| 409 `PRECONDITION_FAILED`                                                        | `if_version` is not the live version                           | list the group again and send its `current_version`, or 0 to create it                 |
-| 404 `RESOURCE_NOT_FOUND` on `code.repo_group.delete`                             | no live group has the name                                     | list the groups                                                                        |
-| 503 `OVERLOADED`: "another edit of repository group"                             | another edit of the same group held it for more than 5 seconds | retry                                                                                  |
+| Refusal                                                                                   | Cause                                                               | What to do                                                                                                                                                   |
+| ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 403 `AUTH_INSUFFICIENT`: "you do not maintain these members of repository group"          | you are not admin on a member, stored or sent                       | ask a maintainer of those repositories to make the change                                                                                                    |
+| 422 `VALIDATION_FAILED`: "not indexed code namespaces of org"                             | a member sent is not an indexed code namespace of the org           | add the repository first ([adding repositories](repositories.md)), or correct the name                                                                       |
+| 422 `VALIDATION_FAILED`: "needs at least 2 distinct members"                              | fewer than 2 members once blanks and repeats are dropped            | name two or more                                                                                                                                             |
+| 422 `VALIDATION_FAILED`: "this org has 200 repository groups"                             | the org is at its limit                                             | delete a group first                                                                                                                                         |
+| 409 `PRECONDITION_FAILED`                                                                 | `if_version` is not the live version                                | list the group again and send its `current_version`, or 0 to create it                                                                                       |
+| 404 `RESOURCE_NOT_FOUND` on `code.repo_group.delete`                                      | no live group has the name                                          | list the groups                                                                                                                                              |
+| 503 `OVERLOADED`: "another edit of repository group"                                      | another edit of the same group held it for more than 5 seconds      | retry                                                                                                                                                        |
+| 404 `RESOURCE_NOT_FOUND` on a read: "no repository group"                                 | no live group has the name, or you read none of its members         | list the groups you see with `code.repo_group.list`                                                                                                          |
+| 403 `AUTH_INSUFFICIENT` on a read: "has members you cannot read"                          | you cannot read a member of the group                               | **Request access** on each named member, or call again without `repo_group`; `code.search` and `code.grep` name the `namespaces=[…]` of the members you read |
+| 422 `VALIDATION_FAILED`: "repo_group and namespaces are exclusive"                        | a read sent both                                                    | send one                                                                                                                                                     |
+| 422 `VALIDATION_FAILED`: "is not a member of repository group"                            | the read's `namespace` is not a member                              | set a member, or leave `namespace` out                                                                                                                       |
+| 422 `VALIDATION_FAILED`: "repo_group works in mode 'presence'" (or "with presence: true") | `code.grep` outside presence mode, `code.symbol` without `presence` | ask for presence, or call with `namespace` set to one member                                                                                                 |
 
-The 403 names each refused member that `code.repos` lists to you, and every member you typed, and counts the others. A member you typed is named the same way whether it exists or not, so an edit does not tell you which namespaces exist.
+The 403 on an edit names each refused member that `code.repos` lists to you, and every member you typed, and counts the others. A member you typed is named the same way whether it exists or not, so an edit does not tell you which namespaces exist. The 403 on a read names only the members you may request, and counts the members you cannot see. A read checks that you read the group before it checks `namespace`, so it never tells you the members of a group you cannot use.
 
 ## Related
 

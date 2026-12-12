@@ -723,8 +723,8 @@ The code index's network git (clone, fetch, ls-remote, submodule update) through
 | `LOOM_CODE_CORPUS_STATS_MAX_TERMS` | `int` | `50000` |  | Max terms whose df the per-process cache holds, at least 1; the least recently read goes first. |
 | `LOOM_CODE_SEARCH_CURSOR_ENABLED` | `bool` | `True` |  | A computed code.search / code.grep stores its ranked pool (no bodies) in loom.code_search_memo and issues `next_cursor`; the next page is a point read. The pool size is `code_search_cursor_pool`. |
 | `LOOM_CODE_SEARCH_CURSOR_POOL` | `int` | `100` |  | Units kept in a cursor's ranked pool; capped at 200. |
-| `LOOM_CODE_SEARCH_FANOUT_TIMEOUT_MS` | `int` | `3000` |  | Wall deadline (ms) per namespace in a multi-namespace search; a late namespace is dropped and named in `fanout.dropped`. |
-| `LOOM_CODE_SEARCH_FANOUT_MAX_NAMESPACES` | `int` | `8` |  | Max namespaces one request fans out to; can only lower the wire cap of 8. |
+| `LOOM_CODE_SEARCH_FANOUT_TIMEOUT_MS` | `int` | `3000` |  | Wall deadline (ms) of a search or presence check over several namespaces, the wait for a turn included; a late namespace is dropped and named in `fanout.dropped`. |
+| `LOOM_CODE_SEARCH_FANOUT_MAX_NAMESPACES` | `int` | `8` |  | Max namespaces a `namespaces` list may name, and how many namespaces one request reads at once (a repository group's up to 16 members take turns); can only lower the wire cap of 8. |
 | `LOOM_CODE_SEARCH_PATTERN_MAX_FILES` | `int` | `1500` |  | A `pattern` admitting more files than this is refused with `pattern_too_broad` and the count (1,500 = 5% of a large namespace's files). |
 | `LOOM_CODE_SEARCH_CARD_LEG` | `bool` | `False` |  | The card leg: file cards are searched by cosine and the top files' chunks join fusion as a capped RRF list (the history leg's shape). No per-request override. |
 | `LOOM_CODE_SEARCH_CARD_LEG_FILES` | `int` | `15` |  | Files the card leg votes for. |

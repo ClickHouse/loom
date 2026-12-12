@@ -34,6 +34,8 @@ namespace as on any other. A branch the repository does not index, or the caller
 read, answers `UNKNOWN_BRANCH` and lists the branches the caller can read.
 
 Several ops also take `namespaces=[…]` (up to 8) to ask across branch indexes at once.
+`code.search`, and `code.grep` and `code.symbol` in presence mode, also take `repo_group`
+to ask across every repository of a [repository group](repository-groups.md) (up to 16).
 Every answer that returns results carries a `trace_run_id`; report what you did with the
 hits through `code.outcome` so ranking learns from it.
 
@@ -92,17 +94,17 @@ underscores. Toolsets: [MCP reference](../../reference/mcp.md#toolsets).
 
 ## Find
 
-| Op               | Use it when                                                                                                                                                                                       |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `code.grep`      | you hold an exact string. Literal by default, `regex=true` for RE2; `mode` = `matches`, `files`, `presence` (across `namespaces`) or `message` (a printed message → the statement that prints it) |
-| `code.symbol`    | you hold a name: definitions with signature and span; `uses=true` adds every line that mentions it, `near_paths` ranks several definitions by the files you are in                                |
-| `code.search`    | you have a question in words. Hybrid symbol + lexical + vector retrieval; put an identifier you hold in `pattern=`                                                                                |
-| `code.ask`       | you want a synthesized answer with citations (served from the shared answer cache while the entry is valid; see [`code.ask`](../../reference/operations/code.md#codeask))                         |
-| `code.files`     | you want files by name, glob or basename stem                                                                                                                                                     |
-| `code.enclosing` | you have `path:line` locations (up to 200) and want the enclosing function of each                                                                                                                |
-| `code.outline`   | you would otherwise read a whole file to see what is in it                                                                                                                                        |
-| `code.map`       | you want an orientation map of the repository's modules                                                                                                                                           |
-| `code.trace`     | you have a stack trace: each frame resolved to its unit                                                                                                                                           |
+| Op               | Use it when                                                                                                                                                                                                         |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `code.grep`      | you hold an exact string. Literal by default, `regex=true` for RE2; `mode` = `matches`, `files`, `presence` (across `namespaces` or a `repo_group`) or `message` (a printed message → the statement that prints it) |
+| `code.symbol`    | you hold a name: definitions with signature and span; `uses=true` adds every line that mentions it, `near_paths` ranks several definitions by the files you are in                                                  |
+| `code.search`    | you have a question in words. Hybrid symbol + lexical + vector retrieval; put an identifier you hold in `pattern=`                                                                                                  |
+| `code.ask`       | you want a synthesized answer with citations (served from the shared answer cache while the entry is valid; see [`code.ask`](../../reference/operations/code.md#codeask))                                           |
+| `code.files`     | you want files by name, glob or basename stem                                                                                                                                                                       |
+| `code.enclosing` | you have `path:line` locations (up to 200) and want the enclosing function of each                                                                                                                                  |
+| `code.outline`   | you would otherwise read a whole file to see what is in it                                                                                                                                                          |
+| `code.map`       | you want an orientation map of the repository's modules                                                                                                                                                             |
+| `code.trace`     | you have a stack trace: each frame resolved to its unit                                                                                                                                                             |
 
 `code.symbol` and `code.grep` start their answer with a `lead` block: what a
 text search cannot answer about the definition they found. It covers one

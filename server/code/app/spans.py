@@ -59,6 +59,7 @@ CODE_SPAN_KEYS: frozenset[str] = frozenset(
         "path_prefix",  # the scope a code.grep ran under
         "fanout",
         "fanout_dropped",  # namespaces fanned out / dropped
+        "group_members",  # the members of a repository group a read ran on
         "lead_unread",  # the lead block's legs that did not answer, `leg:why`
         "at_dropped",  # test files a read at an older commit left out
     }

@@ -1,6 +1,6 @@
 # Repository groups
 
-A repository group is a named set of 2 to 16 code namespaces of one org, stored in `loom.code_repo_groups`. This page describes the table, how an edit is serialized, the cache readers use, why a group shows a caller nothing it could not already list, the rolling-upgrade rule and the erasure classification. What a group is from the caller's side, the commands and the refusals are in [repository groups](../features/code-index/repository-groups.md).
+A repository group is a named set of 2 to 16 code namespaces of one org, stored in `loom.code_repo_groups`. This page describes the table, how an edit is serialized, the cache readers use, why a group shows a caller nothing it could not already list, how a read runs on a group's members, the rolling-upgrade rule and the erasure classification. What a group is from the caller's side, the commands and the refusals are in [repository groups](../features/code-index/repository-groups.md).
 
 ## The table
 
@@ -50,13 +50,29 @@ A group adds no read path to a namespace. Every decision about a member is the o
 
 The transport checks the role alone (`skip_namespace_authz`, `deployment_scoped`), since a group names namespaces only its handlers can authorize.
 
+## Reads across a group
+
+`code.search`, and `code.grep` and `code.symbol` in presence mode, take `repo_group`. The handler resolves it with `groups.scope_of` before any other work:
+
+1. `repo_group` with `namespaces` is refused (422).
+2. `groups.authorize` decides every member (above); a refusal ends the request.
+3. Only then is `namespace` checked: one the request named must be a member, and it leads. Checking it after authorization keeps the 422 from telling a caller who cannot use the group whether a namespace is a member.
+
+The namespace the request named is kept as it was validated (`_NamedNamespace`, `server/code/api/models_common.py`). The transport fills an absent `namespace` with the code plane's default only after validation, and that default is not a member anyone chose, so it neither leads nor fails the membership check.
+
+The members then run where an explicit `namespaces` list runs: `search_fanout.fan_out` interleaves the `code.search` rankings by rank, and `presence.run` answers one verdict per member. Neither authorizes the members again, and both take up to 16, where an explicit list stays capped at `code_search_fanout_max_namespaces` (8, the wire model's cap). Each member runs as the single-namespace op with `repo_group` cleared, so it keeps its memo and writes its own trace row. A group with one indexed member left is a single-namespace call on it.
+
+Every fan-out, a group's or a list's, runs at most `code_search_fanout_max_namespaces` members at once behind a semaphore (`search_fanout.bounded`). A member's call is made only when it holds a slot, so a member cancelled while it waits leaves no call behind. The deadline, `code_search_fanout_timeout_ms`, covers the wait: a member still waiting or running is cancelled and disclosed, in `fanout.dropped` for a search and as `unknown` with reason `deadline` in a presence check. The member tasks are created inside `stops_when_cut()` (`server/core/ch.py`), so their reads are sent with `readonly = 2` and ClickHouse stops each one when the deadline cancels its task, instead of running it to the read deadline.
+
+A group read notes the budget shape `group` (`server.observability.budget_shape`), priced at 3,500 ms for each of the three ops: the fan-out deadline plus the group's authorization. The span carries `group_members`; the group's name is in the request's arguments, never in a span attribute.
+
 ## Audit
 
 `code.repo_group.set` and `code.repo_group.delete` write one `loom.audit_log` row each, filed under the group's smallest member: the org, the group, its sorted members, the members added and removed, whether it was created or deleted, and, for a set, the version it wrote. The description is recorded as a digest, never as text. The table itself holds no user identifier: who changed a group is in the audit log.
 
 ## Rolling upgrades
 
-A build before the table neither reads nor writes it, and answers the three ops with the unknown-op error. Its `code.repos` and `code.index_status` rows carry no `groups` field, which a client reads as `[]`. A rollback leaves the table in place, unread. The rule is [rule 214](rolling-upgrades.md#the-rules) of the rolling-upgrade rules.
+A build before the table neither reads nor writes it, and answers the three ops with the unknown-op error. Its `code.repos` and `code.index_status` rows carry no `groups` field, which a client reads as `[]`. It takes `repo_group` on `code.search`, `code.grep` and `code.symbol` as a field it does not know: it names it in `ignored_args` and answers for the request's `namespace` alone, the default one when unset. A rollback leaves the table in place, unread. The rule is [rule 214](rolling-upgrades.md#the-rules) of the rolling-upgrade rules.
 
 ## Erasure
 
@@ -73,7 +89,9 @@ The table holds group names, member namespaces and a short description: no memor
 
 - `server/code/domain/repo_groups.py`: the limits, `normalise_members`, `member_diff`, `next_version`, `refusal_text`.
 - `server/code/app/repo_groups.py`: the three handlers, the lease (`_claim`), `_check_version`, `_require_admin`, the audit subject.
-- `server/code/app/groups.py`: the cache, `resolve`, `holding`, `holding_map`, `authorize`.
+- `server/code/app/groups.py`: the cache, `resolve`, `holding`, `holding_map`, `authorize`, `scope_of`.
+- `server/code/app/search_fanout.py`: `fan_out` with `group`, `fanout_concurrency`, `bounded`, `run_all`.
+- `server/code/app/presence.py`: `_scope`, `run` with `group`.
 - `server/code/app/repos.py`: `listing_gates`, `_stamp_groups`.
 - `server/code/store/repo_groups.py`: every statement on the table.
 

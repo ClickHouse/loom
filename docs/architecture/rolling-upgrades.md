@@ -4208,10 +4208,13 @@ full stop covers it.
      (`code.repo_group.list`, `code.repo_group.set`, `code.repo_group.delete`) with the
      unknown-op error, so a group edit routed to N-1 fails until the rollout ends. N-1's
      `code.repos` and `code.index_status` rows carry no `groups` field, which a client
-     reads as `[]`. A group N writes is read by N alone, from a 30-second cache per org,
-     so another N replica shows an edit within 30 s. The table holds no memory content and
-     no user identifier, so an erasure N-1 runs misses nothing (rule 14). A rollback leaves
-     the table in place, unread; N reads it again once it serves.
+     reads as `[]`. N-1 takes `repo_group` on `code.search`, `code.grep` and
+     `code.symbol` as a field it does not know (rule 12): it names it in `ignored_args`
+     and answers for the request's `namespace` alone, the default one when unset. A group
+     N writes is read by N alone, from a 30-second cache per org, so another N replica
+     shows an edit within 30 s. The table holds no memory content and no user identifier,
+     so an erasure N-1 runs misses nothing (rule 14). A rollback leaves the table in place,
+     unread; N reads it again once it serves.
      `tests/unit/test_repo_groups_table.py` checks that the table has no namespace column
      and holds no memory content, and the mixed-version gate does not check this rule.
 

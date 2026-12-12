@@ -49,7 +49,8 @@ stores what it extracts in `loom.code_*` tables keyed by `(org, namespace)`.
   in the index. A feature branch is indexed only when configured as its own entry.
 - Each branch is its own namespace; branches of one repository share one mirror. "Is
   this fix on the release branch?" is a question to that branch's namespace, or to
-  several at once (`code.grep mode=presence namespaces=[…]`).
+  several at once (`code.grep mode=presence namespaces=[…]`, or `repo_group=…` for every
+  repository of a [repository group](repository-groups.md)).
 - Names are `[a-z0-9-]`: `code-<repo>` for the default branch,
   `code-<repo>-<branch-slug>` for others (`code-myrepo-2-4`).
 - A code namespace has `kind=code`. It holds the repository's team file rules, written by

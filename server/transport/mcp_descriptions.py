@@ -1652,7 +1652,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "code.symbol, for callers use code.callers, and for exact text use code.grep. "
         "Use local tools on request, for uncommitted or unindexed code, or if the index "
         "is unavailable or abstains. For synthesized answers use code.ask. "
-        "`expand: true` adds a model call for vocabulary. `namespaces` searches indexes. "
+        "`expand: true` adds a model call for vocabulary. "
+        "`namespaces` or a `repo_group` searches several indexes. "
         "`deadline_ms` can return a partial page."
     ),
     "code.ask": (
@@ -2497,7 +2498,8 @@ CODING_TOOL_DESCRIPTIONS: dict[str, str] = {
         "Inspect a definition by name, path:symbol, or path:line. Callers via overrides, "
         "tests and changing PRs lead, then source and links. "
         "For an edit, use code.edit_context. `include_examples: false` omits examples. "
-        "Check freshness and source elision."
+        "Check freshness and source elision.\n\n"
+        "`presence: true` also takes `repo_group`."
     ),
     "code.grep": (
         "Batch exact code and test literals with path_globs. Keep default bodies for edits; "
@@ -2509,7 +2511,8 @@ CODING_TOOL_DESCRIPTIONS: dict[str, str] = {
         "For locations, set `include_body: false`, `context_lines: 0`. "
         "Use code.search for behavior, code.edit_context for a known definition. "
         "Prefixes and misses can return related source. "
-        "`definitions_partial` flags missing source. Check coverage."
+        "`definitions_partial` flags missing source. Check coverage. "
+        "`mode: 'presence'` takes `repo_group`."
     ),
     # The coding tier lists blast radius with the sentences a coding session
     # acts on; the paging / overlay detail stays on `tracker` / `all`.

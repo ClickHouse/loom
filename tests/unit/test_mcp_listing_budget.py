@@ -576,7 +576,9 @@ def test_listing_budget_chars_over_four():
     # The coding listing carries the sentence of `loom_search` that says how to cite a
     # knowledge hit (19 tokens): its agents get the document's link on the hit's line
     # and need the rule that goes with it.
-    assert _tok({"tools": _listing("coding", False)}) <= 9_800
+    # `repo_group` on code.search, code.grep and code.symbol, with the clause in each
+    # coding text that says which mode takes it (51 tokens).
+    assert _tok({"tools": _listing("coding", False)}) <= 9_851
     assert _tok({"tools": _listing("atomic", False)}) <= 5_050
     # every listed tool on every listing: a text's length depends on the listing,
     # since an unlisted op gains "(via loom_op)" where a listed one is renamed.

@@ -128,7 +128,6 @@ server/code/app/index/task_pack.py::TESTS_CAP
 server/code/app/index_status.py::_SNAPSHOT_STATE_VALUE_MAX
 server/code/app/message_grep.py::MAX_NEEDLES
 server/code/app/message_grep.py::WINDOW_LINES
-server/code/app/presence.py::MAX_NAMESPACES
 server/code/app/risk.py::CALLEES_LIMIT
 server/code/app/risk.py::CALLERS_LIMIT
 server/code/app/risk.py::CHURN_WINDOW_DAYS

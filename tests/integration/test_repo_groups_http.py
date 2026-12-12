@@ -1,11 +1,12 @@
 """Repository groups on a real server and a real ClickHouse: the three ops over HTTP, the
-store's statements, and an edit's whole path in-process (the claim, the version, the
-fresh reads and the deduplicated insert).
+store's statements, an edit's whole path in-process (the claim, the version, the fresh
+reads and the deduplicated insert), and the reads that take `repo_group`.
 
-A token of another org is refused alike whether or not the org holds the group, and an
-edit naming namespaces the org has not indexed is refused with their names. Two
-namespaces registered in `loom.code_repos` of a fresh org stand in for indexed
-repositories: in-process at once, and on the server once it reads the registry again.
+A token of another org is refused alike whether or not the org holds the group, and finds
+no group of that name to read in its own org. An edit naming namespaces the org has not
+indexed is refused with their names. Two namespaces registered in `loom.code_repos` of a
+fresh org stand in for indexed repositories: in-process at once, and on the server once
+it reads the registry again.
 """
 
 from __future__ import annotations
@@ -208,6 +209,98 @@ async def test_another_orgs_token_is_refused_alike_whatever_the_org_holds(
     assert own.status_code == 200 and own.json() == {"groups": []}
     kept = await store.fetch_group(org, "checkout")
     assert kept is not None and not kept.is_deleted
+
+
+def test_a_read_naming_a_group_keeps_its_mode_rules(control_plane_url: str) -> None:
+    if _sign_in_enforced(control_plane_url):
+        pytest.skip("drives the ops as the auth-off caller, who is admin on every namespace")
+    org = unique_org("groups-modes")
+    named = {"org": org, "repo_group": "checkout"}
+    grep = _post(control_plane_url, "code.grep", {**named, "pattern": "orders"})
+    assert grep.status_code == 422, grep.text[:300]
+    assert grep.json()["detail"]["message"] == (
+        "code.grep: repo_group works in mode 'presence' (which repositories contain the "
+        "pattern); for lines, call code.grep with namespace set to one member"
+    )
+    symbol = _post(control_plane_url, "code.symbol", {**named, "name": "Order"})
+    assert symbol.status_code == 422, symbol.text[:300]
+    assert symbol.json()["detail"]["message"] == (
+        "code.symbol: repo_group works with presence: true (which repositories define "
+        "it); for the definition, call code.symbol with namespace set to one member"
+    )
+    both = _post(
+        control_plane_url, "code.search", {**named, "query": "orders", "namespaces": list(MEMBERS)}
+    )
+    assert both.status_code == 422, both.text[:300]
+    assert both.json()["detail"]["message"] == (
+        "code.search: repo_group and namespaces are exclusive; pass one"
+    )
+    missing = _post(control_plane_url, "code.search", {**named, "query": "orders"})
+    assert missing.status_code == 404, missing.text[:300]
+    assert missing.json()["detail"]["message"] == "code.search: no repository group 'checkout'"
+
+
+async def test_another_orgs_token_finds_no_group_to_read(
+    org: str, control_plane_url: str, mint_test_token
+) -> None:
+    await _register(org, *MEMBERS)
+    await repo_groups.handle_code_repo_group_set(
+        CodeRepoGroupSetInput(org=org, repo_group="checkout", members=list(MEMBERS))
+    )
+    token = mint_test_token(org=unique_org("groups-other"), namespaces=["*"], roles=["admin"])
+    headers = {"Authorization": f"Bearer {token}"}
+    body = {"query": "orders", "repo_group": "checkout"}
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=30.0, headers=headers) as c:
+        held = await c.post("/v1/code.search", json=body)
+        never = await c.post("/v1/code.search", json={**body, "repo_group": "never"})
+        named = await c.post("/v1/code.search", json={**body, "org": org})
+    assert held.status_code == never.status_code == 404, held.text[:300]
+    assert held.json()["detail"]["message"] == "code.search: no repository group 'checkout'"
+    assert never.json()["detail"]["message"] == "code.search: no repository group 'never'"
+    assert named.status_code == 403, named.text[:300]
+    assert named.json()["detail"]["message"] == "token is for another org"
+
+
+@pytest.mark.slow
+async def test_a_group_read_runs_on_every_member_over_http(
+    org: str, control_plane_url: str
+) -> None:
+    if _sign_in_enforced(control_plane_url):
+        pytest.skip("drives the ops as the auth-off caller, who is admin on every namespace")
+    await _register(org, *MEMBERS, "code-ledger")
+    await repo_groups.handle_code_repo_group_set(
+        CodeRepoGroupSetInput(org=org, repo_group="checkout", members=list(MEMBERS))
+    )
+    body = {"org": org, "query": "orders", "repo_group": "checkout"}
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=30.0) as c:
+        # The server reads new registry rows within code_repos_refresh_seconds (30 s) and
+        # the org's groups within 30 s; until then the group has no member it can read.
+        deadline = time.monotonic() + 75
+        while (r := await c.post("/v1/code.search", json=body)).status_code == 404:
+            assert time.monotonic() < deadline, r.text[:300]
+            await asyncio.sleep(1)
+        assert r.status_code == 200, r.text[:300]
+        fanout = r.json()["fanout"]
+        assert (fanout["repo_group"], fanout["namespaces"]) == ("checkout", list(MEMBERS))
+        presence = await c.post(
+            "/v1/code.grep",
+            json={
+                "org": org,
+                "pattern": "orders",
+                "mode": "presence",
+                "repo_group": "checkout",
+                "namespace": MEMBERS[1],
+            },
+        )
+        assert presence.status_code == 200, presence.text[:300]
+        rows = presence.json()["presence"]
+        assert [row["namespace"] for row in rows] == [MEMBERS[1], MEMBERS[0]]
+        outside = await c.post("/v1/code.search", json={**body, "namespace": "code-ledger"})
+    assert outside.status_code == 422, outside.text[:300]
+    assert outside.json()["detail"]["message"] == (
+        "code.search: namespace 'code-ledger' is not a member of repository group "
+        "'checkout'; pass a member or leave namespace empty"
+    )
 
 
 async def _audit_subjects(org: str, op: str) -> list[dict[str, Any]]:
