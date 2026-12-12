@@ -184,9 +184,12 @@ its own file declares.
 
 A Kotlin `import` names a file under the importing file's source root (`src/main/kotlin`)
 or under the Java or Kotlin root beside it (`src/main/java`), so Kotlin code that imports
-a Java class has an include edge to its `.java` file. A test's import of a main class
-names no file, and an import of a top-level function names a file only when the file is
-named after the function. An extension function is a member of its receiver type
+a Java class has an include edge to its `.java` file. In a project that leaves its common
+root package out of its directories, as Kotlin recommends for pure Kotlin code
+(`src/main/kotlin/model/Item.kt` in `com.acme.inventory.model`), an import under that
+package names the file whose path leaves it out the same way. A test's import of a main
+class names no file, and an import of a top-level function names a file only when the file
+is named after the function. An extension function is a member of its receiver type
 (`String::slug`), a companion object's members are members of its class, and code outside
 every definition, such as a Gradle script's top level, calls from no unit.
 

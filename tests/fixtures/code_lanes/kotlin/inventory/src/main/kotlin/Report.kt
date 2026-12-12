@@ -1,4 +1,4 @@
-// The module's root package is left out of its directories, as Kotlin allows
+// The file's package is not reflected in its directories, as Kotlin allows
 package com.acme.inventory.report
 
 import com.acme.inventory.Warehouse

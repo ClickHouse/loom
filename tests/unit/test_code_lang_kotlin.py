@@ -185,6 +185,10 @@ def test_doc_comment_return_type_and_span() -> None:
     )
     assert by_name["label"].return_type == "String"
     assert by_name["second"].return_type == "T"
+    (alias,) = parse_kotlin(
+        "src/Shelf.kt", b"/** Items on a shelf. */\ntypealias Items = List<Int>\n"
+    ).symbols
+    assert (alias.kind, alias.doc_comment) == ("type", "/** Items on a shelf. */")
     annotated = b'class C {\n    @Test\n    @Tag("x")\n    fun go() {}\n}\n'
     go = next(s for s in parse_kotlin("C.kt", annotated).symbols if s.name == "go")
     assert (go.start_line, go.end_line) == (2, 4)
@@ -247,6 +251,28 @@ def test_upper_case_call_binds_a_class_or_a_function_named_like_one() -> None:
     }
 
 
+def test_constructing_a_java_class_binds_the_class_not_its_constructor() -> None:
+    # Java names a constructor after its class, under another qualified name
+    ledger = _parse(
+        "app/src/main/java/com/acme/legacy/LegacyLedger.java",
+        b"package com.acme.legacy;\n\npublic class LegacyLedger {\n"
+        b"    public LegacyLedger(Clock clock) {}\n}\n",
+    )
+    assert {s.kind for s in ledger.symbols if s.name == "LegacyLedger"} == {"class", "function"}
+    shop = parse_kotlin(
+        f"{ROOT}/com/acme/Shop.kt",
+        b"package com.acme\n\nclass Shop {\n    fun open(clock: Clock) = LegacyLedger(clock)\n}\n",
+    )
+    assert _calls(_edges(shop, ledger)) == {
+        (
+            "calls",
+            _qn("Shop::open", shop.path),
+            "app.src.main.java.com.acme.legacy.LegacyLedger::LegacyLedger",
+            0.6,
+        )
+    }
+
+
 def test_navigation_call_binds_across_files_at_0_6() -> None:
     item = _parse(f"{ROOT}/com/acme/inventory/Item.kt", ITEM)
     store = _parse(
@@ -273,11 +299,12 @@ def test_ambiguous_names_bind_nothing() -> None:
 
 def test_a_parameter_or_local_called_is_no_site() -> None:
     src = b"""class View {
-    fun bind(onClick: () -> Unit, items: List<Int>) {
+    fun bind(onClick: () -> Unit, items: List<Int>, handlers: List<() -> Unit>) {
         onClick()
         val format = { n: Int -> n.toString() }
         format(1)
         items.forEach { each -> each.inc() }
+        handlers.forEach { handler -> handler() }
         try { render() } catch (failure: Exception) { failure() }
         render()
     }
@@ -285,6 +312,7 @@ def test_a_parameter_or_local_called_is_no_site() -> None:
 }
 """
     sites = reference_sites(parse_kotlin("src/View.kt", src))
+    # `handler()` calls a lambda parameter: no site
     assert [(name, kind) for _line, name, kind, _owner in sites] == [
         ("inc", "call"),
         ("render", "bare"),
@@ -341,6 +369,38 @@ def test_imports_are_specifiers_under_the_source_root_and_the_java_one() -> None
     # the repository root as the source root
     top = parse_kotlin("com/acme/A.kt", b"package com.acme\nimport com.acme.model.Item\n")
     assert top.includes == ["com/acme/model/Item"]
+
+
+def test_imports_where_the_directories_leave_out_the_root_package() -> None:
+    # Kotlin's layout for a pure Kotlin project: `com.acme.inventory` has no directories
+    warehouse = parse_kotlin(
+        f"{ROOT}/Warehouse.kt",
+        b"package com.acme.inventory\n"
+        b"import com.acme.inventory.model.Item\nimport com.acme.billing.Invoice\n",
+    )
+    assert warehouse.includes == [
+        f"{ROOT}/model/Item",
+        "app/src/main/java/model/Item",
+        "?com/acme/inventory/model/Item",
+        "?com/acme/billing/Invoice",  # outside the left-out package: the ladder only
+    ]
+    item = parse_kotlin(
+        f"{ROOT}/model/Item.kt",
+        b"package com.acme.inventory.model\nimport com.acme.inventory.Warehouse\n",
+    )
+    assert item.includes == [
+        f"{ROOT}/Warehouse",
+        "app/src/main/java/Warehouse",
+        "?com/acme/inventory/Warehouse",
+    ]
+    present = {f"{ROOT}/Warehouse.kt", f"{ROOT}/model/Item.kt"}
+    assert resolve_imports(warehouse.path, warehouse.includes, present) == [f"{ROOT}/model/Item.kt"]
+    assert resolve_imports(item.path, item.includes, present) == [f"{ROOT}/Warehouse.kt"]
+    # a class whose file keeps the whole package path, beside a file that does not
+    full = {f"{ROOT}/com/acme/inventory/model/Item.kt"}
+    assert resolve_imports(warehouse.path, warehouse.includes, full) == [
+        f"{ROOT}/com/acme/inventory/model/Item.kt"
+    ]
 
 
 def test_imports_resolve_to_kotlin_and_java_files() -> None:

@@ -3,11 +3,12 @@ package com.acme.inventory
 import com.acme.inventory.legacy.LegacyLedger
 import com.acme.inventory.model.Catalog
 import com.acme.inventory.model.Item
+import java.time.Clock
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
 
 class WarehouseTest {
-    private val ledger = LegacyLedger()
+    private val ledger = LegacyLedger(Clock.systemUTC())
 
     private fun warehouse(vararg items: Item): Warehouse =
         Warehouse(InMemoryCatalog(items.toList()), ledger)

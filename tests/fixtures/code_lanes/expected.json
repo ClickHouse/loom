@@ -657,7 +657,7 @@
    "lang": "java",
    "symbols": {
     "class": 1,
-    "function": 2
+    "function": 3
    }
   },
   "kotlin/inventory/src/main/kotlin/Report.kt": {
@@ -2333,6 +2333,7 @@
   "go/sqlc/authors/postgresql/query.sql.go": 4,
   "java/src/main/java/com/acme/repo/CachedRepository.java": 1,
   "java/src/main/java/com/acme/repo/UserRepository.java": 6,
+  "kotlin/inventory/src/main/java/com/acme/inventory/legacy/LegacyLedger.java": 1,
   "python/app/repository.py": 6,
   "python/imports/app/main.py": 4,
   "python/imports/pkg/impl.py": 1,

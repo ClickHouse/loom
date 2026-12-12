@@ -15,7 +15,6 @@ top-level property's initializer) is no caller, so its calls are no sites.
 from __future__ import annotations
 
 import functools
-import posixpath
 import re
 from typing import Any
 
@@ -33,7 +32,6 @@ from server.code.domain.extract.lane_tree import (
     squash,
 )
 from server.code.domain.extract.lane_units import OwnedSite, SiteRule, ancestor_candidates
-from server.code.domain.extract.lang_java import java_source_root
 from server.code.domain.extract.treesitter import ParsedFile
 
 LANG_KOTLIN = "kotlin"
@@ -49,8 +47,11 @@ SITE_RULES: dict[str, SiteRule] = {
     SITE_CALL: SiteRule("calls", frozenset({KIND_FUNCTION}), caller_counts=True),
     SITE_BARE: SiteRule("calls", frozenset({KIND_FUNCTION}), caller_counts=True),
     # an upper-case call constructs a class, or calls a function named like one
-    # (`@Composable fun Greeting()`)
-    SITE_NEW: SiteRule("calls", frozenset({KIND_CLASS, KIND_FUNCTION})),
+    # (`@Composable fun Greeting()`); a class wins over the functions of its name, such as
+    # a Java class's constructors
+    SITE_NEW: SiteRule(
+        "calls", frozenset({KIND_CLASS, KIND_FUNCTION}), prefer_kinds=frozenset({KIND_CLASS})
+    ),
     SITE_HERITAGE: SiteRule("inherits", frozenset({KIND_CLASS, KIND_INTERFACE})),
 }
 
@@ -78,8 +79,8 @@ _OWN_RECEIVERS = frozenset({"this_expression", "super_expression"})
 
 # The packages of the platform and its libraries: an import of one names no repository file
 _EXTERNAL_PREFIXES = ("java.", "javax.", "kotlin.", "kotlinx.", "android.", "androidx.")
-# The mark of a specifier whose source root is unknown (the file's directories do not end
-# in its package's), tried under the file's directory and each ancestor
+# The mark of a specifier tried under the file's directory and each ancestor: the class's
+# full package path, for a file whose directories leave out some of its package
 _ANY_ROOT = "?"
 _SOURCE_EXTENSIONS = (".kt", ".java")
 # A Kotlin root beside a Java one, as a Gradle module lays them out (`src/main/kotlin`)
@@ -171,23 +172,24 @@ def _parts(node: Any) -> tuple[Any, Any, Any]:
     return receiver, params, returns
 
 
-def _source_root(path: str, package: str) -> str | None:
-    """The directory the file's package starts in, '' for the repository root; None when
-    the file's directories do not end in its package's."""
-    root = java_source_root(path, package)
-    if root or posixpath.dirname(path) == package.replace(".", "/"):
-        return root
-    return None
+def _source_root(path: str, package: str) -> tuple[str, str]:
+    """(root, left out): the directory before the longest tail of the file's package its
+    directories end in, '' for the repository root, and the package's head that tail
+    leaves, '' when the directories hold the whole package. Kotlin's layout for a pure
+    Kotlin project leaves the common root package out: `src/main/kotlin/model/Item.kt` in
+    `com.acme.model` → (`src/main/kotlin`, `com.acme`)."""
+    dirs = path.split("/")[:-1]
+    parts = package.split(".") if package else []
+    tail = next(  # a tail of no segments always matches
+        k
+        for k in range(min(len(dirs), len(parts)), -1, -1)
+        if dirs[len(dirs) - k :] == parts[len(parts) - k :]
+    )
+    return "/".join(dirs[: len(dirs) - tail]), ".".join(parts[: len(parts) - tail])
 
 
-def _import_specs(path: str, package: str, dotted: str) -> list[str]:
-    """The include specifiers of `import <dotted>`: the class's path stem under the file's
-    source root and under the Java or Kotlin root beside it, or the stem marked for the
-    ancestor ladder when the root is unknown."""
-    stem = dotted.replace(".", "/")
-    root = _source_root(path, package)
-    if root is None:
-        return [f"{_ANY_ROOT}{stem}"]
+def _rooted(root: str, stem: str) -> list[str]:
+    """`stem` under the source root and under the Java or Kotlin root beside it."""
     if not root:
         return [stem]
     head, _, last = root.rpartition("/")
@@ -195,6 +197,21 @@ def _import_specs(path: str, package: str, dotted: str) -> list[str]:
     if last in _SIBLING_ROOTS:
         roots.append(f"{head}/{_SIBLING_ROOTS[last]}" if head else _SIBLING_ROOTS[last])
     return [f"{r}/{stem}" for r in roots]
+
+
+def _import_specs(path: str, package: str, dotted: str) -> list[str]:
+    """The include specifiers of `import <dotted>`: the class's path stem under the file's
+    source root and the root beside it. When the file's directories leave out its
+    package's head, an import under that head drops it from the stem, and the full stem
+    follows, marked for the ancestor ladder, for a class whose file keeps its whole
+    package path."""
+    stem = dotted.replace(".", "/")
+    root, left_out = _source_root(path, package)
+    if not left_out:
+        return _rooted(root, stem)
+    head = f"{left_out}."
+    specs = _rooted(root, dotted[len(head) :].replace(".", "/")) if dotted.startswith(head) else []
+    return [*specs, f"{_ANY_ROOT}{stem}"]
 
 
 class _KtWalk(LaneWalk):
@@ -244,7 +261,14 @@ class _KtWalk(LaneWalk):
             name = node.child_by_field_name("type")
             if name is not None:
                 alias = self.text(name)
-                self.declare(node, alias, KIND_TYPE, frame, signature=f"typealias {alias}")
+                self.declare(
+                    node,
+                    alias,
+                    KIND_TYPE,
+                    frame,
+                    signature=f"typealias {alias}",
+                    doc=self.doc_above(),
+                )
             return SKIP
         elif t == "import":
             self._import(node)
@@ -382,8 +406,9 @@ class _KtWalk(LaneWalk):
 
 def parse_kotlin(path: str, source: bytes) -> ParsedFile:
     """Every type, function and bodied property of one Kotlin file, and its imports as
-    include specifiers. The tree stays on the result for the sites; its nodes read the
-    file's own bytes."""
+    include specifiers. The tree stays on the result for the sites; its node offsets index
+    the file's own bytes, also after the re-parse, which keeps every offset; read node text
+    with `node_text(node, pf.source)`, not `Node.text`."""
     pf = ParsedFile(path=path, lang=LANG_KOTLIN, tree=_parse_tree(source), source=source)
     walk = _KtWalk(pf).run()
     pf.symbols, pf.includes = walk.symbols, walk.includes
@@ -402,8 +427,8 @@ def reference_sites(pf: ParsedFile) -> list[OwnedSite]:
 def _candidates(from_path: str, spec: str) -> list[str]:
     """The repository paths an import specifier may name: the class's own file, then the
     file of the name before it (a nested class, a top-level member), each as Kotlin then
-    Java; for an unknown source root, the class's file under the file's directory, each
-    ancestor and the root, nearest first."""
+    Java; for a `?` specifier, the class's file under the file's directory, each ancestor
+    and the root, nearest first."""
     if spec.startswith(_ANY_ROOT):
         stem = spec[len(_ANY_ROOT) :]
         return [c for ext in _SOURCE_EXTENSIONS for c in ancestor_candidates(from_path, stem + ext)]
