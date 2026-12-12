@@ -101,25 +101,32 @@ def observe_insert(table: str, rows: list[dict[str, Any]]) -> None:
     for org, ns in namespaces_of_rows(table, rows):
         note_write(org, ns)
     if table == MEMORY_TABLE:
-        _mark(r for r in rows if not holds_edges(r))
+        mark_rows(r for r in rows if not holds_edges(r))
 
 
 def note_rows(rows: Iterable[Mapping[str, Any]]) -> None:
     """A graph write to the namespace of each of `rows` (`loom.memory` rows): what they
     hold changed, by a write that may leave them holding their facts again. The
     single-valued relations such a row links are settled beside the response
-    (`graph_settle.hold_again`). Never raises."""
+    (`graph_settle.hold_again`). For a caller whose rows are in ClickHouse: one called
+    at the commit marks there (`mark_rows`) and settles once they have landed
+    (`settle_rows`). Never raises."""
     rows = list(rows)
-    _mark(rows)
-    _hold_again(rows)
+    mark_rows(rows)
+    settle_rows(rows)
 
 
-def _mark(rows: Iterable[Mapping[str, Any]]) -> None:
+def mark_rows(rows: Iterable[Mapping[str, Any]]) -> None:
+    """The graph write of `note_rows` alone, for a caller at the commit: a call that
+    fails after it still drops the walks remembered before."""
     for org, ns in {(str(r.get("org") or ""), str(r.get("namespace") or "")) for r in rows}:
         note_write(org, ns)
 
 
-def _hold_again(rows: list[Mapping[str, Any]]) -> None:
+def settle_rows(rows: Iterable[Mapping[str, Any]]) -> None:
+    """The settle of `note_rows` alone, once `rows` are in ClickHouse: under the
+    Postgres authority a commit comes before its publication, and a settle that ran
+    then would read the rows these replace."""
     # Imported here: graph_settle reaches the triple writers, which import this module.
     from server.memory.app import graph_settle
 
@@ -132,16 +139,32 @@ def note_revision(previous: Any, row: Mapping[str, Any], content_sha256: str) ->
     lost their row; a row that holds edges again gives its pairs back, and the pairs it
     already links get no new edge. A row that keeps its value and held no graph fact
     before (expired, ended or 'high') may hold its facts again: its single-valued
-    relations are settled, as `note_rows` settles them. Never raises."""
-    was = {c: getattr(previous, c, None) for c in _HOLDER_COLUMNS}
-    revalued = str(getattr(previous, "content_sha256", "")) != str(content_sha256)
-    if revalued or not holds_edges(was):
-        _mark([row])
+    relations are settled, as `note_rows` settles them, and with the same two halves
+    for a caller at the commit (`mark_revision`, `settle_revision`). Never raises."""
+    mark_revision(previous, row, content_sha256)
+    settle_revision(previous, row, content_sha256)
+
+
+def _held_before(previous: Any) -> dict[str, Any]:
+    return {c: getattr(previous, c, None) for c in _HOLDER_COLUMNS}
+
+
+def _revalued(previous: Any, content_sha256: str) -> bool:
+    return str(getattr(previous, "content_sha256", "")) != str(content_sha256)
+
+
+def mark_revision(previous: Any, row: Mapping[str, Any], content_sha256: str) -> None:
+    """The graph write of `note_revision` alone."""
+    if _revalued(previous, content_sha256) or not holds_edges(_held_before(previous)):
+        mark_rows([row])
+
+
+def settle_revision(previous: Any, row: Mapping[str, Any], content_sha256: str) -> None:
+    """The settle of `note_revision` alone, once `row` is in ClickHouse."""
     # A revised value is reconciled by its own write, which keeps one value current.
-    if not revalued and not holds_graph_facts(
-        {**was, "sensitivity": getattr(previous, "sensitivity", None)}
-    ):
-        _hold_again([row])
+    was = {**_held_before(previous), "sensitivity": getattr(previous, "sensitivity", None)}
+    if not _revalued(previous, content_sha256) and not holds_graph_facts(was):
+        settle_rows([row])
 
 
 def note_write(org: str, namespace: str) -> None:
@@ -350,8 +373,12 @@ __all__ = [
     "end_pending",
     "flush_now",
     "last_write",
+    "mark_revision",
+    "mark_rows",
     "note_revision",
     "note_rows",
     "note_write",
+    "settle_revision",
+    "settle_rows",
     "track",
 ]

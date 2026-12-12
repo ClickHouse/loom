@@ -1,12 +1,16 @@
 """A single-valued relation returns to the value a live row still holds when the row
 holding its current value is retired, against ClickHouse. Each test writes in its own
 org and reads what `facts.list` returns; the relink pass is reported as having gone
-past every namespace, so the reads serve a relation only while a live row holds it."""
+past every namespace, so the reads serve a relation only while a live row holds it.
+
+The cases marked `POSTGRES_ONLY` run with Postgres holding live memory: a row reaches
+ClickHouse at its publication, after its commit."""
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterator
+import os
+from collections.abc import Awaitable, Callable, Iterator
 from typing import Any
 
 import pytest
@@ -27,6 +31,11 @@ from tests.integration.test_graph_relations_support import (
 LONDON = ("user", "lives_in", "london")
 PARIS = ("user", "lives_in", "paris")
 ROME = ("user", "lives_in", "rome")
+
+POSTGRES_ONLY = pytest.mark.skipif(
+    os.environ.get("LOOM_STORAGE_AUTHORITY") != "postgres",
+    reason="runs under the Postgres memory authority",
+)
 
 
 @pytest.fixture
@@ -110,6 +119,27 @@ async def _restated(ch: Any, org: str) -> list[dict[str, Any]]:
     return rows
 
 
+def _settle_reads(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The store reads the settles make from here on, in order: "links" for the facts
+    the rows link, "relations" for the observations of their relations."""
+    from server.memory.store import graph_settle
+
+    reads: list[str] = []
+    linked, relation_rows = graph_settle.linked_facts, graph_settle.relation_rows
+
+    async def counted_links(*args: Any, **kw: Any) -> Any:
+        reads.append("links")
+        return await linked(*args, **kw)
+
+    async def counted_rows(*args: Any, **kw: Any) -> Any:
+        reads.append("relations")
+        return await relation_rows(*args, **kw)
+
+    monkeypatch.setattr(graph_settle, "linked_facts", counted_links)
+    monkeypatch.setattr(graph_settle, "relation_rows", counted_rows)
+    return reads
+
+
 async def test_a_single_valued_relation_returns_to_the_value_a_live_row_holds(org, ch) -> None:
     # Fails when a delete of the row holding the current value leaves the relation
     # empty though a live row still states the value the deleted one ended.
@@ -136,13 +166,16 @@ async def test_a_single_valued_relation_returns_to_the_value_a_live_row_holds(or
     assert open_paris[0]["n"] == 1
 
 
-async def test_a_many_valued_relation_is_not_restated(org, ch) -> None:
-    # Fails when the settle states a value again for a relation that holds many: a
-    # delete of one row's value leaves the other rows' values as they are.
+async def test_a_many_valued_relation_is_not_restated(org, ch, monkeypatch) -> None:
+    # Fails when the settle reads the observations of a relation that holds many, or
+    # states a value of it again: a delete of one row's value stops at the row's links
+    # and leaves the other rows' values as they are.
     await _set(org, "likes-a", "I like jazz", ("user", "likes", "jazz"))
     await _set(org, "likes-b", "I like rock", ("user", "likes", "rock"))
+    reads = _settle_reads(monkeypatch)
     await _delete(org, "likes-b")
     await _settled()
+    assert reads == ["links"]
     # The sentinel: a later write landed, and no settle observation with it.
     await _set(org, "likes-c", "I like folk", ("user", "likes", "folk"))
     assert await _homes(org) == {"jazz", "folk"}
@@ -247,21 +280,7 @@ async def test_an_expiry_sweep_settles_the_relations_of_the_rows_it_writes(org) 
 async def test_a_retirement_of_a_row_with_no_triple_writes_nothing(org, ch, monkeypatch) -> None:
     # Fails when a delete of a row that links no fact reads more than the row's own
     # (empty) range of links, or writes to the graph.
-    from server.memory.store import graph_settle
-
-    reads: list[str] = []
-    linked, relation_rows = graph_settle.linked_facts, graph_settle.relation_rows
-
-    async def counted_links(*args: Any, **kw: Any) -> Any:
-        reads.append("links")
-        return await linked(*args, **kw)
-
-    async def counted_rows(*args: Any, **kw: Any) -> Any:
-        reads.append("relations")
-        return await relation_rows(*args, **kw)
-
-    monkeypatch.setattr(graph_settle, "linked_facts", counted_links)
-    monkeypatch.setattr(graph_settle, "relation_rows", counted_rows)
+    reads = _settle_reads(monkeypatch)
     await _set(org, "note", "The build runs on Tuesdays")
     await _delete(org, "note")
     await _settled()
@@ -380,3 +399,76 @@ async def test_a_row_restored_while_its_retirement_is_settled_leaves_one_value(
     assert await _until(lambda: _homes(org), lambda got: got == {"paris"}) == {"paris"}
     (marker,) = await _restated(ch, org)
     assert marker["object"] == "london" and marker["valid_to"] is not None
+
+
+@POSTGRES_ONLY
+async def test_a_delete_under_postgres_is_settled_by_the_process_that_publishes_it(org, ch) -> None:
+    # Fails when, with Postgres holding live memory, the publication of a deleted row to
+    # ClickHouse schedules no settle: the relation reads empty though a live row states
+    # London.
+    from server.core import pg
+
+    assert pg.enabled(), "the pytest process needs LOOM_STORAGE_AUTHORITY=postgres too"
+    await _states(org, "home-a", LONDON)
+    await _states(org, "home-b", PARIS)
+    assert await _homes(org) == {"paris"}
+
+    await _delete(org, "home-b")
+    await _settled()
+    assert await _homes(org) == {"london"}
+    (marker,) = await _restated(ch, org)
+    assert (marker["object"], marker["valid_to"], marker["invalid_at"]) == ("london", None, None)
+
+
+async def _extended(org: str) -> None:
+    """A touch extends the expired row under `home-b`."""
+    from server.memory.api.models_crud import MemoryTouchInput
+    from server.memory.app.handlers import handle_memory_touch
+
+    out = await handle_memory_touch(
+        MemoryTouchInput(org=org, namespace=NS, agent="bot", memory_key="home-b", ttl_seconds=3600)
+    )
+    assert out.touched
+
+
+async def _demoted(org: str) -> None:
+    """The expiry pass demotes the expired row under `home-b`: it is live again."""
+    from server.memory.app import expiry
+
+    swept = await expiry.run_pass(expiry.ExpiryConfig(org_filter=org, namespace_filter=NS))
+    assert swept.demoted == 1
+
+
+@POSTGRES_ONLY
+@pytest.mark.parametrize("held_again", [_extended, _demoted])
+async def test_a_row_that_holds_again_under_postgres_is_settled_once_it_is_published(
+    org, monkeypatch, held_again: Callable[[str], Awaitable[None]]
+) -> None:
+    # Fails when the settle of a row that holds again runs at its commit: the row is not
+    # in ClickHouse yet, so the settle finds no live row holding Paris and repairs
+    # nothing, and London and Paris are both current once the row is published. Each
+    # publication here waits for the tasks scheduled before it, as a slow flush does.
+    from server.core import pg
+    from server.memory.app import after_write
+    from server.memory.store import pg_publish
+
+    assert pg.enabled(), "the pytest process needs LOOM_STORAGE_AUTHORITY=postgres too"
+    await _set(org, "home-0", "I live in Oslo", ("user", "lives_in", "oslo"))
+    await _states(org, "home-a", LONDON)
+    await _states(org, "home-b", PARIS, on_expire="demote")
+    await _expires(org, "home-b")
+    # A retirement that touches the relation settles it while Paris's row is expired.
+    await _delete(org, "home-0")
+    await _settled()
+    assert await _homes(org) == {"london"}
+
+    publish = pg_publish.publish
+
+    async def published_late(*args: Any, **kw: Any) -> None:
+        await after_write.drain()
+        await publish(*args, **kw)
+
+    monkeypatch.setattr(pg_publish, "publish", published_late)
+    await held_again(org)
+    await _settled()
+    assert await _until(lambda: _homes(org), lambda got: got == {"paris"}) == {"paris"}

@@ -1,22 +1,26 @@
 """Single-valued relations after a memory row stops holding its facts, or holds them
 again.
 
-A newer value of a single-valued relation ends the older one. A delete, a rejection or
-a row made 'high' closes none of its row's facts: the reads stop serving them because
-no live row holds them (`store.graph_support`), and the value they ended stays ended
-though its row is live. So an insert into `loom.memory` that carries such a row
-schedules, beside the response, a settle of the single-valued relations the row links
+A newer value of a single-valued relation ends the older one. A delete or a rejection
+closes none of its row's facts: the reads stop serving them because no live row holds
+them (`store.graph_support`), and the value they ended stays ended though its row is
+live. So an insert into `loom.memory` that carries such a row schedules, beside the
+response, a settle of the single-valued relations the row links
 (`triple_projections.settle_single_valued`): the newest value a live row still holds is
-stated again. `observe_insert` is registered on the ClickHouse client
-(`server/wiring.py`), so it runs in the process that writes the row to ClickHouse
-whichever store is the memory authority, and no retirement path schedules it itself. A
-superseded row is not settled here: the follow closes its facts and keeps one value
-current.
+stated again. A 'high' row is settled the same way, whatever wrote it: `memory.set`,
+`memory.update`, `memory.bulk_set` and the sensitivity sweep also close the facts no
+other live row holds and keep one value current themselves
+(`triple_projections.close_dropped_facts`). `observe_insert` is registered on the
+ClickHouse client (`server/wiring.py`), so it runs in the process that writes the row
+to ClickHouse whichever store is the memory authority, and no retirement path schedules
+it itself. A superseded row is not settled here: the follow closes its facts and keeps
+one value current.
 
 A write that may leave a row holding its facts again (`hold_again`: a restore, a
 rollback page, an accepted proposal, an expiry pass, a write over a row that held none)
 settles the same relations with the interval repair first, so a value stated again
-while the row held none ends when the row's value starts.
+while the row held none ends when the row's value starts. It is scheduled once the row
+is in ClickHouse, where the settle reads which rows hold a value.
 
 A settle has no record: one lost with its process leaves the relation empty, never
 serving the retired value, until the next write that touches the relation.
@@ -47,23 +51,20 @@ _settling: dict[tuple[str, str], asyncio.Task[Any]] = {}
 
 def observe_insert(table: str, rows: list[dict[str, Any]]) -> None:
     """After a successful insert into `loom.memory`: settle the single-valued relations
-    of the rows it retired. Never raises."""
+    of the rows it retired."""
     if table != MEMORY_TABLE:
         return
-    try:
-        for (org, ns), ids in _by_namespace(r for r in rows if _retired(r)).items():
-            _owed.setdefault((org, ns), set()).update(ids)
-            if _runs(_settling.get((org, ns))):
-                continue  # the settle running takes these with its next read
-            task = after_write.schedule(
-                _settle_owed(org, ns), name="loom-graph-settle", scope=(org, ns), detached=True
-            )
-            if task is None:
-                _owed.pop((org, ns), None)  # no loop to run it on
-            else:
-                _settling[(org, ns)] = task
-    except Exception as e:  # noqa: BLE001 — the row's write stands; the settle is best effort
-        log.warning("graph settle not scheduled: %s", error_summary(e))
+    for (org, ns), ids in _by_namespace(r for r in rows if _retired(r)).items():
+        _owed.setdefault((org, ns), set()).update(ids)
+        if _runs(_settling.get((org, ns))):
+            continue  # the settle running takes these with its next read
+        task = after_write.schedule(
+            _settle_owed(org, ns), name="loom-graph-settle", scope=(org, ns), detached=True
+        )
+        if task is None:
+            _owed.pop((org, ns), None)  # no loop to run it on
+        else:
+            _settling[(org, ns)] = task
 
 
 def _runs(task: asyncio.Task[Any] | None) -> bool:
@@ -78,8 +79,9 @@ def _runs(task: asyncio.Task[Any] | None) -> bool:
 
 
 def _retired(row: Mapping[str, Any]) -> bool:
-    """Deleted, rejected or 'high': a row that holds no graph fact and whose write
-    closed none."""
+    """Deleted, rejected or 'high': a row that holds no graph fact. A delete and a
+    rejection closed none of its facts; a write that made it 'high' may have closed
+    them itself."""
     return (
         row.get("tombstoned_at") is not None
         or row.get("status") == "rejected"
@@ -89,9 +91,11 @@ def _retired(row: Mapping[str, Any]) -> bool:
 
 def hold_again(rows: Iterable[Mapping[str, Any]]) -> None:
     """Settle the single-valued relations of the `loom.memory` rows among `rows` that
-    hold graph facts, after a write that may have made them holders again. It runs as
-    a task of the request, which waits for the request's own publication before it
-    reads the rows. Never raises."""
+    hold graph facts, after a write that may have made them holders again. Its caller
+    schedules it once the rows are in ClickHouse, where the settle reads their holders:
+    under the Postgres authority that is after their publication, or in a request that
+    answered at its commit, whose tasks wait for its own publication
+    (`pg_batch.own_write_published`). Never raises."""
     try:
         for (org, ns), ids in _by_namespace(r for r in rows if holds_graph_facts(r)).items():
             after_write.schedule(

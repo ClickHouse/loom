@@ -85,6 +85,50 @@ async def test_an_open_value_a_live_row_holds_is_current(monkeypatch, restated) 
     assert asked == [[PARIS]]  # only the value that can be current is asked about
 
 
+async def test_a_revision_that_moves_its_rows_own_value_reads_no_holder_again(
+    monkeypatch, restated
+) -> None:
+    # Fails when the close of a revision asks again which live rows hold a value its
+    # caller already found held: a row that moves from London to Paris has Paris as the
+    # relation's only open value, and the close read that the row holds it.
+    asked = _held(monkeypatch, PARIS)
+    sent: list[dict[str, Any]] = []
+
+    class Graph:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[Any]:
+            sent.append(params)
+            return _relation()
+
+    async def no_cardinality(org: str, namespace: str) -> dict[str, str]:
+        return {}
+
+    async def no_edges(*args: Any, **kw: Any) -> None:
+        return None
+
+    from server.identity.app import namespace_ontology
+
+    monkeypatch.setattr(namespace_ontology, "load_relation_cardinality", no_cardinality)
+    monkeypatch.setattr(triple_projections, "_close_dropped_edges", no_edges)
+    await triple_projections.after_the_close(SCOPE, [LONDON], frozenset({PARIS}), ch=Graph())
+    assert [p["single"] for p in sent] == [[LONDON[:2]]]
+    assert asked == [] and restated == []
+
+
+async def test_a_value_the_close_did_not_find_held_is_still_asked_about(
+    monkeypatch, restated
+) -> None:
+    # Fails when the close takes an open value for current because it was not asked
+    # about: Paris is open and outside what the caller found held, and no row holds it,
+    # so London, which a live row still holds, is stated again.
+    asked = _held(monkeypatch, LONDON)
+    await triple_projections._keep_one_current(
+        SCOPE, _relation(), ch=None, held=frozenset({("user", "work_at", "acme")})
+    )
+    assert asked[0] == [PARIS]
+    (call,) = restated
+    assert call["facts"] == frozenset({LONDON}) and call["unheld"] == frozenset({PARIS})
+
+
 async def test_no_value_is_stated_again_when_no_live_row_holds_one(monkeypatch, restated) -> None:
     # Fails when a relation left empty gets back a value whose row is gone too.
     _held(monkeypatch)
@@ -218,6 +262,36 @@ async def test_a_row_that_holds_again_is_settled_through_the_interval_repair(sch
     assert scheduled.runs == [(["revived"], True), (["lowered"], True), (["restored"], True)]
 
 
+async def test_a_write_noted_at_its_commit_settles_once_its_rows_have_landed(
+    scheduled, monkeypatch
+) -> None:
+    # Fails when the half of a note that a caller runs at the commit schedules the
+    # settle, or the half it runs once the rows are in ClickHouse records the write
+    # again: under the Postgres authority a row is committed before it is published,
+    # and a settle scheduled then reads the row it replaces.
+    from server.memory.app import graph_write_marks
+
+    expired = SimpleNamespace(
+        content_sha256="same",
+        status="active",
+        tombstoned_at=None,
+        expires_at=naive_utc_now() - timedelta(hours=1),
+        valid_to=None,
+        sensitivity="",
+    )
+    marked: list[tuple[str, str]] = []
+    monkeypatch.setattr(graph_write_marks, "note_write", lambda org, ns: marked.append((org, ns)))
+    graph_write_marks.mark_revision(expired, _memory_row("revived"), "same")
+    graph_write_marks.mark_rows([_memory_row("demoted")])
+    assert marked == [("o", "ns"), ("o", "ns")] and scheduled.tasks == []
+
+    graph_write_marks.settle_revision(expired, _memory_row("revived"), "same")
+    graph_write_marks.settle_rows([_memory_row("demoted")])
+    await _run(scheduled)
+    assert scheduled.runs == [(["revived"], True), (["demoted"], True)]
+    assert len(marked) == 2
+
+
 async def test_a_row_with_no_link_costs_one_read(monkeypatch) -> None:
     # Fails when the settle of a row that links no fact reads the relations or the
     # holders: a retirement of such a row costs one read of an empty key range.
@@ -237,6 +311,39 @@ async def test_a_row_with_no_link_costs_one_read(monkeypatch) -> None:
     monkeypatch.setattr(settle_store, "relation_rows", relation_rows)
     await triple_projections.settle_single_valued(SCOPE, ["m1"], repair=False, ch=None)
     assert reads == ["links"]
+
+
+async def test_the_settle_reads_bind_their_lists_a_slice_at_a_time() -> None:
+    # Fails when a settle of a burst of retirements binds every row id, or every
+    # relation, as one parameter: ClickHouse refuses a parameter past its field limit,
+    # and the relations of the whole burst would stay empty. A fact rows of two slices
+    # link is returned once.
+    import uuid
+
+    from server.core.ch_params import FIELD_BYTES, fits
+    from server.memory.store import graph_settle as settle_store
+
+    sent: list[dict[str, Any]] = []
+
+    class Graph:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[Any]:
+            sent.append(params)
+            if "ids" in params:
+                return [dict(zip(("subject", "relation", "object"), LONDON, strict=True))]
+            return [{"relation": relation} for _subject, relation in params["relations"]]
+
+    ids = [str(uuid.UUID(int=n)) for n in range(2 * FIELD_BYTES // 38)]
+    assert not fits(ids)
+    assert await settle_store.linked_facts("o", "ns", ids, ch=Graph()) == [LONDON]
+    assert len(sent) > 1 and all(fits(p["ids"]) for p in sent)
+    assert [i for p in sent for i in p["ids"]] == ids
+
+    sent.clear()
+    relations = [("user", f"relation_{n:05d}") for n in range(2 * FIELD_BYTES // 28)]
+    assert not fits(relations)
+    rows = await settle_store.relation_rows("o", "ns", relations, ch=Graph())
+    assert len(sent) > 1 and all(fits(p["relations"]) for p in sent)
+    assert [r["relation"] for r in rows] == [relation for _subject, relation in relations]
 
 
 def test_the_settle_is_registered_on_the_clickhouse_client() -> None:

@@ -7,6 +7,8 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from server.core.repo_base import query_all_sliced
+
 # The facts the rows {ids} link at any of their values, by the link table's sort key
 # (org, namespace, memory_id): a row with no link reads an empty key range.
 LINKED_FACTS_SQL = """
@@ -32,19 +34,26 @@ RELATION_ROWS_SQL = """
 async def linked_facts(
     org: str, namespace: str, ids: Sequence[str], *, ch: Any
 ) -> list[tuple[str, str, str]]:
-    """The (subject, relation, object) facts the `loom.memory` rows `ids` link."""
-    rows = await ch.query_all(
-        LINKED_FACTS_SQL, params={"org": org, "ns": namespace, "ids": list(ids)}
+    """The (subject, relation, object) facts the `loom.memory` rows `ids` link. The ids
+    are bound a parameter's worth at a time: a burst of retirements names thousands."""
+    rows = await query_all_sliced(
+        ch, LINKED_FACTS_SQL, {"org": org, "ns": namespace, "ids": list(ids)}, "ids"
     )
-    return sorted((str(r["subject"]), str(r["relation"]), str(r["object"])) for r in rows)
+    # DISTINCT holds within a slice only.
+    return sorted({(str(r["subject"]), str(r["relation"]), str(r["object"])) for r in rows})
 
 
 async def relation_rows(
     org: str, namespace: str, relations: Sequence[tuple[str, str]], *, ch: Any
 ) -> list[Mapping[str, Any]]:
     """Every observation of the (subject, relation) pairs `relations`, with its
-    interval, its close stamp and when it was seen."""
-    rows: list[Mapping[str, Any]] = await ch.query_all(
-        RELATION_ROWS_SQL, params={"org": org, "ns": namespace, "relations": list(relations)}
+    interval, its close stamp and when it was seen. The pairs are bound a parameter's
+    worth at a time, as the ids of `linked_facts` are."""
+    return list(
+        await query_all_sliced(
+            ch,
+            RELATION_ROWS_SQL,
+            {"org": org, "ns": namespace, "relations": list(relations)},
+            "relations",
+        )
     )
-    return rows

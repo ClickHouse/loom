@@ -698,7 +698,7 @@ async def test_expiry_rechecks_every_authoritative_head_before_planning(
         return {identity_key(source): stored}
 
     async def insert(
-        rows: Any, reads: list[MemoryRow], *, ch: Any, exact: bool, on_commit: Any
+        rows: Any, reads: list[MemoryRow], *, ch: Any, exact: bool, on_commit: Any, landed: Any
     ) -> None:
         assert exact
         check = pg_memory.heads_unchanged({identity_key(r): r for r in reads})
@@ -707,6 +707,7 @@ async def test_expiry_rechecks_every_authoritative_head_before_planning(
         admitted.extend(reads)
         await ch.insert("loom.memory", rows)
         on_commit()
+        await landed()
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_memory, "heads_by_keys", heads)

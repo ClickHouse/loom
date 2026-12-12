@@ -243,8 +243,14 @@ async def restate_facts(
     try:
         # The closes this restates against may still be pending mutations.
         # An Undo names no value to leave out; a fallback names the open ones no row holds.
-        kept = {"unheld": left} if (left := await _still_unheld(input, unheld, ch=ch)) else {}
-        await repair_intervals(input, restated, ch=ch, at=restored_at, on_fly=True, **kept)
+        await repair_intervals(
+            input,
+            restated,
+            ch=ch,
+            at=restored_at,
+            on_fly=True,
+            unheld=await _still_unheld(input, unheld, ch=ch),
+        )
     except TriplesRepairFailed as e:
         # Recorded by the caller with this id, for `finish_restated_repair` to finish.
         e.restore_id = restore_id
