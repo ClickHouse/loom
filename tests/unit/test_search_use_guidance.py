@@ -556,7 +556,11 @@ async def test_a_shared_head_hashes_the_body_the_embedding_digest_was_taken_from
     monkeypatch.setattr(shared, "query_all_sliced", rows)
     monkeypatch.setattr(shared, "_default_client", lambda: None)
     heads = await shared.guidance_heads("o", [("n", "k")])
-    assert heads[("n", "k")]["content_sha256"] == sha256_value(value)
+    # The canonical content hash of a JSON-null body is empty (''): the previous
+    # build's served hash for null content was empty too, and the head's digest is
+    # compared with a hit's served digest, which is empty for a null row.
+    expected = sha256_value(value) if value is not None else ""
+    assert heads[("n", "k")]["content_sha256"] == expected
 
 
 @pytest.mark.parametrize(

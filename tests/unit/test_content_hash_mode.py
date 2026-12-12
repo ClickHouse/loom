@@ -236,3 +236,60 @@ def test_projection_helpers_agree_for_rendered_and_trivial_objects():
             persisted
         )
         assert row_content_hash(row) == served_content_sha256(persisted)
+
+
+def test_projection_dotted_key_hashes_clickhouse_rendering_not_literal():
+    # ClickHouse renders {"a.b":1} in the JSON column as {"a":{"b":1}}; the read token
+    # must hash that rendering (the text the previous build served), never the literal
+    # dotted key the stored text holds.
+    row = _row({"a.b": 1}, value_json='{"a":{"b":1}}')
+    rendering = served_content_sha256({"a": {"b": 1}})
+    assert row_content_hash(row) == rendering
+    assert row_content_hash(row) != served_content_sha256({"a.b": 1})
+    assert row_content_hash(row) != served_content_sha256(json.loads(row["value"]))
+
+
+def test_projection_dotted_key_token_surfaces_agree():
+    # The surfaces that must issue the same token for one row: the read (_served_hashes),
+    # a proposal's approval (_refusal) and verify all hash the row's value_json
+    # projection; hashing the rendering's own decoded text agrees with it.
+    row = _row({"a.b": 1}, value_json='{"a":{"b":1}}')
+    token = row_content_hash(row)
+    assert token == content_sha256_of(json.loads('{"a":{"b":1}}'))
+    assert token == served_content_sha256({"a": {"b": 1}})
+
+
+@pytest.mark.parametrize(
+    "raw, rendered, expected",
+    [
+        ({"a.b": 1}, '{"a":{"b":1}}', {"a": {"b": 1}}),
+        ({"x": {"a.b": 1, "z": None}}, '{"x":{"a":{"b":1}}}', {"x": {"a": {"b": 1}}}),
+        # ClickHouse normalizes numbers and expands escapes in the JSON column.
+        ({"a": 1.0}, '{"a":1}', {"a": 1}),
+        ({"a": 1e2}, '{"a":100}', {"a": 100}),
+        ({"a": "\\u0041"}, '{"a":"A"}', {"a": "A"}),
+    ],
+)
+def test_projection_row_hash_follows_the_json_column_rendering(raw, rendered, expected):
+    row = _row(raw, value_json=rendered)
+    assert row_content_hash(row) == served_content_sha256(expected)
+    # The modeled decoded hash can only reproduce the member dropping, so a rendering
+    # ClickHouse normalizes beyond that (dotted keys, numbers) diverges from it; the
+    # row's own value_json is the authoritative text.
+    assert content_sha256_of(json.loads(json.dumps(raw))) != served_content_sha256(expected)
+
+
+def test_projection_dotted_trivial_rendering_falls_back_to_full_text():
+    # {"a.b": null} renders to {} (length 2): the previous build served the full stored
+    # text, so the canonical hash is the FULL value, dotted key and null included.
+    row = _row({"a.b": None}, value_json="{}")
+    assert row_content_hash(row) == served_content_sha256({"a.b": None})
+
+
+def test_complete_mode_dotted_key_hashes_full_value():
+    row = _row({"a.b": 1}, value_json='{"a":{"b":1}}')
+    from server.settings import settings
+
+    settings.memory_content_hash_mode = "complete"
+    assert row_content_hash(row) == served_content_sha256({"a.b": 1})
+    assert row_content_hash(row) != served_content_sha256({"a": {"b": 1}})

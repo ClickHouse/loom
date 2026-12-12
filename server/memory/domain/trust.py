@@ -144,7 +144,7 @@ def content_hash_mode() -> str:
     runs the new build). Read at call time so tests can switch it on the singleton."""
     from server.settings import settings
 
-    return str(getattr(settings, "memory_content_hash_mode", "projection"))
+    return str(settings.memory_content_hash_mode)
 
 
 def content_sha256_of(value: Any) -> str:
@@ -153,7 +153,10 @@ def content_sha256_of(value: Any) -> str:
     `SERVED_VALUE` served — the native-rendered object when its rendering is longer than
     `{}`, else the full value (the previous build's text fallback for a rendering that
     short). Prefer `row_content_hash` for a row that carries `value_json`, whose
-    rendering is the exact text the previous build served."""
+    rendering is the exact text the previous build served. The decoded-value model
+    reproduces the member dropping only: ClickHouse also nests dotted keys and
+    normalizes numbers and escapes in the JSON column, so for such values this helper
+    and the row's token can differ — hash the row when one is available."""
     if content_hash_mode() == "complete":
         return served_content_sha256(value)
     rendered = native_rendered_value(value)

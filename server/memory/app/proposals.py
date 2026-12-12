@@ -45,7 +45,7 @@ from server.knowledge.domain import citation_pointer
 from server.memory.app import webhooks
 from server.memory.domain import proposal_triage as triage
 from server.memory.domain.proposal_policy import ProposalPolicy, parse_policy
-from server.memory.domain.trust import content_sha256_of, hash_is_set
+from server.memory.domain.trust import hash_is_set, row_content_hash
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -248,7 +248,7 @@ async def _required_checks(
     if decision != "accept":
         return {}
     hashes = {
-        key: content_sha256_of(row.value)
+        key: row_content_hash(row)
         for key, row in picked.items()
         if not isinstance(row, DecideResult)
     }
@@ -515,11 +515,12 @@ def _refusal(
     hash the reviewer read; None for a decision that names no text. `checks` is the state
     of the row's content under the suite that covers its key, None when no suite does.
 
-    An acceptance binds the canonical content hash of the served value under the current
-    mode (`trust.content_sha256_of`): under `projection` it hashes the value as the
-    previous build rendered it, so a token the listing or a full read served on either
-    build keeps binding the row. A rejection is bound by the stored hash, which the
-    listing serves, or by that same canonical hash of the served value.
+    An acceptance binds the canonical content hash of the value under the current mode
+    (`trust.row_content_hash`): under `projection` it hashes the row's `value_json`
+    column — the exact text the previous build's reads rendered, dotted keys ClickHouse
+    nests included — so a token the listing or a full read served on either build keeps
+    binding the row. A rejection is bound by the stored hash, which the listing serves,
+    or by that same canonical hash of the served value.
 
     A required suite refuses last, after the reviewer and the hash: its checks hold an
     acceptance the other rules allow and allow none they refuse.
@@ -536,13 +537,13 @@ def _refusal(
         known = is_valid_actor(proposer)
         if not reviewer.independent_of({subject_of(proposer)} if known else ()):
             return triage.NOT_INDEPENDENT if known else triage.PROPOSER_UNKNOWN
-        if row.value_truncated or sent != content_sha256_of(row.value):
+        if row.value_truncated or sent != row_content_hash(row):
             return triage.CHANGED
         held = checks is not None and checks.required and checks.state != "satisfied"
         return triage.CHECKS_REQUIRED if held else ""
     if sent is None or sent == hash_text(row.content_sha256):
         return ""
-    bound = not row.value_truncated and sent == content_sha256_of(row.value)
+    bound = not row.value_truncated and sent == row_content_hash(row)
     return "" if bound else triage.CHANGED
 
 

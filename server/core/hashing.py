@@ -75,7 +75,10 @@ def native_rendered_value(value: Any) -> Any:
     empty arrays) are kept. That rendering is exactly the old build's `SERVED_VALUE`
     projection, so `served_content_sha256(native_rendered_value(v))` reproduces the hash
     the previous build computed for the same content — the projection-mode canonical
-    hash that keeps an N-1 verifier and this build's tokens interchangeable."""
+    hash that keeps an N-1 verifier and this build's tokens interchangeable.
+    It models the member dropping only; ClickHouse also nests dotted keys and normalizes
+    numbers and escapes in the JSON column, so for a row hash its `value_json`
+    (`row_content_hash`) instead of modeling the rendering from a decoded value."""
     if isinstance(value, dict):
         return {
             k: native_rendered_value(v)

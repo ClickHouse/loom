@@ -2933,7 +2933,14 @@ async def test_named_versions_are_read_whole_in_the_one_read_of_their_keys() -> 
     sql = " ".join(call.sql.split())
     named = "IN {named:Array(Tuple(String, String, String, String, UInt64))}"
     only = f"if((agent, user_id, session_id, memory_key, version) {named}, "
-    assert f"{only}if(length(toString(value_json)) > 2, toString(value_json), value), '')" in sql
+    served = (
+        "if(isValidJSON(loom.memory_versions.value) AND "
+        "startsWith(trimLeft(loom.memory_versions.value), '{'), "
+        "loom.memory_versions.value, "
+        "if(length(toString(value_json)) > 2, toString(value_json), "
+        "loom.memory_versions.value))"
+    )
+    assert f"{only}{served}, '')" in sql
     assert f"{only}value, '') AS value_text" in sql
     assert f"{only}toString(value_json), '') AS value_json" in sql
     assert sql.count(named) == 3
