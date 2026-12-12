@@ -336,7 +336,82 @@ $SSF verify --state m1.json
 6. The recall gate: `$SSF recall m1-queries-default.csv p-queries-default.csv` exits 1
    when recall, MRR or rank@1 falls, or when either run has an errored query.
    `replay_only.json` holds the queries with no served answer, so it is never scored.
-7. `$SSF erase --state` each copy.
+7. Mode parity, for a change to either authority's branch of the search path or to the
+   Postgres authority's publication, and for a release candidate: on the change's build,
+   seed copy `ch` on a ClickHouse-authority server and copy `pg` on a Postgres-authority
+   server, make the same runs, and check that each command exits 0 for every file and
+   parameter set:
+
+   ```bash
+   $SSF compare ch-X.csv pg-X.csv --only-stable stable-X.json
+   $SSF recall ch-queries-default.csv pg-queries-default.csv
+   $SSF recall pg-queries-default.csv ch-queries-default.csv
+   ```
+
+   ClickHouse ranks under both authorities, so the lists are the same. Both servers run with
+   `LOOM_BACKGROUND_WORKERS=off`; a 2 GiB ClickHouse then holds the fixture.
+
+8. `$SSF erase --state` each copy.
+
+### Stalling the providers
+
+A change to a provider-bound path (a provider call's bound, the fallback after it, a
+provider client, or a leg that calls a provider) checks the degraded-answer contract with
+`bench/provider_stall.py` under each storage authority, and so does a release candidate. The
+harness serves a stub LLM, embedder and rerank endpoint, and has each call stall or fail on
+command. Through each one, the server must stop waiting on the call at its bound, name the
+dropped leg in `degraded` and serve the list the same request serves with that leg answering
+nothing; an op that cannot answer refuses with a 5xx and writes nothing. The stub times each
+stalled call until the server hangs up, so the wait it checks is the call's, whatever else
+the request spends. No provider is paid.
+
+Start the server with auth off on stores of its own, pointing at the stub's port:
+
+```bash
+export LOOM_AUTH_REQUIRED=false LOOM_BACKGROUND_WORKERS=off LOOM_ADAPTIVE_THRESHOLDS=false
+export LOOM_MEMORY_ASK_RECENCY_WEIGHT=0
+export LOOM_LLM_PROVIDER=local LOOM_LOCAL_LLM_BASE_URL=http://127.0.0.1:17998/v1
+export LOOM_LLM_MODEL=stub
+export LOOM_EMBEDDING_PROVIDER=compatible LOOM_EMBEDDING_BASE_URL=http://127.0.0.1:17998/v1
+export LOOM_EMBEDDING_MODEL=stub-trigram LOOM_EMBEDDING_DIM=1024 LOOM_EMBEDDING_API_KEY=stub
+export LOOM_RERANK_ENDPOINTS_JSON='{"stub": "http://127.0.0.1:17998/rerank"}'
+```
+
+```bash
+PS="env PYTHONPATH=$PWD .venv/bin/python bench/provider_stall.py"
+$PS run --base-url http://127.0.0.1:7790 --port 17998 --out stall-ch.json
+# the same against a server with LOOM_STORAGE_AUTHORITY=postgres
+$PS run --base-url http://127.0.0.1:7790 --port 17998 --out stall-pg.json
+$PS compare stall-ch.json stall-pg.json
+```
+
+`run` writes its corpus into a fresh org and exits 1 when a row does not hold. A request the
+store refuses (503 `BACKEND_UNAVAILABLE`) is resent, at most twice. It refuses a server with
+adaptive thresholds on: gates calibrated on the stub's vectors mark distinct corpus facts as
+duplicates, and a calibration probe is an embed that a row could stall. `compare` exits 1
+when the two authorities served a different list for any request. The ask's recency rerank
+is off: it ranks rows by the second each was written, which differs from run to run. A wait
+may pass its bound by `--slack-s` (1 s). The bounds are the catalog defaults:
+
+| Call                                        | Bound             | Op          | The answer                                                              |
+| ------------------------------------------- | ----------------- | ----------- | ----------------------------------------------------------------------- |
+| HyDE, stalled                               | 6 s               | search      | `memory.search: hyde_dropped`; the list of `hyde=false`                 |
+| Query triples, `search_mode=graph`, stalled | 3 s               | search, ask | `llm: query_entities_dropped`; the list with no triples                 |
+| Verb synonyms, stalled                      | 3 s               | search      | `llm: verb_synonyms_dropped`; the list with the verb alone              |
+| Intent call on a count question, stalled    | 6 s               | search      | `llm: derived_intent_dropped`; the list with no aggregate               |
+| Judge, `recipe=quality`, stalled            | 6 s               | search      | `llm: judge_skipped`; the list when the judge says answered             |
+| Every LLM call, `recipe=quality`, stalled   | 6 s               | search      | HyDE spends the wait and the budget refuses the judge: `hyde_dropped`   |
+| Side embeds of a set question, stalled      | 2.5 s a try, two  | search, ask | `embedder: sub_query_dropped`; the list when the phrases find nothing   |
+| Named rerank, stalled                       | 8 s               | search      | `rerank: input_order_kept`; the list of a reranker that keeps the order |
+| Query embed, stalled                        | 2.5 s a try, two  | search, ask | 503 `EMBED_TIMEOUT`                                                     |
+| Synthesis, failing                          | four tries        | ask         | 5xx                                                                     |
+| Embedder, failing or stalled                | 20 s a try, three | set         | 5xx, and no row                                                         |
+
+Under `memory.ask`, the knowledge read embeds the question first and the memory search's two
+tries both wait on that one call, so its row allows the call 5 s. The synthesis call has no
+bound below the LLM client's request timeout, so the harness fails it at once instead of
+stalling it. The judge runs only while the search's wall budget affords its round: on a host
+slow enough to spend that budget, its row reports the call as never reached.
 
 ### Sweeps and A/B
 
