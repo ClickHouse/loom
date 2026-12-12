@@ -267,6 +267,16 @@ full stop covers it.
     repository's list of attached documents answered there also shows the documents
     made from the repository's Markdown files. Nothing is stored, so a rollback leaves
     nothing behind.
+    `memory.set_from_messages`'s `proposed` and `expire_offered_before` do not hold on an
+    N-1 replica, which names them in `ignored_args` and serves the capture's facts as
+    before; an N-1 worker that replays a request N queued with them ignores both and
+    serves its facts too. `memory.proposals`'s `mine` is named there as well, and its
+    answer lists every proposal the caller may list. N-1 lists and counts the session
+    memories N holds for their writer's review to every caller that may list the
+    namespace's proposals, and serves none of them. N-1 refuses a `memory.proposal_decide`
+    with `decision: "reopen"` with a 422, and a writer's decide below admin with a 403.
+    A row N stores in these paths is an ordinary proposal, or an `active` row with no
+    attestation, so a rollback leaves nothing N-1 cannot read.
 13. **A name N spells differently is a different node.** N keeps combining marks and
     NFKC-normalises an entity's name (`दिल्ली`, `İstanbul` as `istanbul`); N-1 split them
     into fragments (`द ल ल`, `i stanbul`). ASCII names spell the same in both, and so do

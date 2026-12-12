@@ -66,6 +66,11 @@ class WorkflowState:
     # The agent a filed rule is for (`agent_rules.request_rule_agent`):
     # a pinned token's signed agent, else the body's; '' files nothing.
     rule_agent: str = ""
+    # Capture review, settled on the request path (`extract.handler`): every fact waits
+    # for its writer's review (`proposed`), and the waiting captures that writer was
+    # offered before this instant may expire (`expire_offered_before`).
+    propose: bool = False
+    expire_before: datetime | None = None
     # Rules that wrote a new candidate or this session's support of one.
     learning_candidates: int = 0
     segments: int = 1

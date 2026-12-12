@@ -428,7 +428,7 @@ def test_a_deferred_extraction_by_a_member_is_the_members(writers: _Directory, m
 
     seen: list[dict[str, str]] = []
 
-    async def handler(inp: Any, *, rule_agent: str) -> Any:
+    async def handler(inp: Any, *, rule_agent: str, replayed: bool) -> Any:
         seen.append(await _sent())
         return MemorySetFromMessagesOutput()
 

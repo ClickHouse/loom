@@ -881,7 +881,7 @@ async def test_a_replay_files_for_the_agent_stored_with_it(monkeypatch: pytest.M
 
     seen: list[str | None] = []
 
-    async def fake_handler(input: Any, *, rule_agent: str | None = None) -> Any:
+    async def fake_handler(input: Any, *, rule_agent: str | None = None, **_: Any) -> Any:
         seen.append(rule_agent)
         return MemorySetFromMessagesOutput()
 
