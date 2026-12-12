@@ -25,10 +25,11 @@ the part of the output that was not stored, or the command ran the tests more th
 and only the end of its output was stored) counts as no pass: a record that claims a pass
 nobody saw costs the next session more than a missing one.
 
-On a deployment that turned the model calls of a session capture off, no extractor is
-asked. A client that reads the checkout names the definitions the change is in, beside
-each changed file, and `written` states a record from them and the commands that passed:
-where the change is and which tests passed on it, without the cause.
+The extractor may leave no record, and on a deployment that turned the model calls of a
+session capture off none is asked. A client that reads the checkout names the definitions
+the change is in, beside each changed file, and `written` then states a record from them
+and the commands that passed: where the change is and which tests passed on it, without
+the cause.
 """
 
 from __future__ import annotations
