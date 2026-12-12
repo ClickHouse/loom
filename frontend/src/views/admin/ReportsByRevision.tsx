@@ -47,6 +47,9 @@ export interface ReportsByRevisionProps {
   again: number;
   /** Whether the rows take the keys: not under a dialog or the memory drawer. */
   keys: boolean;
+  /** Whether the panel took a failed read as the refusal of a filter, which it then turned
+   *  off: the read that follows answers without it, and the failure is not drawn. */
+  refused: (error: unknown) => boolean;
   /** Open the list of one row's reports. */
   onOpen: (row: ReportTarget) => void;
   onClear: () => void;
@@ -71,6 +74,7 @@ export function ReportsByRevision({
   filtered,
   again,
   keys,
+  refused,
   onOpen,
   onClear,
 }: ReportsByRevisionProps) {
@@ -93,6 +97,7 @@ export function ReportsByRevision({
         })
         .catch((e: unknown) => {
           if (!live()) return;
+          if (refused(e)) return;
           setError(e);
           setAnswered(asked);
         });

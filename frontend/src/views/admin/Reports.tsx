@@ -146,6 +146,16 @@ export function ReportsPanel() {
   const asked = `${states.join()}/${kinds.join()}/${assigned}/${address.key ?? ""}/${revision}/${reload}`;
   const [answered, setAnswered] = useState<string | null>(null);
   const scope = { org: identity.org, namespace: identity.namespace };
+  // A 403 for a read that carried the assignment filter may refuse the filter: the server
+  // resolves the caller's person only for it. The chip goes off with the server's words,
+  // and the read that starts, of the list or of the fold, answers without it. True when
+  // the failure was taken that way.
+  const refusedMine = (e: unknown): boolean => {
+    if (!(assigned && e instanceof ApiError && e.status === 403)) return false;
+    setNotice(errorLine(e, { read: true }));
+    setMine(false);
+    return true;
+  };
 
   // A link, Back and Forward change the address without remounting the panel.
   useEffect(() => {
@@ -201,14 +211,7 @@ export function ReportsPanel() {
         })
         .catch((e: unknown) => {
           if (!live()) return;
-          // The filter may be what was refused: the server resolves the caller's person only
-          // for it. The chip goes off with the server's words, and the read that starts
-          // answers for the queue without it.
-          if (assigned && e instanceof ApiError && e.status === 403) {
-            setNotice(errorLine(e, { read: true }));
-            setMine(false);
-            return;
-          }
+          if (refusedMine(e)) return;
           setError(e);
           setAnswered(asked);
         });
@@ -382,6 +385,7 @@ export function ReportsPanel() {
           filtered={!starting}
           again={folds}
           keys={!inspectedMemoryKey && (address.report === null || missing)}
+          refused={refusedMine}
           onOpen={openRevision}
           onClear={clear}
         />

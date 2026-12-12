@@ -801,7 +801,9 @@ last report. The tab asks for 200 revisions and says when more match. A row's it
 the list filtered to that revision, with the row's `target_kind`, `target_key` and
 `target_version_text` sent as `target_version`, under a chip that names the item and the
 revision and removes the filter. A row with no address shows its counts and opens
-nothing. The view is offered to every caller the list is, since the server folds a
+nothing. A fold refused with 403 while the assignment filter is on turns that filter
+off, as the list does, and any other failed read shows a failure with Retry in the rows'
+place. The view is offered to every caller the list is, since the server folds a
 caller's own reports, and it loads with the Reports tab, outside the dashboard's entry
 chunk. In front of a replica one release behind, the view says it is not available until
 the upgrade finishes and draws no row, and an opened revision's filter is dropped with

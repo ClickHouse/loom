@@ -471,6 +471,29 @@ describe("the Reports tab by revision", () => {
     expect(foldReports).toHaveBeenCalledTimes(reads + 1);
   });
 
+  // Fails when a refusal that "Assigned to me" caused stays on screen with the filter on,
+  // where Retry is refused again: the server resolves the caller's person only for that
+  // filter, and the fold read without it is still the caller's.
+  it("turns the assignment filter off when the server refuses the fold with it", async () => {
+    const words = "the token names no person";
+    vi.mocked(foldReports).mockImplementation(async (_id, opts) => {
+      if (opts.assignedToMe) throw refused(403, "AUTH_INSUFFICIENT", words);
+      return FOLD;
+    });
+    await openFold();
+    await folded();
+    await userEvent.click(button("Assigned to me"));
+    expect(await screen.findByText(new RegExp(words))).toHaveAttribute("role", "status");
+    expect(bodyRows(await folded())).toHaveLength(2);
+    expect(button("Assigned to me")).toHaveAttribute("aria-pressed", "false");
+    expect(lastFold()).toMatchObject({ assignedToMe: false });
+    expect(screen.queryByText("Couldn't load reports by revision")).toBeNull();
+    expect(view("By revision")).toHaveAttribute("aria-pressed", "true");
+    // As in the list: the person's next filter clears the line.
+    await userEvent.click(button("Missing"));
+    await waitFor(() => expect(screen.queryByText(new RegExp(words))).toBeNull());
+  });
+
   // Stress. Fails when a row is missing, a count differs from the one served, or the fold
   // is read more than once.
   it("renders two hundred folded rows", async () => {
