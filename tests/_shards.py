@@ -6,10 +6,11 @@ so a part imports and collects only its own files, and `deselect` drops what a f
 or node id named on the command line still brought in. A part holds whole files, so a
 module-scoped fixture is built once, in one part.
 
-Files are dealt heaviest first to the lightest part. A file's weight is the seconds
-`tests/shard_weights.json` records for it; a file it does not list weighs its test
-functions times the seconds a recorded test function takes on average (one second
-each when nothing is recorded). The weights only balance the parts: every process
+A file under a path pytest's `--ignore` names is left out of the split, as pytest leaves
+it out of the run. Files are dealt heaviest first to the lightest part. A file's weight
+is the seconds `tests/shard_weights.json` records for it; a file it does not list weighs
+its test functions times the seconds a recorded test function takes on average (one
+second each when nothing is recorded). The weights only balance the parts: every process
 given the same files and weights computes the same split, and each file lands in
 exactly one part. `python -m tests._shards <junit xml>...` merges a run's JUnit
 reports into the weights: the seconds of each file the reports name, the recorded
@@ -101,8 +102,8 @@ def test_files(paths: list[Path]) -> list[Path]:
 class Split:
     """The files of the requested part, worked out once per session (`requested`)."""
 
-    def __init__(self, k: int, n: int, args: list[Path]) -> None:
-        files = test_files(args)
+    def __init__(self, k: int, n: int, args: list[Path], ignored: tuple[Path, ...] = ()) -> None:
+        files = [f for f in test_files(args) if not any(f.is_relative_to(p) for p in ignored)]
         sources = {_name(f): f.read_text(encoding="utf-8", errors="replace") for f in files}
         recorded = json.loads(weights_file().read_text())
         part = assign(weigh(sources, recorded), n)
@@ -134,7 +135,8 @@ def requested(config: pytest.Config) -> Split | None:
         raise pytest.UsageError(str(e)) from e
     if _SPLIT not in config.stash:
         args = [Path(a.split("::", 1)[0]).resolve() for a in config.args]
-        config.stash[_SPLIT] = Split(k, n, args)
+        ignored = tuple(Path(p).resolve() for p in config.getoption("ignore") or [])
+        config.stash[_SPLIT] = Split(k, n, args, ignored)
     return config.stash[_SPLIT]
 
 

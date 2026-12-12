@@ -256,9 +256,9 @@ def test_the_harness_gives_pytest_no_store_or_settings_source() -> None:
     assert not [k for k in base if k.startswith(("LOOM_PG_", "LOOM_ROUTER_PG_"))]
 
 
-def test_auth_makes_the_lite_server_require_a_bearer(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The tenant-isolation job's chdb check runs the harness with --auth: the server then
-    # refuses a call without a bearer, and the test end-user issuer reaches it.
+def test_auth_sets_the_suites_auth_env_and_reaches_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The tenant-isolation job's chdb check runs the harness with --auth: every process the
+    # run starts gets LOOM_AUTH_REQUIRED=true and the test end-user issuer's variables.
     from tests.integration import _lite_server
 
     exported = {"LOOM_JWT_END_USER_ISSUERS_JSON": "{}", "LOOM_TEST_END_USER_KEY": "/k.pem"}

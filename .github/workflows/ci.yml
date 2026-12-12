@@ -952,7 +952,8 @@ jobs:
       LOOM_CODE_ORG: ci
       LOOM_CODE_NAMESPACE: code-ci
       LOOM_CODE_REPO: example/ci
-    # The anchored steps are the ones integration-oldest runs too.
+    # The anchored steps are the ones integration-oldest and tenant-isolation run too
+    # (tenant-isolation-lite the first three).
     steps:
       - &integration_checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1312,8 +1313,12 @@ jobs:
           echo "control plane never became healthy"
           tail -100 server.log
           exit 1
+      # The two tenant-isolation files run in the tenant-isolation job alone.
       - name: pytest (the cases marked oldest_clickhouse)
-        run: pytest tests/integration -q --durations=20 -m oldest_clickhouse
+        run: >-
+          pytest tests/integration -q --durations=20 -m oldest_clickhouse
+          --ignore=tests/integration/test_cross_principal_leakage.py
+          --ignore=tests/integration/test_read_scope_isolation.py
       - name: Upload server log on failure
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -1912,8 +1917,7 @@ jobs:
     name: tenant isolation (${{ matrix.mode }})
     needs: [validate-ref, clickhouse]
     runs-on: ubuntu-latest
-    # The two files take about 12 minutes on ClickHouse and 16 under the Postgres authority
-    # (tests/shard_weights*.json), before the setup.
+    # The two files take about a quarter of an hour in each mode, before the setup.
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -1953,25 +1957,11 @@ jobs:
       LOOM_CODE_NAMESPACE: code-ci
       LOOM_CODE_REPO: example/ci
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        id: python
-        with:
-          python-version: ${{ env.PYTHON_VERSION }}
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          version: ${{ env.UV_VERSION }}
-          enable-cache: false
-      - name: Install Loom from uv.lock (dev, code extras)
-        env:
-          PYTHON_PATH: ${{ steps.python.outputs.python-path }}
-        run: |
-          uv sync --locked --python "${PYTHON_PATH}" --extra dev --extra code
-          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
-      - name: Start ClickHouse (loom config + lemmagen dictionary)
-        run: bash dev/ci_start_clickhouse.sh
+      - *integration_checkout
+      - *integration_python
+      - *integration_uv
+      - *integration_install
+      - *integration_clickhouse
       # integration-postgres's storage settings: a synchronous standby, the cells router's
       # directory beside the cell's database, and the smallest pool and session caps boot
       # accepts, so a request path that holds both pooled connections while it waits for a
@@ -1992,8 +1982,7 @@ jobs:
             echo "LOOM_PG_DEDICATED_LONG_MAX_SESSIONS=1"
             echo "LOOM_PG_ACQUIRE_WAIT_MS=5000"
           } >> "$GITHUB_ENV"
-      - name: Apply migrations
-        run: python -m server.cli migrate
+      - *integration_migrate
       # The service in front of Loom that signs a token per end user: the server trusts its
       # fresh key (LOOM_JWT_END_USER_ISSUERS_JSON) and the tests sign with it.
       - name: Test end-user issuer
@@ -2036,50 +2025,29 @@ jobs:
             server.log
             extractor.log
 
-  # Whether the chdb-core release Loom Lite pins (lite/pyproject.toml) is on PyPI, where
-  # every install of Lite comes from: until it is, no install of Lite resolves and the chdb
-  # check is skipped.
-  lite-engine:
-    name: the chDB engine Lite pins
-    needs: validate-ref
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      published: ${{ steps.engine.outputs.published }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Is that chdb-core release on PyPI
-        id: engine
-        run: python3 scripts/gates/lite_engine.py --report
-
   # Tenant isolation on Loom Lite: the same two files against the Lite server on embedded
   # chDB, which starts its own extractor, with auth on (tests/integration/_lite_server.py).
   tenant-isolation-lite:
     name: tenant isolation (chdb)
-    needs: [validate-ref, lite-engine]
-    if: ${{ needs.lite-engine.outputs.published == 'true' }}
+    needs: validate-ref
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
-      # The deployment's default code namespace, as the server cells set it.
-      LOOM_CODE_ORG: ci
-      LOOM_CODE_NAMESPACE: code-ci
-      LOOM_CODE_REPO: example/ci
+      # Off until the chdb-core release Lite pins (lite/pyproject.toml) is on PyPI, where
+      # every install of Lite comes from. The pull request that turns the check on deletes
+      # this switch and the conditions on it, and is the check's first run.
+      CHDB_CHECK: "off"
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        id: python
-        with:
-          python-version: ${{ env.PYTHON_VERSION }}
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          version: ${{ env.UV_VERSION }}
-          enable-cache: false
+      - name: The chdb check is off
+        if: env.CHDB_CHECK != 'on'
+        run: >-
+          echo "::notice title=tenant isolation (chdb) is off::It runs nothing until the
+          chdb-core release Lite pins is on PyPI (CHDB_CHECK in ci.yml)."
+      - *integration_checkout
+      - *integration_python
+      - *integration_uv
       - name: Install Loom from uv.lock (dev, code extras) and the engine Lite pins
+        if: env.CHDB_CHECK == 'on'
         env:
           PYTHON_PATH: ${{ steps.python.outputs.python-path }}
         run: |
@@ -2088,8 +2056,10 @@ jobs:
           uv pip install --python "$PWD/.venv/bin/python" "$engine"
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
       - name: Test end-user issuer
+        if: env.CHDB_CHECK == 'on'
         run: python -m tests.end_user_issuer "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - name: pytest tenant isolation on Loom Lite
+        if: env.CHDB_CHECK == 'on'
         run: >-
           python -m tests.integration._lite_server --auth --keep -q
           tests/integration/test_cross_principal_leakage.py

@@ -10,13 +10,14 @@ census reads ci.yml and the two files and fails when:
   another storage authority;
 - a check's command names another file, narrows one (`-k`, `-m`, `--deselect`, `::`) or,
   on Lite, leaves out `--auth`;
-- another job or step runs either file, or the numbered integration parts do not leave
-  them out;
+- another job or step runs either file, by its path or through a directory it names
+  without `--ignore` for the file;
 - an isolation file composes a store write of its own (`.command(`, or `INSERT INTO`,
-  `ALTER TABLE`, `DELETE FROM` or `TRUNCATE` in its text): a new version of a row is
-  written through Loom's store, which writes it where the mode decides it (a revision
-  over the Postgres head under the Postgres authority), never derived from a
-  ClickHouse copy;
+  `ALTER TABLE`, `DELETE FROM` or `TRUNCATE` in its text), or inserts a row straight
+  into a table whose rows the Postgres authority holds (`_held_then` alone does, on a
+  server without that authority): a new version of a row is written through Loom's
+  store, which writes it where the mode decides it (a revision over the Postgres head
+  under the Postgres authority), never derived from a ClickHouse copy;
 - an isolation file excuses an op from a walk (`_UNBUILDABLE`), or runs an event loop
   of its own (`asyncio.run`) instead of `tests/integration/_in_process.py`, which
   closes the Postgres pool a store call opens.
@@ -41,6 +42,14 @@ SERVERS, LITE = "tenant-isolation", "tenant-isolation-lite"
 SERVER_MODES = {"clickhouse": None, "postgres-16": "16", "postgres-18": "18"}
 _HARNESS = "python -m tests.integration._lite_server"
 _NARROWED = re.compile(r"(^|\s)(-k|-m|--deselect)(\s|=|$)|::")
+# The directories that hold the two files: a pytest command naming one runs them.
+_PARENTS = {"tests", "tests/integration"}
+# The ClickHouse tables whose rows the Postgres authority holds: a row inserted there
+# directly is one the authority never held.
+_AUTHORITY_TABLES = {"loom.memory", "loom.memory_embeddings"}
+# The one helper that inserts such a row, after it read that the server has no Postgres
+# authority.
+_AUTHORITY_CHECKED = "_held_then"
 _WRITE = re.compile(r"\b(INSERT\s+INTO|ALTER\s+TABLE|DELETE\s+FROM|TRUNCATE)\b", re.IGNORECASE)
 
 
@@ -54,7 +63,8 @@ def _runs(job: dict[str, Any]) -> list[tuple[str, str]]:
 
 
 def _commands(job: dict[str, Any]) -> list[str]:
-    return [run for _, run in _runs(job) if "tests/integration/" in run]
+    """The job's test commands: pytest, or the Lite harness that runs it."""
+    return [run for _, run in _runs(job) if "pytest" in run or _HARNESS in run]
 
 
 def test_every_mode_is_a_check_with_auth_on() -> None:
@@ -84,31 +94,45 @@ def test_each_check_runs_both_files_whole_and_nothing_else() -> None:
         assert not _NARROWED.search(command), command
 
 
+def strays(run: str) -> list[str]:
+    """What a command outside the tenant-isolation jobs runs of the two files: a file it
+    names, or one under a directory it names without `--ignore` for it."""
+    words = run.split()
+    named = [w for w in words for path in FILES if path in w and w != f"--ignore={path}"]
+    if "pytest" in run and _PARENTS & {w.rstrip("/") for w in words}:
+        named += [path for path in FILES if f"--ignore={path}" not in words]
+    return named
+
+
 def test_no_other_job_runs_the_isolation_files() -> None:
-    for name, job in _jobs().items():
-        if name in (SERVERS, LITE):
-            continue
-        for step, run in _runs(job):
-            for word in run.split():
-                for path in FILES:
-                    if path in word:
-                        assert word == f"--ignore={path}", (name, step, word)
+    found = {
+        (name, step): strays(run)
+        for name, job in _jobs().items()
+        if name not in (SERVERS, LITE)
+        for step, run in _runs(job)
+    }
+    assert {where: paths for where, paths in found.items() if paths} == {}
 
 
-def test_the_numbered_parts_leave_the_files_out() -> None:
-    (run,) = [
-        run
-        for step, run in _runs(_jobs()["integration"])
-        if step == "pytest (this part of tests/integration)"
-    ]
-    for path in FILES:
-        assert f"--ignore={path}" in run.split(), path
+def test_a_stray_run_of_the_files_is_found() -> None:
+    ignored = " ".join(f"--ignore={path}" for path in FILES)
+    assert strays(f"pytest -q {FILES[0]}") == [FILES[0]]
+    assert strays("pytest tests/integration -q -m oldest_clickhouse") == list(FILES)
+    assert strays(f"pytest -q tests/integration/ {ignored}") == []
+    assert strays("ruff check tests") == []
 
 
 def violations(source: str) -> list[str]:
     """What an isolation file holds that this census refuses, by line."""
     found = []
-    for node in ast.walk(ast.parse(source)):
+    tree = ast.parse(source)
+    checked = {
+        id(call)
+        for fn in ast.walk(tree)
+        if isinstance(fn, ast.FunctionDef) and fn.name == _AUTHORITY_CHECKED
+        for call in ast.walk(fn)
+    }
+    for node in ast.walk(tree):
         if isinstance(node, ast.Name) and node.id == "_UNBUILDABLE":
             found.append(f"{node.lineno}: an excused op list")
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
@@ -118,6 +142,14 @@ def violations(source: str) -> list[str]:
             func, owner = node.func, node.func.value
             if func.attr == "command":
                 found.append(f"{node.lineno}: a store command")
+            table = node.args[0] if node.args else None
+            if (
+                func.attr == "insert"
+                and isinstance(table, ast.Constant)
+                and table.value in _AUTHORITY_TABLES
+                and id(node) not in checked
+            ):
+                found.append(f"{node.lineno}: an insert into {table.value}")
             if func.attr == "run" and isinstance(owner, ast.Name) and owner.id == "asyncio":
                 found.append(f"{node.lineno}: asyncio.run")
     return sorted(set(found))
@@ -134,11 +166,23 @@ _UNBUILDABLE = {"memory.apply": "nested"}
 ch.command("SELECT 1")
 SQL = "insert into loom.memory SELECT * FROM loom.memory FINAL"
 asyncio.run(main())
+ch_client.insert("loom.memory", rows, column_names=names)
+ch_client.insert("loom.memory_embeddings", rows, column_names=names)
 """
     assert violations(source) == [
         "2: an excused op list",
         "3: a store command",
         "4: a store write in its text",
         "5: asyncio.run",
+        "6: an insert into loom.memory",
+        "7: an insert into loom.memory_embeddings",
     ]
-    assert violations('ch.query("SELECT 1")\n_in_process.run(read)\n') == []
+    allowed = """
+ch.query("SELECT 1")
+_in_process.run(read)
+ch_client.insert("loom.read_receipts", rows, column_names=names)
+sys.path.insert(0, root)
+def _held_then(ch_client, row):
+    ch_client.insert("loom.memory", [list(row.values())], column_names=list(row))
+"""
+    assert violations(allowed) == []

@@ -113,6 +113,26 @@ def test_a_test_file_the_walk_missed_runs_in_part_one(tmp_path: Path) -> None:
     ]
 
 
+def test_an_ignored_file_takes_no_share_of_a_part(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a file pytest's `--ignore` leaves out still counts toward a part, which
+    then finishes early since it does not run the file."""
+    monkeypatch.delenv("LOOM_TEST_SHARD_WEIGHTS", raising=False)
+    names = ["test_a.py", "test_b.py"]
+    for name in names:
+        (tmp_path / name).write_text("def test_one(): ...\n")
+    heavy = tmp_path / "test_heavy.py"
+    heavy.write_text("def test_one(): ...\n" * 10)
+
+    def parts(ignored: tuple[Path, ...]) -> list[list[int]]:
+        splits = [_shards.Split(k, 2, [tmp_path], ignored) for k in (1, 2)]
+        return [[k for k, s in enumerate(splits, 1) if not s.ignores(tmp_path / n)] for n in names]
+
+    assert parts(()) == [[2], [2]]
+    assert parts((heavy,)) == [[1], [2]]
+
+
 def test_a_split_deals_by_the_weights_file_the_environment_names(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -31,6 +31,7 @@ Skips without LOOM_BASE_URL (tests/integration/conftest.py).
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 import typing
@@ -44,7 +45,7 @@ import pytest
 
 from server.identity.api.models import NamespaceSnapshotOutput
 from server.knowledge.api.models_suites import SuiteCaseDraft
-from server.memory.api.models_apply import ApplyTarget
+from server.memory.api.models_apply import ApplyTarget, MemoryApplyInput
 from server.memory.domain.copy_rules import CopyRuleConditions
 from server.settings import settings
 from tests.integration import _in_process
@@ -61,8 +62,7 @@ _OK = {200, 404}
 # text hash and type, a report's evidence references, a change list's earlier bound,
 # a schema check's declared columns, an amended period's two ends, a consolidation's
 # previewed clusters, a tune's selected drafts, a comparison's two versions, a plan's
-# repository, an apply's rows, a restore's snapshot, a rollback's point in time, a
-# procedure's graph).
+# repository).
 _SHAPED_HINTS: dict[str, dict[type, Any]] = {
     # A schema's fields, or a record's values by field name (memory.record.write).
     "fields": {list: [{"name": "canary"}], dict: {"canary": {"value": "canary"}}},
@@ -165,6 +165,14 @@ _SHAPED_HINTS: dict[str, dict[type, Any]] = {
     # memory.instructions_plan: a repository's tag, so the plan reads a repository and the
     # answer is the scope's.
     "repo": {str: "repo:0123456789"},
+}
+
+
+# Fields an op's model takes in another shape than the hints give: a value, or None to
+# leave the field unset.
+_MODEL_FIELDS: dict[type, dict[str, Any]] = {
+    # memory.apply is per agent, so it refuses `*`; its label is a structured change.
+    MemoryApplyInput: {"agent": "a", "label": None},
 }
 
 
@@ -471,14 +479,6 @@ def _payload(model: type, seed: _Seed, user_id: str) -> dict[str, Any] | None:
             # context.pack names only a wider scope: unset, it reads the deployment's
             # default scope
             continue
-        if name == "agent" and model.__name__ == "MemoryApplyInput":
-            out[name] = "a"  # memory.apply is per agent: it refuses `*`
-            continue
-        if name == "label" and model.__name__ == "MemoryApplyInput":
-            continue  # a structured change, unset here
-        if name == "repo" and model.__name__ == "InstructionsPlanInput":
-            out[name] = "repo:0123456789"  # a repository's tag: any other word is a 422
-            continue
         if name in hints:
             out[name] = hints[name]
         elif f.is_required() and name in _SHAPED_HINTS:
@@ -498,6 +498,11 @@ def _payload(model: type, seed: _Seed, user_id: str) -> dict[str, Any] | None:
                 out[name] = typing.get_args(ann)[0]
             else:
                 return None
+    for name, value in _MODEL_FIELDS.get(model, {}).items():
+        if value is None:
+            out.pop(name, None)
+        else:
+            out[name] = value
     return out
 
 
@@ -745,8 +750,17 @@ def _memory_rows(ch: Any, org: str, ns: str) -> list[dict[str, Any]]:
 def _v_rows(ch: Any, seed: _Seed) -> dict[str, tuple[Any, ...]]:
     """Each of V's live memory rows by id: value, lifecycle, lock and version. A row W
     deleted is missing."""
-    fields = ("memory_key", "session_id", "value", "status", "lock_mode", "lock_reason")
-    fields += ("lock_until", "locked_by", "version")
+    fields = (
+        "memory_key",
+        "session_id",
+        "value",
+        "status",
+        "lock_mode",
+        "lock_reason",
+        "lock_until",
+        "locked_by",
+        "version",
+    )
     return {
         str(r["memory_id"]): tuple(r[f] for f in fields)
         for r in _memory_rows(ch, seed.org, seed.ns)
@@ -1461,24 +1475,24 @@ def _revise(
     key: str,
     *,
     mirror: bool = False,
-    bump: int = 0,
     **changes: Any,
 ) -> None:
     """A newer version of the user's row under `key` with `changes`, written as Loom's
     copy writers write one (`insert_versions_over_heads`): under the Postgres authority a
     revision over its head, then published; on ClickHouse an insert under the head's
-    fences. `bump` orders two users' versions of one key. With `mirror`, the search
-    mirror's rows of that identity take the new status at the new version."""
+    fences. Each call draws its version from the clock as it runs, so of two calls the
+    later one writes the newer version. With `mirror`, the search mirror's rows of that
+    identity take the new status at the new version."""
     from server.core import pg
     from server.memory.store import embeddings
     from server.memory.store.lifecycle import insert_versions_over_heads
     from server.memory.store.reads import memory_rows_by_identity_keys
-    from server.memory.store.rows import build_memory_version_row, next_version, version_over
+    from server.memory.store.rows import build_memory_version_row, version_over
 
     async def write() -> None:
         ident = (org, ns, "a", user, session, key)
         head = (await memory_rows_by_identity_keys([ident], sequential=True))[ident]
-        version = version_over(head, next_version() + bump)
+        version = version_over(head)
         row = build_memory_version_row(head, version=version, **changes)
         await insert_versions_over_heads([row], [head])
         if pg.enabled():
@@ -1486,9 +1500,7 @@ def _revise(
         if mirror:
             rows = await embeddings.embedding_mirror_for_keys(org, ns, [key])
             mine = [r for r in rows if (r["user_id"], r["session_id"]) == (user, session)]
-            await embeddings.restamp_embedding_rows(
-                mine, status=str(changes["status"]), version=version
-            )
+            await embeddings.restamp_embedding_rows(mine, status=changes["status"], version=version)
 
     _in_process.run(write)
 
@@ -1497,14 +1509,13 @@ async def _published(org: str, ns: str, key: tuple[str, str, str, str]) -> None:
     """The key's revisions are in ClickHouse before the test reads it. A commit whose
     publication was left pending is the delivery worker's, which CI runs off: it is
     delivered here once its lease ends, as that worker delivers it."""
-    import asyncio
-
     from server.memory.app.pg_delivery import deliver_namespace
     from server.memory.store import pg_memory
     from tests.integration._publisher_wait import publisher_wait_s
 
     end = time.monotonic() + publisher_wait_s()
-    while seqs := await pg_memory.owed_seqs(org, ns, 2**63 - 1, pg_memory.MEMORY_ROW, key):
+    every = 2**63 - 1  # the largest Postgres bigint: every revision of the key
+    while seqs := await pg_memory.owed_seqs(org, ns, every, pg_memory.MEMORY_ROW, key):
         assert time.monotonic() < end, f"revisions {seqs} of {key} were never published"
         await deliver_namespace(org, ns, seqs)
         await asyncio.sleep(1)
@@ -1583,19 +1594,11 @@ def test_a_duplicate_never_resolves_to_a_canonical_outside_the_scope(
             assert secret not in r.text, f"{op} named {secret}: {r.text}"
 
 
-def _mark_superseded(org: str, ns: str, user: str, key: str, successor_id: str, bump: int) -> None:
+def _mark_superseded(org: str, ns: str, user: str, key: str, successor_id: str) -> None:
     """A newer version of the user's row under `key` (row and search mirror) as
-    `superseded` by `successor_id`; `bump` orders two users' versions of one key."""
+    `superseded` by `successor_id`."""
     _revise(
-        org,
-        ns,
-        user,
-        "sess-1",
-        key,
-        mirror=True,
-        bump=bump,
-        status="superseded",
-        superseded_by=successor_id,
+        org, ns, user, "sess-1", key, mirror=True, status="superseded", superseded_by=successor_id
     )
 
 
@@ -1621,10 +1624,11 @@ def test_a_superseded_hit_never_names_a_successor_outside_the_scope(
     put(U, "u-old", "Quillbeak stores the compass in the cellar")
     put(U, "both", "Quillbeak hides the map in the barn")
     put(V, "both", f"Quillbeak V copy {nonce}")
-    # U's row retired by V's; and under "both", V's retirement is the newer one.
-    _mark_superseded(seed.org, ns, U, "u-old", v_succ, 1)
-    _mark_superseded(seed.org, ns, U, "both", u_succ, 1)
-    _mark_superseded(seed.org, ns, V, "both", v_next, 10**12)
+    # U's row retired by V's; and under "both", V's retirement is the newer one, written
+    # last.
+    _mark_superseded(seed.org, ns, U, "u-old", v_succ)
+    _mark_superseded(seed.org, ns, U, "both", u_succ)
+    _mark_superseded(seed.org, ns, V, "both", v_next)
 
     search = {**base, "query": "Quillbeak compass map", "top_k": 10, "include_superseded": True}
     # Control: a namespace-wide read names V's successor on U's retired row.
