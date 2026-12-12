@@ -141,10 +141,14 @@ describe("RepairsPanel", () => {
       expect(toast).toHaveBeenCalledWith(`Re-embedded ${api.REEMBED_LIMIT} with m; run it again for the rest`, "ok"),
     );
     await userEvent.click(reembed);
-    await waitFor(() => expect(toast).toHaveBeenCalledWith("Re-embedded 3 with m; left out 1 that m does not take", "info"));
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith("Re-embedded 3 with m; left out 1 that m does not take", "info"),
+    );
     // Once every other memory has a vector, a run reads only the ones left out before.
     await userEvent.click(reembed);
-    await waitFor(() => expect(toast).toHaveBeenCalledWith("Re-embedded 0 with m; left out 1 that m does not take", "info"));
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith("Re-embedded 0 with m; left out 1 that m does not take", "info"),
+    );
     // The run after a full page goes on from its cursor; the one after the last page starts over.
     expect(vi.mocked(api.reembedMemories).mock.calls.map((c) => c[1])).toEqual([undefined, undefined, "c", undefined]);
   });
