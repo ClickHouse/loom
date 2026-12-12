@@ -20433,6 +20433,7 @@ class MemoryHealthOutput(TypedDict, total=False):
     staleness: NotRequired["MemoryHealthStaleness"]
     footprint: NotRequired["MemoryHealthFootprint"]
     conflicted: NotRequired[Optional[int]]
+    store_writes: NotRequired[Optional["MemoryHealthStoreWrites"]]
 
 
 class MemoryHealthTypeRow(TypedDict, total=False):
@@ -20488,6 +20489,16 @@ class MemoryHealthFootprint(TypedDict, total=False):
     value_chars: NotRequired[int]
     value_tokens_est: NotRequired[int]
     tokens_per_row_est: NotRequired[float]
+
+
+class MemoryHealthStoreWrites(TypedDict, total=False):
+    "Agent and harness writes by store over the sessions closed in the report's"
+
+    sessions: NotRequired[int]
+    loom: NotRequired[Optional[int]]
+    native: NotRequired[Optional[int]]
+    harness: NotRequired[Optional[int]]
+    native_share: NotRequired[Optional[float]]
 
 
 class MemoryHistoryInput(TypedDict, total=False):

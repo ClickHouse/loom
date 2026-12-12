@@ -324,6 +324,24 @@ class MemoryHealthFootprint(BaseModel):
     tokens_per_row_est: float = 0.0
 
 
+class MemoryHealthStoreWrites(BaseModel):
+    """Agent and harness writes by store over the sessions closed in the report's
+    window, from the coding plugins' per-session counts (`metadata.store_writes` of
+    their runs)."""
+
+    # Sessions closed in the window whose run carries counts.
+    sessions: int = 0
+    # Agent saves to Loom; null when no session measured them.
+    loom: int | None = None
+    # Agent saves to Claude Code auto memory or Codex memories; null when not measured.
+    native: int | None = None
+    # Native memory files the client wrote itself; null when not measured.
+    harness: int | None = None
+    # native / (loom + native) over the sessions that measured both, 0..1; null when
+    # that sum is 0.
+    native_share: float | None = None
+
+
 class MemoryHealthOutput(BaseModel):
     # Active, untombstoned rows in the namespace, across every agent and user.
     live: int
@@ -353,6 +371,10 @@ class MemoryHealthOutput(BaseModel):
     # read, cached per read scope for `LOOM_MEMORY_CONFLICTS_COUNT_TTL_S`. Null when the
     # count could not be read, or from a server that does not report it.
     conflicted: int | None = None
+    # Where the coding agents saved, over the sessions closed in the last
+    # `silent_after_days` days (from 00:00 UTC): null with no counted session, with
+    # `events_only`, or when the totals could not be read.
+    store_writes: MemoryHealthStoreWrites | None = None
 
 
 # ============================================================

@@ -49877,6 +49877,21 @@ pub struct MemoryHealthFootprint {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct MemoryHealthStoreWrites {
+    #[serde(default = "default_memory_health_store_writes_sessions")]
+    pub sessions: Integer,
+    #[serde(default = "default_memory_health_store_writes_loom")]
+    pub loom: Option<Integer>,
+    #[serde(default = "default_memory_health_store_writes_native")]
+    pub native: Option<Integer>,
+    #[serde(default = "default_memory_health_store_writes_harness")]
+    pub harness: Option<Integer>,
+    #[serde(default = "default_memory_health_store_writes_native_share")]
+    pub native_share: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct MemoryHealthOutput {
     pub live: Integer,
     pub recalled_ever: Integer,
@@ -49897,6 +49912,8 @@ pub struct MemoryHealthOutput {
     pub footprint: MemoryHealthFootprint,
     #[serde(default = "default_memory_health_output_conflicted")]
     pub conflicted: Option<Integer>,
+    #[serde(default = "default_memory_health_output_store_writes")]
+    pub store_writes: Option<MemoryHealthStoreWrites>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -89275,6 +89292,24 @@ fn default_memory_health_output_footprint() -> MemoryHealthFootprint {
         .expect("schema default")
 }
 fn default_memory_health_output_conflicted() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_health_store_writes_sessions() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_memory_health_store_writes_loom() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_health_store_writes_native() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_health_store_writes_harness() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_health_store_writes_native_share() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_health_output_store_writes() -> Option<MemoryHealthStoreWrites> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_history_row_version_text() -> String {

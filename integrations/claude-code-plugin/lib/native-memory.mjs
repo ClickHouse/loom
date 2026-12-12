@@ -18,9 +18,8 @@ import os from "node:os";
 import path from "node:path";
 
 import { durableStateDir, writeDurableJson } from "./attention.mjs";
-import { loomConfig, realPath } from "./loom-client.mjs";
+import { checkoutDir, loomConfig, realPath } from "./loom-client.mjs";
 import { mainRootOf } from "./main-root.mjs";
-import { checkoutDir } from "./session-start.mjs";
 import { readJsonFile, tmpStatePath } from "./tmp-state.mjs";
 
 export const NO_NATIVE = Object.freeze({ items: [], notices: [] });

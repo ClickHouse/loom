@@ -316,32 +316,32 @@ record: the run and its usage counters.
   ignores it and lists both planes; the hooks follow the mode either way.
   The Codex plugin's entry is fixed and lists what it always did.
 
-| Script                | Plane                                                                                                                       |
-| --------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| loom-blast-radius     | code                                                                                                                        |
-| loom-capture          | memory (observations, crystallize, recalled keys); code (`code.outcome`)                                                    |
-| loom-code-shunt       | code; its `gh` issue-search redirect asks the tracker and runs with memory too                                              |
-| loom-conversation     | memory                                                                                                                      |
-| loom-file-context     | memory; where code runs, a read or an edit renews a lapsed repository entry                                                 |
-| loom-flush            | memory: every job it delivers is a memory script's                                                                          |
-| loom-mentor-hint      | memory and code together: a hint names the plane a session is not using                                                     |
-| loom-namespace-health | memory                                                                                                                      |
-| loom-prompt-pack      | code                                                                                                                        |
-| loom-prompt-recall    | memory; where code runs, a prompt naming a definition is left to the code index                                             |
-| loom-prompt-rows      | memory                                                                                                                      |
-| loom-record           | ledger (the run's begin); memory (a late run's cost, shell command runs); each script it starts checks its own plane        |
-| loom-run              | ledger                                                                                                                      |
-| loom-session-brief    | memory                                                                                                                      |
-| loom-session-memory   | memory                                                                                                                      |
-| loom-session-start    | memory (pack, tag, task, brief, collections, recording and attention lines, command conventions state); code (scope, map)   |
-| loom-session-switch   | ledger: applies a switch to the session record and sends nothing                                                            |
-| loom-test-gate        | code                                                                                                                        |
-| loom-test-limit       | memory: reads the test cost row the session's prompt kept and sends nothing                                                 |
-| loom-test-report      | ledger: reads the session's own test report in every mode and sends nothing; memory: notes what a run of one test file cost |
-| loom-tool-hold        | ledger: reads the session record and sends nothing                                                                          |
-| loom-usage            | ledger                                                                                                                      |
-| loom-validate-gate    | memory                                                                                                                      |
-| loom-working-memory   | memory                                                                                                                      |
+| Script                | Plane                                                                                                                                            |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| loom-blast-radius     | code                                                                                                                                             |
+| loom-capture          | memory (observations, crystallize, recalled keys); code (`code.outcome`); ledger (store writes, under Codex)                                     |
+| loom-code-shunt       | code; its `gh` issue-search redirect asks the tracker and runs with memory too                                                                   |
+| loom-conversation     | memory                                                                                                                                           |
+| loom-file-context     | memory; where code runs, a read or an edit renews a lapsed repository entry                                                                      |
+| loom-flush            | memory: every job it delivers is a memory script's                                                                                               |
+| loom-mentor-hint      | memory and code together: a hint names the plane a session is not using                                                                          |
+| loom-namespace-health | memory                                                                                                                                           |
+| loom-prompt-pack      | code                                                                                                                                             |
+| loom-prompt-recall    | memory; where code runs, a prompt naming a definition is left to the code index                                                                  |
+| loom-prompt-rows      | memory                                                                                                                                           |
+| loom-record           | ledger (the run's begin, store writes); memory (a late run's cost, shell command runs); each script it starts checks its own plane               |
+| loom-run              | ledger                                                                                                                                           |
+| loom-session-brief    | memory                                                                                                                                           |
+| loom-session-memory   | memory                                                                                                                                           |
+| loom-session-start    | memory (pack, tag, task, brief, collections, recording and attention lines, command conventions state); code (scope, map); ledger (store writes) |
+| loom-session-switch   | ledger: applies a switch to the session record and sends nothing                                                                                 |
+| loom-test-gate        | code                                                                                                                                             |
+| loom-test-limit       | memory: reads the test cost row the session's prompt kept and sends nothing                                                                      |
+| loom-test-report      | ledger: reads the session's own test report in every mode and sends nothing; memory: notes what a run of one test file cost                      |
+| loom-tool-hold        | ledger: reads the session record and sends nothing                                                                                               |
+| loom-usage            | ledger                                                                                                                                           |
+| loom-validate-gate    | memory                                                                                                                                           |
+| loom-working-memory   | memory                                                                                                                                           |
 
 ## What a prompt gets
 
@@ -1558,6 +1558,23 @@ they had already run; none had the flag on its first <program> run.` The
   by a host the script bounds each request at 1.5 s, inside the budget a host
   gives the event; in loom-record's detached process nothing waits for it,
   and a request has the hooks' bound.
+- **loom-run, store writes.** run.complete's metadata carries `store_writes`:
+  `{client, loom, native, harness}`, how many times the agent saved to Loom
+  (a Loom memory write tool, or `loom_op` naming one), how many native memory
+  files it edited (MEMORY.md, the folder's index, aside), and how many native
+  files the client wrote itself (new or changed since the session started,
+  with no edit of the agent's). A count that cannot be known is null: all
+  three without the session's log, `native` and `harness` without a native
+  folder, `harness` when the folder holds more than the scan reads, and
+  Codex's `loom` until its hooks saw a Loom tool. `lib/store-writes.mjs`
+  keeps two tmp state files per session: the native folder's file list at
+  the session's first start (`loom-native-snap-<hash>.json`, which a resume
+  keeps) and a log with one line per counted call
+  (`loom-store-writes-<hash>.log`), appended after a tool call by
+  loom-record under Claude Code and by loom-capture under Codex. A failed
+  call and a call made while the session is off are not counted, and a
+  session that ever went off the record sends no counts. Counting reads file
+  times and sizes and sends nothing; `LOOM_RUN_LEDGER=off` turns it off.
 - **loom-validate-gate.** Collects the memory keys this session wrote
   (assistant tool_use blocks naming memory.set / update / update_by_id /
   apply), asks namespace.validate for a report scoped to exactly those keys,

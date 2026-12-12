@@ -3552,6 +3552,11 @@ fn memory_health() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.health:conflicted"
     );
+    assert_eq!(
+        encoded["store_writes"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.health:store_writes"
+    );
 }
 #[test]
 fn memory_reindex() {

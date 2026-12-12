@@ -28,9 +28,23 @@ export interface MemoryHealth {
     /** Whether out-of-date checks run for each repository the memories name. */
     event_coverage?: EventCoverage[];
   };
+  /** Where the coding agents saved, over the sessions closed in the window; null with
+   *  no counted session, and absent from a server that does not count them. */
+  store_writes?: MemoryHealthStoreWrites | null;
   /** What the answer left out, such as `memory.health: events_unread (…)` when the
    *  out-of-date memories could not be read. */
   degraded?: string[];
+}
+
+/** Mirrors `server/memory/api/models_admin.py::MemoryHealthStoreWrites`: a count is
+ *  null when no session measured it. */
+export interface MemoryHealthStoreWrites {
+  sessions: number;
+  loom: number | null;
+  native: number | null;
+  harness: number | null;
+  /** native / (loom + native) over the sessions that measured both, 0..1. */
+  native_share: number | null;
 }
 
 /** Mirrors `server/memory/api/models_admin.py::EventStaleSample`. */

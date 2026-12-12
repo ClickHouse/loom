@@ -24,14 +24,17 @@
 // to this script.
 
 import fs from "node:fs";
+import path from "node:path";
 
 import {
   CODE_TRACED_TOOL_RE,
   MEMORY_SERVED_TOOL_RE,
   codeStashPath,
   followsCodeAnswer,
+  isErrorEvent,
   shouldObserve,
 } from "../lib/after-tool.mjs";
+import { hookClient } from "../lib/hook-client.mjs";
 import {
   envNumber,
   extractFiles,
@@ -49,8 +52,9 @@ import {
   truncate,
 } from "../lib/loom-client.mjs";
 import { commandText, normalizeToolName } from "../lib/shell-command.mjs";
-import { appendRecalledStash, sessionRunId, servedMemoryKeys } from "../lib/run-hook.mjs";
+import { appendRecalledStash, runLedgerEnabled, sessionRunId, servedMemoryKeys } from "../lib/run-hook.mjs";
 import { offView } from "../lib/session-switches.mjs";
+import { noteStoreWrite } from "../lib/store-writes.mjs";
 import { readJsonFile, readPrivateFile, removeFile, sessionStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
 
 const OBSERVE_OP = "observe.record";
@@ -93,14 +97,6 @@ export function decideDedupe(state, key, now, windowS = DEDUPE_WINDOW_S) {
   const keys = Object.keys(s);
   if (keys.length > 200) for (const k of keys.sort((a, b) => s[a] - s[b]).slice(0, keys.length - 200)) delete s[k];
   return { suppress: false, state: s };
-}
-
-function isErrorEvent(event, payload) {
-  if (event === "PostToolUseFailure") return true;
-  // Claude Code may report failures on PostToolUse via a status flag.
-  const r = payload.tool_response || {};
-  if (r && typeof r === "object" && (r.is_error || r.isError || r.error)) return true;
-  return false;
 }
 
 /** `value` as text with secrets redacted, then truncated. Each string is
@@ -416,10 +412,21 @@ async function main() {
   const payload = await readStdinJson();
   const resolvedEvent = event || payload.hook_event_name || "PostToolUse";
   if (resolvedEvent === "SessionEnd") removeFile(codeStashPath(payload.session_id));
-  // Off the record: no observation, no crystallize, no stash.
+  // Off the record: no observation, no crystallize, no stash, no count.
   if (offView(payload).off) {
     scheduleExit(0);
     return;
+  }
+  // Which store a call saved to, for the run's close. Codex starts this script
+  // itself after a tool call; under Claude Code loom-record counts the call.
+  if (
+    resolvedEvent === "PostToolUse" &&
+    hookClient() === "codex" &&
+    path.basename(process.argv[1] || "") === "loom-capture.mjs" &&
+    planeEnabled("ledger") &&
+    runLedgerEnabled()
+  ) {
+    noteStoreWrite(payload);
   }
 
   const token = resolveToken();

@@ -56,6 +56,22 @@ and `closed_by` (on a close the server makes itself; every close drops the store
 and on a session's own run `implicit`, `transport` and `subject`, so a client's value
 under one of those names can be replaced.
 
+A coding-agent plugin's close sends `store_writes`, which store the session saved to:
+`client` (`claude-code` or `codex`), `loom` (the agent's saves to Loom), `native` (its
+edits to Claude Code auto memory or Codex memories) and `harness` (the native files the
+client wrote itself), each count an integer from 0 to 10,000 or `null` where the plugin
+could not know it ([what Loom counts](../guides/use-loom-with-native-memory.md#what-loom-counts)).
+The close keeps that shape, stores an out-of-shape count as `null`, drops counts of
+another client, and sets `owner` to the caller's person tag over any the client sent. A
+`run.begin` that sends the key stores none, and a close that sends none keeps the stored
+counts. `run.get` and `run.list` return them to their owner and to the namespace's
+admins; for anyone else, and for counts with no owner, the key is dropped from the
+answer. The Runs page adds the native saves to a run's **Wrote** count
+(`3 · auto memory 1`) and lists the counts under **Where this run saved** in its replay.
+`memory.health`'s `store_writes` sums them over the namespace's runs closed in its
+window, with the share of agent saves that went to native memory over the sessions that
+counted both.
+
 Metadata is kept to 8,000 characters in two steps. The last `recalled_keys` are dropped
 first. If the text is still over, a marker (`_truncated`, `_bytes`) replaces it, which
 keeps `implicit` and `subject`, `retain` when it holds a mode, `session_run` when it

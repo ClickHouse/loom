@@ -43,6 +43,7 @@ import { MenuChoice, MenuChoiceGroup } from "../components/MenuChoice";
 import { MenuTrigger } from "../components/ui/Menu";
 import { RowSkeleton, TableSkeleton } from "../components/Skeleton";
 import { ScopeBadge } from "../components/ScopeBadge";
+import { StoreWritesSection, WroteCell } from "../components/StoreWrites";
 import { displayAgent, listTime, relativeTime, truncate } from "../lib/format";
 import { parseChTime } from "../lib/chTime";
 import { fmtDuration } from "../lib/duration";
@@ -391,7 +392,7 @@ function runHeaders(order: RunOrder, sortable: boolean): TableColumnConfigProps[
     { label: "Status", width: "140px" },
     { label: "Agent", width: "160px" },
     column("Relied on", "relied_on", "104px", true),
-    { label: <span className={NUMERIC}>Wrote</span>, width: "80px" },
+    { label: <span className={NUMERIC}>Wrote</span>, width: "140px" },
     column("Took", "duration", "96px", true),
     column("Started", "started", "120px", false),
   ];
@@ -458,7 +459,7 @@ function runRow(r: RunRow, onOpen: (r: RunRow) => void): TableRowType {
       { label: <StatusBadge status={r.status} inferred={inferred} idleClosed={closedOnIdle(r.metadata)} /> },
       { label: displayAgent(r.agent) },
       { label: <span className={NUMERIC}>{(r.memories_used ?? []).length}</span> },
-      { label: <span className={NUMERIC}>{(r.memories_written ?? []).length}</span> },
+      { label: <WroteCell run={r} className={NUMERIC} /> },
       { label: <span className={NUMERIC}>{fmtDuration(r.duration_ms)}</span> },
       { label: <ListTime time={r.started_at} quiet className="text-text-muted" /> },
     ],
@@ -1341,6 +1342,7 @@ export function Runs() {
           <Section title="Memories this run wrote">
             <KeyChipButtons keys={detail?.memories_written || open?.memories_written || []} empty={EMPTY_WHY.written} />
           </Section>
+          {replayed && <StoreWritesSection run={replayed} />}
           <Section title="Recalled, observed, cost">
             {detailLoading && <Loading layout="inline" label="Loading the run's figures" />}
             {!detailLoading &&

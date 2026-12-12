@@ -4535,6 +4535,20 @@ full stop covers it.
      checks N's side, and the mixed-version gate does not check this rule
      ([scoped memories](memory-architecture.md#scoped-memories)).
 
+233. **Store-write counts ride the run metadata** (no migration): a coding plugin's close
+     sends `metadata.store_writes`. N keeps it in its shape with the caller as `owner`,
+     drops one a `run.begin` sends, and shows it on `run.get` and `run.list` to its owner
+     and the namespace's admins only. An N-1 replica stores the client's object as sent,
+     with no owner or one the client wrote, and returns it to every reader of the run, so
+     while both builds serve, a member who is no admin sees another person's counts on an
+     N-1 answer. N reads an object with no owner as no one's, which only admins see; an
+     owner a client forged through N-1 stays on that row until the session closes again
+     through N. N-1's `memory.health` has no `store_writes` and the dashboard shows "no
+     data"; an N-1 dashboard draws no breakdown and no native count. A rollback changes
+     no data. `tests/unit/test_run_privacy.py` and
+     `tests/integration/test_run_ledger.py::test_store_writes_visible_to_owner_and_admin_only`
+     check N's side, and the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

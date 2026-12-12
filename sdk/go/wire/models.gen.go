@@ -10328,23 +10328,24 @@ type MemoryHealthInput struct {
 
 // MemoryHealthOutput is the response from memory.health.
 type MemoryHealthOutput struct {
-	IgnoredArgs     *[]string              `json:"ignored_args,omitempty"`
-	DidYouMean      *map[string]string     `json:"did_you_mean,omitempty"`
-	Mirrored        *bool                  `json:"mirrored,omitempty"`
-	Degraded        *[]string              `json:"degraded,omitempty"`
-	Live            int64                  `json:"live"`
-	RecalledEver    int64                  `json:"recalled_ever"`
-	UsedEver        int64                  `json:"used_ever"`
-	HarmedEver      *int64                 `json:"harmed_ever,omitempty"`
-	Silent          int64                  `json:"silent"`
-	SilentOlder     int64                  `json:"silent_older"`
-	SilentShare     float64                `json:"silent_share"`
-	SilentAfterDays int64                  `json:"silent_after_days"`
-	ByType          *[]MemoryHealthTypeRow `json:"by_type,omitempty"`
-	TopRecalled     *[]MemoryHealthTopRow  `json:"top_recalled,omitempty"`
-	Staleness       *MemoryHealthStaleness `json:"staleness,omitempty"`
-	Footprint       *MemoryHealthFootprint `json:"footprint,omitempty"`
-	Conflicted      Optional[int64]        `json:"conflicted,omitempty"`
+	IgnoredArgs     *[]string                         `json:"ignored_args,omitempty"`
+	DidYouMean      *map[string]string                `json:"did_you_mean,omitempty"`
+	Mirrored        *bool                             `json:"mirrored,omitempty"`
+	Degraded        *[]string                         `json:"degraded,omitempty"`
+	Live            int64                             `json:"live"`
+	RecalledEver    int64                             `json:"recalled_ever"`
+	UsedEver        int64                             `json:"used_ever"`
+	HarmedEver      *int64                            `json:"harmed_ever,omitempty"`
+	Silent          int64                             `json:"silent"`
+	SilentOlder     int64                             `json:"silent_older"`
+	SilentShare     float64                           `json:"silent_share"`
+	SilentAfterDays int64                             `json:"silent_after_days"`
+	ByType          *[]MemoryHealthTypeRow            `json:"by_type,omitempty"`
+	TopRecalled     *[]MemoryHealthTopRow             `json:"top_recalled,omitempty"`
+	Staleness       *MemoryHealthStaleness            `json:"staleness,omitempty"`
+	Footprint       *MemoryHealthFootprint            `json:"footprint,omitempty"`
+	Conflicted      Optional[int64]                   `json:"conflicted,omitempty"`
+	StoreWrites     Optional[MemoryHealthStoreWrites] `json:"store_writes,omitempty"`
 }
 
 // MemoryHealthStaleness is a model used by Loom operations.
@@ -10361,6 +10362,15 @@ type MemoryHealthStaleness struct {
 	EventFlaggedLowerBound *bool               `json:"event_flagged_lower_bound,omitempty"`
 	EventFlaggedRows       *[]EventStaleSample `json:"event_flagged_rows,omitempty"`
 	EventCoverage          *[]EventCoverage    `json:"event_coverage,omitempty"`
+}
+
+// MemoryHealthStoreWrites is a model used by Loom operations.
+type MemoryHealthStoreWrites struct {
+	Sessions    *int64            `json:"sessions,omitempty"`
+	Loom        Optional[int64]   `json:"loom,omitempty"`
+	Native      Optional[int64]   `json:"native,omitempty"`
+	Harness     Optional[int64]   `json:"harness,omitempty"`
+	NativeShare Optional[float64] `json:"native_share,omitempty"`
 }
 
 // MemoryHealthTopRow is a model used by Loom operations.

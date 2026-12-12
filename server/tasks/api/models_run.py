@@ -194,8 +194,9 @@ class RunCompleteInput(BaseModel):
     # Wall-clock override; 0 = computed from started_at.
     duration_ms: int = Field(default=0, ge=0)
     # Key/values merged into the run's stored metadata; keys given here win, except
-    # `session_run`, which only the server writes (one sent is dropped), and `retain`,
-    # which the close sets to the retain mode it applied.
+    # `session_run`, which only the server writes (one sent is dropped), `retain`,
+    # which the close sets to the retain mode it applied, and `store_writes`, which
+    # the close keeps in its shape with the caller as owner (`run_privacy`).
     metadata: dict[str, Any] = Field(default_factory=dict)
     # Optional process learning, written as a `reflection` memory (see
     # RunReflection). Omit when nothing reusable was learned.

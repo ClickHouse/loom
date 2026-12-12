@@ -36,6 +36,7 @@
 
 import { hookClient } from "../lib/hook-client.mjs";
 import {
+  checkoutDir,
   claudeEntryInUse,
   envNumber,
   envSwitch,
@@ -79,12 +80,12 @@ import { claudeEndpoint } from "../lib/mcp-endpoint.mjs";
 import { ensureCredential, renderFirstSessionNotice } from "../lib/first-session.mjs";
 import { duplicateNotice } from "../lib/mcp-duplicate.mjs";
 import { localFirstOn } from "../lib/code-shunt.mjs";
-import { sessionRunId } from "../lib/run-hook.mjs";
+import { runLedgerEnabled, sessionRunId } from "../lib/run-hook.mjs";
+import { startStoreWrites } from "../lib/store-writes.mjs";
 import { serverVersionLine } from "../lib/server-version.mjs";
 import {
   bookmarkBranch,
   buildingLine,
-  checkoutDir,
   codeArbitration,
   codeScopeLine,
   headerMay,
@@ -201,6 +202,9 @@ async function main() {
     scheduleExit(0);
     return;
   }
+  // The native memory folder as the session found it, and the log of which
+  // store each tool call saved to, for the run's close (lib/store-writes.mjs).
+  if (planeEnabled("ledger") && runLedgerEnabled()) startStoreWrites(payload);
   // Default ON; opt out with LOOM_INJECT_CONTEXT=false (see header).
   if (!envSwitch("LOOM_INJECT_CONTEXT", true)) {
     scheduleExit(0);
