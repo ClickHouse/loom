@@ -836,6 +836,19 @@ def _run_file(
     mutations.finish()
 
 
+def _stopped_on(f: Path, apply: Callable[[], None]) -> bool:
+    """Run `apply`, a step of `f`; True when it failed, after reporting the failure and
+    keeping `f` as the file this run stopped on."""
+    global FAILED_MIGRATION
+    try:
+        apply()
+    except Exception as e:  # noqa: BLE001 — report any migration failure and stop
+        FAILED_MIGRATION = f.name
+        print(f"  ✗ {f.name}: {type(e).__name__}: {e}", file=sys.stderr)
+        return True
+    return False
+
+
 def _apply_pending(
     ch: Client,
     to_apply: list[Path],
@@ -848,7 +861,6 @@ def _apply_pending(
     """Apply `to_apply` in order, recording each; 1 on the first failure. A
     file in `baselined` or `renamed` (its text already ran under an older
     name) is recorded without running."""
-    global FAILED_MIGRATION
     from server.core.schema.vector_codec_ddl import creates_coded_table
 
     # Probe NLP support once: it decides whether the NLP experimental flag is
@@ -866,44 +878,47 @@ def _apply_pending(
         print(f"  · {layout}")
     if dims:
         print(f"  · aggregating tables are created with {DIMENSIONS_SETTING} = 1")
+
+    def record(f: Path) -> None:
+        _record(ch, f.name, _checksum(f.read_text()))
+
+    def apply(f: Path) -> None:
+        if precheck := PRECHECKS.get(_unnumbered(f.name)):
+            precheck(ch)
+        if dry:
+            _apply_file(
+                ch, f, dry=True, nlp_ok=nlp_ok, coded=coded, codec_dim=codec_dim, codec=codec
+            )
+            return
+        _run_file(
+            ch,
+            f,
+            nlp_ok=nlp_ok,
+            coded=coded,
+            sync=sync,
+            dims=dims,
+            codec_dim=codec_dim,
+            codec=codec,
+        )
+        record(f)
+        print(f"  ✓ {f.name}")
+
     for f in to_apply:
         if f.name in baselined:
             print(f"  ≡ {f.name}: baseline of a schema this database already has — recorded")
-            if not dry:
-                _record(ch, f.name, _checksum(f.read_text()))
+            if not dry and _stopped_on(f, functools.partial(record, f)):
+                return 1
             continue
         if f.name in renamed:
             print(f"  ≡ {f.name}: already ran under an older name (same SHA-256) — recorded")
-            if not dry:
-                _record(ch, f.name, _checksum(f.read_text()))
+            if not dry and _stopped_on(f, functools.partial(record, f)):
+                return 1
             continue
         if dry:
             print(f"  → {f.name}  sha256 {_checksum(f.read_text())[:12]}…  pending")
         else:
             print(f"  → {f.name}")
-        try:
-            if precheck := PRECHECKS.get(_unnumbered(f.name)):
-                precheck(ch)
-            if dry:
-                _apply_file(
-                    ch, f, dry=True, nlp_ok=nlp_ok, coded=coded, codec_dim=codec_dim, codec=codec
-                )
-            else:
-                _run_file(
-                    ch,
-                    f,
-                    nlp_ok=nlp_ok,
-                    coded=coded,
-                    sync=sync,
-                    dims=dims,
-                    codec_dim=codec_dim,
-                    codec=codec,
-                )
-                _record(ch, f.name, _checksum(f.read_text()))
-                print(f"  ✓ {f.name}")
-        except Exception as e:  # noqa: BLE001 — report any migration failure and stop
-            FAILED_MIGRATION = f.name
-            print(f"  ✗ {f.name}: {type(e).__name__}: {e}", file=sys.stderr)
+        if _stopped_on(f, functools.partial(apply, f)):
             return 1
         if lease is not None:
             lease.renew_if_due()
@@ -923,7 +938,8 @@ def _apply_under_lease(ch: Client, files: list[Path], to_apply: list[Path]) -> i
             # NOT EXISTS depends on nothing: run it first, unrecorded; it is
             # applied again in order below (a no-op) and recorded then.
             print(f"  · {f.name} is pending: creating the migrator's tables first")
-            _apply_file(ch, f, dry=False)
+            if _stopped_on(f, functools.partial(_apply_file, ch, f, dry=False)):
+                return 1
     lease = _acquire_lease(ch)
     if lease.outcome == "timeout":
         print(

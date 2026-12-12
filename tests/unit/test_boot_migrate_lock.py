@@ -95,11 +95,30 @@ def test_pending_names_reads_the_ledger_and_fails_open(tmp_path, monkeypatch) ->
     assert mig.pending_names(tmp_path) == []
 
 
-@pytest.mark.asyncio
-async def test_the_boot_refusal_names_the_migration_that_failed(monkeypatch, tmp_path) -> None:
-    """The runner's own line about the failed file can scroll out of a log tail; the
-    refusal the server raises names it too. A later run that fails before any file
-    names none: the name is the failure of this run only."""
+class _Held:
+    """The deployment's migration lock, held."""
+
+    outcome, held, waited_s = "held", True, 0.0
+
+    def renew_if_due(self) -> None: ...
+
+    def release(self) -> None: ...
+
+
+class _TimedOut(_Held):
+    outcome, held = "timeout", False
+
+
+@pytest.fixture
+def booting(monkeypatch, tmp_path):
+    """The server's lifespan run into the runner's own control flow (`migrate.main`,
+    `_apply_under_lease`, `_apply_pending`) on the files under `tmp_path`, against an
+    empty ledger. The statements, the ledger reads and writes, the lock, the server
+    probes, the provider fence, and the lifespan's checks that need a deployment's
+    settings or a server are stubbed; the TLS and retirement-topology checks run as they
+    are. A file in `fail` fails its first statement. `refusal()` boots once and answers
+    the error that stopped it; `ran` lists the files whose statements ran, `leases` each
+    lock taken."""
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
@@ -110,35 +129,29 @@ async def test_the_boot_refusal_names_the_migration_that_failed(monkeypatch, tmp
     from server.observability import instance
     from server.settings import settings
 
-    for name in ("031_a.sql", "032_table_settings.sql", "033_c.sql"):
-        (tmp_path / name).write_text("ALTER TABLE loom.x ADD COLUMN IF NOT EXISTS a UInt8;\n")
-    ran: list[str] = []
+    state = SimpleNamespace(dir=tmp_path, fail=set(), ran=[], leases=[], lease=_Held())
 
-    def run_file(ch, f, **kw) -> None:
-        if f.name == "032_table_settings.sql":
+    def statements(ch, f, **kw) -> None:
+        if f.name in state.fail:
             raise RuntimeError("Code: 36. BAD_ARGUMENTS")
-        ran.append(f.name)
+        state.ran.append(f.name)
 
-    class Held:
-        outcome, held, waited_s, holder = "held", True, 0.0, "me"
+    def acquire(ch) -> _Held:
+        state.leases.append(state.lease)
+        return state.lease
 
-        def renew_if_due(self) -> None: ...
-
-        def release(self) -> None: ...
-
-    class TimedOut(Held):
-        outcome, held = "timeout", False
-
-    lease: list[Held] = [Held()]
     monkeypatch.setattr(mig, "MIGRATIONS_DIR", tmp_path)
     monkeypatch.setattr(mig, "client", lambda: object())
     monkeypatch.setattr(mig, "applied_migrations", lambda ch: {})
-    monkeypatch.setattr(mig, "_acquire_lease", lambda ch: lease[0])
+    monkeypatch.setattr(mig, "_acquire_lease", acquire)
     monkeypatch.setattr(mig, "_nlp_available", lambda ch: True)
     monkeypatch.setattr(mig, "_codec_settings", lambda ch: mig.NO_CODEC)
     monkeypatch.setattr(mig, "_sync_settings_accepted", lambda ch: frozenset())
     monkeypatch.setattr(mig, "_dimensions_setting_known", lambda ch: False)
-    monkeypatch.setattr(mig, "_run_file", run_file)
+    # The apply loop runs a file through `_run_file`; the pre-run of the ledger's own
+    # file calls `_apply_file` directly.
+    monkeypatch.setattr(mig, "_run_file", statements)
+    monkeypatch.setattr(mig, "_apply_file", statements)
     monkeypatch.setattr(mig, "_record", lambda ch, name, cs: None)
 
     async def unfenced(ch, migrate, *, enabled, pending):
@@ -156,17 +169,47 @@ async def test_the_boot_refusal_names_the_migration_that_failed(monkeypatch, tmp
     monkeypatch.setattr(boot, "run_fenced_boot_migrations", unfenced)
     monkeypatch.setattr(settings, "boot_migrate", True)
 
-    with pytest.raises(RuntimeError) as failed:
-        async with main.lifespan(main.app):
-            pytest.fail("a failed migration must stop the boot")
-    assert ran == ["031_a.sql"]
-    assert "schema migrations failed on boot at 032_table_settings.sql (exit code 1)" in str(
-        failed.value
-    )
+    async def refusal() -> str:
+        with pytest.raises(RuntimeError) as failed:
+            async with main.lifespan(main.app):
+                pytest.fail("a failed migration must stop the boot")
+        return str(failed.value)
 
-    lease[0] = TimedOut()
-    with pytest.raises(RuntimeError) as failed:
-        async with main.lifespan(main.app):
-            pytest.fail("a lease that times out must stop the boot")
-    assert "schema migrations failed on boot (exit code 1)" in str(failed.value)
-    assert ".sql" not in str(failed.value)
+    state.refusal = refusal
+    return state
+
+
+def _write(d, *names: str) -> None:
+    for name in names:
+        (d / name).write_text("ALTER TABLE loom.x ADD COLUMN IF NOT EXISTS a UInt8;\n")
+
+
+@pytest.mark.asyncio
+async def test_the_boot_refusal_names_the_migration_that_failed(booting) -> None:
+    """The runner's own line about the failed file can scroll out of a log tail; the
+    refusal the server raises names it too. A later run that fails before any file
+    names none: the name is the failure of this run only."""
+    _write(booting.dir, "031_a.sql", "032_table_settings.sql", "033_c.sql")
+    booting.fail.add("032_table_settings.sql")
+
+    refusal = await booting.refusal()
+    assert booting.ran == ["031_a.sql"]
+    assert "schema migrations failed on boot at 032_table_settings.sql (exit code 1)" in refusal
+
+    booting.lease = _TimedOut()
+    refusal = await booting.refusal()
+    assert "schema migrations failed on boot (exit code 1)" in refusal
+    assert ".sql" not in refusal
+
+
+@pytest.mark.asyncio
+async def test_the_boot_refusal_names_the_ledger_file_when_its_pre_run_fails(booting) -> None:
+    """On a fresh database the runner runs the ledger's own file before it takes the
+    lock; a failure there stops the boot with the same refusal, naming that file, and
+    nothing else runs."""
+    _write(booting.dir, "000_migrations.sql", "001_a.sql")
+    booting.fail.add("000_migrations.sql")
+
+    refusal = await booting.refusal()
+    assert "schema migrations failed on boot at 000_migrations.sql (exit code 1)" in refusal
+    assert booting.ran == [] and booting.leases == []
