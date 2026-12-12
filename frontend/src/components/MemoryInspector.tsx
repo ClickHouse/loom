@@ -83,13 +83,13 @@ import {
   absoluteTime,
   relativeTime,
   formatValue,
-  parseChTime,
   PROPOSED_TAG,
   SENTINEL_AGENTS,
   tagLabel,
   UNDECIDED_TIP,
   USER_TAG,
 } from "../lib/format";
+import { parseChTime } from "../lib/chTime";
 import { isOwnPlace } from "../lib/namespace";
 import { detectEncodedValue } from "../lib/encoded";
 import { useNamespaceRoleRead } from "../lib/namespaceRole";
