@@ -315,7 +315,9 @@ def test_a_non_ascii_docstring_that_shares_its_row_with_code_reports_no_span() -
 def test_an_empty_docstring_leaves_the_comment_above_the_def_as_its_doc(empty: str) -> None:
     # An empty docstring says nothing, so the comment above the def stays the doc, as it
     # is when there is no docstring at all.
-    source = f"# Sum the page counts of both volumes.\ndef total(a, b):\n    {empty}\n    return a + b\n"
+    source = (
+        f"# Sum the page counts of both volumes.\ndef total(a, b):\n    {empty}\n    return a + b\n"
+    )
     symbol = next(s for s in parse_python("a.py", source.encode()).symbols if s.name == "total")
     assert symbol.doc_comment == "# Sum the page counts of both volumes."
     assert symbol.doc_span == (1, 1)
