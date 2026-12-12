@@ -280,7 +280,7 @@ async def test_owed_heads_names_only_the_sources_own_heads(
         at = await pg_documents.owed_heads_at(org, ns, asked, sync)
         assert at == sorted([p + "x", q + "p"])
 
-        # One range of the deliveries' primary key.
+        # One range of the deliveries' primary key, then each delivery's head by its key.
         sent: list[Any] = []
         fetch = pg.fetch
 
@@ -291,21 +291,65 @@ async def test_owed_heads_names_only_the_sources_own_heads(
         monkeypatch.setattr(pg, "fetch", record)
         await owed(p)
         ((sql, args),) = sent
-        async with pg_conn.transaction():
-            await pg_conn.execute("SET LOCAL enable_seqscan = off")
-            plan = await pg_conn.fetchval(f"EXPLAIN (FORMAT JSON) {sql}", *args)
+        # Beside a third source's owed copies, under statistics taken with them: with ones
+        # taken while nothing was owed the planner reads the owed queue's index and every
+        # head of the namespace. The rollback removes the rows and the column statistics.
+        third = assigned_prefix(str(uuid.uuid4()))
+        beside = pg_conn.transaction()
+        await beside.start()
+        try:
+            await pg_conn.execute(
+                "INSERT INTO loom.knowledge_heads "
+                "(org, namespace, source_uri, version, revision, deleted, user_id, row) "
+                "SELECT $1, $2, $3::text || n::text, 1, 1, false, '-', "
+                "jsonb_build_object('actor', $4::text, 'content', 'text') "
+                "FROM generate_series(1, 2000) n",
+                org,
+                ns,
+                third,
+                sync,
+            )
+            await pg_conn.execute(
+                "INSERT INTO loom.knowledge_deliveries (org, namespace, source_uri, version, "
+                "user_id, row, targets, lease_until) "
+                "SELECT $1, $2, $3::text || n::text, 1, '-', '{}'::jsonb, 1, "
+                "now() + interval '1 day' FROM generate_series(1, 2000) n",
+                org,
+                ns,
+                third,
+            )
+            await pg_conn.execute("ANALYZE loom.knowledge_heads, loom.knowledge_deliveries")
+            plan = await pg_conn.fetchval(
+                f"EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) {sql}", *args
+            )
+        finally:
+            await beside.rollback()
         if isinstance(plan, str):
             plan = json.loads(plan)
 
         def nodes(node: dict[str, Any]) -> list[dict[str, Any]]:
             return [node] + [n for child in node.get("Plans", []) for n in nodes(child)]
 
+        def by_key(node: dict[str, Any], index: str, *conditions: str) -> bool:
+            return (
+                node["Node Type"] == "Index Scan"
+                and node.get("Index Name") == index
+                and all(c in node.get("Index Cond", "") for c in conditions)
+            )
+
         walked = nodes(plan[0]["Plan"])
-        scans = ("Index Scan", "Index Only Scan", "Bitmap Index Scan")
-        assert any(
-            n["Node Type"] in scans and n.get("Index Name") == "knowledge_deliveries_pkey"
-            for n in walked
-        ), walked
+        read = [n for n in walked if "Relation Name" in n]
+        assert sorted(n["Relation Name"] for n in read) == [
+            "knowledge_deliveries",
+            "knowledge_heads",
+        ], walked
+        deliveries, heads = sorted(read, key=lambda n: n["Relation Name"])
+        bounds = ("source_uri >= ", "source_uri < ")
+        assert by_key(deliveries, "knowledge_deliveries_pkey", *bounds), walked
+        # The source's own five (x, y twice, z, v), read once: none of the third source's.
+        assert deliveries["Actual Loops"] == 1, walked
+        assert deliveries["Actual Rows"] + deliveries.get("Rows Removed by Filter", 0) == 5, walked
+        assert by_key(heads, "knowledge_heads_pkey", "source_uri = d.source_uri"), walked
 
         await pg_conn.execute(
             "UPDATE loom.knowledge_deliveries SET settled = true "

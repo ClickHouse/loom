@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 230 tables + 6 views + 21 materialized views.
+-- Counts: 231 tables + 6 views + 21 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (230)
+-- Tables (231)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -3252,6 +3252,29 @@ ENGINE = ReplacingMergeTree(version)
 PARTITION BY toYYYYMM(created_at)
 ORDER BY (org, namespace, agent, user_id, session_id, scope, embedding_model, memory_key)
 SETTINGS index_granularity = 256, min_bytes_for_wide_part = 134217728, exclude_materialize_skip_indexes_on_merge = 'embedding_hnsw_idx', enable_block_number_column = 1, enable_block_offset_column = 1, non_replicated_deduplication_window = 1000, materialize_ttl_recalculate_only = 1;
+
+-- loom.memory_event_refs
+CREATE TABLE IF NOT EXISTS loom.memory_event_refs
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `memory_id` UUID,
+    `code_namespace` LowCardinality(String),
+    `ref` String,
+    `agent` LowCardinality(String) DEFAULT '',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `memory_key` String,
+    `cue` LowCardinality(String) DEFAULT '',
+    `cue_version` UInt16 DEFAULT 0,
+    `inputs_hash` String,
+    `written_at` DateTime,
+    `tombstoned_at` Nullable(DateTime) DEFAULT NULL,
+    `version` UInt64
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, namespace, memory_id, code_namespace, ref)
+SETTINGS index_granularity = 256, non_replicated_deduplication_window = 1000;
 
 -- loom.memory_evidence
 CREATE TABLE IF NOT EXISTS loom.memory_evidence
