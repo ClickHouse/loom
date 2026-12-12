@@ -1,4 +1,5 @@
-"""Every cause a rename reply can carry, in closed sets, with the next step for each.
+"""Every verdict, target scope and cause a rename reply can carry, in closed sets, with the
+next step for each cause.
 
 A reply states each cause's step once in `next_steps`, however many sites carry it.
 `<new>` in a step is the new name and `<language>` the target's language.
@@ -10,6 +11,20 @@ from collections.abc import Iterable
 
 from server.code.domain.rename.limits import MAX_SAME_NAME_DEFS
 
+# The reply's `RenameVerdict` and `RenameTarget.scope` values. Another build's cached plan
+# may hold one this build lacks.
+VERDICTS = frozenset(
+    {
+        "complete",
+        "review_unresolved",
+        "capped",
+        "invalid_identifier",
+        "shadowing",
+        "ambiguous",
+        "unavailable",
+    }
+)
+SCOPES = frozenset({"module", "member", "nested"})
 # Why one site is in `unresolved` rather than in the diff.
 SITE_CAUSES = frozenset(
     {

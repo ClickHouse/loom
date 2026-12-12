@@ -62,12 +62,12 @@ def test_python_same_name_dunder_old_and_mangling() -> None:
         ("_x", ""),
         ("x$y", ""),
         ("$", ""),
-        ("x‌", ""),  # ZWNJ continues a name
-        ("x‍y", ""),
+        ("x\u200c", ""),  # ZWNJ continues a name
+        ("x\u200dy", ""),  # so does ZWJ
         ("café", ""),
         ("1x", "not_an_identifier"),
         ("a-b", "not_an_identifier"),
-        ("‌x", "not_an_identifier"),
+        ("\u200cx", "not_an_identifier"),  # ZWNJ cannot start a name
         ("", "not_an_identifier"),
         ("default", "reserved_word"),
         ("class", "reserved_word"),

@@ -90,7 +90,7 @@ MODELS = (
 USE = b"from pkg.models import Foo, FooBar\n\nitem = Foo()\nother = FooBar()\n"
 
 
-def test_a_plan_applies_from_the_top_level_and_from_a_subdirectory(tmp_path: Path) -> None:
+def test_a_plan_applies_from_a_subdirectory(tmp_path: Path) -> None:
     _repo(tmp_path, {"pkg/models.py": MODELS, "app/use.py": USE})
     models, models_after = _diff(tmp_path, "pkg/models.py")
     use, use_after = _diff(tmp_path, "app/use.py")

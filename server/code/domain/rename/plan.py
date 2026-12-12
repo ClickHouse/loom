@@ -9,7 +9,13 @@ from collections.abc import Mapping
 from dataclasses import astuple, dataclass, field
 from typing import Any
 
-from server.code.domain.rename.causes import PLAN_CAUSES, REFUSAL_CAUSES, SITE_CAUSES
+from server.code.domain.rename.causes import (
+    PLAN_CAUSES,
+    REFUSAL_CAUSES,
+    SCOPES,
+    SITE_CAUSES,
+    VERDICTS,
+)
 
 # A cause a stored plan can carry; a reply cause is set per page and never stored.
 _STORED_CAUSES = SITE_CAUSES | PLAN_CAUSES | REFUSAL_CAUSES
@@ -95,16 +101,16 @@ class Plan:
 
     @classmethod
     def from_payload(cls, d: Mapping[str, Any]) -> Plan:
-        """The plan `to_payload` wrote, with causes this build knows; ValueError for any
-        other shape or cause, which a cache treats as a miss."""
+        """The plan `to_payload` wrote, with a verdict, causes and target scope this build
+        knows; ValueError for any other shape or value, which a cache treats as a miss."""
         try:
             reps = _strs(d["r"])
             target = d["t"]
             return cls(
-                verdict=_value(d["v"], str),
-                causes=tuple(map(_cause, _strs(d["c"]))),
+                verdict=_known(d["v"], VERDICTS, "verdict"),
+                causes=tuple(_known(c, _STORED_CAUSES, "cause") for c in _list(d["c"])),
                 as_of=_value(d["a"], str),
-                target=None if target is None else TargetInfo(*_strs(target)),
+                target=None if target is None else _target(target),
                 files=tuple(_file_plan(row, reps) for row in _list(d["f"])),
                 unresolved=tuple(_site(u) for u in _list(d["u"])),
                 unresolved_count=_value(d["uc"], int),
@@ -136,17 +142,25 @@ def _strs(v: object) -> tuple[str, ...]:
     return tuple(_value(x, str) for x in _list(v))
 
 
-def _cause(cause: str) -> str:
-    """A cause this build has a next step for. Builds N-1 and N share the cache, so a row
-    with a cause only the other build knows is a miss here, not a KeyError in a reply."""
-    if cause not in _STORED_CAUSES:
-        raise ValueError(f"unknown cause {cause!r}")
-    return cause
+def _known(v: object, known: frozenset[str], what: str) -> str:
+    """`v` when this build knows it. Builds N-1 and N share the cache, so a row with a value
+    only the other build knows is a miss here, not a failed reply: a cause with no next
+    step, or a verdict or scope the reply's `Literal` refuses."""
+    value = _value(v, str)
+    if value not in known:
+        raise ValueError(f"unknown {what} {value!r}")
+    return value
+
+
+def _target(v: object) -> TargetInfo:
+    target = TargetInfo(*_strs(v))
+    _known(target.scope, SCOPES, "scope")
+    return target
 
 
 def _site(v: object) -> tuple[str, str]:
     site, cause = _strs(v)
-    return site, _cause(cause)
+    return site, _known(cause, _STORED_CAUSES, "cause")
 
 
 def _candidate(v: object) -> tuple[str, str, str, str]:

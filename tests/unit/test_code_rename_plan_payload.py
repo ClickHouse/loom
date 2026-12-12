@@ -140,12 +140,14 @@ def _corrupt(path: tuple[Any, ...], value: Any) -> dict[str, Any]:
     [
         (("v",), KeyError),
         (("v",), 3),
+        (("v",), "new_verdict"),  # a verdict the reply's RenameVerdict does not have
         (("c",), "dynamic_dispatch"),  # a string is not a list of causes
         (("c", 0), None),
         (("c", 0), "new_cause"),  # a cause this build has no next step for
         (("c", 1), "crlf_file"),  # a reply cause is never stored
         (("t",), ["only", "three", "fields"]),
         (("t", 5), 1),
+        (("t", 5), "new_scope"),  # a target scope the reply's RenameTarget does not have
         (("f", 0, 3), "120"),
         (("f", 0, 4), True),  # a bool is not a count
         (("f", 0, 4), -1),
@@ -163,7 +165,7 @@ def _corrupt(path: tuple[Any, ...], value: Any) -> dict[str, Any]:
 )
 def test_a_payload_it_did_not_write_is_a_value_error(path: tuple[Any, ...], value: Any) -> None:
     with pytest.raises(
-        ValueError, match="not a rename plan payload|expected|edits of|unpack|unknown cause"
+        ValueError, match="not a rename plan payload|expected|edits of|unpack|unknown"
     ):
         Plan.from_payload(_corrupt(path, value))
 
