@@ -52,7 +52,8 @@ async def open_session_sagas(
 async def namespace_erasure_open_on(conn: Any, org: str, namespace: str) -> bool:
     """Whether Postgres's ledger, read on the caller's transaction, holds an unfinished
     erasure that may delete the namespace's rows; an unreadable list may, and so may a
-    full page. User erasures are left out: they delete no collection-owned row."""
+    full page. User and session erasures are left out: they delete no collection-owned
+    row."""
     rows = await pg_ledger.open_namespace_scopes_on(conn, org, namespace, _OPEN_SCOPE_ROWS)
     return len(rows) >= _OPEN_SCOPE_ROWS or any(
         may_cover(str(r["scope_type"]), str(r["scope_value"]), namespace) for r in rows

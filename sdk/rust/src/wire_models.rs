@@ -24638,6 +24638,8 @@ pub enum ErasureRequestInputScopeType {
     Namespace,
     #[serde(rename = "namespace_list")]
     NamespaceList,
+    #[serde(rename = "session")]
+    Session,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -492,15 +492,9 @@ async def run_saga(
                         ),
                     )
             elif input.scope_type == "session":
-                # One session's raw turns always leave the parts (`applied_purge`).
-                with erasure_mutations.purge_scope(census_purge):
-                    steps = await _saga_session(
-                        input.org,
-                        input.scope_value,
-                        completed=completed,
-                        row=row,
-                        verify=verify,
-                    )
+                steps = await _saga_session(
+                    input.org, input.scope_value, completed=completed, row=row, verify=verify
+                )
             else:  # pragma: no cover — Pydantic enforces ScopeType
                 raise ValueError(f"unsupported scope_type: {input.scope_type}")
         except Exception as e:
@@ -940,7 +934,9 @@ async def _saga_session(
             await _do_step(step_name=name, step_fn=lambda: fn(*args), completed=completed, row=row)
         )
 
-    for name, fn in SESSION_STEPS:
-        await _step(name, fn, org, session.namespace, session.session_id)
-    await _step("verify.residue", _step_verify_residue, org, "session", scope_value, verify)
+    # One session's raw turns always leave the parts (`applied_purge`).
+    with erasure_mutations.purge_scope(True):
+        for name, fn in SESSION_STEPS:
+            await _step(name, fn, org, session.namespace, session.session_id)
+        await _step("verify.residue", _step_verify_residue, org, "session", scope_value, verify)
     return results

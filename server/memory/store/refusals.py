@@ -21,7 +21,7 @@ from server.core.errors import BackendUnavailableError, ChecksRequiredError, Val
 from server.core.hashing import hash_text, served_row_value, sha256_value
 from server.core.repo_base import _CHClient
 from server.core.vectors.index import state as index_state
-from server.erasure.domain.ledger_sql import SESSION_ROW_LIVE
+from server.erasure.domain.ledger_sql import LIVE_SESSION_ROWS
 from server.erasure.domain.scopes import may_cover_intake
 from server.memory.domain import refusals
 from server.memory.domain.vector_index import MEMORY_INDEX
@@ -487,15 +487,18 @@ def _size_legs(in_scope: str) -> str:
 
 # The unfinished erasures a policy read lists: every one but those of other single
 # namespaces and other namespaces' sessions, and a session's for 6 days only (a checkpoint
-# its ledger TTL leaves behind never fences again).
+# its ledger TTL leaves behind never fences again). Every write runs it, and the ledger is
+# sorted by id: the org and scope filters go in PREWHERE, so FINAL collapses the org's rows
+# only and the other orgs' rows cost their `org` column. Every version of an id carries
+# the same org and scope, so filtering them before FINAL keeps each id's newest version.
 _CH_OPEN_ERASURES = (
     "SELECT toInt64(-1) AS units, scope_type, scope_value FROM loom.erasure_requests FINAL "
-    "WHERE org={org:String} AND status IN ('queued', 'in_progress', 'failed') "
-    "AND NOT startsWith(failure_reason, 'max_attempts (') "
-    "AND (scope_type NOT IN ('namespace', 'session') "
+    "PREWHERE org={org:String} AND (scope_type NOT IN ('namespace', 'session') "
     "OR (scope_type = 'namespace' AND scope_value = {ns:String}) "
-    "OR (scope_type = 'session' AND JSONExtractString(scope_value, 'namespace') = {ns:String} "
-    f"AND {SESSION_ROW_LIVE})) LIMIT {{erasures:UInt32}}"
+    "OR (scope_type = 'session' AND JSONExtractString(scope_value, 'namespace') = {ns:String})) "
+    "WHERE status IN ('queued', 'in_progress', 'failed') "
+    "AND NOT startsWith(failure_reason, 'max_attempts (') "
+    f"AND {LIVE_SESSION_ROWS} LIMIT {{erasures:UInt32}}"
 )
 
 

@@ -14,7 +14,6 @@ from server.core.repo_base import _CHClient, _default_client
 from server.erasure.domain.failure_reason import ABANDONED_REASON_PREFIX, REPLAY_PENDING_REASON
 from server.erasure.domain.ledger_sql import (
     LIVE_SESSION_ROWS,
-    SESSION_ROW_LIVE,
     UNFINISHED_REACHING,
     UNFINISHED_SINCE,
     unfinished_reaching_params,
@@ -383,7 +382,7 @@ async def open_session_sagas(
     abandoned) of this session or of `requester`, at most 4: enough to see one of the
     session and 3 of the requester's. Each row has `erasure_id`, `requester`, `state`,
     `namespace` and `session_id`. A session row older than 6 days is a straggler the TTL
-    left (`SESSION_ROW_LIVE`). Read with sequential consistency: the dedup must see a saga
+    left (`LIVE_LEDGER`). Read with sequential consistency: the dedup must see a saga
     another replica just registered."""
     ch = ch or _default_client()
     with sequential_reads():
@@ -392,7 +391,7 @@ async def open_session_sagas(
             "JSONExtractString(scope_value, 'namespace') AS namespace, "
             "JSONExtractString(scope_value, 'session_id') AS session_id "
             "FROM loom.erasure_requests FINAL "
-            "WHERE org = {org:String} AND scope_type = 'session' AND " + SESSION_ROW_LIVE + " "
+            "WHERE org = {org:String} AND scope_type = 'session' AND " + LIVE_LEDGER + " "
             "AND status IN ('queued', 'in_progress', 'failed') "
             "AND NOT startsWith(failure_reason, {abandoned:String}) "
             "AND (requester = {req:String} "
@@ -487,7 +486,8 @@ async def trusted_row(
         "argMax(completed_at, version) AS completed_at, "
         "argMax(failure_reason, version) AS failure_reason, "
         "argMax(steps_completed, version) AS steps_completed, "
-        "argMax(residue, version) AS residue, any(scope_type) AS scope_type, "
+        # Not aliased `scope_type`: LIVE_LEDGER's WHERE reads the column of that name.
+        "argMax(residue, version) AS residue, any(scope_type) AS saga_scope, "
         "max(mirror_marked) AS mirror_marked "
         "FROM loom.erasure_requests WHERE id = {id:UUID} AND org = {org:String} "
         "AND (last_checkpoint_at < {before:DateTime} OR actor = {actor:String}) AND "
@@ -506,7 +506,7 @@ async def trusted_row(
     status = str(row["status"])
     if status == "failed" and str(row["failure_reason"]).startswith(ABANDONED_REASON_PREFIX):
         status = "abandoned"
-    scope = census_scope_type(str(row["scope_type"]))
+    scope = census_scope_type(str(row["saga_scope"]))
     done = set(row["steps_completed"]) - steps_to_reopen(row["residue"], scope)
     return {
         "status": status,

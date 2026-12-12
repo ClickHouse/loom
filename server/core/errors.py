@@ -770,7 +770,8 @@ class OverloadedError(LoomServerError):
     lengthening (`namespace.register`, `org.set_retention`) a table's full hold list cannot
     take, until its next hold restamp; `namespace.register` turning a namespace's review
     rule on while a live replica lacks the rule's column (`retry_after_s` 30); a write the
-    review rule checks while the namespace's rule cannot be read (`retry_after_s` 1). Safe
+    review rule checks while the namespace's rule cannot be read (`retry_after_s` 1); a
+    session erasure while a live replica lacks the session scope (`retry_after_s` 30). Safe
     to resend on an idempotent op, or when it came before the handler ran; `retry_after_s`
     is the wait."""
 

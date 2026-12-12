@@ -1809,3 +1809,45 @@ def test_a_replay_discovering_a_mirror_keeps_its_pending_fence_until_it_finishes
     assert marks == ["pg", "ch"]
     assert checkpoints[-1]["row"]["mirror_marked"]
     assert order[-1] == "checkpoint:completed"
+
+
+_SESSION = json.dumps({"namespace": "n", "session_id": "s1"}, sort_keys=True)
+
+
+def test_session_saga_replayed_after_clickhouse_restore(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A ClickHouse restore replays a session delete: each of its steps over the session,
+    purging, and the completed row names them all."""
+    from server.erasure.app.saga_steps import SESSION_STEPS
+    from server.erasure.store import ledger, mutations
+
+    assert replay._replayed("session", "clickhouse") == list(SESSION_STEPS)
+    seen: list[tuple[str, tuple[str, ...], bool]] = []
+    checkpoints: list[dict[str, Any]] = []
+
+    def step(name: str) -> Any:
+        async def run(*args: str) -> int:
+            seen.append((name, args, mutations.purge_mode()))
+            return 0
+
+        return run
+
+    async def checkpoint(**kw: Any) -> None:
+        checkpoints.append(kw)
+
+    async def none(*a: Any, **kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(replay, "SESSION_STEPS", tuple((n, step(n)) for n, _ in SESSION_STEPS))
+    monkeypatch.setattr(replay, "checkpoint", checkpoint)
+    monkeypatch.setattr(ledger, "trusted_row", none)
+    monkeypatch.setattr(replay.audit, "emit", none)
+    entry = _completed(scope_type="session", scope_value=_SESSION, purge=True)
+    assert asyncio.run(replay.replay(entry, "clickhouse", _now())) == "completed"
+    names = [n for n, _ in SESSION_STEPS]
+    assert seen == [(n, ("o", "n", "s1"), True) for n in names]
+    assert checkpoints[-1]["steps_completed"] == sorted(names)
+
+
+def test_session_replay_runs_nothing_after_postgres_restore() -> None:
+    """A session's raw turns are only in ClickHouse: a Postgres restore undid none of them."""
+    assert replay._replayed("session", "postgres") == []

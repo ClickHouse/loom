@@ -457,7 +457,10 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   does one that completed after the point while its Postgres ledger row missed the
   completion, an edge the recovery pass closes at its first pass ten minutes after the
   request, or after the completion if that is later. An abandoned one is never run
-  (`loom erasure-re-verify` owns it);
+  (`loom erasure-re-verify` owns it). A session erasure runs again after a ClickHouse
+  restore, which holds the session's turns, and has nothing to run after a Postgres
+  restore; `loom erasure-re-verify` counts a failed one by its session, and `--resume`
+  runs it again;
 - after a ClickHouse restore: first holds, as deliveries that are not yet due, every
   Postgres revision and knowledge head committed after the point (less a writer's lease
   and an insert's bound, the margin a write drawn before the point may still commit

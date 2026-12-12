@@ -15,10 +15,10 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from server.cli import hygiene
+from server.cli import hygiene, instance_export
 from server.core.errors import BackendUnavailableError
 from server.erasure.api.erasure import ErasureExportInput, ErasureRequestInput
-from server.erasure.app import replay, saga
+from server.erasure.app import ledger_reads, replay, saga
 from server.erasure.app.saga_steps import SESSION_STEPS
 from server.erasure.domain.ledger_sql import UNFINISHED_REACHING, unfinished_reaching_params
 from server.erasure.domain.scopes import (
@@ -209,6 +209,22 @@ async def test_other_namespace_sagas_never_fill_the_page(tmp_path: Path) -> None
     await refusals.check_clickhouse(ch, [_policy_row("s1")])
 
 
+@needs_clickhouse
+async def test_a_finished_session_saga_stops_fencing(tmp_path: Path) -> None:
+    """The ledger read filters scope before FINAL and status after it: a saga whose newest
+    checkpoint is `completed` holds back nothing, though an older one was `in_progress`."""
+    ch = KeptCH(tmp_path, ddl("memory_refusals"), ddl("erasure_requests"))
+    await ch.execute(
+        "INSERT INTO loom.erasure_requests"
+        " (id, org, scope_type, scope_value, requester, status, version)"
+        " SELECT toUUID('00000000-0000-0000-0000-000000000001'), {org:String}, 'session',"
+        " {v:String}, 'r', status, version"
+        " FROM values('status String, version UInt64', ('in_progress', 1), ('completed', 2))",
+        {"org": ORG, "v": _scope()},
+    )
+    await refusals.check_clickhouse(ch, [_policy_row("s1")])
+
+
 class _PgLedger:
     """A Postgres connection whose ledger read lists the given unfinished erasures, as its
     statement would, and whose refusal table matches nothing."""
@@ -277,6 +293,27 @@ async def test_the_answer_cache_and_originals_never_wait_for_a_session_saga(
     ch = KeptCH(tmp_path, ddl("erasure_requests"))
     await _open_session_saga(ch, _scope())
     assert await erasure_ledger.unfinished_since(ORG, since_s=0, margin_s=0, ch=ch) == []  # type: ignore[arg-type]
+
+
+async def test_a_session_saga_never_holds_back_a_collection_write() -> None:
+    class _Conn:
+        async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+            assert "scope_type NOT IN ('user_id', 'session')" in sql
+            return [{"scope_type": "session", "scope_value": _scope()}]
+
+    assert not await ledger_reads.namespace_erasure_open_on(_Conn(), ORG, NS)
+
+
+@needs_clickhouse
+async def test_an_export_skips_a_straggler_session_checkpoint(tmp_path: Path) -> None:
+    """An export refuses an unfinished session delete only for the 6 days its row is read:
+    an older `in_progress` checkpoint is one its TTL left behind the terminal row."""
+    ch = KeptCH(tmp_path, ddl("erasure_requests"))
+    await _open_session_saga(ch, _scope(), days_ago=6 + 1 / 24)
+    assert await instance_export._erasures(ch, [ORG]) == []
+    await _open_session_saga(ch, _scope(session_id="s2"), days_ago=1)
+    [row] = await instance_export._erasures(ch, [ORG])
+    assert (row["scope_type"], row["state"]) == ("session", "in_progress")
 
 
 # ---------------------------------------------------------------- the saga
