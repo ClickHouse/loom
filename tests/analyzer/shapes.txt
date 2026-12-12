@@ -347,6 +347,7 @@
 1fd1361296a7	SELECT path, lang, size_bytes, loc, indexed_commit, count() OVER () AS total FROM loom.code_files FINAL WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL AND startsWith(pa
 2048d3599a42	SELECT DISTINCT namespace, memory_key FROM loom.shared FINAL WHERE org = {org:String} AND (arrayExists(x -> splitByChar(?, x)[?] = {uid:String}, promoted_from) OR hasAny(promoted_from, {sources:Array(
 2056fb3f58af	SELECT count() AS n FROM loom.memory_embeddings FINAL WHERE org = {org:String} AND namespace = {ns:String}
+205e77769142	WITH latest AS ( SELECT org, namespace, max(build) AS last_build FROM loom.knowledge_gaps WHERE gap_id = ? GROUP BY org, namespace ) SELECT candidates.org AS org, candidates.namespace AS namespace, co
 2074d686c338	SELECT agent, user_id, session_id, memory_key, version, toStringCutToZero(content_sha256) AS sha256, invalid_at, actor, toString(source_class) AS source_class, source_trace FROM loom.memory_versions F
 207a357de39d	SELECT count() AS n FROM loom.stewardship_events WHERE org = {org:String} AND (has({spellings:Array(String)}, steward) OR actor IN {label_actors:Array(String)})
 208cd8ce06ff	SELECT session_id FROM loom.session_summaries FINAL WHERE org = {org:String} AND namespace = {ns:String} AND agent = {agent:String} AND user_id = {uid:String} AND tombstoned_at IS NULL AND session_id
@@ -1907,7 +1908,6 @@ a19f3b0331fd	SELECT memory_id, version, agent, user_id, session_id, memory_key, 
 a1a9bf524c5c	SELECT path, lang, size_bytes, loc, indexed_commit, count() OVER () AS total FROM loom.code_files FINAL WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL AND startsWith(sp
 a1bbc2e5bf93	SELECT count() AS n FROM loom.tasks FINAL WHERE org = {org:String} AND namespace IN {ns:Array(String)} AND is_deleted = ?
 a1c1e7e66396	SELECT DISTINCT namespace FROM (SELECT * FROM loom.namespace_grants FINAL) WHERE org = {org:String} AND lower(subject) IN {subs:Array(String)} AND revoked_at IS NULL AND status = ?
-a1cc6474267e	SELECT org, namespace, sum(n) AS misses FROM ( SELECT org, namespace, count() AS n FROM loom.search_misses WHERE ts > now() - toIntervalDay({days:UInt32}) AND org NOT IN {refused:Array(String)} GROUP
 a1daaa70f3e1	SELECT count() AS n FROM loom.memory_exposures WHERE org = {org:String} AND user_id = {uid:String}
 a1efde55bcc4	SELECT toString(schema_id) AS schema_id, name, description, status FROM loom.memory_schemas FINAL WHERE org = {org:String} AND namespace = {ns:String} AND name = {name:String} AND tombstoned_at IS NUL
 a216c9e22af7	ALTER TABLE loom.memory_chunks UPDATE tombstoned_at = {now:DateTime} WHERE (org = {org:String} AND tombstoned_at IS NULL AND namespace = {ns:String}) AND ({erasure_mutation_tag:String} = {erasure_muta
@@ -2927,6 +2927,7 @@ f3c14bb38069	SELECT count() AS n FROM loom.session_summaries FINAL WHERE org = {
 f3c37b490eb7	SELECT count() AS n FROM loom.conversation_embeddings FINAL WHERE org = {org:String} AND tombstoned_at IS NULL AND namespace = {ns:String}
 f3e8dc6aa4bd	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em
 f3fe1a1ca569	SELECT count() AS n FROM loom.context_blobs FINAL WHERE org = {org:String} AND namespace IN {ns:Array(String)} AND tombstoned_at IS NULL
+f413d6420430	WITH latest AS ( SELECT org, namespace, max(build) AS last_build FROM loom.knowledge_gaps WHERE gap_id = ? GROUP BY org, namespace ) SELECT candidates.org AS org, candidates.namespace AS namespace, co
 f4165d825de2	SELECT count() AS n FROM loom.chunks WHERE org = {org:String} AND namespace = {ns:String} AND doc_superseded_at IS NULL AND (org, namespace, embedding_model, source_uri, doc_version) NOT IN (SELECT or
 f4174aca132b	SELECT sum(JSONExtractUInt(detail, ?)) AS bytes FROM loom.memory_vector_state FINAL WHERE slot = ? AND (value = ? OR JSONHas(detail, ?)) AND (org, namespace) != ({org:String}, {ns:String}) AND (org, n
 f418c75a4197	SELECT kind, number, text_sha256, embedding_model FROM loom.qa_item_embeddings FINAL WHERE org = {org:String} AND namespace = {ns:String} AND kind = {kind:String} AND number IN {nums:Array(UInt64)} AN
