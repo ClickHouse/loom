@@ -197,6 +197,27 @@ function metaBool(m: Record<string, unknown> | undefined, k: string): boolean {
   return Boolean(m && m[k] === true);
 }
 
+// The goal a coding plugin sends for a run while its session is off the record.
+const OFF_GOAL = "(off the record)";
+
+/** A run a coding plugin marked off the record (`metadata.off_record`): nothing from the
+ *  time its session was off reached Loom, so it is never folded or drawn as hollow. */
+function offRecord(r: RunRow): boolean {
+  return metaBool(r.metadata, "off_record");
+}
+
+/** The goal as the page shows it: the plugin's placeholder for a goal it withheld reads
+ *  as what it is. */
+function goalText(r: RunRow): string {
+  return r.goal === OFF_GOAL ? "Goal withheld: off the record" : r.goal;
+}
+
+function OffRecordBadge() {
+  return (
+    <TipBadge text="Off the record" tip="Nothing from the time this session was off the record was sent to Loom." />
+  );
+}
+
 /** A run with no memory activity: nothing relied on, nothing written under
  * its run_id. This holds for an implicit MCP run AND for a run a program opened and
  * closed with nothing threaded in between — thousands of such rows a week can read as
@@ -212,7 +233,7 @@ export function hasNoMemoryActivity(r: RunRow): boolean {
  *  server's record that a scheduled pass ran: it uses and writes no memory by design, so it
  *  is drawn as a run with its id, and its replay says nothing of memory it did not report. */
 function reportedNoMemory(r: RunRow): boolean {
-  return hasNoMemoryActivity(r) && !isPassRun(r);
+  return hasNoMemoryActivity(r) && !isPassRun(r) && !offRecord(r);
 }
 
 /** What each empty field on the replay would have needed. The reader is usually the
@@ -413,7 +434,7 @@ function runRow(r: RunRow, onOpen: (r: RunRow) => void): TableRowType {
           <div className="min-w-0">
             <div className="flex items-center gap-2 min-w-0">
               <GoalButton
-                goal={r.goal}
+                goal={goalText(r)}
                 dim={dim}
                 onClick={(e) => {
                   e.stopPropagation();
@@ -426,6 +447,7 @@ function runRow(r: RunRow, onOpen: (r: RunRow) => void): TableRowType {
                   tip="Loom inferred this run from a connection; the agent did not start it itself"
                 />
               )}
+              {offRecord(r) && <OffRecordBadge />}
             </div>
             <div className="text-xs font-mono text-text-muted truncate">
               {dim ? (inferred ? "connection only — no memory activity" : "no memory activity") : r.run_id}
@@ -505,8 +527,13 @@ function RunRows({ label, rows, onOpen, busy }: RunListProps) {
                     reportedNoMemory(r) ? "text-text-muted" : "text-text"
                   }`}
                 >
-                  {r.goal || "(no goal)"}
+                  {goalText(r) || "(no goal)"}
                 </button>
+                {offRecord(r) && (
+                  <span className="list-row-control shrink-0">
+                    <OffRecordBadge />
+                  </span>
+                )}
                 <span className="list-row-control shrink-0">
                   <StatusBadge status={r.status} inferred={inferred} idleClosed={closedOnIdle(r.metadata)} />
                 </span>
@@ -1219,7 +1246,7 @@ export function Runs() {
         onOpenChange={(v) => {
           if (!v) closeRun();
         }}
-        title={open?.goal || "Run"}
+        title={(open && goalText(open)) || "Run"}
         className="max-w-[820px] w-full"
         initialFocus="dialog"
         onCloseAutoFocus={(e) => {
@@ -1243,6 +1270,7 @@ export function Runs() {
               inferred={metaBool(open.metadata, "implicit")}
               idleClosed={closedOnIdle(open.metadata)}
             />
+            {offRecord(open) && <OffRecordBadge />}
             <span>{displayAgent(open.agent)}</span>
             {open.session_id && open.session_id !== "-" && (
               <>

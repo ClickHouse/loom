@@ -177,6 +177,25 @@ def test_explain_serves_every_row_unedited(
     assert {h["memory_key"] for h in rows if id(h) in lead.kept_by_explain} == would_withhold
 
 
+# The prefixes of the off-the-record switches' answers, notices, primer line and tool
+# hold.
+SWITCH_MARKERS = (
+    "Loom: off the record",
+    "Loom: still off the record",
+    "Loom: back on the record",
+    "Loom: recall and file context skipped",
+    "Loom: no-recall not applied",
+    "is not a switch; nothing changed",
+    "Off the record: not sent to Loom",
+    "Loom could not record this durably",
+    "so every session is off the record",
+    "Loom switches:",
+    "Keep the rest of a session out of Loom",
+    "# Loom: asked not to save or recall something",
+    "## Loom: needs attention",
+)
+
+
 def test_loom_output_markers_are_real_plugin_strings() -> None:
     """Each marker is printed by the plugin or the server; a renamed prefix
     would silently stop the filter."""
@@ -205,8 +224,15 @@ def test_loom_output_markers_are_real_plugin_strings() -> None:
         "Command conventions in this repository (counted in earlier sessions",
         "tracker record (",
         "has no likely duplicate in the tracker index",
+        *SWITCH_MARKERS,
     ):
         assert marker in corpus, marker
+
+
+@pytest.mark.parametrize("marker", SWITCH_MARKERS)
+def test_a_switch_answer_quoted_back_is_loom_output(marker: str) -> None:
+    payload = {"memory": {"results": [{"content_excerpt": f"[assistant] {marker} …"}]}}
+    assert da.drop_loom_output(payload) == 1
 
 
 @pytest.mark.parametrize(

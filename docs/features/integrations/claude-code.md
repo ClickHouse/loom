@@ -290,8 +290,10 @@ While a session is off the record, its hooks send nothing it says or does: no ca
 no conversation turn, no recall or file context, no session memory, brief, working-memory
 note or token usage. The run ledger keeps one mark of the session: a `run.begin` whose
 goal reads `(off the record)` and a `run.complete` with no final response, both with
-`metadata.off_record`. The agent's Loom tool calls are denied with a line that says
-nothing was sent; `bin/loom-brief.mjs` refuses with the same line. Nothing from
+`metadata.off_record`. The Runs page never folds such a run: it shows an
+**Off the record** badge and reads the goal as "Goal withheld: off the record". The
+agent's Loom tool calls are denied with a line that says nothing was sent;
+`bin/loom-brief.mjs` refuses with the same line. Nothing from
 the time a session was off is sent later: a turn timed inside an off span, a turn after an
 `off-record` line, and a compaction summary written after a session first went off are
 left out of every later send. A fork or a `/clear` of a session that is off starts off.
@@ -317,7 +319,8 @@ the end of the reply finds the line, after what the agent's tool calls sent befo
 and `loom: on-record` does nothing, so the session stays off until you trust the prompt
 hook and type it again. Until the tool hold is trusted, the agent is only told at each
 prompt not to call Loom tools. The `hooks` row of `loom-status` names a Loom hook Codex has
-not run.
+not run. When no line from Loom answers a switch, Loom's MCP primer has the agent tell
+you that it has not taken effect and point you to `/hooks`.
 
 The session's record lives in `~/.loom/state/sessions/`. A session whose record cannot
 be read is off the record. Where the record cannot be written, the switch holds the

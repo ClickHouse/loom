@@ -645,6 +645,18 @@ _PLUGIN_CODE_SENTENCE = (
 )
 
 
+# The plugin's prompt hook answers a `loom:` switch it applied with a line that starts
+# `Loom:` or `Loom could not`. With no such line the hook did not run (Codex runs a
+# plugin hook only once it is trusted), so the switch was not applied when the agent
+# answers.
+_PLUGIN_SWITCH_SENTENCE = (
+    " If the user types a `loom:` switch (off-record, on-record, no-recall) and no line "
+    'from Loom answers it in this context (one starting "Loom:" or "Loom could not"), it '
+    "did not take effect: say so and point them to the host's hook trust screen "
+    "(`/hooks`)."
+)
+
+
 def _plugin_instructions(
     toolset: str | None, defaults: dict[str, Any] | None, schema_profile: str | None = None
 ) -> str:
@@ -660,7 +672,8 @@ def _plugin_instructions(
     value) gets that plane's sentence alone. A connection that asks for its schemas
     on demand and is given none upfront (`loads_on_demand`) gets no sentence about
     the code tools, so in code mode it gets no text: the plugin's skill listing and
-    the tool names already say what the index is for."""
+    the tool names already say what the index is for. A memory plane's text also says
+    what a `loom:` switch no hook answered means (`_PLUGIN_SWITCH_SENTENCE`)."""
     tool = _tool_refs(toolset)
     plane = plugin_plane(schema_profile)
     quiet = loads_on_demand(schema_profile) and not upfront_ops(toolset, schema_profile)
@@ -674,6 +687,7 @@ def _plugin_instructions(
         + (f"{save} saves a fact when the user asks, and " if save else "and ")
         + '`loom_op` (`op="help"`) finds other operations.'
         + (_PLUGIN_SKILLS_CLAUSE if tool["skill.get"] else "")
+        + _PLUGIN_SWITCH_SENTENCE
     )
     if defaults and not defaults["namespace"]:
         names = ", ".join(f"`{ns}`" for ns in defaults.get("readable") or [])
