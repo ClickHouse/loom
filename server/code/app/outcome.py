@@ -69,9 +69,12 @@ async def handle_code_outcome(input: CodeOutcomeInput) -> CodeOutcomeOutput:
         "tokens_saved": input.tokens_saved,
         "spans": spans,
     }
+    from server.core import write_deadline
     from server.core.ch import get_client
 
     try:
+        # The driver's insert skips CHClient's deadline check, so it is made here.
+        write_deadline.check("a code outcome insert")
         await get_client().client.insert(
             "loom.code_search_outcome",
             [list(row.values())],

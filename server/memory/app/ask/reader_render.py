@@ -16,6 +16,7 @@ from typing import Any
 
 from server.memory.domain import code_change, served_label
 from server.memory.domain.context_layout import (
+    author_label,
     dispute_item_line,
     one_item,
     place_dispute_items,
@@ -77,11 +78,13 @@ def render_reader_block(
     names it beside its type: `(decision, code-acme)`. A hit that names code says
     before its excerpt which state its code is in, the commit its link was anchored
     at and the day it was written, and one whose code is now at another name or path
-    says where (`code_change.hit_note`). An undecided hit carries its label
-    (`served_label.label`) before its served text (`served_label.text`), and no `[use: …]`:
-    a step beside the label would be a second instruction on one line. The block then
-    opens with what was compared (`code_change.compared`) and the legend of the labels
-    printed (`served_label.legend`).
+    says where (`code_change.hit_note`). An undecided or out-of-date hit carries its label
+    (`served_label.line_label`) before its served text (`served_label.text`), and no
+    `[use: …]`: a step beside the label would be a second instruction on one line. An
+    out-of-date hit prints no code note, and names the writer of a row the caller did not
+    write after its type (`by=`, from its event's `writer`, set only on a server with
+    sign-in). The block then opens with what was compared (`code_change.compared`) and
+    the legend of the labels printed (`served_label.legend`).
 
     A definition whose guidance carries a dispute object is followed, inside its
     paragraph, by one indented item per other claim (`dispute_items`): data with its own
@@ -113,6 +116,7 @@ def render_reader_block(
     leads, under = place_dispute_items(disputes)
     parts = []
     labels = []
+    writer_shown = False
     read_named = False
     for h, lead, claims, noted in zip(ordered, leads, under, unshown_notes(disputes), strict=True):
         key = str(_get(h, "memory_key") or "")
@@ -121,8 +125,11 @@ def render_reader_block(
         if label_namespace and _get(h, "namespace") == label_namespace:
             mtype = f"{mtype}, {label_namespace}"
         stage = str(_get(h, "stage") or "")
-        lbl = served_label.label(stage, str(_get(h, "said_by") or ""))
+        event = _get(h, "event")
+        lbl = served_label.line_label(stage, str(_get(h, "said_by") or ""), event)
         labels.append(lbl)
+        writer = str(_get(event, "writer") or "") if event else ""
+        writer_shown = writer_shown or bool(writer)
         excerpt = served_label.text(
             str(_get(h, "content_excerpt") or ""), stage, raw_type, json_text=True
         )
@@ -130,7 +137,9 @@ def render_reader_block(
         guidance = _get(h, "use_guidance")
         step = _get(guidance, "next_step") if guidance and not lbl else ""
         use = f" [use: {step}]" if step else ""
-        code = code_change.hit_note(h)
+        # An event's label is the line's one parenthetical: no code note beside it.
+        code = "" if event else code_change.hit_note(h)
+        by = author_label([writer]) if writer else ""
         text = served_label.lead(lbl) + (f"{lead} {text}" if lead else text)
         items = ""
         for claim in claims:
@@ -142,11 +151,12 @@ def render_reader_block(
         if noted:
             note, read_named = unshown_note(read=not read_named), True
         parts.append(
-            f"[{_date_of(h)}] [{key}]{use} ({mtype}){code} {text}"
+            f"[{_date_of(h)}] [{key}]{use} ({mtype}){code}{by} {text}"
             f"{_restatement_note(h, keys)}{items}{note}"
         )
     compared = code_change.compared(str(_get(h, "code_state") or "") for h in ordered)
-    opening = [x for x in (compared, served_label.legend(labels)) if x]
+    legend = served_label.legend(labels, writer_shown=writer_shown)
+    opening = [x for x in (compared, legend) if x]
     return "\n\n".join([*opening, *parts])
 
 

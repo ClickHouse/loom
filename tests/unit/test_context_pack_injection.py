@@ -41,7 +41,7 @@ def _dead_sections(monkeypatch: pytest.MonkeyPatch, *keep: str) -> None:
         "server.memory.app.profile.handle_profile_render",
         "server.memory.app.procedure.handle_procedure_match",
         "server.memory.app.search.handle_memory_search",
-        "server.knowledge.app.conversations.handle_conversation_search",
+        "server.knowledge.app.session_search.search",
         "server.knowledge.app.knowledge_search.handle_knowledge_search",
     ):
         if target.rsplit(".", 1)[1] not in keep:

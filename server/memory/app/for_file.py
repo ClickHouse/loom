@@ -6,7 +6,7 @@ import asyncio
 import json
 import logging
 from collections import defaultdict
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -26,10 +26,12 @@ from server.memory.api.models_for_file import (
     _MemoryForFilePrintedRow,
 )
 from server.memory.app.code_link_reads import guidance_code_states, relocated
+from server.memory.app.event_ref_reads import guidance_event_flags
 from server.memory.app.instruction_hide import drop_stated_rows, present_refs
 from server.memory.app.read_receipts import note_selected
 from server.memory.app.use_guidance import guidance_source_states, procedure_status_for_row
 from server.memory.domain import code_change, fix_record, memory_stage, served_label, session_change
+from server.memory.domain.context_layout import author_label
 from server.memory.domain.decision_schema import (
     CONSTRAINT_TAG,
     DECISION_TAG,
@@ -114,7 +116,7 @@ SELECT
     created_at,
     memory_id, user_id, session_id, version, files, conflict_with,
     source_resource_id, source_trace, source_class, requires_review,
-    verified_by, verified_sha256, content_sha256, redacted_at,
+    verified_by, verified_sha256, verified_at, content_sha256, redacted_at,
     if({{include_source_links:UInt8}}, files, []) AS source_files,
     if({{include_source_links:UInt8}}, user_id, '') AS source_user_id,
     if({{include_source_links:UInt8}}, session_id, '') AS source_session_id,
@@ -307,19 +309,41 @@ def _fix_lead(hit: dict[str, Any], text: str) -> str:
 
 
 class _Stage(NamedTuple):
-    """A row's stage (`memory_stage.row_stage`) and the one parenthetical its line carries
-    (`served_label.label`), "" for none: read once per row (`_stage_of`), where the row is
-    first laid out, and handed to what prints its line and its legend."""
+    """A row's stage (`memory_stage.row_stage`), its stage's label (`served_label.label`)
+    and the one parenthetical its line prints (`printed`), each "" for none: read once per
+    row (`_stage_of`), where the row is first laid out, and handed to what prints its line
+    and its legend. The out-of-date label, when the row carries an event, is the one
+    printed; the stage's label still says what the row is (the `[decision]` marker, a team
+    line's head), since an out-of-date rule or decision is still one."""
 
     stage: str
     label: str
+    printed: str
 
 
 def _stage_of(hit: dict[str, Any]) -> _Stage:
     """The row's `_Stage`. A served row holds its `verification`, which stands for its
     attestation columns."""
     stage = memory_stage.row_stage(hit)
-    return _Stage(stage, served_label.label(stage, memory_stage.said_by_of(hit.get("tags") or ())))
+    said_by = memory_stage.said_by_of(hit.get("tags") or ())
+    return _Stage(
+        stage,
+        served_label.label(stage, said_by),
+        served_label.line_label(stage, said_by, _event(hit)),
+    )
+
+
+def _event(hit: Mapping[str, Any]) -> Mapping[str, Any]:
+    """The row's event as its served hit dumps it (`EventFlag`), or {} when the row is not
+    out of date."""
+    return hit.get("event") or {}
+
+
+def _names_writer(hit: dict[str, Any], home: str, st: _Stage) -> bool:
+    """Whether the row's line names a writer the legend's clause is about: a row whose
+    event names its writer (one the caller did not write, on a server with sign-in), or a
+    labelled team row, whose head names its writer."""
+    return bool(_event(hit).get("writer")) or (_is_team(hit, home) and bool(st.printed))
 
 
 def _body(hit: dict[str, Any], st: _Stage, *, decision: bool, whole: bool = True) -> str:
@@ -338,7 +362,7 @@ def _body(hit: dict[str, Any], st: _Stage, *, decision: bool, whole: bool = True
     source = " ".join(str(hit.get("source_resource_id") or "").splitlines())
     if decision and source:
         text += f" — source: {source}"
-    return served_label.lead(st.label) + text
+    return served_label.lead(st.printed) + text
 
 
 def _shown_state(hit: dict[str, Any]) -> str:
@@ -492,7 +516,9 @@ def _row_line(
     # A row of the caller's that a taken-up line supersedes (`_tied`) names that row.
     if newer := h.get("superseded_there"):
         marks += f" (superseded by {_key_named(newer)})"
-    return f"- {_own_name(h, home)}{marks}: {_body(h, st, decision=decision, whole=whole)}"
+    # An out-of-date row the caller did not write names its writer: it is theirs to fix.
+    by = author_label([writer]) if (writer := _event(h).get("writer")) else ""
+    return f"- {_own_name(h, home)}{marks}{by}: {_body(h, st, decision=decision, whole=whole)}"
 
 
 def _key_named(hit: dict[str, Any]) -> str:
@@ -520,8 +546,8 @@ class _RowMark(NamedTuple):
     """What a printed row adds to the lines after the block's header."""
 
     state: str  # the code state its line shows (`_shown_state`)
-    label: str  # its label (`_Stage.label`), "" for none
-    team: bool  # a team row: its line names its writer
+    label: str  # the label its line prints (`_Stage.printed`), "" for none
+    names_writer: bool  # its line names its writer (`_names_writer`)
 
 
 @dataclass(frozen=True)
@@ -547,7 +573,7 @@ class _Opening:
         return _Opening(
             self.states | {mark.state},
             (self.labels | {mark.label}) if mark.label else self.labels,
-            self.writer_shown or (bool(mark.label) and mark.team),
+            self.writer_shown or (bool(mark.label) and mark.names_writer),
         )
 
     def lines(self) -> list[str]:
@@ -687,8 +713,8 @@ def render_block(
             taken.append(_team_line(h, now, st, decision=_is_decision(h)))
             printed.append(h | {"line": taken[-1]})
             # Outside the budget and the sentence on what was compared, but its label is
-            # explained as any other's.
-            opening = opening.with_row(_RowMark("", st.label, True))
+            # explained as any other's; its head names its writer.
+            opening = opening.with_row(_RowMark("", st.printed, True))
     footer = _removal_footer(hits, home)
     text = _block_text(path, lines, taken, left_out, whole_left, opening, footer, home)
     # Truncated when a row is left out: one from elsewhere is counted on no line of the text.
@@ -721,7 +747,7 @@ def _laid_out(
     rows = [_row_line(h, now, home, stages[i], whole=i < first) for i, h in enumerate(hits)]
     budgeted = [i >= first or not _is_whole(h) for i, h in enumerate(hits)]
     marks = [
-        _RowMark(_shown_state(h), st.label, _is_team(h, home))
+        _RowMark(_shown_state(h), st.printed, _names_writer(h, home, st))
         for h, st in zip(hits, stages, strict=True)
     ]
     # No "… more" line can appear when every budgeted row fits, with the lines they need
@@ -1316,6 +1342,7 @@ def _hit(r: dict[str, Any], input: MemoryForFileInput) -> _MemoryForFileHit:
         code_state=r.get("code_state", ""),
         use_guidance=r["use_guidance"],
         code_moved=relocated(r.get("links", [])),
+        event=r.get("event"),
     )
 
 
@@ -1362,12 +1389,15 @@ async def guided_file_rows(
     local_code_changes: set[str] | None = None,
     unchecked: frozenset[str] = frozenset(),
 ) -> None:
-    """Project guidance from visible memory revisions, independently of their path links.
-    A row in `unchecked` was served from trunk's state, so no code state vouches for it."""
-    code_states, source_states = await asyncio.gather(
-        guidance_code_states(org, rows), guidance_source_states(org, rows)
+    """Project guidance from visible memory revisions, independently of their path links,
+    and set each out-of-date row's `event` (`guidance_event_flags`). A row in `unchecked`
+    was served from trunk's state, so no code state vouches for it."""
+    code_states, source_states, flags = await asyncio.gather(
+        guidance_code_states(org, rows),
+        guidance_source_states(org, rows),
+        guidance_event_flags(org, [_with_status(row) for row in rows]),
     )
-    for row, state, source_state in zip(rows, code_states, source_states, strict=True):
+    for row, state, source_state, flag in zip(rows, code_states, source_states, flags, strict=True):
         if (
             local_code_changes
             and str(row["memory_id"]) in local_code_changes
@@ -1376,13 +1406,21 @@ async def guided_file_rows(
             state = "changed"
         if unchecked and str(row["memory_id"]) in unchecked and state not in code_change.DEMOTED:
             state = "unknown"
+        row["event"] = flag
         row["use_guidance"] = guidance_for_row(
             row,
             code_state=state,
             source_state=source_state,
             procedure_status=procedure_status_for_row(row),
             stage=memory_stage.row_stage(row),
+            event_state="closed" if flag else "not_applicable",
         )
+
+
+def _with_status(row: dict[str, Any]) -> dict[str, Any]:
+    """The row with the `status` a served-row check reads (`event_refs.marks`): a row read
+    from ClickHouse holds it as `status_text` only."""
+    return row if "status" in row else row | {"status": row.get("status_text", "")}
 
 
 async def listing_rows(

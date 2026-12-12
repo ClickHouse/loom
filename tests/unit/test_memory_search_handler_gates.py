@@ -761,8 +761,8 @@ async def test_a_context_pack_makes_no_llm_call(
         return (reranker, "")  # builtin:openai is an LLM; builtin:cohere a rerank service
 
     monkeypatch.setattr(rerank_mod, "get_namespace_rerank_config", namespace_rerank)
-    import server.knowledge.app.conversations as conversations_mod
     import server.knowledge.app.knowledge_search as knowledge_mod
+    import server.knowledge.app.session_search as session_search_mod
     import server.memory.app.search as search_mod
 
     searched: list[Any] = []
@@ -780,7 +780,7 @@ async def test_a_context_pack_makes_no_llm_call(
 
     for mod, name in (
         (knowledge_mod, "run_checked_search"),
-        (conversations_mod, "handle_conversation_search"),
+        (session_search_mod, "search"),
     ):
         monkeypatch.setattr(mod, name, recorded(name, getattr(mod, name)))
     search = search_mod.handle_memory_search
@@ -801,7 +801,7 @@ async def test_a_context_pack_makes_no_llm_call(
     assert llm_attempts == []
     assert "memories" in out.sections  # answered from the vector query alone
     # The opt-in sections ran (an empty one that raised would pass the check above).
-    assert {"run_checked_search", "handle_conversation_search"} <= set(ran)
+    assert {"run_checked_search", "search"} <= set(ran)
     assert searched  # the memories search, and the procedures section's
     for search_out in searched:
         _assert_plans_no_llm(search_out)

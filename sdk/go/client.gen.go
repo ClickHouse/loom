@@ -605,6 +605,9 @@ type CodeTestsForInput = wire.CodeTestsForInput
 // CodeTestsForOutput is the response from code.tests_for.
 type CodeTestsForOutput = wire.CodeTestsForOutput
 
+// CodeTextLanguage is a model used by Loom operations.
+type CodeTextLanguage = wire.CodeTextLanguage
+
 // CodeTierCoverage is a model used by Loom operations.
 type CodeTierCoverage = wire.CodeTierCoverage
 
@@ -1225,6 +1228,9 @@ type ErasureStepResult = wire.ErasureStepResult
 
 // EventCoverage is a model used by Loom operations.
 type EventCoverage = wire.EventCoverage
+
+// EventFlag is a model used by Loom operations.
+type EventFlag = wire.EventFlag
 
 // EventRef is a model used by Loom operations.
 type EventRef = wire.EventRef

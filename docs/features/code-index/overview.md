@@ -150,11 +150,13 @@ still gets file-level impact.
 | Jsonnet (`.jsonnet`, `.libsonnet`)                                                     | yes                   | calls, imports                                                                | —                 |
 | Lua (`.lua`)                                                                           | yes                   | calls, `require` includes                                                     | —                 |
 | Ruby (`.rb`, `.rake`, `.gemspec`, `Gemfile`, `Rakefile`)                               | yes                   | calls, `require` includes, inherits (superclasses, mixins); SQL islands       | —                 |
+| C# (`.cs`)                                                                             | yes                   | calls (including `new`), inherits (base lists); no import edges               | —                 |
 | GraphQL schemas (`.graphql`, `.gql`)                                                   | yes                   | type uses, inherits (`implements`)                                            | —                 |
 | TLA+ (`.tla`, TLC configs), CMake (`CMakeLists.txt`, `.cmake`)                         | yes                   | includes; TLA+ operators; the CMake link graph                                | —                 |
 | Markdown and docs (`.md`, `.mdc`, `.mdx`, `.rst`, `.html`, `.htm`)                     | sections (`.md` only) | relative links, backticked names as `reads` to the code                       | —                 |
 | SQL (`.sql`)                                                                           | with a switch         | table references, with statement records on                                   | —                 |
 | Host files (Dockerfile, Makefile, Jenkinsfile, CI YAML)                                | with a switch         | invoked scripts                                                               | —                 |
+| Other source languages (PHP, Kotlin, Swift, Scala, Dart, Elixir, Zig, Clojure, …)      | no                    | text search only: chunked for search and grep                                 | —                 |
 | Config, CSS and other text files                                                       | no                    | none; chunked for search and grep only                                        | —                 |
 
 Switches (all need a `loom code backfill --paths-file` of the affected tree when turned
@@ -168,8 +170,23 @@ on for an existing namespace):
 | `LOOM_CODE_HOST_ISLANDS`          | off     | Dockerfile, Makefile, Jenkinsfile and CI YAML jobs become symbols |
 
 `code.coverage` reports what one namespace holds per language and tier. Read it before
-trusting callers or impact for a language. Adding a language:
-[adding language support](../../development/adding-language-support.md).
+trusting callers or impact for a language. Each language row carries `tier`: `compiler`,
+`fast` or `text_search_only`. `text_languages` names the source languages present only as
+text (`lang_text.TEXT_SOURCE_LANGUAGES` lists them): search and grep find them, and no
+symbol or caller does. A language read as text before this build parsed it is listed as
+"(not re-read yet)", and its `next_step` is the command that re-reads it. Adding a
+language: [adding language support](../../development/adding-language-support.md).
+
+A C# `using` names a namespace, not a file, so the lane records no import edges. A C#
+partial class is one symbol per file that declares it, and each holds only the members
+its own file declares.
+
+**After upgrading** to a build with a new language lane, files indexed before the lane
+existed stay text until re-read. Run
+`loom code backfill --org <org> --namespace <ns> --languages <lane> --embed` once per
+namespace (an operator command,
+[code index operations](../../operations/code-index-operations.md)), for C#
+`--languages csharp`; `code.coverage` names each language not re-read yet.
 
 ## How an agent uses it
 

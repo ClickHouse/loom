@@ -1,6 +1,7 @@
 """The reads that serve out-of-date memories (docs/architecture/memory-architecture.md,
-"Memories made stale by an event"): `memory.get`'s `events`, `memory.health`'s
-`staleness.event_*` and `namespace.validate`'s `event_stale`.
+"Memories made stale by an event"): the event flag every memory read serves on an
+out-of-date revision (`guidance_event_flags`), `memory.get`'s `events`,
+`memory.health`'s `staleness.event_*` and `namespace.validate`'s `event_stale`.
 
 A memory is out of date when a PR or issue its current text calls unfinished merged or
 closed after the text was written (`event_refs.marks`). The link worker keeps each
@@ -10,7 +11,8 @@ stored with the memory. Every read keeps only the refs of repositories the calle
 read, before any item is read.
 
 `configured_repos()` raises `RegistryUnread` until the self-service registry has been read
-since the process started. `events_of` reads it inside its own catch; `marked_memories`,
+since the process started. `guidance_event_flags` reads it through `guidance_candidates`,
+which leaves such a row out, and `events_of` inside its own catch; `marked_memories`,
 `event_staleness` and `event_stale_skip_cause` raise it, and their callers catch.
 """
 
@@ -36,10 +38,12 @@ from server.code.domain.index.repos import (
 from server.memory.api.models_admin import EventStaleSample
 from server.memory.app.code_link_reads import (
     code_namespace_for,
+    guidance_candidates,
     inputs_now,
     memory_inputs,
     readable_namespaces,
 )
+from server.memory.app.provenance import others_writer
 from server.memory.domain.event_refs import (
     CUE_CLASSES,
     EventFlag,
@@ -68,6 +72,9 @@ _HEALTH_MARKED = 1000  # not a setting: memory.health's wire comment states this
 _HEALTH_SAMPLES = 50
 # The repositories whose coverage `memory.health` lists.
 _COVERAGE_REPOS = 20
+# The seconds the event flags of one read may take, the bound a search puts on its other
+# guidance reads (`dispute_mark.MARK_TIMEOUT_S`); a late read leaves every row unflagged.
+FLAGS_TIMEOUT_S = 0.2  # not a setting: a search's latency budget, as MARK_TIMEOUT_S
 
 
 def _item_of(items: Mapping[tuple[str, str], ItemState], ref: Mapping[str, Any]) -> ItemState:
@@ -94,6 +101,60 @@ async def item_states_of(
         for cns, rows in zip(trunks, reads, strict=True)
         for n in numbers[cns]
     }
+
+
+async def guidance_event_flags(
+    org: str, rows: Sequence[Mapping[str, Any]], *, timeout_s: float = FLAGS_TIMEOUT_S
+) -> list[EventFlag | None]:
+    """The event flag of each row (a revision a read serves), aligned with `rows`: set
+    when a PR or issue its text calls unfinished merged or closed after it was written,
+    else None. All None when the refs or the items cannot be read within `timeout_s`, so
+    an unreadable event leaves every read as it was. A row carries what
+    `guidance_candidates` and `event_refs.marks` read (`memory_id`, `namespace`, `tags`,
+    `files`, `user_id`, `content_sha256`, `status` and the attestation columns) and its
+    `actor`, which the flag names when the caller did not write it (`others_writer`).
+    Nothing is read when no row is in a repository indexed here, which includes every row
+    while the registry is unread (`guidance_candidates`)."""
+    try:
+        async with asyncio.timeout(timeout_s):
+            flags = await _event_flags(org, rows)
+    except Exception as e:  # noqa: BLE001 — an unreadable event leaves guidance unchanged
+        degradations.partial("use_guidance", "event_state_unknown", e)
+        log.debug("event flags unavailable: %s", type(e).__name__)
+        return [None] * len(rows)
+    return [flags.get(i) for i in range(len(rows))]
+
+
+async def _event_flags(org: str, rows: Sequence[Mapping[str, Any]]) -> dict[int, EventFlag]:
+    """The flags `guidance_event_flags` serves, by row index; a row that is not out of
+    date has none. Only refs of the rows' current text, in repositories the caller may
+    read, are asked of the mirror."""
+    candidates = guidance_candidates(org, rows, ["unknown"] * len(rows))
+    if not candidates:
+        return {}
+    inputs_of = {mid: inputs for mid, _, _, inputs in candidates.values()}
+    memories = sorted({(ns, mid) for mid, ns, _, _ in candidates.values()})
+    refs = [
+        r
+        for r in await store.cued_for_memories(org, memories)
+        if r["cue"] in CUE_CLASSES and r["inputs_hash"] == inputs_of.get(r["memory_id"])
+    ]
+    if not refs:
+        return {}
+    readable = await readable_namespaces(org, {str(r["code_namespace"]) for r in refs})
+    refs = [r for r in refs if r["code_namespace"] in readable]
+    items = await item_states_of(org, refs)
+    refs_of: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for r in refs:
+        refs_of[r["memory_id"]].append(r)
+    flags: dict[int, EventFlag] = {}
+    for i, (mid, _, _, inputs) in candidates.items():
+        marking = [r for r in refs_of[mid] if marks(r, _item_of(items, r), rows[i], inputs)]
+        if marking:
+            ref = max(marking, key=lambda r: _event_at(r, items))  # the newest event
+            writer = others_writer(str(rows[i].get("actor") or ""))
+            flags[i] = to_flag(ref, _item_of(items, ref), writer=writer)
+    return flags
 
 
 class Marked(NamedTuple):

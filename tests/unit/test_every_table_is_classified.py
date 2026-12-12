@@ -92,9 +92,19 @@ def test_the_review_moved_the_named_tables_into_the_census() -> None:
     assert erasure_census.STEP_ONLY_TABLES["idempotency.delete"] == ("loom.embedding_cache",)
 
 
+# A ReplacingMergeTree counted without FINAL: its live predicate reads a key column, so
+# every version of a row answers it alike and no later version hides a row. FINAL would
+# merge the scope's rows across parts to count the same residue.
+_COUNTED_WITHOUT_FINAL = {"loom.chunk_terms"}
+
+
 def test_a_plain_mergetree_with_a_live_predicate_is_marked_final_false() -> None:
+    """Fails when a plain MergeTree's count asks for FINAL, which is illegal there, when a
+    ReplacingMergeTree's count does not, so a row a later version hides counts as live,
+    and when a table listed above reads FINAL."""
     for sub in erasure_census._CENSUS:
         if sub.live == "1":
             continue
         kind = engine(sub.table.split(".", 1)[1])
-        assert (kind == "MergeTree") == (not sub.final), (sub.table, kind, sub.final)
+        without_final = kind == "MergeTree" or sub.table in _COUNTED_WITHOUT_FINAL
+        assert without_final == (not sub.final), (sub.table, kind, sub.final)
