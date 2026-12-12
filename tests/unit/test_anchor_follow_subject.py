@@ -293,9 +293,32 @@ async def test_follow_to_finishes_a_pass_cut_at_another_head_first(monkeypatch, 
     monkeypatch.setattr(anchor_follow, "follow", follow)
     monkeypatch.setattr(RepoReads, "has", has)
     state.values["", NAMESPACE, f"recheck/o/{CNS}"] = '{"head": "h2", "after": "b.py"}'
-    checked = await anchor_follow.follow_to(_Anchors(), "o", CNS, "c0", "h3", _files(), _Result())
-    assert (checked, followed) == ("h3", [("c0", "h2"), ("h2", "h3")])
+    await anchor_follow.follow_to(_Anchors(), "o", CNS, "c0", "h3", _files(), _Result())
+    assert followed == [("c0", "h2"), ("h2", "h3")]
     assert state.values["o", CNS, MARK] == "h3"
+    assert ("o", CNS, memory_links.MEMORY_CHECKED) not in state.values
+
+
+@pytest.mark.asyncio
+async def test_follow_to_restarts_in_full_under_the_subjects_mark_after_a_rewrite(
+    monkeypatch, state
+) -> None:
+    followed: list[tuple[str, str, str]] = []
+
+    async def follow(subject, org, cns, checked, head, files, result):
+        # with the subject's checked head as the follow found it
+        followed.append((checked, head, state.values["o", CNS, MARK]))
+
+    async def has(self, commit):
+        return False  # a rewrite took the head the pass was cut at
+
+    monkeypatch.setattr(anchor_follow, "follow", follow)
+    monkeypatch.setattr(RepoReads, "has", has)
+    state.values["", NAMESPACE, f"recheck/o/{CNS}"] = '{"head": "h2", "after": "b.py"}'
+    await anchor_follow.follow_to(_Anchors(), "o", CNS, "c0", "h3", _files(), _Result())
+    assert followed == [("", "h3", "")]
+    assert state.values["o", CNS, MARK] == "h3"
+    assert state.values["", NAMESPACE, f"recheck/o/{CNS}"] == ""
     assert ("o", CNS, memory_links.MEMORY_CHECKED) not in state.values
 
 

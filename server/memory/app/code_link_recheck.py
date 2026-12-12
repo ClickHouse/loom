@@ -133,7 +133,8 @@ async def _recheck_repository(
 
 class _MemoryLinks:
     """loom.memory_code_links as the follow engine's subject. Each read and write goes
-    through its module at call time, as the recheck always has."""
+    through its module at call time, so a test that patches the store or a module
+    function reaches it."""
 
     cursor_namespace = code.MEMORY_CURSOR_NS
     checked_mark = code.MEMORY_CHECKED

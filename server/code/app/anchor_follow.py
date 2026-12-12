@@ -137,10 +137,10 @@ async def follow_to[R: FollowRow](
     head: str,
     files: RepoReads,
     result: FollowResult,
-) -> str:
-    """Follow `checked..head` and check `head` under the subject's mark: the commit now
-    checked. A pass the deadline cut at another head is finished there first, or
-    restarted in full when a rewrite took that head."""
+) -> None:
+    """Follow `checked..head` and record `head` checked under the subject's mark. A pass
+    the deadline cut at another head is finished there first, or restarted in full when
+    a rewrite took that head."""
     progress = progress_cursor(subject.cursor_namespace, org, cns)
     cut_at = (await progress.read()).get("head", "")
     if cut_at and cut_at != head and not await files.has(cut_at):
@@ -158,7 +158,6 @@ async def follow_to[R: FollowRow](
         checked = cut_at
     await follow(subject, org, cns, checked, head, files, result)
     await code.set_checked_head(org, cns, head, mark=subject.checked_mark)
-    return head
 
 
 # paths rechecked between two writes: a pass the deadline cuts keeps what it did
@@ -782,7 +781,7 @@ async def _elsewhere(org: str, cns: str, lost: dict[str, str]) -> dict[str, list
 def anchored[R: FollowRow](r: R, here: Definition, head: str) -> Move[R]:
     """The move that links `r` (a pending name, or a file link) to `here`, a definition
     the head has: anchored where it is now."""
-    anchored = cast(
+    row = cast(
         R,
         {
             **r,
@@ -802,7 +801,7 @@ def anchored[R: FollowRow](r: R, here: Definition, head: str) -> Move[R]:
         end_line=here.end_line,
         checked_hash=here.body_hash,
     )
-    return Move(anchored, link)
+    return Move(row, link)
 
 
 # the earlier identities a link keeps: a branch may still have any of them

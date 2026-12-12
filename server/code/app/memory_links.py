@@ -578,11 +578,11 @@ async def branch_states(org: str, ns: str, names: list[str]) -> dict[str, dict[s
 MEMORY_CURSOR_NS = "memory_code_links"
 
 
-async def link_cursor(name: str, *, namespace: str = MEMORY_CURSOR_NS) -> str:
+async def link_cursor(name: str, *, namespace: str) -> str:
     """The cursor `name` a worker keeps under the state `namespace` ('' before its first
     pass)."""
     return await CodeRepo().get_state("", namespace, name)
 
 
-async def set_link_cursor(name: str, value: str, *, namespace: str = MEMORY_CURSOR_NS) -> None:
+async def set_link_cursor(name: str, value: str, *, namespace: str) -> None:
     await CodeRepo().set_state("", namespace, name, value)

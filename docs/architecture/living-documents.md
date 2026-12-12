@@ -1,9 +1,11 @@
 # Living documents
 
-Text in Loom that describes code holds anchors to that code, and a worker follows each
-anchor as the code changes on trunk. This page explains how the code plane follows
-anchors. A memory's code links are anchors of this kind
-([memories linked to code](../concepts/memory.md#memories-linked-to-code)).
+A memory that names code holds links to that code, called anchors, and the
+`memory_code_links` worker follows each anchor as the code changes on trunk
+([memories linked to code](../concepts/memory.md#memories-linked-to-code)). This page
+explains how the code plane follows anchors. Memories' code links are the only anchors,
+and the engine reads them through a subject, so another table of anchors can be
+followed by the same rules.
 
 ## Following code
 
@@ -81,7 +83,8 @@ the mirror's answer to be used. Memories' links read
 ## Invariants
 
 - The engine imports nothing from the memory plane; the memory plane imports the code
-  plane's engine (`tests/unit/test_package_contracts.py`).
+  plane's engine
+  (`tests/unit/test_package_contracts.py::test_the_follow_engine_imports_nothing_from_the_memory_plane`).
 - A subject's cursor names never change: a rolling upgrade's previous build reads and
   writes the same ones.
 - A subject writes each move as a version above the row the engine read, so a write
