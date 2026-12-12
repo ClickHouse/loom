@@ -1150,6 +1150,11 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
     scoped = dict(_peer)
     await CF._peer_rows_joined(ch, scoped, scope_and(one_user, scoped, "m"))
     await CF._foreign_pinned_rows(ch, dict(_peer), one_user)
+    # A move's destination write: the same reads, the key it renames left out.
+    renamed = {**_peer, "renamed_key": "k0"}
+    await CF.nearest_peer_rows(ch, dict(renamed))
+    await CF._peer_rows_joined(ch, renamed, conflict_candidates.not_renamed_key(renamed, "m"))
+    await CF._foreign_pinned_rows(ch, dict(renamed), one_user)
     await CF.check_against_shared(
         org=ORG, namespace=NS, target_key="k1", memory_type="preference", embedding=SMALL_VEC
     )
