@@ -79,7 +79,18 @@ import { CopyToNamespaceDialog } from "../flows/CopyToNamespaceDialog";
 import { SchemaCheckSection } from "../flows/SchemaCheckSection";
 import { AskAboutThis, exact, quoted } from "./AskAboutThis";
 import { ThreadReplayDialog, type ReplayThread } from "./ThreadReplayDialog";
-import { absoluteTime, relativeTime, formatValue, parseChTime, SENTINEL_AGENTS } from "../lib/format";
+import {
+  absoluteTime,
+  relativeTime,
+  formatValue,
+  parseChTime,
+  PROPOSED_TAG,
+  SENTINEL_AGENTS,
+  tagLabel,
+  UNDECIDED_TIP,
+  USER_TAG,
+} from "../lib/format";
+import { isOwnPlace } from "../lib/namespace";
 import { detectEncodedValue } from "../lib/encoded";
 import { useNamespaceRoleRead } from "../lib/namespaceRole";
 import { canCall } from "../lib/canCall";
@@ -271,6 +282,9 @@ export function MemoryInspector({
   const editOpen = useRef(false);
   editOpen.current = editing;
   const [draft, setDraft] = useState("");
+  // "Keep it undecided" on the edit of an undecided row: the save rewords the idea and
+  // leaves it undecided. Unticked whenever the form opens.
+  const [keepUndecided, setKeepUndecided] = useState(false);
   // Save refused the draft as no JSON over a stored object; cleared by the next keystroke.
   const [draftRefused, setDraftRefused] = useState(false);
   const [diffVersion, setDiffVersion] = useState<number | null>(null);
@@ -603,6 +617,8 @@ export function MemoryInspector({
   // A memory read in another namespace than the page's (a search hit's): every page shows
   // the page's, so what would leave the drawer for one says where the memory was read.
   const elsewhere = !!pageNamespace && identity.namespace !== pageNamespace;
+  // Tags print as the list's chips print them; a chip still filters by the stored tag.
+  const userSaid = !!detail?.tags?.includes(USER_TAG);
   const roleRead = useNamespaceRoleRead(identity.namespace);
   const { role } = roleRead;
   const conflictsReadable = canCall("conflicts.list", role, whoami);
@@ -716,6 +732,13 @@ export function MemoryInspector({
     };
   }, [identity, memoryKey, conflictsReadable]);
 
+  // A row that reads undecided by its tags: a person's pin or text edit writes its
+  // `kept_tags`, which decide it. A server a release behind sends neither field.
+  const deciding = detail?.stage === "undecided" && !!detail.kept_tags?.length;
+  // Where a decided memory loads, by the dashboard's own-place rule. A namespace the rule
+  // cannot tell is the person's own gets the shared words, which are still true.
+  const reach = isOwnPlace(identity.namespace) ? "for your sessions" : `for everyone using ${identity.namespace}`;
+
   const onPin = async () => {
     if (!detail || pinReason) return;
     const wasPinned = detail.pinned;
@@ -730,14 +753,20 @@ export function MemoryInspector({
       } else {
         await pinMemory(identity, memoryKey, detail);
       }
-      toast(wasPinned ? "Unpinned" : "Pinned", "ok");
+      toast(
+        wasPinned ? "Unpinned" : deciding ? `Pinned and decided: it loads at session start ${reach}.` : "Pinned",
+        "ok",
+      );
     } catch (e) {
       if (!committedAnyway("Pin failed", e)) {
         setDetail((d) => (d ? { ...d, pinned: wasPinned } : d));
         return;
       }
     }
-    onChanged();
+    // A row whose tags read undecided changes stage on a pin or an unpin, and a pin writes
+    // its kept tags: read it again to show both.
+    if (detail.kept_tags?.length) await reread();
+    else onChanged();
   };
 
   // Attest (or revoke). The server picks the actor from the token and binds
@@ -759,8 +788,14 @@ export function MemoryInspector({
         await reread();
         return;
       }
-      setDetail({ ...detail, verified_by: r.verified_by, verified_at: r.verified_at, verification: r.verification });
       toast(live ? "Verification removed" : `Verified as ${r.verified_by}`, "ok");
+      // A person's attestation decides a row that reads undecided, and a revoke can undo
+      // that: a row with a stage is read again to show it.
+      if (detail.stage) {
+        await reread();
+        return;
+      }
+      setDetail({ ...detail, verified_by: r.verified_by, verified_at: r.verified_at, verification: r.verification });
       onChanged();
     } catch (e) {
       if (e instanceof ApiError && e.status === 409 && e.code === "PRECONDITION_FAILED") {
@@ -961,6 +996,7 @@ export function MemoryInspector({
     if (!detail || setReason) return;
     formSession.current += 1;
     setDraft(formatValue(detail.value));
+    setKeepUndecided(false);
     setDraftRefused(false);
     setEditHold(null);
     setEditing(true);
@@ -983,7 +1019,10 @@ export function MemoryInspector({
         return;
       }
     }
-    onChanged();
+    // The stage and kept_tags follow the tags: read them again before a pin or an edit
+    // writes the kept tags.
+    if (detail.stage) await reread();
+    else onChanged();
   };
 
   const onRemoveTag = (t: string) => {
@@ -1041,7 +1080,9 @@ export function MemoryInspector({
       }
       await setMemory(rowIdentity(identity, detail), memoryKey, nextValue, {
         memoryType: detail.memory_type || "semantic",
-        tags: detail.tags,
+        // The person read the text and saved it: that decides a row that reads undecided by
+        // its tags, unless they kept it undecided to reword the idea only.
+        tags: detail.kept_tags?.length && !keepUndecided ? detail.kept_tags : detail.tags,
         charLimit: detail.char_limit ?? undefined,
       });
       toast("Saved", "ok");
@@ -1174,7 +1215,7 @@ export function MemoryInspector({
   const moreEntries: (MoreItem | false)[] = detail
     ? [
         {
-          label: detail.pinned ? "Unpin" : "Pin",
+          label: detail.pinned ? "Unpin" : deciding ? "Pin and decide" : "Pin",
           icon: detail.pinned ? "unpin" : "pin",
           reason: pinReason,
           onSelect: onPin,
@@ -1304,6 +1345,7 @@ export function MemoryInspector({
                 <h2 className="font-mono text-text truncate m-0">{memoryKey}</h2>
               </Dialog.Title>
               <LifecycleBadge status={detail?.status} pinned={!!detail?.pinned} />
+              {detail?.stage === "undecided" && <UndecidedBadge />}
               {detail?.status === "duplicate" && detail.canonical_key && (
                 <RedirectBadge canonicalKey={detail.canonical_key} onFollow={openMemory} />
               )}
@@ -1373,6 +1415,20 @@ export function MemoryInspector({
                           Save new version
                         </Button>
                       </div>
+                      {deciding && (
+                        <>
+                          <Checkbox
+                            label="Keep it undecided"
+                            checked={keepUndecided}
+                            onCheckedChange={(c) => setKeepUndecided(c === true)}
+                          />
+                          {!keepUndecided && (
+                            <p className="text-xs text-text-muted">
+                              Saving marks this memory decided: it will load at session start {reach}.
+                            </p>
+                          )}
+                        </>
+                      )}
                     </div>
                   ) : detail.memory_type === "procedural" ? (
                     <ProcedureValue
@@ -1491,19 +1547,25 @@ export function MemoryInspector({
                   <div className="flex flex-wrap gap-1.5 items-center">
                     {/* The Memories list shows the page's namespace: a tag of a memory read in
                         another is named, and filters nothing. */}
-                    {(detail.tags || []).map((t) => (
-                      <Chip
-                        key={t}
-                        label={t}
-                        tip={
-                          elsewhere
-                            ? `Read in ${identity.namespace}: switch to it to list its memories tagged ${t}`
-                            : `Show all memories tagged ${t}`
-                        }
-                        onClick={elsewhere ? undefined : () => searchByTag(t)}
-                        onRemove={setReason ? undefined : () => onRemoveTag(t)}
-                      />
-                    ))}
+                    {(detail.tags || [])
+                      // decision:proposed reads "undecided" only while the row is, as on a card: a pin decided it.
+                      .filter((t) => t !== PROPOSED_TAG || detail.stage === undefined || detail.stage === "undecided")
+                      .map((t) => {
+                        const label = tagLabel(t, userSaid);
+                        return (
+                          <Chip
+                            key={t}
+                            label={label}
+                            tip={
+                              elsewhere
+                                ? `Read in ${identity.namespace}: switch to it to list its memories tagged ${label}`
+                                : `Show all memories tagged ${label}`
+                            }
+                            onClick={elsewhere ? undefined : () => searchByTag(t)}
+                            onRemove={setReason ? undefined : () => onRemoveTag(t)}
+                          />
+                        );
+                      })}
                     <span className="w-36">
                       <TextField
                         aria-label="Add a tag"
@@ -2829,6 +2891,17 @@ function LifecycleBadge({ status, pinned }: { status?: string; pinned: boolean }
     <span className="inline-flex items-center gap-0.5">
       <Badge size="sm" state={info.state} text={info.text} />
       <IconButton icon="info-in-circle" size="sm" label={`About ${info.text.toLowerCase()}`} tooltip={info.about} />
+    </span>
+  );
+}
+
+/** The Undecided badge for the Inspector header (the server's `stage`), with what it means
+ *  and how to decide it on an info button beside it. */
+function UndecidedBadge() {
+  return (
+    <span className="inline-flex items-center gap-0.5">
+      <Badge size="sm" state="neutral" text="Undecided" />
+      <IconButton icon="info-in-circle" size="sm" label="About undecided" tooltip={UNDECIDED_TIP} />
     </span>
   );
 }

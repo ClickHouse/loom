@@ -30,6 +30,10 @@ BREADTH_TABLE = "loom.memory_exposure_breadth_hourly"
 
 _SENTINEL = "-"
 
+# The largest UInt16, the type of top_k, returned_count and below_floor_count: a larger
+# count fails the batch's insert and every row in it.
+_COUNT_MAX = 65_535  # not a setting: the columns' type
+
 # The table's rows in the process's read batch, which counts and logs those it loses.
 EXPOSURES = read_batch.register(store.TABLE, store.insert)
 
@@ -46,6 +50,10 @@ def query_digest(text: str | None) -> str:
 def _ident(value: Any) -> str:
     v = str(value or "").strip()
     return v if v else _SENTINEL
+
+
+def _capped(value: Any) -> int:
+    return min(int(value or 0), _COUNT_MAX)
 
 
 def build_row(
@@ -81,10 +89,10 @@ def build_row(
             "request_id": str(request_id or ""),
             "read_scope": str(read_scope or "namespace"),
             "query_digest": query_digest(query),
-            "top_k": int(top_k or 0),
+            "top_k": _capped(top_k),
             "returned_keys": [str(k) for k in keys],
-            "returned_count": len(keys),
-            "below_floor_count": int(below_floor or 0),
+            "returned_count": _capped(len(keys)),
+            "below_floor_count": _capped(below_floor),
         }
     )
 

@@ -690,8 +690,11 @@ suggestion, or a user's "maybe") reads `stage=undecided`. Loom leaves it out of
 the session-start primer, the profile and the memory stack, and a search still
 finds it, labelled `(undecided)` or `(undecided, said=assistant)`. Older
 memories said by the assistant alone are read the same way. To make one
-standing context, decide it: pin it. `memory.get` shows a memory's `stage` and
-`said_by`, and `memory.list undecided_only` lists them.
+standing context, decide it: say so in a session ("yes, move CI caching to the
+Redis sidecar"), and the session's capture adopts it; or pin it, or edit it on
+the dashboard. To see them all, filter the dashboard's Memories by Status →
+Undecided. `memory.get` shows a memory's `stage` and `said_by`, and
+`memory.list undecided_only` lists them.
 
 ### Where the token is read
 

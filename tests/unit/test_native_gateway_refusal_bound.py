@@ -183,7 +183,7 @@ def test_past_its_cap_the_least_recently_held_identity_goes(
     gateway_settings: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(settings, "inference_refusal_cooldown_seconds", 30.0)
-    monkeypatch.setattr(gateway._held, "maxsize", 2)
+    monkeypatch.setattr(gateway._held, "_maxsize", 2)
     for agent in ("a", "b", "c"):
         gateway._hold(_refused(agent), {"code": "agent_denied"}, wait=False)
     held = [gateway.identity_of(_refused(a).request.headers) in gateway._held for a in "abc"]

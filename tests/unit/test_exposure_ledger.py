@@ -156,6 +156,35 @@ def test_the_reads_of_half_a_second_share_one_exposure_insert(monkeypatch):
     assert (sent["async_insert"], sent["wait_for_async_insert"]) == (1, 1)
 
 
+def test_a_memory_keys_read_does_not_lose_the_rows_its_batch_shares(monkeypatch):
+    """Fails when a count larger than its UInt16 column holds reaches the batch: memory.keys
+    records its default limit of 100,000 as top_k, and the insert that refuses the row loses
+    the other reads' rows with it."""
+    import server.core.ch as ch_mod
+    from server.memory.api.models_crud import MemoryKeysInput
+    from server.memory.app import query
+    from server.settings import settings
+    from tests.unit.insert_encoding import EncodingClient
+
+    ch = EncodingClient()
+    monkeypatch.setattr(settings, "memory_exposure_ledger_enabled", True)
+    monkeypatch.setattr(ch_mod, "get_client", lambda: ch)
+
+    async def reads() -> None:
+        query._record_read_exposure("memory.keys", MemoryKeysInput(org="a", namespace="n"), ["k1"])
+        led.record_exposure(operation="memory.get", org="b", namespace="n", keys=["k2"])
+        await after_write.drain()
+
+    with asyncio.Runner() as runner, idle_time(runner.get_loop(), ManualClock()):
+        runner.run(reads())
+    [(table, rows)] = ch.inserts
+    assert table == store.TABLE
+    assert [(row["operation"], row["top_k"]) for row in rows] == [
+        ("memory.keys", 65_535),
+        ("memory.get", 0),
+    ]
+
+
 def test_receipts_and_exposure_rows_share_one_sender(monkeypatch):
     """One sender per process sends both tables: the rows of one interval are one insert
     a table, sent one after the other."""

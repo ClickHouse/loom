@@ -372,16 +372,15 @@ async def test_an_unchanged_dotted_key_definition_promotes_under_its_read_token(
     )
     # The read token (the rendered column, what a caller re-hashing the served bytes
     # gets) promotes the unchanged definition.
-    await promote.handle_memory_promote(
-        _input(approved_sha256=served_content_sha256(rendered))
-    )
+    await promote.handle_memory_promote(_input(approved_sha256=served_content_sha256(rendered)))
     (row,) = store["written"]
     assert row["memory_key"] == KEY
     # The literal-dot hash is not the served token: the row changed.
     store["written"] = []
-    assert await _refusal(
-        store, approved_sha256=served_content_sha256(dotted)
-    ) == "PRECONDITION_FAILED"
+    assert (
+        await _refusal(store, approved_sha256=served_content_sha256(dotted))
+        == "PRECONDITION_FAILED"
+    )
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -411,9 +410,7 @@ async def test_read_then_promote_of_a_dotted_key_definition(
     store["row"] = _row(value=dotted, value_json=read["value_json"])
     # The token the read served (row_content_hash of the rendering) promotes the
     # unchanged definition.
-    await promote.handle_memory_promote(
-        _input(approved_sha256=served_content_sha256(rendered))
-    )
+    await promote.handle_memory_promote(_input(approved_sha256=served_content_sha256(rendered)))
     (row,) = store["written"]
     assert row["memory_key"] == KEY
 

@@ -105,7 +105,9 @@ class FakeAdapter:
     prefix: str = "lme"
     writer_agent: str = "lme-bench"
     ingest_sequential: bool = False
-    questions_per_namespace: int = 1
+    scale: str = ""
+    gate_kind: str = "majority"
+    margin_pp: float | None = -3.0
     expectations: Mapping[str, str] = field(
         default_factory=lambda: {"single-session-user": "raw>=extracted"}
     )
@@ -347,9 +349,13 @@ class FakeWorld:
             return httpx.Response(200, json={"input_tokens": 1500})
         self.log.append(("anthropic.messages", body))
         usage = {"input_tokens": 2000, "output_tokens": 40}
-        if "tools" not in body:  # the judge or the full-history reader
+        if "tools" not in body:  # a judge or the full-history reader
             prompt = str(body["messages"][0]["content"])
             text = ("yes" if "RIGHT" in prompt else "no") if JUDGE_MARK in prompt else "RIGHT"
+            if "RUBRIC CRITERION" in prompt:  # BEAM's rubric judge
+                text = json.dumps({"score": 1.0 if "RIGHT" in prompt else 0.0})
+            elif "REFERENCE:" in prompt:  # BEAM's event-order alignment
+                text = '{"order": [1, 2], "extra": 0}'
             return _reply([{"type": "text", "text": text}], usage)
         names = {t["name"] for t in body["tools"]}
         if TOOL_SEARCH in names:

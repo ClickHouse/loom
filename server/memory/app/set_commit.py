@@ -17,7 +17,7 @@ from typing import Any
 from fastapi import HTTPException
 
 from server.core import pg, pg_lease
-from server.core.datetimes import to_naive_utc
+from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError
 from server.embedding import get_embedder
@@ -46,6 +46,7 @@ from server.memory.app.set_entities import declared_entities
 from server.memory.app.triple_projections import project_stated_relations
 from server.memory.app.write_fence import lift_above_deletes, lift_after_insert
 from server.memory.domain import memory_stage
+from server.memory.domain.conflicts import conflict_date
 from server.memory.domain.embed_text import embedding_texts
 from server.memory.domain.memory_types import is_definition
 from server.memory.domain.trust import row_content_hash
@@ -754,7 +755,7 @@ async def _set_conflict_verdict(
             new_embedding=embedding,
             new_run_id=input.run_id,
             new_user_id=input.user_id,
-            new_valid_at=getattr(input, "valid_at", None),
+            new_valid_at=conflict_date(input.valid_at, input.valid_to, naive_utc_now()),
             **check_kwargs,
         )
     # An undecided write disputes nothing: its conflict lands clear, owing no judgement.

@@ -292,7 +292,7 @@ export function Conversations() {
       const namespace = items[0].namespace || identity.namespace;
       const known = namespace === identity.namespace ? listed.get(thread_id) : undefined;
       // Named as the list names it, else by the earliest thing the user said among the hits.
-      const firstUser = [...items].sort((a, b) => a.ts.localeCompare(b.ts)).find((h) => h.role === "user");
+      const firstUser = [...items].sort((a, b) => a.ts.localeCompare(b.ts)).find((h) => h.said === "user");
       const title = (known && listedTitle(known)) || threadTitle("", firstUser?.content_excerpt);
       const newest = items.reduce((a, b) => (b.ts > a.ts ? b : a)).ts;
       return { key, thread_id, namespace, agent: known?.agent, title, newest, hits: items };
@@ -718,9 +718,11 @@ export function Conversations() {
                     // The row's own hover is this tint already: a matching turn takes the full text colour.
                     className="list-row-control -mx-1 flex w-[calc(100%+0.5rem)] min-w-0 items-center gap-2 rounded px-1 py-0.5 text-left text-xs text-text-muted hover:text-text"
                   >
-                    <span className="inline-flex shrink-0">
-                      <Badge text={sentenceCase(h.role)} state="neutral" size="sm" />
-                    </span>
+                    {h.said && (
+                      <span className="inline-flex shrink-0">
+                        <Badge text={sentenceCase(h.said)} state="neutral" size="sm" />
+                      </span>
+                    )}
                     {/* A space for the line's name ("user Are refunds…"); the flex gap draws it. */}{" "}
                     <span className="min-w-0 flex-1 truncate">
                       {emphasize(truncate(h.content_excerpt || "", 280), hitsFor)}

@@ -14,7 +14,7 @@ import pytest
 from server.auth import sharing
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo, TokenError
-from server.core import readiness
+from server.core import readiness, ttl_cache
 from server.core.errors import BackendUnavailableError, WrongCellError
 from server.core.principals import personal_name
 from server.insights.api.models_ops import OpsIncidentsInput, OpsIncidentsOutput
@@ -60,8 +60,8 @@ UP = [{"one": 1}]
 def _clean(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(readiness, "_CHECKS", {})
     monkeypatch.setattr(readiness, "_draining", False)
-    monkeypatch.setattr(incidents, "_cache", {})
-    monkeypatch.setattr(incidents, "_locks", {})
+    incidents._cache.clear()
+    incidents._locks.clear()
     monkeypatch.setenv("LOOM_INSTANCE_LABEL", "deploy:web:blue")
     monkeypatch.setattr(
         "server.auth.context.restricted_hidden", AsyncMock(return_value=([], False))
@@ -175,7 +175,7 @@ async def test_the_worker_read_names_the_enabled_workers_and_this_deployments_la
     ch = _ch(monkeypatch)
 
     await _incidents()
-    monkeypatch.setattr(incidents, "_cache", {})
+    incidents._cache.clear()
     monkeypatch.setenv("LOOM_INSTANCE_LABEL", "iso:wt:7864")
     await _incidents()
 
@@ -201,7 +201,7 @@ async def test_a_class_is_an_incident_from_the_failure_share_and_the_call_floor(
     assert (await _incidents()).incidents == []  # 1% is under the share, 5 calls under the floor
     monkeypatch.setattr(settings, "ops_incidents_error_share", 0.01)
     monkeypatch.setattr(settings, "ops_incidents_min_requests", 5)
-    monkeypatch.setattr(incidents, "_cache", {})
+    incidents._cache.clear()
     assert [i.subject for i in (await _incidents()).incidents] == ["read", "write"]
 
 
@@ -559,7 +559,7 @@ async def test_a_sources_read_serves_a_minute_whether_it_answered_or_failed(
     org's states: a read serves a minute, a failed one too, so a read slower than the
     bound is not started again every few seconds."""
     clock = ManualClock(t=1000.0)
-    monkeypatch.setattr(incidents, "time", clock)  # not time.monotonic: asyncio.timeout reads that
+    monkeypatch.setattr(ttl_cache, "time", clock)  # not time.monotonic: asyncio.timeout reads that
     reads: list[float] = []
 
     def _sources(sql, params):

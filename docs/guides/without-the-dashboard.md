@@ -322,6 +322,8 @@ the reports they filed and adds evidence to them. A list answers at most `limit`
 $ loom call knowledge.reports.list states:='["open","taken","needs_evidence"]'
 $ loom call knowledge.reports.list assigned_to_me:=true
 $ loom call knowledge.reports.list filed_by_me:=true
+$ loom call knowledge.reports.list group_by:='["target"]'
+$ loom call knowledge.reports.list target_kind=memory target_key=<key> target_version=<revision>
 $ loom call knowledge.reports.get report_id=<id>
 $ loom call knowledge.reports.update report_id=<id> action=take
 $ loom call knowledge.reports.update report_id=<id> action=release
@@ -336,7 +338,10 @@ $ loom call memory.search query='…' --show-request-id
 $ loom call knowledge.reports.submit kind=missing problem='…' search:='{"request_id":"<id>","op":"memory.search","abstain_code":"<code>"}'
 ```
 
-In order: the open reports, the reports you took, the reports you filed, one report with
+In order: the open reports, the reports you took, the reports you filed, the revisions
+that reports are about with the reports, reporters and runs counted for each (at most
+`limit` rows, the one reported last first), the reports about one revision (the
+`target_version_text` of such a row, always beside its `target_key`), one report with
 its words, take it, release it, dismiss it, ask its reporter for evidence, reopen it, link
 a related report, add evidence as its reporter, resolve it with the published revision
 that corrected the target, and resolve a report with no target by naming the memory that
@@ -582,8 +587,8 @@ stale_verification: 0 waiting, settled by writer (memory.verify)
   The row's verification went stale: its content changed after someone verified it, or its stored content hash cannot confirm the verification. Verifying it again stands behind the content as it is, and revoking withdraws the verification.
 review: 2 waiting, settled by writer (stewardship.review)
   The item is under stewardship and its review needs a person: no review is recorded, the content changed since the last one, the last one asked for a correction or for evidence, the review ran out, or the item is unavailable. A signed-in person who can write the namespace records a review; an agent's token cannot. An unavailable item leaves the list when it is live again or an admin ends its stewardship.
-proposal: 3 waiting, settled by admin (memory.proposal_decide)
-  The row was written as a proposal and waits for a person to accept or reject it. Its served count holds the reads of every live copy of its key; 0 means no read returned the key, and a read returns a proposal only when it asks for proposals.
+proposal: 3 waiting, settled by writer (memory.proposal_decide)
+  The row was written as a proposal and waits for a person to accept or reject it. An admin of the namespace decides it; in a namespace that is its writer's own, the writer keeps or drops a session memory it wrote. Its served count holds the reads of every live copy of its key; 0 means no read returned the key, and a read returns a proposal only when it asks for proposals.
 curator_draft: 2 waiting, settled by admin (learnings.review)
   The curator drafted an answer to a repeated question from a shared document. It is a candidate, not a fact, and no reader is served it until an admin accepts or rejects it.
 skill_draft: 1 waiting, settled by admin (skill.decide)

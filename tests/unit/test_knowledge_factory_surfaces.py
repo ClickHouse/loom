@@ -117,10 +117,12 @@ def section(page: Path, heading: str) -> str:
 
 
 def case_modules(kf: Any) -> list[str]:
-    """The files that hold a case's stages or one of its opt-in stages."""
+    """The files that hold a case's stages or one of its opt-in stages, each once: an
+    opt-in stage held in the module of its case is in that module's table."""
     cases = kf.CASES.values()
     held = [case.module for case in cases if case.module]
-    return held + [file_name for case in cases for _, _, file_name in case.opt_in]
+    stages = [file_name for case in cases for _, _, file_name in case.opt_in]
+    return held + [file_name for file_name in stages if file_name not in held]
 
 
 def test_the_cases_page_lists_every_op_of_a_module_with_the_fields_it_sends() -> None:

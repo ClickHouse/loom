@@ -253,6 +253,12 @@
         "gates_qualified": false,
         "needs": "--case correction"
       },
+      "revoked_access": {
+        "kind": "criterion",
+        "exercised": false,
+        "gates_qualified": false,
+        "needs": "--case two-source --stage revoked-access"
+      },
       "skills": {
         "kind": "extension",
         "exercised": false,
@@ -812,6 +818,12 @@
         "exercised": false,
         "gates_qualified": false,
         "needs": "--case correction"
+      },
+      "revoked_access": {
+        "kind": "criterion",
+        "exercised": false,
+        "gates_qualified": false,
+        "needs": "--case two-source --stage revoked-access"
       },
       "skills": {
         "kind": "extension",

@@ -1120,8 +1120,8 @@ WHAT: Fetch one memory by exact `memory_key`.
 | --- | --- | --- |
 | `verdict` | `Literal['value', 'no_recorded_assertion', 'not_retained', 'withdrawn', 'ended', 'redacted', 'pending'] \| None` | What the key answers at the instants asked: `value` (the version's fields are served), `redacted` (a version was held and its content has been removed), `no_recorded_assertion` (nothing was held), `not_retained` (history of that time is no… |
 | `recorded_at` | `datetime \| None` | When the version served was committed. |
-| `valid_from` | `datetime \| None` | When the version's content starts to hold. |
-| `valid_basis` | `Literal['stated', 'anchor', 'first_write'] \| None` | Where `valid_from` came from: `stated` by the writer, the time the text is `anchor`ed to, or the key's `first_write`. |
+| `valid_from` | `datetime \| None` | When the version's content starts to hold; null when it held from an unknown time until its `valid_to` (no stated start, and its anchor and first write not before that end). |
+| `valid_basis` | `Literal['stated', 'anchor', 'first_write'] \| None` | Where `valid_from` came from: `stated` by the writer, the time the text is `anchor`ed to, or the key's `first_write`; with a null `valid_from`, where it would have come from. |
 | `since` | `Literal['current', 'changed', 'deleted'] \| None` | What happened to the key after the version served: `current` (its content and status are still the key's), `changed`, or `deleted`. |
 | `superseded_at` | `datetime \| None` | When the next version of the key was committed; None when there is none. |
 | `status_dated` | `bool \| None` | False when the time the version's status took effect is not recorded. |
@@ -1156,6 +1156,7 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `session_id` | `str` | The session or conversation the row belongs to; `'-'` for none. |
 | `status` | `str \| None` | Lifecycle state from loom.memory.status. |
 | `code` | `list[CodeLink]` | The code this memory is linked to: each link's path, symbol, lines, state (`fresh`, `moved`, `changed`, `unresolved` or `missing`), the `revise` policy's suggestion, and the path and symbol it was written against when the code has since… |
+| `events` | `list[EventRef]` | The PRs and issues this memory's current text names, each with its item's state and whether it makes the memory out of date now (`marks`); only items in repositories the caller may read. |
 | `instruction_refs` | `list[InstructionRef]` | The repositories whose instruction files carry this memory, or whose review declined or kept its line: each ref's repository, file, commit, state and whether it is at the memory's current version. |
 | `superseded_by` | `str` | For a `status='superseded'` row, the memory_id of the row that replaced it ('' otherwise) — the bundle turns it into a `supersedes` edge on the newer row. |
 | `duplicate_of` | `str` | The row this one duplicates (status='duplicate'), and the verdict the row shows on read, derived from `status` (active → clear, conflicted → conflict, duplicate, superseded). |
@@ -1202,8 +1203,8 @@ Fetch a memory by its UUID (not memory_key).
 | --- | --- | --- |
 | `verdict` | `Literal['value', 'no_recorded_assertion', 'not_retained', 'withdrawn', 'ended', 'redacted', 'pending'] \| None` | What the key answers at the instants asked: `value` (the version's fields are served), `redacted` (a version was held and its content has been removed), `no_recorded_assertion` (nothing was held), `not_retained` (history of that time is no… |
 | `recorded_at` | `datetime \| None` | When the version served was committed. |
-| `valid_from` | `datetime \| None` | When the version's content starts to hold. |
-| `valid_basis` | `Literal['stated', 'anchor', 'first_write'] \| None` | Where `valid_from` came from: `stated` by the writer, the time the text is `anchor`ed to, or the key's `first_write`. |
+| `valid_from` | `datetime \| None` | When the version's content starts to hold; null when it held from an unknown time until its `valid_to` (no stated start, and its anchor and first write not before that end). |
+| `valid_basis` | `Literal['stated', 'anchor', 'first_write'] \| None` | Where `valid_from` came from: `stated` by the writer, the time the text is `anchor`ed to, or the key's `first_write`; with a null `valid_from`, where it would have come from. |
 | `since` | `Literal['current', 'changed', 'deleted'] \| None` | What happened to the key after the version served: `current` (its content and status are still the key's), `changed`, or `deleted`. |
 | `superseded_at` | `datetime \| None` | When the next version of the key was committed; None when there is none. |
 | `status_dated` | `bool \| None` | False when the time the version's status took effect is not recorded. |
@@ -1259,6 +1260,7 @@ Knowledge-base health for (org, namespace): how much of what is stored is ever r
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `silent_after_days` | `int` | `30` | A live row with no recall credit and no agent read in this many days is silent; `silent_older` also needs the row to be older than this. |
 | `top_k` | `int` | `10` | How many entries `top_recalled` lists. |
+| `events_only` | `bool` | `False` | True skips the scan of the live rows: only `staleness.event_*` is filled, and every other count is 0. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1873,17 +1875,17 @@ Promote a single source memory to the namespace's shared layer.
 
 ## `memory.proposal_decide`
 
-Accept (→ active, served by default) or reject one pending proposal per key.
+Accept, reject or reopen pending proposals by key, only with a decision the user gave in this conversation, never on your own judgement.
 
-`POST /v1/memory.proposal_decide` · MCP `loom_memory_proposal_decide` · role `admin` · idempotent · audited · not listed under the MCP `all` toolset
+`POST /v1/memory.proposal_decide` · MCP `loom_memory_proposal_decide` · role `writer` · idempotent · audited · not listed under the MCP `all` toolset
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `memory_keys` | `list[str]` | required | Keys of the proposals to decide, one pending row per key; a key that is not a proposal is left as is and reported. |
-| `decision` | `Literal['accept', 'reject']` | required | `accept` makes each proposal live (`active`, or `conflicted` when contradicted on trial); `reject` sets it `rejected`. |
-| `approved_sha256` | `dict[str, str]` | *(computed)* | Binds either decision to the text the reviewer read: for each key the `content_sha256` of that read, from `memory.get_by_id` to accept, from it or from `memory.proposals` to reject. |
+| `decision` | `Literal['accept', 'reject', 'reopen']` | required | `accept` makes each proposal live (`active`, or `conflicted` when contradicted on trial); `reject` sets it `rejected`; `reopen` sets a rejected proposal waiting again. |
+| `approved_sha256` | `dict[str, str]` | *(computed)* | Binds the decision to the text the reviewer read: for each key the `content_sha256` of that read, from `memory.get_by_id` to accept, from it or from `memory.proposals` to reject; a reopen names the hash the proposal held when it was… |
 | `reason` | `str` | `''` | Why; stored as the rejection reason on `reject` ("proposal rejected" when empty). |
 
 | Output field | Type | Meaning |
@@ -1909,6 +1911,7 @@ List facts on trial (memory.set proposed=true) with the graded runs that relied 
 | `order` | `Literal['newest', 'oldest']` | `'newest'` | Which end of the queue is listed first: `newest` (the default) or `oldest`, the proposals that waited longest; both go by first write, to the second, then by id in the same direction. |
 | `cursor` | `str` | `''` | The `next_cursor` of the answer before, to read the page after it. |
 | `count_only` | `bool` | `False` | Answer `total`, the exact number of pending proposals that match prefix, tags and memory_keys, and the namespace's `policy`, with no proposal or graded count read; default off. |
+| `mine` | `bool` | `False` | Only the session memories waiting for the caller's review: captures (`source_class` extracted, a session id) still proposed. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2105,7 +2108,7 @@ Scrub the value of a historical memory row, preserving its audit entry.
 
 ## `memory.reindex`
 
-Re-embed a namespace's memories whose vectors were made by another embedding model (or all of them with `force`).
+Re-embed a namespace's memories with no vector of the current embedding model (another model's, or a stub waiting or marked failed), or all of them with `force`, a page a call.
 
 `POST /v1/memory.reindex` · MCP `loom_memory_reindex` · role `admin` · idempotent · audited · not listed under the MCP `all` toolset
 
@@ -2115,11 +2118,14 @@ Re-embed a namespace's memories whose vectors were made by another embedding mod
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `limit` | `int` | `200` | Max rows per call (bounded to avoid spiking the embedder / holding CH locks). |
 | `force` | `bool` | `False` | Also re-embed rows already matching the current model (force a clean rebuild). |
+| `cursor` | `str \| None` | `None` | The previous call's next_cursor, to go on below the memories it read; omit to start at the newest memory. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `processed` | `int` | Rows re-embedded in this call; call again until it is below `limit`. |
-| `skipped_already_current` | `int` | Always 0: rows already on the current model are not read unless `force`. |
+| `processed` | `int` | Rows re-embedded in this call. |
+| `left_out` | `int` | Rows read but left as they were: their text is too long for the embedding model by Loom's count, or the provider refused it with a 400, 413 or 422. |
+| `next_cursor` | `str \| None` | Pass as cursor to go on; null once the namespace was read to its oldest memory. |
+| `skipped_already_current` | `int` | Always 0: rows with a vector of the current model are not read unless `force`. |
 | `target_model` | `str` | The embedding model the rows were re-embedded under (the current one). |
 | `target_dim` | `int` | The vector dimension of that model. |
 
@@ -2563,7 +2569,7 @@ Run LLM extraction on `messages` and write the extracted facts.
 | `coverage_sweep` | `bool \| None` | `None` | The coverage sweep (turn- and sentence-level second reading) per call — None = the namespace, then the density gates. |
 | `agent_learnings` | `bool \| None` | `None` | None follows memory_extract_agent_learnings (default off); false skips filing the assistant's rules for this call, and true while the setting is off is named in ignored_args. |
 | `pipeline_steps` | `list[dict[str, Any]]` | *(computed)* | Per-call workflow override. |
-| `valid_at` | `datetime \| None` | `None` | Fallback valid_at for facts the extractor didn't anchor itself. |
+| `valid_at` | `datetime \| None` | `None` | Fallback valid_at for facts the extractor didn't anchor itself, not taken by a fact that ended on or before it. |
 | `defer` | `bool` | `False` | Capture now, extract later. |
 
 | Output field | Type | Meaning |
@@ -2583,6 +2589,7 @@ Run LLM extraction on `messages` and write the extracted facts.
 | `about_other` | `int` | Rows written as another person's (`about:other`), whether the extractor said so or the sentence's subject did. |
 | `premise_facts` | `int` | The user's facts read from the assistant's premises ("since you enjoy X…"), added to the batch (at most 50 a window). |
 | `learning_candidates` | `int` | Rules the assistant stated about itself that wrote to the learnings queue: a new candidate or this session's support of one (a session restating a rule it already backs counts 0). |
+| `adopted` | `int` | Stored undecided memories this capture's user turns decided: each a new version of that memory (an adoption, memory.history shows both), not a new row. |
 | `ignored_args` | `list[str]` | Request fields the server did not apply: unknown keys, and `agent_learnings=true` while the deployment setting memory_extract_agent_learnings is off. |
 | `segmenter` | `str` | Which planner cut them: whole \| size. |
 | `cached_tokens_in` | `int` | Subset of tokens_in the provider served from its prompt cache (billed at a discount). |
@@ -2692,8 +2699,8 @@ Return memories about an entity (or matching a tag filter) in strict temporal or
 | `entity` | `str` | `''` | Only memories tagged with this entity, in any spelling a stored node can have for it (`repo` for `repos`); empty = no filter. |
 | `tags` | `list[str]` | *(computed)* | Only memories carrying at least one of these tags; empty = no filter. |
 | `memory_key_prefix` | `str` | `''` | Only memories whose key starts with this; empty = no filter. |
-| `since` | `datetime \| None` | `None` | Inclusive lower bound on `coalesce(valid_at, created_at)`; `None` = unbounded. |
-| `until` | `datetime \| None` | `None` | Inclusive upper bound on `coalesce(valid_at, created_at)`; `None` = unbounded. |
+| `since` | `datetime \| None` | `None` | Inclusive lower bound on each event's time (`valid_at`, else when it was written; an undated fact that ended before it was written, its `valid_to`); `None` = unbounded. |
+| `until` | `datetime \| None` | `None` | Inclusive upper bound on the same time; `None` = unbounded. |
 | `top_k` | `int` | `50` | At most this many events; `total_matching` counts them all. |
 | `order` | `Literal['desc', 'asc']` | `'desc'` | `desc` returns newest first, `asc` oldest first. |
 
@@ -2869,7 +2876,7 @@ Attest or revoke, refusing content other than `if_match_sha256` with 409 `PRECON
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `found` | `bool` | False when the row does not exist or the caller cannot write its namespace; by memory_id, also when the caller can write more than one live namespace holding it (a restored namespace keeps the ids; pass namespace + memory_key there). |
-| `changed` | `bool` | False when the call was a no-op (already attested by this actor and unchanged, or revoking a row with no attestation). |
+| `changed` | `bool` | False only when revoking a row with no attestation: every attestation writes a version, a repeat by the same actor too. |
 | `memory_id` | `str` | Stable id of the attested row; '' when not found. |
 | `memory_key` | `str` | The row's key; '' when not found. |
 | `namespace` | `str` | The namespace the op reads or writes. |

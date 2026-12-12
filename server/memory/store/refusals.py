@@ -1090,6 +1090,19 @@ async def insert_content_rows(ch: _CHClient, table: str, rows: Sequence[Mapping[
                 )
 
 
+def _holds(head: Mapping[str, Any], digest: str) -> bool:
+    """Whether `digest` is the hash of the value `head` holds: as a read serves it (a
+    verification, a restore) or as its text holds it (every write), which differ where
+    the JSON column does not render the object as written. Never the head's stored hash:
+    a redaction keeps it. A text nested past what the parser reads has one form."""
+    if digest == sha256_value(served_row_value(head)):
+        return True
+    try:
+        return digest == sha256_value(served_row_value({"value": head.get("value")}))
+    except RecursionError:
+        return False
+
+
 async def _embedding_sources(
     ch: _CHClient, rows: Sequence[Mapping[str, Any]]
 ) -> tuple[list[Mapping[str, Any]], list[Mapping[str, Any]]]:
@@ -1118,10 +1131,11 @@ async def _embedding_sources(
             if head is not None:
                 sources.append(head)
             continue
+        digest = hash_text(row.get("content_sha256"))
         if (
             head is not None
             and head.get("tombstoned_at") is None
-            and hash_text(row.get("content_sha256")) == sha256_value(served_row_value(head))
+            and _holds(head, digest)
             and row.get("status", "active") == head.get("status", "active")
         ):
             accepted.append(row)

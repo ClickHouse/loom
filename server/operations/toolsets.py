@@ -117,7 +117,6 @@ _MCP_HIDDEN_OPS: frozenset[str] = frozenset(
         # indecision. SDK + HTTP keep the per-store endpoints reachable.
         "memory.search",
         "knowledge.search",
-        "conversation.search",
         # ---- Code plane ----
         # Feedback telemetry (plugin hooks/bots call it; chat never should).
         "code.outcome",

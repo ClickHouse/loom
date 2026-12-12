@@ -174,12 +174,35 @@ def _cmd_rechunk(args: argparse.Namespace) -> int:
 
 def _cmd_lexical_stats_rebuild(args: argparse.Namespace) -> int:
     """Recompute BM25 document frequency for a namespace from its live rows
-    (knowledge chunks, memory excerpts). Run after bulk deletes / supersessions
-    or on a schedule; the views only see inserts."""
+    (knowledge chunks, memory excerpts, session turns). Run after bulk deletes /
+    supersessions or on a schedule; the views only see inserts. `--backfill` fills the
+    session statistics of every namespace instead."""
 
     from server.memory.store import term_freq as term_freq_repo
 
-    planes = tuple(p for p in ("knowledge", "memory") if getattr(args, p, True))
+    if args.backfill:
+        if args.org or args.namespace:
+            print(
+                "error: --backfill fills every namespace: drop --org and --namespace",
+                file=sys.stderr,
+            )
+            return 2
+
+        async def _backfill(ch: Any) -> int:
+            n = await term_freq_repo.backfill_sessions(ch)
+            print(f"session statistics filled for {n} namespace(s)")
+            return 0
+
+        return run_connected(
+            _backfill, org_free=writes("session statistics of every org's namespaces")
+        )
+    if not (args.org and args.namespace):
+        print(
+            "error: name the namespace with --org and --namespace, or pass --backfill",
+            file=sys.stderr,
+        )
+        return 2
+    planes = tuple(p for p in term_freq_repo.PLANES if getattr(args, p, True))
 
     async def _run(ch: Any) -> int:
         deleted = await term_freq_repo.rebuild(

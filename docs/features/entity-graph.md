@@ -75,8 +75,9 @@ edges of the entities its writer declared, never its text.
 4. **Supersession closes triples.** When a row supersedes another, the old row's open triples that the new one does
    not attest get `invalid_at`. For a `one` relation (employer, location), the newer value stays current and the older
    one closes when the newer starts. A write that states the older value again while that close runs keeps it open.
-   - Values order by the day they start (an undated value starts when it arrives), then by arrival to the
-     microsecond, so racing writers agree on one current value. Within one write, the later-stated value is newer.
+   - Values order by the day they start (an undated value starts when it arrives, or a second before its end when
+     that end had passed by then), then by arrival to the microsecond, so racing writers agree on one current value.
+     Within one write, the later-stated value is newer.
    - Within one write, an undated value in the past tense (`lived_in`, `worked_at`) is older than a dated one, in
      either order: "user lived_in london" next to Paris from Oct 1 leaves Paris current.
    - A value is judged at its newest row: "London from Oct 15, Paris from Oct 14, London from Oct 13" leaves London
@@ -87,6 +88,16 @@ edges of the entities its writer declared, never its text.
      start ("moving to Berlin on Dec 1"). The other value closes, and its row stays live. A value dated on a later
      day still wins, and so does a value stated after the Undo. Undoing back and forth adds no weight.
    - A failed close is replayed as of the write or Undo that made it, so a value stated since stays current.
+   - A delete and a rejection close none of the row's triples: the value stops being served because no live row
+     states it. A write that makes a row `high` through `memory.set`, `memory.update`, `memory.bulk_set` or the
+     sensitivity sweep closes the triples no other live row states and keeps one value current itself. Where a
+     deleted or rejected row's value was the current one of a `one` relation, the newest value a live row still
+     states is stated again shortly after the response: with the row that said London live, deleting the row that
+     said Paris leaves London current. Where no live row states another value the relation stays empty. A row that
+     expires by time is settled when the expiry sweep writes it.
+   - A row that states its value again without a new write of it (a restore, a rollback, a touch that extends an
+     expired row, a `high` row written plain again) ends the value stated while it was away when its own is the
+     newer, so the relation keeps one current value.
 
    How an Undo restates its facts and edges, weighs them and is replayed is in
    [memory architecture](../architecture/memory-architecture.md#undo).
@@ -412,6 +423,15 @@ The `entity_communities` worker runs label propagation per namespace into `loom.
 walked in the last `LOOM_ENTITY_COMMUNITIES_WALKED_DAYS` (14). It drops the highest-degree entities first
 (`LOOM_ENTITY_COMMUNITIES_HUB_DROP_FRACTION`) and doubles that fraction while one community holds more than
 `LOOM_ENTITY_COMMUNITIES_GIANT_SHARE` of the entities, so generic tokens cannot fuse the graph into one community.
+A pass takes the namespaces in (org, namespace) order, from after the last one the previous pass reached to the end, and
+the walk after that starts again at the first. A pass starts no namespace past three quarters of its deadline, and the
+next one follows `LOOM_ENTITY_COMMUNITIES_BEHIND_INTERVAL_SECONDS` (60) later instead of an interval later, so a walk
+longer than one pass still ends within about one interval. A namespace that fails waits for the next walk, which a walk
+of one pass brings forward as any worker's partial pass does
+([`LOOM_WORKER_PARTIAL_RETRY_S`](../reference/workers.md#how-workers-run)). A longer walk does not bring it forward,
+since a retry would rerun the whole walk and the walk's clean passes would reset its backoff. A namespace that fails in
+every walk makes one partial pass a walk: the streak never reaches three, so the worker is not DEGRADED and
+`LoomWorkerFailing` does not fire for it; the failure shows on that pass's status row and in the log.
 
 ## Settings
 
@@ -447,6 +467,12 @@ walked in the last `LOOM_ENTITY_COMMUNITIES_WALKED_DAYS` (14). It drops the high
   holds and of the summaries built from that user's memories. Where another user's memory under the same key name
   names a pair and no other key name links it, the pair is removed with them: no walk reaches it until a new value
   names the pair.
+- **A settle has no record.** The value a retirement brings back is written by a task of the process that wrote the
+  retired row. If that process dies before the task runs, the relation reads empty, never the retired value, until
+  the next retirement of a row that links a value of it, the next revision that drops one, or a new value
+  ([consistency boundaries](../architecture/failure-and-recovery.md#consistency-boundaries)). An erasure of a user
+  retires that user's rows with no insert and runs no settle: a relation whose current value only the erased user
+  stated reads empty until the next write that touches it.
 - **Validity is valid time.** `as_of` reads when a fact held, not when Loom learned it.
 - **The graph keeps no history.** `as_of` filters the graph as it is projected today: the interval is read at
   `as_of`, and which rows stand behind a pair is read now. An answer to a

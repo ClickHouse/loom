@@ -1233,7 +1233,7 @@ def test_the_knowledge_code_and_tracker_limits_are_the_ones_the_sites_bind() -> 
     from server.code.app.search import cards, state
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
     from server.knowledge.api.models_conversations import ConversationSearchInput
-    from server.knowledge.app import conversation_search, knowledge_search
+    from server.knowledge.app import conversation_search, knowledge_search, session_search
     from server.tracker.store.embed import TrackerEmbedRepo
     from tests.unit.session_reach_fakes import everyone
 
@@ -1246,7 +1246,7 @@ def test_the_knowledge_code_and_tracker_limits_are_the_ones_the_sites_bind() -> 
         agent="*",
         embedding_model="m",
         query_vec=[0.1],
-        top_k=ConversationSearchInput.model_fields["top_k"].default,
+        top_k=session_search.leg_window(ConversationSearchInput.model_fields["top_k"].default),
         scope=WHOLE_NAMESPACE,
         reach=everyone("n"),
     )

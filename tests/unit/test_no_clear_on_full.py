@@ -11,10 +11,12 @@ site not listed fails, and so does a listed one that no longer matches.
    in a module that never calls `len()` on it. Each listed one carries a reason that
    starts with a tag saying why it stays small.
 3. Every `TtlCache(` call in server/ is a module-level assignment and passes `name=`
-   as a string literal no other call uses, and the names are `CACHE_NAMES`.
-4. Hand-written LRUs: `E.popitem(last=False)`, `E.pop(next(iter(E)))` and
-   `del E[next(iter(E))]` outside server/core/ttl_cache.py. `loom.cache.evictions`
-   cannot see them.
+   as a string literal no other call uses, the names are `CACHE_NAMES`, and the ones
+   whose `maxsize` is a lambda (a setting of their own) are `OWN_SETTING_CAPS`.
+4. Hand-written evictions: `E.popitem(last=False)`, `E.pop(next(iter(E)))` and
+   `del E[next(iter(E))]`, and a pop or `del` from E of a key that `min(E, ...)` or a
+   loop over `sorted(E, ...)` picked, outside server/core/ttl_cache.py.
+   `loom.cache.evictions` cannot see them.
 """
 
 from __future__ import annotations
@@ -24,12 +26,10 @@ from pathlib import Path
 
 import pytest
 
-from server.core.ttl_cache import CACHE_NAMES
+from server.core.ttl_cache import CACHE_NAMES, OWN_SETTING_CAPS
 
 ROOT = Path(__file__).resolve().parents[2]
 ROOTS = ("server", "extractor", "source_worker")
-
-_FOLLOW_UP = "follow-up: converted by the follow-up"
 
 # Census 1. A site stays when it is not a cache, when a miss does no I/O and changes no
 # answer, or when it is a leader-local worker map off the request path.
@@ -44,26 +44,6 @@ CLEAR_ON_FULL: dict[str, str] = {
     "server/memory/workers/conflict_resolver.py::attempts": "a leader-local worker counter",
     "server/memory/workers/entity_extractor.py::_parse_fail_streaks": "a leader-local counter",
     "server/code/app/index/pass_fetch.py::_REFUSED_ONCE": "refused shas, in the ingest pass",
-    "server/code/app/index/bootstrap.py::_FOREIGN": _FOLLOW_UP,
-    "server/code/app/index/bootstrap.py::_HAVE": _FOLLOW_UP,
-    "server/code/app/index/commit_coverage.py::_COUNT_MEMO": _FOLLOW_UP,
-    "server/code/app/index/commit_coverage.py::_MEMO": _FOLLOW_UP,
-    "server/code/app/index/commit_coverage.py::_PATHS_MEMO": _FOLLOW_UP,
-    "server/code/app/index_status.py::_coverage_cache": _FOLLOW_UP,
-    "server/code/app/index_status.py::_lag_cache": _FOLLOW_UP,
-    "server/code/app/index_status.py::cache": _FOLLOW_UP,
-    "server/code/app/search/handler.py::_RECENT_DIR_CACHE": _FOLLOW_UP,
-    "server/code/store/index/status.py::_COUNTS_CACHE": _FOLLOW_UP,
-    "server/insights/app/agents.py::_connected_cache": _FOLLOW_UP,
-    "server/insights/app/incidents.py::_locks": _FOLLOW_UP,
-    "server/memory/app/conflicts_ops.py::_count_cache": _FOLLOW_UP,
-    "server/memory/app/coverage_sweep_gate.py::_cache": _FOLLOW_UP,
-    "server/memory/app/facts.py::self.cache": _FOLLOW_UP,
-    "server/memory/app/namespace_retrieval_defaults.py::_cache": _FOLLOW_UP,
-    "server/memory/app/pending_disclosure.py::_cache": _FOLLOW_UP,
-    "server/memory/app/query.py::_list_counts_cache": _FOLLOW_UP,
-    "server/observability/capture_consent.py::_cache": _FOLLOW_UP,
-    "server/tracker/store/source/base.py::_cache": _FOLLOW_UP,
 }
 
 _IN_FLIGHT = "in-flight: an entry leaves when its task, lock holder or read ends"
@@ -123,6 +103,7 @@ UNBOUNDED: dict[str, str] = {
     "server/code/domain/index/repos.py::_config_errors_logged": _CODE_KEYED,
     "server/code/domain/index/repos.py::_skipped_logged": _CODE_KEYED,
     "server/code/workers/calibration.py::_failed": _FOLLOW_UP_KEYED,
+    "server/code/workers/embed_recovery.py::_key_refused_since": "per-org: an org the provider refused, all dropped when the first one's wait ends",
     "server/code/workers/embed_recovery.py::_unpublished": _OWED,
     "server/code/workers/embed_recovery.py::_watermark": "code-keyed: one watermark per table",
     "server/code/workers/pr_history.py::_searched": "code-keyed: the GitHub tokens the deployment configures",
@@ -178,8 +159,8 @@ UNBOUNDED: dict[str, str] = {
     "server/identity/app/retention_stamp.py::_INFLIGHT": _IN_FLIGHT,
     "server/identity/workers/org_usage_recount.py::_passed_over": "per-org: an org's recount that timed out, dropped when its retry is due",
     "server/insights/app/analysis.py::_running": _PER_ORG,
-    "server/insights/app/incidents.py::_cache": _FOLLOW_UP_KEYED,
     "server/insights/app/mentor.py::_profile_shown": _FOLLOW_UP_KEYED,
+    "server/insights/app/provider_barrier.py::_sweep_stale": "in-flight: a sweep pass's blockers, emptied when the pass ends",
     "server/knowledge/app/copy_freshness.py::_reading": _IN_FLIGHT,
     "server/knowledge/app/extractors.py::_declared": _CODE_KEYED,
     "server/knowledge/app/extractors.py::_unreadable": _CODE_KEYED,
@@ -199,6 +180,8 @@ UNBOUNDED: dict[str, str] = {
     "server/memory/app/embedder_calibration.py::_ns_found_at": _FOLLOW_UP_KEYED,
     "server/memory/app/embedder_calibration.py::_ns_negative_at": _FOLLOW_UP_KEYED,
     "server/memory/app/embedder_calibration.py::_ns_overrides": _FOLLOW_UP_KEYED,
+    "server/memory/app/graph_settle.py::_owed": _OWED,
+    "server/memory/app/graph_settle.py::_settling": _IN_FLIGHT,
     "server/memory/app/graph_write_marks.py::_projecting": _IN_FLIGHT,
     "server/memory/app/graph_write_marks.py::_unrecorded": _OWED,
     "server/memory/app/intent_marks.py::_pending": _OWED,
@@ -227,7 +210,6 @@ UNBOUNDED: dict[str, str] = {
     "server/observability/provider_health.py::_state": _CODE_KEYED,
     "server/observability/usage_meter.py::_totals": "per-org: a total per (org, day, meter), dropped after its day once flushed",
     "server/settings/_loaded.py::LOADING": _CODE_KEYED,
-    "server/storage/frontend_assets.py::_CACHE": "code-keyed: dashboard bundle paths, bounded by _CACHE_MAX_BYTES",
     "server/storage/retention_state.py::_published_at": _CODE_KEYED,
     "server/storage/retention_state.py::_readings": _CODE_KEYED,
     "server/tasks/app/budget_notifications.py::_serial": _PER_ORG,
@@ -251,23 +233,8 @@ HAND_WRITTEN_LRU: dict[str, str] = {
     "server/router/app.py::self._placed": "per-org: one placement per org the router routes",
     "server/core/org_quota.py::_hints": "per-org: the orgs seen at a limit; a dropped one is refused at its commit instead",
     "server/memory/app/code_link_pass.py::self": "a parsed-file map built per link pass",
-    "server/code/app/blame.py::_WIDE": _FOLLOW_UP,
-    "server/code/app/index/corpus_stats.py::_DF": _FOLLOW_UP,
-    "server/code/app/index/ingest_headers.py::_header_cache": _FOLLOW_UP,
-    "server/code/app/index/review_brief_sources.py::_mirror_cache": _FOLLOW_UP,
-    "server/embedding/_cache.py::self._store": _FOLLOW_UP,
-    "server/knowledge/app/bm25.py::cache": _FOLLOW_UP,
-    "server/knowledge/app/copy_freshness.py::_cache": _FOLLOW_UP,
-    "server/knowledge/store/query_history_remote.py::_BREAKERS": _FOLLOW_UP,
-    "server/memory/app/definition_disputes.py::_kept": _FOLLOW_UP,
-    "server/memory/app/pg_admission.py::_recent": _FOLLOW_UP,
-    "server/memory/app/scan_ceiling.py::_counts": _FOLLOW_UP,
-    "server/memory/app/search/query_spelling.py::_cache": _FOLLOW_UP,
-    "server/memory/app/search/query_spelling.py::_failed": _FOLLOW_UP,
-    "server/memory/app/search_llm.py::_QUERY_ENTITY_CACHE": _FOLLOW_UP,
-    "server/memory/app/search_llm.py::_VERB_SYNONYM_CACHE": _FOLLOW_UP,
-    "server/storage/frontend_assets.py::_CACHE": _FOLLOW_UP,
-    "server/storage/frontend_assets.py::_MISSES": _FOLLOW_UP,
+    "server/insights/app/mentor.py::_cache": "follow-up: evicting a profile drops its _profile_shown set, so the two convert together",
+    "server/tracker/app/dupcheck.py::_RECENT": "follow-up: a draft is matched by word overlap against every entry of its scope, so it is keyed by scope first",
 }
 
 
@@ -361,8 +328,9 @@ def unbounded_maps(rel: str, tree: ast.Module) -> set[str]:
     return {f"{rel}::{name}" for name in (maps & written) - measured}
 
 
-def cache_calls(rel: str, tree: ast.Module) -> list[tuple[str, str | None, bool]]:
-    """(where, name literal or None, built at module level) of each `TtlCache(` call."""
+def cache_calls(rel: str, tree: ast.Module) -> list[tuple[str, str | None, bool, bool]]:
+    """(where, name literal or None, built at module level, `maxsize` a lambda) of each
+    `TtlCache(` call."""
     top = set()
     for node in tree.body:
         if isinstance(node, (ast.Assign, ast.AnnAssign)) and isinstance(node.value, ast.Call):
@@ -370,14 +338,61 @@ def cache_calls(rel: str, tree: ast.Module) -> list[tuple[str, str | None, bool]
     out = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "TtlCache":
-            name = next((k.value for k in node.keywords if k.arg == "name"), None)
+            kw = {k.arg: k.value for k in node.keywords}
+            name = kw.get("name")
             literal = name.value if isinstance(name, ast.Constant) else None
-            out.append((f"{rel}:{node.lineno}", literal, id(node) in top))
+            own = isinstance(kw.get("maxsize"), ast.Lambda)
+            out.append((f"{rel}:{node.lineno}", literal, id(node) in top, own))
     return out
+
+
+def _map_of(node: ast.expr) -> str:
+    """`E` of `E`, `E.items()` or `E.keys()`."""
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+        node = node.func.value
+    return ast.unparse(node)
+
+
+def _picked_from(node: ast.expr, picked: dict[str, str]) -> str | None:
+    """The map whose oldest entry `node` names: `min(E, ...)`, or a name that `min(E, ...)`
+    or a loop over `sorted(E, ...)` bound in the same function."""
+    if isinstance(node, ast.Name):
+        return picked.get(node.id)
+    if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "min" and node.args:
+        return _map_of(node.args[0])
+    return None
+
+
+def _picked_evictions(rel: str, fn: ast.AST) -> set[str]:
+    """Each map in `fn` that a pop or `del` drops the key `_picked_from` names from."""
+    picked: dict[str, str] = {}
+    for node in ast.walk(fn):
+        if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
+            if (held := _picked_from(node.value, {})) is not None:
+                picked[node.targets[0].id] = held
+        if isinstance(node, (ast.For, ast.AsyncFor)) and isinstance(node.target, ast.Name):
+            it = node.iter.value if isinstance(node.iter, ast.Subscript) else node.iter
+            if isinstance(it, ast.Call) and getattr(it.func, "id", "") == "sorted" and it.args:
+                picked[node.target.id] = _map_of(it.args[0])
+    found = set()
+    for node in ast.walk(fn):
+        dropped: list[tuple[ast.expr, ast.expr]] = []
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.args:
+            if node.func.attr == "pop":
+                dropped.append((node.func.value, node.args[0]))
+        if isinstance(node, ast.Delete):
+            dropped += [(t.value, t.slice) for t in node.targets if isinstance(t, ast.Subscript)]
+        for held, key in dropped:
+            if _picked_from(key, picked) == ast.unparse(held):
+                found.add(f"{rel}::{ast.unparse(held)}")
+    return found
 
 
 def hand_written_lrus(rel: str, tree: ast.Module) -> set[str]:
     found = set()
+    for fn in ast.walk(tree):
+        if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            found |= _picked_evictions(rel, fn)
     for node in ast.walk(tree):
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
             held = ast.unparse(node.func.value)
@@ -427,9 +442,9 @@ def test_every_unbounded_module_map_says_why_it_stays_small() -> None:
 
 def test_every_ttl_cache_is_built_once_under_its_own_name() -> None:
     calls = [c for rel, tree in TREES if rel.startswith("server/") for c in cache_calls(rel, tree)]
-    unnamed = [where for where, name, _ in calls if name is None]
-    nested = [where for where, _, top in calls if not top]
-    names = [name for _, name, _ in calls if name is not None]
+    unnamed = [where for where, name, _, _ in calls if name is None]
+    nested = [where for where, _, top, _ in calls if not top]
+    names = [name for _, name, _, _ in calls if name is not None]
     repeated = sorted({n for n in names if names.count(n) > 1})
     assert not unnamed, f"pass name= as a string literal: {unnamed}"
     assert not nested, f"build a TtlCache at module level: {nested}"
@@ -438,6 +453,8 @@ def test_every_ttl_cache_is_built_once_under_its_own_name() -> None:
         f"CACHE_NAMES lacks {sorted(set(names) - CACHE_NAMES)}, "
         f"names no cache {sorted(CACHE_NAMES - set(names))}"
     )
+    own = {name for _, name, _, own in calls if own}
+    assert own == OWN_SETTING_CAPS, f"maxsize a lambda: {sorted(own)}"
 
 
 def test_no_hand_written_lru_outside_the_cache() -> None:
@@ -474,16 +491,22 @@ def test_a_planted_unbounded_map_is_found(source: str) -> None:
 
 
 def test_a_planted_ttl_cache_without_a_name_or_inside_a_function_is_found() -> None:
-    source = 'A = TtlCache(1.0)\ndef f():\n    return TtlCache(1.0, name="x")\n'
-    assert [(name, top) for _, name, top in _walk(source, cache_calls)] == [
-        (None, True),
-        ("x", False),
+    source = 'A = TtlCache(1.0)\ndef f():\n    return TtlCache(1.0, name="x", maxsize=lambda: 2)\n'
+    assert [(name, top, own) for _, name, top, own in _walk(source, cache_calls)] == [
+        (None, True, False),
+        ("x", False, True),
     ]
 
 
 @pytest.mark.parametrize(
     "source",
-    ["def f():\n    X.popitem(last=False)\n", "def f():\n    X.pop(next(iter(X)))\n"],
+    [
+        "def f():\n    X.popitem(last=False)\n",
+        "def f():\n    X.pop(next(iter(X)))\n",
+        "def f():\n    X.pop(min(X, key=lambda k: X[k][0]), None)\n",
+        "def f():\n    old = min(X, key=X.get)\n    del X[old]\n",
+        "def f():\n    for k in sorted(X, key=X.get)[:8]:\n        X.pop(k, None)\n",
+    ],
 )
 def test_a_planted_hand_written_lru_is_found(source: str) -> None:
     assert _walk(source, hand_written_lrus) == {"planted.py::X"}

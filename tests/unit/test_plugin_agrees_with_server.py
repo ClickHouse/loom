@@ -373,6 +373,27 @@ def test_why_undecided_paragraph_is_one_text() -> None:
     assert _why_undecided(PLUGIN / "README.md") == page
 
 
+def test_session_answer_only_where_a_capture_runs() -> None:
+    """Fails when a skill copy for a client with no capture (installed without a plugin,
+    or served over MCP) tells the agent a user's answer in the session decides an idea,
+    or a plugin copy leaves the answer out: only a capture adopts it."""
+    captured = ("claude-code-plugin", "codex-plugin")
+    for skill in ("loom-memory", "loom-status"):
+        for plugin in captured:
+            text = " ".join((ROOT / "integrations" / plugin / "skills" / skill / "SKILL.md")
+                            .read_text(encoding="utf-8").split())  # fmt: skip
+            assert "The user decides it by saying so" in text, f"{plugin} {skill}"
+            assert "capture adopts, or by pinning it." in text, f"{plugin} {skill}"
+    for path in (
+        ROOT / "skills" / "loom-memory" / "SKILL.md",
+        ROOT / "skills" / "loom-status" / "SKILL.md",
+        SERVED_SKILLS / "loom-memory" / "SKILL.md",
+    ):
+        text = " ".join(path.read_text(encoding="utf-8").split())
+        assert "The user decides it by pinning it." in text, path
+        assert "capture adopts" not in text, path
+
+
 def test_every_legend_part_names_a_label_prompt_recall_keeps_it_for() -> None:
     """Fails when a sentence of the label legend the server prints names no label word
     that the prompt-recall hook knows (`EXPLAINED_WORDS`): the hook keeps a part with no

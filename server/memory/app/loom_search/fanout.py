@@ -227,13 +227,14 @@ def drop_documented_issues(tracker: dict[str, Any], knowledge: dict[str, Any]) -
     return {**tracker, "results": kept, "duplicate_dropped": len(rows) - len(kept)}
 
 
-async def _conversation_leg(conv_input: Any, scope: ReadFilters) -> Any:
+async def _conversation_leg(conv_input: Any | None, scope: ReadFilters) -> Any:
     """The conversation leg. Its rows carry no user bound the leg could apply,
-    so a read scoped below the namespace gets no conversations."""
+    so a read scoped below the namespace gets no conversations; a blank query
+    (`conv_input` None) has no words to find turns by."""
     from server.knowledge.api.models_conversations import ConversationSearchOutput
     from server.knowledge.app.conversations import handle_conversation_search
 
-    if scope.narrowed:
+    if conv_input is None or scope.narrowed:
         return ConversationSearchOutput(hits=[])
     return await handle_conversation_search(conv_input)
 
@@ -486,13 +487,17 @@ async def search_sections(
         tags=tags,
         namespace_scope=namespace_scope,
     )
-    conv_input = ConversationSearchInput(
-        org=org,
-        namespace=namespace,
-        agent="*",
-        query=query,
-        top_k=top_k,
-        namespace_scope=namespace_scope,
+    conv_input = (
+        ConversationSearchInput(
+            org=org,
+            namespace=namespace,
+            agent="*",
+            query=query,
+            top_k=top_k,
+            namespace_scope=namespace_scope,
+        )
+        if query.strip()
+        else None
     )
     # No knowledge scope is resolved and no source access prepared for a leg that does not
     # run: `prepared` is None exactly under `reviewed_only`.

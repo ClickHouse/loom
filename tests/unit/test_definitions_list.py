@@ -81,7 +81,11 @@ SOURCE = Source(
         ({}, replace(SOURCE, valid_to=NOW + timedelta(seconds=1)), None),
         ({}, replace(SOURCE, served_sha256="other"), "changed"),
         ({"value": DOTTED}, replace(SOURCE, served_sha256=served_content_sha256(DOTTED)), None),
-        ({"value": DOTTED_RENDERED}, replace(SOURCE, served_sha256=served_content_sha256(DOTTED)), "changed"),
+        (
+            {"value": DOTTED_RENDERED},
+            replace(SOURCE, served_sha256=served_content_sha256(DOTTED)),
+            "changed",
+        ),
     ],
 )
 def test_the_read_time_check(shared_over: dict, source: Source | None, reason: str | None) -> None:

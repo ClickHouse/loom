@@ -194,6 +194,7 @@ server/knowledge/app/source_sync_notion.py::turn::timeout::1                    
 server/knowledge/app/source_sync_recording.py::_fetch_and_write::1                     logged_only_nonanswer  # the sync worker's transcript fetch; it waits for a later pass
 server/knowledge/app/source_sync_recording.py::_fetch_and_write::2                     logged_only_nonanswer  # the sync worker's transcript write; it waits for a later pass
 server/knowledge/app/source_titles.py::collect::1                                      fail_closed  # a candidate read: its failure drops mirrored results unmarked, so degraded says nothing of what matched (document-sources.md)
+server/knowledge/app/source_worker_turns.py::_record::1                                write  # the source's record of a put a required suite holds; the put answers its refusal or its status either way
 server/knowledge/app/source_worker_turns.py::_release::1                               write  # release of a turn lease after the commit's write or a lost claim; a failed one expires by its TTL
 server/knowledge/app/source_worker_turns.py::_retire_revoked::1                        write  # a revoked turn's own retirement of the source's copies; the entry is queued and the answer's retired counts what went
 server/knowledge/app/source_worker_turns.py::handle_knowledge_source_worker_put::refused::2  answer  # put answers status over_budget: nothing was written and the status says so
@@ -339,7 +340,7 @@ server/memory/app/embedder_calibration.py::calibrate_embedder::2                
 server/memory/app/embedder_calibration.py::get_namespace_calibration_stored_key::1     logged_only_nonanswer  # the code_calibration worker's key check
 server/memory/app/embedder_calibration.py::publish_calibration::1                      write
 server/memory/app/embedder_calibration.py::refresh_shared::1                           logged_only_nonanswer
-server/memory/app/entity_communities.py::run_entity_communities::1                     logged_only_nonanswer
+server/memory/app/entity_communities.py::_compute_namespace::1                         logged_only_nonanswer
 server/memory/app/entity_resolution.py::resolve_entities_for_write::1                  write
 server/memory/app/entity_resolution.py::resolve_entities_for_write::2                  write
 server/memory/app/event_coverage_gaps.py::refresh::1                                   logged_only_nonanswer  # the registry refresh timer's coverage-gap snapshot keeps its last reading
@@ -357,6 +358,8 @@ server/memory/app/extract/handler.py::_set_record_from_messages::2              
 server/memory/app/extract/handler.py::_source_evidence_ids::1                          write
 server/memory/app/finding_counts.py::_bounded::1                                       logged_only_nonanswer  # the curator pass's finding reports: the stored row names the report in `rules_skipped`, and the pass notes a failed leg
 server/memory/app/fix_records.py::activity_of::1                                       write
+server/memory/app/graph_settle.py::_settle::1                                          write
+server/memory/app/graph_settle.py::hold_again::1                                       write
 server/memory/app/graph_write_marks.py::_end::1                                        write
 server/memory/app/graph_write_marks.py::_record_write::1                               write
 server/memory/app/graph_write_marks.py::flush_now::1                                   write
@@ -406,8 +409,11 @@ server/memory/app/pg_delivery.py::_publish_namespace::1                         
 server/memory/app/pg_delivery.py::_publish_namespace::2                                write
 server/memory/app/pg_delivery.py::_retire_old_vectors::1                               write
 server/memory/app/pg_delivery.py::deliver_namespace::1                                 write
+server/memory/app/pipeline.py::_adopt_one::1                                           write
+server/memory/app/pipeline.py::_adoption_landed::1                                     write
 server/memory/app/pipeline.py::_conflict_policy::1                                     settings
 server/memory/app/pipeline.py::_reinforce_restated::1                                  write
+server/memory/app/pipeline.py::_review_rule_holds::1                                   fail_closed
 server/memory/app/pipeline.py::_step_fetch_namespace_categories::1                     write
 server/memory/app/precedents.py::fast_reuse::1                                         cache_fallback
 server/memory/app/precedents.py::reuse::1                                              cache_fallback

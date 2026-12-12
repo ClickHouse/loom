@@ -902,6 +902,34 @@ inserted with `wait_for_async_insert`, leaves an audit row `namespace.review_pol
 and moves the organisation's grant watermark and, under the Postgres memory authority,
 its policy generation.
 
+### Who decides a proposal
+
+`memory.proposal_decide` takes a writer. `proposals.decider_for` reads the caller once per
+call, and `proposals._gate` refuses with 403, before any read, a caller who may decide no
+row:
+
+- **(a) An administrator.** A person with admin on the namespace accepts a proposal it is
+  independent of (`reviewers.reviewer_subjects`) and is recorded in `verified_by`; an
+  administrator rejects and reopens any proposal.
+- **(b) The one user** of a server without sign-in, over the HTTP op transport from a
+  loopback peer, decides as an administrator with independence waived
+  ([the one user](#the-one-user)).
+- **(c) The writer, in its own namespace.** Where the namespace is the caller's own
+  ([own](#session-reach)), a writer, a service account included, keeps, drops and reopens
+  the session memories it wrote (`source_class` `extracted` with a `session_id`), and
+  nothing else: any other row answers `not_writer`. Its keep attests nothing:
+  `verified_by` stays empty, so a read that keeps only verified memories leaves the row
+  out, and its audit row says `self_review: true`. Elsewhere a writer that is no
+  administrator decides nothing.
+
+The own read is `capture_review.own` over `namespace_is_own`. A read that fails is not
+own, and only a True is cached (`memory.own_namespace`, for `grant_cache_ttl_seconds`), so
+a failure never grants and a lost claim applies within the cache's life, as a revoked
+grant does. The entry is the credential's (its id and subject): a default
+`loom mint-token` token and a personal token share a subject, and only the second acts as
+the person. A server pass that chose its rows itself, the owner's policy, decides as
+`proposals.INTERNAL`, which rejects and never accepts.
+
 ### History policy
 
 `LOOM_POLICY_MODE` (`off` by default, `shadow`, `enforce`) turns on rules written with
@@ -1594,7 +1622,10 @@ its value.
 never `unsafe-inline`, and whose `frame-src 'none'` allows no frame. It also carries
 `Cross-Origin-Opener-Policy: same-origin`: a page of another origin that opened the
 dashboard keeps no handle on its window, so it cannot navigate it to a sign-in link of its
-own. An uploaded document is attacker-chosen bytes under an attacker-chosen type, so
+own. The dashboard page under `/worker-connect/` sends `Referrer-Policy: no-referrer`,
+because [its address carries a code](mcp-source-worker-boundary.md#a-persons-own-authorization),
+and it posts only with `fetch`, which keeps its `Origin`. An uploaded document is
+attacker-chosen bytes under an attacker-chosen type, so
 `knowledge.download` previews inline only plain text (text, Markdown, CSV and JSON, all
 served as `text/plain`) and PNG, JPEG, GIF and WebP whose bytes match their type; anything
 else (HTML, SVG, XML, PDF, unknown, mismatched) is an `application/octet-stream`
@@ -2025,12 +2056,10 @@ rewritten:
   an identifier or a session date, the raw turns `memory.ask`'s literal completion,
   deep-evidence pass and when-evidence pass add to its prompt (literal completion still
   counts such a turn as a statement), the neighbours `memory.get` stitches around a `chunk:`
-  key, `conversation.search`'s hits (the vector ranking, checked on the text the vector
-  was built from, and the substring fallback the search takes when the embedder is down),
-  and `conversation.search_saved_messages`'s hits (its vector leg and its BM25 keyword leg
-  over the whole text). The `memory.ask` lookups, `conversation.search` and the saved
-  keyword leg ask for two spare rows, so up to two held-back passages do not leave a page
-  short; the chunk leg already over-fetches. The summary leg asks for none, since a spare
+  key, and the hits of `conversation.search` and `conversation.search_saved_messages`
+  (both rankings, each turn checked whole before its excerpt is cut). The `memory.ask`
+  lookups and the session search ask for two spare rows, so up to two held-back passages
+  do not leave a page short; the chunk leg already over-fetches. The summary leg asks for none, since a spare
   row costs a granule of vectors on every search: a held-back digest leaves it one hit
   short.
 - Listed without the text: `conversation.list_saved_messages` shows an empty

@@ -6,13 +6,18 @@ surfaces (Claude Desktop, Cursor, custom agents) append to.
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from server.knowledge.domain.conversations import ConversationRole
+from server.operations.base import MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow
+
+# A date with no time: `until` reads it as the whole day.
+_BARE_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
 class ConversationCreateInput(BaseModel):
@@ -363,55 +368,120 @@ class ConversationListOutput(BaseModel):
 
 
 class ConversationSearchInput(BaseModel):
-    """Rank conversation messages by embedding similarity to `query`.
+    """Find recorded user and assistant turns by words, phrase or meaning.
 
-    `thread_id`, `run_id` and `role` each narrow the hits, and they combine. User and
-    assistant turns and compaction summaries are embedded, unless their text reads as high;
-    when the embedder is unavailable a substring match stands in, newest first, and it also
-    matches the other system turns and tool turns. No path returns text that reads as high:
-    the vector path checks the text its embedding was built from, and the substring
-    fallback checks the whole turn."""
+    Turns rank by their words (BM25 over the whole turn), by an exact phrase, or by meaning
+    (embedding similarity), each hit with a ref to read around it. `hybrid` fuses the words
+    and meaning rankings by reciprocal rank. A turn several agents logged is one hit. No hit
+    returns text that reads as high: the page checks each turn whole. In a namespace that is
+    not the caller's own and does not record conversations, only the caller's own sessions
+    are searched."""
 
     org: str
     namespace: str
     # "*" or "-" searches every agent's turns; any other value, that one agent's.
     agent: str
-    # Text matched against message content, by embedding similarity, or by substring
-    # when the embedder is unavailable.
-    query: str
+    # Words to rank turns by. Empty reads by phrase, time window or thread alone, newest first.
+    query: str = ""
+    # An exact phrase, case-insensitive and word-bounded: every hit holds it, in every mode.
+    phrase: str | None = Field(default=None, min_length=1, max_length=200)
+    # hybrid = words and meaning fused; lexical = words (BM25); semantic = meaning only.
+    search_mode: Literal["hybrid", "semantic", "lexical"] = "hybrid"
+    # relevance (needs a query) or recent (newest first). Unset: relevance with a query,
+    # recent without.
+    order: Literal["relevance", "recent"] | None = None
+    # Keep turns written at or after this ISO date or time (UTC when no offset is given; a
+    # bare date: its 00:00).
+    since: datetime | None = None
+    # Keep turns written at or before this ISO date or time (UTC when no offset is given; a
+    # bare date: through that day's end).
+    until: datetime | None = None
+    # Only the sessions the caller wrote, in every namespace searched.
+    mine: bool = False
     thread_id: str | None = None  # optional: scope to one thread
     run_id: str | None = None  # optional: filter by run_id; None or "-" = every run
-    # Filter by speaker; system turns other than compaction summaries, and tool turns,
-    # are not embedded, so they match only on the substring fallback.
+    # Only this speaker's turns; system and tool turns are never searched.
     role: ConversationRole | None = None
     # Optional owner filter; None or "-" = every user. Integrations that serve many
     # users from one namespace set it so a search cannot cross their user boundary.
     user_id: str | None = None
-    # At most this many hits (1-200). Across agents ("*" or "-") a turn several agents
-    # logged is one hit: the embeddings hold one row per turn, and the substring path
-    # collapses its copies before the limit.
+    # At most this many hits (1-200).
     top_k: int = Field(default=20, ge=1, le=200)
     # "all_mine" also reads the caller's own namespaces, up to
     # `memory_search_fanout_max_namespaces`, as knowledge.search does.
     namespace_scope: Literal["this", "all_mine"] = "all_mine"
+    # Weight of the words ranking in hybrid fusion (0-1); the meaning ranking weighs 1.
+    lexical_weight: float = Field(default=1.0, ge=0.0, le=1.0, json_schema_extra=MCP_HIDDEN)
+
+    @field_validator("phrase")
+    @classmethod
+    def _blank_phrase_is_none(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        return v.strip() or None
+
+    @field_validator("until", mode="before")
+    @classmethod
+    def _bare_until_date_covers_the_day(cls, v: Any) -> Any:
+        if isinstance(v, str) and _BARE_DATE.fullmatch(v.strip()):
+            return f"{v.strip()}T23:59:59.999+00:00"
+        return v
+
+    @field_validator("since", "until")
+    @classmethod
+    def _naive_is_utc(cls, v: datetime | None) -> datetime | None:
+        return v.replace(tzinfo=UTC) if v is not None and v.tzinfo is None else v
+
+    @model_validator(mode="after")
+    def _something_to_search(self) -> ConversationSearchInput:
+        has_query = bool(self.query.strip())
+        windowed = self.since is not None or self.until is not None
+        if not (has_query or self.phrase or windowed or self.thread_id):
+            raise ValueError(
+                "conversation.search needs a query, a phrase, a since/until window or a thread_id"
+            )
+        if self.search_mode == "semantic" and not has_query:
+            raise ValueError('search_mode "semantic" needs a query')
+        if self.order == "relevance" and not has_query:
+            raise ValueError('order "relevance" needs a query; use "recent" to list by time')
+        if self.since is not None and self.until is not None and self.since > self.until:
+            raise ValueError("since is after until")
+        return self
 
 
 class _ConversationHit(BaseModel):
+    # session:<id>#<n>: the session and the turn's place in it, to read around the turn.
+    ref: str
+    # The session id: the conversation's thread.
     thread_id: str
-    msg_id: str
-    role: ConversationRole
-    content_excerpt: str  # truncated to 240 chars
+    msg_id: str = ""
+    # Who spoke the turn.
+    said: Literal["user", "assistant"]
     ts: datetime
-    namespace: str = ""  # populated on cross-namespace search
+    # The thread's title; empty when it has none.
+    title: str = ""
+    # Who wrote the session: empty when it is the caller (or a token the caller made), else
+    # the writer's name, `<person>(token)` for a token that acts as its maker, or `unknown`.
+    by: str = ""
+    # Characters of the turn (`conversation_search_excerpt_chars`) centred on the first match.
+    content_excerpt: str
+    # Set only when the hit is not in the addressed namespace.
+    namespace: str = ""
+    source: Literal["conversation", "evidence"] = "conversation"
+    # Which ranking found the turn: the words, the meaning, or both.
+    match: Literal["lexical", "semantic", "both"]
 
 
 class ConversationSearchOutput(BaseModel):
-    # Matching messages, most similar first and empty when none clears the similarity
-    # floor; newest first, with no floor, on the substring fallback.
+    # Matching turns, best first (newest first under order "recent"); a meaning-only hit
+    # clears the similarity floor.
     hits: list[_ConversationHit]
     # Namespaces of the caller an all_mine search did not read because it stops
     # at `memory_search_fanout_max_namespaces`; address one by name to search it.
     namespaces_skipped: list[str] = Field(default_factory=list)
+    # More turns matched the words than `conversation_search_max_candidates`: the newest
+    # months were scored and older matches left out.
+    lexical_truncated: bool = False
 
 
 class ConversationSearchSavedMessagesInput(BaseModel):
