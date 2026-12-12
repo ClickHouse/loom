@@ -33,7 +33,7 @@ def _gemini_bad_key() -> httpx.HTTPStatusError:
         "error": {"code": 400, "message": message, "status": "INVALID_ARGUMENT", "details": [info]}
     }
     return httpx.HTTPStatusError(
-        f"400 from gemini:embeddings: code=400 msg={message}",
+        f"400 Bad Request from gemini:embeddings: code=400 msg={message}",
         request=request,
         response=httpx.Response(400, request=request, json=body),
     )
@@ -50,6 +50,11 @@ def test_geminis_400_for_a_bad_key_is_a_refused_key_and_another_400_is_not() -> 
         "400", request=request, response=httpx.Response(400, request=request, json=too_long)
     )
     assert refused_credentials(other) == refused_key(other) == ""
+    quota = {"error": {"code": 400, "details": [{"reason": "API_KEY_SERVICE_BLOCKED_X"}]}}
+    google_other = httpx.HTTPStatusError(
+        "400", request=request, response=httpx.Response(400, request=request, json=quota)
+    )
+    assert refused_credentials(google_other) == ""  # only API_KEY_INVALID names the key
 
 
 class _Refusing:
@@ -75,6 +80,23 @@ def test_a_refused_credential_stubs_the_batch_without_asking_per_text() -> None:
     assert res.vectors == {}
     assert sorted(res.failures) == [0, 1, 2]
     assert set(res.failures.values()) == {"HTTP 401 invalid_api_key"}  # no key text in a row
+
+
+class _BatchFailsThenRefused(_Refusing):
+    """A batch that fails before any call (a text over the model's limit), then a refused key."""
+
+    async def embed_many(self, texts: list[str]) -> list[list[float]]:
+        self.calls += 1
+        if len(texts) > 1:
+            raise RuntimeError("input exceeds the model's limit")
+        raise self.error
+
+
+def test_a_refused_key_in_the_per_text_fallback_stops_it_and_stores_no_key_text() -> None:
+    embedder = _BatchFailsThenRefused(_gemini_bad_key())
+    res = asyncio.run(ingest._embed_texts(["x" * 600] * 3, embedder))
+    assert embedder.calls == 2  # the batch, then one text: no shrinking, no further text
+    assert res.failures == dict.fromkeys(range(3), "HTTP 400 API_KEY_INVALID")
 
 
 def test_another_provider_error_still_falls_back_per_text() -> None:

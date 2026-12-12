@@ -329,7 +329,7 @@ async def _embed_batch(embedder: Any, texts: list[str]) -> list[tuple[list[float
     `embed_many` raises for the whole batch, so batching alone would fail 100
     rows for one bad input and lose every individual error.
 
-    Hence: batch first, and on any other batch failure than a refused key
+    Hence: batch first, and on a batch failure other than a hold or a refused key
     (`CredentialsRefused`, which holds the group) fall back to per-text embeds so
     one poison row cannot fail its 99 neighbours and each row still gets its own
     error string. Every vector here is stored, so both paths call `embed_many`
