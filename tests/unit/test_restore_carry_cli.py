@@ -707,7 +707,7 @@ def _ledger(status: str, steps: list[str], residue: str = "") -> dict[str, Any]:
         "failure_reason": "",
         "steps_completed": steps,
         "residue": residue,
-        "scope_type": "user_id",
+        "saga_scope": "user_id",
         "mirror_marked": 0,
     }
 
@@ -1626,6 +1626,36 @@ def test_a_skipped_erasure_the_ledger_ttl_may_have_dropped_is_not_required(
     entry = _erasure(BEFORE) | {"requested_at": _iso(NOW - timedelta(days=89, hours=1))}
     assert _run(_record(tmp_path, entry), apply=True, ch=copy.ch) == 0
     assert copy.ch.statements("IN {ids:Array(UUID)} AND status = 'completed'") == []
+
+
+_SESSION = {
+    "scope_type": "session",
+    "scope_value": json.dumps({"namespace": "n", "session_id": "s1"}),
+}
+
+
+def test_a_carried_session_erasure_runs_again(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A session's erasure records no refusal: no scope of the record waits on it."""
+    copy = _Copy(monkeypatch, _copy())
+    assert _run(_record(tmp_path, _erasure(AFTER) | _SESSION), apply=True, ch=copy.ch) == 0
+    assert copy.names() == ["erasure"]
+
+
+def test_a_skipped_session_erasure_is_required_while_the_ledger_holds_its_rows(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The ledger's TTL drops a session saga's rows 7 days after its request, and a
+    reader takes them for 6."""
+    held = "IN {ids:Array(UUID)} AND status = 'completed'"
+    copy = _Copy(monkeypatch, _copy(RecordingCH().on(held, [])))
+    old = _erasure(BEFORE) | _SESSION | {"requested_at": _iso(NOW - timedelta(days=6, hours=1))}
+    assert _run(_record(tmp_path, old), apply=True, ch=copy.ch) == 0
+    assert copy.ch.statements(held) == []
+    young = _erasure(BEFORE) | _SESSION | {"requested_at": _iso(NOW - timedelta(days=5))}
+    assert _run(_record(tmp_path, young), apply=True, ch=copy.ch) == 2
+    assert "the copy holds no completed ledger row" in capsys.readouterr().err
 
 
 def test_a_dry_run_of_more_than_one_batch_remembers_what_it_would_tombstone(

@@ -856,17 +856,22 @@ async def _steps(path: Path, run: _Apply) -> int:
 async def _skipped_erasures_held(path: Path, point: datetime, ch: Any) -> str:
     """Why an erasure the point skips (`_steps`) may not be in the copy, or '': the copy
     holds no completed ledger row of it, which would serve its scope again. One whose
-    request the ledger's TTL may have dropped since is left out."""
+    request the ledger's TTL may have dropped since is left out: a session saga's after
+    `SESSION_ROW_DAYS`, every other's after `LIVE_LEDGER_DAYS`."""
     from server.core.ch_params import chunks
+    from server.erasure.domain.ledger_sql import SESSION_ROW_DAYS
     from server.erasure.store.ledger import LIVE_LEDGER_DAYS
 
-    since = _since(point)
-    kept = datetime.now(UTC) - timedelta(days=LIVE_LEDGER_DAYS)
+    since, now = _since(point), datetime.now(UTC)
+
+    def kept(e: dict[str, Any]) -> bool:
+        days = SESSION_ROW_DAYS if e["scope_type"] == "session" else LIVE_LEDGER_DAYS
+        return datetime.fromisoformat(e["requested_at"]) > now - timedelta(days=days)
+
     skipped = sorted(
         str(e["id"])
         for e in _read(path, "erasure")
-        if datetime.fromisoformat(e["at"]) < since
-        and datetime.fromisoformat(e["requested_at"]) > kept
+        if datetime.fromisoformat(e["at"]) < since and kept(e)
     )
     held: set[str] = set()
     for part in chunks(skipped):
@@ -896,7 +901,7 @@ def _uncarried_erasures(path: Path, run: _Apply) -> int:
             named.add((str(e["org"]), "user_id", str(e["scope_value"])))
         elif e["scope_type"] == "namespace":
             named.add((str(e["org"]), "namespace", str(e["scope_value"])))
-        else:
+        elif e["scope_type"] == "namespace_list":  # a session's erasure records no refusal
             names = parse_namespace_list(str(e["scope_value"]))
             named.update((str(e["org"]), "namespace", n) for n in names)
     lines: dict[tuple[str, str, str], int] = {}
