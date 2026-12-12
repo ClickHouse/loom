@@ -810,6 +810,9 @@ async def _marking_pass(
     async def live(org, ns):
         return set(rows)
 
+    async def tracked(co, modules):
+        return [p for p in _TRACKED if any(p.startswith(f"{m}/") for m in modules)]
+
     async def marks(org, ns, tier, *, value=""):
         from server.core.ch import sequential_reads_active
 
@@ -831,6 +834,7 @@ async def _marking_pass(
     monkeypatch.setattr(w, "refusal_held", held)
     monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=["lib", "svc", "svc/sub"]))
     monkeypatch.setattr(w, "_changed_paths", AsyncMock(return_value=changed or _CHANGED))
+    monkeypatch.setattr(w, "_tracked_files", tracked)
     repo = _stateful_repo(state)
     repo.consistent = []
     repo.scip_covered_paths.side_effect = covered
@@ -844,6 +848,8 @@ async def _marking_pass(
 
 
 _CHANGED = ["lib/a.go", "svc/old.go", "svc/new.go", "svc/go.sum", "svc/sub/x.go", "src/a.cpp"]
+# the files the checkout tracks at the target
+_TRACKED = ["lib/a.go", "svc/README.md", "svc/kept.go", "svc/new.go", "svc/old.go", "svc/sub/x.go"]
 
 
 def _marks(state: dict[str, str]) -> dict[str, str]:
@@ -1775,6 +1781,30 @@ async def test_a_batch_commit_the_checkout_lacks_leaves_its_deletions(
     monkeypatch.setattr("server.code.app.index.scip_delta.apply_delta", applied)
     await w._retire_deleted(AsyncMock(), _Cfg(), tmp_path, _B, _T)
     applied.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_the_tracked_files_of_a_module_are_read_under_its_directory_as_written(
+    tmp_path: Path,
+) -> None:
+    """`svc[old]` names that directory, not a pattern that also matches `svco`; '.' is
+    every file. A directory git cannot list raises rather than reading as empty."""
+
+    def git(*args: str) -> None:
+        subprocess.run(["git", "-C", str(tmp_path), *args], check=True, capture_output=True)
+
+    git("init", "-q")
+    for name in ("svc[old]/a.go", "svco/b.go", "x.go"):
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_text("package a\n")
+    git("add", "-A")
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "one")
+    assert await w._tracked_files(tmp_path, {"svc[old]"}) == ["svc[old]/a.go"]
+    assert sorted(await w._tracked_files(tmp_path, {"."})) == ["svc[old]/a.go", "svco/b.go", "x.go"]
+    plain = tmp_path.parent / f"{tmp_path.name}-plain"  # outside the repository
+    plain.mkdir()
+    with pytest.raises(RuntimeError):
+        await w._tracked_files(plain, {"."})
 
 
 @pytest.mark.asyncio

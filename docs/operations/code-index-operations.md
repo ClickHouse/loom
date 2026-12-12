@@ -1669,7 +1669,9 @@ keeps owed is not retried, so once its dependency can be fetched, the files
 it left marked stay so until each changes again or a full run of the tier applies it.
 The next pass runs in full once the watermark is gone:
 `DELETE FROM loom.code_index_state WHERE org = '<org>' AND namespace = '<namespace>' AND state_key = 'scip_commit_go'`.
-Deleting the marks instead would let the module's old edges read as current.
+Deleting the marks instead would let the module's old edges read as current. The delete
+keeps no commit, so the full run it starts does not retire the compiler rows of the Go
+files the branch deleted since that watermark.
 
 The TypeScript and Go workers stamp their watermark with the time two seconds before the
 second they read the branch head they build, not with the time they write it. A file the

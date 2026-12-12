@@ -226,6 +226,29 @@ async def _module_dirs(checkout: Path) -> list[str]:
     return sorted({posixpath.dirname(p) for p in nul_fields(out.decode("utf-8", "replace"))})
 
 
+async def _tracked_files(checkout: Path, modules: set[str]) -> list[str]:
+    """The files the checkout tracks under the directories `modules` ('.' for the root),
+    each read as written. A git failure raises: an empty answer would mark nothing."""
+    proc = await asyncio.create_subprocess_exec(
+        "git",
+        *UNQUOTED_PATHS,
+        "--literal-pathspecs",
+        "-C",
+        str(checkout),
+        "ls-files",
+        "-z",
+        "--",
+        *sorted(modules),
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+        env=auth_env(),
+    )
+    out, _err = await communicate_or_kill(proc, timeout_s=settings.code_git_timeout_s)
+    if proc.returncode != 0:
+        raise RuntimeError(f"git ls-files exit {proc.returncode}")
+    return nul_fields(out.decode("utf-8", "replace"))
+
+
 async def _changed_paths(
     checkout: Path, base: str, head: str, *, deleted_only: bool = False
 ) -> list[str]:
@@ -396,12 +419,17 @@ async def _retire_deleted(
 
 
 async def _retire_owed(
-    repo: CodeRepo, cfg: RepoConfig, checkout: Path, kept: list[str], uploaded: str, target: str
+    repo: CodeRepo,
+    cfg: RepoConfig,
+    checkout: Path,
+    kept: list[str],
+    batch_commit: str,
+    target: str,
 ) -> None:
     """Retire the Go deletions of the window to `target` from each commit `DELETED_SINCE`
-    holds (`kept`) and from an upload's watermark (`uploaded`, "" for none), then empty
-    the key: no later pass owes them."""
-    for base in sorted({*kept, uploaded} - {""}):
+    holds (`kept`) and from the commit of an upload's watermark (`batch_commit`, "" for
+    none), then empty the key: no later pass owes them."""
+    for base in sorted({*kept, batch_commit} - {""}):
         await _retire_deleted(repo, cfg, checkout, base, target)
     if kept:
         await repo.set_state(cfg.org, cfg.namespace, DELETED_SINCE, "")
@@ -652,16 +680,15 @@ async def _mark_unbuilt(
     (`_end_unbuilt`). A file with no rows has no edge to read as current, and a mark in
     force stands: a skipped document's mark ends only when its file is applied."""
     dirs = await _module_dirs(checkout)
-    whole = modules  # the modules whose every file with rows is marked
-    to_mark: set[str] = set()
     if base:
         changed = set(await _changed_paths(checkout, base, target))
-        whole = {m for m in modules if _module_file_changed(m, changed)}
-        paths = module_files(changed, dirs, modules - whole)
-        to_mark = set(await repo.scip_covered_paths(cfg.org, cfg.namespace, paths))
-    if whole:
+        paths = module_files(changed, dirs, modules)
+        if whole := {m for m in modules if _module_file_changed(m, changed)}:
+            paths += module_files(await _tracked_files(checkout, whole), dirs, whole)
+        to_mark = set(await repo.scip_covered_paths(cfg.org, cfg.namespace, sorted(set(paths))))
+    else:
         live = await repo.live_scip_paths(cfg.org, cfg.namespace)
-        to_mark |= set(module_files(live, dirs, whole))
+        to_mark = set(module_files(live, dirs, modules))
     if to_mark:
         # a skipped document's mark this read missed would be overwritten with an unbuilt
         # one, which the module's next build ends before any delta applies the file

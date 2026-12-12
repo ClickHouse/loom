@@ -147,7 +147,11 @@ run_module() {
     # exactly, whatever characters it holds.
     local spec rc=0
     literal_pathspec spec "$prefix"
-    (cd "$CHECKOUT" && window_files "$work" "$BASE" "$HEAD_SHA" "${prefix:+$spec/}*.[gG][oO]")
+    # Read as no change, a failed diff would skip the module while the worker moves past it.
+    (cd "$CHECKOUT" && window_files "$work" "$BASE" "$HEAD_SHA" "${prefix:+$spec/}*.[gG][oO]") || {
+      echo "$(dir_token "$dir"): git diff of its window failed" >&2
+      return 1
+    }
     # A changed go.mod or go.sum can move any edge of the module (a dependency's version
     # or API) with no Go file changed, and the worker runs the module for it: the module
     # builds and its delta holds every document.

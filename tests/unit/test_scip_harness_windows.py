@@ -708,9 +708,9 @@ def test_a_module_file_is_matched_literally_in_its_window(
     assert [f["path"] for f in delta["files"]] == [f"{module}/pkg/x.go"]
 
 
-def test_a_go_window_whose_module_files_cannot_be_diffed_fails_the_run(tmp_path: Path) -> None:
-    """A git failure reading the module files fails the run: read as no change, the module
-    would be skipped and the worker would move its watermark past the window."""
+def test_a_go_window_that_cannot_be_diffed_fails_the_run(tmp_path: Path) -> None:
+    """A git failure reading the module's window fails the run: read as no change, the
+    module would be skipped and the worker would move its watermark past the window."""
     w = _Window(tmp_path, "go")
     _write_index(w.index, [w.path("a")])
     proc = subprocess.run(
@@ -721,7 +721,7 @@ def test_a_go_window_whose_module_files_cannot_be_diffed_fails_the_run(tmp_path:
         check=False,
     )
     assert proc.returncode != 0
-    assert "git diff of its module files failed" in proc.stderr, proc.stdout + proc.stderr
+    assert "git diff of its window failed" in proc.stderr, proc.stdout + proc.stderr
     assert not w.delta.exists()
 
 
