@@ -1,12 +1,12 @@
 """The GitHub Actions template integrations/instructions-ci/loom-instructions.yml.
 
 Two halves. The static tests read the template: pinned actions, job-level permissions,
-the token precedence, event values through `env`, the `paths:` filter. The scenario tests
-run each job's bash step as GitHub would after its checkouts: against a bare origin (the
-repository GitHub holds), in a fresh clone per run, with the plugin's real
-loom-instructions script, a stub `gh` (tests/unit/_gh_stub.py, which applies `--jq` with
-the system jq) and a stub Loom server. The step's environment is the template's own,
-`${{ }}` expressions filled with test values.
+the job conditions, the token precedence, event values through `env`, the `paths:`
+filter. The scenario tests run each job's bash step as GitHub would after its checkouts:
+against a bare origin (the repository GitHub holds), in a fresh clone per run, with the
+plugin's real loom-instructions script, a stub `gh` (tests/unit/_gh_stub.py, which applies
+`--jq` with the system jq) and a stub Loom server. The step's environment is the
+template's own, `${{ }}` expressions filled with test values.
 """
 
 from __future__ import annotations
@@ -102,6 +102,39 @@ def test_job_level_permissions_only() -> None:
         "closed": {"contents": "write", "pull-requests": "write"},
         "synchronize": {"contents": "read"},
     }
+
+
+def condition(job: str) -> str:
+    """`job`'s `if:` on one line."""
+    return " ".join(JOBS[job]["if"].split())
+
+
+def test_plan_runs_on_default_branch_only() -> None:
+    """A run dispatched on another branch would start the rules branch there."""
+    assert condition("plan") == (
+        "github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && "
+        "github.ref_name == github.event.repository.default_branch)"
+    )
+
+
+def test_jobs_ignore_fork_pull_requests() -> None:
+    same_repository = "github.event.pull_request.head.repo.full_name == github.repository"
+    for job in ("closed", "synchronize"):
+        assert same_repository in condition(job), job
+    assert "github.event.pull_request.head.ref == 'loom/instructions'" in condition("synchronize")
+
+
+def test_closed_job_starts_only_for_a_close_it_records() -> None:
+    """Every close of a rules PR. Another branch's PR only when a person closed it unmerged
+    into the default branch: a merge, an app's close or another base would only exit, and a
+    release branch that lacks a rule the default branch holds would decline it."""
+    assert condition("closed") == (
+        "github.event_name == 'pull_request' && github.event.action == 'closed' && "
+        "github.event.pull_request.head.repo.full_name == github.repository && "
+        "(github.event.pull_request.head.ref == 'loom/instructions' || "
+        "(github.event.pull_request.merged == false && github.event.sender.type == 'User' && "
+        "github.event.pull_request.base.ref == github.event.repository.default_branch))"
+    )
 
 
 def test_event_values_through_env() -> None:
@@ -719,6 +752,16 @@ def test_fork_pr_named_loom_instructions_ignored(lab: Lab) -> None:
     assert lab.pr(3)["headRefName"] == BRANCH
 
 
+def test_branch_ending_in_rules_branch_name_is_another_branch(lab: Lab) -> None:
+    lab.commit({"AGENTS.md": AGENTS})
+    other = lab.commit({"NOTES.md": "mine\n"}, branch=f"dev/{BRANCH}")
+    lab.loom.rules = ["a"]
+    assert_ok(lab.plan())
+    assert lab.show(f"{BRANCH}:AGENTS.md") == (AGENTS + rule("a")).rstrip("\n")
+    assert lab.tip(f"dev/{BRANCH}") == other
+    assert len(lab.gh_calls("pr", "create")) == 1
+
+
 # --- a person on the rules branch -----------------------------------------------------------
 
 
@@ -731,7 +774,7 @@ def test_person_commit_hands_off(lab: Lab) -> None:
         assert_ok(lab.plan())
     assert lab.tip(BRANCH) == edited
     assert lab.comments(1) == [HANDS_OFF_NOTE], "one hands-off comment"
-    assert lab.loom.reviews() == [([marker("a")], [])] * 2
+    assert lab.loom.reviews() == [([marker("a")], [])], "reviewed once, with the comment"
     assert lab.gh_calls("pr", "edit") == []
 
 
@@ -890,14 +933,8 @@ def test_bot_close_by_stale_app_declines_nothing(lab: Lab) -> None:
     assert lab.loom.syncs() == []
     assert lab.comments(number) == [BOT_CLOSED_NOTE]
     assert lab.tip(BRANCH) == ""
-    # A person's own rules PR closed by an app: not reviewed either, and its branch stays.
-    lab.commit({"AGENTS.md": AGENTS + rule("b")}, branch="rules-from-dev")
-    own = lab.add_pr(head="rules-from-dev")
-    lab.close_pr(own, by="Bot")
-    assert_ok(lab.closed(own))
-    assert lab.loom.syncs() == []
-    assert lab.comments(own) == []
-    assert lab.tip("rules-from-dev")
+    # A person's own rules PR closed by an app starts no job: the job's if
+    # (test_closed_job_starts_only_for_a_close_it_records).
 
 
 def test_forged_reviewed_comment_ignored(lab: Lab) -> None:

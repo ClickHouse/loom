@@ -12,8 +12,9 @@ Code plugin's `bin/loom-instructions.mjs` with `--ci`, the script the
 ([repository instruction files](../../docs/features/memory/repo-instructions.md)).
 
 `memory.instructions_plan` and `memory.instructions_sync`, the ops it calls,
-are experimental. `tests/unit/test_instructions_ci.py` runs every job's steps
-against a local git origin with gh 2.87's JSON fields and jq 1.8.
+are experimental. `tests/unit/test_instructions_ci.py` runs each job's script
+against a local git origin, with a stub gh that prints gh 2.87's JSON fields
+and applies `--jq` with the system jq.
 
 ## Setup
 
@@ -59,6 +60,8 @@ its `push:` branch to your default branch, then:
 5. A Loom server the GitHub-hosted runners cannot reach needs a self-hosted
    runner (version 2.327.1 or later when the App is set: the App step runs on
    Node 24), or the `loom-promote` skill on a developer's machine instead.
+   The runner needs Node, gh and git 2.38 or later (the workflow runs
+   `git merge-tree --write-tree`).
 6. Route `AGENTS.md` to the people who own the rules with CODEOWNERS.
 
 LOOM_TARGET defaults to the instruction file your agents load; a repository
@@ -67,12 +70,12 @@ file the agents load.
 
 ## What each job does
 
-| Job           | Runs on                                               | What it does                                                                                                                                           |
-| ------------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `sync`        | a push to the default branch that touches a rule file | records which rules the default branch holds, so sessions in the repository stop receiving the memories its files already state                        |
-| `plan`        | Monday 06:17 UTC, or **Run workflow**                 | opens or updates the rules PR; closes it when Loom has nothing to change; reviews a closed rules PR no `closed` job reviewed                           |
-| `closed`      | a rules PR closed or merged                           | records what a person declined by closing, then deletes the branch; for another branch's PR that adds Loom lines, declines them on a best-effort basis |
-| `synchronize` | a push to `loom/instructions`                         | when the push holds a person's commit, records the rules they deleted from the PR and the removals they undid                                          |
+| Job           | Runs on                                                     | What it does                                                                                                                                                                                               |
+| ------------- | ----------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `sync`        | a push to the default branch that touches a rule file       | records which rules the default branch holds, so sessions in the repository stop receiving the memories its files already state                                                                            |
+| `plan`        | Monday 06:17 UTC, or **Run workflow** on the default branch | opens or updates the rules PR; closes it when Loom has nothing to change; reviews a closed rules PR no `closed` job reviewed                                                                               |
+| `closed`      | a rules PR closed or merged                                 | records what a person declined by closing, then deletes the branch; for another branch's PR into the default branch that a person closed unmerged, declines the Loom lines it added on a best-effort basis |
+| `synchronize` | a push to `loom/instructions`                               | when the push holds a person's commit, records the rules they deleted from the PR and the removals they undid                                                                                              |
 
 `loom-instructions` exits **0** when it is done, nothing to change included;
 **2** on configuration or a wrong request (no namespace, a token that cannot

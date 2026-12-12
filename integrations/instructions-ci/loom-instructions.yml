@@ -110,7 +110,11 @@ jobs:
         run: node "$LI" sync --ci --ref HEAD
 
   plan:
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    # The default branch only: the plan starts the rules branch at the checkout, so a run
+    # dispatched on another branch would carry that branch's commits into the rules PR.
+    if: >-
+      github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_dispatch' && github.ref_name == github.event.repository.default_branch)
     concurrency:
       group: loom-instructions-plan
       cancel-in-progress: false
@@ -189,7 +193,7 @@ jobs:
           # checked: the branch tip this run read; every push below is leased on it, so
           # a person's push in between makes the push fail. "" means "no branch".
           checked=""
-          if git ls-remote --exit-code --heads origin "$BRANCH" > /dev/null; then
+          if git ls-remote --exit-code origin "refs/heads/$BRANCH" > /dev/null; then
             git fetch --quiet origin "$BRANCH"
             checked=$(git rev-parse "origin/$BRANCH")
             if [ -z "$pr" ]; then                            # merged, closed or abandoned: start again
@@ -198,9 +202,11 @@ jobs:
             else
               foreign=$(node "$LI" foreign-commits "$default" "$checked")
               if [ -n "$foreign" ]; then                     # a person's commit: hands off
-                node "$LI" review --ci "$default" "$checked" "$checked"
+                # Reviewed once, with the comment; the synchronize job records later pushes.
+                # Each review would decline again what the person dropped, undoing an undecline.
                 seen=$(gh pr view "$pr" --json comments --jq "$HANDS_OFF_SEEN")
                 if [ "$seen" != true ]; then
+                  node "$LI" review --ci "$default" "$checked" "$checked"
                   gh pr comment "$pr" --body "$HANDS_OFF_NOTE"
                 fi
                 exit 0
@@ -250,9 +256,14 @@ jobs:
           fi
 
   closed:
+    # Every close of a rules PR. Another branch's PR only when a person closed it unmerged
+    # and it targets the default branch: any other close of it records nothing.
     if: >-
       github.event_name == 'pull_request' && github.event.action == 'closed' &&
-      github.event.pull_request.head.repo.full_name == github.repository
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      (github.event.pull_request.head.ref == 'loom/instructions' ||
+      (github.event.pull_request.merged == false && github.event.sender.type == 'User' &&
+      github.event.pull_request.base.ref == github.event.repository.default_branch))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -304,13 +315,11 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$HEAD_REF" != "$BRANCH" ]; then
-            # Another branch's PR, such as a person's own rules PR. Closed unmerged by a
-            # person: decline, best effort, the rules it added that resolve in
-            # LOOM_NAMESPACES (the loom-promote skill records the rest). Never touch that branch.
-            if [ "$MERGED" != true ] && [ "$SENDER_TYPE" = User ]; then
-              git fetch --quiet origin "refs/pull/$PR/head"  # the branch may be deleted
-              node "$LI" review --ci "origin/$BASE_REF" "$HEAD_SHA" "origin/$BASE_REF" --all-commits --declines-only
-            fi
+            # Another branch's PR, such as a person's own rules PR, closed unmerged by a
+            # person (the job's if): decline, best effort, the rules it added that resolve
+            # in LOOM_NAMESPACES (the loom-promote skill records the rest). Never touch that branch.
+            git fetch --quiet origin "refs/pull/$PR/head"    # the branch may be deleted
+            node "$LI" review --ci "origin/$BASE_REF" "$HEAD_SHA" "origin/$BASE_REF" --all-commits --declines-only
             exit 0
           fi
           if [ "$MERGED" != true ]; then
