@@ -19,6 +19,7 @@ from server.memory.api.models_procedure import (
     ProcedureReviseOutput,
 )
 from server.memory.app.procedure import _load_procedure_value, _procedure_memory_key
+from server.memory.domain.procedural_contract import PROCEDURAL_TYPE
 from server.memory.store.pg_memory import AdmissionContendedError
 
 if TYPE_CHECKING:
@@ -266,7 +267,7 @@ async def _rmw_procedure(
             session_id=session_id,
             memory_key=memory_key,
             value=new_value,
-            memory_type="procedural",
+            memory_type=PROCEDURAL_TYPE,
             tags=["procedure", *list(new_value.get("tags", []))],
             if_match_sha256=sha,
         ).model_copy(update=stored)
@@ -861,7 +862,7 @@ async def handle_procedure_fork(input: ProcedureForkInput) -> ProcedureForkOutpu
             session_id=input.session_id,
             memory_key=target_key,
             value=value,
-            memory_type="procedural",
+            memory_type=PROCEDURAL_TYPE,
             tags=["procedure", *value["tags"]],
         )
     )
