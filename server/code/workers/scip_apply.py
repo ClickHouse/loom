@@ -43,7 +43,9 @@ _MARKS_PAGE = 50_000
 class CodeScipApplyResult:
     batches_applied: int = 0
     batches_failed: int = 0
-    batches_held: int = 0  # a Go batch that could not take its fence, left pending
+    # a Go batch left pending: it could not take its fence, or its work in the fence ran
+    # past the fence's deadline (`_publish`)
+    batches_held: int = 0
     files: int = 0
     symbols_new: int = 0
     edges_new: int = 0
