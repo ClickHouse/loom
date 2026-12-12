@@ -247,7 +247,7 @@ Knowledge that is missing is reported from the search that did not find it:
   search read, and `search` holding that `request_id`, the `op` and the `abstain_code`,
   `term_leg` and `retrieval_risk` the result showed. For `loom_search` the op is
   `search.query` and the fields are the memory section's.
-- The agent sends no query text in `search`, and tells the person the report's id.
+- The agent sends no query text in `search`.
 
 A report changes nothing: the namespace's admins review it. The agent still saves what
 the person stated as their own fact with `loom_memory_set`, and a personal preference

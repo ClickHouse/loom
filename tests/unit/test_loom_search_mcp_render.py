@@ -962,74 +962,43 @@ def _sections(memory: dict[str, Any], knowledge: Any = None, **top: Any) -> dict
 
 
 _ABSTAINS = {"abstain": True, "retrieval_risk": "abstain"}
-_USABLE = {"results": [_HIT], "abstain": False, "retrieval_risk": "low"}
 _FOUND = {"results": [_PASSAGE]}
-# (case, op, answer, whether the result shows the request id)
-_RULE: list[tuple[str, str, Any, bool]] = [
-    ("memory abstains, knowledge holds a hit", "search.query", _sections(_ABSTAINS, _FOUND), False),
-    ("no memory hit, a knowledge hit", "search.query", _sections({"results": []}, _FOUND), False),
-    ("neither section holds a hit", "search.query", _sections({"results": []}), True),
-    ("memory abstains, no knowledge hit", "search.query", _sections(_ABSTAINS), True),
+# (case, answer, whether the result shows the request id)
+_RULE: list[tuple[str, Any, bool]] = [
+    ("memory abstains, knowledge holds a hit", _sections(_ABSTAINS, _FOUND), False),
+    ("no memory hit, a knowledge hit", _sections({"results": []}, _FOUND), False),
+    ("neither section holds a hit", _sections({"results": []}), True),
+    ("memory abstains, no knowledge hit", _sections(_ABSTAINS), True),
     (
         "a failed knowledge leg holds no hit",
-        "search.query",
         _sections({"results": []}, {"error": "knowledge leg timed out", "results": []}),
         True,
     ),
-    (
-        "a high retrieval risk with hits",
-        "search.query",
-        _sections({"retrieval_risk": "high"}, _FOUND),
-        True,
-    ),
-    ("a degraded entry with hits", "search.query", _sections({}, _FOUND, degraded=[_NOTE]), True),
-    ("usable memory hits", "search.query", _sections({}), False),
-    ("an empty degraded list", "search.query", _sections({}, degraded=[]), False),
-    ("memory.search with usable hits", "memory.search", _USABLE, False),
-    ("memory.search abstains", "memory.search", {**_USABLE, "abstain": True}, True),
-    ("memory.search holds no hit", "memory.search", {**_USABLE, "results": []}, True),
-    ("memory.search at high risk", "memory.search", {**_USABLE, "retrieval_risk": "high"}, True),
-    (
-        "memory.search at medium risk",
-        "memory.search",
-        {**_USABLE, "retrieval_risk": "medium"},
-        False,
-    ),
-    ("memory.search degraded", "memory.search", {**_USABLE, "degraded": [_NOTE]}, True),
-    ("knowledge.search holds no hit", "knowledge.search", {"results": []}, True),
-    ("knowledge.search holds a hit", "knowledge.search", _FOUND, False),
-    # Its rule reads the hits alone.
-    (
-        "knowledge.search degraded with a hit",
-        "knowledge.search",
-        {**_FOUND, "degraded": [_NOTE]},
-        False,
-    ),
-    ("another op with no hit", "memory.list", {"results": [], "abstain": True}, False),
-    ("an answer that is no object", "search.query", [], False),
-    ("a section that is no object", "search.query", {"memory": "x", "knowledge": {}}, False),
+    ("a high retrieval risk with hits", _sections({"retrieval_risk": "high"}, _FOUND), True),
+    ("a degraded entry with hits", _sections({}, _FOUND, degraded=[_NOTE]), True),
+    ("usable memory hits", _sections({}), False),
+    ("an empty degraded list", _sections({}, degraded=[]), False),
+    ("an answer that is no object", [], False),
+    ("a section that is no object", {"memory": "x", "knowledge": {}}, False),
     (
         "results that are no list",
-        "search.query",
         {"memory": {"results": None}, "knowledge": {"results": []}, "degraded": [_NOTE]},
         False,
     ),
-    ("a missing section", "search.query", {"memory": {"results": []}}, False),
-    ("memory.search without results", "memory.search", {"abstain": True}, False),
-    ("knowledge.search without results", "knowledge.search", {"degraded": [_NOTE]}, False),
+    ("a missing section", {"memory": {"results": []}}, False),
 ]
 
 
 @pytest.mark.parametrize(
-    ("op_name", "answer", "shown"), [row[1:] for row in _RULE], ids=[row[0] for row in _RULE]
+    ("answer", "shown"), [row[1:] for row in _RULE], ids=[row[0] for row in _RULE]
 )
-def test_the_request_id_rule_by_op(op_name: str, answer: Any, shown: bool) -> None:
+def test_the_request_id_rule(answer: Any, shown: bool) -> None:
     """One case a row of the rule. Fails when a case flips: an answer with usable hits
     would pay for an id, or one that found nothing would leave its caller no id to
     report."""
     from server.transport.mcp_outcome import found_nothing_usable
 
-    assert found_nothing_usable(op_name, answer) is shown
+    assert found_nothing_usable(answer) is shown
 
 
 def test_a_search_with_hits_is_unchanged() -> None:
@@ -1038,9 +1007,7 @@ def test_a_search_with_hits_is_unchanged() -> None:
     from server.transport import mcp_tools
 
     payload = _payload("no_block")
-    mcp_tools._INSTRUCTED.clear()
     plain = mcp_tools.search_answer(copy.deepcopy(payload), {"query": "q"}, "alice", "")
-    mcp_tools._INSTRUCTED.clear()
     served = _rendered(payload)
     assert json.dumps(served, default=str) == json.dumps(plain, default=str)
     assert "Request id" not in served["content"][0]["text"]
@@ -1084,7 +1051,7 @@ def test_a_hundred_mixed_results_show_an_id_only_where_nothing_was_found() -> No
         request_id = f"request-{i}"
         answer = _rendered(payload, request_id)
         text, structured = answer["content"][0]["text"], answer["structuredContent"]
-        assert found_nothing_usable("search.query", structured) is expected, payload
+        assert found_nothing_usable(structured) is expected, payload
         assert text.endswith(f"\nRequest id: {request_id}") is expected, payload
         assert ("Request id:" in text) is expected, payload
         assert (structured.get("request_id") == request_id) is expected, payload

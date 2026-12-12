@@ -186,7 +186,7 @@ governed fact. Your own fact: update it.
   `search` holding that `request_id`, the `op` and the `abstain_code`,
   `term_leg` and `retrieval_risk` the result showed. For `loom_search` the
   op is `search.query` and the fields are the memory section's.
-- Send no query text in `search`, and tell the person the report's id.
+- Send no query text in `search`.
 - `problem`: what is wrong, in the person's words. `suggested_correction`
   is optional. `run_id` only for a run filed in that namespace.
 - A report changes nothing: still save what the person stated as their own

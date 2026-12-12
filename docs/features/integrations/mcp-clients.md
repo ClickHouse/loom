@@ -588,19 +588,15 @@ carries the request id of its call. A
 [report of missing knowledge](agent-instructions.md#reporting-a-problem-with-knowledge-that-is-not-yours-to-change)
 names that id in `search`.
 
-| Search                                           | Carries the id when                                                                                                                                                             |
-| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `loom_search`                                    | the memory section abstains or holds no hit and the knowledge section holds no hit; or the memory section's `retrieval_risk` is `high`; or the answer's `degraded` has an entry |
-| `memory.search`, by name or through `loom_op`    | `abstain` is true, `results` is empty, `retrieval_risk` is `high`, or `degraded` has an entry                                                                                   |
-| `knowledge.search`, by name or through `loom_op` | `results` is empty                                                                                                                                                              |
-
-`loom_search` shows the id twice: `Request id: <id>` as the last line of its text, after
-the `Degraded:` line when there is one, and the key `request_id` in its structured
-result. The two searches by name carry the key `request_id`, in the JSON text and in the
-structured result alike. A memory section that abstains while the knowledge section
-holds a hit carries no id, and neither does any result with usable hits or the result
-of any other tool. A call that fails answers as any failed tool call, with no such
-line.
+A `loom_search` result carries the id when the memory section abstains or holds no hit
+and the knowledge section holds no hit; or the memory section's `retrieval_risk` is
+`high`; or the answer's `degraded` has an entry. It shows the id twice:
+`Request id: <id>` as the last line of its text, after the `Degraded:` line when there
+is one, and the key `request_id` in its structured result. A memory section that
+abstains while the knowledge section holds a hit carries no id, and neither does the
+result of any other tool. The rule reads the memory and knowledge sections alone: an
+answer whose only hits are profile, conversation, tracker or live source hits carries
+the id. A call that fails answers as any failed tool call, with no such line.
 
 The id is the one the call's read record and event rows carry. It matches a read record
 only under the caller's own subject, org and namespace, so it gives a reader of the

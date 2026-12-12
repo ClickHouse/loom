@@ -87,47 +87,31 @@ def _coerce_bigints(o: Any) -> Any:
 
 
 def _hits(section: Any) -> list[Any] | None:
-    """The hits of a search answer or of one of its sections; None for a shape that
-    holds no list of them."""
+    """The hits of one section of a search answer; None for a shape that holds no list
+    of them."""
     results = section.get("results") if isinstance(section, dict) else None
     return results if isinstance(results, list) else None
 
 
-def found_nothing_usable(op_name: str, answer: Any) -> bool:
-    """Whether a search answered nothing its caller can rely on, which is when its MCP
+def found_nothing_usable(answer: Any) -> bool:
+    """Whether a `loom_search` answered nothing its caller can rely on, which is when its
     result shows the request id of the call: a report with no target names that id
     (`knowledge.reports.submit`, `search`), and an MCP client reads no response header.
 
-    `search.query`: neither the memory section (no hit, or it abstains) nor the knowledge
-    section holds a usable hit; or the memory section's retrieval risk is high; or the
-    answer is degraded. `memory.search`: no hit, an abstention, a high retrieval risk or
-    a degraded answer. `knowledge.search`: no hit. Any other op, and an answer whose
-    shape is not a search's, is false: a result with usable hits pays no token for it."""
+    Neither the memory section (no hit, or it abstains) nor the knowledge section holds a
+    usable hit; or the memory section's retrieval risk is high; or the answer is
+    degraded. An answer whose shape is not the search's is false: a result with usable
+    hits pays no token for it."""
     if not isinstance(answer, dict):
         return False
+    memory = answer.get("memory")
+    memory_hits, knowledge_hits = _hits(memory), _hits(answer.get("knowledge"))
+    if not isinstance(memory, dict) or memory_hits is None or knowledge_hits is None:
+        return False
     degraded = answer.get("degraded")
-    unsure = isinstance(degraded, list) and bool(degraded)
-    if op_name == "knowledge.search":
-        return _hits(answer) == []
-    if op_name == "memory.search":
-        hits = _hits(answer)
-        if hits is None:
-            return False
-        return (
-            not hits
-            or answer.get("abstain") is True
-            or answer.get("retrieval_risk") == "high"
-            or unsure
-        )
-    if op_name == "search.query":
-        memory = answer.get("memory")
-        memory_hits, knowledge_hits = _hits(memory), _hits(answer.get("knowledge"))
-        if not isinstance(memory, dict) or memory_hits is None or knowledge_hits is None:
-            return False
-        if memory.get("retrieval_risk") == "high" or unsure:
-            return True
-        return (not memory_hits or memory.get("abstain") is True) and not knowledge_hits
-    return False
+    if memory.get("retrieval_risk") == "high" or (isinstance(degraded, list) and degraded):
+        return True
+    return (not memory_hits or memory.get("abstain") is True) and not knowledge_hits
 
 
 def _search_answer(call: _AdmittedCall, result: Any) -> dict[str, Any]:
@@ -142,7 +126,7 @@ def _search_answer(call: _AdmittedCall, result: Any) -> dict[str, Any]:
     if notes := structured.get("degraded"):
         # The text summary a client reads first says so too.
         answer["content"][0]["text"] += "\nDegraded: " + "; ".join(notes) + "."
-    if found_nothing_usable("search.query", structured):
+    if found_nothing_usable(structured):
         # Both channels: a client may be served the text or the structure alone.
         answer["content"][0]["text"] += f"\nRequest id: {call.request_id}"
         structured = {**structured, "request_id": call.request_id}
@@ -212,9 +196,6 @@ async def _success_response(
     resolved = RESOLVED.get()
     if resolved and isinstance(lean_dict, dict):
         lean_dict = {**lean_dict, "namespace_resolved": resolved}
-    if isinstance(lean_dict, dict) and found_nothing_usable(op.name, result_dict):
-        # The id a report of this search names; a usable answer carries none.
-        lean_dict = {**lean_dict, "request_id": request_id}
     if isinstance(lean_dict, dict):  # a non-home default says so
         lean_dict = request_work.flag_response({**lean_dict, **default_namespace_note()})
     return request_work.flag_response(

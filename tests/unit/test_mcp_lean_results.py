@@ -252,12 +252,13 @@ def test_both_return_sites_go_through_the_trim() -> None:
     )
 
 
-def test_a_by_name_search_that_found_nothing_keeps_its_request_id(
+def test_a_by_name_search_that_found_nothing_carries_no_request_id(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a `memory.search` or `knowledge.search` result that found nothing usable
-    lacks the call's request id in its text or its structure, or a result with hits
-    carries one."""
+    """Fails when a `memory.search` or `knowledge.search` result gains a key its op does not
+    answer. MCP serves the two by name on the assistant toolset alone, which reads an
+    op's output as HTTP returns it and files no report, so no result of theirs carries
+    the call's request id."""
     from server.operations.registry import OPERATIONS_BY_NAME
     from server.transport import gates, post_rows
 
@@ -279,23 +280,15 @@ def test_a_by_name_search_that_found_nothing_keeps_its_request_id(
 
     hit = {"memory_key": "k", "content_excerpt": "text", "rank_score": 0.9}
     usable = {"results": [hit], "abstain": False, "retrieval_risk": "low", "embedding_model": "m"}
-    passage = {"source_uri": "loom://runbooks/freeze", "content": "text"}
-    nothing = [
+    for op_name, result in (
         ("memory.search", {**usable, "results": []}),
         ("memory.search", {**usable, "abstain": True, "retrieval_risk": "abstain"}),
         ("memory.search", {**usable, "retrieval_risk": "high"}),
         ("memory.search", {**usable, "degraded": ["rerank: input_order_kept (ReadTimeout)"]}),
         ("knowledge.search", {"results": [], "embedding_model": "m"}),
-    ]
-    for op_name, result in nothing:
-        text, structured = served(op_name, result)
-        assert text["request_id"] == structured["request_id"] == "req-1", (op_name, result)
-    for op_name, result in (
-        ("memory.search", usable),
-        ("knowledge.search", {"results": [passage], "embedding_model": "m"}),
     ):
         text, structured = served(op_name, result)
-        assert "request_id" not in text and "request_id" not in structured, op_name
+        assert "request_id" not in text and "request_id" not in structured, (op_name, result)
         assert text == structured
 
 

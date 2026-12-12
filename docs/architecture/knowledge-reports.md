@@ -149,13 +149,12 @@ JSON, is at most 16 KB (`check_search` and `search_text` in
 
 A caller reads the request id where its transport shows it: the `X-Request-Id` header
 of an HTTP answer, the response object of an SDK, or `loom call --show-request-id`. An
-MCP client reads no header, so the MCP result of a search that found nothing usable
-carries the id of its call: `loom_search` as the last line of its text
-(`Request id: <id>`) and as the key `request_id`, `memory.search` and `knowledge.search`
-as the key. One function decides which results those are (`found_nothing_usable` in
-`server/transport/mcp_outcome.py`; the rule by op is on
+MCP client reads no header, so the MCP result of a `loom_search` that found nothing
+usable carries the id of its call, as the last line of its text (`Request id: <id>`)
+and as the key `request_id`. One function decides which results those are
+(`found_nothing_usable` in `server/transport/mcp_outcome.py`; the rule is on
 [MCP clients](../features/integrations/mcp-clients.md#a-search-that-found-nothing-usable)),
-and a result with usable hits carries neither.
+and a result with a usable memory or knowledge hit carries neither.
 
 The reference is stored once, with the first filing. A repeat of the report returns it
 as it stands with the search it was filed with, whatever the repeat sends, and an update
