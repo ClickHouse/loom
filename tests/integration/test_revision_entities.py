@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from server.memory.domain.entity_sentinels import public_entities
+from server.memory.domain.entity_sentinels import PARSE_FAILED_SENTINEL, public_entities
 from tests.integration._resources import unique_org
 from tests.integration.same_key._rows import _open_edge_pairs
 
@@ -442,14 +442,20 @@ async def _mirror_entities(ch: Any, org: str) -> list[list[str]]:
     return [list(r["entities"]) for r in rows]
 
 
-async def test_a_set_of_the_same_value_keeps_the_heads_entities(ch, org) -> None:
-    """A set that repeats the value with no entities and drops them leaves the row for
-    the `entity_extractor` worker, which sends the same text to its model again."""
+async def _unentitied(ch: Any, org: str) -> list[str]:
+    """The keys the `entity_extractor` worker's scan would read."""
     from server.memory.store.entities import find_unentitied_keys
 
-    def unentitied() -> Any:
-        return find_unentitied_keys(batch_size=10, org_filter=org, ch=ch, exclude_orgs=frozenset())
+    keys = await find_unentitied_keys(
+        batch_size=10, org_filter=org, ch=ch, exclude_orgs=frozenset()
+    )
+    return [k["memory_key"] for k in keys]
 
+
+async def test_a_set_of_the_same_value_keeps_the_heads_entities(ch, org) -> None:
+    """A set that repeats the value with no entities keeps the head's entities on both
+    tables, and the worker's key scan skips it; a set of new text leaves it to the
+    worker."""
     memory_id = await _written(ch, org, "Alice moved to Berlin", [])
     await _tagged(ch, org, memory_id, ["alice", "berlin"])
     tagged = await _head(ch, org, memory_id)
@@ -460,7 +466,7 @@ async def test_a_set_of_the_same_value_keeps_the_heads_entities(ch, org) -> None
     assert head["sha"] == tagged["sha"] and head["version"] > tagged["version"]
     assert head["entities"] == ["alice", "berlin"]
     assert await _mirror_entities(ch, org) == [["alice", "berlin"]]
-    assert await unentitied() == []
+    assert await _unentitied(ch, org) == []
 
     # New text is the worker's to read.
     await _written(ch, org, "Alice moved to Lisbon", [])
@@ -468,7 +474,46 @@ async def test_a_set_of_the_same_value_keeps_the_heads_entities(ch, org) -> None
     head = await _head(ch, org, memory_id)
     assert head["sha"] != tagged["sha"] and head["entities"] == []
     assert await _mirror_entities(ch, org) == [[]]
-    assert [k["memory_key"] for k in await unentitied()] == [KEY]
+    assert await _unentitied(ch, org) == [KEY]
+
+
+async def test_a_set_of_the_same_value_leaves_a_parse_failure_to_the_worker(ch, org) -> None:
+    """The mark is about the model's replies, not the text: the worker tries the row
+    again."""
+    memory_id = await _written(ch, org, "Alice moved to Berlin", [])
+    await _tagged(ch, org, memory_id, [PARSE_FAILED_SENTINEL])
+
+    await _written(ch, org, "Alice moved to Berlin", [], tags=["relocation"])
+
+    assert (await _head(ch, org, memory_id))["entities"] == []
+    assert await _unentitied(ch, org) == [KEY]
+
+
+async def test_a_high_set_of_a_high_rows_value_keeps_its_entities_and_pairs(ch, org) -> None:
+    """A 'high' row's entities are its writer's: a 'high' set of its value that sends none
+    keeps them, and the drop it owes keeps their pair."""
+    text = "Orion ships with Vega"
+    memory_id = await _written(ch, org, text, ["Orion", "Vega"], sensitivity="high")
+    first = await _head(ch, org, memory_id)
+
+    await _written(ch, org, text, [], sensitivity="high", tags=["fleet"])
+
+    head = await _head(ch, org, memory_id)
+    assert head["sha"] == first["sha"] and head["version"] > first["version"]
+    assert head["entities"] == ["orion", "vega"]
+    assert await _links(ch, org, memory_id, head["sha"]) == _pairs("orion", "vega")
+    assert await _open_edge_pairs(ch, org) == _pairs("orion", "vega")
+
+
+async def test_a_set_that_makes_a_row_high_keeps_none_of_its_entities(ch, org) -> None:
+    """The worker may have tagged a row that was not 'high', and a 'high' row keeps only
+    what its writer declares."""
+    memory_id = await _written(ch, org, "Orion ships with Vega", [])
+    await _tagged(ch, org, memory_id, ["orion", "vega"])
+
+    await _written(ch, org, "Orion ships with Vega", [], sensitivity="high")
+
+    assert (await _head(ch, org, memory_id))["entities"] == []
 
 
 async def test_a_set_of_the_same_value_keeps_the_entities_it_sends(ch, org) -> None:

@@ -48,6 +48,7 @@ from server.memory.app.set_commit import (
 from server.memory.domain import lock as _lock
 from server.memory.domain import provenance as _prov
 from server.memory.domain import review_policy
+from server.memory.domain.entity_sentinels import PARSE_FAILED_SENTINEL
 from server.memory.domain.expire_reasons import carried_reason
 from server.memory.domain.files import files_for_set
 from server.memory.domain.graph_quality import canonical_entities
@@ -526,16 +527,19 @@ async def _set_check_if_match(w: _SetWrite) -> None:
 
 
 def _head_entities(w: _SetWrite) -> list[str]:
-    """The entities a write that sends none takes from the head it replaces: all of them,
-    sentinels included, when it keeps the head's text, since the entity worker would only
-    read the same text again. Not for a 'high' row: the worker never reads one, and its
-    graph keeps only the entities its writer declares."""
+    """The entities a write that sends none takes from the head it replaces when it keeps
+    the head's text, so the entity worker does not tag the same text again. Two cases take
+    none. A write that makes a row 'high' that was not: the worker may have tagged it, and a
+    'high' row keeps only the names its writer declared. The parse-failure mark: it is about
+    the model's replies, not the text, and an empty list lets the worker try again."""
     existing = w.existing
-    if existing is None or w.effective_sensitivity == "high":
+    if (
+        existing is None
+        or existing.content_sha256 != w.new_sha
+        or (w.effective_sensitivity == "high" and existing.sensitivity != "high")
+    ):
         return []
-    if existing.content_sha256 != w.new_sha:
-        return []
-    return list(existing.entities or [])
+    return [e for e in existing.entities if e != PARSE_FAILED_SENTINEL]
 
 
 def _set_build_memory_row(w: _SetWrite) -> None:

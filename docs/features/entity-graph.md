@@ -128,7 +128,9 @@ the list, and its pairs are linked to the new value.
 - A list sent as `[]` stays empty: the `entity_extractor` worker does not tag that row. A list no stored name is
   left of is empty as on a row written without entities, and the worker tags it.
 - A `memory.set` that sends no `entities` and repeats the value its row holds keeps the stored entities, as a revision
-  with no new value does, unless it labels the row `high`. The `entity_extractor` worker does not read that text again.
+  with no new value does, and the `entity_extractor` worker does not read that text again. One that makes `high` a row
+  that was not keeps none. Neither does one over the worker's `_parse_failed_` mark, left after replies it could not
+  parse: the worker tries that row again.
 - Fewer than two entities make no pair.
 - A revision that sends `entities` for the value the row already holds removes, after it answers, the row's links
   at that value to every pair the list does not make. An edge that no other row names ends with its link.
