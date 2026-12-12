@@ -207,7 +207,7 @@ async def test_one_walk_reaches_every_org_old_orphan_and_unentitied_key(
     sql, params = recorder.calls[-1]
     tag = f"repair-walk-{ORGS[0]}"
     ch_client.query(sql, parameters=params, settings={"log_comment": tag})
-    ch_client.command("SYSTEM FLUSH LOGS")
+    ch_client.command("SYSTEM FLUSH LOGS query_log")
     (read_rows,) = ch_client.query(
         "SELECT read_rows FROM system.query_log WHERE log_comment = {tag:String} "
         "AND type = 'QueryFinish'",

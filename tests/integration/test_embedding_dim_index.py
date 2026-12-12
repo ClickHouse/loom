@@ -123,7 +123,7 @@ def _stubs(ch: Any, env: dict[str, str], tag: str) -> list[str]:
 
 def _stub_rows_read(ch: Any, tag: str) -> int:
     """read_rows of the stub read's first, whole-table statement."""
-    ch.command("SYSTEM FLUSH LOGS")
+    ch.command("SYSTEM FLUSH LOGS query_log")
     rows = ch.query(
         "SELECT read_rows FROM system.query_log WHERE type = 'QueryFinish' "
         "AND startsWith(log_comment, {t:String}) AND query LIKE '%PREWHERE embedding_dim = 0%'",

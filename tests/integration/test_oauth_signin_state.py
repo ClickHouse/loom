@@ -469,7 +469,7 @@ async def _sweep_table(ch: Any, name: str, expired: int, fresh: int) -> None:
 
 async def _sweep_statements(ch: Any, name: str, tag: str) -> list[dict[str, Any]]:
     """The sweep's statements on loom.<name>, oldest first, from system.query_log."""
-    await ch.execute("SYSTEM FLUSH LOGS")
+    await ch.execute("SYSTEM FLUSH LOGS query_log")
     return await ch.query_all(
         "SELECT query_kind, query, ProfileEvents['ZooKeeperList'] AS lists, "
         "Settings['max_execution_time'] AS max_s FROM system.query_log "
