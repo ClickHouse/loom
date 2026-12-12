@@ -43,11 +43,15 @@ const END = "<!-- loom:end -->";
 const BLOCK_RE = /<!-- loom:start[^>\n]*-->(?:(?!<!-- loom:start)[\s\S])*?<!-- loom:end -->/;
 /** A marker's opening, whole or cut short: outside a block it is unpaired. */
 const MARKER_RE = /<!-- loom:(?:start|end)/;
-/** The first line of a block `loom instructions sync` writes. A line inside a
+/** The first line of a block `loom instructions sync` writes, and its last.
+ *  A line starts only after `\n`, as for the sync command's `re.M` (the `m`
+ *  flag also starts one after `\r`, U+2028 and U+2029). A header line inside a
  *  code fence counts, as it does for the sync command, so both take the same
- *  block for the generated one. */
-const SYNC_LINE_RE = /^<!-- loom-sync: generated from /m;
-const BOM = "﻿";
+ *  block for the generated one; a header with no end after it is none, as the
+ *  sync command calls that file malformed. */
+const SYNC_LINE_RE = /(?<![^\n])<!-- loom-sync: generated from /;
+const SYNC_END = "<!-- loom-sync: end -->";
+const BOM = "\uFEFF";
 
 // Nothing has searched the index for the agent: the block says when a search
 // of it is worth a request, and asks for none before the agent's own search.
@@ -87,7 +91,7 @@ export function withBlock(text, block) {
   const own = block.replaceAll("\n", eol);
   if (BLOCK_RE.test(text)) return text.replace(BLOCK_RE, () => own);
   const at = text.search(SYNC_LINE_RE);
-  if (at >= 0) {
+  if (at >= 0 && text.includes(SYNC_END, at)) {
     const before = text.slice(0, at);
     const gap = !before || before.endsWith(eol + eol) ? "" : eol;
     return `${before}${gap}${own}${eol}${eol}${text.slice(at)}`;

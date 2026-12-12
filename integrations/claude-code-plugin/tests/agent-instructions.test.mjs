@@ -181,9 +181,13 @@ test("withBlock puts a missing block above a block loom instructions sync genera
   // A header line inside a code fence counts, as the sync command counts it.
   const fenced = (t) => `# Rules\n\n\`\`\`md\n${t}\n\`\`\`\n`;
   assert.equal(withBlock(fenced(SYNC), BLOCK), fenced(`\n${BLOCK}\n\n${SYNC}`));
-  // The header's words inside a line are no generated block.
-  const quoted = `Sync writes \`${SYNC.split("\n")[0]}\`.\n`;
-  assert.equal(withBlock(quoted, BLOCK), `${quoted}\n${BLOCK}\n`);
+  // A header with no end after it is no generated block: the sync command calls that file malformed.
+  const header = SYNC.split("\n")[0];
+  assert.equal(withBlock(fenced(header), BLOCK), `${fenced(header)}\n${BLOCK}\n`);
+  // The header's words inside a line are none either, and a line starts only after a line feed.
+  for (const quoted of [`Sync writes \`${header}\`.\n`, `# Rules\r${SYNC}\n`, `# Rules ${SYNC}\n`]) {
+    assert.equal(withBlock(quoted, BLOCK), `${quoted}\n${BLOCK}\n`);
+  }
 });
 
 test("blockState tells the current block from an older one and from none", () => {
