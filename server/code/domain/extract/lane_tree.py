@@ -58,8 +58,9 @@ class LaneWalk:
         self.scope = dotted_scope(pf.path)
         self.symbols: list[Symbol] = []
         self.sites: list[OwnedSite] = []
-        # the named siblings of the node `visit` reads, or of the wrapper it starts, and its
-        # index among them
+        # the node `visit` reads, the named siblings of it or of the wrapper it starts, and
+        # its index among them: where `doc_above` reads
+        self._node: Any = None
         self._siblings: Sequence[Any] = ()
         self._index = 0
 
@@ -69,7 +70,8 @@ class LaneWalk:
             (root, Frame((), -1, set()), (root,), 0)
         ]
         while stack:
-            node, frame, self._siblings, self._index = stack.pop()
+            self._node, frame, self._siblings, self._index = stack.pop()
+            node = self._node
             got = self.visit(node, frame)
             if got is SKIP:
                 continue
@@ -102,8 +104,9 @@ class LaneWalk:
         doc: str = "",
     ) -> Frame:
         """Append the symbol `node` defines, spanning the node's lines, and return the frame
-        its body reads in: a function's with a set of locals of its own, any other's with
-        the locals around it."""
+        its body reads in: a function's with a set of locals of its own, which starts as a
+        copy of the enclosing body's when the function is local to one and so captures them;
+        any other's with the locals around it."""
         names = (*frame.names, name)
         self.symbols.append(
             Symbol(
@@ -119,7 +122,10 @@ class LaneWalk:
                 return_type=return_type,
             )
         )
-        local = set() if kind == KIND_FUNCTION else frame.locals
+        if kind == KIND_FUNCTION:
+            local = set(frame.locals) if self.in_body(frame) else set()
+        else:
+            local = frame.locals
         return Frame(names, len(self.symbols) - 1, local)
 
     def site(self, node: Any, name: str, kind: str, frame: Frame) -> None:
@@ -133,14 +139,14 @@ class LaneWalk:
         where a declared name is a local, not a member."""
         return frame.owner < 0 or self.symbols[frame.owner].kind == KIND_FUNCTION
 
-    def doc_above(self, node: Any) -> str:
-        """The run of comments that ends on the line above `node`, the node `visit` reads,
-        joined and cut at `MAX_DOC`; a blank line breaks the run, and a comment after code
-        on its line is not in it. Read from the sibling list: a node's own
-        `prev_named_sibling` walks its parent's children from the first. A node that is the
-        only child of a wrapper starting where it starts reads the run above the wrapper."""
+    def doc_above(self) -> str:
+        """The run of comments that ends on the line above the node `visit` reads, joined
+        and cut at `MAX_DOC`; a blank line breaks the run, and a comment after code on its
+        line is not in it. Read from the sibling list: a node's own `prev_named_sibling`
+        walks its parent's children from the first. A node that is the only child of a
+        wrapper starting where it starts reads the run above the wrapper."""
         parts: list[str] = []
-        expect = node.start_point[0] - 1
+        expect = self._node.start_point[0] - 1
         j = self._index - 1
         while j >= 0:
             sib = self._siblings[j]

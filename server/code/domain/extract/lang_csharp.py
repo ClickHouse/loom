@@ -3,9 +3,9 @@
 
 Chunks and edges come from `lane_units`, not the stamped chunker and edge walker, so the
 lane moves no stamp: a namespace gains its C# rows by `loom code backfill --languages
-csharp`. A `using` names a namespace, not a file, so the lane records no include edges; a
-namespace does not enter a qualified name, which the file's dotted scope already keeps
-apart from another file's.
+csharp --embed`. A `using` names a namespace, not a file, so the lane records no include
+edges; a namespace does not enter a qualified name, which the file's dotted scope already
+keeps apart from another file's.
 """
 
 from __future__ import annotations
@@ -166,8 +166,9 @@ class _CsWalk(LaneWalk):
         if kind == KIND_CLASS and "struct" in words:
             kind = KIND_STRUCT
         type_name = self.text(name)
-        sig = f"{' '.join(words)} {type_name}"
-        return self.declare(node, type_name, kind, frame, signature=sig, doc=self.doc_above(node))
+        # `Result` and `Result<T>` are two types
+        sig = f"{' '.join(words)} {type_name}{self._part(node, 'type_parameter_list')}"
+        return self.declare(node, type_name, kind, frame, signature=sig, doc=self.doc_above())
 
     def _delegate(self, node: Any, frame: Frame) -> Skip:
         """A delegate is a `type`. The walk does not descend: its parameters are not locals
@@ -175,8 +176,8 @@ class _CsWalk(LaneWalk):
         name = node.child_by_field_name("name")
         if name is not None:
             type_name = self.text(name)
-            sig = f"delegate {type_name}"
-            self.declare(node, type_name, KIND_TYPE, frame, signature=sig, doc=self.doc_above(node))
+            sig = f"delegate {type_name}{self._part(node, 'type_parameter_list')}"
+            self.declare(node, type_name, KIND_TYPE, frame, signature=sig, doc=self.doc_above())
         return SKIP
 
     def _function(self, node: Any, frame: Frame, t: str) -> Frame | None:
@@ -193,26 +194,36 @@ class _CsWalk(LaneWalk):
                 name = f"~{name}"
         if not name:
             return None
-        sig = "".join(
-            self.text(part)
-            for field in ("type_parameters", "parameters")
-            if (part := node.child_by_field_name(field)) is not None
+        sig = squash(
+            "".join(
+                self.text(part)
+                for field in ("type_parameters", "parameters")
+                if (part := node.child_by_field_name(field)) is not None
+            )
         )
+        # an explicit interface implementation (`IEnumerable.()`) and a static constructor
+        # (`static ()`) each keep apart from the member of the same parameters beside them
+        if t == "constructor_declaration" and any(
+            c.type == "modifier" and self.text(c) == "static" for c in node.named_children
+        ):
+            sig = f"static {sig}"
+        sig = self._part(node, "explicit_interface_specifier") + sig
         returns = node.child_by_field_name(_RETURNS[t]) if _RETURNS[t] else None
         return self.declare(
             node,
             name,
             KIND_FUNCTION,
             frame,
-            signature=squash(sig),
+            signature=sig,
             has_body=node.child_by_field_name("body") is not None,
             return_type=squash(self.text(returns)) if returns is not None else "",
-            doc=self.doc_above(node),
+            doc=self.doc_above(),
         )
 
     def _property(self, node: Any, frame: Frame, t: str) -> Frame | None:
         """A property, indexer or event with an accessor body or an `=>` value is a function;
-        an auto-property is none, and its initializer reads in the type."""
+        an auto-property is none, and its initializer reads in the type. An explicit interface
+        specifier prefixes the signature, as a method's does."""
         value = node.child_by_field_name("value")
         accessors = node.child_by_field_name("accessors")
         bodied = (value is not None and value.type == "arrow_expression_clause") or (
@@ -236,10 +247,15 @@ class _CsWalk(LaneWalk):
             name,
             KIND_FUNCTION,
             frame,
-            signature=sig,
+            signature=self._part(node, "explicit_interface_specifier") + sig,
             return_type=squash(self.text(type_node)) if type_node is not None else "",
-            doc=self.doc_above(node),
+            doc=self.doc_above(),
         )
+
+    def _part(self, node: Any, child_type: str) -> str:
+        """The squashed text of `node`'s named child of `child_type`, '' when it has none."""
+        part = next((c for c in node.named_children if c.type == child_type), None)
+        return squash(self.text(part)) if part is not None else ""
 
     def _call(self, fn: Any, frame: Frame) -> None:
         """The site an invocation's function names: a bare word or a generic name, or a

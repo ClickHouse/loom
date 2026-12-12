@@ -145,6 +145,38 @@ def test_methods_ctors_operators_properties() -> None:
     assert len({s.qualified_name for s in totals}) == 1 and len({s.id for s in totals}) == 2
 
 
+def test_arity_explicit_interface_and_static_ctor_keep_ids_apart() -> None:
+    src = b"""class Result { }
+class Result<T> { }
+delegate void Handler();
+delegate void Handler<T>(T x);
+class Bag<T> : IEnumerable<T>
+{
+    static Bag() { }
+    public Bag() { }
+    public IEnumerator<T> GetEnumerator() => null;
+    IEnumerator IEnumerable.GetEnumerator() => null;
+    public int Size => 1;
+    int ISized.Size => 2;
+}
+"""
+    symbols = parse_csharp("src/Bag.cs", src).symbols
+    assert [(s.name, s.signature) for s in symbols] == [
+        ("Result", "class Result"),
+        ("Result", "class Result<T>"),
+        ("Handler", "delegate Handler"),
+        ("Handler", "delegate Handler<T>"),
+        ("Bag", "class Bag<T>"),
+        ("Bag", "static ()"),
+        ("Bag", "()"),
+        ("GetEnumerator", "()"),
+        ("GetEnumerator", "IEnumerable.()"),
+        ("Size", "property"),
+        ("Size", "ISized.property"),
+    ]
+    assert len({s.id for s in symbols}) == len(symbols)
+
+
 def test_file_scoped_and_block_namespaces_do_not_enter_qn() -> None:
     block = b"namespace Acme.Billing\n{\n    class Tax { void Apply() { } }\n}\n"
     scoped = b"namespace Acme.Billing;\nclass Tax { void Apply() { } }\n"

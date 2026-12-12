@@ -101,7 +101,8 @@ NON_EXTRACTOR_MODULES: dict[str, str] = {
     ),
     "lang_csharp.py": (
         "C# types, members, call sites, `new` and base lists — a lane module outside the "
-        "stamp like lang_ruby.py; rows arrive by `loom code backfill --languages csharp`"
+        "stamp like lang_ruby.py; rows arrive by `loom code backfill --languages csharp "
+        "--embed`"
     ),
     "lane_tree.py": (
         "the iterative walk the grammar lanes outside the stamp share (lang_csharp.py): "

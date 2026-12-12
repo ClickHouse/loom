@@ -96,12 +96,14 @@ def test_bare_site_named_after_a_parameter_or_local_is_dropped() -> None:
         next();
         foreach (var each in Hooks()) each();
         Step();
-        void Inner() { next(); }
+        void Inner(Action own) { next(); }
+        own();
     }
 }
 var local = 1;
 local();
 """
     sites = [(name, kind) for _l, name, kind, _o in reference_sites(parse_csharp("src/P.cs", src))]
-    # a field is a member, not a local; a local function starts its own set of locals
-    assert sites == [("Step", "bare"), ("Hooks", "bare"), ("Step", "bare"), ("next", "bare")]
+    # a field is a member, not a local; a local function captures the locals declared before
+    # it, and its own parameters are not locals of the method around it
+    assert sites == [("Step", "bare"), ("Hooks", "bare"), ("Step", "bare"), ("own", "bare")]
