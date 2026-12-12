@@ -1422,3 +1422,100 @@ async def test_a_clear_that_fails_part_way_is_taken_again_by_the_next_refresh(cu
     assert not await repo.get_state(_ORG, "code-feat", seed.CURSOR_KEY)
     assert id_seed.seed_for(_ORG, "code-feat") == "code-feat"
     id_seed.reset()
+
+
+class _Watched(_Repo):
+    """What a reader of the namespace sees at the moment the copied rows are discarded: the
+    gate's answer (`common.seeding`, read from the state the way the transport reads it)
+    and the cursor."""
+
+    def __init__(self, state: dict[str, dict[str, Any]], monkeypatch: pytest.MonkeyPatch) -> None:
+        super().__init__(state)
+        self.gated: list[bool] = []
+        self.cursors: list[str] = []
+        self.fail_on_mark = False
+        store = importlib.import_module("server.code.store.index")
+        repo = self
+
+        class _Gate:
+            async def get_states(self, org: str, ns: str, keys: list[str]) -> dict[str, str]:
+                return {k: await repo.get_state(org, ns, k) for k in keys}
+
+        monkeypatch.setattr(store, "CodeRepo", _Gate)
+
+    async def seed_discard(self, org: str, ns: str) -> None:
+        from server.code.app import common
+
+        self.gated.append(await common.seeding(org, ns))
+        self.cursors.append(await self.get_state(org, ns, seed.CURSOR_KEY))
+        await super().seed_discard(org, ns)
+
+    async def set_state(self, org: str, ns: str, key: str, value: str, detail: str = "") -> None:
+        if key == seed.MARK_KEY and self.fail_on_mark:
+            self.fail_on_mark = False
+            raise RuntimeError("ch down")
+        await super().set_state(org, ns, key, value, detail)
+
+
+@pytest.mark.seeding_read
+async def test_a_give_up_during_the_copy_keeps_the_namespace_refused_and_starts_the_full_build(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The copy finds the base no longer qualifies. The cursor is `giving_up` while the rows
+    go (the gate keeps refusing reads), it clears last, and the call returns None, so the
+    ingest pass starts the full build in the same call and not on the next."""
+    repos = importlib.import_module("server.code.domain.index.repos")
+
+    async def refused(repo: Any, cfg: Any, base: Any) -> str:
+        return "the base is being erased"
+
+    monkeypatch.setattr(repos, "repo_for_namespace", lambda org, ns: _cfg(ns))
+    monkeypatch.setattr(seed, "copy", refused)
+    repo = _Watched(
+        {"code-feat": {seed.CURSOR_KEY: {"value": seed.COPY, "detail": '{"base": "code-main"}'}}},
+        monkeypatch,
+    )
+    assert await seed.build_step(_cfg(), repo, "b" * 40, result=None) is None
+    assert repo.discarded == ["code-feat"]
+    assert repo.gated == [True]
+    assert repo.cursors == ["giving_up"]
+    last = repo.state["code-feat"][seed.CURSOR_KEY]
+    assert last["value"] == "" and "erased" in json.loads(last["detail"])["full"]
+    assert repo.written[-1][:3] == ("code-feat", seed.CURSOR_KEY, "")
+
+
+async def test_a_give_up_that_stops_after_the_discard_is_run_again_by_the_next_call(
+    monkeypatch: pytest.MonkeyPatch, _fleet: _Fleet
+) -> None:
+    """A write fails between the discard and the cursor's clear. The cursor stays at
+    `giving_up`, not at the phase it left: the next call runs the give-up again, discards
+    again, and returns None for the full build, whatever the fleet and the readers say by
+    then; a resume at the old phase would have walked the empty branch and published it."""
+    repos = importlib.import_module("server.code.domain.index.repos")
+    healed: list[str] = []
+
+    async def heal(repo: Any, cfg: Any, head: str, *args: Any) -> int:
+        healed.append(head)
+        return 0
+
+    monkeypatch.setattr(repos, "repo_for_namespace", lambda org, ns: _cfg(ns))
+    monkeypatch.setattr(seed, "_heal_phase", heal)
+    repo = _Watched(
+        {"code-feat": {seed.CURSOR_KEY: {"value": seed.HEAL, "detail": '{"base": "code-main"}'}}},
+        monkeypatch,
+    )
+    _fleet.version = seed.SEED_GATE_MIGRATION - 1
+    repo.fail_on_mark = True
+    with pytest.raises(RuntimeError):
+        await seed.build_step(_cfg(), repo, "b" * 40, result=None)
+    assert repo.discarded == ["code-feat"]
+    assert repo.state["code-feat"][seed.CURSOR_KEY]["value"] == "giving_up"
+
+    _fleet.version = seed.SEED_GATE_MIGRATION
+    assert await seed.build_step(_cfg(), repo, "b" * 40, result=None) is None
+    assert healed == []
+    assert repo.discarded == ["code-feat", "code-feat"]
+    last = repo.state["code-feat"][seed.CURSOR_KEY]
+    assert last["value"] == "" and "does not gate" in json.loads(last["detail"])["full"]
+    assert await seed.build_step(_cfg(), repo, "b" * 40, result=None) is None
+    assert repo.discarded == ["code-feat", "code-feat"]
