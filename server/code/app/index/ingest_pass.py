@@ -569,6 +569,10 @@ async def _tombstone_gone(repo: Any, cfg: Any, paths: list[str]) -> list[FileIng
     return done
 
 
+# The state key holding the last path the retirement scan read ('' starts a scan).
+_RETIRE_SCAN_KEY = "retire_scan_after"
+
+
 async def _retire_refused(
     repo: Any,
     cfg: Any,
@@ -579,46 +583,68 @@ async def _retire_refused(
 ) -> None:
     """Tombstone the live paths the entry's rules refuse, on every pass and whatever
     `code_reconcile_enabled` says: a worker of an earlier build indexes under the rules
-    it can read, and no later commit need touch what it wrote. It reads the file rows
-    and the rules at `head`, and walks no commits. Their dependents are recorded
-    before each batch is written, as the reconcile records them. A pass that stopped
-    after the last tombstone and before the dependents step left that record with no
-    refused path to find, so the record is read and settled when the list is empty too."""
+    it can read, and no later commit need touch what it wrote. It reads the rules at
+    `head` and the file rows in ordered pages of `path` (`code_reconcile_heal_per_pass`
+    rows, the size of a batch it retires), and walks no commits. The
+    budget is checked before each page and each batch; when it ends the scan, the last
+    path of the pages read is saved in the namespace's state (`_RETIRE_SCAN_KEY`) and the
+    next pass resumes after it, and a scan that reaches the last path starts again from
+    the first. A worker that never reads the key scans from the first path each pass
+    and leaves the saved position unused. Dependents are recorded before each batch is
+    written, as the reconcile records them. A pass that stopped after the last
+    tombstone and before the dependents step left that record with no refused path to
+    find, so the record is settled first, ahead of the scan."""
     try:
         in_scope = await _scope_of(cfg, head)
-        rows = await repo.file_identities(cfg.org, cfg.namespace)
-        refused = sorted(str(p) for p, _c, _b in rows if not in_scope(str(p)))
         from server.code.app.index.dependents import read_owed
         from server.code.app.index.reconcile import owe_dependents, resolve_owed_dependents
 
         stop_after = budget.stop_after if budget is not None else None
         size = max(1, int(settings.code_reconcile_heal_per_pass))
         owed = await read_owed(repo, cfg.org, cfg.namespace)
-        if not refused:
-            if owed and budget is not None and budget.exhausted():
-                result.cut(f"{cfg.namespace}:retire@0/{len(owed)}", cfg=cfg)
-            elif owed:
+        saved = after = await repo.get_state(cfg.org, cfg.namespace, _RETIRE_SCAN_KEY)
+
+        async def keep(position: str) -> None:
+            nonlocal saved
+            if position != saved:
+                await repo.set_state(cfg.org, cfg.namespace, _RETIRE_SCAN_KEY, position)
+                saved = position
+
+        while True:
+            if budget is not None and budget.exhausted():
+                await keep(after)
+                where = f"retire@0/{len(owed)}" if owed else "retire@scan"
+                result.cut(f"{cfg.namespace}:{where}", cfg=cfg)
+                return
+            if owed:
                 await resolve_owed_dependents(
                     repo, cfg, head, owed, result=result, stop_after=stop_after
                 )
-            return
-        for start in range(0, len(refused), size):
-            if budget is not None and budget.exhausted():
-                result.cut(f"{cfg.namespace}:retire@{start}/{len(refused)}", cfg=cfg)
+                owed = {}
+            page = await repo.live_paths_page(cfg.org, cfg.namespace, after, size)
+            refused = [str(p) for p in page if not in_scope(str(p))]
+            for start in range(0, len(refused), size):
+                if budget is not None and budget.exhausted():
+                    await keep(after)
+                    result.cut(f"{cfg.namespace}:retire@{start}/{len(refused)}", cfg=cfg)
+                    return
+                batch = refused[start : start + size]
+                await owe_dependents(repo, cfg, owed, batch)
+                done = await _tombstone_gone(repo, cfg, batch)
+                await resolve_owed_dependents(
+                    repo, cfg, head, owed, result=result, stop_after=stop_after
+                )
+                owed = {}
+                logger.info(
+                    "code_ingest: %s: retired %d of %d paths the entry's rules refuse",
+                    cfg.label,
+                    len(done),
+                    len(batch),
+                )
+            if len(page) < size:
+                await keep("")
                 return
-            batch = refused[start : start + size]
-            await owe_dependents(repo, cfg, owed, batch)
-            done = await _tombstone_gone(repo, cfg, batch)
-            await resolve_owed_dependents(
-                repo, cfg, head, owed, result=result, stop_after=stop_after
-            )
-            owed = {}
-            logger.info(
-                "code_ingest: %s: retired %d of %d paths the entry's rules refuse",
-                cfg.label,
-                len(done),
-                len(batch),
-            )
+            after = str(page[-1])
     except customer.HOLDS:
         raise  # the dependents step re-ingests: the repository waits
     except Exception as e:

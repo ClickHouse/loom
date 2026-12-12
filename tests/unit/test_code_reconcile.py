@@ -1499,6 +1499,12 @@ class _Pass(_RepoWithBlobs):
         super().__init__(rows3)
         self.tombstoned: list[str] = []
 
+    async def live_paths_page(self, org, ns, after, limit):
+        return sorted(r[0] for r in self.rows3 if r[0] > after)[:limit]
+
+    async def get_state(self, org, ns, key):
+        return ""
+
     async def retire(self, _repo, _cfg, paths):
         self.tombstoned.extend(paths)
         self.rows3 = [r for r in self.rows3 if r[0] not in paths]

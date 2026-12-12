@@ -788,9 +788,15 @@ class _OwedRepo:
         self.state_reads = 0
         self.file_reads = 0
 
-    async def file_identities(self, org: str, ns: str) -> list[Any]:
+    async def live_paths_page(self, org: str, ns: str, after: str, limit: int) -> list[str]:
         self.file_reads += 1
         return []  # every refused path is already tombstoned
+
+    async def get_state(self, org: str, ns: str, key: str) -> str:
+        return ""
+
+    async def set_state(self, org: str, ns: str, key: str, value: str) -> None:
+        raise AssertionError("a scan with no position to move writes none")
 
     async def all_state(self, org: str, ns: str) -> dict[str, Any]:
         self.state_reads += 1
