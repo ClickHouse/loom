@@ -651,13 +651,15 @@ async def delete_session_outcomes_by_user(
 
 # Derived-text aggregates: every distinct term of every memory excerpt and
 # knowledge chunk in a namespace, plus per-row lengths. The words ARE the
-# content, so they sit inside the erasure boundary. Plain AggregatingMergeTree
-# / ReplacingMergeTree with no soft-delete column → ALTER DELETE. No user_id
-# on any of them: namespace scope only.
+# content, so they sit inside the erasure boundary. session_term_freq holds
+# only term hashes and counts of session turns, and leaves with its namespace
+# too. Plain AggregatingMergeTree / ReplacingMergeTree with no soft-delete
+# column → ALTER DELETE. No user_id on any of them: namespace scope only.
 TERM_AGGREGATE_TABLES: tuple[str, ...] = (
     "loom.memory_term_freq",
     "loom.memory_doc_stats",
     "loom.chunk_term_freq",
+    "loom.session_term_freq",
 )
 
 
