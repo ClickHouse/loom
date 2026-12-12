@@ -252,6 +252,38 @@ def test_replicated_mergetree_requires_a_precreated_database(
     assert not any(sql.startswith("CREATE DATABASE") for sql in ch.ran)
 
 
+@pytest.mark.parametrize("database", ["loom", "custom_loom"])
+def test_preflight_reports_ledger_conflict_before_database_layout(
+    monkeypatch: pytest.MonkeyPatch, database: str
+) -> None:
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "ch_database", database)
+    monkeypatch.setattr(settings, "ch_telemetry_database", "custom_telemetry")
+    monkeypatch.setattr(settings, "ch_replicated_mergetree", True)
+
+    class ExistingInstall(FakeCH):
+        def query(self, sql: str, **kwargs: Any) -> SimpleNamespace:
+            if "countIf" in sql and "system.tables" in sql:
+                return SimpleNamespace(result_rows=[(0, 1, 1)])
+            if "system.tables" in sql and "_migrations" in sql:
+                assert kwargs["parameters"]["db"] == database
+                return SimpleNamespace(result_rows=[("ReplacingMergeTree",)])
+            if "system.databases" in sql:
+                return SimpleNamespace(result_rows=[(database, "Atomic")])
+            return super().query(sql, **kwargs)
+
+    ch = ExistingInstall()
+    with pytest.raises(
+        preflight.PreflightError, match="conflicts with the existing _migrations"
+    ) as e:
+        preflight.check(ch, need="server")
+    assert "ReplacingMergeTree" in str(e.value)
+    assert "Create both databases" not in str(e.value)
+    assert not e.value.needs_admin
+    assert not any(sql.startswith("CREATE") for sql in ch.ran)
+
+
 @pytest.mark.parametrize("engine", [None, "Atomic", "Replicated"])
 def test_replicated_preflight_checks_the_configured_telemetry_database(
     monkeypatch: pytest.MonkeyPatch, engine: str | None
