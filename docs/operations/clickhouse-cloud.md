@@ -200,10 +200,10 @@ Under the Postgres memory authority the TTLs read each row's stamps once the
 
 Under the Postgres memory authority the overlay also sizes the entity extractor for a cell's
 write rate, through `settingsFileWithPostgres` ([settings file](kubernetes.md#install)):
-passes of 2,000 rows 1 s apart, with up to 32 model calls of 20 values in flight. A pass
-starts calls in the first half of its deadline (`entity_extract_max_pass_seconds`), cuts
-the calls still running at three quarters of it and writes what the finished ones
-extracted; the rows of a cut call wait for a later pass. It raises
+passes of 2,000 rows 1 s apart, with up to 32 model calls of 20 values in flight and a 600 s
+deadline (`entity_extract_max_pass_seconds`). A pass sends new groups of values to the model
+in the first half of its deadline, cuts the calls still running at three quarters and writes
+what the finished ones extracted; the rows of a cut call wait for a later pass. It raises
 `default_daily_cost_cap_usd` to $5.00, a namespace's model spend over the last day with
 every model call counted. A pass reads the cap before its calls; the rows of a namespace
 past it wait for a later pass, and a namespace with its own `daily_cost_cap_usd` keeps that

@@ -1,10 +1,10 @@
 """The entity extractor's pass rows, call rows and call concurrency are LIVE settings: a
 changed value reaches the next pass, and the defaults are the sizes the extractor had as
 module constants (40 rows a pass, 20 values a call, one call at a time). A pass starts no
-call in the second half of its deadline (`entity_extract_max_pass_seconds`, by default four
-intervals as before), cuts the calls still running at three quarters of it and writes what
-the finished ones extracted, and a call cut short still records its spend. CH-free: the
-reads, the write and the model are fakes, as in test_entity_extract_batched."""
+group in the second half of its deadline (`entity_extract_max_pass_seconds`, by default
+four intervals as before), cuts the calls still running at three quarters of it and writes
+what the finished ones extracted, and a call cut short still records its spend. CH-free:
+the reads, the write and the model are fakes, as in test_entity_extract_batched."""
 
 from __future__ import annotations
 
@@ -200,9 +200,10 @@ async def test_a_pass_cuts_its_calls_before_its_deadline_and_writes_the_finished
     postgres: bool,
     concurrency: int,
 ) -> None:
-    """Three calls: the first answers, the others hang. The pass cuts them at three quarters
-    of its deadline, writes the first call's rows, leaves the rest for a later pass and
-    records the spend of every call it made."""
+    """Three groups: the first one's call answers, the others hang. The pass cuts them at
+    three quarters of its deadline, before the supervisor cancels it, writes the first
+    group's rows, leaves the rest for a later pass and records the spend of every call it
+    made."""
     if postgres:
         _postgres(monkeypatch)
     wired["rows"] = [_row(i, namespace=f"ns{i // 10}") for i in range(30)]
@@ -221,7 +222,8 @@ async def test_a_pass_cuts_its_calls_before_its_deadline_and_writes_the_finished
 
     monkeypatch.setattr(ee, "emit_worker_cost_event_for", emit)
     model = _model(monkeypatch, _Stalls(lambda values: _value(0) not in values))
-    result = await ee.run_pass()
+    async with asyncio.timeout(1.0):  # the supervisor's deadline (`_bounded_pass`)
+        result = await ee.run_pass()
     assert {it["memory_key"] for it in wired["applied"]} == {f"k{i}" for i in range(10)}
     assert len(result.extracted) == 10 and result.deferred == 20
     assert len(spend) == len(model.calls) == concurrency + 1
@@ -244,7 +246,8 @@ async def test_a_cut_group_writes_its_batched_answers(
         return json.dumps(reply)
 
     model = _model(monkeypatch, _Stalls(lambda values: len(values) == 1, answer=without_two))
-    result = await ee.run_pass()
+    async with asyncio.timeout(1.0):  # the supervisor's deadline
+        result = await ee.run_pass()
     assert {it["memory_key"] for it in wired["applied"]} == {
         f"k{i}" for i in range(10) if i not in (2, 6)
     }

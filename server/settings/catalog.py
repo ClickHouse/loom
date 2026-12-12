@@ -3559,9 +3559,9 @@ class MemorySettings(BaseModel):
     entity_extract_call_rows: Annotated[int, LIVE] = Field(default=20, ge=1)
     # Entity extraction model calls one pass has in flight at once.
     entity_extract_call_concurrency: Annotated[int, LIVE] = Field(default=1, ge=1)
-    # Seconds an entity extraction pass may run before the supervisor cancels it; it starts
-    # no model call in the second half and cuts those still running at three quarters. 0 =
-    # four intervals, kept between 60 and 900 s.
+    # Seconds an entity extraction pass may run before the supervisor cancels it; it sends
+    # no new group of values to the model in the second half and cuts the calls still
+    # running at three quarters. 0 = four intervals, kept between 60 and 900 s.
     entity_extract_max_pass_seconds: float = Field(default=0.0, ge=0)
 
     # ---- dedup and expiry ----

@@ -127,8 +127,8 @@ class EntityExtractorResult:
     # Rows whose value reads as high, whatever their label: never sent to the model, stamped
     # `_none_` so the scan stops picking them up.
     skipped_sensitive: int = 0
-    # Rows left for a later pass: their call was due in the second half of the pass's
-    # deadline, or still running at three quarters of it and cut.
+    # Rows left for a later pass: their group came due in the second half of the pass's
+    # deadline, or their calls had not finished at three quarters of it.
     deferred: int = 0
     # Rows the batch write put on each table.
     rows_written: dict[str, int] = field(default_factory=dict)
@@ -569,7 +569,7 @@ async def _run_calls(
     updates: list[dict[str, Any]],
 ) -> None:
     """The model calls for `groups`, up to `entity_extract_call_concurrency` at once. No
-    call starts at `stop_at` or later, and the calls still running at `cut_at` are cut; the
+    group starts at `stop_at` or later, and the calls still running at `cut_at` are cut; the
     rows of both wait for a later pass."""
     calls = iter(groups)
 
@@ -599,8 +599,7 @@ async def _run_calls(
 
 
 def _defer(rows: list[dict[str, Any]], result: EntityExtractorResult) -> None:
-    """A group the pass had no time left to call: its rows wait for a later pass, with no
-    sentinel."""
+    """Rows the pass had no time left for: they wait for a later pass, with no sentinel."""
     for r in rows:
         _read_slice_again(r)
     result.deferred += len(rows)
@@ -686,9 +685,9 @@ async def run_pass(
     import server.memory.store as memory_repo
     from server.workers.registry import pass_deadline_seconds
 
-    # No model call starts in the second half of the pass's deadline, and the calls still
-    # running at three quarters of it are cut: the last quarter is the batch write's, so a
-    # slow pass writes what its finished calls extracted.
+    # No new group of values goes to the model in the second half of the pass's deadline,
+    # and the calls still running at three quarters of it are cut: the last quarter is the
+    # batch write's, so a slow pass writes what its finished calls extracted.
     deadline = pass_deadline_seconds("entity_extractor")
     started = time.monotonic()
     stop_at, cut_at = started + deadline / 2, started + deadline * 3 / 4
