@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
+from server.code.domain.rename.limits import MAX_SAME_NAME_DEFS
+
 # Why one site is in `unresolved` rather than in the diff.
 SITE_CAUSES = frozenset(
     {
@@ -124,8 +126,8 @@ NEXT_STEP: dict[str, str] = {
     " which can miss some; call again, or grep for the old name after applying.",
     "edges_capped": "The index holds more call edges than one plan reads;"
     " review the diff before applying it.",
-    "name_too_common": "More than 500 definitions share this name, so only the target's own"
-    " edges were read; review the diff before applying it.",
+    "name_too_common": f"More than {MAX_SAME_NAME_DEFS} definitions share this name, so only"
+    " the target's own edges were read; review the diff before applying it.",
     "mentions_capped": "More mentions exist than the reply lists; after applying,"
     " run local_check or grep for the old name.",
     "mentions_unlisted": "Comments, strings or docs still name it;"
@@ -140,8 +142,8 @@ NEXT_STEP: dict[str, str] = {
     " choose another identifier.",
     "dunder_name": "Names that start and end with __ are protocol names the language calls"
     " itself; rename an ordinary name instead.",
-    "mangled_name": "A leading __ on a class member turns name mangling on;"
-    " keep both names private or both public.",
+    "mangled_name": "A leading __ on a class member turns name mangling on or off;"
+    " give both names a leading __ or neither.",
     "not_nfkc": "<language> reads <new> as its NFKC form; use that spelling.",
     "mirror_behind": "Call again shortly; this host's mirror is fetching.",
     **dict.fromkeys(sorted(_UNAVAILABLE - {"mirror_behind"}), _EDITOR),

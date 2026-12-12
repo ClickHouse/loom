@@ -9,7 +9,7 @@ from server.code.domain.identifiers import (
     identifier_columns,
     invalid_reason,
     is_valid_identifier,
-    word_regex,
+    word_starts,
 )
 
 JS_GRAMMARS = ("typescript", "tsx", "javascript")
@@ -118,6 +118,14 @@ def test_identifier_columns_match_the_exact_name_only() -> None:
     assert identifier_columns(text, "foo", "python") == [(1, 4)]
     assert identifier_columns(text, "FooBar", "python") == [(1, 8)]
     assert identifier_columns(text, "Bar", "python") == []
+    # Typographic punctuation ends a name; a letter, a combining mark or `·` continues one.
+    prose = "Foo’s “Foo” Foo—x «Foo» Foo… éFoo Foó Foo·x Fooé"
+    for lang in ("python", *JS_GRAMMARS):
+        assert identifier_columns(prose, "Foo", lang) == [(1, c) for c in (0, 11, 18, 28, 34)]
+    # ZWNJ and ZWJ continue a JavaScript name only.
+    joined = "Foo\u200c Foo\u200dx \u200cFoo"
+    assert identifier_columns(joined, "Foo", "python") == [(1, 0), (1, 7), (1, 18)]
+    assert identifier_columns(joined, "Foo", "javascript") == []
 
 
 def test_identifier_columns_are_byte_columns_on_any_line_ending() -> None:
@@ -125,8 +133,17 @@ def test_identifier_columns_are_byte_columns_on_any_line_ending() -> None:
     assert identifier_columns(text, "Foo", "python") == [(1, 5), (4, 2)]
     assert identifier_columns("Foo", "Foo", "python") == [(1, 0)]
     assert identifier_columns("", "Foo", "python") == []
+    assert identifier_columns("a\nFoo Foo\n\nb Foo", "Foo", "python") == [(2, 0), (2, 4), (4, 2)]
 
 
-def test_word_regex_reads_a_js_name_literally() -> None:
-    pattern = word_regex("a$b", "javascript")
-    assert [m.start() for m in pattern.finditer(b"a$b ab a$bc xa$b (a$b)")] == [0, 18]
+def test_identifier_columns_read_a_long_line_once() -> None:
+    # 200,000 matches on one line: walking back to the line start per match would read
+    # tens of gigabytes.
+    cols = identifier_columns("Foo " * 200_000, "Foo", "python")
+    assert len(cols) == 200_000 and cols[-1] == (1, 799_996)
+
+
+def test_word_starts_reads_a_js_name_literally() -> None:
+    assert list(word_starts(b"a$b ab a$bc xa$b (a$b)", "a$b", "javascript")) == [0, 18]
+    # A byte that is not UTF-8 decodes to U+FFFD, which continues no name.
+    assert list(word_starts(b"\xffFoo\xc3 Foo\xe2\x80", "Foo", "python")) == [1, 6]

@@ -60,7 +60,7 @@ def _edited(lines: list[bytes], edits: Sequence[Edit], old: str, path: str) -> d
     return out
 
 
-def apply_edits(source: bytes, edits: Sequence[Edit], *, old: str, path: str = "") -> bytes:
+def apply_edits(source: bytes, edits: Sequence[Edit], *, old: str, path: str) -> bytes:
     """`source` with every edit made. `edits` are sorted and do not overlap, and each
     covers the bytes of `old`; anything else raises ValueError."""
     lines, eof_nl = _lines(source)

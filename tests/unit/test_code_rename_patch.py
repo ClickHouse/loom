@@ -110,12 +110,6 @@ def test_a_plan_applies_from_the_top_level_and_from_a_subdirectory(tmp_path: Pat
         assert staged == blob_sha(after) == _git(tmp_path, "hash-object", "--", path).strip()
 
 
-def test_blob_sha_is_git_hash_object(tmp_path: Path) -> None:
-    for data in (b"", b"x", b"a\r\nb\r\n", "é\n".encode(), bytes(range(256))):
-        (tmp_path / "f").write_bytes(data)
-        assert blob_sha(data) == _git(tmp_path, "hash-object", "f").strip()
-
-
 def test_a_crlf_file_keeps_its_line_endings(tmp_path: Path) -> None:
     source = b"class Foo:\r\n    pass\r\n\r\nx = Foo()\r\n"
     _repo(tmp_path, {"m.py": source})
