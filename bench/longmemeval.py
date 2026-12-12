@@ -2501,7 +2501,7 @@ async def main() -> int:
         "(labelled 'heuristic' in the CSV).",
     )
     add_gate_arguments(parser)  # --repeats / --gate* / --credit / --judge-calibration
-    add_agent_arguments(parser, stages=("pilot", "lme"))
+    add_agent_arguments(parser, stages=("pilot", "lme"), listing_ab=True)
     # The agent answerer's plan holds these; None = not given (resolved below otherwise).
     parser.set_defaults(repeats=None, gate_min_delta=None)
     args = parser.parse_args()

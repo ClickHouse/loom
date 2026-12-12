@@ -24,7 +24,7 @@ def not_renamed_key(params: Mapping[str, Any], alias: str = "") -> str:
     return f" AND {column} != {{renamed_key:String}}"
 
 
-def _peer_candidates_sql(in_scope: str = "") -> str:
+def _peer_candidates_sql(limit: int, in_scope: str = "") -> str:
     """Stage A: the namespace's nearest vectors, nothing else read; `in_scope`
     is the read-scope clause (`scope_and`), with a move's `not_renamed_key`. No type
     filter: the memory row's type is the one that counts, and stage B applies it."""
@@ -48,7 +48,7 @@ def _peer_candidates_sql(in_scope: str = "") -> str:
         ORDER BY dist ASC
         LIMIT {k:UInt32}
         """
-        + vector_search_settings(table="loom.memory_embeddings")
+        + vector_search_settings(limit=limit, table="loom.memory_embeddings")
     )
 
 

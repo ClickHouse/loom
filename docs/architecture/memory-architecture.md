@@ -2375,14 +2375,15 @@ through `guidance_heads`, which reads Postgres heads there.
   commit time more than a day ahead of the server's clock is refused. A marker missing
   from a commit a namespace applies turns its `present` row into `declined`. Declines,
   keeps and undone declines need no commit.
-- **Resolution.** A marker resolves against the stored refs of every namespace of the
-  repository first; only markers no ref knows are looked up in `loom.memory`, in one
-  statement for the call under a ceiling of 10,000,000 rows read. A lookup past the
-  ceiling leaves those markers unmatched and notes a partial answer. A located key is
-  recorded only when its head is live, still has the same memory id, is active and
-  carries the repository's tag. A ref whose marker the commit holds but that did not
-  resolve (two refs of a restored namespace share its id prefix) is left as it is, never
-  declined.
+- **Resolution.** A marker, decline or keep resolves against the stored refs of every
+  namespace of the repository first; only ids no ref knows are looked up in `loom.memory`:
+  one statement over the namespaces the call writes, and at most one more over those it
+  could not write. Each reads under a ceiling of rows
+  (`LOOM_MEMORY_INSTRUCTIONS_LOCATE_MAX_ROWS_TO_READ`, 10,000,000 by default); a lookup
+  past it leaves its ids unmatched and notes a partial answer. A located key is recorded
+  only when its head is live, still has the same memory id, is active and carries the
+  repository's tag. A ref whose marker the commit holds but that did not resolve (two refs
+  of a restored namespace share its id prefix) is left as it is, never declined.
 - **Reads.** The sync reads the repository's refs under `FINAL` by key prefix in
   sort-key order, at most 5,000, so a namespace that keeps any row past the cap keeps its
   watermark. No read filters `state` under `FINAL`: ClickHouse may move that predicate to

@@ -36,6 +36,7 @@ _FANOUT = "server.code.app.search_fanout.authorize"
 _PROMOTE = "server.memory.app.copy_ops.handle_memory_cross_promote"
 _COPY = "server.memory.app.copy_ops.handle_memory_copy_to"
 _READABLE_INBOX = "server.tasks.app.common._load_readable_inbox"
+_SYNC_NAMESPACES = "server.memory.app.instructions.resolve_namespaces"
 
 # (op, field) -> the function that authorizes the field's value.
 AUTHORIZED: dict[tuple[str, str], str] = {
@@ -79,6 +80,9 @@ AUTHORIZED: dict[tuple[str, str], str] = {
     ): "server.knowledge.app.readable.readable_namespaces",
     ("knowledge.move", "to_namespace"): "server.knowledge.app.move.handle_knowledge_move",
     ("memory.for_file", "extra_namespaces"): "server.memory.app.for_file._readable_extras",
+    # each recorded in only when the token writes it
+    ("memory.instructions_sync", "namespaces"): _SYNC_NAMESPACES,
+    ("memory.instructions_sync", "optional_namespaces"): _SYNC_NAMESPACES,
     ("memory.cross_promote", "from_namespace"): _PROMOTE,
     ("memory.cross_promote", "to_namespace"): _PROMOTE,
     ("memory.cross_promote", "from_org"): _PROMOTE,

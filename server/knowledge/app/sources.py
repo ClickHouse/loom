@@ -1788,20 +1788,24 @@ async def require_manager(src: KnowledgeSource) -> None:
         await _require_source_admin(src.org, src.namespace)
 
 
-def _require_registrant_or_operator(src: KnowledgeSource, there: str = "remove it there") -> None:
-    """An assigned source is removed where it was turned on: by the subject that
-    assigned it. The deployment's operator, a token that wields `platform_admin`,
-    removes it too, which is how a rollback takes the copies away. Anyone else, a
-    namespace or org administrator included, is refused. With sign-in off no transport
-    asks for a token, so there is no caller to refuse. The same callers accept a
-    retirement its turn held; `there` ends the refusal with what to do instead."""
+def _require_registrant_or_operator(src: KnowledgeSource, does: str = "removes it") -> None:
+    """An assigned source is removed only by the subject that assigned it, which
+    `managed_by` shows every reader of the namespace. The deployment's operator, a
+    token that wields `platform_admin`, removes it too, which is how a rollback takes
+    the copies away. Anyone else, a namespace or org administrator included, is
+    refused. With sign-in off no transport asks for a token, so there is no caller to
+    refuse. The same callers accept a retirement its turn held; `does` ends the refusal
+    with what the two alone do."""
     auth = current_auth()
     if auth is None:
         if not settings.auth_actually_required():
             return
     elif auth.subject == src.registrant_subject or auth.has_role(Role.PLATFORM_ADMIN):
         return
-    refused = f"source {src.name!r} is managed where it was turned on; {there}"
+    refused = (
+        f"source {src.name!r} is managed by {src.registrant_subject}; only that subject "
+        f"or a platform administrator {does}"
+    )
     raise AuthInsufficientError(
         authz.unwielded_note(refused, authz.wielding_admits(auth), auth),
         code="SOURCE_MANAGED_BY_REGISTRANT",
@@ -1919,7 +1923,7 @@ async def _request_assigned_sync(
                 "knowledge.source.sync_now again for the current source"
             )
         if input.accept_absent:
-            _require_registrant_or_operator(fresh, "accept its held retirement there")
+            _require_registrant_or_operator(fresh, "accepts its held retirement")
         try:
             config, _items = decode_assigned_source(fresh)
         except AssignedSourceRefused:

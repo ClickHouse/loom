@@ -764,20 +764,22 @@ flush never fails a request; a crash loses the queue.
   and coded tables work. An existing table moves with the same tool. With
   `LOOM_VECTOR_CODEC_REQUIRED` on, a migration run refuses before any statement while new
   vector tables would be created plain.
-- **Codes-first reads.** When a column is coded and its table has no patch parts, reads
-  send `vector_search_use_quantized_codes = 1` (`LOOM_VECTOR_SEARCH_QUANTIZED_CODES`): a
-  pass over the codes keeps `LIMIT × LOOM_VECTOR_SEARCH_QUANTIZED_FETCH_MULTIPLIER`
-  candidates and rescores them at full precision. Coding and patch parts are re-probed
-  every `LOOM_VECTOR_CODES_STATE_PROBE_SECONDS`; a failed probe reads as "not patch-free".
-  A replica that rejects the setting has it dropped and the read retried. The memory fact
-  leg has its own switch, `LOOM_MEMORY_SEARCH_FACT_CODES_FIRST`. Its `auto` follows its
-  own patch-parts probe (every `LOOM_MEMORY_EMBEDDINGS_PATCH_PARTS_PROBE_SECONDS`). Both
-  `on` and `auto` read as off while `LOOM_VECTOR_SEARCH_QUANTIZED_CODES` is false or the
-  replica does not know the setting. Its over-fetch is
+- **Codes-first reads.** When a column is coded and its table has no patch parts, reads send
+  `vector_search_use_quantized_codes = 1` (`LOOM_VECTOR_SEARCH_QUANTIZED_CODES`): a pass
+  over the codes keeps `LIMIT × LOOM_VECTOR_SEARCH_QUANTIZED_FETCH_MULTIPLIER` candidates,
+  at least `LOOM_VECTOR_SEARCH_QUANTIZED_MIN_SHORTLIST` (90), and rescores them at full
+  precision: a read with a short `LIMIT` sends a larger multiplier, since a few rescored
+  rows lose exact top hits. Coding and patch parts are re-probed every
+  `LOOM_VECTOR_CODES_STATE_PROBE_SECONDS`; a failed probe reads as "not patch-free". A
+  replica that rejects the setting has it dropped and the read retried. The memory fact leg
+  has its own switch, `LOOM_MEMORY_SEARCH_FACT_CODES_FIRST`. Its `auto` follows its own
+  patch-parts probe (every `LOOM_MEMORY_EMBEDDINGS_PATCH_PARTS_PROBE_SECONDS`). Both `on`
+  and `auto` read as off while `LOOM_VECTOR_SEARCH_QUANTIZED_CODES` is false or the replica
+  does not know the setting. Its over-fetch is
   `LOOM_MEMORY_SEARCH_FACT_CODES_FETCH_MULTIPLIER`. `scripts/ops/vector_codes_recall.py`
-  measures each codes-first read on a live install: it reads the cell's largest
-  namespaces exact and codes-first and passes a read when each of at least 20 probes
-  keeps at least 0.95 of the exact top hits and their mean is at least 0.99
+  measures each codes-first read on a live install: it reads the cell's largest namespaces
+  exact and codes-first and passes a read when each of at least 20 probes keeps at least
+  0.95 of the exact top hits and their mean is at least 0.99
   ([running it](../operations/deployment.md#measure-codes-first-recall)).
 - **Fixed-length placeholders.** Rows awaiting an embedding store zero vectors with
   `embedding_dim = 0` (`server/core/vectors/placeholders.py`). Every vector leg filters

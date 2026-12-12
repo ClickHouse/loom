@@ -345,6 +345,11 @@ of a source worker's registration, with the writer role, also gets **Edit select
 dialog lists the source's resource ids, previews how many resources a change adds,
 removes and keeps and how many stored copies go, and saves only a previewed selection
 ([changing a source worker's selection](knowledge.md#changing-a-source-workers-selection)).
+The subject that assigned a source, with the admin role, also gets **Edit assignment**:
+a dialog edits the source's document ids and document limit, reviews who will read the
+copies and how many documents the change adds, removes and keeps, and saves only a
+reviewed assignment
+([a source assigned to a worker subject](knowledge.md#a-source-assigned-to-a-worker-subject)).
 A paused source carries a **Paused** badge for every reader, and its **Sync now** stays
 listed and cannot be chosen, with the reason "Paused" (for an assigned source, "Paused
 by" the subject that assigned it). A registration's row shows its owner and a namespace

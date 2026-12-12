@@ -16,6 +16,10 @@ shared source: its readers are the audience, as for a source added to the namesp
 Add and change are one op, since a host applies its wanted state repeatedly: a call
 that changes nothing writes nothing. `knowledge.source.update` pauses and resumes an
 assignment through `set_paused`, under the rule a re-sent assignment has.
+
+knowledge.source.worker_assign_preview takes the assignment's input, makes the same
+checks through the same two functions (`_request`, `_planned`) and answers what the
+assignment would do and who would read the copies. It takes no lease and writes nothing.
 """
 
 from __future__ import annotations
@@ -43,6 +47,8 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceUpdateOutput,
     KnowledgeSourceWorkerAssignInput,
     KnowledgeSourceWorkerAssignOutput,
+    KnowledgeSourceWorkerAssignPreviewInput,
+    KnowledgeSourceWorkerAssignPreviewOutput,
 )
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import sources as domain
@@ -168,7 +174,8 @@ def _change(held: KnowledgeSource, row: KnowledgeSource, registrant: str) -> Kno
     worker subject, reader or connection differs."""
     if held.registrant_subject != registrant:
         raise AuthInsufficientError(
-            f"source {held.name!r} is managed where it was turned on; change it there",
+            f"source {held.name!r} is managed by {held.registrant_subject}; only that "
+            "subject changes it",
             code="SOURCE_MANAGED_BY_REGISTRANT",
         )
     replaced = SourceReplacedError(
@@ -193,9 +200,32 @@ def _change(held: KnowledgeSource, row: KnowledgeSource, registrant: str) -> Kno
     )
 
 
-async def handle_knowledge_source_worker_assign(
-    input: KnowledgeSourceWorkerAssignInput,
-) -> KnowledgeSourceWorkerAssignOutput:
+@dataclasses.dataclass(frozen=True)
+class _Request:
+    """An assignment as sent, checked before any read: the worker subject's trust, the
+    source's name, the configuration and the row it encodes to."""
+
+    trust: str
+    name: str
+    config: AssignedSourceConfig
+    row: KnowledgeSource
+
+
+@dataclasses.dataclass(frozen=True)
+class _Plan:
+    """What an assignment does to the registry, decided before any write."""
+
+    name: str
+    # The row the source holds once the assignment is made: the stored one when the
+    # assignment is already as sent.
+    row: KnowledgeSource
+    # Whether the assignment makes the source, and whether it writes `row`.
+    created: bool
+    changed: bool
+
+
+def _request(input: KnowledgeSourceWorkerAssignInput) -> _Request:
+    """The checks an assignment and its preview make before any read, in one order."""
     registrant, _org = current_caller()
     if not registrant:
         # With sign-in off no subject assigns, and so none could later be held to it.
@@ -228,30 +258,68 @@ async def handle_knowledge_source_worker_assign(
         raise BadConfigError(
             "items: distinct ids, one or more for `selected` and exactly one for `listed`"
         ) from None
+    return _Request(trust=trust, name=name, config=config, row=row)
+
+
+async def _planned(request: _Request) -> _Plan:
+    """The checks an assignment and its preview make against what is stored, in one
+    order, and what the assignment then writes. It writes nothing itself."""
+    row = request.row
+    with sequential_reads():
+        await _require_place(row.org, row.namespace, row.worker_subject, request.trust)
+        await _require_fleet()
+        held = await store.get_source(row.org, row.namespace, request.name)
+    if held is not None and domain.is_assigned(held):
+        changed = _change(held, row, row.registrant_subject)
+        return _Plan(request.name, changed or held, created=False, changed=changed is not None)
+    with sequential_reads():
+        await source_ops._require_no_erasure(row.org, row.namespace)
+    # A native or sealed source of the name refuses here, as for an add.
+    await source_ops._require_free(row.org, row.namespace, request.name)
+    return _Plan(request.name, row, created=True, changed=True)
+
+
+async def handle_knowledge_source_worker_assign(
+    input: KnowledgeSourceWorkerAssignInput,
+) -> KnowledgeSourceWorkerAssignOutput:
+    request = _request(input)
     async with source_ops.sources_lease(input.org, input.namespace):
         # Under the lease nothing else writes this namespace's sources, and an agent's
         # share waits for it, so the checks hold until the insert.
-        with sequential_reads():
-            await _require_place(input.org, input.namespace, input.worker_subject, trust)
-            await _require_fleet()
-            held = await store.get_source(input.org, input.namespace, name)
-        if held is not None and domain.is_assigned(held):
-            changed = _change(held, row, registrant)
-            if changed is not None:
-                await store.insert_assigned_source(changed)
-            return KnowledgeSourceWorkerAssignOutput(
-                name=name, source_id=held.source_id, created=False, changed=changed is not None
+        plan = await _planned(request)
+        if plan.created:
+            # A new source starts with a full listing, never on the stamp an earlier
+            # source of this name left; reset before the row goes active.
+            await store.write_state(
+                input.org, input.namespace, plan.name, state_value="", detail={}
             )
-        with sequential_reads():
-            await source_ops._require_no_erasure(input.org, input.namespace)
-        # A native or sealed source of the name refuses here, as for an add.
-        await source_ops._require_free(input.org, input.namespace, name)
-        # A new source starts with a full listing, never on the stamp an earlier source
-        # of this name left; reset before the row goes active.
-        await store.write_state(input.org, input.namespace, name, state_value="", detail={})
-        await store.insert_assigned_source(row)
+        if plan.changed:
+            await store.insert_assigned_source(plan.row)
     return KnowledgeSourceWorkerAssignOutput(
-        name=name, source_id=row.source_id, created=True, changed=True
+        name=plan.name, source_id=plan.row.source_id, created=plan.created, changed=plan.changed
+    )
+
+
+async def handle_knowledge_source_worker_assign_preview(
+    input: KnowledgeSourceWorkerAssignPreviewInput,
+) -> KnowledgeSourceWorkerAssignPreviewOutput:
+    """What the assignment `input` would do, by the assignment's own checks. It takes no
+    lease and writes nothing, so it describes the moment it read: a change made between
+    a preview and the assignment is found by the assignment, under the lease."""
+    request = _request(input)
+    plan = await _planned(request)
+    # The rule list and inspect answer for the stored row, so the source then shows it.
+    rule = source_ops._access_rule(plan.row, items_shown=True, selection=request.config.selection)
+    return KnowledgeSourceWorkerAssignPreviewOutput(
+        name=plan.name,
+        # A new source's id is made by the assignment.
+        source_id="" if plan.created else plan.row.source_id,
+        created=plan.created,
+        changed=plan.changed,
+        access_rule=rule,
+        stores_copy=rule.stores_copy is True,
+        includes_later_matches=request.config.selection == "listed",
+        item_count=len(input.items),
     )
 
 
@@ -341,6 +409,7 @@ def worker_assign_audit_subject(
 
 __all__ = [
     "handle_knowledge_source_worker_assign",
+    "handle_knowledge_source_worker_assign_preview",
     "holds_assigned_source",
     "set_paused",
     "worker_assign_audit_subject",

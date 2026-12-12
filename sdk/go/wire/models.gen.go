@@ -7919,6 +7919,39 @@ type KnowledgeSourceWorkerAssignOutput struct {
 	Changed     *bool              `json:"changed,omitempty"`
 }
 
+// KnowledgeSourceWorkerAssignPreviewInput is the request to knowledge.source.worker_assign_preview.
+type KnowledgeSourceWorkerAssignPreviewInput struct {
+	Org           string                        `json:"org"`
+	Namespace     string                        `json:"namespace"`
+	Name          string                        `json:"name"`
+	WorkerSubject string                        `json:"worker_subject"`
+	Reader        string                        `json:"reader"`
+	Ref           string                        `json:"ref"`
+	Generation    int64                         `json:"generation"`
+	ProfileDigest string                        `json:"profile_digest"`
+	Selection     string                        `json:"selection"`
+	ChangedSince  *bool                         `json:"changed_since,omitempty"`
+	Items         []KnowledgeSourceAssignedItem `json:"items"`
+	MaxDocuments  *int64                        `json:"max_documents,omitempty"`
+	Paused        *bool                         `json:"paused,omitempty"`
+}
+
+// KnowledgeSourceWorkerAssignPreviewOutput is the response from knowledge.source.worker_assign_preview.
+type KnowledgeSourceWorkerAssignPreviewOutput struct {
+	IgnoredArgs          *[]string                 `json:"ignored_args,omitempty"`
+	DidYouMean           *map[string]string        `json:"did_you_mean,omitempty"`
+	Mirrored             *bool                     `json:"mirrored,omitempty"`
+	Degraded             *[]string                 `json:"degraded,omitempty"`
+	Name                 string                    `json:"name"`
+	SourceID             *string                   `json:"source_id,omitempty"`
+	Created              bool                      `json:"created"`
+	Changed              bool                      `json:"changed"`
+	AccessRule           KnowledgeSourceAccessRule `json:"access_rule"`
+	StoresCopy           bool                      `json:"stores_copy"`
+	IncludesLaterMatches bool                      `json:"includes_later_matches"`
+	ItemCount            int64                     `json:"item_count"`
+}
+
 // KnowledgeSourceWorkerAttention is a model used by Loom operations.
 type KnowledgeSourceWorkerAttention struct {
 	Namespace string  `json:"namespace"`

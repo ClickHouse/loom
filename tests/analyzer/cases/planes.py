@@ -1162,7 +1162,7 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
         "max_dist": 0.5,
         "dim": len(SMALL_VEC),
     }
-    await ch.query_all(conflict_candidates._peer_candidates_sql(), params={**_peer, "k": 32})
+    await ch.query_all(conflict_candidates._peer_candidates_sql(32), params={**_peer, "k": 32})
     await ch.query_all(
         conflict_candidates._PEER_ROWS_SQL, params={**_peer, "ids": [(AGENT, "-", "-", "k2")]}
     )

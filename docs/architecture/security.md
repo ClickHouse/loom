@@ -861,7 +861,9 @@ is named in `review_policy.ROUTES` or `review_policy.NO_SHARED_CONTENT`, and
   would be served. It passes a row that serves what its key's head serves, compared by
   the hash of the served value, and a row the review handler granted its exact permit;
   it refuses every other with 403 `AUTH_INSUFFICIENT`, `reason: "review_required"`, and
-  nothing of the batch is stored.
+  nothing of the batch is stored. Both commit functions admit a batch before they tell
+  what the refused-value check answers, so a write the rule forbids answers this 403
+  whether or not a deletion or an erasure also refuses its value (422 `forgotten`).
 - **The outcome before the commit.** `memory.set` and `memory.bulk_set` read the rule
   once a pass, before they build a row, and store a covered write as a proposal: a
   row with status `proposed` serves nothing, so the check passes it. A key that holds

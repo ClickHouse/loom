@@ -240,11 +240,11 @@ record: the run and its usage counters.
   hand-off, so the server has nothing to extract and makes no model call for
   the session. It reads no memory either: no primer pack, no recall, no file
   context.
-- **Memory mode sends no code request.** The headers helper names no
-  repository and looks none up, so the file lookup has no team-rules
-  namespace to ask and covers the person's own. A first prompt that names a
-  definition gets the recall, which a session with the code plane leaves to
-  the code index.
+- **Memory mode sends no code request.** The headers helper names the
+  checkout's repository (`X-Loom-Repo`) but looks up no index and binds no
+  code namespace, so the file lookup has no team-rules namespace to ask and
+  covers the person's own. A first prompt that names a definition gets the
+  recall, which a session with the code plane leaves to the code index.
 - **The MCP entry leaves out the tools of the `coding` toolset whose op a
   script runs in that mode.** In `both` and `memory`: `loom_context_pack`
   (loom-session-start and loom-prompt-recall load the pack) and
@@ -523,7 +523,15 @@ in.
   every tool stays listed for the client's tool search, and a Loom call costs
   one tool-search request first. The header needs a server that reads it: an
   older one keeps its own loading and its own startup instructions. An entry in
-  memory mode sends neither header and binds no checkout. When memory is on and
+  memory mode sends neither header and binds no checkout. Where the entry lists
+  memory tools (`both` and `memory` modes, also with `LOOM_MCP_CODE_SCOPE`
+  off), the helper names the checkout's repository and the client
+  (`X-Loom-Repo: repo:<id>`, `X-Loom-Client: claude-code`), as the primer's
+  pack, the prompt recall and the file lookup do; the server then leaves out
+  the memories that repository's instruction file already carries for that
+  client. Code mode lists no memory tool and sends neither. Codex's fixed entry
+  names the repository of its working directory, with `X-Loom-Client: codex`.
+  A server that does not read the two headers ignores them. When memory is on and
   scope is unverified, the primer tells the model to pass the repository tag on
   saves: the server adds it only on a bound connection. An owned entry shows the
   recording line only when its roster is `all` or one the URL leaves to the
