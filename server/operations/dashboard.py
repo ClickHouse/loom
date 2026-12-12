@@ -173,6 +173,8 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "code.outcome",
             "code.scip_ingest",
             "code.scip_status",
+            # a person undoes their own `loom ingest-transcript` run from the CLI
+            "conversation.undo_import",
             "cost.record_turns",
             "knowledge.bulk_add",
             # an evaluation job records how a suite's cases went

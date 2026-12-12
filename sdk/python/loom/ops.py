@@ -141,6 +141,7 @@ OpName = Literal[
     "conversation.search_saved_messages",
     "conversation.set_logging",
     "conversation.threads",
+    "conversation.undo_import",
     "conversation.unsave_message",
     "conversation.update",
     "cost.agent_summary",
@@ -626,6 +627,7 @@ OP_NAMES: tuple[str, ...] = (
     "conversation.search_saved_messages",
     "conversation.set_logging",
     "conversation.threads",
+    "conversation.undo_import",
     "conversation.unsave_message",
     "conversation.update",
     "cost.agent_summary",
@@ -2189,6 +2191,18 @@ OPS: dict[str, OpSpec] = {
         120,
         False,
         True,
+    ),
+    "conversation.undo_import": OpSpec(
+        "conversation.undo_import",
+        "ConversationUndoImportInput",
+        "ConversationUndoImportBody",
+        "ConversationUndoImportOutput",
+        True,
+        "writer",
+        "experimental",
+        3000,
+        True,
+        False,
     ),
     "conversation.unsave_message": OpSpec(
         "conversation.unsave_message",
@@ -11434,6 +11448,31 @@ class ConversationThreadSummary(TypedDict, total=False):
     last_role: Required[str]
     last_content_excerpt: Required[str]
     title: NotRequired[str]
+
+
+class ConversationUndoImportInput(TypedDict, total=False):
+    "Tombstone the turns one `loom ingest-transcript` run wrote, by its batch id."
+
+    org: Required[str]
+    namespace: Required[str]
+    batch_id: Required[str]
+    dry_run: NotRequired[bool]
+
+
+class ConversationUndoImportBody(TypedDict, total=False):
+    "Tombstone the turns one `loom ingest-transcript` run wrote, by its batch id."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    batch_id: Required[str]
+    dry_run: NotRequired[bool]
+
+
+class ConversationUndoImportOutput(TypedDict, total=False):
+    batch_id: Required[str]
+    turns_removed: NotRequired[int]
+    threads: NotRequired[int]
+    more: NotRequired[bool]
 
 
 class ConversationUnsaveMessageInput(TypedDict, total=False):

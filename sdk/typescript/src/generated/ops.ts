@@ -3032,6 +3032,20 @@ export interface ConversationThreadsOutput {
   threads: ConversationThreadSummary[];
 }
 
+export interface ConversationUndoImportInput {
+  org: string;
+  namespace: string;
+  batch_id: string;
+  dry_run?: boolean;
+}
+
+export interface ConversationUndoImportOutput {
+  batch_id: string;
+  turns_removed?: number;
+  threads?: number;
+  more?: boolean;
+}
+
 export interface ConversationUnsaveMessageInput {
   org: string;
   namespace: string;
@@ -15712,6 +15726,7 @@ export type OpName =
   | "conversation.search_saved_messages"
   | "conversation.set_logging"
   | "conversation.threads"
+  | "conversation.undo_import"
   | "conversation.unsave_message"
   | "conversation.update"
   | "cost.agent_summary"
@@ -16197,6 +16212,7 @@ export interface OpMap {
   "conversation.search_saved_messages": { input: ConversationSearchSavedMessagesInput; output: ConversationSearchSavedMessagesOutput };
   "conversation.set_logging": { input: ConversationSetLoggingInput; output: ConversationSetLoggingOutput };
   "conversation.threads": { input: ConversationThreadsInput; output: ConversationThreadsOutput };
+  "conversation.undo_import": { input: ConversationUndoImportInput; output: ConversationUndoImportOutput };
   "conversation.unsave_message": { input: ConversationUnsaveMessageInput; output: ConversationUnsaveMessageOutput };
   "conversation.update": { input: ConversationUpdateInput; output: ConversationUpdateOutput };
   "cost.agent_summary": { input: CostAgentSummaryInput; output: CostAgentSummaryOutput };
@@ -16682,6 +16698,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "conversation.search_saved_messages", group: "conversation", method: "searchSavedMessages", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true },
   { name: "conversation.set_logging", group: "conversation", method: "setLogging", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 200, audit: true, readOnly: false },
   { name: "conversation.threads", group: "conversation", method: "threads", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 120, audit: false, readOnly: true },
+  { name: "conversation.undo_import", group: "conversation", method: "undoImport", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
   { name: "conversation.unsave_message", group: "conversation", method: "unsaveMessage", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 250, audit: false, readOnly: false },
   { name: "conversation.update", group: "conversation", method: "update", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
   { name: "cost.agent_summary", group: "cost", method: "agentSummary", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 250, audit: false, readOnly: true },

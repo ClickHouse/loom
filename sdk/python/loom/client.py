@@ -960,6 +960,15 @@ class ConversationOps:
             await self._agent.call("conversation.threads", body, **options),
         )
 
+    async def undo_import(
+        self, body: _ops.ConversationUndoImportBody | None = None, /, **options: Any
+    ) -> _ops.ConversationUndoImportOutput:
+        """`conversation.undo_import`."""
+        return cast(
+            "_ops.ConversationUndoImportOutput",
+            await self._agent.call("conversation.undo_import", body, **options),
+        )
+
     async def unsave_message(
         self, body: _ops.ConversationUnsaveMessageBody | None = None, /, **options: Any
     ) -> _ops.ConversationUnsaveMessageOutput:

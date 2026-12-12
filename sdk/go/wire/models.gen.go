@@ -3961,6 +3961,26 @@ type ConversationThreadsOutput struct {
 	Threads     []ConversationThreadSummary `json:"threads"`
 }
 
+// ConversationUndoImportInput is the request to conversation.undo_import.
+type ConversationUndoImportInput struct {
+	Org       string `json:"org"`
+	Namespace string `json:"namespace"`
+	BatchID   string `json:"batch_id"`
+	DryRun    *bool  `json:"dry_run,omitempty"`
+}
+
+// ConversationUndoImportOutput is the response from conversation.undo_import.
+type ConversationUndoImportOutput struct {
+	IgnoredArgs  *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean   *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored     *bool              `json:"mirrored,omitempty"`
+	Degraded     *[]string          `json:"degraded,omitempty"`
+	BatchID      string             `json:"batch_id"`
+	TurnsRemoved *int64             `json:"turns_removed,omitempty"`
+	Threads      *int64             `json:"threads,omitempty"`
+	More         *bool              `json:"more,omitempty"`
+}
+
 // ConversationUnsaveMessageInput is the request to conversation.unsave_message.
 type ConversationUnsaveMessageInput struct {
 	Org            string `json:"org"`

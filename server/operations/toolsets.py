@@ -37,6 +37,8 @@ _MCP_HIDDEN_OPS: frozenset[str] = frozenset(
         # A person accepts a correction plan over HTTP or an SDK: a session that read a
         # plan must not publish it.
         "knowledge.corrections.apply",
+        # A person undoes their own import from the CLI; an agent never removes imported history.
+        "conversation.undo_import",
         # ---- Operator / admin surface ----
         # Memory housekeeping.
         "memory.dedup_list",

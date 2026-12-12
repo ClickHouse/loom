@@ -466,3 +466,85 @@ a Claude Code session, and `""` for another client or when git gave no answer. I
 guess, because an import of the folder's notes skips those an off-the-record span of a session
 in that project covers, and `""` counts for every folder. A readable record keeps what it holds;
 a record without the key reads as `""`, and one whose `main_root` is not a string is unreadable.
+
+## Transcript import
+
+`loom ingest-transcript` imports the sessions coding tools keep on this machine
+([import chat history](../guides/import-chat-history.md#sessions-on-this-machine)). It
+reads the stores the clients write and the plugin's records, and writes only to the
+server.
+
+### The client registry
+
+`server/cli/_transcripts/` holds one `TranscriptClient` per tool (`claude_code.py`,
+`codex.py`, `gemini.py`, `opencode.py`), registered in `CLIENTS`. A client's `scan` yields
+one `SessionInfo` per session (id, project, store path, size, first and last time) and
+loads no turns from a database; `turns` reads one session's turns when it is listed or
+imported, so one session's turns are in memory at a time. `scan_sessions` keeps one copy
+of a `(client, session id)` (the later last turn, then the larger), and `select_sessions`
+matches a project by path or last path component, or a checkout and its subfolders; a
+Gemini CLI chat known only by its project hash matches the hash of the exact root. A file
+or store that cannot be read or is in an unknown format is reported by path and the scan
+goes on.
+
+### Reading a store without writing it
+
+`_transcripts/sqlite_read.read_store` opens a SQLite store by URI, never in a mode that
+writes the database, its log or a new side file:
+
+- with a `-wal` and a `-shm` beside it, the tool holds it: read in place with `mode=ro`
+  under one snapshot. The reader takes a read mark in the `-shm` index, as every reader of
+  a store in write-ahead-log mode does; the database and the log are not written;
+- with a `-journal`, or a `-wal` without its `-shm` (an exclusive lock), read from a copy;
+- otherwise the store is closed: read with `immutable=1`, and the result is kept only when
+  the file's size, modification time, change counter (header bytes 24 to 28) and side
+  files are the same after the read as before. A store that changed, or a read that
+  failed, is read again from a copy.
+
+A copy goes to a private `loom-import-` temporary folder after a line naming the store and
+its size, at most three times; a store over 2 GiB is refused with `StoreTooLarge`, which
+the scan reports with the line that asks the person to close the tool.
+
+### Message ids
+
+A turn's `msg_id` decides whether a re-import stores it again. Claude Code and Codex keep
+`turn_msg_ids`, a hash of the role, the content and how many identical turns came before,
+taken over the redacted turn list before switch lines or off turns are removed, so ids
+match those of earlier imports. The other clients hash `client`, the tool's own message id
+and the role, so a message the tool edits in place keeps its id. The thread is the session
+id, and each turn keeps the time the tool recorded, made strictly increasing and clamped to
+now.
+
+### Off-the-record turns
+
+For a Claude Code or Codex session, `_ingest_off_record.off_view` reads the session record
+(`server/cli/client_state.py`, the Python reader of the record described above) and the
+offhold file, then the run ledgers through `run.list`: the import's target namespace, and
+the namespace the plugin records to when it differs (`ledger_namespaces`: `LOOM_NAMESPACE`,
+`~/.loom/config.json`, the token's first concrete namespace, else `coding`, or the project
+namespace under `LOOM_PROJECT_SCOPE=namespace`). It fails closed: an unreadable record, an
+offhold file, a ledger that cannot be read (an HTTP error, a full page of 200 runs, a value
+of the wrong type), or a ledger off mark with more spans than the record holds skips the
+session whole. Otherwise `kept_turns` keeps what the plugin's `keptTurns` sends: it drops
+the turns inside a span, before `inherited_before_ms`, and after an `off-record` line no
+span accounts for up to the next `on-record` line (`switch_word`, the plugin's
+`parseSwitch` with its refusals read as text; a span accounts for a line it covers or
+starts within two minutes after, as the plugin's `lineRecorded` reads it). It keeps the
+text typed after an `on-record` whose `closes` key matches the span it ended, and strips
+the switch lines and the switch skill's body. A 429 from `run.list` is waited out, up to
+six times. `tests/unit/test_client_state.py` runs the plugin's `parseSwitch`, `restKey`
+and `keptTurns` over the cases the Python twins are tested with.
+
+### Batch and undo
+
+Every turn one run writes carries `metadata.import_batch` (`imp_` and 16 hex). The server's
+`conversation.undo_import` (`server/knowledge/app/conversation_undo.py`) reads the caller's
+live, unsaved turns of the batch (`my_writer_list`), takes the next page of at most 10
+threads and the keys one 64 KiB bound parameter carries, holds each page thread's
+saved-state lease in thread order, reconciles the page's embeddings, tombstones the page
+with one `ALTER TABLE … UPDATE` it waits for, and reconciles again
+(`server/knowledge/store/conversation_batches.py`). It answers `more` while turns remain.
+A batch of `t` turns in `n` threads takes at least max(⌈t/700⌉, ⌈n/10⌉) calls, one waited
+mutation each; the CLI sends them one after another, so 2,000 short sessions take at least
+200 calls, about 4 to 10 minutes. A dry run counts the batch's distinct turns and threads.
+The op is hidden from MCP: a person undoes an import from the CLI.

@@ -117,6 +117,8 @@ _BODIES: dict[str, dict[str, Any]] = {
     },
     # A rule's conditions state at least one selecting predicate.
     "memory.copy_rule.set": {"conditions": {"pinned": True}},
+    # An import batch id is the one `loom ingest-transcript` prints.
+    "conversation.undo_import": {"batch_id": "imp_0123456789abcdef"},
     # A snapshot id is a UUID, as the snapshot mints it.
     "namespace.restore": {"payload": {"snapshot_id": "00000000-0000-4000-8000-000000000002"}},
     "conflicts.bulk_accept": {

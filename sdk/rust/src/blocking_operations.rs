@@ -3215,6 +3215,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::ConversationCompactOutput>, crate::CallFailure> {
         self.call("conversation.compact", &request, options)
     }
+    /// Call `conversation.undo_import`.
+    pub fn conversation_undo_import(
+        &self,
+        request: crate::ConversationUndoImportInput,
+    ) -> Result<crate::ConversationUndoImportOutput, crate::Error> {
+        self.conversation_undo_import_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `conversation.undo_import` with per-request options and metadata.
+    pub fn conversation_undo_import_with_options(
+        &self,
+        request: crate::ConversationUndoImportInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::ConversationUndoImportOutput>, crate::CallFailure> {
+        self.call("conversation.undo_import", &request, options)
+    }
     /// Call `context.pack`.
     pub fn context_pack(
         &self,

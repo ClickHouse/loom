@@ -1195,6 +1195,13 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &["agent"],
     ),
     (
+        "conversation.undo_import",
+        true,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
+    (
         "context.pack",
         true,
         true,
@@ -22870,6 +22877,73 @@ impl ConversationThreadsInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<ConversationThreadsOutput>, crate::CallFailure> {
         client.call("conversation.threads", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ConversationUndoImportOutput {
+    pub batch_id: String,
+    #[serde(default = "default_conversation_undo_import_output_turns_removed")]
+    pub turns_removed: Integer,
+    #[serde(default = "default_conversation_undo_import_output_threads")]
+    pub threads: Integer,
+    #[serde(default = "default_conversation_undo_import_output_more")]
+    pub more: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ConversationUndoImportInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub batch_id: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub dry_run: Option<bool>,
+}
+impl ConversationUndoImportInput {
+    pub fn new(batch_id: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            batch_id: batch_id.into(),
+            dry_run: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn dry_run(mut self, dry_run: bool) -> Self {
+        self.dry_run = Some(dry_run);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<ConversationUndoImportOutput>, crate::CallFailure> {
+        client
+            .call("conversation.undo_import", &self, options)
+            .await
     }
 }
 
@@ -84643,6 +84717,15 @@ fn default_conversation_search_output_empty_note() -> String {
 }
 fn default_conversation_set_logging_output_set_at() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_conversation_undo_import_output_turns_removed() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_conversation_undo_import_output_threads() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_conversation_undo_import_output_more() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_conversation_unsave_message_output_removed() -> bool {
     serde_json::from_str("false").expect("schema default")

@@ -681,6 +681,10 @@
               "body",
               "options"
             ],
+            "undo_import": [
+              "body",
+              "options"
+            ],
             "unsave_message": [
               "body",
               "options"

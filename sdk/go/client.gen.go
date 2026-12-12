@@ -902,6 +902,12 @@ type ConversationThreadsInput = wire.ConversationThreadsInput
 // ConversationThreadsOutput is the response from conversation.threads.
 type ConversationThreadsOutput = wire.ConversationThreadsOutput
 
+// ConversationUndoImportInput is the request to conversation.undo_import.
+type ConversationUndoImportInput = wire.ConversationUndoImportInput
+
+// ConversationUndoImportOutput is the response from conversation.undo_import.
+type ConversationUndoImportOutput = wire.ConversationUndoImportOutput
+
 // ConversationUnsaveMessageInput is the request to conversation.unsave_message.
 type ConversationUnsaveMessageInput = wire.ConversationUnsaveMessageInput
 
@@ -6341,6 +6347,20 @@ func (s ConversationService) Threads(ctx context.Context, opts ...Option[Convers
 	return callOperation[ConversationThreadsOutput](s.client, ctx, "conversation.threads", in)
 }
 
+// UndoImport calls conversation.undo_import.
+// Use WithInput to supply additional request fields.
+func (s ConversationService) UndoImport(ctx context.Context, batchID string, opts ...Option[ConversationUndoImportInput]) (*ConversationUndoImportOutput, error) {
+	in := applyOptions(opts)
+	in.BatchID = batchID
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[ConversationUndoImportOutput](s.client, ctx, "conversation.undo_import", in)
+}
+
 // UnsaveMessage calls conversation.unsave_message.
 func (s ConversationService) UnsaveMessage(ctx context.Context, in ConversationUnsaveMessageInput) (*ConversationUnsaveMessageOutput, error) {
 	if in.Agent == "" {
@@ -11548,6 +11568,7 @@ var operationPolicies = map[string]operationPolicy{
 	"conversation.search_saved_messages":     {idempotent: true, readOnly: true},
 	"conversation.set_logging":               {idempotent: true, readOnly: false},
 	"conversation.threads":                   {idempotent: true, readOnly: true},
+	"conversation.undo_import":               {idempotent: true, readOnly: false},
 	"conversation.unsave_message":            {idempotent: true, readOnly: false},
 	"conversation.update":                    {idempotent: true, readOnly: false},
 	"cost.agent_summary":                     {idempotent: true, readOnly: true},

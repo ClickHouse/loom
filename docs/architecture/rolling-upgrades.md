@@ -4466,6 +4466,15 @@ full stop covers it.
      `tests/unit/test_code_agent_use_migration.py` checks that rows N-1 inserts read with
      the defaults, and the mixed-version gate does not check this rule.
 
+230. **An import batch is undone by N only** (no migration): N serves
+     `conversation.undo_import`; an N-1 replica answers 404, and
+     `loom ingest-transcript --undo` checks `ops.capabilities` first and asks the person
+     to run it again when a call reaches N-1. Turns imported through any build carry
+     `metadata.import_batch` as given, so N undoes batches written through N-1. A
+     rollback leaves tombstoned turns tombstoned.
+     `tests/unit/test_conversation_undo_import.py` checks it; the mixed-version gate does
+     not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

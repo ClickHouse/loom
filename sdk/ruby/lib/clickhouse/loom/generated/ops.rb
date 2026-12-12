@@ -108,6 +108,7 @@ module ClickHouse
         "conversation.search_saved_messages" => OpSpec.new("conversation.search_saved_messages", "conversation", "search_saved_messages", true, true, "viewer", "experimental", %w[org namespace agent user_id query conversation_id role top_k search_mode lexical_weight].freeze, %w[org namespace agent user_id query].freeze),
         "conversation.set_logging" => OpSpec.new("conversation.set_logging", "conversation", "set_logging", true, false, "writer", "experimental", %w[org namespace enabled].freeze, %w[org namespace enabled].freeze),
         "conversation.threads" => OpSpec.new("conversation.threads", "conversation", "threads", true, true, "viewer", "stable", %w[org namespace agent window_days limit offset fields].freeze, %w[org namespace].freeze),
+        "conversation.undo_import" => OpSpec.new("conversation.undo_import", "conversation", "undo_import", true, false, "writer", "experimental", %w[org namespace batch_id dry_run].freeze, %w[org namespace batch_id].freeze),
         "conversation.unsave_message" => OpSpec.new("conversation.unsave_message", "conversation", "unsave_message", true, false, "writer", "experimental", %w[org namespace agent conversation_id message_id user_id].freeze, %w[org namespace agent conversation_id message_id user_id].freeze),
         "conversation.update" => OpSpec.new("conversation.update", "conversation", "update", true, false, "writer", "experimental", %w[org namespace agent thread_id title metadata run_id].freeze, %w[org namespace agent thread_id].freeze),
         "cost.agent_summary" => OpSpec.new("cost.agent_summary", "cost", "agent_summary", true, true, "viewer", "stable", %w[org namespace from_date to_date group_by agent consumer].freeze, %w[org from_date to_date].freeze),
@@ -1167,6 +1168,13 @@ module ClickHouse
         # Required: org, namespace.
         def threads(body = nil, request_options: nil, **fields)
           call_op("conversation.threads", body, fields, request_options)
+        end
+
+        # `conversation.undo_import` (writer, writes, Idempotency-Key, experimental).
+        # Tombstone the turns one `loom ingest-transcript` run wrote, by its batch id.
+        # Required: org, namespace, batch_id.
+        def undo_import(body = nil, request_options: nil, **fields)
+          call_op("conversation.undo_import", body, fields, request_options)
         end
 
         # `conversation.unsave_message` (writer, writes, Idempotency-Key, experimental).

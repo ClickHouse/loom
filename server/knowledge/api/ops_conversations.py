@@ -30,11 +30,14 @@ from server.knowledge.api.models_conversations import (
     ConversationSetLoggingOutput,
     ConversationThreadsInput,
     ConversationThreadsOutput,
+    ConversationUndoImportInput,
+    ConversationUndoImportOutput,
     ConversationUnsaveMessageInput,
     ConversationUnsaveMessageOutput,
     ConversationUpdateInput,
     ConversationUpdateOutput,
 )
+from server.knowledge.app.conversation_undo import handle_conversation_undo_import
 from server.knowledge.app.conversations import (
     handle_conversation_append,
     handle_conversation_compact,
@@ -172,6 +175,20 @@ conversation_delete = Operation(
     audit=True,
 )
 
+# A person removes what one `loom ingest-transcript` run wrote. Not session content: the
+# CLI never declares session protection, so a session-content op would be refused to it
+# wherever mirrored sources are on.
+conversation_undo_import = Operation(
+    name="conversation.undo_import",
+    maturity="experimental",
+    input_model=ConversationUndoImportInput,
+    output_model=ConversationUndoImportOutput,
+    handler=handle_conversation_undo_import,
+    idempotent=True,
+    required_role=Role.WRITER,
+    audit=True,
+)
+
 conversation_search = Operation(
     name="conversation.search",
     maturity="experimental",
@@ -256,4 +273,5 @@ OPERATIONS: list[Operation] = [
     conversation_saved_status,
     conversation_threads,
     conversation_compact,
+    conversation_undo_import,
 ]

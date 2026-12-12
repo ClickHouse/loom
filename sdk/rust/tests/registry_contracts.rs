@@ -6586,6 +6586,34 @@ fn conversation_compact() {
     );
 }
 #[test]
+fn conversation_undo_import() {
+    let value: clickhouse_loom::ConversationUndoImportInput = serde_json::from_str(
+        "{\"org\":\"sample\",\"namespace\":\"sample\",\"batch_id\":\"sample\"}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::ConversationUndoImportOutput =
+        serde_json::from_str("{\"batch_id\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["turns_removed"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "conversation.undo_import:turns_removed"
+    );
+    assert_eq!(
+        encoded["threads"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "conversation.undo_import:threads"
+    );
+    assert_eq!(
+        encoded["more"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "conversation.undo_import:more"
+    );
+}
+#[test]
 fn context_pack() {
     let value: clickhouse_loom::ContextPackInput =
         serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"agent\":\"sample\"}")
