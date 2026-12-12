@@ -12,7 +12,7 @@ import pytest
 
 import server.transport._common as common
 import server.transport.mcp_outcome as mcp_outcome
-from server.core import request_work
+from server.core import ratelimit, request_work
 from server.observability import budgets, ledger, loop_lag, metrics_gauges
 from server.settings.catalog import OP_BUDGETS_P99_MS
 from server.transport import gates, mcp_call
@@ -98,25 +98,26 @@ async def test_a_wait_before_an_mcp_call_counts_in_its_budget(rows: dict[str, An
     assert rows["violations"] == [latency]
 
 
-def test_a_restricted_access_audit_wait_does_not_count_against_the_op(
-    rows: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("slow", ["audit", "registration"])
+def test_the_admitted_calls_waits_do_not_count_against_the_op(
+    rows: dict[str, Any], monkeypatch: pytest.MonkeyPatch, slow: str
 ) -> None:
-    """The audit row of a restricted namespace is a wait the op's usual call does not
-    make: it counts in the request's latency, and its budget gains it."""
+    """The audit row of a restricted namespace and a namespace's first-write registration
+    are waits the op's budget does not price: they count in the request's latency, and its
+    budget gains them."""
     from fastapi.testclient import TestClient
 
-    async def _audited(*_: Any, **__: Any) -> bool:
+    async def _waits(*_: Any, **__: Any) -> bool:
         await asyncio.sleep(_DELAY_S)
         return True
 
-    async def _registered(*_: Any, **__: Any) -> None:
-        return None
+    async def _answers(*_: Any, **__: Any) -> bool:
+        return False
 
+    audit, register = (_waits, _answers) if slow == "audit" else (_answers, _waits)
     monkeypatch.setattr(gates, "admitted", _ADMITTED)
-    monkeypatch.setattr("server.identity.app.restricted_access.note_restricted_access", _audited)
-    monkeypatch.setattr(
-        "server.identity.app.namespace_autoregister.maybe_autoregister", _registered
-    )
+    monkeypatch.setattr("server.identity.app.restricted_access.note_restricted_access", audit)
+    monkeypatch.setattr("server.identity.app.namespace_autoregister.maybe_autoregister", register)
     app = HTTPApplication()
     app.include_router(http_mod.build_router())
     r = TestClient(app).post(
@@ -144,13 +145,58 @@ async def test_a_history_policy_wait_does_not_count_against_the_op(
     assert rows["violations"] == []
 
 
+async def test_an_mcp_rate_limit_retry_sleep_does_not_count_against_the_op(
+    rows: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The sleep out of the limiter's Retry-After is a wait the op's budget does not price:
+    over HTTP the same refusal answers at once."""
+    refused = ratelimit.CheckResult(
+        allowed=False, retry_after_s=_DELAY_S, limit=1, remaining=0, reset_s=_DELAY_S
+    )
+    answers = iter([refused, None])
+    monkeypatch.setattr(gates, "rate_limit", lambda *_a, **_k: next(answers))
+    params = {"name": FLAT_TOOL, "arguments": {"org": "acme", "namespace": "n"}}
+    with request_work.http_owner({}):
+        out = await mcp_call._call_tool(1, params, auth=rows["tokens"]["alice"])
+    assert out["result"]["isError"] is False, out
+    (latency,) = rows["latency"]
+    assert latency >= _DELAY_S * 1000
+    assert rows["violations"] == []
+
+
+@pytest.mark.parametrize("postgres", [False, True])
+async def test_an_idempotency_claim_and_read_are_a_gate_wait(
+    monkeypatch: pytest.MonkeyPatch, postgres: bool
+) -> None:
+    """The SDK sends a key with every write: its claim and read count in the request's
+    latency, and its budget gains them."""
+    from server.core import idempotency, pg
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    async def _slow(*_: Any) -> idempotency.CacheResult:
+        await asyncio.sleep(_DELAY_S)
+        return idempotency.CacheResult(hit=None, conflict=False)
+
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+    monkeypatch.setattr(idempotency, "check_owned" if postgres else "check", _slow)
+    request_work.begin()  # in this test's own task, so the bag goes with it
+    target = gates.Target(org="acme", namespace="n", named_namespace="n", register_namespace="n")
+    await gates.idempotency_check(OPERATIONS_BY_NAME["memory.delete"], None, target, "k", {})
+    assert request_work.gate_wait_ms() >= _DELAY_S * 1000
+
+
 async def test_the_ledger_budget_gains_the_gates_waits() -> None:
     request_work.begin()  # in this test's own task, so the bag goes with it
     budget = common.sli_columns("memory.get", "mcp")["budget_ms"]
-    request_work.note_gate_wait(time.perf_counter() - _DELAY_S)
+    with request_work.gate_wait():
+        await asyncio.sleep(_DELAY_S)
     assert common.sli_columns("memory.get", "mcp")["budget_ms"] >= budget + _DELAY_S * 1000
-    # An override of 0 still makes every request slow.
-    assert budgets.judged_budget_ms("memory.get", 0) == 0
+    # An override of 0 still makes every request slow, gate waits and all.
+    budgets.get_overrides().set("memory.get", 0)
+    try:
+        assert common.sli_columns("memory.get", "mcp")["budget_ms"] == 0
+    finally:
+        budgets.get_overrides().clear("memory.get")
 
 
 async def test_an_interrupted_call_is_timed_from_the_requests_start(
@@ -169,44 +215,49 @@ async def test_an_interrupted_call_is_timed_from_the_requests_start(
     assert latency >= _DELAY_S * 1000
 
 
-async def test_a_later_batch_entry_is_timed_from_its_own_start() -> None:
-    """The first entry carries the wait before the batch; a later one does not carry the
-    entries before it."""
+async def _timed_calls(batch: list[dict[str, Any]], slow_id: int = -1) -> list[float]:
+    """Each tool call's time from its request clock, the batch run after a wait."""
     seen: list[float] = []
 
-    async def dispatch(req: dict[str, Any]) -> dict[str, Any]:
-        await asyncio.sleep(0.2 if req["id"] == 1 else 0)
-        seen.append(time.perf_counter() - request_work.request_began())
-        return {"jsonrpc": "2.0", "id": req["id"], "result": {}}
+    async def dispatch(req: dict[str, Any]) -> dict[str, Any] | None:
+        await asyncio.sleep(0.2 if req.get("id") == slow_id else 0)
+        if req["method"] == "tools/call":
+            seen.append(time.perf_counter() - request_work.request_began())
+        return {"jsonrpc": "2.0", "id": req["id"], "result": {}} if "id" in req else None
 
-    batch = [{"jsonrpc": "2.0", "id": i, "method": "ping"} for i in (1, 2)]
     with request_work.http_owner({}):
         await asyncio.sleep(_DELAY_S)
         await mcp_mod._dispatch_batch(batch, dispatch)
-    first, second = seen
+    return seen
+
+
+async def test_a_later_tool_call_is_timed_from_the_end_of_the_one_before() -> None:
+    """The first call carries the wait before the batch; a later one does not carry the
+    calls before it."""
+    batch = [{"jsonrpc": "2.0", "id": i, "method": "tools/call"} for i in (1, 2)]
+    first, second = await _timed_calls(batch, slow_id=1)
     assert first >= 0.2 + _DELAY_S
     assert second < 0.2
 
 
-async def test_the_first_entry_that_runs_carries_the_time_before_the_batch() -> None:
-    """An entry refused for its framing runs nothing, so the one after it is the first."""
-    seen: list[float] = []
+_LIVE = {"name": "loom_op", "arguments": {"op": "knowledge.source.live", "arguments": {}}}
 
-    async def dispatch(req: dict[str, Any]) -> dict[str, Any]:
-        seen.append(time.perf_counter() - request_work.request_began())
-        return {"jsonrpc": "2.0", "id": req["id"], "result": {}}
 
-    live = {"name": "loom_op", "arguments": {"op": "knowledge.source.live", "arguments": {}}}
-    batch = [
-        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": live},
-        {"jsonrpc": "2.0", "id": 2, "method": "ping"},
-    ]
-    with request_work.http_owner({}):
-        await asyncio.sleep(_DELAY_S)
-        answers = await mcp_mod._dispatch_batch(batch, dispatch)
-    assert [a["id"] for a in answers] == [1, 2] and "error" in answers[0]
-    (ran,) = seen
-    assert ran >= _DELAY_S
+@pytest.mark.parametrize(
+    "first",
+    [
+        {"jsonrpc": "2.0", "method": "notifications/initialized"},
+        {"jsonrpc": "2.0", "id": 0, "method": "ping"},
+        {"jsonrpc": "2.0", "id": 0, "method": "tools/list"},
+        # Refused for its framing: it runs nothing.
+        {"jsonrpc": "2.0", "id": 0, "method": "tools/call", "params": _LIVE},
+    ],
+)
+async def test_an_entry_that_writes_no_row_leaves_the_time_before_the_batch_to_the_call(
+    first: dict[str, Any],
+) -> None:
+    (call,) = await _timed_calls([first, {"jsonrpc": "2.0", "id": 1, "method": "tools/call"}])
+    assert call >= _DELAY_S
 
 
 def test_a_request_made_inside_another_counts_from_its_own_start() -> None:

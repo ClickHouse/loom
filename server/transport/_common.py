@@ -196,9 +196,9 @@ async def emit_budget_violation(
     SLO alerts read the stream (`admin_repo.budget_violations`). The
     identity columns are typed on the event; the reading rides the payload.
 
-    `budget_ms` is the already-resolved effective budget. overage_ratio uses a
-    finite sentinel (1e9) when budget_ms=0: float('inf') serializes to the
-    non-standard JSON `Infinity`, which CH can't parse.
+    `budget_ms` is the budget the request is judged by (`budgets.judged_budget_ms`).
+    overage_ratio uses a finite sentinel (1e9) when budget_ms=0: float('inf') serializes to
+    the non-standard JSON `Infinity`, which CH can't parse.
 
     `consumer` rides the event's payload; None reads the
     request-scoped value the transport published.

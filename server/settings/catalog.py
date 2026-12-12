@@ -6936,10 +6936,12 @@ class TrackerSettings(BaseModel):
 # insert an op awaits adds up to `ch_batched_insert_wait_max_ms`; the budgets assume its
 # default. A budget is raised where one such wait is a large share of it ("+ ... wait" below
 # names those waits); budgets of 400 ms or more absorb it. A wait the op's usual call does
-# not make is priced as a shape in OP_SHAPE_BUDGETS_P99_MS. The gates' waits of that kind,
-# the restricted-access audit row and the history policy's reads, are measured instead: the
-# budget a request is judged by gains their time (`budgets.judged_budget_ms`), so they count
-# in its `latency_ms` but not against its op.
+# not make is priced as a shape in OP_SHAPE_BUDGETS_P99_MS. A gate's wait that depends on
+# the caller or the namespace rather than on the op is measured instead: the MCP rate tier's
+# retry sleep, the restricted-access audit row, the first-write namespace registration, the
+# history policy's reads and, for a call that sends an idempotency key, the claim and the
+# replay read. The budget a request is judged by gains their time
+# (`budgets.judged_budget_ms`), so they count in its `latency_ms` but not against its op.
 
 OP_BUDGETS_P99_MS: dict[str, int] = {
     # Own connection listing rechecks current identity and provider registration;

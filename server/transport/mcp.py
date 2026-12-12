@@ -436,6 +436,9 @@ def _accepted(response: Response) -> Response:
 
 
 _SEND_ALONE = "Send this request individually"
+# The methods whose ledger row is timed from the request's start (`request_began`): a tool
+# call, and the `loom` prompt's primer.
+_TIMED_METHODS = ("tools/call", "prompts/get")
 
 
 async def _dispatch_batch(
@@ -454,7 +457,6 @@ async def _dispatch_batch(
     from server.transport.mcp_ledger import one_refusal_row_each
 
     responses: list[dict[str, Any]] = []
-    dispatched = False
     with one_refusal_row_each():
         for i, req in enumerate(payload):
             private = private_op_name(req) if len(payload) > 1 and isinstance(req, dict) else None
@@ -465,16 +467,14 @@ async def _dispatch_batch(
                     req_id = _TRANSPORT_ERROR_ID if invalid_private_request_id(req) else req["id"]
                     responses.append(_err(req_id, INVALID_REQUEST, _SEND_ALONE))
                 continue
-            if dispatched:
-                # The first entry that runs carries the time before the batch; a later one
-                # is timed from when the batch reaches it.
-                request_work.restart_request_clock()
-            dispatched = True
             request_work.begin()
             method = str(req.get("method", "") or "") if isinstance(req, dict) else ""
             with request_tail.publication_group() as publication:
                 with otel.traced("mcp.batch.entry", rpc_method=method, batch_index=i):
                     resp = await dispatch(req)
+                if method in _TIMED_METHODS:
+                    # This entry's row holds the time so far; the next is timed from here.
+                    request_work.restart_request_clock()
                 marked = request_work.mirror_marked()
                 if marked:
                     if resp is not None and len(payload) > 1:

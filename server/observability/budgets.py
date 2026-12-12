@@ -266,7 +266,7 @@ def effective_budget_ms(op_name: str, declared_ms: int, *, consumer: str | None 
 
 def judged_budget_ms(op_name: str, declared_ms: int) -> int:
     """The budget a request's ledger row and `budget.violated` row judge it by: its
-    effective budget plus the gates' waits its op's usual call does not make
+    effective budget plus the gates' waits its op's budget does not price
     (`request_work.gate_wait_ms`), which count in its `latency_ms` but not against its op. A
     budget of 0 is left at 0, so an override that forces violations still does."""
     from server.core import request_work

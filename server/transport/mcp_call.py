@@ -121,13 +121,14 @@ log = logging.getLogger("server.transport.mcp")
 async def _ratelimit_retry_once(
     rl: CheckResult, op: Operation, auth: Any, target: gates.Target, *, traffic_class: str
 ) -> CheckResult | None:
-    """One bounded wait for the limiter's own `retry_after_s`, then one
-    re-check through the same gate as the first check (so the same buckets:
-    a `bench` call re-checks the bench bucket, never production's). Returns
-    the second answer, or the first unchanged when the hint exceeds
-    `mcp_ratelimit_retry_max_wait_s` (0 never waits) — a long wait is the
-    client's call, not a hidden stall inside a tool call. A limiter that
-    fails on the re-check admits the call, as it does on the first."""
+    """One bounded wait for the limiter's own `retry_after_s`, then one re-check through the
+    same gate as the first check (so the same buckets: a `bench` call re-checks the bench
+    bucket, never production's). Returns the second answer, or the first unchanged when the
+    hint exceeds `mcp_ratelimit_retry_max_wait_s` (0 never waits) — a long wait is the
+    client's call, not a hidden stall inside a tool call. A limiter that fails on the
+    re-check admits the call, as it does on the first. The sleep is a wait the op's budget
+    does not price (`request_work.gate_wait`): over HTTP the same refusal answers at
+    once."""
     from server.settings import settings as _settings
 
     wait = float(rl.retry_after_s or 0.0)
@@ -136,7 +137,8 @@ async def _ratelimit_retry_once(
     # Sleep in the held pools when they have room, the process's and the org's, so
     # sleeping calls fill neither request pool, and run the handler back in them.
     moved = tenant_slots.to_held()
-    await asyncio.sleep(wait)
+    with request_work.gate_wait():
+        await asyncio.sleep(wait)
     if moved:
         tenant_slots.to_request()
     return gates.rate_limit(op, auth, target, traffic_class)

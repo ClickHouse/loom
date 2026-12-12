@@ -90,9 +90,9 @@ class RequestWork:
     # The call was answered from a stored idempotent result: no handler ran, so the usage
     # meter does not bill it again (`server.observability.usage_meter`).
     replayed: bool = False
-    # Milliseconds the gates waited on what the op's usual call does not make: the
-    # restricted-access audit row and the history policy's reads. The budget the request is
-    # judged by gains them (`budgets.judged_budget_ms`).
+    # Milliseconds the gates waited on what the op's budget does not price (the comment
+    # above `OP_BUDGETS_P99_MS` lists them). The budget the request is judged by gains them
+    # (`budgets.judged_budget_ms`).
     gate_wait_ms: float = 0.0
     # Mutable with the bag: a child leg marks its parent request even when it admits
     # nothing. Diagnostic suppression must not hide this authorization state.
@@ -150,9 +150,9 @@ def http_owner(scope: MutableMapping[str, Any]) -> Iterator[None]:
 
 def request_began() -> float:
     """The `perf_counter()` a request's budget, its ledger row's `latency_ms` and its
-    `budget.violated` row count from: the outermost ASGI layer's stamp (`http_owner`),
-    or a later MCP batch entry's start (`restart_request_clock`); now outside an HTTP
-    request."""
+    `budget.violated` row count from: the outermost ASGI layer's stamp (`http_owner`), or,
+    in an MCP batch, where the last entry that wrote a timed row ended
+    (`restart_request_clock`); now outside an HTTP request."""
     began = _request_began.get()
     return time.perf_counter() if began is None else began
 
@@ -163,8 +163,8 @@ def ms_since(began: float) -> int:
 
 
 def restart_request_clock() -> None:
-    """Start the time of a later entry of an MCP batch now, so the entries before it do
-    not count against its budget. Outside an HTTP request there is nothing to restart."""
+    """Start the time of an MCP batch's next entries now, once an entry's row holds the time
+    so far. Outside an HTTP request there is nothing to restart."""
     if _request_began.get() is not None:
         _request_began.set(time.perf_counter())
 
@@ -202,16 +202,20 @@ def age_s() -> float:
     return time.perf_counter() - bag.began if bag is not None else 0.0
 
 
-def note_gate_wait(began: float) -> None:
-    """Count the time since `began` as a gate's wait the op's usual call does not make
-    (`gate_wait_ms`)."""
-    bag = _current.get()
-    if bag is not None:
-        bag.gate_wait_ms += (time.perf_counter() - began) * 1000.0
+@contextmanager
+def gate_wait() -> Iterator[None]:
+    """Count the time inside as a gate's wait the op's budget does not price
+    (`gate_wait_ms`), also when the awaited call raises."""
+    bag, began = _current.get(), time.perf_counter()
+    try:
+        yield
+    finally:
+        if bag is not None:
+            bag.gate_wait_ms += (time.perf_counter() - began) * 1000.0
 
 
 def gate_wait_ms() -> int:
-    """The gates' waits this request made that its op's usual call does not; 0 outside a
+    """The gates' waits this request made that its op's budget does not price; 0 outside a
     request."""
     bag = _current.get()
     return int(bag.gate_wait_ms) if bag is not None else 0

@@ -298,12 +298,14 @@ Each request row also carries its service-level columns:
 
 A request's `latency_ms`, which its budget and its `budget.violated` row are judged on, runs
 from the outermost ASGI layer, where the server first holds the request, to the handler's
-return: middleware, the body read, the gates and the handler all count. The gates' waits
-that the op's usual call does not make, the restricted-access audit row and the history
-policy's reads, are added to its `budget_ms` as well, so they do not count against the op.
-In an MCP batch the first entry that runs carries the time before the batch, and a later
-entry's time starts when the batch reaches it. A refusal before the handler is recorded at
-0 ms. The wait before the outermost layer, while the event loop is busy, is
+return: middleware, the body read, the gates and the handler all count. A gate's wait that
+depends on the caller or the namespace rather than on the op is added to its `budget_ms` as
+well, so it does not count against the op: the MCP rate tier's retry sleep, the
+restricted-access audit row, the first-write namespace registration, the history policy's
+reads and, for a call that sends an idempotency key, the claim and the replay read. In an
+MCP batch the first `tools/call` or `prompts/get` entry carries the time before the batch,
+and each later one is timed from the end of the one before it. A refusal before the handler
+is recorded at 0 ms. The wait before the outermost layer, while the event loop is busy, is
 `loom.event_loop.lag_ms`.
 
 A call that names no org or namespace is recorded under the ones the gate admitted it

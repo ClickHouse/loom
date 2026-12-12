@@ -60,7 +60,6 @@ detail, an `isError` tool result); the decisions in between are made here, once:
 from __future__ import annotations
 
 import logging
-import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -510,30 +509,28 @@ async def admitted(op: Operation, auth: AuthInfo | None, target: Target, *, tran
     `namespace.restricted_access` audit row when the target is restricted, then the
     first-write registration of the namespace the request names (best-effort, so an
     unauthorized or rate-limited write registers nothing; it reads `register_namespace`,
-    which is set even for an op that skips the namespace check). Nothing with auth off. The
-    audit row's wait is one the op's usual call does not make (`note_gate_wait`)."""
+    which is set even for an op that skips the namespace check). Nothing with auth off. Both
+    are waits the op's budget does not price (`request_work.gate_wait`)."""
     if auth is None:
         return
     from server.identity.app.namespace_autoregister import maybe_autoregister
     from server.identity.app.restricted_access import note_restricted_access
 
-    began = time.perf_counter()
-    await note_restricted_access(
-        auth, op=op.name, org=target.org, namespace=target.namespace, transport=transport
-    )
-    request_work.note_gate_wait(began)
-    await maybe_autoregister(op, org=target.org, namespace=target.register_namespace, auth=auth)
+    with request_work.gate_wait():
+        await note_restricted_access(
+            auth, op=op.name, org=target.org, namespace=target.namespace, transport=transport
+        )
+        await maybe_autoregister(op, org=target.org, namespace=target.register_namespace, auth=auth)
 
 
 async def policy(
     op: Operation, target: Target, input_obj: Any, raw_args: dict[str, Any], *, request_id: str
 ) -> None:
-    """The history policy gate, after authorization and before the handler,
-    on the identity the handler reads: the authorized org, the namespace the
-    request names, and the validated input's agent / user / session. Raises
-    PolicyForbiddenError when an enforcing rule denies; a no-op with
-    `LOOM_POLICY_MODE=off` or no rule. Its reads are a wait the op's usual call does not
-    make (`note_gate_wait`)."""
+    """The history policy gate, after authorization and before the handler, on the identity
+    the handler reads: the authorized org, the namespace the request names, and the
+    validated input's agent / user / session. Raises PolicyForbiddenError when an enforcing
+    rule denies; a no-op with `LOOM_POLICY_MODE=off` or no rule. Its reads are a wait the
+    op's budget does not price (`request_work.gate_wait`)."""
     from server.identity.app.policy_gate import gate
 
     identity = {
@@ -541,9 +538,8 @@ async def policy(
         "namespace": target.register_namespace or "-",
         **{k: str(getattr(input_obj, k, None) or "-") for k in ("agent", "user_id", "session_id")},
     }
-    began = time.perf_counter()
-    await gate(op, identity, raw_args, request_id=request_id)
-    request_work.note_gate_wait(began)
+    with request_work.gate_wait():
+        await gate(op, identity, raw_args, request_id=request_id)
 
 
 def read_scope(op: Operation, auth: AuthInfo | None, input_obj: Any) -> Any:
@@ -799,7 +795,9 @@ async def idempotency_check(
     call to the target's org) and the op, the validated input's hash — `unset` names
     fields the transport filled for the caller — and what the replay cache holds for them.
     Under the ClickHouse authority the cache fails open (a failed read is a miss); under
-    Postgres, `loom.idempotency` fails closed (503)."""
+    Postgres, `loom.idempotency` fails closed (503). The claim and the read are a wait the
+    op's budget does not price (`request_work.gate_wait`): whether a call sends a key is the
+    client's choice."""
     from server.core import idempotency, pg
 
     idempotency.unbind()
@@ -813,10 +811,11 @@ async def idempotency_check(
         operation=op.name,
     )
     body_hash = idempotency.request_hash(input_obj, unset=unset)
-    if pg.enabled():
-        cached = await idempotency.check_owned(scope, op.name, body_hash)
-    else:
-        cached = await idempotency.check(scope.key, body_hash)
+    with request_work.gate_wait():
+        if pg.enabled():
+            cached = await idempotency.check_owned(scope, op.name, body_hash)
+        else:
+            cached = await idempotency.check(scope.key, body_hash)
     return Replay(
         scope=scope,
         body_hash=body_hash,
