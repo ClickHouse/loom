@@ -185,7 +185,7 @@ async def test_failing_polls_fail_the_step_after_their_bound(_mutation_clock, po
     began = _mutation_clock.monotonic()
     with pytest.raises(erasure_mutations.MutationFailed, match="MEMORY_LIMIT_EXCEEDED"):
         await _wait(ch)
-    assert _mutation_clock.monotonic() - began == erasure_mutations._MUTATION_MEMORY_WAIT_S
+    assert _mutation_clock.monotonic() - began == erasure_mutations._MUTATION_FAIL_WAIT_S
 
 
 async def test_a_poll_without_a_failure_restarts_the_count_and_the_bound(_mutation_clock) -> None:

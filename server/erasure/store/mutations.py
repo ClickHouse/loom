@@ -53,13 +53,11 @@ _MUTATION_POLL_SLOW_AFTER_S = 30.0
 # arbiter, as it is for every other step.
 _MUTATION_FIRST_SEEN_GRACE_S = 15.0
 _MUTATION_FAIL_POLLS = 3
-# A part that ran out of memory is one ClickHouse retries once the server has room, so a
-# poll that reports it does not count toward `_MUTATION_FAIL_POLLS`. Polls that report
-# any failure this long in a row fail the step. That is under the 60 s floor of a
-# worker's pass deadline, so `erasure_recovery` counts the attempt and resumes the next
+# Polls that report any failure this long in a row fail the step, under the 60 s floor of
+# a worker's pass deadline, so `erasure_recovery` counts the attempt and resumes the next
 # saga in the same pass.
 # not a setting: past the recovery pass deadline, one such mutation stalls every resume
-_MUTATION_MEMORY_WAIT_S = 45.0
+_MUTATION_FAIL_WAIT_S = 45.0
 
 
 class MutationFailed(RuntimeError):
@@ -413,13 +411,15 @@ async def wait_for_mutation(
                         table,
                         reason,
                     )
+                # A part that ran out of memory is one ClickHouse retries once the server
+                # has room, so its poll does not count toward `_MUTATION_FAIL_POLLS`.
                 if error_code(reason) != MEMORY_LIMIT_EXCEEDED_CODE:
                     failing += 1
                 if failing >= _MUTATION_FAIL_POLLS:
                     raise MutationFailed(
                         f"mutation {row.get('mutation_id')} on {table} keeps failing: {reason}"
                     )
-                if elapsed - failing_since >= _MUTATION_MEMORY_WAIT_S:
+                if elapsed - failing_since >= _MUTATION_FAIL_WAIT_S:
                     raise MutationFailed(
                         f"mutation {row.get('mutation_id')} on {table} has failed for "
                         f"{elapsed - failing_since:.0f}s: {reason}"
