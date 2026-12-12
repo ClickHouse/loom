@@ -37,6 +37,7 @@ from server.erasure.app.backends import ErasureBackendError, ExternalEraseBacken
 from server.erasure.app.saga_steps import (
     NAMESPACE_STEPS,
     PG_ONLY_STEPS,
+    SESSION_STEPS,
     USER_STEPS,
     ErasureStepError,
     _step_verify_residue,
@@ -47,9 +48,11 @@ from server.erasure.app.saga_steps import (
 from server.erasure.domain.receipts import audit_subject, receipt_version
 from server.erasure.domain.scopes import (
     applied_purge,
+    census_scope_type,
     parse_external_flag,
     parse_namespace_list,
     parse_purge_flag,
+    parse_session_scope,
     shown_scope,
 )
 from server.erasure.store import census as erasure_census
@@ -145,7 +148,9 @@ def _left_to_another_run(
 
 def audit_namespace(scope_type: str, scope_value: str) -> str:
     """The namespace an erasure's audit rows carry: the scope's own for a
-    single-namespace scope, `-` for one that spans namespaces or is a mirror."""
+    single-namespace or session scope, `-` for one that spans namespaces or is a mirror."""
+    if scope_type == "session":
+        return parse_session_scope(scope_value).namespace
     return shown_scope(scope_type, scope_value) if scope_type == "namespace" else "-"
 
 
@@ -360,7 +365,7 @@ async def _reopen_checkpointed_steps(
     erasure_id: str,
     previously_completed: set[str],
     residue: Mapping[str, Any] | str | None,
-    census_scope_type: str,
+    census_scope: str,
 ) -> set[str]:
     """The checkpointed steps a run of the saga skips. The census always runs again: a
     run that stopped between it and the terminal row left no census on the ledger, so a
@@ -369,7 +374,7 @@ async def _reopen_checkpointed_steps(
     dropped (`pg_ledger.unmark_steps`); `memory.refusals.delivered` runs again whenever
     `pg_memory.delete` does."""
     completed = set(previously_completed) - {"verify.residue"}
-    reopened = erasure_census.steps_to_reopen(residue, census_scope_type) & completed
+    reopened = erasure_census.steps_to_reopen(residue, census_scope) & completed
     if reopened:
         log.warning(
             "erasure %s: re-opening %s — the last census found rows in tables these "
@@ -437,9 +442,9 @@ async def run_saga(
     steps: list[_ErasureStepResult] = []
     # What the census tail counts if a step fails before `verify.residue`:
     # the saga's scope, and whether it purges.
-    census_scope_type = "user_id" if input.scope_type == "user_id" else "namespace"
+    census_scope = census_scope_type(input.scope_type)
     completed = await _reopen_checkpointed_steps(
-        input.org, erasure_id, previously_completed, residue, census_scope_type
+        input.org, erasure_id, previously_completed, residue, census_scope
     )
     # Filled by the verify step; read back for the terminal row.
     verify: dict[str, Any] = {}
@@ -486,6 +491,16 @@ async def run_saga(
                             input.scope_value, default=bool(input.external)
                         ),
                     )
+            elif input.scope_type == "session":
+                # One session's raw turns always leave the parts (`applied_purge`).
+                with erasure_mutations.purge_scope(census_purge):
+                    steps = await _saga_session(
+                        input.org,
+                        input.scope_value,
+                        completed=completed,
+                        row=row,
+                        verify=verify,
+                    )
             else:  # pragma: no cover — Pydantic enforces ScopeType
                 raise ValueError(f"unsupported scope_type: {input.scope_type}")
         except Exception as e:
@@ -521,7 +536,7 @@ async def run_saga(
             if not isinstance(getattr(e, "cause", e), MirrorMarkUnavailable):
                 await _census_tail(
                     input.org,
-                    census_scope_type,
+                    census_scope,
                     census_scope_value,
                     verify,
                     purge=census_purge,
@@ -689,7 +704,7 @@ async def _census_tail(
         spellings = await census_spellings(org, scope_type, scope_value)
         with erasure_mutations.purge_scope(purge):
             async with erased_scope(org, scope_type, scope_value) as scope:
-                if scope_type != "user_id":
+                if scope_type == "namespace":
                     await _mark_mirrored(row, scope, completed)
                 per_table, unread = await erasure_census.evidence_census(
                     org, scope_type, scope, spellings=spellings
@@ -736,9 +751,12 @@ def _verify_columns(verify: dict[str, Any]) -> VerifyColumns:
 
 
 def _erased_namespaces(scope_type: str, scope_value: str | Sequence[str]) -> list[str] | None:
-    """The namespaces an erasure webhook names; None for a user's erasure (every one)."""
+    """The namespaces an erasure webhook names; None for a user's erasure (every one), none
+    for a session's, which erased no memory row."""
     if scope_type == "user_id":
         return None
+    if scope_type == "session":
+        return []
     return [scope_value] if isinstance(scope_value, str) else list(scope_value)
 
 
@@ -901,4 +919,28 @@ async def _saga_namespace(
         _marked,
         lambda o, ns: _step_verify_residue(o, "namespace", ns, verify),
     )
+    return results
+
+
+async def _saga_session(
+    org: str,
+    scope_value: str,
+    *,
+    completed: set[str],
+    row: RequestRow,
+    verify: dict[str, Any],
+) -> list[_ErasureStepResult]:
+    """One session's raw turns: its steps, then the census. No external backend holds a
+    session's turns, and none is an authority's own step (`SESSION_STEPS`)."""
+    session = parse_session_scope(scope_value)
+    results: list[_ErasureStepResult] = []
+
+    async def _step(name: str, fn: Callable[..., Awaitable[int]], *args: Any) -> None:
+        results.append(
+            await _do_step(step_name=name, step_fn=lambda: fn(*args), completed=completed, row=row)
+        )
+
+    for name, fn in SESSION_STEPS:
+        await _step(name, fn, org, session.namespace, session.session_id)
+    await _step("verify.residue", _step_verify_residue, org, "session", scope_value, verify)
     return results

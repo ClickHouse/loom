@@ -24,6 +24,7 @@ from server.cli.instance_bundle import BundleWriter, TransferRefused
 from server.core.ch import sequential_reads
 from server.core.grant_sql import LIVE_GRANT
 from server.core.shielded import in_thread
+from server.erasure.domain.ledger_sql import LIVE_SESSION_ROWS
 from server.identity.domain.instance_map import org_refusal, quoted
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.memory.domain.temporal_sql import TYPE_HOLDER_SQL
@@ -101,12 +102,13 @@ async def _deployment_id(ch: Any) -> str:
 
 
 async def _erasures(ch: Any, orgs: Sequence[str]) -> list[dict[str, Any]]:
-    """Every erasure of `orgs`, completed ones too (they expire after 90 days)."""
+    """Every erasure of `orgs`, completed ones too (they expire after 90 days), a session
+    saga's for 6 days (`LIVE_SESSION_ROWS`: an older checkpoint its TTL left is not one)."""
     rows: list[dict[str, Any]] = await ch.query_all(
-        """
+        f"""
         SELECT toString(id) AS id, org, scope_type, toString(status) AS state
         FROM loom.erasure_requests FINAL
-        WHERE org IN {orgs:Array(String)}
+        WHERE org IN {{orgs:Array(String)}} AND {LIVE_SESSION_ROWS}
         """,
         params={"orgs": list(orgs)},
     )

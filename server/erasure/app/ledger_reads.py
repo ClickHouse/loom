@@ -2,9 +2,10 @@
 rows live in, which the in-use check of a new name reads; the erasures still open in an
 org, which the knowledge plane's move of originals to the bucket is fenced by; those
 that may reach one namespace's rows, which a document restore checks; the namespace
-erasures that will still run, which a document source's add waits for; and the
+erasures that will still run, which a document source's add waits for; the
 unfinished namespace erasures that source worker setup writes (an approval, an account
-enrollment) are fenced by."""
+enrollment) are fenced by; and the session sagas that will still run, which a session
+delete reuses and caps by."""
 
 from __future__ import annotations
 
@@ -38,6 +39,14 @@ async def open_namespace_erasures(org: str, *, ch: Any = None) -> list[dict[str,
     """The org's namespace erasures that will still run (`ledger.open_namespace_erasures`):
     a source add waits for them."""
     return await ledger.open_namespace_erasures(org, ch=ch)
+
+
+async def open_session_sagas(
+    org: str, namespace: str, session_id: str, *, requester: str
+) -> list[dict[str, Any]]:
+    """The session sagas that will still run of this session or of `requester`
+    (`ledger.open_session_sagas`)."""
+    return await ledger.open_session_sagas(org, namespace, session_id, requester=requester)
 
 
 async def namespace_erasure_open_on(conn: Any, org: str, namespace: str) -> bool:

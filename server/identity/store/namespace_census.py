@@ -12,6 +12,7 @@ from server.core.cell_ch import LOG_TABLES, databases
 from server.core.ch_errors import UNKNOWN_TABLE_CODE, error_code
 from server.core.grant_sql import LIVE_GRANT
 from server.core.repo_base import _CHClient, _default_client
+from server.erasure.domain.ledger_sql import LIVE_SESSION_ROWS
 from server.identity.domain.census import BenchGcCandidate, UnregisteredNamespace
 
 # Every (org, namespace) holding a live memory row and no loom.namespaces row of any
@@ -71,11 +72,15 @@ async def unregistered_live(
 
 
 _AT = "org = {org:String} AND namespace = {ns:String}"
+# Reads only the columns of erasure_requests' by_scope projection, so the inner read of
+# STATE_TABLES stays on it. Never add `requested_at` (SESSION_ROW_LIVE) here: the read would
+# fall back to the table, sorted by id, and read every org's ledger rows.
 _ERASURE_SCOPE = (
     "((scope_type = 'namespace' AND scope_value = {ns:String})"
     " OR (scope_type = 'namespace_list' AND has(if(JSONType(scope_value) = 'Array',"
     " JSONExtract(scope_value, 'Array(String)'),"
-    " JSONExtract(scope_value, 'namespaces', 'Array(String)')), {ns:String})))"
+    " JSONExtract(scope_value, 'namespaces', 'Array(String)')), {ns:String}))"
+    " OR (scope_type = 'session' AND JSONExtractString(scope_value, 'namespace') = {ns:String}))"
 )
 # Tables outside the erasure census whose live rows a later owner of the name would
 # inherit (a grant, an outside target, a source, a mirror, a tree node, an identity
@@ -106,11 +111,14 @@ STATE_TABLES: dict[str, str] = {
     # A SQL user granted the name would read a new owner's rows through the SQL surface.
     "loom.sql_access": "FINAL WHERE user_name IN (SELECT user_name FROM loom.sql_access"
     f" WHERE {_AT}) AND {_AT} AND granted",
-    # An open erasure of the name, alone or in a list (an array or {"namespaces": [...]}),
-    # would sweep a new owner's rows as its own.
+    # An open erasure of the name, alone, in a list (an array or {"namespaces": [...]}) or
+    # as a session's namespace, would sweep a new owner's rows as its own. The inner read
+    # takes only by_scope's columns, so it stays on that projection; the 6-day bound on
+    # session rows reads requested_at, so it goes on the outer key read.
     "loom.erasure_requests": "FINAL WHERE id IN (SELECT id FROM loom.erasure_requests"
     f" WHERE org = {{org:String}} AND {_ERASURE_SCOPE})"
-    f" AND org = {{org:String}} AND status != 'completed' AND {_ERASURE_SCOPE}",
+    f" AND org = {{org:String}} AND status != 'completed' AND {_ERASURE_SCOPE}"
+    f" AND {LIVE_SESSION_ROWS}",
 }
 
 # The census tables a request writes a row about itself in, under the name it names,

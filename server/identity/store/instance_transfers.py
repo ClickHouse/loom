@@ -16,6 +16,7 @@ from server.core.ch_params import chunks
 from server.core.ch_writes import encodable_row
 from server.core.datetimes import naive_utc_now
 from server.core.repo_base import _CHClient, _default_client
+from server.erasure.domain.ledger_sql import LIVE_SESSION_ROWS
 from server.identity.domain.instance_map import DELETED_VERSION
 
 LEDGER = "loom.instance_transfers"
@@ -254,6 +255,15 @@ async def drop_older_versions(
     )
 
 
+def _erasure_label(row: dict[str, Any]) -> str:
+    """How a refusal names an erasure: its id, or a session delete by its namespace and
+    time, which says more to the operator than the id of a saga a writer started."""
+    if row["scope_type"] != "session":
+        return str(row["id"])
+    at = row["requested_at"]
+    return f"a session delete in {row['session_namespace']} at {at:%Y-%m-%d %H:%M} UTC"
+
+
 async def erased_since(
     orgs: Sequence[str],
     since: datetime,
@@ -261,22 +271,24 @@ async def erased_since(
     unfinished: bool = False,
     ch: _CHClient | None = None,
 ) -> list[str]:
-    """Ids of erasures of `orgs` requested at or after `since`, whatever their status: a
+    """The erasures of `orgs` requested at or after `since`, whatever their status: a
     bundle stored since may hold what they delete. With `unfinished`, also every one that
-    has not completed, however old: its saga may yet reach a transfer named by the orgs.
-    Sequential: a request acknowledged on another replica counts. The orgs go in parts
-    that each fit a form field."""
+    has not completed, however old (a session saga's for 6 days: an older checkpoint its
+    TTL left is not one): its saga may yet reach a transfer named by the orgs. The first
+    10 by id, each as `_erasure_label` names it. Sequential: a request acknowledged on
+    another replica counts. The orgs go in parts that each fit a form field."""
     ch = ch or _default_client()
     cut = (since - _CLOCK_MARGIN).replace(microsecond=0)
-    open_ = " OR status != 'completed'" if unfinished else ""
-    found: set[str] = set()
+    open_ = f" OR (status != 'completed' AND {LIVE_SESSION_ROWS})" if unfinished else ""
+    found: dict[str, str] = {}
     with own_write_reads():
         for part in chunks(sorted(set(orgs))):
             rows = await ch.query_all(
-                "SELECT toString(id) AS id FROM loom.erasure_requests FINAL "
-                "WHERE org IN {orgs:Array(String)} "
+                "SELECT toString(id) AS id, scope_type, requested_at, "
+                "JSONExtractString(scope_value, 'namespace') AS session_namespace "
+                "FROM loom.erasure_requests FINAL WHERE org IN {orgs:Array(String)} "
                 f"AND (requested_at >= {{since:DateTime}}{open_}) ORDER BY id LIMIT 10",
                 params={"orgs": part, "since": cut},
             )
-            found |= {str(r["id"]) for r in rows}
-    return sorted(found)[:10]
+            found |= {str(r["id"]): _erasure_label(r) for r in rows}
+    return [found[i] for i in sorted(found)[:10]]
