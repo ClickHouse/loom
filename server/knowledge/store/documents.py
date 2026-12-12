@@ -26,6 +26,7 @@ from server.core.rmt_carry import register
 from server.core.tag_sql import TagFilter, tag_where
 from server.knowledge.domain import list_order
 from server.knowledge.domain.date_range import DateRange
+from server.knowledge.domain.document_gate import DocumentAdmission
 from server.knowledge.domain.list_order import Position
 from server.knowledge.domain.live_chunks import live_chunk_sql
 from server.observability.store.event_reads import MASKED_EVENTS
@@ -1053,6 +1054,7 @@ def build_document_row(existing: DocumentRow | None = None, /, **fields: Any) ->
 async def insert_one(
     row: DocumentInsertRow,
     *,
+    admission: DocumentAdmission,
     over: int,
     sources_added: int,
     retire_older: bool = False,
@@ -1061,10 +1063,11 @@ async def insert_one(
     ch: _CHClient | None = None,
 ) -> None:
     """Insert one document row, written over the source's version `over` (0: none),
-    the one its writer read. `sources_added`: 1 when the row is live over no live version,
-    -1 when it deletes a live one (`insert_many`). `built_from`: the `doc_id` of the live
-    document the row carries columns from (its original, its author), refused once an
-    erasure removed it.
+    the one its writer read. `admission`: the read of the required regression suites
+    that names the row's text (`insert_many`). `sources_added`: 1 when the row is live
+    over no live version, -1 when it deletes a live one (`insert_many`). `built_from`:
+    the `doc_id` of the live document the row carries columns from (its original, its
+    author), refused once an erasure removed it.
     `chunked`: the write inserted the source's chunks at the row's version, which its
     head serves from now on under the Postgres authority (`pg_serving`).
 
@@ -1077,6 +1080,7 @@ async def insert_one(
     """
     await insert_many(
         [row],
+        admission=admission,
         over={row["source_uri"]: over},
         sources_added=sources_added,
         retire_older={row["source_uri"]} if retire_older else frozenset(),
@@ -1089,6 +1093,7 @@ async def insert_one(
 async def insert_many(
     rows: list[DocumentInsertRow],
     *,
+    admission: DocumentAdmission,
     over: Mapping[str, int],
     sources_added: int,
     retire_older: Set[str] = frozenset(),
@@ -1105,6 +1110,13 @@ async def insert_many(
     here (the row or the retirement) is finished by the delivery worker. `built_from` and
     `chunked`: as `insert_one`'s, for every row.
 
+    `admission`: what the required regression suites said of the texts the writer
+    stores (`server.knowledge.app.document_gate`). A live row it does not name is
+    refused (503) before anything is written, under either authority; a tombstone and
+    a retired row store no text and need no name. The argument has no default, so no
+    writer reaches the store unchecked. Rows a Postgres commit admitted are published
+    by the delivery worker without a second admission.
+
     `sources_added`: the live sources the rows add as their writer read the sources: each
     row written live over no live version counts 1, each deleting a live one -1. Under
     the ClickHouse authority a positive count is refused past the org's documents limit
@@ -1114,6 +1126,8 @@ async def insert_many(
 
     if not rows:
         return 0
+    if any(r["superseded_at"] is None and not admission.admits(r) for r in rows):
+        raise BackendUnavailableError("the document was not checked against the regression suites")
     if not pg.enabled():
         org = str(rows[0]["org"])
         org_quota.take(org, org_quota.DOCUMENTS, sources_added)

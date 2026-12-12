@@ -324,6 +324,7 @@ OpName = Literal[
     "memory.import_curated",
     "memory.import_evidence",
     "memory.inspect",
+    "memory.instructions_sync",
     "memory.keys",
     "memory.lineage",
     "memory.link",
@@ -801,6 +802,7 @@ OP_NAMES: tuple[str, ...] = (
     "memory.import_curated",
     "memory.import_evidence",
     "memory.inspect",
+    "memory.instructions_sync",
     "memory.keys",
     "memory.lineage",
     "memory.link",
@@ -4376,6 +4378,18 @@ OPS: dict[str, OpSpec] = {
         False,
         True,
     ),
+    "memory.instructions_sync": OpSpec(
+        "memory.instructions_sync",
+        "MemoryInstructionsSyncInput",
+        "MemoryInstructionsSyncBody",
+        "MemoryInstructionsSyncOutput",
+        True,
+        "viewer",
+        "experimental",
+        500,
+        True,
+        False,
+    ),
     "memory.keys": OpSpec(
         "memory.keys",
         "MemoryKeysInput",
@@ -7518,6 +7532,7 @@ class UseGuidance(TypedDict, total=False):
                 "code_unchanged",
                 "freshness_unknown",
                 "dispute_unknown",
+                "stage_undecided",
             ]
         ]
     ]
@@ -11114,6 +11129,7 @@ class ConversationSetLoggingBody(TypedDict, total=False):
 class ConversationSetLoggingOutput(TypedDict, total=False):
     namespace: Required[str]
     enabled: Required[bool]
+    set_at: NotRequired[int]
 
 
 class ConversationThreadsInput(TypedDict, total=False):
@@ -13273,6 +13289,7 @@ class KnowledgeBulkAddBody(TypedDict, total=False):
 class KnowledgeBulkAddOutput(TypedDict, total=False):
     written: Required[list["KnowledgeBulkEntryResult"]]
     unchanged: NotRequired[list[str]]
+    skipped_checks_required: NotRequired[list["DocumentChecksHeld"]]
     embedding_model: Required[str]
     embedding_dim: Required[int]
 
@@ -13281,6 +13298,19 @@ class KnowledgeBulkEntryResult(TypedDict, total=False):
     source_uri: Required[str]
     doc_id: Required[str]
     chunks_created: Required[int]
+
+
+class DocumentChecksHeld(TypedDict, total=False):
+    "A document text a required regression suite holds."
+
+    source_uri: Required[str]
+    suite: Required[str]
+    revision: Required[int]
+    state: NotRequired[str]
+    passed: NotRequired[Optional[int]]
+    failed: NotRequired[Optional[int]]
+    unavailable: NotRequired[Optional[int]]
+    content_sha256: NotRequired[str]
 
 
 class KnowledgeBulkDeleteInput(TypedDict, total=False):
@@ -15801,6 +15831,8 @@ class KnowledgeSourceSync(TypedDict, total=False):
     unconverted_reasons: NotRequired[dict[str, int]]
     skipped: NotRequired[int]
     error: NotRequired[str]
+    checks_held: NotRequired[list["DocumentChecksHeld"]]
+    checks_held_total: NotRequired[int]
     cut_reason: NotRequired[str]
     pending_extract: NotRequired[int]
     last_extracted_at: NotRequired[str]
@@ -18035,6 +18067,8 @@ class MemorySearchHit(TypedDict, total=False):
     session_id: NotRequired[str]
     speaker: NotRequired[str]
     about_other: NotRequired[bool]
+    said_by: NotRequired[Literal["", "user", "assistant", "mixed"]]
+    stage: NotRequired[Literal["", "decided", "undecided"]]
     derived_from: NotRequired[list[str]]
     score_components: NotRequired[dict[str, float]]
     resolved_from: NotRequired[Optional[str]]
@@ -18233,6 +18267,8 @@ class BriefEvidence(TypedDict, total=False):
     when: NotRequired[str]
     session_id: NotRequired[str]
     excerpt: NotRequired[str]
+    said_by: NotRequired[Literal["", "user", "assistant", "mixed"]]
+    stage: NotRequired[Literal["", "decided", "undecided"]]
 
 
 class MemoryBulkGetInput(TypedDict, total=False):
@@ -18324,6 +18360,7 @@ class MemoryGetOutput(TypedDict, total=False):
     session_id: NotRequired[str]
     status: NotRequired[Optional[str]]
     code: NotRequired[list["CodeLink"]]
+    instruction_refs: NotRequired[list["InstructionRef"]]
     superseded_by: NotRequired[str]
     duplicate_of: NotRequired[str]
     conflict_verdict: NotRequired[str]
@@ -18340,12 +18377,25 @@ class MemoryGetOutput(TypedDict, total=False):
     verified_by: NotRequired[str]
     verified_at: NotRequired[Optional[str]]
     verification: NotRequired[str]
+    said_by: NotRequired[Literal["", "user", "assistant", "mixed"]]
+    stage: NotRequired[Literal["", "decided", "undecided"]]
+    kept_tags: NotRequired[list[str]]
     lock_mode: NotRequired[str]
     lock_reason: NotRequired[str]
     lock_until: NotRequired[Optional[str]]
     locked_by: NotRequired[str]
     recall_by_agent: NotRequired[list["RecallByAgent"]]
     sensitivity: NotRequired[str]
+
+
+class InstructionRef(TypedDict, total=False):
+    repo: Required[str]
+    repo_name: NotRequired[str]
+    path: NotRequired[str]
+    commit: NotRequired[str]
+    state: Required[Literal["present", "kept", "declined"]]
+    current: Required[bool]
+    rewrite_declined: NotRequired[bool]
 
 
 class RecallByAgent(TypedDict, total=False):
@@ -19704,6 +19754,7 @@ class MemoryGetByIdOutput(TypedDict, total=False):
     locked_by: NotRequired[str]
     on_expire: NotRequired[str]
     expire_reason: NotRequired[str]
+    instruction_refs: NotRequired[list["InstructionRef"]]
 
 
 class MemoryHealthInput(TypedDict, total=False):
@@ -20126,6 +20177,58 @@ class InspectSettings(TypedDict, total=False):
     extraction_instructions_refs: NotRequired[list[str]]
 
 
+class MemoryInstructionsSyncInput(TypedDict, total=False):
+    "Record which memories a repository's instruction files carry at one default-branch"
+
+    org: Required[str]
+    repo: Required[str]
+    repo_name: NotRequired[str]
+    commit: NotRequired[str]
+    committed_at: NotRequired[int]
+    markers: NotRequired[list["InstructionMarker"]]
+    declined: NotRequired[list["InstructionMarker"]]
+    kept: NotRequired[list["InstructionMarker"]]
+    undeclined: NotRequired[list[str]]
+    namespaces: NotRequired[list[str]]
+    optional_namespaces: NotRequired[list[str]]
+    include_taken_up: NotRequired[bool]
+
+
+class InstructionMarker(TypedDict, total=False):
+    marker: Required[str]
+    path: NotRequired[str]
+    loaded_by: NotRequired[list[Literal["claude-code", "codex"]]]
+
+
+class MemoryInstructionsSyncBody(TypedDict, total=False):
+    "Record which memories a repository's instruction files carry at one default-branch"
+
+    org: NotRequired[str]
+    repo: Required[str]
+    repo_name: NotRequired[str]
+    commit: NotRequired[str]
+    committed_at: NotRequired[int]
+    markers: NotRequired[list["InstructionMarker"]]
+    declined: NotRequired[list["InstructionMarker"]]
+    kept: NotRequired[list["InstructionMarker"]]
+    undeclined: NotRequired[list[str]]
+    namespaces: NotRequired[list[str]]
+    optional_namespaces: NotRequired[list[str]]
+    include_taken_up: NotRequired[bool]
+
+
+class MemoryInstructionsSyncOutput(TypedDict, total=False):
+    applied: NotRequired[bool]
+    present: NotRequired[int]
+    declined: NotRequired[int]
+    kept: NotRequired[int]
+    undeclined: NotRequired[int]
+    unmatched: NotRequired[int]
+    reason: NotRequired[Literal["", "no_namespace", "not_writable", "too_many_namespaces"]]
+    refused_namespace: NotRequired[str]
+    unwritable_namespaces: NotRequired[list[str]]
+
+
 class MemoryKeysInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
@@ -20298,6 +20401,7 @@ class MemoryListInput(TypedDict, total=False):
     contains: NotRequired[Optional[str]]
     pinned_only: NotRequired[bool]
     conflicted_only: NotRequired[bool]
+    undecided_only: NotRequired[bool]
     fields: NotRequired[list[str]]
     known_version: NotRequired[Union[int, str, None]]
 
@@ -20333,6 +20437,7 @@ class MemoryListBody(TypedDict, total=False):
     contains: NotRequired[Optional[str]]
     pinned_only: NotRequired[bool]
     conflicted_only: NotRequired[bool]
+    undecided_only: NotRequired[bool]
     fields: NotRequired[list[str]]
     known_version: NotRequired[Union[int, str, None]]
 
@@ -20389,6 +20494,8 @@ class MemoryListEntry(TypedDict, total=False):
     pinned: NotRequired[bool]
     verified_by: NotRequired[str]
     verification: NotRequired[str]
+    said_by: NotRequired[Literal["", "user", "assistant", "mixed"]]
+    stage: NotRequired[Literal["", "decided", "undecided"]]
     evidence_count: NotRequired[int]
     recall_count: NotRequired[int]
     last_recalled_at: NotRequired[Optional[str]]
@@ -22885,6 +22992,10 @@ class NamespaceGetOutput(TypedDict, total=False):
     tags: NotRequired[Optional[list[str]]]
     active: NotRequired[Optional[bool]]
     conversation_logging_enabled: NotRequired[Optional[bool]]
+    conversation_logging_set_at: NotRequired[int]
+    logging_never_set: NotRequired[bool]
+    own: NotRequired[bool]
+    own_with_personal_token: NotRequired[bool]
     capture_generation_io: NotRequired[Optional[bool]]
     coverage_sweep: NotRequired[Optional[bool]]
     consolidation_enabled: NotRequired[Optional[bool]]

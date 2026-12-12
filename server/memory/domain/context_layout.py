@@ -9,6 +9,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from server.memory.domain import served_label
 from server.memory.domain.definition_disputes import ALLOWED, ALTERNATIVES, BOTH_STAND, NOTE_KEY
 
 # The pack's first line. Recalled text can come from anyone who writes to the namespace, so
@@ -475,9 +476,14 @@ def _render_pack(
     ordered: list[tuple[str, str]], char_budget: int
 ) -> tuple[list[tuple[str, str]], list[str], str, bool]:
     """The data note and the tagged sections joined and trimmed to the pack's char budget:
-    (present sections, their tagged parts, rendered, was_truncated)."""
+    (present sections, their tagged parts, rendered, was_truncated). The tagged parts print
+    each label legend part once (`served_label.legend_once`); `present` keeps each
+    section's own legend, as a client that reads one section at a time needs it."""
     present = [(name, body) for name, body in ordered if body]
-    rendered_parts = [f"<{name}>\n{body}\n</{name}>" for name, body in present]
+    bodies = served_label.legend_once([body for _, body in present])
+    rendered_parts = [
+        f"<{name}>\n{body}\n</{name}>" for (name, _), body in zip(present, bodies, strict=True)
+    ]
     rendered = "\n\n".join([DATA_NOTE, *rendered_parts]) if rendered_parts else ""
     rendered, was_truncated = _trim(rendered, char_budget)
     return present, rendered_parts, rendered, was_truncated

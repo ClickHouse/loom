@@ -3,6 +3,7 @@ the tokens it reads and the helpers that run the example's two commands on it. N
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import copy
 import functools
@@ -129,6 +130,13 @@ def coded(status: int, code: str) -> httpx.Response:
 def refused_for(reason: str) -> httpx.Response:
     """A refused resolution, as the server answers it: the reason is in the detail."""
     return httpx.Response(422, json=refusal("VALIDATION_FAILED", reason=reason))
+
+
+def rate_limited(wait: int = 1) -> httpx.Response:
+    """A call the rate limiter refused before it ran, as the server answers it: the
+    wait is in the header and in the detail."""
+    detail = refusal("RATE_LIMITED", retry_after_s=wait, category="capacity", retryable=True)
+    return httpx.Response(429, json=detail, headers={"Retry-After": str(wait)})
 
 
 def actor(who: dict[str, Any]) -> str:
@@ -1618,6 +1626,21 @@ def scripted_server(
     client = functools.partial(httpx.AsyncClient, transport=httpx.MockTransport(loom))
     monkeypatch.setattr(httpx, "AsyncClient", client)
     return loom
+
+
+def recorded_waits(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """The waits a run asks for from here on, in order, none of them slept. A pause of
+    zero, which a poll makes between two reads, is not a wait."""
+    asked: list[float] = []
+    sleep = asyncio.sleep
+
+    async def paused(seconds: float) -> None:
+        if seconds > 0:
+            asked.append(seconds)
+        await sleep(0)
+
+    monkeypatch.setattr(asyncio, "sleep", paused)
+    return asked
 
 
 def follow_stages(example: ModuleType, loom: ScriptedLoom, monkeypatch: pytest.MonkeyPatch) -> None:

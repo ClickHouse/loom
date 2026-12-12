@@ -2153,12 +2153,13 @@ marked **Added**, **Edited** or **Removed** on its row, and nothing is sent unti
 [results](regression-suites.md#read-the-results-of-a-proposal) recorded for the revision
 it replaces stop counting, and sends the whole suite as one revision, made from the
 revision the page read. The switch **Require passing results for new text under these
-keys** is one of those changes: under it the page says **Every write of new text under
-these keys is refused until passing results are recorded for that text: a direct write,
-an update, a restore, a copy, an accepted proposal and a promotion to shared memory.**,
-the confirmation of a publish of a required suite adds that every
-write of new text under these keys is refused until results are recorded for the
-revision being published, and after the publish the page says when a server a release
+keys and documents** is one of those changes: under it the page says **Every write of
+new text under these keys and documents is refused until passing results are recorded
+for that text: a direct write, an update, a restore, a copy, an accepted proposal and a
+promotion to shared memory, and a document upload, edit, restore, move or sync.**, the
+confirmation of a publish of a required suite adds that every write of new text under
+these keys and documents is refused until results are recorded for the revision being
+published, and after the publish the page says when a server a release
 behind did not turn the requirement on, or off. After **Publish**:
 
 - When the suite was published after the page read it, nothing is written. The page reads
@@ -2172,7 +2173,7 @@ behind did not turn the requirement on, or off. After **Publish**:
   characters, a withdrawn statement over 2,000, a memory key over 1,024 and a key prefix
   over 256, and a document address or an address prefix over the same two bounds.
   **Publish** is unavailable, with the reason, for a suite that covers a key or a document
-  but holds no case, that is required and selects a document, or that holds more than
+  but holds no case, or that holds more than
   200 memory keys, 50 key prefixes, 200 document addresses, 50 address prefixes or 200
   cases. It is also unavailable for a document change made on a suite that a server a
   release behind served: that server serves no document list, so the page cannot tell
