@@ -546,8 +546,8 @@ a batch or time budget per pass (for example `embedding_worker` embeds up to
 `LOOM_EMBEDDING_WORKER_BATCH_SIZE` (100) stubs; `usage_fold` folds up to 1000 memories
 within 120 s) and the deadline above. The embedding worker starts no call in the second half
 of its deadline and cuts the calls still running at three quarters of it, so a slow pass
-writes what its finished calls embedded. A pass that routinely hits its deadline means the
-workers container needs more CPU or the provider more quota.
+writes the vectors and per-stub errors its calls found by then. A pass that routinely hits
+its deadline means the workers container needs more CPU or the provider more quota.
 
 ### Process admission
 

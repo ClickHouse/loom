@@ -48,7 +48,11 @@ class _Client:
 
 
 class _OneTokenPerCharacter:
+    def __init__(self) -> None:
+        self.encoded: list[str] = []
+
     def encode(self, text: str) -> list[int]:
+        self.encoded.append(text)
         return [ord(c) for c in text]
 
 
@@ -88,9 +92,10 @@ async def test_4500_texts_make_three_requests_in_input_order(
     assert [v[0] for v in vectors] == [float(i) for i in range(4500)]
 
 
-# 204 characters of each, which cl100k_base counts at 203 to 217 tokens: 2,000 of them hold
-# 413,000 to 443,000 tokens, where the 4-characters estimate counts 104,000.
-_CJK = {
+# 204 characters of each. cl100k_base counts those of the Chinese, Japanese and Korean entries
+# at 203 to 217 tokens: 2,000 of them hold 413,000 to 443,000 tokens, where the 4-characters
+# estimate counts 104,000.
+_FILLERS = {
     "chinese": "记忆系统保存每个用户的偏好和决定" * 13,
     "japanese": "記憶はユーザーごとの好みと決定を保存します" * 10,
     "korean": "메모리는사용자마다선호와결정을저장합니다" * 11,
@@ -98,7 +103,7 @@ _CJK = {
 }
 
 
-@pytest.mark.parametrize("filler", _CJK.values(), ids=_CJK.keys())
+@pytest.mark.parametrize("filler", _FILLERS.values(), ids=_FILLERS.keys())
 async def test_without_tiktoken_a_request_holds_at_most_300000_bytes(
     monkeypatch: pytest.MonkeyPatch, filler: str
 ) -> None:
@@ -118,13 +123,17 @@ async def test_without_tiktoken_a_request_holds_at_most_300000_bytes(
 async def test_with_tiktoken_a_request_holds_at_most_300000_tokens(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(_provider, "_encoder", _OneTokenPerCharacter)
+    """With an encoder, the request budget counts each text by the encoding that checked its
+    size: one encoding a text."""
+    encoder = _OneTokenPerCharacter()
+    monkeypatch.setattr(_provider, "_encoder", lambda: encoder)
     client = _Client()
     emb = _embedder(monkeypatch, client)
-    texts = _texts(2000, _CJK["chinese"][:200])
+    texts = _texts(2000, _FILLERS["chinese"][:200])
     await emb.embed_many(texts)
     assert [len(c) for c in client.calls] == [1461, 539]
     assert all(sum(len(t) for t in call) <= 300_000 for call in client.calls)
+    assert encoder.encoded == texts
 
 
 async def test_an_oversized_input_fails_the_call_before_any_request(

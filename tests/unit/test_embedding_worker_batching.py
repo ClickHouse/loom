@@ -20,7 +20,7 @@ import pytest
 
 from server.llm import customer
 from server.memory.workers import embedding as w
-from server.memory.workers.embedding import EmbeddingWorkerConfig, _embed_batch
+from server.memory.workers.embedding import EmbeddingWorkerConfig
 from server.observability import genai
 from server.settings import settings
 from server.workers import registry
@@ -58,6 +58,12 @@ class _Embedder:
             raise RuntimeError(f"boom on {texts}")
         n = self._many_returns if len(texts) > 1 and self._many_returns is not None else len(texts)
         return [[1.0, 2.0, 3.0] for _ in range(n)]
+
+
+async def _embed_batch(e: Any, texts: list[str]) -> list[tuple[list[float] | None, str]]:
+    out: list[tuple[list[float] | None, str]] = []
+    await w._embed_batch(e, texts, out)
+    return out
 
 
 @pytest.mark.asyncio
@@ -358,3 +364,76 @@ async def test_a_pass_cuts_its_calls_before_its_deadline_and_writes_the_finished
     written = [r for batch in worker_env["inserted"] for r in batch]
     assert [(r["org"], r["embedding_dim"]) for r in written] == [("o0", 3)]
     assert result.embedded_count == 1 and result.failed_count == 0
+    assert result.deferred == 2
+
+
+class _Slow:
+    """Each call takes `seconds`. A call of several texts fails, and so does a call of one
+    text when `every_text_fails` (a provider refusing each text with a 403)."""
+
+    model_name, dim = "fake-test", 3
+
+    def __init__(self, seconds: float, *, every_text_fails: bool) -> None:
+        self.seconds = seconds
+        self.every_text_fails = every_text_fails
+
+    async def embed_many(self, texts: list[str]) -> list[list[float]]:
+        await asyncio.sleep(self.seconds)
+        if len(texts) > 1 or self.every_text_fails:
+            raise RuntimeError("refused")
+        return [[1.0, 2.0, 3.0]]
+
+
+async def _cut_pass(
+    monkeypatch: pytest.MonkeyPatch, env: dict[str, Any], embedder: _Slow
+) -> w.EmbeddingWorkerResult:
+    """A pass over 100 stubs, each with a key text, at the default 60 s deadline: isolating
+    their 200 texts takes 203 calls, so at a quarter second a call or more the pass cuts
+    them at 45 s."""
+    env["stubs"][:] = [_stub(memory_key=f"k{i}", content_excerpt=f"v{i}") for i in range(100)]
+    env["embedder"] = embedder
+
+    def fill(r: dict[str, Any], _head: Any) -> w._Fill:
+        return w._Fill(r["content_excerpt"], r["content_excerpt"], f"key {r['memory_key']}")
+
+    monkeypatch.setattr(w, "_fill_of", fill)
+    monkeypatch.setattr(registry, "pass_deadline_seconds", lambda name: 60.0)
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(w, "time", clock)
+    with idle_time(asyncio.get_running_loop(), clock):
+        async with asyncio.timeout(60.0):  # the supervisor's deadline (`_bounded_pass`)
+            result = await w.run_pass(EmbeddingWorkerConfig(batch_size=100))
+    assert clock.t == 1045.0
+    return result
+
+
+@pytest.mark.asyncio
+async def test_a_cut_call_spends_the_attempts_of_the_rows_it_found_failing(
+    monkeypatch: pytest.MonkeyPatch,
+    worker_env: dict[str, Any],  # noqa: F811
+) -> None:
+    """Every text fails, at 0.25 s a call: the 102 calls over the rows' own texts answer
+    before the cut, and each row spends an attempt on its error. Held whole instead, the
+    part would be isolated again every pass and its rows never poisoned."""
+    result = await _cut_pass(monkeypatch, worker_env, _Slow(0.25, every_text_fails=True))
+    assert result.failed_count == 100 and result.deferred == 0
+    retries = [r for batch in worker_env["inserted"] for r in batch]
+    assert len(retries) == 100
+    assert {(r["embed_attempts"], r["embed_last_error"]) for r in retries} == {
+        (1, "RuntimeError: refused")
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_cut_call_writes_the_rows_whose_texts_came_back(
+    monkeypatch: pytest.MonkeyPatch,
+    worker_env: dict[str, Any],  # noqa: F811
+) -> None:
+    """Batches fail and single texts embed, at 0.29 s a call: by the cut the rows' own texts
+    and 52 of their key texts came back. Those 52 rows are written with both vectors; the
+    other 48 wait for a later pass, attempts unspent."""
+    result = await _cut_pass(monkeypatch, worker_env, _Slow(0.29, every_text_fails=False))
+    assert result.embedded_count == 52 and result.failed_count == 0 and result.deferred == 48
+    written = [r for batch in worker_env["inserted"] for r in batch]
+    assert len(written) == 52
+    assert all(r["embedding_dim"] == 3 and r["memory_key_embedding_dim"] == 3 for r in written)

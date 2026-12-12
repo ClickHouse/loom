@@ -71,6 +71,8 @@ class EmbeddingWorkerResult:
     poisoned: list[dict[str, Any]] = field(default_factory=list)
     # Memories with no embedding row of their text that were given a stub this pass.
     reconciled: list[dict[str, Any]] = field(default_factory=list)
+    # Stubs the pass wrote nothing for and left to a later one (`_left_for_next_pass`).
+    deferred: int = 0
 
     @property
     def embedded_count(self) -> int:
@@ -239,26 +241,50 @@ def _fill_of(r: dict[str, Any], head: dict[str, Any] | None) -> _Fill | None:
 
 
 async def _embed_group(
-    embedder: Any, rows: list[dict[str, Any]], fills: list[_Fill | None]
-) -> list[tuple[list[float] | None, str]]:
+    embedder: Any,
+    rows: list[dict[str, Any]],
+    fills: list[_Fill | None],
+    got: list[tuple[list[float] | None, str]],
+) -> None:
     """One provider batch for the rows of one customer: each row's embed text, then the
-    key-axis texts of their fills, each once. A row is embedded when both of its vectors
-    came back: its key-axis vector is set on its fill, and a key-axis text the provider
-    refused fails its rows with that text's error."""
+    key-axis texts of their fills, each once. Sets `got[i]` to row i's `(vector, error)`.
+
+    A call the pass cuts sets the rows whose texts came back before the cut: an error found
+    while a failed batch was being isolated still spends its row's attempt, or a part whose
+    every text fails would be retried forever. Its other rows keep `got`'s HELD."""
     texts = [f.embed_text if f else r["content_excerpt"] for r, f in zip(rows, fills, strict=True)]
     key_texts = sorted({f.key_text for f in fills if f and f.key_text})
-    embedded = await _embed_batch(embedder, texts + key_texts)
-    key_vectors = dict(zip(key_texts, embedded[len(texts) :], strict=True))
-    out = embedded[: len(texts)]
-    for i, f in enumerate(fills):
-        if f is None or not f.key_text or out[i][0] is None:
-            continue
-        key_vector, key_error = key_vectors[f.key_text]
-        if key_vector is None:
-            out[i] = (None, key_error)
-        else:
-            f.key_vector = key_vector
-    return out
+    embedded: list[tuple[list[float] | None, str]] = []
+    try:
+        await _embed_batch(embedder, texts + key_texts, embedded)
+    except asyncio.CancelledError:
+        _settle(fills, key_texts, embedded, got)
+        raise
+    _settle(fills, key_texts, embedded, got)
+
+
+def _settle(
+    fills: list[_Fill | None],
+    key_texts: list[str],
+    embedded: list[tuple[list[float] | None, str]],
+    got: list[tuple[list[float] | None, str]],
+) -> None:
+    """Sets `got[i]` from `embedded`, the results so far of each row's text and then of
+    `key_texts`. A row is embedded when both of its vectors came back: its key-axis vector
+    is set on its fill, and a key-axis text the provider refused fails its rows with that
+    text's error. A row still waiting for one of its texts is left as it is."""
+    # Not strict: `embedded` is short when the call was cut.
+    key_results = dict(zip(key_texts, embedded[len(fills) :], strict=False))
+    for i, (f, (vector, error)) in enumerate(zip(fills, embedded, strict=False)):
+        if vector is not None and f is not None and f.key_text:
+            if f.key_text not in key_results:
+                continue
+            key_vector, key_error = key_results[f.key_text]
+            if key_vector is None:
+                vector, error = None, key_error
+            else:
+                f.key_vector = key_vector
+        got[i] = (vector, error)
 
 
 async def _embed_rows(
@@ -276,15 +302,15 @@ async def _embed_rows(
     writer with more than the pass's rows over that many is cut into parts, so one org's
     backlog keeps every call busy. No call starts past half the pass's deadline (counted
     from `started`, the pass's start), and the calls still running at three quarters of it
-    are cut, so the last quarter writes what the finished calls embedded. The rows of both
-    come back HELD with no retry time: nothing is written for them and the next pass takes
-    them again."""
+    are cut, so the last quarter writes what the calls found: a cut call keeps the vectors
+    and errors of its rows whose texts came back (`_embed_group`). Its other rows, and those
+    of the parts no call took, come back HELD with no retry time (`_left_for_next_pass`):
+    nothing is written for them and the next pass takes them again."""
     from server.workers.registry import pass_deadline_seconds
 
     deadline = pass_deadline_seconds("embedding_worker")
     started = time.monotonic() if started is None else started
     stop_at, cut_at = started + deadline / 2, started + deadline * 3 / 4
-    out: list[tuple[list[float] | None, str]] = [(None, HELD)] * len(rows)
     fills = fills or [None] * len(rows)
     if writers is None:
         writers = await memory_writers(rows) if identity.reads_writer() else {}
@@ -296,15 +322,17 @@ async def _embed_rows(
         for who, positions in groups.items()
         for i in range(0, len(positions), share)
     ]
-    untaken = iter(parts)
+    # One slot per row of each part, set as its call answers: a cut call keeps what it found.
+    got: list[list[tuple[list[float] | None, str]]] = [
+        [(None, HELD)] * len(positions) for _, positions in parts
+    ]
+    untaken = iter(zip(parts, got, strict=True))
 
     async def take_parts() -> None:
-        for who, positions in untaken:
+        for (who, positions), slots in untaken:
             if time.monotonic() >= stop_at:
                 return
-            embedded = await _embed_part(embedder, rows, positions, who, writers, fills)
-            for i, one in zip(positions, embedded, strict=True):
-                out[i] = one
+            await _embed_part(embedder, rows, positions, who, writers, fills, slots)
 
     try:
         async with asyncio.timeout(cut_at - time.monotonic()) as cut:
@@ -312,11 +340,23 @@ async def _embed_rows(
     except TimeoutError:
         if not cut.expired():
             raise
+    out: list[tuple[list[float] | None, str]] = [(None, HELD)] * len(rows)
+    for (_, positions), slots in zip(parts, got, strict=True):
+        for i, one in zip(positions, slots, strict=True):
+            out[i] = one
+    if cut.expired():
         log.warning(
             "embedding worker: calls still running near the pass's deadline were cut; "
-            "their rows wait for the next pass"
+            "%d rows left for a later pass",
+            sum(_left_for_next_pass(r, err) for r, (_, err) in zip(rows, out, strict=True)),
         )
     return out
+
+
+def _left_for_next_pass(row: dict[str, Any], error: str) -> bool:
+    """A row the pass writes nothing for: HELD with no retry time, because the pass had no
+    time left for it, or its org's model calls were switched off after the pass read it."""
+    return error == HELD and row.get("embed_retry_at") is None
 
 
 async def _embed_part(
@@ -326,30 +366,31 @@ async def _embed_part(
     who: customer.Attribution,
     writers: dict[tuple[str, ...], str],
     fills: list[_Fill | None],
-) -> list[tuple[list[float] | None, str]]:
-    """`(vector, error)` for the rows at `positions`, all of writer `who`."""
+    got: list[tuple[list[float] | None, str]],
+) -> None:
+    """Sets `got[j]` to the `(vector, error)` of the row at `positions[j]`, all of writer
+    `who`; a held row keeps its HELD."""
     group = [rows[i] for i in positions]
     remaining = max(_HELD_WHO.left(identity.split_by(attribution_for(r, writers))) for r in group)
     if remaining > 0:
         _hold(group, writers, remaining)
-        return [(None, HELD)] * len(positions)
+        return
     try:
         with customer.attributed(who):
             if not customer.names_one():
-                return [(None, customer.NO_CUSTOMER)] * len(positions)
-            return await _embed_group(embedder, group, [fills[i] for i in positions])
+                got[:] = [(None, customer.NO_CUSTOMER)] * len(positions)
+                return
+            await _embed_group(embedder, group, [fills[i] for i in positions], got)
     except customer.ModelCallsDisabled:
-        return [(None, HELD)] * len(positions)
+        return  # the next selection passes over a switched-off org
     except customer.GROUP_HOLDS as e:
         _hold(group, writers, hold_seconds(e))
-        return [(None, HELD)] * len(positions)
     except CredentialsRefused as e:
         # The key, not a row: an attempt spent per row would poison every one of
         # them before an operator fixes it.
         log.warning("embedding worker: the provider refused org %s's key (%s)", who.org, e.args[0])
         pass_context.note_failure(e, f"embed:{who.org}")
         _hold(group, writers, settings.inference_refusal_cooldown_seconds)
-        return [(None, HELD)] * len(positions)
 
 
 # Held rows retain their embedding attempts.
@@ -374,8 +415,11 @@ def _hold(rows: list[dict[str, Any]], writers: dict[tuple[str, ...], str], secon
 _ALONE_UP_TO = 100
 
 
-async def _embed_batch(embedder: Any, texts: list[str]) -> list[tuple[list[float] | None, str]]:
-    """`(vector, error)` per input, batching the happy path.
+async def _embed_batch(
+    embedder: Any, texts: list[str], out: list[tuple[list[float] | None, str]]
+) -> None:
+    """Appends `(vector, error)` per input to `out`, batching the happy path. The results
+    go in as each call answers, in input order, so a cut call keeps those it got.
 
     One `embed_many` call per batch instead of one per row: the embedder sends as
     few requests as the provider takes, where single-text calls cost ~242ms each.
@@ -398,12 +442,13 @@ async def _embed_batch(embedder: Any, texts: list[str]) -> list[tuple[list[float
     to another and silently corrupt retrieval, which is far worse than being slow.
     """
     if not texts:
-        return []
+        return
     if len(texts) > 1:
         try:
             vecs = await embedder.embed_many(texts)
             if len(vecs) == len(texts):
-                return [(v, "") for v in vecs]
+                out.extend((v, "") for v in vecs)
+                return
             log.warning(
                 "embedding worker: embed_many returned %d vectors for %d inputs; "
                 "refusing to pair them and isolating them",
@@ -423,10 +468,10 @@ async def _embed_batch(embedder: Any, texts: list[str]) -> list[tuple[list[float
             )
         if len(texts) > _ALONE_UP_TO:
             half = len(texts) // 2
-            first = await _embed_batch(embedder, texts[:half])
-            return first + await _embed_batch(embedder, texts[half:])
+            await _embed_batch(embedder, texts[:half], out)
+            await _embed_batch(embedder, texts[half:], out)
+            return
 
-    out: list[tuple[list[float] | None, str]] = []
     for t in texts:
         try:
             one = await embedder.embed_many([t])
@@ -440,7 +485,6 @@ async def _embed_batch(embedder: Any, texts: list[str]) -> list[tuple[list[float
                 raise CredentialsRefused(refused) from None
             # A 403 as its status and code: the provider's message can quote the key.
             out.append((None, refused_credentials(e) or f"{type(e).__name__}: {e}"[:512]))
-    return out
 
 
 async def _stub_heads(rows: list[dict[str, Any]]) -> dict[memory_repo.IdentityKey, dict[str, Any]]:
@@ -606,6 +650,7 @@ def _outcome(result: EmbeddingWorkerResult, *, idle: bool, rows_written: int) ->
         "embedded_count": result.embedded_count,
         "failed_count": result.failed_count,
         "poisoned_count": result.poisoned_count,
+        "deferred": result.deferred,
         "rows_written": rows_written,
         "idle": idle,
     }
@@ -739,9 +784,8 @@ async def run_pass(
             embedded = await _embed_rows(embedder, rows, writers, fills, started)
             for r, fill, (vec, embed_err) in zip(rows, fills, embedded, strict=True):
                 if vec is None and embed_err == HELD:
-                    if r.get("embed_retry_at") is None:
-                        # A switched-off org (the next selection passes over it), or a
-                        # row the pass had no time for.
+                    if _left_for_next_pass(r, embed_err):
+                        result.deferred += 1
                         continue
                     retries.append(
                         memory_repo.build_embedding_row(
@@ -808,10 +852,11 @@ async def run_pass(
         )
 
     log.info(
-        "embedding worker: embedded=%d failed=%d poisoned=%d",
+        "embedding worker: embedded=%d failed=%d poisoned=%d deferred=%d",
         result.embedded_count,
         result.failed_count,
         result.poisoned_count,
+        result.deferred,
     )
     return result
 

@@ -17,7 +17,6 @@ from server.embedding._provider import (
     retrying,
     split_cached,
     store,
-    token_bound,
     vector,
 )
 from server.llm import customer, gateway
@@ -29,7 +28,7 @@ __all__ = ["EmbedderInputTooLarge", "OpenAIEmbedder"]
 # OpenAI's documented input cap for text-embedding-3-*. Tokens, not chars.
 _MAX_INPUT_TOKENS = 8191
 _OPENAI_BATCH_LIMIT = 2000  # not a setting: OpenAI refuses a request of more than 2,048 inputs
-# Counted by `token_bound`, never by the estimate: a request over it is refused whole.
+# Counted by `check_size`'s bound, never by the estimate: a request over it is refused whole.
 _MAX_REQUEST_TOKENS = 300_000  # not a setting: OpenAI refuses a request of more tokens
 _HEALTH = "openai:embeddings"
 
@@ -56,8 +55,7 @@ def _requests(misses: list[tuple[int, str]]) -> list[list[tuple[int, str]]]:
     request: list[tuple[int, str]] = []
     tokens = 0
     for miss in misses:
-        check_size(miss[1], _MAX_INPUT_TOKENS, "OpenAI text-embedding-3")
-        n = token_bound(miss[1])
+        n = check_size(miss[1], _MAX_INPUT_TOKENS, "OpenAI text-embedding-3")
         if request and (len(request) == _OPENAI_BATCH_LIMIT or tokens + n > _MAX_REQUEST_TOKENS):
             requests.append(request)
             request, tokens = [], 0

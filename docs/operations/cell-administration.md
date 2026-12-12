@@ -272,8 +272,10 @@ they start.
 | `LOOM_EMBEDDING_WORKER_INTERVAL_SECONDS` | `0`        | A pass that embedded stubs starts the next at once; one that found nothing still waits `LOOM_EMBEDDING_WORKER_IDLE_INTERVAL_SECONDS` (30 s).                                                                                                          |
 
 A pass starts no call in the second half of its deadline (60 s at interval 0) and cuts the
-calls still running at three quarters of it. It writes what the finished calls embedded and
-leaves the other stubs, their attempts unspent, to the next pass. Size the provider key's
-rate limit for four calls at once: past it, a request refused with 429 is retried
-`LOOM_EMBEDDING_RETRY_ATTEMPTS` times, and a call that still fails is split down to its
-stubs, each failed stub spending one of its five embedding attempts.
+calls still running at three quarters of it. It writes what its calls found by then: a
+stub's vectors, or the stub's own error, which spends one of its five embedding attempts.
+It leaves the other stubs, their attempts unspent, to the next pass, and counts them in its
+`deferred` outcome (`workers.status`). Size the provider key's rate limit for four calls at
+once: past it, a request refused with 429 is retried `LOOM_EMBEDDING_RETRY_ATTEMPTS` times,
+and a call that still fails is split down to its stubs, each failed stub spending one of
+its five embedding attempts.
