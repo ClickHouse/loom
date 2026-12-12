@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 229 tables + 6 views + 23 materialized views.
+-- Counts: 230 tables + 6 views + 23 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (229)
+-- Tables (230)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -764,6 +764,27 @@ CREATE TABLE IF NOT EXISTS loom.code_context_packs
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, pr_number)
 SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
+
+-- loom.code_contract_facets
+CREATE TABLE IF NOT EXISTS loom.code_contract_facets
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `facet_kind` LowCardinality(String),
+    `name` String,
+    `path` String,
+    `ordinal` UInt16 DEFAULT 0,
+    `line` UInt32 DEFAULT 0,
+    `confidence` Float32 DEFAULT 1,
+    `indexed_commit` FixedString(40) DEFAULT '',
+    `tombstoned_at` Nullable(DateTime) DEFAULT NULL,
+    `created_at` DateTime DEFAULT now(),
+    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9))),
+    INDEX idx_code_contract_facets_path path TYPE bloom_filter(0.01) GRANULARITY 1
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, namespace, facet_kind, name, path, ordinal)
+SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
 
 -- loom.code_coverage_files
 CREATE TABLE IF NOT EXISTS loom.code_coverage_files
