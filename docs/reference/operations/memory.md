@@ -1173,7 +1173,7 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `verification` | `str` | human \| process: attested and unchanged since; stale: the content changed after the attestation; none. |
 | `said_by` | `Literal['', 'user', 'assistant', 'mixed']` | Who said it, from the row's `source_role:user` and `source_role:assistant` tags (memory_stage.said_by_of); "" for a row with neither. |
 | `stage` | `Literal['', 'decided', 'undecided']` | decided \| undecided \| "" (memory_stage.stage_of): undecided is an idea put forward and never decided, which session start leaves out; "" for a row outside coding captures and decisions. |
-| `kept_tags` | `list[str]` | The tags a person's decision writes when this row reads undecided by its tags (memory_stage.adopted_tags(tags, ("user",))): the dashboard's edit and pin send them in place of `tags`. [] for any other row. |
+| `kept_tags` | `list[str]` | The tags to write in place of `tags` when a person decides this row, which reads undecided by its tags (memory_stage.adopted_tags(tags, ("user",))). [] for any other row. |
 | `lock_mode` | `str` | Lock in force (memory.lock). '' = unlocked or lapsed. |
 | `lock_reason` | `str` | Why the lock was set, as the locker gave it; '' when unlocked. |
 | `lock_until` | `datetime \| None` | When the lock lapses; None = open-ended, or no lock. |

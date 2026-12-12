@@ -130,9 +130,7 @@ async def test_list_undecided_only(control_plane_url, mint_test_token) -> None:
 
 
 @pytest.mark.asyncio
-async def test_dashboard_edit_with_kept_tags_reads_decided(
-    control_plane_url, mint_test_token
-) -> None:
+async def test_a_write_with_kept_tags_reads_decided(control_plane_url, mint_test_token) -> None:
     async with await _agent(control_plane_url, mint_test_token) as a:
         await _plant(a, "test_run", HEDGED, CAPTURED)
         got = await _call(a, "memory.get", memory_key="test_run")

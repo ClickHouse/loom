@@ -172,7 +172,7 @@ def role_tags(roles: Iterable[str]) -> list[str]:
 
 
 def adopted_tags(tags: Iterable[str], roles: Iterable[str] = ("user",)) -> list[str]:
-    """The tags of a memory a person decided (a review keep, a dashboard edit or pin):
+    """The tags of a memory a person decided (`MemoryGetOutput.kept_tags`):
     without `decision:proposed`, its roles the stored ones joined with the adopter's."""
     tags = [str(t) for t in tags]
     had = [t[len(ROLE_PREFIX) :] for t in tags if t.startswith(ROLE_PREFIX)]

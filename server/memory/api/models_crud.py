@@ -301,9 +301,8 @@ class MemoryGetOutput(ProjectedRow, PastTimeItem):
     # never decided, which session start leaves out; "" for a row outside coding captures
     # and decisions.
     stage: MemoryStage = ""
-    # The tags a person's decision writes when this row reads undecided by its tags
-    # (memory_stage.adopted_tags(tags, ("user",))): the dashboard's edit and pin send them
-    # in place of `tags`. [] for any other row.
+    # The tags to write in place of `tags` when a person decides this row, which reads
+    # undecided by its tags (memory_stage.adopted_tags(tags, ("user",))). [] for any other row.
     kept_tags: list[str] = Field(default_factory=list)
     # Lock in force (memory.lock). '' = unlocked or lapsed.
     lock_mode: str = ""
