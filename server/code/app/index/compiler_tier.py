@@ -31,7 +31,7 @@ from server.code.app.index.repo_modes import PRIVATE_DIR_MODE, set_repo_dir_mode
 from server.code.app.index.sandbox import JobOptions, run_job, sandbox_available
 from server.code.app.index.untrusted_files import FileRefused
 from server.code.domain.index import tier_health as tier_health_rules
-from server.code.domain.index.compiler_tiers import CLOCK_MARGIN
+from server.code.domain.index.compiler_tiers import CLOCK_MARGIN, SUFFIXES
 from server.code.domain.index.repos import checkout_for, externally_indexed
 from server.code.domain.index.tier_health import REFUSAL_HELD
 from server.core import org_registry
@@ -625,7 +625,6 @@ async def restamp_current(
     target when the mirror cannot answer, moves after the rows it covers, so it vouches
     for none."""
     from server.code.app.index import gitrepo
-    from server.code.domain.index.compiler_tiers import SUFFIXES
 
     if not cfg.git_branch or not await repo.paths_written_after(
         cfg.org, cfg.namespace, watermark, SUFFIXES[producer], limit=1

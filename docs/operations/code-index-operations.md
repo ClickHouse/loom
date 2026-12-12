@@ -1646,12 +1646,16 @@ The next pass runs in full once the watermark is gone:
 `DELETE FROM loom.code_index_state WHERE org = '<org>' AND namespace = '<namespace>' AND state_key = 'scip_commit_go'`.
 Deleting the marks instead would let the module's old edges read as current.
 
-The TypeScript and Go workers stamp their watermark with two seconds before the second
-they read the branch head they build, not with the time they write it. The fast tier
-writes a file's row after it fetched the commit that changed the file, so a file it writes
-while the build runs reads stale against that build. A later pass that finds the branch
-head in the entry's mirror unchanged moves the stamp to its own start, and those files
-read current again; one that cannot read the mirror moves no stamp.
+The TypeScript and Go workers stamp their watermark with the time two seconds before the
+second they read the branch head they build, not with the time they write it. A file the
+fast tier writes while the build runs has a row newer than that stamp, so it reads stale
+against the build. A row older than the stamp holds a change the build contains: the fast
+tier writes a file's row only after it fetched the commit that changed the file. A later
+pass that finds the branch head in the entry's mirror unchanged moves the stamp to its
+own start, and those files read current again; one that cannot read the mirror moves no
+stamp. The Python and C++ workers, and `code_scip_apply` for an uploaded batch, still
+stamp the watermark when they write it, so on those tiers a file the fast tier writes
+while a build runs can read current against that build.
 
 A Go producer that uploads (`run_go_monorepo_delta.sh` in upload mode, under `entry-lock
 --tier go`) sends a batch per module it builds, and each batch moves `scip_commit_go`.
