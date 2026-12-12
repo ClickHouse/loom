@@ -35,6 +35,8 @@ from tests.unit.switch_state import switch_off, switch_stale
 
 # The walk itself: the worker test's world answers it with no walk.
 _WALK = curator_questions.walk
+# The eligibility check itself: the `asked` fixture answers it by gap id.
+_ELIGIBILITY = gap_drafts.eligibility
 
 world = _worker_tests.world
 ORG, NOW, DAY, COUNTS = (
@@ -47,7 +49,7 @@ NS = "team"
 # The steps a question's reads belong to, in the order the walk makes them.
 STEPS = ("eligibility", "definition", "draft", "stored", "other_wording", "search")
 # The codes that end the walk: every question of a pass is counted under the one.
-_ENDS_THE_WALK = ("gaps_off", "capture_off", "mirrored_source")
+_ENDS_THE_WALK = ("gaps_off", "capture_off")
 
 
 def _gap(n: int, *samples: str) -> BuiltGap:
@@ -84,6 +86,8 @@ class _Questions:
         self.passages: dict[str, list[Any] | Exception] = {}
         # In order: (step, the gap id, key or head it read).
         self.reads: list[tuple[str, str]] = []
+        # Whether each eligibility check counted marked askers alone, in order.
+        self.marked_only: list[bool] = []
         self.cost_events: list[dict[str, Any]] = []
         self.failures: list[tuple[str, str]] = []
         # Called before each question's first read with its gap id.
@@ -114,12 +118,13 @@ def asked(world: Any, monkeypatch: pytest.MonkeyPatch) -> _Questions:
         return (q.built_s, q.gaps[:limit])
 
     async def eligibility(
-        org: str, namespace: str, gap: str, since_s: int, minimum: int
+        org: str, namespace: str, gap: str, since_s: int, minimum: int, *, marked_only: bool = False
     ) -> tuple[str, list[str]]:
         # No erasure since the build, and the asker floor as the deployment sets it.
         assert (org, namespace, since_s, minimum) == (ORG, NS, q.built_s, 3)
         q.before(gap)
         q.reads.append(("eligibility", gap))
+        q.marked_only.append(marked_only)
         code = q.ineligible.get(gap, "")
         if isinstance(code, Exception):
             raise code
@@ -223,6 +228,10 @@ _ENDS: dict[str, tuple[str, Any]] = {
         "eligibility",
         lambda q, g: q.ineligible.update({g.gap_id: gap_drafts.INELIGIBLE}),
     ),
+    "older_misses": (
+        "eligibility",
+        lambda q, g: q.ineligible.update({g.gap_id: gap_drafts.OLDER_MISSES}),
+    ),
     "erasure": ("eligibility", lambda q, g: q.ineligible.update({g.gap_id: gap_drafts.ERASURE})),
     "definition_draft_exists": (
         "definition",
@@ -291,15 +300,14 @@ async def test_a_fact_under_the_draft_key_counts_as_drafted(asked: _Questions) -
     [
         ("gaps_off", lambda q, mp: mp.setattr(settings, "knowledge_gaps_enabled", False)),
         ("capture_off", lambda q, mp: setattr(q, "capture", "off")),
-        ("mirrored_source", lambda q, mp: setattr(q, "mirrored", True)),
     ],
 )
-async def test_a_mirrored_source_stops_the_walk(
+async def test_gaps_off_and_no_query_text_stop_the_walk(
     asked: _Questions, monkeypatch: pytest.MonkeyPatch, code: str, stop: Any
 ) -> None:
-    """Gaps off, a namespace that keeps no query text and one that mirrors a document
-    source decide every question at once: a search made there would read a mirror's
-    copies for a question nobody may keep, or embed text the namespace refused."""
+    """Gaps off and a namespace that keeps no query text decide every question at
+    once: a search made there would embed a question nobody may keep, or text the
+    namespace refused."""
     asked.gaps = [_gap(n) for n in (1, 2, 3)]
     asked.passages = {g.head: [_passage("Deploys go out on Tuesdays.")] for g in asked.gaps}
     stop(asked, monkeypatch)
@@ -311,19 +319,138 @@ async def test_a_mirrored_source_stops_the_walk(
     assert (row["status"], row["metadata"]["outcome"]) == ("completed", "ok")
 
 
+def _counted(
+    asked: _Questions, monkeypatch: pytest.MonkeyPatch, misses: dict[str, list[tuple[str, bool]]]
+) -> None:
+    """Decide step 1 with the eligibility check itself, over `misses`: by question,
+    each miss as (its asker, whether it carries the rule mark). The store's two reads
+    answer what their statements answer: the gap's row, and per question that reaches
+    the floor its distinct askers and those of them with a marked miss."""
+
+    async def validity(org: str, namespace: str, since_s: int, minimum: int) -> str:
+        return ""
+
+    async def gap_for_draft(org: str, namespace: str, gap: str) -> dict[str, Any]:
+        asked.reads.append(("eligibility", gap))
+        found = next(g for g in asked.gaps if g.gap_id == gap)
+        return {"head": found.head, "samples": list(found.samples)}
+
+    async def draft_queries(
+        org: str, namespace: str, queries: list[str], min_askers: int
+    ) -> list[tuple[str, int, int]]:
+        assert (org, namespace, min_askers) == (ORG, NS, 3)
+        counted = []
+        for query in sorted(set(queries)):
+            rows = misses.get(query, [])
+            askers = {asker for asker, _ in rows}
+            if len(askers) >= min_askers:
+                counted.append((query, len(askers), len({a for a, marked in rows if marked})))
+        return counted
+
+    monkeypatch.setattr(gap_drafts, "eligibility", _ELIGIBILITY)
+    monkeypatch.setattr(gap_drafts, "validity", validity)
+    monkeypatch.setattr(gap_drafts.repo, "gap_for_draft", gap_for_draft)
+    monkeypatch.setattr(gap_drafts.repo, "draft_queries", draft_queries)
+
+
+def _misses(marked: int, unmarked: int) -> list[tuple[str, bool]]:
+    """The misses of `marked` people whose search was recorded under the rule and of
+    `unmarked` other people whose search was not."""
+    return [(f"m{n}", True) for n in range(marked)] + [(f"u{n}", False) for n in range(unmarked)]
+
+
+@pytest.mark.asyncio
+async def test_marked_askers_decide_the_floor_in_a_mirrored_namespace(
+    asked: _Questions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In a namespace with a mirrored source an unmarked miss may depend on what a
+    mirror held for its asker: counted towards the floor it would draft from a
+    question too few people are known to have asked without one, and held against the
+    floor it would keep a question three marked askers support from its draft."""
+    enough, short = _gap(1), _gap(2)
+    asked.gaps = [enough, short]
+    asked.passages = {g.head: [_passage("Deploys go out on Tuesdays.")] for g in asked.gaps}
+    asked.mirrored = True
+    _counted(asked, monkeypatch, {enough.head: _misses(3, 1), short.head: _misses(2, 1)})
+    row = await asked.tick()
+    assert _codes(row) == ["draftable", "older_misses"]
+    assert _questions(row)["counts"] == {"draftable": 1, "older_misses": 1}
+    # The question that waits ended at step 1: no claim was read and no search made.
+    assert [step for step, read in asked.reads if read in (short.gap_id, short.head)] == [
+        "eligibility"
+    ]
+    assert [head for step, head in asked.reads if step == "search"] == [enough.head]
+
+
+@pytest.mark.asyncio
+async def test_a_namespace_without_a_mirrored_source_counts_every_asker(
+    asked: _Questions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A namespace with no mirrored source has no miss that depends on a mirror: were
+    its unmarked misses left out, it would lose every question asked before the mark
+    was written."""
+    mixed, unmarked, short = _gap(1), _gap(2), _gap(3)
+    asked.gaps = [mixed, unmarked, short]
+    asked.passages = {g.head: [_passage("Deploys go out on Tuesdays.")] for g in asked.gaps}
+    _counted(
+        asked,
+        monkeypatch,
+        {mixed.head: _misses(2, 1), unmarked.head: _misses(0, 3), short.head: _misses(2, 0)},
+    )
+    row = await asked.tick()
+    assert _codes(row) == ["draftable", "draftable", "gap_ineligible"]
+
+
+@pytest.mark.asyncio
+async def test_the_walk_no_longer_stops_for_a_mirrored_source(asked: _Questions) -> None:
+    """A walk that stopped for a mirrored source would draft nothing for the namespace
+    with the most documents; one that went on counting every asker there would count
+    misses that depend on a mirror."""
+    asked.gaps = [_gap(n) for n in (1, 2, 3)]
+    asked.passages = {g.head: [_passage("Deploys go out on Tuesdays.")] for g in asked.gaps}
+    asked.mirrored = True
+    row = await asked.tick()
+    assert _codes(row) == ["draftable"] * 3
+    # Every question was read through to its search, each counted by marked askers.
+    assert asked.steps() == ["eligibility", "definition", "draft", "stored", "search"]
+    assert asked.marked_only == [True] * 3
+    assert "mirrored_source" not in codes.QUESTION_TITLES
+    # Without a mirrored source the walk counts as `knowledge.gaps.draft` does.
+    asked.mirrored, asked.marked_only = False, []
+    row = await asked.tick()
+    assert (_codes(row), asked.marked_only) == (["draftable"] * 3, [False] * 3)
+
+
+@pytest.mark.asyncio
+async def test_a_mirror_read_that_fails_counts_marked_askers_only(
+    asked: _Questions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A registration that cannot be read may be a mirrored source: counted as none,
+    the walk would count misses that depend on a mirror. A marked miss is safe to
+    count in any namespace, so the walk goes on with those alone."""
+    marked, unmarked = _gap(1), _gap(2)
+    asked.gaps = [marked, unmarked]
+    asked.passages = {g.head: [_passage("Deploys go out on Tuesdays.")] for g in asked.gaps}
+    asked.mirrored = ConnectionError("no answer")
+    _counted(asked, monkeypatch, {marked.head: _misses(3, 0), unmarked.head: _misses(0, 3)})
+    row = await asked.tick()
+    assert _codes(row) == ["draftable", "older_misses"]
+    assert asked.failures == [("mirrored_source", "no answer")]
+    assert (row["status"], row["metadata"]["outcome"]) == ("completed", "ok")
+
+
 @pytest.mark.asyncio
 async def test_a_check_that_cannot_be_read_is_not_met(asked: _Questions) -> None:
-    """A consent, a mirror registration or an eligibility rule that could not be read
-    and counted as met would let the walk search for a question it may not keep."""
+    """A consent or an eligibility rule that could not be read and counted as met
+    would let the walk search for a question it may not keep."""
     gap = _gap(1)
     asked.gaps = [gap]
     asked.passages = {gap.head: [_passage("Deploys go out on Tuesdays.")]}
     unread = ConnectionError("no answer")
-    for field, code in (("capture", "capture_off"), ("mirrored", "mirrored_source")):
-        setattr(asked, field, unread)
-        row = await asked.tick()
-        assert (_codes(row), asked.reads) == ([code], []), field
-        setattr(asked, field, {"capture": "query", "mirrored": False}[field])
+    asked.capture = unread
+    row = await asked.tick()
+    assert (_codes(row), asked.reads) == (["capture_off"], [])
+    asked.capture = "query"
     # The eligibility check raises for a consent it cannot read: the question ends there.
     asked.ineligible = {gap.gap_id: unread}
     row = await asked.tick()
@@ -333,12 +460,7 @@ async def test_a_check_that_cannot_be_read_is_not_met(asked: _Questions) -> None
     asked.shared = unread
     row = await asked.tick()
     assert _codes(row) == ["no_evidence"] and "search" not in asked.steps()
-    assert [what for what, _ in asked.failures] == [
-        "prerequisite",
-        "prerequisite",
-        "eligibility",
-        "prerequisite",
-    ]
+    assert [what for what, _ in asked.failures] == ["prerequisite", "eligibility", "prerequisite"]
 
 
 @pytest.mark.asyncio
@@ -371,10 +493,10 @@ async def test_no_walk_without_the_orgs_model_calls_or_the_curators_share(
         assert (row["status"], row["metadata"]["outcome"]) == ("completed", "ok")
         assert row["metadata"]["counts"] == COUNTS
     # What stops every question is said whatever the switch and the cap are.
-    asked.mirrored = True
+    asked.capture = "off"
     row = await asked.tick()
-    assert _codes(row) == ["mirrored_source"]
-    asked.mirrored, asked.over_cap = False, False
+    assert _codes(row) == ["capture_off"]
+    asked.capture, asked.over_cap = "query", False
     switch_off()
     row = await asked.tick()
     assert _codes(row) == ["draftable"]
@@ -585,3 +707,4 @@ def test_status_serves_the_counts_with_their_titles() -> None:
     assert answered == set(codes.QUESTION_TITLES)
     assert len(set(codes.QUESTION_TITLES.values())) == len(codes.QUESTION_TITLES)
     assert (gap_drafts.INELIGIBLE, gap_drafts.ERASURE) == ("gap_ineligible", "erasure")
+    assert gap_drafts.OLDER_MISSES == codes.QUESTION_OLDER_MISSES == "older_misses"

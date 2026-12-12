@@ -11616,6 +11616,8 @@ class CuratorStatusOutput(TypedDict, total=False):
     next_due_at: NotRequired[Optional[str]]
     last_pass: NotRequired[Optional["CuratorLastPass"]]
     setup: NotRequired[list["CuratorSetup"]]
+    mirrored_source: NotRequired[bool]
+    mirrored_source_note: NotRequired[str]
     proposals: NotRequired[Optional["CuratorProposals"]]
     flagged: NotRequired[Optional["CuratorFlagged"]]
     stale: NotRequired[Optional["CuratorFindings"]]
