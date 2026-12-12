@@ -12,10 +12,10 @@ curator's write over the published definition is refused with 409 `KEY_HOLDS_FAC
 and the definition reads as before. The reviewer's own write is stored active.
 
 The curator sends no `proposed` field, so each outcome is the server's. The policy is
-left on: the stage is the run's last, and `cleanup` erases the namespace with the row
-that holds the policy. The set of the policy is sent once: one that got no usable
-answer is settled by a read. The module imports the standard library only, and takes
-everything else from the run it is given.
+left on: the stage is the run's last, and the namespace's registry row keeps the policy
+after `cleanup` erased its rows. The set of the policy is sent once: one that got no
+usable answer is settled by a read. The module imports the standard library only, and
+takes everything else from the run it is given.
 """
 
 from __future__ import annotations
@@ -54,7 +54,7 @@ NEEDS: dict[str, list[str]] = {
         "retrieval_budget",
     ],
 }
-REVIEWER, CURATOR, REPORTER = "reviewer", "curator", "reporter"
+REVIEWER, CURATOR = "reviewer", "curator"
 # The keys of the two notes, which no other stage writes.
 CURATOR_KEY, REVIEWER_KEY = "note/review-policy-curator", "note/review-policy-reviewer"
 OFF, INDEPENDENT = "off", "independent"
@@ -184,7 +184,7 @@ async def new_key(run: Any, note: dict[str, Any]) -> None:
     answer = await run.send(CURATOR, SET, memory_key=key, value=note)
     wrote = run.accepted(answer, f"{SET} as {CURATOR}")
     status, said = str(wrote.get("status") or ""), says_review_required(wrote)
-    enforced(run, NEW_ROW_WAITS, REVIEW_REQUIRED if said else status)
+    enforced(run, NEW_ROW_WAITS, REVIEW_REQUIRED if said and status == PROPOSED else status)
     stored = run.check(NEW_ROW_WAITS[1], status == PROPOSED, status, answer.request_id)
     run.check("curator_new_key_says_review_required", said, "", answer.request_id)
     if not stored:

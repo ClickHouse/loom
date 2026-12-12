@@ -27,6 +27,7 @@ from tests.knowledge_factory_scripted import (
     POLICY_SET_DROPS_TAGS,
     READS,
     REPORTER,
+    REVIEW_REQUIRED,
     REVIEWER,
     TEAM,
     WRITE_OVER_FACT_LANDS,
@@ -344,6 +345,21 @@ async def test_a_curator_write_without_the_review_required_line_fails_the_stage(
     # The row holds the status the write answered where it named no code.
     assert entry["enforcement"][1]["code"] == "proposed"
     assert len(staged(server)) == len(CALLS)
+
+
+async def test_a_curator_write_stored_as_a_fact_that_says_review_required_holds_its_status(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path
+) -> None:
+    # An answer that names the code beside a write it stored as a fact.
+    server.script[(STAGE, SET, 1)] = answered(status="active", advisories=[REVIEW_REQUIRED])
+    code, result = await run_stage(kf, tmp_path / "result.json")
+    entry = stage(result, STAGE)
+    assert code == 1 and entry["status"] == "failed"
+    assert failed(result) == {"curator_new_key_stored_as_proposal"}
+    assert entry["detail"] == "memory.set as curator was stored without review"
+    # The row of the failed check holds the status that failed it, and not the code a
+    # row whose check passed holds.
+    assert entry["enforcement"][1]["code"] == "active"
 
 
 def moved(loom: ScriptedLoom) -> None:

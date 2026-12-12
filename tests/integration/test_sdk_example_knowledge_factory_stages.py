@@ -86,6 +86,16 @@ def selecting(base: str, path: Path, name: str) -> Setup:
     return Setup(base, path, options=("--stage", name))
 
 
+def not_passed(result: dict[str, Any]) -> list[tuple[str, str, str]]:
+    """Each stage of a run that did not pass, with its status and its detail. A stage
+    that a refused call stopped has no failed check: its detail names the call."""
+    return [
+        (entry["stage"], entry["status"], entry.get("detail", ""))
+        for entry in result["stages"]
+        if entry["status"] != "passed"
+    ]
+
+
 @pytest.mark.parametrize(
     "name",
     [pytest.param(name, marks=SECOND_SERVER) if name == REVIEW_POLICY else name for name in STAGES],
@@ -100,7 +110,7 @@ async def test_the_stage_passes_against_a_live_server(
     base = request.getfixturevalue("signed_in") if name == REVIEW_POLICY else control_plane_url
     setup = await selecting(base, results / f"{name}.json", name).run(example)
     result = setup.result
-    assert setup.code == 0, [check for check in result["checks"] if not check["passed"]]
+    assert setup.code == 0, not_passed(result)
     opt_in = [stage for stage, _, _ in example.CASES[example.DEFAULT_CASE].opt_in]
     assert STAGES == sorted(opt_in)
     expected = json.loads((example.FIXTURE / "expected.json").read_text())["result"]
@@ -361,7 +371,7 @@ async def test_every_opt_in_stage_together_passes_against_a_live_server(
     options = tuple(word for name in typed for word in ("--stage", name))
     setup = await Setup(signed_in, results / "together.json", options=options).run(example)
     result = setup.result
-    assert setup.code == 0, [check for check in result["checks"] if not check["passed"]]
+    assert setup.code == 0, not_passed(result)
     assert result["stages_selected"] == names
     assert [entry["stage"] for entry in result["stages"]] == [*example.STAGES, *names]
     assert all(entry["status"] == "passed" for entry in result["stages"])

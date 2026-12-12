@@ -481,7 +481,7 @@ class ScriptedLoom:
 
     def on_namespace_register(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
         """A registration replaces the stored tags and keeps the stored review policy
-        unless it names one, which only a person who administers the namespace sets."""
+        unless it names one."""
         namespace, wrong = body["namespace"], self.wrong
         admitted = WRITER_SETS_POLICY in wrong and "review_policy" in body
         below = self.role(who, namespace) < RANK["admin"]
@@ -489,9 +489,6 @@ class ScriptedLoom:
             return 403, refusal("AUTH_INSUFFICIENT")
         held = self.state["namespaces"].get(namespace) or {}
         policy = body.get("review_policy")
-        if policy is not None and policy != held.get("review_policy", "off") and who["sa"]:
-            if not admitted:
-                return 403, refusal("AUTH_INSUFFICIENT")
         kept = {name: body[name] for name in ("tags", "kind", "owner_email", "description")}
         if policy is not None and POLICY_SET_DROPS_TAGS in wrong:
             kept["tags"] = []
