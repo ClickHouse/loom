@@ -644,3 +644,4 @@ Langfuse's run-comparison view shows which queries moved. Details:
 | Does aggregation still work?                                                   | `aggregate.py`                                                                |
 | Does a coding agent get the right answer and reuse prior fixes?                | `coding_agent_qa.py` (`--dry` for the offline gate)                           |
 | Does write/search latency degrade at scale?                                    | `locomo.py`                                                                   |
+| Does each provider call past its bound give the answer with that leg off?      | `provider_stall.py` (stub providers, both authorities, no spend)              |

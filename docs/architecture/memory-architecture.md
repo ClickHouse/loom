@@ -93,8 +93,16 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
    snapshots. The storage commit checks the locked current head before activating it or
    clearing that bit. Only `memory.proposal_decide` can grant a permit for the exact
    source and destination revisions, after an independent authenticated human
-   administrator supplies the hash of the content reviewed. Linked subjects count as
+   administrator supplies the hash of the content reviewed, or, in a namespace that is
+   the caller's own, after the writer of a session memory (an `extracted` proposal of
+   one of its sessions) supplies the hash of its own text. Linked subjects count as
    the same reviewer. Unknown proposer identity and failed alias reads refuse approval.
+   The writer's keep attests nothing (no `verified_by`): it is the writer adopting what
+   its own session said, where no second person is served from the namespace, so a
+   second reviewer would add no check; a read that keeps only verified memories still
+   leaves the row out. A writer decides no other row, and in a namespace that is not
+   its own it decides nothing; an own read that fails is not own
+   ([who decides a proposal](security.md#who-decides-a-proposal)).
    Automatic grading can reject or mark a proposal ready, but never accepts one.
    The storage commit admits its rows through one function
    (`server/memory/domain/admission.py::admit`), in a fixed order: the pending-content
@@ -2462,6 +2470,20 @@ through `guidance_heads`, which reads Postgres heads there.
   the old answer for at most a minute. A failed read serves every memory and notes a
   partial answer. The dashboard, the SDKs and a plain MCP client send no header and see
   every memory.
+- **Planning an edit.** `memory.instructions_plan` (`server/memory/app/instructions_plan.py`,
+  [repository instruction files](../features/memory/repo-instructions.md)) reads the refs and
+  writes nothing: it returns line edits of the instruction file the client sent, which the
+  client applies and a person reviews. It locates the repository's keys in one statement with
+  no `FINAL` (the `tags` bloom filter skips granules) under the request's read scope, ranks
+  them in Python, and reads the current version of at most 200 of them, plus the memories
+  the file's markers name, in one read by identity key (Postgres heads under that
+  authority). Removals and rewrites rest only on facts about the memory, never on who asks;
+  a memory filed under another user, or outside the read scope, is never located and its
+  line is left alone. The text match that marks a stated rule is one way and admits only a
+  few filler words around the rule's words; an embedding match lists the pair as close and
+  never adds or marks, since a cosine cannot tell a paraphrase from a contradiction. The
+  pure line logic (parse, restatement, edits, diff) is
+  `server/memory/domain/instruction_lines.py`; file text is never logged or stored.
 - **Rolling upgrade.** The migration is additive. N-1 answers the op with the unknown-op
   error and serves `memory.get` without `instruction_refs`. N-1 ignores `X-Loom-Repo` and
   `X-Loom-Client`, so a session it serves receives a memory beside the file's line that

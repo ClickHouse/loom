@@ -530,6 +530,7 @@
  "embedding_worker_idle_interval_seconds": 30,
  "embedding_worker_interval_seconds": 5,
  "embedding_worker_orphan_recent_seconds": 900,
+ "entity_communities_behind_interval_seconds": 60,
  "entity_communities_enabled": false,
  "entity_communities_giant_share": 0.5,
  "entity_communities_hub_drop_fraction": 0.002,
