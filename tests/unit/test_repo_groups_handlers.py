@@ -1,17 +1,20 @@
-"""`code.repo_group.list`, `set` and `delete`, and the authorization every read op given
-`repo_group` runs (`groups.authorize`): who sees a group, who edits it, what a refusal
-names, and what an edit leaves stored.
+"""`code.repo_group.list`, `set` and `delete`, the authorization every read op given
+`repo_group` runs (`groups.authorize`), and an edit's audit row as `audit.list` answers it:
+who sees a group, who edits it, what a refusal names, and what an edit leaves stored.
 
 The store is an in-memory table that serves the newest version of a group, as a `FINAL`
 read does. The directory gate is a table per caller: a namespace the caller holds is
 readable, one in `request_only` is listed for the caller to request, any other is hidden.
-Every "nothing is stored" assertion follows a write that landed, so a store that drops
-every write cannot pass it.
+A check that cannot decide answers as production does: the gate lists its member as
+`unchecked_gate` says (request-only or hidden), and the grant check `row_in_scope` takes
+refuses and marks the request unverified. Every "nothing is stored" assertion follows a
+write that landed, so a store that drops every write cannot pass it.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Collection
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
@@ -19,6 +22,7 @@ from typing import Any
 
 import pytest
 
+from server.auth import authz, fail_closed
 from server.code.api.models_repo_groups import (
     CodeRepoGroupDeleteInput,
     CodeRepoGroupListInput,
@@ -27,7 +31,7 @@ from server.code.api.models_repo_groups import (
 from server.code.app import groups, repo_groups, repos
 from server.code.domain.repo_groups import MAX_GROUPS_PER_ORG, GroupRecord
 from server.code.store import repo_groups as store
-from server.core import leases
+from server.core import leases, request_work
 from server.core.datetimes import naive_utc_now
 from server.core.errors import (
     AuthInsufficientError,
@@ -36,7 +40,11 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
+from server.insights.api.models_audit import AuditListInput
+from server.insights.app import audit
+from server.insights.store.audit import AuditRow
 from server.operations.base import Role
+from server.settings import settings
 from tests.unit.principals import ORG, acting_as, principal
 
 INDEXED = ("orders", "billing", "ledger", "pending", "secret")
@@ -55,6 +63,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         indexed=set(INDEXED),
         request_only={"pending"},
         unverifiable=set(),
+        unchecked_gate=False,
+        gate_calls=0,
         held=True,
         locks={},
         claims=[],
@@ -85,7 +95,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
 
     def gate(auth: Any, ns: str) -> bool | None:
         if ns in state.unverifiable:
-            raise OverloadedError("the directory could not be read")
+            return state.unchecked_gate
         if auth is None or ns in auth.namespaces:
             return True
         return False if ns in state.request_only else None
@@ -93,16 +103,15 @@ def world(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     async def listing_gates(
         auth: Any, org: str, namespaces: Collection[str] | None = None
     ) -> dict[str, bool | None]:
+        state.gate_calls += 1
         if auth is not None and auth.org not in (org, "*"):
             return {}
         asked = state.indexed if namespaces is None else namespaces
         return {ns: gate(auth, ns) for ns in asked if ns in state.indexed}
 
-    async def row_in_scope(
-        org: str, namespace: str, role: Role, *, hides_answer: bool = True
-    ) -> bool:
+    async def row_reach(org: str, namespace: str, role: Role = Role.VIEWER) -> bool | None:
         if namespace in state.unverifiable:
-            raise OverloadedError("the grants could not be read")
+            return None
         caller = repo_groups.current_auth()
         return caller is None or (
             caller.org == org and namespace in caller.namespaces and max(caller.roles) >= role
@@ -132,7 +141,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     monkeypatch.setattr(store, "write_group", write_group)
     monkeypatch.setattr(repo_groups, "listing_gates", listing_gates)
     monkeypatch.setattr(repos, "listing_gates", listing_gates)
-    monkeypatch.setattr(repo_groups, "row_in_scope", row_in_scope)
+    monkeypatch.setattr(authz, "row_reach", row_reach)
     monkeypatch.setattr(repo_groups, "scope_refusal", scope_refusal)
     monkeypatch.setattr(groups, "scope_refusal", scope_refusal)
     monkeypatch.setattr(repo_groups, "_indexed", indexed)
@@ -244,18 +253,22 @@ async def test_a_member_no_longer_indexed_is_counted_and_still_needs_a_maintaine
 async def test_an_undecided_admin_check_lists_the_group_without_the_maintainer_flag(
     world, monkeypatch
 ) -> None:
+    """The flag decides nothing shown, so a grant check that cannot decide is a "no" that
+    does not mark the request unverified."""
     _stored(world, "checkout", "orders", "billing")
-    asked: list[bool] = []
+    asked: list[tuple[str, Role]] = []
 
-    async def undecided(org: str, ns: str, role: Role, *, hides_answer: bool = True) -> bool:
-        asked.append(hides_answer)
-        return False
+    async def undecided(org: str, ns: str, role: Role = Role.VIEWER) -> bool | None:
+        asked.append((ns, role))
+        return None
 
-    monkeypatch.setattr(repo_groups, "row_in_scope", undecided)
+    monkeypatch.setattr(authz, "row_reach", undecided)
+    request_work.begin()
     with acting_as(ALICE):
         (group,) = await _list()
     assert group["readable"] is True and group["maintainer"] is False
-    assert asked == [False, False]
+    assert asked == [("orders", Role.ADMIN), ("billing", Role.ADMIN)]
+    assert not fail_closed.answered_unverified()
 
 
 async def test_the_list_is_cached_per_org_and_an_edit_drops_it(world) -> None:
@@ -281,7 +294,7 @@ async def test_an_admin_of_every_member_creates_a_group(world) -> None:
     assert rec.members == ("orders", "billing") and rec.description == "pay"
     assert rec.version == out.group.version > 0 and not rec.is_deleted
     assert world.tokens == ["code.repo_group:acme:checkout:0"]
-    assert world.claims == ["code.repo_group/acme/checkout"]
+    assert world.claims == ["code.repo_group/acme"]
 
 
 async def test_a_replace_reports_what_changed_and_keeps_the_creation_time(world) -> None:
@@ -371,11 +384,18 @@ async def test_a_caller_of_another_org_cannot_edit_it(world) -> None:
     assert world.writes == [] and world.claims == []
 
 
-async def test_an_unverifiable_grant_refuses_the_edit(world) -> None:
+async def test_an_unverifiable_grant_refuses_the_edit_and_marks_the_request(world) -> None:
     world.unverifiable.add("billing")
-    with acting_as(ALICE), pytest.raises(OverloadedError):
+    request_work.begin()
+    with acting_as(ALICE), pytest.raises(AuthInsufficientError) as caught:
         await _set("checkout", "orders", "billing")
+    assert caught.value.extra["not_maintained"] == ["billing"]
+    assert fail_closed.answered_unverified()
     assert world.writes == []
+    world.unverifiable.clear()
+    with acting_as(ALICE):
+        await _set("checkout", "orders", "billing")
+    assert len(world.writes) == 1
 
 
 @pytest.mark.parametrize(
@@ -409,18 +429,19 @@ async def test_a_matching_or_absent_if_version_writes(world) -> None:
 
 
 async def test_a_recreated_group_continues_the_deleted_ones_versions(world) -> None:
-    _stored(world, "checkout", "orders", "billing", version=10**20)
+    ahead = 2**63  # ahead of the clock, and within the UInt64 column
+    _stored(world, "checkout", "orders", "billing", version=ahead)
     with acting_as(ALICE):
         gone = await _delete("checkout")
         tomb = world.rows[(ORG, "checkout")]
         again = await _set("checkout", "orders", "ledger", if_version=0)
     assert gone.deleted is True and gone.members == ["orders", "billing"]
-    assert tomb.is_deleted and tomb.version == 10**20 + 1
+    assert tomb.is_deleted and tomb.version == ahead + 1
     assert again.created is True and again.added == ["orders", "ledger"]
-    assert again.group.version == 10**20 + 2
+    assert again.group.version == ahead + 2 < 2**64
     assert world.tokens == [
-        f"code.repo_group:acme:checkout:{10**20}",
-        f"code.repo_group:acme:checkout:{10**20 + 1}",
+        f"code.repo_group:acme:checkout:{ahead}",
+        f"code.repo_group:acme:checkout:{ahead + 1}",
     ]
 
 
@@ -433,6 +454,26 @@ async def test_an_org_at_the_cap_creates_no_group_but_replaces_one(world) -> Non
         assert world.cap_reads == [ORG]
         await _set("g000", "orders", "ledger", if_version=10)
     assert [w.repo_group for w in world.writes] == ["g000"]
+
+
+async def test_of_two_creates_at_the_last_free_group_one_lands_and_one_answers_422(
+    world,
+) -> None:
+    """Every edit of an org takes one claim, so the second create reads the first one's
+    row before it checks the cap."""
+    for i in range(MAX_GROUPS_PER_ORG - 1):
+        _stored(world, f"g{i:03d}", "orders", "billing")
+    with acting_as(ALICE):
+        results = await asyncio.gather(
+            _set("one-more", "orders", "billing"),
+            _set("another", "billing", "ledger"),
+            return_exceptions=True,
+        )
+    refused = [r for r in results if isinstance(r, BaseException)]
+    assert len(world.writes) == 1 and len(refused) == 1, results
+    assert isinstance(refused[0], ValidationError)
+    assert "this org has 200 repository groups" in str(refused[0])
+    assert world.claims == ["code.repo_group/acme"] * 2
 
 
 async def test_of_two_edits_from_one_version_one_lands_and_one_answers_409(world) -> None:
@@ -454,7 +495,9 @@ async def test_an_edit_held_past_the_wait_answers_503(world) -> None:
     _stored(world, "checkout", "orders", "billing")
     world.held = False
     with acting_as(ALICE):
-        with pytest.raises(OverloadedError, match="another edit of repository group 'checkout'"):
+        with pytest.raises(
+            OverloadedError, match="another repository group edit in org 'acme' is in progress"
+        ):
             await _set("checkout", "orders", "ledger")
         with pytest.raises(OverloadedError):
             await _delete("checkout")
@@ -530,11 +573,37 @@ async def test_authorize_refuses_a_partial_reader_and_names_what_to_request(worl
     }
 
 
-async def test_authorize_fails_closed_when_a_gate_cannot_decide(world) -> None:
+@pytest.mark.parametrize(
+    ("unchecked", "request_access", "hidden"), [(False, ["billing"], 0), (None, [], 1)]
+)
+async def test_authorize_refuses_a_group_whose_gate_cannot_decide(
+    world, unchecked: bool | None, request_access: list[str], hidden: int
+) -> None:
+    """A gate that cannot decide lists its member request-only or hides it, as
+    `code.repos` does, so the group is refused before any read; with no member left
+    readable, it answers as for a missing group."""
     _stored(world, "checkout", "orders", "billing")
+    _stored(world, "back-office", "billing", "ledger")
     world.unverifiable.add("billing")
-    with acting_as(BOB), pytest.raises(OverloadedError):
-        await groups.authorize(ORG, "checkout", op="code.search")
+    world.unchecked_gate = unchecked
+    with acting_as(BOB):
+        with pytest.raises(AuthInsufficientError) as caught:
+            await groups.authorize(ORG, "checkout", op="code.search")
+        with pytest.raises(NotFoundError):
+            await groups.authorize(ORG, "back-office", op="code.search")
+    assert caught.value.extra["request_access"] == request_access
+    assert caught.value.extra["hidden_members"] == hidden
+
+
+async def test_authorize_suggests_no_more_members_than_one_call_takes(world, monkeypatch) -> None:
+    _stored(world, "back-office", "orders", "billing", "ledger", "pending")
+    for cap, suggested in ((8, "orders, billing, ledger"), (2, "orders, billing")):
+        monkeypatch.setattr(settings, "code_search_fanout_max_namespaces", cap)
+        with acting_as(ALICE), pytest.raises(AuthInsufficientError) as caught:
+            await groups.authorize(ORG, "back-office", op="code.grep")
+        assert str(caught.value).endswith(
+            f"(namespaces=[{suggested}] searches the members you can read)"
+        )
 
 
 # the groups field of code.repos and code.index.status
@@ -573,3 +642,101 @@ async def test_code_repos_stamps_readable_rows_and_survives_a_failed_group_read(
         r.groups = []
     await repos._stamp_groups(rows)
     assert [r.groups for r in rows] == [[], [], []]
+
+
+# an edit's audit row, as audit.list and erasure.export answer it
+
+EDITED = {
+    "org": ORG,
+    "repo_group": "everything",
+    "members": ["billing", "orders", "pending", "secret"],
+    "added": ["secret"],
+    "removed": ["ledger"],
+    "created": False,
+    "deleted": False,
+    "version": 12,
+}
+DELETED = {**EDITED, "members": ["billing", "orders"], "added": [], "removed": [], "deleted": True}
+
+
+def _audit_row(event: str, subject: dict[str, Any]) -> AuditRow:
+    return AuditRow(
+        ts=naive_utc_now(),
+        event_type=event,
+        org=ORG,
+        namespace="-",
+        actor="alice",
+        subject=json.dumps(subject),
+        request_id="r-1",
+    )
+
+
+async def _audit_list(monkeypatch: pytest.MonkeyPatch, *rows: AuditRow) -> list[dict[str, Any]]:
+    """`audit.list` over `rows`, for a caller whose scope reaches each of them."""
+    from server.auth import context
+
+    async def whole(org: str, *, column: str = "namespace") -> context.OrgScopeFilter:
+        return context.OrgScopeFilter(accessible=True, where="", params={})
+
+    async def page(org: str, **kw: Any) -> list[AuditRow]:
+        return list(rows)
+
+    monkeypatch.setattr(context, "resolve_org_scope", whole)
+    monkeypatch.setattr(audit, "get_client", lambda: None)
+    monkeypatch.setattr(audit.audit_repo, "list_page", page)
+    out = await audit.handle_audit_list(AuditListInput(org=ORG))
+    return [json.loads(r.subject) for r in out.rows]
+
+
+async def test_an_edits_audit_row_names_only_the_members_the_reader_can_list(
+    world, monkeypatch
+) -> None:
+    """Bob reads orders and billing and may request pending: secret and ledger, which
+    `code.repos` hides from him, are counted, never named. A row naming no other member
+    is answered as stored."""
+    rows = (
+        _audit_row("code.repo_group.set", EDITED),
+        _audit_row("code.repo_group.delete", DELETED),
+    )
+    with acting_as(BOB):
+        edited, deleted = await _audit_list(monkeypatch, *rows)
+    assert edited == {
+        **EDITED,
+        "members": ["billing", "orders", "pending"],
+        "added": [],
+        "removed": [],
+        "hidden_members": 2,
+    }
+    assert deleted == DELETED
+    assert world.gate_calls == 1  # one directory read for the page
+    with acting_as(ALICE):
+        edited, _ = await _audit_list(monkeypatch, *rows)
+    assert edited["removed"] == ["ledger"] and edited["hidden_members"] == 1
+    assert "secret" not in str(edited)
+    with acting_as(None):
+        assert await _audit_list(monkeypatch, *rows) == [EDITED, DELETED]
+
+
+async def test_a_page_without_an_edit_reads_no_gate(world, monkeypatch) -> None:
+    named = {"members": ["secret"], "repo_group": "x"}
+    with acting_as(BOB):
+        (row,) = await _audit_list(monkeypatch, _audit_row("memory.set", named))
+    assert row == named and world.gate_calls == 0
+
+
+async def test_erasure_export_names_only_the_members_the_reader_can_list(
+    world, monkeypatch
+) -> None:
+    from server.erasure.app import handlers as erasure
+
+    async def by_subject(org: str, needle: str, **kw: Any) -> list[dict[str, Any]]:
+        return [_audit_row("code.repo_group.set", EDITED).model_dump()]
+
+    monkeypatch.setattr(erasure.erasure_exports, "export_audit_by_subject_substring", by_subject)
+    with acting_as(BOB):
+        (row,), _, _ = await erasure._export_audit_log(
+            ORG, "user_id", "u-1", limit=10, shown=erasure.erasure_exports.Shown()
+        )
+    exported = json.loads(str(row["subject"]))
+    assert exported["members"] == ["billing", "orders", "pending"]
+    assert exported["hidden_members"] == 2 and "secret" not in str(row)

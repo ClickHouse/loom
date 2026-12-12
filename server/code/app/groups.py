@@ -1,5 +1,6 @@
 """Repository groups for the code ops: an org's group list, the groups holding a
-namespace, and the authorization every op given `repo_group` runs before any work.
+namespace, the authorization every op given `repo_group` runs before any work, and the
+members an edit's audit row names to its reader.
 
 The list comes from a 30-second process cache that an edit on this replica drops at once.
 Only the membership is cached: every call decides afresh which members its caller reads,
@@ -8,9 +9,12 @@ with `repos.listing_gates`, the gate `code.repos` lists each repository by.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+
 from server.auth.authz import scope_refusal
 from server.auth.context import current_auth
-from server.code.domain.repo_groups import GroupRecord, refusal_text
+from server.code.app.search_fanout import fanout_cap
+from server.code.domain.repo_groups import EDIT_OPS, GroupRecord, audit_members, refusal_text
 from server.code.store import repo_groups as store
 from server.core.errors import NotFoundError, ValidationError
 from server.core.ttl_cache import TtlCache
@@ -73,7 +77,8 @@ async def authorize(org: str, group: str, *, op: str) -> list[str]:
     404, so a read op cannot probe group names. A group with a member the caller cannot
     read is refused (403): the refusal names each member `code.repos` lists to the caller
     as request-only and counts the ones it hides. Members no longer indexed are skipped.
-    A gate that cannot decide raises: this path fails closed."""
+    A gate that cannot decide lists its member request-only or hides it, so the group is
+    refused: this path fails closed."""
     from server.code.app.repos import listing_gates
 
     rec = await resolve(org, group)
@@ -89,8 +94,23 @@ async def authorize(org: str, group: str, *, op: str) -> list[str]:
     if refused:
         named = [m for m in refused if gates[m] is False]
         hidden = len(refused) - len(named)
-        text = refusal_text(op, "read", rec.repo_group, named, hidden, readable)
+        # The members one call may name, so the suggested call is one the server takes.
+        text = refusal_text(op, "read", rec.repo_group, named, hidden, readable[: fanout_cap()])
         err = await scope_refusal(text, Role.VIEWER, org, *refused)
         err.extra.update(repo_group=rec.repo_group, request_access=named, hidden_members=hidden)
         raise err
     return configured
+
+
+async def listed_members(org: str, rows: Iterable[tuple[str, str]]) -> frozenset[str]:
+    """The members, among those the group edit rows of `rows` name, that `code.repos`
+    lists to the caller, readable or request-only: the ones `caller_audit_subject`
+    names to it. `rows` are `(event_type, subject)` pairs of one audit answer in `org`.
+    Rows of other events cost no read."""
+    from server.code.app.repos import listing_gates
+
+    named = {m for event, subject in rows if event in EDIT_OPS for m in audit_members(subject)}
+    if not named:
+        return frozenset()
+    gates = await listing_gates(current_auth(), org, named)
+    return frozenset(m for m, gate in gates.items() if gate is not None)

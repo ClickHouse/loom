@@ -1,6 +1,6 @@
 # Repository groups
 
-A repository group is a named set of 2 to 16 code namespaces of one org, stored in `loom.code_repo_groups`. This page describes the table, how an edit is serialized, the cache readers use, why a group shows a caller nothing it could not already list, the rolling-upgrade rule and the erasure classification. What a group is from the caller's side, the commands and the refusals are in [repository groups](../features/code-index/repository-groups.md).
+A repository group is a named set of 2 to 16 code namespaces of one org, stored in `loom.code_repo_groups`. This page describes the table, how an edit is serialized, the cache readers use, why a group and its audit rows show a caller nothing it could not already list, the rolling-upgrade rule and the erasure classification. What a group is from the caller's side, the commands and the refusals are in [repository groups](../features/code-index/repository-groups.md).
 
 ## The table
 
@@ -23,7 +23,7 @@ An org holds at most 200 live groups. Every read leads with `org`, so an org's l
 
 ## An edit
 
-ClickHouse has no compare-and-set, so `code.repo_group.set` and `code.repo_group.delete` (`server/code/app/repo_groups.py`) run under a lease on the group's name, `code.repo_group/<org>/<name>` (`server.core.leases.holding`, a 30-second TTL and a 5-second wait). Under it an edit:
+ClickHouse has no compare-and-set, so `code.repo_group.set` and `code.repo_group.delete` (`server/code/app/repo_groups.py`) run under one lease per org, `code.repo_group/<org>` (`server.core.leases.holding`, a 30-second TTL and a 5-second wait). Under it an edit:
 
 1. reads the stored row with `select_sequential_consistency`, so it sees another replica's last write;
 2. checks `if_version` against the live version (409 `PRECONDITION_FAILED` with `current_version`, 0 when no live group has the name);
@@ -31,7 +31,7 @@ ClickHouse has no compare-and-set, so `code.repo_group.set` and `code.repo_group
 4. checks that every member sent is an indexed code namespace of the org, and that a create stays within the org's 200 groups;
 5. inserts the next version, with the deduplication token `code.repo_group:<org>:<name>:<base version>`.
 
-Of two edits that read one version, the second waits on the lease, reads the first one's row and answers 409. An edit that waits longer than 5 seconds answers 503 `OVERLOADED`. The deduplication token (the table keeps `non_replicated_deduplication_window = 1000`) makes an insert whose lease ran out land at most once per base version.
+Of two edits that read one version, the second waits on the lease, reads the first one's row and answers 409. The lease covers the org rather than the group, so a create's count of the org's groups sees every other create: of two creates at the org's 200th group, the second answers 422. Edits are rare, so edits of different groups waiting on each other cost little. An edit that waits longer than 5 seconds answers 503 `OVERLOADED`. The deduplication token (the table keeps `non_replicated_deduplication_window = 1000`) makes an insert whose lease ran out land at most once per base version.
 
 The admin check runs before the indexed check, so only a caller who maintains every name sent learns which of them are not indexed, and that caller could list them anyway. A refusal names a refused member that `code.repos` lists to the caller, and every member the caller typed, with the same words whether that member is hidden, unknown or visible; the other refused members are counted.
 
@@ -43,20 +43,22 @@ The admin check runs before the indexed check, so only a caller who maintains ev
 
 A group adds no read path to a namespace. Every decision about a member is the one `code.repos` already makes for the caller (`repos.listing_gates`): readable, request-only or hidden.
 
-- `code.repo_group.list` answers a group only when the caller reads one of its members. It names the members the caller reads or may request, and counts the hidden ones, so the answer names no namespace `code.repos` would not list. A caller of another org gets `[]`, as for an org with no group, and so does a `namespace` filter on a namespace the caller does not read.
+- `code.repo_group.list` answers a group only when the caller reads one of its members. It names the members the caller reads or may request, and counts the hidden ones, so the answer names no namespace `code.repos` would not list. A `namespace` filter on a namespace the caller does not read gets `[]`, as for a namespace no group holds. A token of another org is refused by the transport with 403 `token is for another org`, the same whether or not the org holds groups.
 - `groups` on a `code.repos` row is stamped on readable rows only, and `code.index_status` answers only a caller who reads the namespace.
-- A read that resolves a group (`groups.authorize`) answers a missing group and one whose members the caller reads none of with the same 404, so a read cannot probe group names. A group with a member the caller cannot read is refused with 403, naming the request-only members and counting the hidden ones. A gate that cannot decide raises: the path fails closed.
-- An edit needs admin on every member, old and new: a maintainer of one repository cannot add it to a group of repositories it does not maintain, nor remove another maintainer's repository from one.
+- A read that resolves a group (`groups.authorize`) answers a missing group and one whose members the caller reads none of with the same 404, so a read cannot probe group names. A group with a member the caller cannot read is refused with 403, naming the request-only members and counting the hidden ones. A gate that cannot decide lists its member request-only or hides it, as `code.repos` does, and notes `identity/listing_gate_unchecked`, so the group is refused: the path fails closed. For `code.search` and `code.grep` the refusal suggests at most as many readable members as one call fans out to (`code_search_fanout_max_namespaces`).
+- An edit needs admin on every member, old and new: a maintainer of one repository cannot add it to a group of repositories it does not maintain, nor remove another maintainer's repository from one. A grant check that cannot decide refuses and marks the request unverified (`row_in_scope`).
 
 The transport checks the role alone (`skip_namespace_authz`, `deployment_scoped`), since a group names namespaces only its handlers can authorize.
 
 ## Audit
 
-`code.repo_group.set` and `code.repo_group.delete` write one `loom.audit_log` row each, filed under the group's smallest member: the org, the group, its sorted members, the members added and removed, whether it was created or deleted, and, for a set, the version it wrote. The description is recorded as a digest, never as text. The table itself holds no user identifier: who changed a group is in the audit log.
+`code.repo_group.set` and `code.repo_group.delete` write one `loom.audit_log` row each: the org, the group, its sorted members, the members added and removed, whether it was created or deleted, and, for a set, the version it wrote. The description is recorded as a digest, never as text. The table itself holds no user identifier: who changed a group is in the audit log.
+
+The row names several namespaces, so it is filed under namespace `-`, as an erasure that spans namespaces is. No member's scope reaches it: `audit.list` over the org serves it only to a caller that reads the org whole (a platform admin, or an org admin whose claim is `*`). Even such a caller may not list every member: a restricted namespace answers a caller with no grant there as an absent name. So `audit.list` and `erasure.export` answer each row with only the members `code.repos` lists to the caller named (`groups.listed_members`, one directory read for the page); the others are left out of `members`, `added` and `removed` and counted in `hidden_members` (`scoped_audit_subject`). A row whose members the caller all lists is answered as stored.
 
 ## Rolling upgrades
 
-A build before the table neither reads nor writes it, and answers the three ops with the unknown-op error. Its `code.repos` and `code.index_status` rows carry no `groups` field, which a client reads as `[]`. A rollback leaves the table in place, unread. The rule is [rule 214](rolling-upgrades.md#the-rules) of the rolling-upgrade rules.
+A build before the table neither reads nor writes it, and answers the three ops with the unknown-op error. Its `code.repos` and `code.index_status` rows carry no `groups` field, which a client reads as `[]`. `code.repos` returns `groups` whatever `fields` names, so a client never names it, which that build would refuse. That build answers an edit's audit row as stored, which is why the row is filed under `-`: there only a caller that reads the org whole reads it. A rollback leaves the table in place, unread. The rule is [rule 214](rolling-upgrades.md#the-rules) of the rolling-upgrade rules.
 
 ## Erasure
 
@@ -65,15 +67,16 @@ The table holds group names, member namespaces and a short description: no memor
 ## Invariants
 
 - Every member of a stored group was admin-checked for the caller that wrote it, and every member it dropped too.
-- A group answers a caller no namespace `code.repos` does not list to that caller.
+- A group, and an edit's audit row, name to a caller no namespace `code.repos` does not list to that caller.
 - A version never goes back: `max(now, stored + 1)` over the newest stored version, a deleted one included.
 - A namespace retire leaves every group in place.
 
 ## Source entry points
 
-- `server/code/domain/repo_groups.py`: the limits, `normalise_members`, `member_diff`, `next_version`, `refusal_text`.
-- `server/code/app/repo_groups.py`: the three handlers, the lease (`_claim`), `_check_version`, `_require_admin`, the audit subject.
-- `server/code/app/groups.py`: the cache, `resolve`, `holding`, `holding_map`, `authorize`.
+- `server/code/domain/repo_groups.py`: the limits, `normalise_members`, `member_diff`, `next_version`, `refusal_text`, `scoped_audit_subject`.
+- `server/code/app/repo_groups.py`: the three handlers, the lease (`_claim`), `_check_version`, `_require_admin`, the audit subject and namespace.
+- `server/code/app/groups.py`: the cache, `resolve`, `holding`, `holding_map`, `authorize`, `listed_members`.
+- `server/erasure/domain/failure_reason.py`: `caller_audit_subject`, which `audit.list`, `erasure.export` and `namespace.snapshot` answer each audit row through.
 - `server/code/app/repos.py`: `listing_gates`, `_stamp_groups`.
 - `server/code/store/repo_groups.py`: every statement on the table.
 

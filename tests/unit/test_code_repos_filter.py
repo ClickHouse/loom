@@ -151,11 +151,11 @@ async def test_no_repo_keeps_the_full_listing(plane) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_field_list_without_tier_health_still_gets_it(plane) -> None:
-    """The dashboard does not name `tier_health`: a replica of the build before it
-    would refuse the field during a rolling upgrade. The server sends it anyway."""
+async def test_a_field_list_without_tier_health_or_groups_still_gets_them(plane) -> None:
+    """A client does not name `tier_health` or `groups`: a replica of a build before
+    the field would refuse it during a rolling upgrade. The server sends both anyway."""
     from server.code.api.models_repos import CodeReposInput
 
     out = await repos_mod.handle_code_repos(CodeReposInput(org=ORG, fields=["org"]))
     row = out.model_dump()["repos"][0]
-    assert set(row) == {"org", "namespace", "tier_health"}
+    assert set(row) == {"org", "namespace", "tier_health", "groups"}

@@ -63,9 +63,11 @@ async def handle_code_repos(input: CodeReposInput) -> CodeReposOutput:
             out = await _resolve_candidates(input, slugs, out)
     await _stamp_groups(out)
     set_code_span_attributes(results=len(out), consumer=input.consumer)
-    # tier_health always: a caller asking for it by name would get a 422 from a replica
-    # of the build before it during a rolling upgrade
-    project_rows(out, CodeRepoSummary, input.fields, always=frozenset({"namespace", "tier_health"}))
+    # tier_health and groups always: a caller asking for one by name would get a 422 from
+    # a replica of the build before it during a rolling upgrade
+    project_rows(
+        out, CodeRepoSummary, input.fields, always=frozenset({"namespace", "tier_health", "groups"})
+    )
     return CodeReposOutput(repos=out)
 
 
@@ -459,7 +461,8 @@ async def listing_gates(
     `namespaces`, or all) to this caller, decided by the listing's own gate
     (`_listing_gate`) on one directory read made for those entries alone: another
     entry is in no statement. True readable, False request-only, None hidden; a name with
-    no configured entry is absent. A gate that cannot decide raises."""
+    no configured entry is absent. A gate that cannot decide lists its entry request-only
+    or hides it, as `code.repos` does, and notes `identity/listing_gate_unchecked`."""
     from server.code.app.index.repo_registry import refresh_db_repos
     from server.code.domain.index.repos import configured_repos, derived_once
 

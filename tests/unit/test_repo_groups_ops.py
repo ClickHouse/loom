@@ -59,7 +59,8 @@ def test_a_set_audit_row_names_the_group_and_digests_the_description() -> None:
         "description": digest("pay path"),
     }
     assert "pay path" not in str(row)
-    assert group_audit_namespace(inp, _set_response()) == "billing"
+    # Filed under no member, so only a caller that reads the org whole reads it.
+    assert group_audit_namespace(inp, _set_response()) == "-"
 
 
 def test_a_set_without_a_description_records_none() -> None:
@@ -74,4 +75,4 @@ def test_a_delete_audit_row_names_the_members_it_had(monkeypatch) -> None:
     row = group_audit_subject(inp, response)
     assert row["org"] == "acme" and row["deleted"] is True and row["created"] is False
     assert row["members"] == ["billing", "orders"] and row["version"] == 0
-    assert group_audit_namespace(inp, response) == "billing"
+    assert group_audit_namespace(inp, response) == "-"

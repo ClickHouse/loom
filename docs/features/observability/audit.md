@@ -215,7 +215,9 @@ inside one write: the rows one request wrote in the same millisecond come on one
 a page can hold more than `limit` rows. A `memory.copy_rule.run` row's counts of the rule's
 source namespace are answered only to a caller who reads that namespace; `erasure.export`
 answers the same way, and the audit tail of `namespace.snapshot` withholds them for every
-caller.
+caller. A `code.repo_group.set` or `code.repo_group.delete` row names only the members
+`code.repos` lists to the caller and counts the others in `hidden_members`
+([repository groups](../../architecture/repository-groups.md#audit)).
 
 | Field        | Meaning                                                              |
 | ------------ | -------------------------------------------------------------------- |

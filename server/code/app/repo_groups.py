@@ -3,9 +3,10 @@
 A caller sees a group when it reads one of its members (`repos.listing_gates`, the gate
 `code.repos` lists each repository by): the members it can request are named, the ones
 it cannot see counted. Only an admin of every member, old and new, edits a group. An edit
-runs under a claim on the group's name, since ClickHouse has no compare-and-set: of two
+runs under a claim on the org's groups, since ClickHouse has no compare-and-set: of two
 edits that read one version, the second waits, reads the first one's row and answers 409
-on its `if_version`.
+on its `if_version`, and of two creates at the org's last free group, the second answers
+422.
 """
 
 from __future__ import annotations
@@ -32,8 +33,10 @@ from server.code.app import groups
 from server.code.app.common import require_code_intel
 from server.code.app.repos import listing_gates
 from server.code.domain.repo_groups import (
+    DELETE_OP,
     MAX_GROUPS_PER_ORG,
     MIN_GROUP_MEMBERS,
+    SET_OP,
     GroupRecord,
     member_diff,
     next_version,
@@ -53,9 +56,6 @@ from server.core.errors import (
 from server.observability.audit import digest
 from server.operations.base import Role
 
-_SET = "code.repo_group.set"
-_DELETE = "code.repo_group.delete"
-
 
 def _acting_org(org: str) -> str:
     """The org an edit acts in, refused for a caller of another org."""
@@ -67,14 +67,15 @@ def _acting_org(org: str) -> str:
 
 
 @asynccontextmanager
-async def _claim(org: str, name: str) -> AsyncIterator[None]:
-    """The deployment-wide claim on one group's name, for the read, checks and write of
-    one edit. 503 when another edit holds it past the wait."""
-    # An edit is two reads, at most 32 grant checks and one insert; the TTL is margin.
-    async with leases.holding(f"code.repo_group/{org}/{name}", ttl_s=30, wait_s=5.0) as held:
+async def _claim(org: str) -> AsyncIterator[None]:
+    """The deployment-wide claim on the org's groups, for the reads, checks and write of
+    one edit: one per org, so the cap check and the insert of a create see every other
+    create. 503 when another edit holds it past the wait."""
+    # An edit is three reads, at most 32 grant checks and one insert; the TTL is margin.
+    async with leases.holding(f"code.repo_group/{org}", ttl_s=30, wait_s=5.0) as held:
         if not held:
             raise OverloadedError(
-                f"another edit of repository group {name!r} is in progress; retry shortly"
+                f"another repository group edit in org {org!r} is in progress; retry shortly"
             )
         yield
 
@@ -192,24 +193,24 @@ async def handle_code_repo_group_set(input: CodeRepoGroupSetInput) -> CodeRepoGr
     new = normalise_members(input.members)
     if len(new) < MIN_GROUP_MEMBERS:
         raise ValidationError(
-            f"{_SET}: a repository group needs at least {MIN_GROUP_MEMBERS} distinct members"
+            f"{SET_OP}: a repository group needs at least {MIN_GROUP_MEMBERS} distinct members"
         )
-    async with _claim(org, name):
+    async with _claim(org):
         old = await store.fetch_group(org, name)
         live = old if old is not None and not old.is_deleted else None
         _check_version(name, input.if_version, live)
         live_old = live.members if live else ()
-        await _require_admin(_SET, org, name, list(dict.fromkeys([*live_old, *new])), typed=new)
+        await _require_admin(SET_OP, org, name, list(dict.fromkeys([*live_old, *new])), typed=new)
         # Reached only by an admin of every name sent: one who could list them anyway.
         indexed = await _indexed(org)
         unknown = [m for m in new if m not in indexed]
         if unknown:
             raise ValidationError(
-                f"{_SET}: not indexed code namespaces of org {org!r}: {', '.join(unknown)}"
+                f"{SET_OP}: not indexed code namespaces of org {org!r}: {', '.join(unknown)}"
             )
         if live is None and len(await store.groups_of_org(org, fresh=True)) >= MAX_GROUPS_PER_ORG:
             raise ValidationError(
-                f"{_SET}: this org has {MAX_GROUPS_PER_ORG} repository groups; delete one first"
+                f"{SET_OP}: this org has {MAX_GROUPS_PER_ORG} repository groups; delete one first"
             )
         now = naive_utc_now()
         base = old.version if old else 0
@@ -241,11 +242,11 @@ async def handle_code_repo_group_delete(
     require_code_intel()
     org = _acting_org(input.org)
     name = input.repo_group
-    async with _claim(org, name):
+    async with _claim(org):
         old = await store.fetch_group(org, name)
         if old is None or old.is_deleted:
-            raise NotFoundError(f"{_DELETE}: no repository group {name!r}")
-        await _require_admin(_DELETE, org, name, old.members)
+            raise NotFoundError(f"{DELETE_OP}: no repository group {name!r}")
+        await _require_admin(DELETE_OP, org, name, old.members)
         gone = dataclasses.replace(
             old,
             updated_at=naive_utc_now(),
@@ -259,7 +260,8 @@ async def handle_code_repo_group_delete(
 
 def group_audit_subject(input: Any, response: Any) -> dict[str, Any]:
     """A set's or a delete's audit row: the group, its members, what changed and the
-    version written. The description is recorded as a digest, never as text."""
+    version written. The description is recorded as a digest, never as text. A reader
+    gets only the members `code.repos` lists to it named (`groups.listed_members`)."""
     group = response.get("group") or {}
     description = getattr(input, "description", "")
     return {
@@ -276,6 +278,8 @@ def group_audit_subject(input: Any, response: Any) -> dict[str, Any]:
 
 
 def group_audit_namespace(input: Any, response: Any) -> str:
-    """The namespace a set's or a delete's audit row is filed under: its smallest member."""
-    members = (response.get("group") or {}).get("members") or response.get("members") or []
-    return min(members) if members else ""
+    """The namespace a set's or a delete's audit row is filed under: `-`, as for an
+    erasure that spans namespaces, so only a caller that reads the org whole reads it.
+    Not a member: a build before the group rule answers the row as stored, which would
+    name every member to that member's readers."""
+    return "-"

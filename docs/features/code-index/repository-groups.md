@@ -15,7 +15,7 @@ A namespace can be a member of several groups. `code.repos` and `code.index_stat
 
 ## Who sees a group
 
-`code.repo_group.list` answers every group of the org with a member you read, with the gate `code.repos` uses for each repository ([who can read](repositories.md#who-can-read)). With `namespace`, it answers only the groups holding that namespace, and none when you do not read it. A caller of another org gets none.
+`code.repo_group.list` answers every group of the org with a member you read, with the gate `code.repos` uses for each repository ([who can read](repositories.md#who-can-read)). With `namespace`, it answers only the groups holding that namespace, and none when you do not read it. A token of another org is refused with 403 `token is for another org`, whether or not the org holds groups.
 
 | Field            | In the answer                                                                                                          |
 | ---------------- | ---------------------------------------------------------------------------------------------------------------------- |
@@ -32,7 +32,7 @@ A namespace can be a member of several groups. `code.repos` and `code.index_stat
 
 `if_version` makes an edit conditional: `0` creates the group only if no live group has the name, and a version replaces the group only while it is at that version. Otherwise the edit answers 409 `PRECONDITION_FAILED` with `current_version`, 0 when no live group has the name: list the group again and decide.
 
-Each edit is written to the audit log (`audit.list`) with the group, its members, the members added and removed, and, for a set, the version it wrote; the description is recorded as a digest. MCP does not serve the edits; a session lists groups with `code.repo_group.list` through `loom_op`.
+Each edit is written to the audit log with the group, its members, the members added and removed, and, for a set, the version it wrote; the description is recorded as a digest. The row belongs to no single member, so `audit.list` over the org shows it to a platform admin or an org admin whose token claims `*`, and not to a member's readers. It names to each reader only the members `code.repos` lists to that reader, and counts the others in `hidden_members`. MCP does not serve the edits; a session lists groups with `code.repo_group.list` through `loom_op`.
 
 Another server replica shows an edit within 30 seconds.
 
@@ -66,15 +66,15 @@ The full flags are in the [CLI reference](../../reference/cli.md).
 
 ## Refusals
 
-| Refusal                                                                          | Cause                                                          | What to do                                                                             |
-| -------------------------------------------------------------------------------- | -------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
-| 403 `AUTH_INSUFFICIENT`: "you do not maintain these members of repository group" | you are not admin on a member, stored or sent                  | ask a maintainer of those repositories to make the change                              |
-| 422 `VALIDATION_FAILED`: "not indexed code namespaces of org"                    | a member sent is not an indexed code namespace of the org      | add the repository first ([adding repositories](repositories.md)), or correct the name |
-| 422 `VALIDATION_FAILED`: "needs at least 2 distinct members"                     | fewer than 2 members once blanks and repeats are dropped       | name two or more                                                                       |
-| 422 `VALIDATION_FAILED`: "this org has 200 repository groups"                    | the org is at its limit                                        | delete a group first                                                                   |
-| 409 `PRECONDITION_FAILED`                                                        | `if_version` is not the live version                           | list the group again and send its `current_version`, or 0 to create it                 |
-| 404 `RESOURCE_NOT_FOUND` on `code.repo_group.delete`                             | no live group has the name                                     | list the groups                                                                        |
-| 503 `OVERLOADED`: "another edit of repository group"                             | another edit of the same group held it for more than 5 seconds | retry                                                                                  |
+| Refusal                                                                          | Cause                                                        | What to do                                                                             |
+| -------------------------------------------------------------------------------- | ------------------------------------------------------------ | -------------------------------------------------------------------------------------- |
+| 403 `AUTH_INSUFFICIENT`: "you do not maintain these members of repository group" | you are not admin on a member, stored or sent                | ask a maintainer of those repositories to make the change                              |
+| 422 `VALIDATION_FAILED`: "not indexed code namespaces of org"                    | a member sent is not an indexed code namespace of the org    | add the repository first ([adding repositories](repositories.md)), or correct the name |
+| 422 `VALIDATION_FAILED`: "needs at least 2 distinct members"                     | fewer than 2 members once blanks and repeats are dropped     | name two or more                                                                       |
+| 422 `VALIDATION_FAILED`: "this org has 200 repository groups"                    | the org is at its limit                                      | delete a group first                                                                   |
+| 409 `PRECONDITION_FAILED`                                                        | `if_version` is not the live version                         | list the group again and send its `current_version`, or 0 to create it                 |
+| 404 `RESOURCE_NOT_FOUND` on `code.repo_group.delete`                             | no live group has the name                                   | list the groups                                                                        |
+| 503 `OVERLOADED`: "another repository group edit in org"                         | another edit of the org's groups ran for more than 5 seconds | retry                                                                                  |
 
 The 403 names each refused member that `code.repos` lists to you, and every member you typed, and counts the others. A member you typed is named the same way whether it exists or not, so an edit does not tell you which namespaces exist.
 

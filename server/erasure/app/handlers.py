@@ -18,6 +18,7 @@ from typing import Any, cast
 from server.auth import authz, sharing
 from server.auth import context as auth_context
 from server.auth.jwt import AuthInfo
+from server.code.app.groups import listed_members
 from server.core import pg
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor
 from server.core.errors import AuthInsufficientError
@@ -253,19 +254,20 @@ async def _export_audit_log(
         rows = await erasure_exports.export_audit_by_subject_substring(
             org, scope_value, limit=limit + 1, shown=shown
         )
-    # An erasure failure an older build wrote with the driver's text is cut here too,
-    # and a copy rule run's source counts go only to a caller who reads that source.
-    readable = await readable_sources(
-        org, ((str(r.get("event_type")), str(r.get("subject"))) for r in rows), op="erasure.export"
-    )
+    # An erasure failure an older build wrote with the driver's text is cut here too, a
+    # copy rule run's source counts go only to a caller who reads that source, and a
+    # repository group's members only to one `code.repos` lists them to.
+    events = [(str(r.get("event_type")), str(r.get("subject"))) for r in rows]
+    readable = await readable_sources(org, events, op="erasure.export")
+    listed = await listed_members(org, events)
     rows = [
         {
             **r,
             "subject": caller_audit_subject(
-                str(r.get("event_type")), str(r.get("subject")), readable_sources=readable
+                event, subject, readable_sources=readable, listed_members=listed
             ),
         }
-        for r in rows
+        for r, (event, subject) in zip(rows, events, strict=True)
     ]
     return _page(rows, limit)
 

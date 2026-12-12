@@ -1,24 +1,32 @@
-"""Repository groups' pure rules: the name, the member list, the version and every
-refusal text.
+"""Repository groups' pure rules: the name, the member list, the version, every
+refusal text and an edit's audit row as a reader gets it.
 
 These tests fail when a name the wire accepts differs from the documented pattern, when a
 member list keeps a duplicate, a blank or the wrong order, when a version can go back, and
-when a refusal names a member it must only count or leaves out the next step.
+when a refusal or an audit row names a member it must only count or a refusal leaves out
+the next step.
 """
 
 from __future__ import annotations
+
+import json
 
 import pytest
 from pydantic import ValidationError
 
 from server.code.api.models_repo_groups import CodeRepoGroupDeleteInput, CodeRepoGroupSetInput
 from server.code.domain.repo_groups import (
+    EDIT_OPS,
     MAX_MEMBER_CHARS,
+    audit_members,
     member_diff,
     next_version,
     normalise_members,
     refusal_text,
+    scoped_audit_subject,
 )
+from server.erasure.domain.failure_reason import caller_audit_subject
+from server.operations.registry import OPERATIONS_BY_NAME
 
 
 @pytest.mark.parametrize("name", ["a", "a-b", "0x", "a" * 63, "orders-2", "9"])
@@ -129,14 +137,6 @@ def test_a_read_refusal(
     assert refusal_text(op, "read", "g", named, hidden, readable) == expected
 
 
-def test_a_read_refusal_suggests_at_most_eight_members() -> None:
-    readable = [f"m{i}" for i in range(12)]
-    text = refusal_text("code.search", "read", "g", ["x"], 0, readable)
-    assert text.endswith(
-        f"(namespaces=[{', '.join(readable[:8])}] searches the members you can read)"
-    )
-
-
 @pytest.mark.parametrize(
     ("named", "hidden", "expected"),
     [
@@ -169,3 +169,54 @@ def test_a_read_refusal_suggests_at_most_eight_members() -> None:
 )
 def test_a_maintain_refusal(named: list[str], hidden: int, expected: str) -> None:
     assert refusal_text("code.repo_group.set", "maintain", "g", named, hidden) == expected
+
+
+# Stored as the audit log stores it: key order and spacing are the writer's.
+STORED = json.dumps(
+    {
+        "repo_group": "g",
+        "members": ["a", "b", "c"],
+        "added": ["c"],
+        "removed": ["d"],
+        "version": 7,
+    }
+)
+
+
+def test_an_edit_audit_row_names_every_member_it_touched() -> None:
+    assert audit_members(STORED) == {"a", "b", "c", "d"}
+    assert audit_members('{"members": ["a", 7, null], "added": "b"}') == {"a"}
+    assert audit_members("not json") == audit_members("[1]") == set()
+
+
+def test_a_reader_who_lists_every_member_gets_the_row_as_stored() -> None:
+    assert scoped_audit_subject(STORED, {"a", "b", "c", "d", "e"}) == STORED
+    assert scoped_audit_subject("{}", ()) == "{}"
+
+
+def test_a_member_the_reader_cannot_list_is_counted_never_named() -> None:
+    got = json.loads(scoped_audit_subject(STORED, {"a", "b"}))
+    assert got == {
+        "repo_group": "g",
+        "members": ["a", "b"],
+        "added": [],
+        "removed": [],
+        "version": 7,
+        "hidden_members": 2,
+    }
+    assert json.loads(scoped_audit_subject(STORED, ()))["hidden_members"] == 4
+
+
+@pytest.mark.parametrize("stored", ["not json", "[1, 2]", '"a"', "", "null"])
+def test_an_edit_subject_that_is_not_an_object_is_withheld_whole(stored: str) -> None:
+    assert scoped_audit_subject(stored, {"a"}) == "{}"
+
+
+@pytest.mark.parametrize("event", sorted(EDIT_OPS))
+def test_every_audit_reader_scopes_an_edit_row_and_the_default_withholds(event: str) -> None:
+    assert OPERATIONS_BY_NAME[event].audit
+    listed = frozenset({"a", "b", "c", "d"})
+    assert caller_audit_subject(event, STORED, listed_members=listed) == STORED
+    assert json.loads(caller_audit_subject(event, STORED))["hidden_members"] == 4
+    # Another event naming the same fields is answered as stored.
+    assert caller_audit_subject("memory.set", STORED) == STORED

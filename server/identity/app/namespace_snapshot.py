@@ -103,9 +103,9 @@ async def handle_namespace_snapshot(
                 event_type=a["event_type"],
                 actor=a.get("actor") or "",
                 # An erasure failure an older build wrote with the driver's text is cut.
-                # A copy rule run's source counts are withheld for every caller: the
-                # tail leaves the server inside the snapshot, a file read later by
-                # people no scope check saw.
+                # A copy rule run's source counts and a repository group edit's member
+                # names are withheld for every caller: the tail leaves the server inside
+                # the snapshot, a file read later by people no scope check saw.
                 subject_json=caller_audit_subject(
                     str(a["event_type"]), str(a.get("subject_json") or "")
                 ),

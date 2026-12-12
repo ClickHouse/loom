@@ -2,10 +2,11 @@
 store's statements, and an edit's whole path in-process (the claim, the version, the
 fresh reads and the deduplicated insert).
 
-A token of another org is refused alike whether or not the org holds the group, and an
-edit naming namespaces the org has not indexed is refused with their names. Two
-namespaces registered in `loom.code_repos` of a fresh org stand in for indexed
-repositories: in-process at once, and on the server once it reads the registry again.
+A token of another org is refused alike whether or not the org holds the group, an
+edit naming namespaces the org has not indexed is refused with their names, and an edit's
+audit row reaches no reader of a single member. Two namespaces registered in
+`loom.code_repos` of a fresh org stand in for indexed repositories: in-process at once,
+and on the server once it reads the registry again.
 """
 
 from __future__ import annotations
@@ -221,13 +222,26 @@ async def _audit_subjects(org: str, op: str) -> list[dict[str, Any]]:
             {"org": org, "op": op},
         )
         if rows or time.monotonic() > deadline:
-            assert {r["namespace"] for r in rows} == {min(MEMBERS)}, rows
+            # Filed under no member: only a caller that reads the org whole reads it.
+            assert {r["namespace"] for r in rows} == {"-"}, rows
             return [json.loads(r["subject"]) for r in rows]
         await asyncio.sleep(0.2)
 
 
+async def _group_rows(base: str, token: str, org: str) -> list[dict[str, Any]]:
+    """The group edit rows `audit.list` answers the holder of `token` in `org`."""
+    async with httpx.AsyncClient(
+        base_url=base, timeout=30.0, headers={"Authorization": f"Bearer {token}"}
+    ) as c:
+        r = await c.post("/v1/audit.list", json={"org": org, "limit": 100})
+    assert r.status_code == 200, r.text[:300]
+    return [row for row in r.json()["rows"] if row["event_type"].startswith("code.repo_group.")]
+
+
 @pytest.mark.slow
-async def test_an_edit_round_trip_over_http_is_audited(org: str, control_plane_url: str) -> None:
+async def test_an_edit_round_trip_over_http_is_audited(
+    org: str, control_plane_url: str, mint_test_token
+) -> None:
     if _sign_in_enforced(control_plane_url):
         pytest.skip("drives the ops as the auth-off caller, who is admin on every namespace")
     await _register(org, *MEMBERS)
@@ -278,3 +292,16 @@ async def test_an_edit_round_trip_over_http_is_audited(org: str, control_plane_u
     (deleted,) = await _audit_subjects(org, "code.repo_group.delete")
     assert deleted["deleted"] and deleted["members"] == sorted(MEMBERS)
     assert "description" not in deleted
+    # A reader of the smallest member alone reads neither row, so no name of the other.
+    viewer = mint_test_token(org=org, namespaces=[min(MEMBERS)], roles=["viewer"])
+    assert await _group_rows(control_plane_url, viewer, org) == []
+    admin = mint_test_token(org=org, namespaces=["*"], roles=["org_admin"])
+    rows = await _group_rows(control_plane_url, admin, org)
+    assert sorted(row["event_type"] for row in rows) == [
+        "code.repo_group.delete",
+        "code.repo_group.set",
+    ]
+    # The org admin lists both members, so it reads each row as stored.
+    for row in rows:
+        subject = json.loads(row["subject"])
+        assert subject["members"] == sorted(MEMBERS) and "hidden_members" not in subject
