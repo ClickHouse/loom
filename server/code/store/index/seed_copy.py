@@ -1,0 +1,164 @@
+"""The server-side copy of a base namespace's live rows into a new branch namespace
+(`server.code.app.index.seed`): one `INSERT … SELECT` per table, the namespace and the
+version rewritten, filtered in an inner query; the count that checks each copy; the
+base's write mark that tells whether anything wrote to it during the copy; and the
+tombstones that discard a copy.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from server.code.store.index.base import CodeRepoBase
+from server.code.store.index.rows import version_now
+
+
+@dataclass(frozen=True)
+class SeedTable:
+    """One table a build from a base copies: its name, the extra filter of its rows
+    (the fast tier only, where the compiler tier shares the table) and the column
+    that names a row's file ('' when the rows are not per file)."""
+
+    table: str
+    where: str = ""
+    path_column: str = "path"
+
+
+# The manifest first, then content, then the graph: a content or graph row without its
+# file row is healed at the branch head, a file row without its chunks is never
+# published. The chunk tables (one per vector table) are added by `seed_tables`.
+MANIFEST = SeedTable("loom.code_files")
+GRAPH: tuple[SeedTable, ...] = (
+    SeedTable("loom.code_symbols", where="tier = 'treesitter'"),
+    SeedTable("loom.code_edges", where="tier = 'treesitter'"),
+    SeedTable("loom.code_call_sites_unresolved"),
+    SeedTable("loom.code_caller_guards"),
+    SeedTable("loom.code_test_facets"),
+)
+
+
+def seed_tables() -> list[SeedTable]:
+    """Every table a build from a base copies, in copy order: the manifest, the chunk
+    rows of every vector table (the served one and each configured second-model or
+    prefix twin table), then the fast-tier graph."""
+    from server.core.vectors.code_tables import DEFAULT_TABLE, mapping
+
+    chunk_tables = [DEFAULT_TABLE]
+    for table, _dim in mapping().values():
+        if table not in chunk_tables:
+            chunk_tables.append(table)
+    return [MANIFEST, *(SeedTable(t) for t in chunk_tables), *GRAPH]
+
+
+def _live_rows_sql(t: SeedTable) -> str:
+    """The base's live rows of `t`: the newest version of each key, not tombstoned,
+    the files whose last ingest recorded an error left out (the branch's heal retries
+    them, as a full build would)."""
+    where = [
+        "org = {org:String}",
+        "namespace = {base:String}",
+        "tombstoned_at IS NULL",
+    ]
+    if t.where:
+        where.append(t.where)
+    if t.path_column:
+        where.append(
+            f"{t.path_column} NOT IN (SELECT path FROM loom.code_files FINAL"
+            " WHERE org = {org:String} AND namespace = {base:String}"
+            " AND tombstoned_at IS NULL AND index_error != '')"
+        )
+    return f"SELECT * FROM {t.table} FINAL WHERE " + " AND ".join(where)
+
+
+class SeedCopyMixin(CodeRepoBase):
+    """The copy of a base's live rows, its check, the base's write mark and the
+    discard of a copy."""
+
+    async def seed_copy_table(self, t: SeedTable, org: str, base: str, target: str) -> int:
+        """Copy the base's live rows of `t` into `target`, every row under one new
+        `version`. Returns the rows copied; raises `SeedCopyMismatch` when the rows that
+        landed under that version are not the rows the base held (a write to the base
+        between the count and the copy)."""
+        inner = _live_rows_sql(t)
+        params = {"org": org, "base": base, "target": target, "v": version_now()}
+        row = await self._ch.query_one(f"SELECT count() AS n FROM ({inner})", params)
+        expected = int(row["n"]) if row else 0
+        if expected:
+            # The inner query filters; the outer SELECT only rewrites the two columns
+            # (a REPLACE alias in a WHERE would filter on the new value).
+            await self._ch.execute(
+                f"INSERT INTO {t.table} SELECT * REPLACE "
+                "({target:String} AS namespace, {v:UInt64} AS version) "
+                f"FROM ({inner})",
+                params,
+            )
+        landed = await self._ch.query_one(
+            f"SELECT count() AS n FROM {t.table} WHERE org = {{org:String}}"
+            " AND namespace = {target:String} AND version = {v:UInt64}",
+            params,
+        )
+        copied = int(landed["n"]) if landed else 0
+        if copied != expected:
+            raise SeedCopyMismatch(t.table, expected, copied)
+        return copied
+
+    async def seed_write_mark(self, org: str, ns: str) -> tuple[int, ...]:
+        """The newest row version of `ns` in every table a build from it copies. Every
+        writer stamps its rows with the time it writes them, so a mark that moved means
+        something wrote to the namespace: a commit, a heal, a re-chunk, a dependents
+        drain, a summary."""
+        out: list[int] = []
+        for t in seed_tables():
+            row = await self._ch.query_one(
+                f"SELECT max(version) AS v FROM {t.table}"
+                " WHERE org = {org:String} AND namespace = {ns:String}",
+                {"org": org, "ns": ns},
+            )
+            out.append(int(row["v"] or 0) if row else 0)
+        return tuple(out)
+
+    async def seed_discard(self, org: str, ns: str) -> int:
+        """Tombstone every live row of `ns` in the tables a build from a base copies:
+        a copy that did not hold is discarded before the next one, so no row the base
+        dropped in between stays live. Returns the rows tombstoned."""
+        total = 0
+        for t in seed_tables():
+            params = {"org": org, "ns": ns, "v": version_now()}
+            inner = (
+                f"SELECT * FROM {t.table} FINAL WHERE org = {{org:String}}"
+                " AND namespace = {ns:String} AND tombstoned_at IS NULL"
+            )
+            row = await self._ch.query_one(f"SELECT count() AS n FROM ({inner})", params)
+            n = int(row["n"]) if row else 0
+            if n:
+                await self._ch.execute(
+                    f"INSERT INTO {t.table} SELECT * REPLACE "
+                    "(now() AS tombstoned_at, {v:UInt64} AS version) "
+                    f"FROM ({inner})",
+                    params,
+                )
+            total += n
+        return total
+
+    async def seed_target_rows(self, org: str, ns: str) -> int:
+        """Live content and graph rows `ns` holds (the manifest, the served chunk table,
+        the fast-tier symbols): a build from a base starts only on an empty target."""
+        n = 0
+        for table in ("loom.code_files", "loom.code_chunks", "loom.code_symbols"):
+            row = await self._ch.query_one(
+                f"SELECT count() AS n FROM {table} FINAL WHERE org = {{org:String}}"
+                " AND namespace = {ns:String} AND tombstoned_at IS NULL",
+                {"org": org, "ns": ns},
+            )
+            n += int(row["n"]) if row else 0
+        return n
+
+
+class SeedCopyMismatch(Exception):
+    """The rows a copy landed are not the rows the base held when it was counted."""
+
+    def __init__(self, table: str, expected: int, copied: int) -> None:
+        super().__init__(f"{table}: {copied} rows copied, the base held {expected}")
+        self.table = table
+        self.expected = expected
+        self.copied = copied

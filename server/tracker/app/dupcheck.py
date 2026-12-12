@@ -178,9 +178,11 @@ def _start_pr_check(org: str, code_ns: str, title: str, body: str) -> Any:
 
     async def run() -> Any:
         from server.code.api.models_review import CodePrCheckInput
+        from server.code.app.common import require_published
         from server.code.app.pr_check import handle_code_pr_check
 
         try:
+            await require_published(org, [code_ns])
             return await handle_code_pr_check(
                 CodePrCheckInput(org=org, namespace=code_ns, title=title[:500], body=body[:20000])
             )

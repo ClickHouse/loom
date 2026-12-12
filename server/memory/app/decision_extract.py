@@ -1489,9 +1489,12 @@ async def symbol_definitions(org: str, namespace: str, name: str) -> list[tuple[
     """The (path, qualified name) definitions of `name` in the namespace's code index,
     [] when none, None when the index could not be read."""
     from server.code.api.models_symbol import CodeSymbolInput
+    from server.code.app.common import require_published
     from server.code.app.symbol import handle_code_symbol
 
     try:
+        # a namespace being built from a base is read as one the index cannot read
+        await require_published(org, [namespace])
         out = await handle_code_symbol(
             CodeSymbolInput(
                 org=org,

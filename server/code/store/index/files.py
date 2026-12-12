@@ -401,6 +401,52 @@ class FilesMixin(CodeRepoBase):
             out.append((str(r["path"]), _hex(r.get("c")), _hex(r.get("b"))))
         return out
 
+    async def file_versions(self, org: str, ns: str) -> dict[str, int]:
+        """path -> the version of its live file row, for the rows that hold a payload: a
+        row the copy landed carries the copy's version, one the branch indexed afterwards a
+        later one. A row whose ingest failed (`index_error`) names the head and holds no
+        chunk of it, and a pass that selected it would re-extract a file whose chunks have
+        failed every time it runs."""
+        rows = await self._ch.query_all(
+            """
+            SELECT path, version FROM loom.code_files FINAL
+            WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL
+              AND index_error = ''
+            """,
+            {"org": org, "ns": ns},
+        )
+        return {str(r["path"]): int(r.get("version") or 0) for r in rows}
+
+    async def seed_error_payloads(self, org: str, ns: str, mark: int) -> list[str]:
+        """Paths whose row carries an `index_error` at a version above `mark` while the
+        chunks under it sit at or below it: the ingest that failed wrote the error over
+        the copy's row and the payload it could not replace is still the copy's, live
+        under the branch's head. A path whose chunks came after the mark was re-chunked
+        by a build that is not this seed's, and its payload is not this build's to take.
+        """
+        rows = await self._ch.query_all(
+            """
+            SELECT path FROM loom.code_files FINAL
+            WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL
+              AND index_error != '' AND version > {mark:UInt64}
+            """,
+            {"org": org, "ns": ns, "mark": mark},
+        )
+        paths = sorted({str(r["path"]) for r in rows})
+        if not paths:
+            return []
+        held = await self._ch.query_all(
+            """
+            SELECT path, max(version) AS v FROM loom.code_chunks FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND path IN {paths:Array(String)} AND tombstoned_at IS NULL
+            GROUP BY path
+            """,
+            {"org": org, "ns": ns, "paths": paths},
+        )
+        after = {str(r["path"]) for r in held if int(r.get("v") or 0) > mark}
+        return [p for p in paths if p not in after]
+
     async def file_rows_for_paths(
         self, org: str, ns: str, paths: list[str]
     ) -> dict[str, dict[str, Any]]:

@@ -453,6 +453,59 @@ async def authorize(
     _note_admitted(target)
 
 
+# The code ops that read a namespace's progress or registration, not its rows: a build
+# from a base is watched through them while it runs. Every other read-only `code.*` op
+# is refused for a namespace that is being seeded (`refuse_unpublished`).
+SEED_VISIBLE_OPS: Final[frozenset[str]] = frozenset(
+    {
+        "code.as_of",
+        "code.first_build",
+        "code.held_rebuilds",
+        "code.index_definitions",
+        "code.index_errors",
+        "code.index_status",
+        "code.lag",
+        "code.ledger_passes",
+        "code.repos",
+        "code.scip_status",
+    }
+)
+
+
+async def refuse_unpublished(op: Operation, input_obj: Any) -> None:
+    """A namespace being built from a base holds the base's copied rows before they are
+    reconciled at the branch head, and the copy was authorized for the copier, not for
+    the branch's readers: no code read serves them until the build publishes (`seeding`).
+    The refusal is the one gate both transports pass before the handler, so every read
+    op is covered and a new read op is covered by default, for the namespaces the input
+    names (`namespace`, `namespaces`). A read that does not pass this gate calls
+    `common.require_published` itself: a namespace a handler reads that the input does not
+    name (a configured release branch, a trunk, a `base_namespace`) is checked where the
+    handler reaches it (`search_fanout.authorize` refuses it, `search_fanout.readable_subset`
+    leaves it out), and so is each caller in process outside `server/code/` and
+    `server/transport/` (memory.ask's grounding, the decision extractor, the tracker's
+    duplicate check and test signal); `tests/unit/test_code_read_guard.py` lists them.
+    Raises BackendUnavailableError, which names the retry."""
+    if not op.name.startswith("code.") or op.name in SEED_VISIBLE_OPS or not op.read_only:
+        return
+    from server.code.app.common import require_published, resolve_code_identity
+    from server.core.errors import LoomServerError
+
+    listed = list(getattr(input_obj, "namespaces", None) or [])
+    named = getattr(input_obj, "namespace", "")
+    # A call that lists none reads `namespace`, and a blank one lands on the deployment's
+    # default: every name the handler reads is resolved as it resolves it.
+    names = [*listed, *([named] if named or not listed else [])]
+    try:
+        pairs = list(
+            dict.fromkeys(resolve_code_identity(getattr(input_obj, "org", ""), n) for n in names)
+        )
+    except LoomServerError:
+        return  # the handler refuses a call that names no usable namespace
+    if pairs:
+        await require_published(pairs[0][0], [ns for _, ns in pairs])
+
+
 async def _readable_code_namespaces(auth: AuthInfo | None, org: str) -> list[str] | None:
     """The code namespaces of `org` the caller reads, for a refusal that tells it which to
     name: the entries `code.repos` lists to it as readable, so never one it is refused.

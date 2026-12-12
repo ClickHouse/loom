@@ -379,6 +379,22 @@ Raised in `server/code/app/bisect.py`.
 
 Raised in `server/code/app/bisect.py`, `server/code/app/symbol_history.py`, `server/code/domain/time_window.py`.
 
+#### `BASE_NOT_READY`
+
+Raised in `server/code/app/branch_base.py`.
+
+#### `BASE_OTHER_REPOSITORY`
+
+Raised in `server/code/app/branch_base.py`.
+
+#### `BASE_STRICTER`
+
+Raised in `server/code/app/branch_base.py`.
+
+#### `BASE_UNKNOWN`
+
+Raised in `server/code/app/branch_base.py`.
+
 #### `BLACKLISTED`
 
 Raised in `server/memory/app/blacklist_guard.py`. What to do: [common errors](#common-errors-and-what-to-do).

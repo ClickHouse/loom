@@ -161,10 +161,11 @@ class _Run:
         ns: str,
         embedder: Any,
     ) -> _Run:
-        from server.code.app.index import gitrepo
+        from server.code.app.index import gitrepo, id_seed
         from server.code.app.index.denylist import load_denylist
         from server.embedding.embedder import get_embedder
 
+        await id_seed.refresh(repo)
         return cls(
             repo=repo,
             cfg=cfg,

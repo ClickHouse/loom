@@ -329,6 +329,24 @@ def _bp(n: int, branch: str, state: str) -> dict[str, Any]:
     }
 
 
+class _StateRepo:
+    """The seed state rows `common.seeding_each` reads: a namespace in `seeding` is mid-copy
+    (cursor `copy`, no `git_head`), every other is published."""
+
+    def __init__(self, seeding: set[str]) -> None:
+        self.seeding = seeding
+
+    def _of(self, ns: str) -> dict[str, Any]:
+        return {"seed_cursor": {"value": "copy"}} if ns in self.seeding else {}
+
+    async def get_states(self, org: str, ns: str, keys: list[str]) -> dict[str, str]:
+        state = self._of(ns)
+        return {k: str(state[k].get("value") or "") for k in keys if k in state}
+
+    async def all_state_many(self, pairs: list[tuple[str, str]]) -> dict[Any, dict[str, Any]]:
+        return {(o, n): self._of(n) for o, n in pairs}
+
+
 @pytest.fixture
 def wired(monkeypatch: pytest.MonkeyPatch, configured) -> Any:
     monkeypatch.setattr(h, "require_code_intel", lambda: None)
@@ -359,6 +377,11 @@ def wired(monkeypatch: pytest.MonkeyPatch, configured) -> Any:
 
     monkeypatch.setattr(qs, "TrackerSource", lambda org, ns: holder["src"])
     monkeypatch.setattr(h, "CodeRepo", lambda: holder["repo"])
+    import server.code.store.index as store
+
+    seeding: set[str] = set()
+    monkeypatch.setattr(store, "CodeRepo", lambda: _StateRepo(seeding))
+    _use.seeding = seeding  # type: ignore[attr-defined]
     return _use
 
 
@@ -689,3 +712,21 @@ async def test_missing_subject_is_refused_in_the_handler_after_the_gate(wired) -
 
     with pytest.raises(ValidationError):
         await h.handle_code_backport_gap(CodeBackportGapInput(org=ORG, namespace=NS))
+
+
+@pytest.mark.asyncio
+@pytest.mark.seeding_read
+async def test_a_branch_mid_seed_is_left_out_of_the_fan_out(wired) -> None:
+    """The gate saw only `code-clickhouse`: the release branches Loom expands to are
+    checked where it reaches them, and one still holding a base's copied rows is skipped
+    like one the caller cannot read, never read."""
+    present = {ns: {SYMS[1], SYMS[2], SYMS[3]} for ns in BRANCHES}
+    repo = _Repo(present=present, fix=LEDGER_FIX)
+    wired(_Source(change=CHANGE), repo)
+    wired.seeding.add("code-clickhouse-26-4")
+    out = await h.handle_code_backport_gap(
+        CodeBackportGapInput(org=ORG, namespace=NS, pr_number=115670, consumer="t")
+    )
+    assert "26.4" not in {b["branch"] for b in out.branches} and len(out.branches) == 7
+    assert out.skipped_branches == [{"namespace": "code-clickhouse-26-4", "reason": "not_readable"}]
+    assert not any(ns == "code-clickhouse-26-4" for _, ns in repo.calls)

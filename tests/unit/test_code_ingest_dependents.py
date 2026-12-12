@@ -502,6 +502,10 @@ class _IngestRepo:
         self.reads.append("misses")
         return []
 
+    async def live_facets_for_path(self, *_):
+        self.reads.append("facets")
+        return []
+
     async def name_candidates(self, org, ns, names):
         return {n: self.table[n] for n in names if n in self.table}
 
@@ -1476,3 +1480,25 @@ def test_a_writer_whose_clock_is_behind_keeps_the_paths_it_owes(tmp_path: Path) 
     both, after = asyncio.run(run())
     assert both == {"src/a.cpp": [["a", "id-a"]], "src/b.cpp": [["b", "id-b"]]}
     assert after == {"src/b.cpp": [["b", "id-b"]]}
+
+
+def test_a_failed_path_is_marked_failed_and_still_retried() -> None:
+    """The edges step resumes at what the budget never reached, so a path that failed is
+    told apart from one that was never tried; both are still owed."""
+    repo = _Repo()
+    _seen, show_file, ingest_file = _fakes(missing={"src/gone.cpp"})
+    res = asyncio.run(
+        d.reextract_paths(
+            repo,
+            "o",
+            "n",
+            ["src/a.cpp", "src/gone.cpp", "src/boom.cpp"],
+            commit_sha=SHA,
+            git_dir="/g",
+            show_file=show_file,
+            ingest_file=ingest_file,
+            embedding_model="m",
+        )
+    )
+    assert res.failed_paths == ["src/boom.cpp"]
+    assert sorted(res.retry_paths) == ["src/boom.cpp"]

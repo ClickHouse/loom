@@ -442,8 +442,13 @@ def wired(monkeypatch):
         return ns != "code-secret"
 
     import server.auth.authz as authz
+    from server.code.app import common as code_common
+
+    async def _published(pairs):
+        return None
 
     monkeypatch.setattr(authz, "row_reach", _ok)
+    monkeypatch.setattr(code_common, "seeding_among", _published)
     return repo
 
 
@@ -764,3 +769,24 @@ async def test_a_churn_namespace_whose_grant_could_not_be_read(
     assert out == (ORG, "code-clickhouse", "unauthorized")
     assert fail_closed.answered_unverified() is named
     assert degradations.current() == ([] if named else ["identity: churn_unverified"])
+
+
+@pytest.mark.asyncio
+async def test_a_churn_namespace_being_built_from_a_base_is_read_by_no_leg(
+    monkeypatch, wired
+) -> None:
+    """The rows of a branch built from a base are read by neither leg until it publishes."""
+    from server.code.app import common as code_common
+
+    async def _seeding(pairs):
+        return pairs[0]
+
+    monkeypatch.setattr(code_common, "seeding_among", _seeding)
+    org, ns, why = await tsig._code_namespace_authorized(ORG, "code-clickhouse")
+    assert (org, ns) == (ORG, "code-clickhouse") and "being built from another branch" in why
+    name = "tests/queries/0_stateless/02345_keeper_session.sql"
+    churn = await tsig.churn_leg(ORG, "code-clickhouse", name, days=30)
+    smell = await tsig.smell_leg(ORG, "code-clickhouse", name, {})
+    assert churn["available"] is False and "being built" in churn["reason"]
+    assert smell["available"] is False and "being built" in smell["reason"]
+    assert wired.calls == []

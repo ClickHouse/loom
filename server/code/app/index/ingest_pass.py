@@ -152,7 +152,7 @@ async def _run(result: CodeIngestResult, org: str = "", namespace: str = "") -> 
 
     budget = pass_budget()
     result.budget_s = round(budget.seconds, 1)
-    await refresh_db_repos()
+    await _load_entries(refresh_db_repos)
     inactive = await _inactive_namespaces()
     # A deleted directory row means retired — the worker must
     # not keep fetching and indexing it.
@@ -164,6 +164,7 @@ async def _run(result: CodeIngestResult, org: str = "", namespace: str = "") -> 
     await sync_restricted_page_branches(repos, exhausted=budget.exhausted)
     repos = await _without_indexed_elsewhere(repos)
     repos = _without_unsandboxed(repos, result)
+    repos = _without_unread_seeds(repos, result)
     # Each phase starts at the entry the previous pass cut it
     # at (the cursor that pass left), so the entries after the cut are served
     # before the ones already served; the commit phase leaves the walk its
@@ -232,6 +233,29 @@ async def _run(result: CodeIngestResult, org: str = "", namespace: str = "") -> 
         pass_context.set_cursor(result.resume)
 
 
+def _without_unread_seeds(repos: list[Any], result: CodeIngestResult) -> list[Any]:
+    """No entry while no read of the seed rows has ever succeeded in this process
+    (`id_seed.unknown`): an entry written now could lose the ids a copy gave its chunks.
+    Each waits, cut as a budget cut leaves it, and the next pass reads the seeds again."""
+    from server.code.app.index import id_seed
+
+    if not id_seed.unknown():
+        return repos
+    for cfg in repos:
+        result.cut(f"{cfg.namespace}:commits", cfg=cfg)
+    return []
+
+
+async def _load_entries(refresh_db_repos: Any) -> None:
+    """The registry snapshot `configured_repos()` reads, and every namespace's
+    chunk-id seed (`id_seed`)."""
+    from server.code.app.index import id_seed
+    from server.code.store.index import CodeRepo
+
+    await refresh_db_repos()
+    await id_seed.refresh(CodeRepo())
+
+
 async def _run_leg(
     result: CodeIngestResult,
     budget: PassBudget,
@@ -275,12 +299,19 @@ async def _run_leg(
 async def _bootstrap_leg(plan: RepoPass, result: CodeIngestResult, budget: PassBudget) -> None:
     """The first index is built a slice per pass with a cursor; the slice's
     rounds stop starting at the budget."""
+    from server.code.app.index import seed
     from server.code.app.index.bootstrap import CURSOR_KEY, index_slice
 
     cursor = await plan.repo.get_state(plan.cfg.org, plan.cfg.namespace, CURSOR_KEY)
     before = int(cursor) if str(cursor).isdigit() else 0
     with git_text_source(plan.cfg.git_dir, plan.head):
-        progress = await index_slice(plan.cfg, plan.repo, plan.head, stop_after=budget.stop_after)
+        progress = await seed.build_step(
+            plan.cfg, plan.repo, plan.head, result=result, stop_after=budget.stop_after
+        )
+        if progress is None:
+            progress = await index_slice(
+                plan.cfg, plan.repo, plan.head, stop_after=budget.stop_after
+            )
     done = int(progress.get("done") or 0)
     total = int(progress.get("total") or 0)
     planned = min(int(settings.code_bootstrap_files_per_pass), max(0, total - before))

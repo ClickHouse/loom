@@ -19,6 +19,9 @@ from server.settings import Settings, settings
 
 ORG, CODE_NS = "o", "code-x"
 
+# The code namespace's `code_index_state` rows the grounding's publication check reads.
+_STATE: dict[str, str] = {}
+
 
 def _settings() -> Settings:
     return settings.model_copy(
@@ -57,7 +60,12 @@ def legs(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
         calls["symbol"] += 1
         return SimpleNamespace(definitions=[])
 
+    _STATE.clear()
+
     class _Repo:
+        async def get_states(self, org, ns, keys):
+            return {k: _STATE[k] for k in keys if k in _STATE}
+
         async def prs_by_number(self, org, ns, numbers):
             calls["prs"] += 1
             return {}
@@ -198,3 +206,64 @@ async def test_each_leg_authorizes_when_called_alone(legs, monkeypatch) -> None:
         == pool
     )
     assert legs == {"search": 0, "symbol": 0, "prs": 0}
+
+
+def _base_only_definition(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The index answers with a definition only the base holds: present in the rows a
+    build from a base copied, absent from the branch's own tree. The calls are listed."""
+    import server.code.app.search.handler as hs
+    import server.code.app.symbol as hy
+
+    seen: list[str] = []
+    unit = SimpleNamespace(
+        path="src/base_only.py",
+        start_line=3,
+        symbol="FooBar",
+        signature="()",
+        description="",
+        recent_prs=[],
+    )
+
+    async def symbol(inp: Any) -> Any:
+        seen.append("symbol")
+        return SimpleNamespace(definitions=[unit])
+
+    async def search(inp: Any) -> Any:
+        seen.append("search")
+        return SimpleNamespace(abstain=False, results=[unit], as_of={})
+
+    monkeypatch.setattr(hy, "handle_code_symbol", symbol)
+    monkeypatch.setattr(hs, "handle_code_search", search)
+    return seen
+
+
+@pytest.mark.asyncio
+@pytest.mark.seeding_read
+async def test_a_target_mid_seed_grounds_no_base_only_definition(legs, monkeypatch) -> None:
+    """The target holds the base's copied rows until it publishes: the grounding reads
+    none of them, whatever the principal may read, and the ask answers without it."""
+
+    async def _allow(*a, **k):
+        return True
+
+    monkeypatch.setattr(authz, "row_reach", _allow)
+    seen = _base_only_definition(monkeypatch)
+    _STATE["seed_cursor"] = "heal"
+    pool = [_mem("see FooBar")]
+    out = await g.apply_code_grounding("where is FooBar?", _input(), pool, _settings())
+    assert out == pool and seen == []
+    assert await g._inject_code_context("where is FooBar?", _input(), _settings()) == []
+    assert seen == []
+
+
+@pytest.mark.asyncio
+async def test_a_published_target_grounds_the_definition_it_holds(legs, monkeypatch) -> None:
+    async def _allow(*a, **k):
+        return True
+
+    monkeypatch.setattr(authz, "row_reach", _allow)
+    seen = _base_only_definition(monkeypatch)
+    _STATE.update(seed_cursor="", git_head="a" * 40)
+    hits = await g._inject_code_context("where is FooBar?", _input(), _settings())
+    assert "symbol" in seen
+    assert any("src/base_only.py:3" in h.content_excerpt for h in hits)

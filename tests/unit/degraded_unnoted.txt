@@ -50,6 +50,7 @@ server/code/app/index/egress.py::EgressProxy.handle::timeout::1                 
 server/code/app/index/egress.py::_splice::timeout::1                                   logged_only_nonanswer  # an idle tunnel's close check in a repository job's egress proxy
 server/code/app/index/gitrepo.py::_read_until::timeout::2                              logged_only_nonanswer  # the reap after stdout ended or was cut: what was read stands; the exit code is the kill's, so a caller that checks it raises
 server/code/app/index/history_bound.py::publish::1                                     write
+server/code/app/index/id_seed.py::refresh::1                                           logged_only_nonanswer  # a step of the build from a base that the ingest worker runs; its failure is recorded in the pass result
 server/code/app/index/ingest_parse.py::parse_with_outcome::1                           noted_by_caller  # returns the error: the ingest stores it, memory_links raises ParseFailed, the PR overlay counts it in overlay_note
 server/code/app/index/ingest_parse.py::parse_with_outcome::2                           noted_by_caller  # returns the error: the ingest stores it, memory_links raises ParseFailed, the PR overlay counts it in overlay_note
 server/code/app/index/ingest_trigger.py::refresh::1                                    logged_only_nonanswer  # the registry refresh timer's untriggered count keeps its last reading
@@ -66,16 +67,27 @@ server/code/app/index/packs.py::_co_change_gaps::1                              
 server/code/app/index/packs.py::_envelope_line::1                                      logged_only_nonanswer  # the ingest's PR pack
 server/code/app/index/packs.py::_reviews_for::1                                        logged_only_nonanswer  # the ingest's PR pack
 server/code/app/index/packs.py::_tracker_lines::1                                      logged_only_nonanswer  # the ingest's PR pack
+server/code/app/index/pass_commit.py::_brief_after_pack::1                             logged_only_nonanswer  # a step of the build from a base that the ingest worker runs; its failure is recorded in the pass result
+server/code/app/index/pass_commit.py::_refresh_unit_risk::1                            logged_only_nonanswer  # a step of the build from a base that the ingest worker runs; its failure is recorded in the pass result
+server/code/app/index/pass_commit.py::resolve_dependents::1                            logged_only_nonanswer  # a step of the build from a base that the ingest worker runs; its failure is recorded in the pass result
 server/code/app/index/pr_overlay.py::_file_edges::1                                    noted_by_caller  # returns the failure: _note_left_out counts it in overlay_note
 server/code/app/index/pr_overlay.py::_index_head::1                                    cache_fallback  # the names are read, nothing kept
 server/code/app/index/pr_overlay.py::_parsed_facts::1                                  noted_by_caller  # returns the failure: _note_left_out counts it in overlay_note
 server/code/app/index/pr_overlay.py::_state_generation::1                              cache_fallback  # the names are read, nothing kept
+server/code/app/index/reconcile.py::_heal_rounds._one::1                               logged_only_nonanswer  # a step of the build from a base that the ingest worker runs; its failure is recorded in the pass result
+server/code/app/index/reconcile.py::_judge_by_tree::1                                  logged_only_nonanswer  # a step of the build from a base that the ingest worker runs; its failure is recorded in the pass result
+server/code/app/index/reconcile.py::_record_heal::1                                    logged_only_nonanswer  # a step of the build from a base that the ingest worker runs; its failure is recorded in the pass result
+server/code/app/index/reconcile.py::find_stale_paths._one::1                           logged_only_nonanswer  # a step of the build from a base that the ingest worker runs; its failure is recorded in the pass result
+server/code/app/index/reconcile.py::resolve_owed_dependents::1                         logged_only_nonanswer  # a step of the build from a base that the ingest worker runs; its failure is recorded in the pass result
 server/code/app/index/registry.py::ensure_registered::1                                write
 server/code/app/index/retire.py::refresh_code_views::1                                 write
 server/code/app/index/review_brief_build.py::_denylist::1                              settings  # the repository config, read in process: the default refuses fewer files
 server/code/app/index/review_brief_build.py::build_for_merge::1                        write
 server/code/app/index/review_brief_build.py::build_for_open::2                         write
 server/code/app/index/risk_fit.py::refit_namespace::1                                  write  # the weekly refit
+server/code/app/index/round_models.py::_bounded.one::1                                 logged_only_nonanswer  # a step of the build from a base that the ingest worker runs; its failure is recorded in the pass result
+server/code/app/index/round_models.py::_plans::1                                       logged_only_nonanswer  # a step of the build from a base that the ingest worker runs; its failure is recorded in the pass result
+server/code/app/index/round_models.py::prefetch_models::1                              logged_only_nonanswer  # a step of the build from a base that the ingest worker runs; its failure is recorded in the pass result
 server/code/app/index/sandbox.py::_kill_group::timeout::1                              logged_only_nonanswer  # reaping a killed job: its pipes are closed on our side and it is awaited
 server/code/app/index/scip_delta.py::_declaration_line_test::1                         logged_only_nonanswer  # the SCIP apply's edge filter, a worker pass
 server/code/app/index/scip_delta.py::_declaration_line_test::2                         logged_only_nonanswer  # the SCIP apply's edge filter, a worker pass

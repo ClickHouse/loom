@@ -1320,6 +1320,15 @@ settings:
   # in code_index_state (400 ≈ 1 min at the live rate). [restart]
   # code_bootstrap_files_per_pass: 400
 
+  # The most files that may differ, as a share of the files a new branch and its nearest
+  # indexed branch hold between them, for the branch to be built from that branch
+  # instead of in full. The copy of the base's rows is cheap, seconds whatever the
+  # distance; what grows with it is the re-extract of the files that depend on the
+  # differing ones, which past about a tenth of the files costs as much as the full
+  # build. 0 builds every branch in full; 1 builds from the base whatever the distance.
+  # [restart]
+  # code_seed_max_differing_share: 0.1
+
   # Seconds between re-reads of loom.code_repos. [restart]
   # code_repos_refresh_seconds: 30
 
@@ -2062,8 +2071,9 @@ settings:
   # so more is not faster. [restart]
   # code_ingest_dependents_concurrency: 4
 
-  # Size cap of the dependents re-extraction overflow queue; paths past it are dropped
-  # and counted. [restart]
+  # Size cap of the dependents re-extraction overflow queue. A commit drops the paths
+  # past it and counts them; a build from a base queues what has room, and the branch
+  # takes the full build for the rest. [restart]
   # code_ingest_dependents_pending_max: 5000
 
   # Closure repair: a bare function name the commit added with exactly ONE live

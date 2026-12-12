@@ -300,6 +300,14 @@ class CodeRepoAddBranchInput(BaseModel):
     namespace: str
     # The branch to index as a new namespace; it must exist on the remote.
     branch: str
+    base: str = Field(
+        "",
+        description=(
+            "An index of the same repository to build the branch from: its rows are copied "
+            "and only the files that differ are indexed. Default '': the readable index "
+            "whose files differ least, or a full build when none is ready."
+        ),
+    )
 
 
 class CodeRepoRemoveInput(BaseModel):

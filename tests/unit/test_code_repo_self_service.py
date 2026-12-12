@@ -1875,3 +1875,40 @@ async def test_a_branch_added_from_the_page_embeds_no_chunk_its_source_holds(
     assert [c["embedding"] for c in branch_repo.chunks] == [
         c["embedding"] for c in source_repo.chunks
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_branch_offers_its_bases_before_its_row_is_visible(
+    plane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The worker reads the registry row and then the branch's seed cursor: a row that is
+    visible first is a first index started in full, with the base offered to nobody. The
+    offer is written inside the registration's claim, past its last name check."""
+    import server.code.store.index as code_repo_mod
+
+    order: list[str] = []
+    real_insert = admin.reg.insert_entry
+
+    async def insert_entry(**kw: Any) -> Any:
+        order.append("row")
+        return await real_insert(**kw)
+
+    real_set_state = code_repo_mod.CodeRepo.set_state
+
+    async def set_state(
+        self: Any, org: str, ns: str, key: str, value: str, detail: str = ""
+    ) -> None:
+        if key == "seed_cursor":
+            order.append("offer")
+        await real_set_state(self, org, ns, key, value, detail)
+
+    async def seed_bases(target: Any, base: str, *, restricted: bool) -> list[str]:
+        return ["code-clickhouse"]
+
+    monkeypatch.setattr(admin.reg, "insert_entry", insert_entry)
+    monkeypatch.setattr(admin, "seed_bases", seed_bases)
+    monkeypatch.setattr(code_repo_mod.CodeRepo, "set_state", set_state)
+    await admin.handle_code_repo_add_branch(
+        CodeRepoAddBranchInput(org=ORG, namespace="code-clickhouse", branch="26.8")
+    )
+    assert "offer" in order and order.index("offer") < order.index("row")

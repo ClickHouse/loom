@@ -392,3 +392,14 @@ def test_served_units_carry_their_namespace_on_the_wire_and_the_span_says_fanout
     assert [u["namespace"] for u in wire["results"]] == ["a", "b"]
     assert wire["fanout"]["per_namespace"]["a"]["results"] == 1
     assert stamped and stamped[-1]["fanout"] == 2 and stamped[-1]["fanout_dropped"] == 0
+
+
+@pytest.fixture(autouse=True)
+def _nothing_is_seeding(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The seed state is the store's: no namespace here is being built from a base."""
+    from server.code.app import common
+
+    async def none(pairs: list[tuple[str, str]]) -> list[tuple[str, str]]:
+        return []
+
+    monkeypatch.setattr(common, "seeding_each", none)

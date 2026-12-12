@@ -14,6 +14,7 @@ taken, an org past its quota.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
 from datetime import UTC, datetime
 from typing import Any
@@ -39,8 +40,10 @@ from server.code.api.models_repos import (
     CodeRepoSetDocumentsOutput,
     CodeRepoSetSourceOutput,
 )
+from server.code.app.branch_base import seed_bases
 from server.code.app.common import require_code_intel
 from server.code.app.index import repo_registry as reg
+from server.code.app.index import seed
 from server.code.app.index.bootstrap import awaits_first_index, restrict_entry
 from server.code.domain.index import repos as code_repos
 from server.code.domain.index.remote import repo_key
@@ -192,6 +195,7 @@ async def _register(
     scip_producer: str = "",
     git_proxy_identity: str = "",
     base_namespace: str = "",
+    bases: list[str] | None = None,
 ) -> CodeRepoAddOutput:
     from server.auth.default_namespace import auth_off_subject
     from server.code.app.index.bootstrap import set_stage
@@ -214,6 +218,12 @@ async def _register(
         if kept := kept_join_rule(row):  # widening is code.repo.set_access's, confirmed
             classification = "restricted"
             join_policy = "closed" if "closed" in (kept, join_policy) else "approval"
+        # The offer goes in this claim, past the last existence check and before the row
+        # is visible: two adds of one name would otherwise both write it, and the loser
+        # would move the winner's seed cursor before failing. The worker reads the row and
+        # the cursor in one pass, so the offer is written first either way.
+        if bases is not None:
+            await seed.offer(CodeRepo(), org, namespace, bases)
         # Rows a removed namespace of this name left (N-1 clears none; the purge is
         # detached), emptied only once the name is this caller's.
         await _empty_tracker_links(org, namespace, detail="stale row of a removed namespace")
@@ -656,6 +666,21 @@ async def handle_code_repo_remove(input: CodeRepoRemoveInput) -> CodeRepoRemoveO
     )
 
 
+async def _offered_bases(
+    input: CodeRepoAddBranchInput, src: Any, namespace: str, branch: str, *, restricted: bool
+) -> tuple[str, list[str]]:
+    """The named `base` of an add, and the bases the new branch may be built from
+    (`branch_base.seed_bases`): the entry it is added from, under its own namespace and
+    branch, no stricter than the branch will be."""
+    base = input.base.strip()
+    bases = await seed_bases(
+        dataclasses.replace(src, namespace=namespace, git_branch=branch),
+        base,
+        restricted=restricted or src.classification == "restricted",
+    )
+    return base, bases
+
+
 async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepoAddOutput:
     require_code_intel()
     _require_self_service()
@@ -726,6 +751,7 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
             code="REPO_EXISTS",
         )
     await _require_repo_room(input.org)
+    base, bases = await _offered_bases(input, src, namespace, branch, restricted=restricted)
     try:
         head = await reg.remote_has_branch(
             src.repo,
@@ -737,6 +763,8 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
     except ValueError as e:
         raise ValidationError(str(e), code="REMOTE_REFUSED") from None
     await _require_repo_room(input.org)  # again, after the remote call
+    # Before the row is visible: the worker may read the registry and the branch's seed
+    # cursor in one pass, and an entry with no offer starts its first index in full.
     out = await _register(
         org=input.org,
         namespace=namespace,
@@ -753,7 +781,8 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
         exclude_generated=bool(getattr(src, "exclude_generated", True)),
         scip_producer=str(getattr(src, "scip_producer", "") or ""),
         git_proxy_identity=src.git_proxy_identity,
-        base_namespace=src.namespace,
+        base_namespace=base or src.namespace,
+        bases=bases,
     )
     await _inherit_tracker_links(input.org, input.namespace, namespace)
     return out

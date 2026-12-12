@@ -1482,7 +1482,18 @@ namespace, as for the first index.
 
 A branch added from the Repositories page (`code.repo.add_branch`) needs none of this: its
 registry row records the namespace it was added from (`base_namespace`), which is its
-`embed_reuse_from`. A branch whose row records no base namespace embeds every chunk.
+`embed_reuse_from`. A branch whose row records no base namespace embeds every chunk. The
+worker builds such a branch from an indexed branch of the repository (`base`, or the one
+whose files differ least): it copies that branch's rows and indexes only the files that
+differ. `code.repos` shows `built_from` and the phase in `stage_detail` while it runs. A
+base qualifies when it has a `git_head`, the same path prefixes and exclusion rules and no
+first index under way; it need not be caught up. A repository under continuous commit
+ingest always has dependents queued, so the branch carries what the base owes — the
+dependents queue, the dependents step it owes, its owed second edge pass and its extractor
+stamps — and heals, drains and migrates to its own head. A branch whose nearest base
+differs in more than `LOOM_CODE_SEED_MAX_DIFFERING_SHARE` (0.10) of the files the two hold
+between them is built in full; `0` builds every branch in full and `1` builds from the base
+whatever the distance.
 
 ## Repairs
 

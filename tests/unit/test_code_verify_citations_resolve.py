@@ -197,6 +197,27 @@ async def _served(cfg: Any, **_k: Any) -> tuple[str, str]:
     return cfg.git_dir, ""
 
 
+class _StateRepo:
+    """The seed state rows `common.seeding_each` reads: a namespace in `seeding` is mid-copy
+    (cursor `copy`, no `git_head`), every other is published."""
+
+    def __init__(self, seeding: set[str]) -> None:
+        self.seeding = seeding
+
+    def _of(self, ns: str) -> dict[str, Any]:
+        return {"seed_cursor": {"value": "copy"}} if ns in self.seeding else {}
+
+    async def get_states(self, org: str, ns: str, keys: list[str]) -> dict[str, str]:
+        state = self._of(ns)
+        return {k: str(state[k].get("value") or "") for k in keys if k in state}
+
+    async def all_state_many(self, pairs: list[tuple[str, str]]) -> dict[Any, dict[str, Any]]:
+        return {(o, n): self._of(n) for o, n in pairs}
+
+
+_SEEDING: set[str] = set()
+
+
 def _run(repo: _Repo, text: str, **kw: Any) -> Any:
     from server.code.api.models_verify import CodeVerifyCitationsInput
     from server.code.app import citations as h
@@ -204,6 +225,7 @@ def _run(repo: _Repo, text: str, **kw: Any) -> Any:
     async def go() -> Any:
         with (
             patch.object(h, "CodeRepo", return_value=repo),
+            patch("server.code.store.index.CodeRepo", lambda: _StateRepo(_SEEDING)),
             patch.object(h, "index_as_of", new=_as_of),
             patch.object(h, "schedule_code_trace", new=lambda **k: None),
             patch("server.code.domain.index.repos.repo_for_namespace", return_value=None),
@@ -390,6 +412,22 @@ def test_base_namespaces_are_read_only_when_the_caller_may_read_them() -> None:
         assert not any(c[1] == "base" for c in repo.calls), "refused before any base read"
         with patch.object(h, "_namespaces", lambda org, ns, base: [ns, "master"]):
             assert asyncio.run(h._readable_namespaces("o", "n", "")) == ["n"]
+
+
+@pytest.mark.seeding_read
+def test_a_base_namespace_mid_seed_is_refused_with_the_gates_error() -> None:
+    """The gate saw `namespace` only: a `base_namespace` that holds a base's copied rows is
+    refused where the handler reaches it, before any read of it."""
+    from server.core.errors import BackendUnavailableError
+
+    repo = _repo()
+    _SEEDING.add("base")
+    try:
+        with pytest.raises(BackendUnavailableError, match="base is being built"):
+            _run(repo, "#101", base_namespace="base")
+    finally:
+        _SEEDING.discard("base")
+    assert not any(c[1] == "base" for c in repo.calls)
 
 
 def _run_git(

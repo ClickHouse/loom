@@ -1,7 +1,7 @@
 """A file deleted at HEAD leaves no live row behind: tombstone_file retires
-its chunks, parser symbols, parser edges, caller guards, declined call sites
-and file row, each as a newer version of the same key, and forgets the
-file's cached header text. The two disclosure tables are best effort: their
+its chunks, parser symbols, parser edges, caller guards, declined call sites,
+test facets and file row, each as a newer version of the same key, and forgets
+the file's cached header text. The two disclosure tables are best effort: their
 failure never keeps the file's own rows alive."""
 
 from __future__ import annotations
@@ -54,6 +54,14 @@ class _Repo:
             raise RuntimeError("code_call_sites_unresolved unavailable")
         return [_live(callee_name="helper", line=7)]
 
+    async def live_facets_for_path(self, org: str, ns: str, path: str) -> list[dict[str, Any]]:
+        # The table is keyed (org, namespace, path, facet_kind, name, ordinal): the path
+        # is the test file's own, so a deleted file's facets are one keyed range.
+        return [
+            _live(facet_kind="function", name="test_gone", ordinal=0, line=3, confidence=1.0),
+            _live(facet_kind="tag", name="slow", ordinal=0, line=1, confidence=0.8),
+        ]
+
     async def live_files_for_path(self, org: str, ns: str, path: str) -> list[dict[str, Any]]:
         return [_live(lang="cpp")]
 
@@ -77,6 +85,7 @@ def test_every_live_row_of_the_file_gets_a_tombstone_in_its_own_table() -> None:
         "code_edges": 1,
         "code_caller_guards": 1,
         "code_call_sites_unresolved": 1,
+        "code_test_facets": 2,
         "code_files": 1,
     }
     for rows in repo.inserted.values():
@@ -85,10 +94,16 @@ def test_every_live_row_of_the_file_gets_a_tombstone_in_its_own_table() -> None:
         assert all(r["path"] == PATH and r["namespace"] == "n" for r in rows)
     assert [r["chunk_id"] for r in repo.inserted["code_chunks"]] == ["c1", "c2"]
     assert [r["callee_name"] for r in repo.inserted["code_call_sites_unresolved"]] == ["helper"]
+    # every facet row of the path goes, whichever kind or line it sat on
+    assert [(r["facet_kind"], r["name"]) for r in repo.inserted["code_test_facets"]] == [
+        ("function", "test_gone"),
+        ("tag", "slow"),
+    ]
     # only the parser tier's rows: compiler-tier rows belong to their own pass
     assert repo.tiers == [("symbols", "treesitter"), ("edges", "treesitter")]
     assert (stats.chunks_tombstoned, stats.symbols_tombstoned, stats.edges_tombstoned) == (2, 1, 1)
     assert (stats.guards_tombstoned, stats.misses_tombstoned) == (1, 1)
+    assert stats.facets_tombstoned == 2
     assert stats.symbol_names_removed == ["f"] and stats.symbols_tombstoned_ids == ["s1"]
 
 

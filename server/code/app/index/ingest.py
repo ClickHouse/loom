@@ -20,6 +20,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any, Literal
 
+from server.code.app.index import id_seed
 from server.code.app.index.denylist import GENERATED_REFUSAL, Denylist, default_denylist
 from server.code.app.index.describe import _describe_new_chunks
 from server.code.app.index.ingest_chunks import (
@@ -537,8 +538,9 @@ async def _chunk_stage(
     # a mirrored version must carry every column — are fetched afterwards for just the chunks it
     # rewrites.
     existing = await repo.live_chunk_index_for_path(org, ns, path, embedding_model)
+    seed = id_seed.seed_for(org, ns)
     diff = diff_chunks(
-        existing, [(c.chunk_id(ns), c.start_line, c.end_line, c.kind) for c in chunks], commit_sha
+        existing, [(c.chunk_id(seed), c.start_line, c.end_line, c.kind) for c in chunks], commit_sha
     )
     to_insert = [chunks[i] for i in diff.new]
     moved_rows, tombstones = await rewritten_chunks(repo, org, ns, path, embedding_model, diff)
@@ -604,7 +606,7 @@ async def _chunk_stage(
             ns,
             embedding_model,
             path,
-            chunk_id=c.chunk_id(ns),
+            chunk_id=c.chunk_id(seed),
             scope=c.scope,
             kind=c.kind,
             start_line=c.start_line,
@@ -820,10 +822,19 @@ def _file_row(
 
 
 async def tombstone_file(
-    repo: CodeRepo, org: str, ns: str, *, path: str, embedding_model: str
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    *,
+    path: str,
+    embedding_model: str,
+    keep_row: bool = False,
 ) -> FileIngestStats:
     """A file deleted at HEAD: tombstone its chunks, treesitter symbols, edges, declined
-    sites and the file row. Returns the names and ids it retired, so the commit's
+    sites, test facets and the file row. `keep_row` retires the payload alone: the row
+    that names the target's blob and its `index_error` stays, which is what a full build
+    leaves for a
+    file it cannot index. Returns the names and ids it retired, so the commit's
     dependents set can re-resolve the files that called into this one."""
     stats = FileIngestStats(path=path)
     forget_header(org, ns, path)
@@ -841,6 +852,15 @@ async def tombstone_file(
     edges = await repo.live_edges_for_path(org, ns, path, "treesitter")
     await repo.insert_rows("code_edges", [CodeRepo.tombstone_of("code_edges", r) for r in edges])
     stats.edges_tombstoned = len(edges)
+    # `code_test_facets` is keyed (org, namespace, path, facet_kind, name, ordinal) on the
+    # file's own path, so a deleted file's facets are one keyed read. Without this the copy
+    # keeps the base's rows for a path the branch no longer has — what a full build of the
+    # same head never writes (`_reconcile_facets` runs only for a file the heal parsed).
+    facets = await repo.live_facets_for_path(org, ns, path)
+    await repo.insert_rows(
+        "code_test_facets", [CodeRepo.tombstone_of("code_test_facets", r) for r in facets]
+    )
+    stats.facets_tombstoned = len(facets)
     # Caller-guard rows of a deleted file go with its edges (a namespace the writer
     # never ran on has none; one keyed probe)
     try:
@@ -862,6 +882,8 @@ async def tombstone_file(
         stats.misses_tombstoned = len(misses)
     except Exception as miss_exc:  # noqa: BLE001 — a disclosure table must never fail a delete
         logger.warning("code ingest: declined-call tombstones failed for %s: %s", path, miss_exc)
+    if keep_row:
+        return stats
     files = await repo.live_files_for_path(org, ns, path)
     await repo.insert_rows("code_files", [CodeRepo.tombstone_of("code_files", r) for r in files])
     return stats

@@ -235,6 +235,71 @@ def invalidate_index_as_of(org: str, ns: str) -> None:
     _AS_OF_CACHE.pop((org, ns))
 
 
+async def seeding(org: str, ns: str) -> bool:
+    """Whether `ns` holds rows a build from a base has copied and not yet published:
+    its seed cursor is past `choose` and it has no `git_head`."""
+    return await seeding_among([(org, ns)]) is not None
+
+
+async def seeding_among(pairs: list[tuple[str, str]]) -> tuple[str, str] | None:
+    """The first of `pairs` (org, namespace) that is `seeding` (`seeding_each`)."""
+    held = await seeding_each(pairs)
+    return held[0] if held else None
+
+
+async def require_published(org: str, namespaces: Sequence[str]) -> None:
+    """Refuse a read of rows a build from a base has copied and not yet published: raises
+    `seeding_refusal` for the first of `namespaces` that is `seeding`, one batched read
+    for all of them. Every code read that does not pass the transport gate
+    (`gates.refuse_unpublished`) calls this before it reads: a caller outside
+    `server/code/` and `server/transport/` that reads a namespace's code rows, and a
+    handler that reads a namespace its input does not name. The source guard in
+    `tests/unit/test_code_read_guard.py` holds the list."""
+    if held := await seeding_among([(org, ns) for ns in namespaces]):
+        raise seeding_refusal(held[1])
+
+
+def seeding_refusal(ns: str) -> Exception:
+    """The refusal of a read of `ns` while it is `seeding`: BackendUnavailableError, which
+    names the retry. The transport gate and the fan-out choke points raise this one."""
+    from server.core.errors import BackendUnavailableError
+
+    return BackendUnavailableError(
+        f"{ns} is being built from another branch and is not readable until it is "
+        "published; retry once its first index is done (code.index_status)"
+    )
+
+
+async def seeding_each(pairs: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """Every one of `pairs` (org, namespace) that is `seeding`, in order, read from the
+    store on every call: one point read for one namespace, one statement
+    (`all_state_many`) for several. The as-of cache is no answer here: it is per process
+    and keyed by name, so a name removed and added again within its TTL would read as
+    published while it holds copied rows."""
+    from server.code.app.index.seed import CHOOSE, CURSOR_KEY
+    from server.code.store.index import CodeRepo
+
+    if not pairs:
+        return []
+    repo = CodeRepo()
+    held: dict[tuple[str, str], dict[str, str]]
+    if len(pairs) == 1:
+        org, ns = pairs[0]
+        held = {pairs[0]: await repo.get_states(org, ns, [CURSOR_KEY, "git_head"])}
+    else:
+        held = {
+            pair: {k: str((e or {}).get("value") or "") for k, e in state.items()}
+            for pair, state in (await repo.all_state_many(pairs)).items()
+        }
+    out: list[tuple[str, str]] = []
+    for pair in dict.fromkeys(pairs):
+        values = held.get(pair, {})
+        cursor = values.get(CURSOR_KEY, "")
+        if cursor and cursor != CHOOSE and not values.get("git_head", ""):
+            out.append(pair)
+    return out
+
+
 # (org, ns) -> (note, failed read's text or ""). Sixty seconds per namespace; the count
 # behind it is `table_counts`' fingerprint-cached scan, held a minute while the entry is
 # building and ten otherwise (code_context).

@@ -1417,7 +1417,7 @@
         "code_ingest_dependents_pending_max": {
           "default": 5000,
           "type": "integer",
-          "description": "Size cap of the dependents re-extraction overflow queue; paths past it are dropped and counted."
+          "description": "Size cap of the dependents re-extraction overflow queue. A commit drops the paths past it and counts them; a build from a base queues what has room, and the branch takes the full build for the rest."
         },
         "code_ingest_enabled": {
           "default": true,
@@ -2440,6 +2440,13 @@
           "default": 0,
           "type": "integer",
           "description": "With a vector_model set and this > 0, the second model's top-N ids are rescored by exact cosine on the served vectors. 0 = its own distances rank. Per-request CodeSearchInput.vector_shortlist."
+        },
+        "code_seed_max_differing_share": {
+          "default": 0.1,
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": "number",
+          "description": "The most files that may differ, as a share of the files a new branch and its nearest indexed branch hold between them, for the branch to be built from that branch instead of in full. The copy of the base's rows is cheap, seconds whatever the distance; what grows with it is the re-extract of the files that depend on the differing ones, which past about a tenth of the files costs as much as the full build. 0 builds every branch in full; 1 builds from the base whatever the distance."
         },
         "code_self_service_enabled": {
           "default": true,

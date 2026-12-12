@@ -383,9 +383,12 @@ Python search responses omit a prefixed class docstring when the skeleton alread
 
 Files without a tree fall back to whole-line windows; lanes without a grammar, and Ruby,
 cut on their symbol spans (`lane_units.span_chunks`, one chunk per method for Ruby). A chunk id is
-`uuid5("loom://code/{namespace}/{path}#{scope}@{sha16}")`. It is content-addressed, so
+`uuid5("loom://code/{seed}/{path}#{scope}@{sha16}")`. It is content-addressed, so
 an unchanged chunk keeps its id and hash and the embed step skips it without a lookup.
-Identical chunks in one file get an ordinal suffix.
+Identical chunks in one file get an ordinal suffix. The seed is the namespace's own name,
+unless the namespace was built from a base: it then keeps the base's seed
+(`code_index_state` key `chunk_id_seed`, `code/app/index/id_seed.py`), so the chunk rows
+it copied keep their ids.
 
 Class skeletons carry compacted presentation text, not physical source coordinates.
 The chunker retains class source outside method chunks as `other` chunks, including
@@ -479,6 +482,52 @@ source, both namespaces share one restriction and one visibility, and every cite
 file hashes the same in the branch; a copy is then stored in the branch. A branch added from
 the Repositories page takes the namespace it was added from as its vector source
 (`code_repos.base_namespace`) and never reads that namespace's cached answers.
+
+### A branch built from its base
+
+`code.repo.add_branch` builds the new branch from an indexed branch of the same repository
+instead of from every file (`code/app/index/seed.py`). A named `base` must index the same
+repository, be readable by the caller and be no stricter than the new branch, or the
+call refuses (`code/app/branch_base.py`). Without one, the build takes the readable,
+no-stricter branch whose manifest differs least from the new branch's head. A base
+qualifies when it has a `git_head`, the same path prefixes and exclusion rules and no
+first index under way. It need not be caught up: a repository under continuous commit
+ingest always has dependents queued, and every image that moves the extractor puts each
+index through a stamp migration. The copy therefore also hands the branch what the base
+owes, as of the copied mark: the dependents queue and the record of dependents steps
+owed, the owed second edge pass, and the extractor stamps with the migration's cursor.
+The branch's own heal, edge pass, dependents drain and migration pass converge it at its
+own head, as the base's converge it at its. The base's reconcile record is not copied:
+the heal measures the files left to heal against the branch's head itself. When none qualifies, or
+the nearest differs in more than `code_seed_max_differing_share` (a tenth by default) of
+the files it and the branch hold between them, the branch is built in full and the
+cursor's detail records why: the copy costs seconds at any distance, but the re-extract
+of the files that depend on the differing ones grows with it.
+
+The first-index leg runs the build a step at a time, resumed from `seed_cursor`:
+
+1. Copy, under the branch's and the base's entry locks: the manifest, then the chunk rows
+   of every vector table, then the fast-tier graph (`code_symbols` and `code_edges` at
+   `tier='treesitter'`, declined sites, caller guards, test facets). Each table
+   is one `INSERT … SELECT` of the base's live rows, filtered in an inner query, with the
+   namespace and `version` rewritten; the rows landed under that version must equal the
+   rows the inner query counted (`code/store/index/seed_copy.py`). The base's `git_head`
+   and its newest row version are read before and after; when either moved, the copy is
+   tombstoned and taken again.
+2. Heal at the branch head (`reconcile.find_stale_paths`): files whose blob differs are
+   re-indexed, files only the branch has are indexed and files only the base has are
+   retired, a batch at a time, each batch's dependents re-resolved with the per-commit
+   cap raised to `LOOM_CODE_INGEST_DEPENDENTS_PENDING_MAX`. Each batch is recorded in
+   the `dependents_owed` row before its writes, as a reconciliation records its own,
+   so a build that dies before the step, or whose step fails, runs it on its next call
+   and does not finish until it has.
+3. Drain the dependents that overflowed, then set `git_head` and the stamps.
+
+The branch stays at stage `indexing` with no `git_head` until the last step, which sets
+it to the head the step ran at. A branch whose source advanced after its heal is healed
+again at that head before it is published, so the branch holds one commit's files, not
+the new head over the files of the old one. Compiler
+tiers are not copied: a branch built from a base runs them in full.
 
 Bulk passes leave extra copies per key until a merge. `code/app/index/compaction.py`
 runs `OPTIMIZE … FINAL` on the twin tables after a bulk pass. `code_chunks` is compacted

@@ -101,8 +101,10 @@ async def fan_out(inp: CodeSearchInput, single: SingleSearch) -> CodeSearchOutpu
 
 async def authorize(org: str, namespaces: list[str], *, op: str = "code.search") -> None:
     """Fail closed: every namespace must be readable by the principal, else the request
-    is refused (403) — never trimmed to the readable subset. Shared with the presence
-    mode of code.symbol / code.grep."""
+    is refused (403) — never trimmed to the readable subset. A readable namespace that is
+    being built from a base is refused too (`seeding`), whoever named it: the transport
+    gate saw only the input's own names. Shared with the presence mode of code.symbol /
+    code.grep."""
     from server.auth.authz import row_in_scope, scope_refusal
     from server.operations.base import Role
 
@@ -115,6 +117,9 @@ async def authorize(org: str, namespaces: list[str], *, op: str = "code.search")
             org,
             *refused,
         )
+    from server.code.app.common import require_published
+
+    await require_published(org, namespaces)
 
 
 async def readable_subset(
@@ -124,19 +129,28 @@ async def readable_subset(
     "not_readable"}`. Only for namespaces LOOM added on its own (a release-branch fan-out,
     a trunk or sibling namespace); a list the caller named goes through `authorize`, which
     fails closed. One whose grant could not be read is skipped too and noted
-    (`identity: fanout_unverified`), naming no namespace."""
+    (`identity: fanout_unverified`), naming no namespace. One being built from a base
+    (`seeding`) is skipped like an unreadable one."""
     from server.auth.authz import row_reach
+    from server.code.app.common import seeding_each
     from server.observability import degradations
     from server.operations.base import Role
 
     verdicts = await asyncio.gather(*(row_reach(org, ns, Role.VIEWER) for ns in namespaces))
     if None in verdicts:
         degradations.partial("identity", "fanout_unverified")
-    readable = [ns for ns, ok in zip(namespaces, verdicts, strict=True) if ok]
+    # only a namespace the caller reads is looked up: the state of another is not told
+    held = {
+        ns
+        for _, ns in await seeding_each(
+            [(org, ns) for ns, ok in zip(namespaces, verdicts, strict=True) if ok]
+        )
+    }
+    readable = [ns for ns, ok in zip(namespaces, verdicts, strict=True) if ok and ns not in held]
     skipped = [
         {"namespace": ns, "reason": "not_readable"}
         for ns, ok in zip(namespaces, verdicts, strict=True)
-        if not ok
+        if not ok or ns in held
     ]
     return readable, skipped
 

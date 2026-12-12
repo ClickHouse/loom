@@ -1849,3 +1849,14 @@ async def test_a_fix_that_fell_back_is_read_again_only_within_the_pass_budget() 
     calls.clear()
     rows, result = await _fix(time.monotonic() - 1)
     assert calls == [7] and rows == [] and result.fixes_unavailable == 1
+
+
+@pytest.fixture(autouse=True)
+def _nothing_is_seeding(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The seed state is the store's: no namespace here is being built from a base."""
+    from server.code.app import common
+
+    async def none(pairs: list[tuple[str, str]]) -> list[tuple[str, str]]:
+        return []
+
+    monkeypatch.setattr(common, "seeding_each", none)

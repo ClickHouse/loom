@@ -570,6 +570,11 @@ def test_a_tool_the_listing_of_code_tools_alone_leaves_out_stays_callable(monkey
     monkeypatch.setattr(mcp_call, "_caller_defaults", defaults)
     monkeypatch.setattr(mcp_call, "_session_content_refusal", admitted)
     monkeypatch.setattr(mcp_call, "session_repo_tag", no_repo_tag)
+
+    async def published(pairs: Any) -> None:
+        return None  # no namespace is being seeded: the gate reads the store otherwise
+
+    monkeypatch.setattr("server.code.app.common.seeding_among", published)
     stub("loom_code_grep")
     stub("loom_memory_set")
     app = FastAPI()

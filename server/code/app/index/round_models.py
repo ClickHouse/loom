@@ -23,6 +23,7 @@ import asyncio
 import logging
 from typing import Any
 
+from server.code.app.index.id_seed import seed_for
 from server.observability.genai import staged
 
 logger = logging.getLogger("loom.code_index.round_models")
@@ -112,6 +113,7 @@ async def _plans(
         model_concurrency(),
         [reads.repo_read("live_chunk_index_for_path", org, ns, p, model) for p, *_ in parsed],
     )
+    seed = seed_for(org, ns)
     plans = []
     for (path, pf, chunks, prefixes), rows in zip(parsed, indexes, strict=True):
         if rows is None:
@@ -119,7 +121,7 @@ async def _plans(
         reads.cache_chunk_index(path, model, rows)
         live = {str(r["chunk_id"]) for r in rows}
         plans.append(
-            _Plan(path, pf, chunks, prefixes, [c for c in chunks if c.chunk_id(ns) not in live])
+            _Plan(path, pf, chunks, prefixes, [c for c in chunks if c.chunk_id(seed) not in live])
         )
     return plans
 

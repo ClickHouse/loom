@@ -520,7 +520,7 @@ async def _call_tool(
                     llm_free.serving(op),
                     hint_naming(toolset, schema_profile) as namer,
                 ):
-                    result = await op.handler(input_obj)
+                    result = await _handle(op, input_obj)
             except Exception as e:  # noqa: BLE001 — any handler error becomes a refusal or RPC error
                 return _handler_failed(
                     await gates.handler_refusal(op, e, auth),
@@ -561,6 +561,12 @@ def _hold_tenant_slot(call: _AdmittedCall, slots: ExitStack) -> dict[str, Any] |
         _emit_refused(call.op.name, call.arguments, error_code=e.code, request_id=call.request_id)
         return _ok(call.req_id, refusal_result(e))
     return None
+
+
+async def _handle(op: Operation, input_obj: Any) -> Any:
+    """The handler, once the namespaces it reads are published (`gates.refuse_unpublished`)."""
+    await gates.refuse_unpublished(op, input_obj)
+    return await op.handler(input_obj)
 
 
 @contextmanager

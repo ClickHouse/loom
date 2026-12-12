@@ -595,7 +595,7 @@ async def index_slice(
     start = int(cursor) if cursor.isdigit() else 0
     total = len(paths)
     if start >= total:
-        await _finish(repo, org, ns, head, total)
+        await finish_first_index(repo, org, ns, head, total)
         return {"done": total, "total": total, "stage": "ready"}
 
     model_name = get_embedder().model_name
@@ -667,7 +667,7 @@ async def index_slice(
     rate = counters["files"] / max(time.monotonic() - started, 1e-9)
     _note_embed_outcome(cfg, embedder, counters)
     if done >= total:
-        stage = await _finish(repo, org, ns, head, total)
+        stage = await finish_first_index(repo, org, ns, head, total)
         return {"done": total, "total": total, "stage": stage}
     await set_stage(
         repo,
@@ -813,12 +813,30 @@ async def record_backfill_stamps(repo: Any, org: str, ns: str) -> None:
         )
 
 
-async def _finish(repo: Any, org: str, ns: str, head: str, total: int) -> str:
-    """The last slice: watermark, stamps, then `ready` when the vector leg
-    already covers the chunks (a slice embedded inline), else `embedding`
-    with the coverage; `maybe_finish_embedding` moves it on later."""
-    await repo.set_state(org, ns, "git_head", head, detail="bootstrap")
+async def finish_first_index(
+    repo: Any, org: str, ns: str, head: str, total: int, *, seeded: bool = False
+) -> str:
+    """The last slice of a first index, or the end of a build from a base:
+    watermark, stamps, then `ready` when the vector leg already covers the chunks
+    (a slice embedded inline), else `embedding` with the coverage;
+    `maybe_finish_embedding` moves it on later.
+
+    `seeded` names the build from a base's own finish, the only build whose seed state
+    is still owed at the watermark; every other finish leaves the namespace with no seed
+    state (`seed.clear`), and it goes before the watermark: a crash between the two would
+    leave a namespace whose rows are built in full with the seed armed, and the next ingest
+    of every file it touches would read the base's namespace (rule 4). The watermark is
+    written last, so it is the one row a crash can leave half made. A replica of an older
+    build writes none of this: its seed residue is cleared by the ingest pass that reads
+    the seed rows (`id_seed.refresh`)."""
+    from server.code.app.index import seed as seed_build
+
+    if not seeded:
+        await seed_build.clear(repo, org, ns)
     await repo.set_state(org, ns, CURSOR_KEY, "")
+    await repo.set_state(
+        org, ns, "git_head", head, detail=seed_build.SEEDED_HEAD if seeded else "bootstrap"
+    )
     await record_backfill_stamps(repo, org, ns)
     stage = await _write_embed_stage(repo, org, ns, total=total, head=head[:12])
     logger.info(

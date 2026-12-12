@@ -371,7 +371,7 @@ async def test_a_lost_entry_lease_stops_the_pass(keeper, monkeypatch) -> None:
     with pytest.raises(el.EntryLockLost):
         lease = HeldLease()
         lease.lost = True
-        token = el._current.set(lease)  # type: ignore[arg-type]
+        token = el._current.set((lease,))  # type: ignore[arg-type]
         try:
             el.check_held()
         finally:
@@ -540,7 +540,7 @@ def test_entry_lock_wrapper_kills_the_command_group_when_the_lease_is_lost(
 def _inside_lease(lease: HeldLease):
     from server.code.app.index import entry_lock as el
 
-    token = el._current.set(lease)  # type: ignore[arg-type]
+    token = el._current.set((lease,))  # type: ignore[arg-type]
     try:
         yield
     finally:

@@ -184,6 +184,12 @@ GENERIC_SQL_EXCLUSIONS = {
     },
     "server/cli/cell_prepare.py": {("write_nonces", "INSERT INTO", "{leases.LOCK_TABLE}"): 1},
     "server/code/store/index/prefix_twin.py": {("fill_sql", "INSERT INTO", "{table}"): 1},
+    # A build from a base copies and discards rows of the code-index tables
+    # (`seed_copy.seed_tables`), never a cell control table.
+    "server/code/store/index/seed_copy.py": {
+        ("SeedCopyMixin.seed_copy_table", "INSERT INTO", "{t.table}"): 1,
+        ("SeedCopyMixin.seed_discard", "INSERT INTO", "{t.table}"): 1,
+    },
     "server/core/ch.py": {("_fenced_statement", "INSERT INTO", "{qualify(table)}"): 1},
     # Session-local external data and the embedded adapter's guarded data insert.
     "server/core/chdb.py": {

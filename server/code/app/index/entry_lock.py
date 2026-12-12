@@ -79,15 +79,21 @@ class EntryLockLost(Exception):
 
 
 def lease_lost() -> bool:
-    """The enclosing `entry_lock` block's lease was lost (False outside one)."""
-    lease = _current.get()
-    return lease is not None and not lease.held
+    """A lease of the enclosing `entry_lock` blocks was lost (False outside one). A copy
+    holds two, the branch's and the base's; checking only the inner one would write under
+    a lease the pass had already lost."""
+    return any(not lease.held for lease in _held())
 
 
 def current_holder() -> str:
-    """The holder of the enclosing `entry_lock` block's lease ('' outside one)."""
-    lease = _current.get()
-    return lease.holder if lease is not None else ""
+    """The holder of the innermost enclosing `entry_lock` block's lease ('' outside one)."""
+    stack = _held()
+    return stack[-1].holder if stack else ""
+
+
+def _held() -> tuple[leases.Lease, ...]:
+    """The leases of the entry lock blocks this task is in, outermost first."""
+    return _current.get()
 
 
 def check_held() -> None:
@@ -131,9 +137,10 @@ async def _acquire(path: Path, *, wait: bool) -> int | None:
         raise
 
 
-# The lease of the entry lock block the current task is in.
-_current: contextvars.ContextVar[leases.Lease | None] = contextvars.ContextVar(
-    "loom_entry_lease", default=None
+# The leases of the entry lock blocks the current task is in, outermost first: a copy
+# takes the branch's and the base's.
+_current: contextvars.ContextVar[tuple[leases.Lease, ...]] = contextvars.ContextVar(
+    "loom_entry_leases", default=()
 )
 
 
@@ -169,7 +176,7 @@ async def entry_lock(org: str, namespace: str, *, wait: bool) -> AsyncIterator[P
         raise EntryLockHeld(org, namespace, path)
     try:
         lease = await _take_lease(org, namespace, wait=wait)
-        token = _current.set(lease)
+        token = _current.set((*_current.get(), lease))
         try:
             async with lease.renewed():
                 yield path

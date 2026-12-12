@@ -431,6 +431,7 @@
  "code_search_vector_model_default": "",
  "code_search_vector_models": "",
  "code_search_vector_shortlist": 0,
+ "code_seed_max_differing_share": 0.1,
  "code_self_service_enabled": true,
  "code_self_service_git_unsandboxed": false,
  "code_self_service_max_repos": 20,

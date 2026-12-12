@@ -718,6 +718,7 @@ async def _run_handler(op: Operation, payload: Any, call: _HttpCall) -> tuple[An
     ratelimit.keep_charge()  # the handler runs: the early charge is spent
     try:
         with llm_free.serving(op):
+            await gates.refuse_unpublished(op, payload)
             result = await op.handler(payload)
     except HTTPException as he:
         elapsed_ms = request_work.ms_since(began)

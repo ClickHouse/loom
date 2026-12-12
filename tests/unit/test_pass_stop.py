@@ -132,7 +132,7 @@ def test_a_delta_stops_when_its_entry_lease_is_lost(monkeypatch: pytest.MonkeyPa
     repo = _Repo()
 
     async def run() -> None:
-        token = el._current.set(lease)  # type: ignore[arg-type]
+        token = el._current.set((lease,))  # type: ignore[arg-type]
         try:
             await sd.apply_delta(repo, "o", "n", _delta(250), tier="clang")  # type: ignore[arg-type]
         finally:
