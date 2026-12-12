@@ -857,6 +857,62 @@ The driver exits 1 only for a harness error, which `harness_errors` names; the f
 never fail the run. Its unit tests are in `tests/unit/test_bench_source_worker_copies.py`.
 The committed runs are in [results](./results.md#source-worker-copies).
 
+### The corrections study (Harbor)
+
+The study spends real provider money and runs for days, so each paid stage needs the
+owner's yes; its numbers are internal and never go to [results](./results.md). The host
+needs Docker and the Harbor launcher's setup
+([example](../../examples/software_factory/README.md)). Only the flask profile has a
+conventions file (`examples/software_factory/evals/flask/conventions.json`), and the
+corrections decision rows need two repositories. Until a second profile exists the
+study is descriptive: it informs no default, and `corrections report` prints `single
+repository: descriptive only; a second repository profile is needed before any decision
+row` in place of the decision rows. Another `--eval` is refused before Docker with
+`launch: evals/<eval>/conventions.json not found; the corrections study needs a profile
+with conventions (flask has one)`.
+
+1. Print the pilot's attempts and spend:
+
+   ```bash
+   PYTHONPATH=$PWD .venv/bin/python -m examples.software_factory.harbor.corrections plan \
+     --eval flask --repeats 1 --max-spend-usd 300
+   ```
+
+2. Run qualification and one series per arm. The launch prints the failure rate per
+   arm and the relaunch command:
+
+   ```bash
+   ANTHROPIC_API_KEY=… python3 -m examples.software_factory run --eval flask \
+     --study corrections --repeats 1 --max-spend-usd 300 --output ./corr-flask-1
+   ```
+
+3. Run the relaunch it printed. After a pilot failure rate of 3% it asks for 6
+   repeats, and the cap is the five remaining repeats at the high figure:
+
+   ```bash
+   python3 -m examples.software_factory run --eval flask --study corrections \
+     --repeats 6 --repeats-from 1 --qualified-from ./corr-flask-1 \
+     --max-spend-usd 580 --output ./corr-flask-1-r1
+   ```
+
+4. A second repository needs its own profile with a `conventions.json`; until one
+   exists, skip this step. With one, steps 1–3 for it run as a second launch beside
+   flask's.
+5. Print the verdicts per Loom arm (with a second repository, list its outputs too and
+   the decision rows print), and one metric's table:
+
+   ```bash
+   PYTHONPATH=$PWD .venv/bin/python -m examples.software_factory.harbor.corrections \
+     report ./corr-flask-1 ./corr-flask-1-r1
+   cat ./corr-flask-*/ledger.jsonl > all.jsonl
+   PYTHONPATH=$PWD .venv/bin/python bench/session_ab.py all.jsonl \
+     --metric repeat_corrections --baseline no-loom
+   ```
+
+A stop keeps whole finished repeats only and prints the relaunch command; a corrections
+launch never resumes. The [Harbor report guide](../../examples/software_factory/harbor/README.md#corrections-study)
+describes the ledger, the failures and what a stop keeps.
+
 ### Everything else
 
 Every other harness is `python bench/<name>.py --base-url … --token …` plus its dataset

@@ -20,8 +20,18 @@ from .anchors import identity as anchor_identity
 from .anchors import matches as anchor_matches
 from .arms import PRIMARY, validate_schedule
 from .index import snapshot
+from .launch import native_model
 from .memory import treatment_fixture, validate_history_certificate
 from .source_tree import SOURCE_EXCLUDE_GLOBS, source_files
+
+
+def pinned_roles(model):
+    """Every server model role whose default names another model, moved onto `model`.
+    The coding agent reaches the code and tracker planes, so only the assistant's
+    roles stay exempt."""
+    from bench.models_used import pinned_settings
+
+    return pinned_settings(model, exempt=("assistant_",))
 
 
 def remote_identity(task):
@@ -74,11 +84,15 @@ class Provisioner:
         gateway=None,
         run=subprocess.run,
         http_client=None,
+        study="primary",
     ):
         require(
             isinstance(owner, str) and re.fullmatch(r"[0-9a-f]{32}", owner),
             "Use the controller run UUID as owner",
         )
+        # The corrections study pins every server model role to the runtime's own
+        # model and replays deferred session memory; the primary study does neither.
+        self.study = study
         self.source_root = Path(source_root).resolve(strict=True)
         self.output = Path(output).resolve()
         self.owner = owner
@@ -115,6 +129,10 @@ class Provisioner:
         (self.output / "runtime-config").mkdir(exist_ok=True)
         self.journal = self.output / "resources.jsonl"
         self.prefix = "factory-" + owner[:16]
+
+    @property
+    def corrections(self):
+        return self.study == "corrections"
 
     def _record(self, event, **fields):
         row = {"event": event, "owner": self.owner, "time": time.time(), **fields}
@@ -327,8 +345,12 @@ class Provisioner:
         )
         return event
 
-    def _mint(self, org, roles, name):
-        summary = self._rpc("mint", {"subject": "sa:" + name, "org": org, "ns_roles": roles})
+    def _mint(self, org, roles, name, *, subject=None):
+        """A token with exactly `roles`, saved as private/<name>.token. Its subject is
+        sa:<name> unless one is given: a series' attempts share theirs."""
+        summary = self._rpc(
+            "mint", {"subject": subject or "sa:" + name, "org": org, "ns_roles": roles}
+        )
         require(
             summary.get("ns_roles") == roles and summary.get("org") == org and summary.get("token"),
             "Native token scope differs",
@@ -566,6 +588,7 @@ class Provisioner:
                 "inference_identity_headers_json": json.dumps(
                     {"X-Factory-Namespace": "{namespace}"}
                 ),
+                **(pinned_roles(native_model(self.source_root)) if self.corrections else {}),
             },
         }
         save(self.output / "runtime-config/settings.json", settings)
@@ -692,6 +715,7 @@ class Provisioner:
             "model_id": model["llm_model"],
             "source": "product-default",
         }
+
         self.runtime["embedding"] = {
             key: model[key]
             for key in ("provider", "embedding_model", "dimension", "source", "revision", "files")
@@ -1167,7 +1191,9 @@ class Provisioner:
             "private memory history by attempt; "
             "supplier ledger authoritative.",
         }
-        self.runtime["memory_worker"] = self._rpc("start_memory_worker")
+        self.runtime["memory_worker"] = self._rpc(
+            "start_memory_worker", {"extraction_queue": True} if self.corrections else None
+        )
         save(self.output / "runtime.json", self.runtime)
         result["runtime"] = self.runtime
         fixed = [

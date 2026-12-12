@@ -16,8 +16,9 @@ lists allow a future profile to describe a repository with several languages.
 
 The public command builds pinned dependencies and isolated services, prepares the
 indexes and historical memory, qualifies the grading contract and starts Harbor.
-It records exact owned resources for cleanup. Native coding runs are uncapped;
-capped launches are refused. Provider credentials and raw sessions stay outside
+It records exact owned resources for cleanup. Native coding runs are uncapped: a
+gateway allowance is refused, and the corrections study's `--max-spend-usd` is a
+controller stop between attempts. Provider credentials and raw sessions stay outside
 public result bundles.
 
 ## Treatments
@@ -79,6 +80,63 @@ semantics and cost. Initialization events do not stand in for selected tool
 calls. Missing usage remains unknown. Source index fingerprints before and after
 each attempt detect mutation. Setup and judging costs remain separate from agent
 cost; infrastructure and invoice reconciliation are outside that measure.
+
+In both studies, an upstream error status settles its reservation at $0 and leaves
+the controller's gateway open: the response carries no usage, so nothing is left to
+reconcile. A transport error, a timeout or a cancellation may have been billed, so it
+still blocks every later request. The runtime's memory loop starts the event emitter
+before its first pass, so worker cost events reach the ledger.
+
+## Corrections study
+
+The corrections study asks whether Loom's capture spares a developer from repeating
+the same correction. A profile with a `conventions.json` (Flask) runs eight tasks in
+base-commit order as one series per arm and repeat: No Loom, session memory (the
+plugin's default), recording only, and both. After each task the harness checks the
+agent's diff against the active conventions and resumes the session with a correction
+turn, at most twice. A ledger row counts the conventions corrected, the ones already
+corrected on an earlier task of the series, and what Loom put in front of the agent.
+
+- **Attempts.** Every `claude -p` process writes its own stream file; cost and tokens
+  are summed over them. Loom arms load the plugin with `--plugin-dir` on every process,
+  because Harbor gives each run its own `CLAUDE_CONFIG_DIR`, and the task declares no
+  MCP entry since the plugin brings its own. The plugin's SessionEnd hook hands its
+  sends to a detached copy; the run waits for it before the verifier.
+- **Namespaces, tokens, billing.** Each Loom series has its own namespace, kept across
+  its tasks, in one org per launch. Every attempt of a series uses one token subject,
+  minted just before the attempt, so a later task can read the evidence turns an
+  earlier one wrote while recording is off. An attempt is billed by its subject inside
+  its time window plus the extraction queue's rows for its session ids (those carry no
+  subject), read right after the attempt and before the runtime is removed. Loom arms
+  get no code scope: a token names one org, and each task's code index lives in its
+  own.
+- **Runtime.** The server keeps `background_workers` off; its memory loop also runs the
+  extraction queue that replays the plugin's deferred session memory. Every server
+  model role whose default names another model is pinned to the runtime's model, and
+  `prepare` refuses the launch unless `bench.models_used --check-model` agrees. A
+  capture preflight proves, before any attempt, that a deferred batch is replayed,
+  billed and readable by a second token of the same subject. After each Loom attempt a
+  capture barrier waits for the queue to empty and proves the capture per process: a
+  done batch per process for session memory, the task prompt and each correction prompt
+  for recording.
+- **Spend.** The gateway has no allowance. `--max-spend-usd` is checked by the
+  controller before each attempt: metered Loom spend, reservations in flight and the
+  solver's receipts, plus one more attempt at the planning figure, or a whole repeat
+  before a repeat's first attempt.
+- **Failures.** A verifier-only failure is kept with `resolved` null in every arm. Any
+  other failed Loom attempt is replayed only when nothing of it reached the series
+  namespace; one recorded tool call's observation row is enough to withhold the series
+  as `tainted_replay`, because a replay would read its own earlier work. A Loom arm at a
+  per-attempt failure rate p keeps (1 − p)^8 of its series.
+- **Stops.** A launch never resumes. A stop exports whole finished repeats, ends the
+  launch and prints the relaunch command; a relaunch runs the repeats after them with
+  the same qualified conventions.
+- **Verdicts.** `corrections report` reads each Loom arm against No Loom with
+  `bench.session_ab`'s count-metric verdict: a normalized-gain bound, a pooled sign-flip
+  test, every repository's mean, and the same verdict with each withheld series at zero.
+  One repository is descriptive only. The stale-rule count is taken only after the new
+  rule was stated, and read against No Loom's over the same tasks. Loom-initiated turns
+  are hook turns plus the attention items the agent relayed as a question.
 
 ## Comparison and reproducibility
 

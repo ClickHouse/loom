@@ -63,6 +63,12 @@ class SeriesOptions(ClaudeCodeOptions):
     plugin: bool = Field(
         default=False, description="Load the Loom plugin into every process (the Loom arms)."
     )
+    correction_rounds: int = Field(
+        default=CORRECTION_ROUNDS,
+        ge=0,
+        le=CORRECTION_ROUNDS,
+        description="Correction turns at most; qualification sends none.",
+    )
 
 
 class DrainTimeout(RuntimeError):
@@ -125,7 +131,7 @@ class SeriesClaudeCode(ClaudeCode):
         self.receipt["session_ids"].append(session_id)
         await self._check_result(environment, FIRST_STREAM)
         diff = await self._diff(environment, base_commit)
-        for round_ in range(1, CORRECTION_ROUNDS + 1):
+        for round_ in range(1, self.options.correction_rounds + 1):
             violations = self._violations(diff)
             self.record_round(round_, violations, diff)
             if not violations:
