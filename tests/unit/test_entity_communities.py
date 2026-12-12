@@ -25,6 +25,7 @@ from server.memory.app.entity_communities import (
     summarize_communities,
 )
 from server.workers import pass_context
+from server.workers.registry import pass_deadline_seconds
 from tests.unit.supervisor_fake import Passes
 from tests.unit.test_entity_communities_walked import _fused_graph
 
@@ -277,9 +278,9 @@ async def test_a_pass_cut_at_its_deadline_resumes_where_it_stopped() -> None:
 
 @pytest.mark.asyncio
 async def test_the_cursor_passes_a_failed_namespace_and_survives_a_retired_one() -> None:
-    """A namespace whose read raises moves the cursor like a finished one, so it cannot
-    hold every later pass at its start. A cursor naming a namespace no longer selected
-    resumes at the next one in order, and one this build cannot read at the first."""
+    """A namespace whose read raises moves the cursor like a finished one, so it cannot hold
+    every later pass at its start. A cursor naming a namespace no longer selected resumes at
+    the next one in order."""
     passes = Passes("entity_communities")
     ch = _CutCH("c", fail_ns="b", namespaces=_SELECTED, edges=_EDGES)
     await _pass(passes, ch)
@@ -287,9 +288,49 @@ async def test_the_cursor_passes_a_failed_namespace_and_survives_a_retired_one()
     ch = _CutCH(namespaces=_SELECTED, edges=_EDGES)
     await _pass(Passes("entity_communities", cursor=json.dumps(["o", "bb"])), ch)
     assert ch.written() == ["c", "d", "e", "a", "b"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cursor", ["not a cursor", "5", '["o"]', '{"org": "o", "ns": "b"}'])
+async def test_a_cursor_that_is_not_an_org_namespace_pair_starts_at_the_first(
+    cursor: str,
+) -> None:
+    """A stored cursor this build cannot read starts the walk at the first namespace instead
+    of failing every pass."""
     ch = _CutCH(namespaces=_SELECTED, edges=_EDGES)
-    await _pass(Passes("entity_communities", cursor="not a cursor"), ch)
+    await _pass(Passes("entity_communities", cursor=cursor), ch)
     assert ch.written() == _NAMES
+
+
+class _SlowCH(_CutCH):
+    """Each namespace's edge read takes a third of the pass deadline on `clock`."""
+
+    def __init__(self, clock: list[float], **kw: Any) -> None:
+        super().__init__(**kw)
+        self.clock = clock
+
+    async def query_all(self, sql, params=None):
+        if "sum(co_occur)" in sql:
+            self.clock[0] += pass_deadline_seconds("entity_communities") / 3
+        return await super().query_all(sql, params)
+
+
+@pytest.mark.asyncio
+async def test_a_walk_longer_than_the_pass_budget_ends_each_pass_cleanly(monkeypatch) -> None:
+    """A walk that outlasts the deadline must not have every pass cut: a cut pass counts as
+    failed, so the worker would read as failing while it makes progress. Past three quarters
+    of the deadline a pass starts no namespace and returns with its cursor."""
+    clock = [0.0]
+    monkeypatch.setattr(ec, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    cfg = EntityCommunitiesConfig(walked_days=0)
+    passes = Passes("entity_communities")
+    first = _SlowCH(clock, namespaces=_SELECTED, edges=_EDGES)
+    res = await passes.run(lambda: run_entity_communities(cfg, ch=first))
+    assert first.written() == ["a", "b", "c"] and res.namespaces == 3
+    assert json.loads(passes.cursor) == ["o", "c"]
+    second = _SlowCH(clock, namespaces=_SELECTED, edges=_EDGES)
+    await passes.run(lambda: run_entity_communities(cfg, ch=second))
+    assert second.written() == ["d", "e", "a"]
 
 
 @pytest.mark.asyncio

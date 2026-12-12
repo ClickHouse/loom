@@ -412,8 +412,9 @@ The `entity_communities` worker runs label propagation per namespace into `loom.
 walked in the last `LOOM_ENTITY_COMMUNITIES_WALKED_DAYS` (14). It drops the highest-degree entities first
 (`LOOM_ENTITY_COMMUNITIES_HUB_DROP_FRACTION`) and doubles that fraction while one community holds more than
 `LOOM_ENTITY_COMMUNITIES_GIANT_SHARE` of the entities, so generic tokens cannot fuse the graph into one community.
-A pass takes the namespaces in (org, namespace) order, starting after the last one the previous pass finished and
-wrapping at the end, so a pass cut at its deadline does not start again from the first namespace.
+A pass takes the namespaces in (org, namespace) order, starting after the last one the previous pass reached and
+wrapping at the end. It starts no namespace past three quarters of its deadline, so a walk longer than one pass ends
+each pass cleanly and the next one carries on where it stopped.
 
 ## Settings
 

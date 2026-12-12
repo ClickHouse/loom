@@ -7,10 +7,7 @@ walked recently) and writes them to
 loom.entity_communities. No LLM; the cost is the edge scan plus label
 propagation in Python, which runs in a worker thread (asyncio.to_thread) so
 the event loop stays free. An oversized namespace keeps its strongest
-`max_edges` pairs instead of stalling the pass. The pass resumes after the
-last namespace the previous one finished (the pass cursor) and wraps at the
-end, so one cut at its deadline does not start again from the first.
-Enable with LOOM_ENTITY_COMMUNITIES_ENABLED=true.
+`max_edges` pairs instead of stalling the pass. Enable with LOOM_ENTITY_COMMUNITIES_ENABLED=true.
 """
 
 from __future__ import annotations

@@ -16,6 +16,7 @@ pass (a request awaiting `run_pass`, a test) the call is a debug line.
 from __future__ import annotations
 
 import contextvars
+import json
 import logging
 import threading
 from collections.abc import Iterator
@@ -184,6 +185,18 @@ def resume_cursor() -> str:
     a new colour, a new process — reads where the previous one stopped."""
     ctx = _current.get()
     return ctx.resume_cursor if ctx is not None else ""
+
+
+def resume_pair() -> tuple[str, str] | None:
+    """The [org, namespace] cursor the last pass left; None when it left none or a cursor
+    that is not such a pair."""
+    try:
+        cursor = json.loads(resume_cursor() or "[]")
+    except ValueError:
+        return None
+    if not isinstance(cursor, list) or len(cursor) != 2:
+        return None
+    return str(cursor[0]), str(cursor[1])
 
 
 def set_cursor(value: str) -> None:
