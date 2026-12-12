@@ -120,13 +120,20 @@ _COPY_HEADS = (
     "WHERE org = {{org:String}} AND (memory_id, version) IN "
     "{{pairs:Array(Tuple(UUID, UInt64))}} AND tombstoned_at IS NULL"
 )
-# The versions an apply's redaction ended in the copy since the export: it writes the
-# audit row once `redact_version` returned.
+# When an apply's redaction of each memory last ended in the copy since the export: it
+# writes the audit row once `redact_version` returned, and a call scrubs the derived rows
+# of the whole key, so it ends the redaction of every version marked before it.
 _REDACTED_BY_APPLY = (
-    "SELECT DISTINCT JSONExtractString(subject, 'memory_id') AS mid, "
-    "JSONExtractUInt(subject, 'version') AS version FROM loom.audit_log "
-    "WHERE org = {org:String} AND event_type = 'memory.redact' "
-    "AND ts >= {exported:DateTime64(3)} AND JSONExtractBool(subject, 'restore_carry')"
+    "SELECT JSONExtractString(subject, 'memory_id') AS mid, max(ts) AS last "
+    "FROM loom.audit_log WHERE org = {org:String} AND event_type = 'memory.redact' "
+    "AND ts >= {exported:DateTime64(3)} AND JSONExtractBool(subject, 'restore_carry') "
+    "GROUP BY mid"
+)
+# When each `memory.redact` call of the store ended: its transport writes the audit row
+# once the handler returned.
+_REDACTION_ENDS = (
+    "SELECT JSONExtractString(subject, 'memory_id') AS mid, arraySort(groupArray(ts)) AS ends "
+    "FROM loom.audit_log WHERE org = {org:String} AND event_type = 'memory.redact' GROUP BY mid"
 )
 _COPY_PATTERNS = (
     "SELECT DISTINCT toString(pattern_id) AS pid FROM loom.blacklist "
@@ -307,9 +314,10 @@ def _naive(at: str) -> datetime:
     return to_naive_utc(datetime.fromisoformat(at))
 
 
-def _when(value: str) -> str:
+def _when(value: str | datetime) -> str:
     """A time ClickHouse returned (UTC), as ISO 8601 with its offset."""
-    return as_aware_utc(datetime.fromisoformat(value)).isoformat()
+    at = value if isinstance(value, datetime) else datetime.fromisoformat(value)
+    return as_aware_utc(at).isoformat()
 
 
 async def _deployment_id(ch: Any) -> str:
@@ -338,6 +346,10 @@ async def _entries(
         async for r in _unhashed(ch, org):
             at = r.pop("tombstoned_at")
             yield {"kind": "memory_delete", "at": _when(at), "org": org, **r}
+        ends = {
+            str(r["mid"]): [as_aware_utc(t) for t in r["ends"]]
+            for r in await ch.query_all(_REDACTION_ENDS, params={"org": org})
+        }
         params = {"org": org, "anonymized": ANONYMIZED_REASON}
         async for r in stream_rows(ch, _REDACTIONS.format(served=SERVED_VALUE), params):
             at, head_sha, head_served = (
@@ -345,8 +357,12 @@ async def _entries(
                 r.pop("head_sha"),
                 r.pop("head_served"),
             )
-            yield {"kind": "redaction", "at": _when(at), "org": org, **r} | _head_keeps(
-                r["sha"], head_sha, head_served
+            marked = datetime.fromisoformat(_when(at))
+            end = next((t for t in ends.get(str(r["memory_id"]), []) if t >= marked), None)
+            yield (
+                {"kind": "redaction", "at": _when(at), "org": org, **r}
+                | _head_keeps(r["sha"], head_sha, head_served)
+                | {"ended_at": end.isoformat() if end else ""}
             )
     async for r in stream_rows(ch, _BLACKLIST, {}):
         if kept(r["org"]):
@@ -399,8 +415,7 @@ async def _unhashed(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]:
         held = await held_refusals(ch, org, [k for k, _ in page]) if page else set()
         for k, r in page:
             if k in held:
-                when = as_aware_utc(r["tombstoned_at"]).isoformat()
-                yield {**r, "memory_id": str(r["memory_id"]), "tombstoned_at": when}
+                yield {**r, "memory_id": str(r["memory_id"])}
         if len(page) < _UNHASHED_PAGE:
             return
         last = page[-1][1]
@@ -665,7 +680,7 @@ async def _steps(path: Path, run: _Apply) -> int:
             else:
                 failure = ""
             for entry, known in zip(entries, held, strict=True):
-                status = failure or await _run(step.carry(run, entry, known))
+                status = failure or await _status(step.carry(run, entry, known))
                 if datetime.fromisoformat(entry["at"]) < since and status.startswith("skipped"):
                     earlier += 1
                     continue
@@ -725,6 +740,8 @@ def _uncarried_erasures(path: Path, run: _Apply) -> None:
         (str(e["org"]), str(e["scope_kind"]), str(e["scope_value"]))
         for e in _read(path, "refusal")
         if e["scope_kind"] in ("user_id", "namespace")
+        # An import's rows hold another deployment's erasure, mapped onto this one.
+        and e["source_class"] != "imported"
         and datetime.fromisoformat(e["at"]) >= run.since
     }
     for org, kind, value in sorted(scopes - named):
@@ -805,7 +822,7 @@ class _Apply:
     fingerprints: set[tuple[str, tuple[str, ...]]] = field(default_factory=set)
 
 
-async def _run(carry: Awaitable[str]) -> str:
+async def _status(carry: Awaitable[str]) -> str:
     try:
         return await carry
     except Exception as e:  # noqa: BLE001 — one entry's failure must not stop the rest
@@ -828,13 +845,17 @@ def _ids(e: dict[str, Any]) -> str:
     return f"{e['org']}/{e['namespace']} {e['subject']}"
 
 
-async def _audit(op: str, org: str, namespace: str, input_obj: Any) -> None:
-    """The row the op's transport writes, which an in-process call does not."""
+async def _audit(
+    op: str, org: str, namespace: str, input_obj: Any, *, strict: bool = False
+) -> None:
+    """The row the op's transport writes, which an in-process call does not; `strict`
+    raises when it is not written."""
     from server.memory.app.provenance import writer_actor
     from server.observability import audit
 
     subject = {**audit.input_subject(input_obj), "restore_carry": True}
-    await audit.emit(op, org=org, namespace=namespace, actor=writer_actor(), subject=subject)
+    emit = audit.emit_strict if strict else audit.emit
+    await emit(op, org=org, namespace=namespace, actor=writer_actor(), subject=subject)
 
 
 async def _no_read(run: _Apply, entries: list[dict[str, Any]]) -> list[Any]:
@@ -914,15 +935,19 @@ async def _versions(run: _Apply, entries: list[dict[str, Any]]) -> list[Any]:
             params = {"org": org, "pairs": chunk}
             for r in await run.ch.query_all(_COPY_VERSIONS, params=params):
                 at = (org, str(r["mid"]), int(r["version"]))
-                held[at] = {"redacted_at": r["redacted_at"], "head": False, "done": False}
+                held[at] = {"redacted_at": r["redacted_at"], "head": False}
             heads = _COPY_HEADS.format(served=SERVED_VALUE)
             for r in await run.ch.query_all(heads, params=params):
                 if (at := (org, str(r["mid"]), int(r["version"]))) in held:
                     held[at] |= {"head": True, "head_value": _value_sha(r["served"])}
         since_export = {"org": org, "exported": to_naive_utc(run.exported)}
-        for r in await run.ch.query_all(_REDACTED_BY_APPLY, params=since_export):
-            if (at := (org, str(r["mid"]), int(r["version"]))) in held:
-                held[at]["done"] = True
+        ended = {
+            str(r["mid"]): as_aware_utc(r["last"])
+            for r in await run.ch.query_all(_REDACTED_BY_APPLY, params=since_export)
+        }
+        for (_, mid, _), version in held.items():
+            last, marked = ended.get(mid), as_aware_utc(version["redacted_at"])
+            version["done"] = last is not None and marked is not None and last >= marked
     return [held.get((str(e["org"]), str(e["memory_id"]), int(e["version"]))) for e in entries]
 
 
@@ -952,16 +977,15 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
     if held is None:
         return "skipped: the copy does not hold the version"
     # A version the copy holds scrubbed by a redaction that may have stopped before its
-    # derived rows (one the backup caught running, or an earlier apply's that failed) is
-    # scrubbed again, as a retry of `memory.redact` is, until an apply's ends.
+    # derived rows (one that ended after the backup started, by the store's audit row or
+    # else by its time, or an earlier apply's that failed) is scrubbed again, as a retry
+    # of `memory.redact` is, until an apply's ends.
     redacted = held["redacted_at"] is not None
+    ended = datetime.fromisoformat(e["ended_at"] or e["at"])
     again = (
         redacted
         and not held["done"]
-        and (
-            datetime.fromisoformat(e["at"]) >= run.since
-            or as_aware_utc(held["redacted_at"]) > run.exported
-        )
+        and (ended >= run.since or as_aware_utc(held["redacted_at"]) > run.exported)
     )
     copied = not run.apply and not held["head"] and call in run.redactions
     if (redacted and not again) or copied:
@@ -994,7 +1018,8 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
     if out.refused_head:
         return "skipped: the copy's head, whose text the store's head still serves"
     input_obj = MemoryRedactInput(**where, reason=reason, redacted_by=by)
-    await _audit("memory.redact", org, str(e["namespace"]), input_obj)
+    # Strict: the row says the redaction ended, and a second apply trusts it.
+    await _audit("memory.redact", org, str(e["namespace"]), input_obj, strict=True)
     return ISSUED
 
 
@@ -1157,7 +1182,8 @@ async def _grant_revoke(run: _Apply, e: dict[str, Any], head: Any) -> str:
     who = {c: str(e[c]) for c in _GRANTEE}
     if head is None or head["revoked_at"] is not None:
         return "skipped: no live grant in the copy"
-    if as_aware_utc(head["granted_at"]) >= datetime.fromisoformat(e["at"]):
+    # The record carries only a revoked head: a grant of the revocation's own second is it.
+    if as_aware_utc(head["granted_at"]) > datetime.fromisoformat(e["at"]):
         return "skipped: granted again after the revocation"
     if not run.apply:
         return WOULD

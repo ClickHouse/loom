@@ -586,16 +586,16 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
 The apply runs an erasure again under its own id, tombstones a key the copy still serves
 at a version older than its delete or sweep, over a lock the copy holds (the delete came
 after its unlock, which the restore lost), scrubs again a version the copy holds
-unredacted, or holds scrubbed by a redaction no apply has ended since the export (one the
-backup caught running, or a failed apply's), in place when it is the copy's head (the
-write that replaced it was lost with the restore) unless the store's head still serves
-its text, which a redaction leaves, writes each refusal fingerprint the copy does not
-hold, adds a pattern the copy does not hold under its own id and author, and revokes a
-grant the copy holds live. The erasure runs past the steps the copy's ledger shows done
-before the point, and leaves out the external backends and a pre-copy of
-`loom authority migrate`, which the restore did not bring back. An erasure the copy holds
-unfinished and the file does not carry is named: a carried delete in its scope fails
-until it ends.
+unredacted, or holds scrubbed by a redaction that may not have reached its derived rows
+(one that ended after the backup started, by the store's audit row, or a failed apply's)
+and no apply's has ended since, in place when it is the copy's head (the write that
+replaced it was lost with the restore) unless the store's head still serves its text,
+which a redaction leaves, writes each refusal fingerprint the copy does not hold, adds a
+pattern the copy does not hold under its own id and author, and revokes a grant the copy
+holds live. The erasure runs past the steps the copy's ledger shows done before the
+point, and leaves out the external backends and a pre-copy of `loom authority migrate`,
+which the restore did not bring back. An erasure the copy holds unfinished and the file
+does not carry is named: a carried delete in its scope fails until it ends.
 
 A revocation that would leave a namespace no admin is refused when its other admin was
 granted after the backup: start the server with its workers off
