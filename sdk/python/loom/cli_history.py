@@ -126,8 +126,9 @@ it by kind, then the sentence of the start and the sentence of the end.
 `loom history amend` corrects what a key says about a past period, with
 `memory.amend`: `--value`, or the text of `--value-file`, is recorded as what the key
 held from `--from` up to, not including, `--to`. The key's current text is kept, and its
-stated start moves to `--to` when the period overlaps it. It prints the versions of the
-correction and of the current text's new copy and, when the start moved, the new start.
+start moves to `--to` when the period ends after that start or the text has no known
+start. It prints the versions of the correction and of the current text's new copy and,
+when the start moved, the new start.
 The key is resolved across the namespace unless `--agent`, `--user-id` or
 `--session-id` narrows it. `--if-match` amends only while the current text carries that
 content hash. It is a write: it prints no coverage sentence. Exit 1 when no live row

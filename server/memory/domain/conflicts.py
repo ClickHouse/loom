@@ -373,16 +373,19 @@ def _as_datetime(v: Any) -> datetime | None:
 
 
 def conflict_date(
-    valid_at: datetime | None, valid_to: datetime | None, at: datetime
+    valid_at: datetime | None, valid_to: datetime | None, *, arrived: datetime | None = None
 ) -> datetime | None:
-    """The date a new fact arriving at `at` is ordered against its peers by
-    (`later_valid_peers`, the triple interval repair): its start; else, for a fact that
-    had ended by `at` with no start, a second before its end, so a peer that started at
-    that end (the fact that replaced it) is later: `later_valid_peers` never retires it,
-    and the repair, which compares start days, never closes it when it starts on a later
-    day. A fact whose end is still to come has no date: it is ordered by its arrival."""
-    if valid_at is not None or valid_to is None or as_aware_utc(valid_to) > as_aware_utc(at):
+    """The date a new fact is ordered against its peers by: its start; else, for a fact
+    with an end and no start, a second before that end, so a peer that starts at or after
+    the end (the fact that replaced it, or a later plan) is later and `later_valid_peers`
+    never retires it. The triple interval repair passes the time the fact `arrived`, since
+    the date it returns is the start the repair closes older values at: there a fact
+    whose end was still to come has no date and starts at its arrival, and as the repair
+    compares start days, it never closes a value that starts on a later day."""
+    if valid_at is not None or valid_to is None:
         return valid_at
+    if arrived is not None and as_aware_utc(valid_to) > as_aware_utc(arrived):
+        return None
     return valid_to - timedelta(seconds=1)
 
 

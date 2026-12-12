@@ -103,9 +103,10 @@ async def test_extracted_fact_that_ended_before_it_was_said_keeps_no_start(
 ) -> None:
     """The extractor leaves `valid_at` empty when the text gives no start, and the
     fallbacks (the anchor of the change, the observation date) fall on or after the
-    end of a fact that ended before it was said: the row keeps no start. A fact that
-    ends after its fallback start keeps it, as does a start the extractor stated, and a
-    foresight row, whose end is not one the text stated."""
+    end of a fact that ended before it was said: the row keeps no start, as it does when
+    the extractor stated a start after the end. A fact that ends after its fallback start
+    keeps it, as does a start the extractor stated on or before the end, and a foresight
+    row, whose end is not one the text stated."""
     from server.memory.app import bulk_set as bulk_set_mod
     from server.memory.app.pipeline import _step_bulk_write
     from server.memory.app.pipeline_state import WorkflowState
@@ -162,6 +163,12 @@ async def test_extracted_fact_that_ended_before_it_was_said_keeps_no_start(
                 "temporal_anchor": "2026-02-01T00:00:00",
                 "valid_to": "2026-06-01",
             },
+            {
+                "key": "k7",
+                "value": "User left Acme on 2026-03-01.",
+                "valid_at": "2026-12-12",
+                "valid_to": "2026-03-01",
+            },
         ],
     )
     await _step_bulk_write(state, {})
@@ -171,8 +178,10 @@ async def test_extracted_fact_that_ended_before_it_was_said_keeps_no_start(
     assert windows["k3"] == (datetime(2026, 12, 1), datetime(2027, 1, 31))
     # A foresight end is not a stated end: the row keeps its start, as before.
     assert windows["k4"][0] == datetime(2026, 12, 12)
-    # A start the extractor stated is kept, even on the end: the row never holds.
+    # A start the extractor stated is kept on the end, a one-day event; after the end it
+    # would make the row true at no time, and the row keeps no start.
     assert windows["k5"] == (datetime(2026, 3, 1), datetime(2026, 3, 1))
+    assert windows["k7"] == (None, datetime(2026, 3, 1))
     # The call's default on or after the end gives way to the anchor before it.
     state.valid_at = datetime(2026, 12, 1)
     captured.clear()
