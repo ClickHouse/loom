@@ -70,6 +70,12 @@ def test_a_declared_client_comes_next():
     assert _identity(declared, consumer=UI_CONSUMER).client == "gemini"
 
 
+def test_a_client_is_read_in_any_letter_case():
+    # `X-Loom-Client: Codex` names Codex here as it does for the instruction-file filter.
+    assert _identity(invocation.from_headers({"x-loom-client": "Codex"})).client == "codex"
+    assert _identity({"client": "codex"}, body_client="Cursor").client == "cursor"
+
+
 def test_a_declared_value_outside_the_ids_is_not_a_client():
     assert _identity({"client": "vim", "transport": "mcp"}).client == "mcp"
 

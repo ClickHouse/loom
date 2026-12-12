@@ -99,14 +99,19 @@ export function codexMcpAddCommand(args: { mcpUrl: string; name?: string }): str
   return `codex mcp add ${name} --url "${args.mcpUrl}" --bearer-token-env-var ${CODEX_TOKEN_ENV}`;
 }
 
+/** The output limit of each tool that sends long replies, as config.toml tables, each
+ *  after a blank line. `codex mcp add` sets none, so they follow that command too. */
+export function codexToolTables(name = "loom"): string {
+  return CODEX_LARGE_REPLY_TOOLS.map(
+    (tool) => `\n[mcp_servers.${name}.tools.${tool}]\noutput_token_limit = ${CODEX_OUTPUT_TOKEN_LIMIT}\n`,
+  ).join("");
+}
+
 /** The same Codex entry as TOML, for a hand edit of ~/.codex/config.toml, with the
  *  output limit of each tool that sends long replies. */
 function codexConfigToml(args: { mcpUrl: string; name?: string }): string {
   const name = args.name ?? "loom";
-  const tools = CODEX_LARGE_REPLY_TOOLS.map(
-    (tool) => `\n[mcp_servers.${name}.tools.${tool}]\noutput_token_limit = ${CODEX_OUTPUT_TOKEN_LIMIT}\n`,
-  );
-  return `[mcp_servers.${name}]\nurl = "${args.mcpUrl}"\nbearer_token_env_var = "${CODEX_TOKEN_ENV}"\n${tools.join("")}`;
+  return `[mcp_servers.${name}]\nurl = "${args.mcpUrl}"\nbearer_token_env_var = "${CODEX_TOKEN_ENV}"\n${codexToolTables(name)}`;
 }
 
 function codexToolLimits(): Record<string, { output_token_limit: number }> {

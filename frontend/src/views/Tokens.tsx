@@ -34,6 +34,7 @@ import { COARSE_POINTER, useMedia } from "../lib/useMedia";
 import {
   CLIENTS,
   claudePluginEndpoint,
+  codexToolTables,
   configPreviewText,
   FIRST_CALL_POLL_MS,
   FIRST_CALL_WAIT_MS,
@@ -1397,6 +1398,15 @@ function ClientConnect({ client, token, mcpUrl }: { client: ClientId; token: str
             Or register it from a terminal (the client writes its own config file):
           </div>
           <CodeBlock text={commandLines} label="Copy command" />
+          {client === "codex" && (
+            <>
+              <div className="text-xs text-text-muted leading-relaxed">
+                Then append these tables to <code>~/.codex/config.toml</code>: <code>codex mcp add</code> sets no output
+                limit, and without one Codex cuts a long Loom reply.
+              </div>
+              <CodeBlock text={codexToolTables().trimStart()} label="Copy tables" ariaLabel="Copy output limits" />
+            </>
+          )}
         </div>
       )}
       {client === "codex" && (

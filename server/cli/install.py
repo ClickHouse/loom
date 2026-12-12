@@ -301,6 +301,11 @@ def _toml_table(doc: object, key: str) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
+def _indented(toml: str) -> str:
+    """TOML text indented for the terminal, its blank rows left empty."""
+    return "\n".join(f"    {row}" if row else "" for row in toml.strip("\n").splitlines())
+
+
 def _add_codex_tool_limits(path: Path, name: str) -> None:
     """Append the `[mcp_servers.<name>.tools.<tool>]` output limits `path` lacks,
     leaving every byte already there as it was. A tool's table that is already there
@@ -321,7 +326,7 @@ def _add_codex_tool_limits(path: Path, name: str) -> None:
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as e:
         print(
             f"WARNING (codex): {path} was not changed ({e}). Add these tables to it, "
-            f"or Codex cuts a long Loom reply:{codex_tool_tables(name)}",
+            f"or Codex cuts a long Loom reply:\n{_indented(codex_tool_tables(name))}",
             file=sys.stderr,
         )
         return
@@ -334,34 +339,41 @@ def _install_codex_mcp(*, server_url: str, name: str, dry_run: bool, toolset: st
     is on PATH, else print that exact command; print the config.toml form
     either way, and an export placeholder for the token Codex needs at launch.
     After `codex mcp add`, the only edit to config.toml is appending the tool output
-    limits it lacks: `codex mcp add` takes no flag for them."""
+    limits it lacks: `codex mcp add` takes no flag for them, so a printed command is
+    followed by the tables to append."""
     import shutil
     import subprocess
 
     mcp_url = _install_mcp_url(server_url, toolset)
     argv = _codex_mcp_add_argv(name=name, mcp_url=mcp_url)
     line = _shell_words(argv)
-    codex_bin = shutil.which("codex")
+    path = _codex_config_path()
+    tables = _indented(codex_tool_tables(name))
+    then_append = (
+        f"  then append to {path} each of these tables it lacks, as `codex mcp add` "
+        f"sets no output limit:\n{tables}"
+    )
     ok = True
     if dry_run:
         print(f"would run: {line}")
-    elif codex_bin:
+        print(f"would append to {path} each of these tables it lacks:\n{tables}")
+    elif shutil.which("codex"):
         rc = subprocess.run(argv, check=False).returncode
         if rc == 0:
-            print(f"✓ codex: registered {name} via `codex mcp add` (~/.codex/config.toml)")
-            _add_codex_tool_limits(_codex_config_path(), name)
+            print(f"✓ codex: registered {name} via `codex mcp add` ({path})")
+            _add_codex_tool_limits(path, name)
         else:
             print(
-                f"ERROR (codex): `codex mcp add` exited {rc}; re-run it by hand:\n    {line}",
+                f"ERROR (codex): `codex mcp add` exited {rc}; re-run it by hand:\n"
+                f"    {line}\n{then_append}",
                 file=sys.stderr,
             )
             ok = False
     else:
         print("codex: `codex` is not on PATH — run this once Codex is installed:")
-        print(f"    {line}")
-    print("  or put this in ~/.codex/config.toml:")
-    for row in codex_config_toml(name=name, url=mcp_url).splitlines():
-        print(f"    {row}" if row else "")
+        print(f"    {line}\n{then_append}")
+    print(f"  or put this in {path}:")
+    print(_indented(codex_config_toml(name=name, url=mcp_url)))
     print(f"  Codex reads the token from ${_CODEX_TOKEN_ENV} at launch; add to your shell profile:")
     print(f'    export {_CODEX_TOKEN_ENV}="<token>"')
     print("  Replace <token> with your Loom token before saving.")

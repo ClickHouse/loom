@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import itertools
 import shutil
 import subprocess
 import tomllib
@@ -24,6 +25,7 @@ from server.transport import mcp_tools as mt
 
 HINT = "anthropic/maxResultSizeChars"
 LIMIT = {"output_token_limit": 25_000}
+TABLES = {tool: LIMIT for tool in LARGE_REPLY_TOOLS}
 
 
 def _listing(toolset: str, code: bool = False, profile: str | None = None) -> list[dict]:
@@ -90,7 +92,7 @@ def test_the_token_mint_codex_setup_carries_the_output_limits():
     assert parsed == setup["config"]
     server = parsed["mcp_servers"]["loom"]
     assert server["url"] == "https://h/mcp?toolset=coding"
-    assert server["tools"] == {tool: LIMIT for tool in LARGE_REPLY_TOOLS}
+    assert server["tools"] == TABLES
     for tool in LARGE_REPLY_TOOLS:
         assert f"[mcp_servers.loom.tools.{tool}]\noutput_token_limit = 25000\n" in str(
             setup["config_toml"]
@@ -104,7 +106,18 @@ def test_no_other_client_setup_names_codex_tool_tables():
             assert "output_token_limit" not in repr(setup), client
 
 
-def test_the_install_prints_the_hand_edit_toml_with_the_tables(monkeypatch):
+def _toml_under(printed: str, heading: str) -> dict[str, Any]:
+    """The TOML printed indented under the line that ends with `heading`."""
+    rows = printed.split(heading + "\n", 1)[1].splitlines()
+    block = itertools.takewhile(lambda row: not row or row.startswith("    "), rows)
+    return tomllib.loads("\n".join(row.removeprefix("    ") for row in block))
+
+
+THEN_APPEND = "each of these tables it lacks, as `codex mcp add` sets no output limit:"
+
+
+def test_the_install_prints_the_hand_edit_toml_with_the_tables(monkeypatch, tmp_path: Path):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
     monkeypatch.setattr(shutil, "which", lambda name: None)
     out = io.StringIO()
     with redirect_stdout(out):
@@ -112,13 +125,25 @@ def test_the_install_prints_the_hand_edit_toml_with_the_tables(monkeypatch):
             server_url="https://h/", name="mem", dry_run=True, toolset="coding"
         )
     printed = out.getvalue()
-    block = printed.split("or put this in ~/.codex/config.toml:\n", 1)[1].split("  Codex reads", 1)[
-        0
-    ]
-    parsed = tomllib.loads("\n".join(row.removeprefix("    ") for row in block.splitlines()))
-    assert parsed["mcp_servers"]["mem"]["tools"] == {tool: LIMIT for tool in LARGE_REPLY_TOOLS}
+    parsed = _toml_under(printed, f"or put this in {tmp_path / 'config.toml'}:")
+    assert parsed["mcp_servers"]["mem"]["tools"] == TABLES
     assert parsed["mcp_servers"]["mem"]["bearer_token_env_var"] == "LOOM_API_KEY"
     assert not any(row.isspace() for row in printed.splitlines()), "no whitespace-only rows"
+
+
+def test_a_codex_mcp_add_left_to_the_user_is_followed_by_the_tables(monkeypatch, tmp_path: Path):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    out = io.StringIO()
+    with redirect_stdout(out):
+        assert install._install_codex_mcp(
+            server_url="https://h/", name="mem", dry_run=False, toolset="coding"
+        )
+    command = install._shell_words(
+        install._codex_mcp_add_argv(name="mem", mcp_url="https://h/mcp?toolset=coding")
+    )
+    heading = f"    {command}\n  then append to {tmp_path / 'config.toml'} {THEN_APPEND}"
+    assert _toml_under(out.getvalue(), heading) == {"mcp_servers": {"mem": {"tools": TABLES}}}
 
 
 ADDED = '[mcp_servers.loom]\nurl = "https://h/mcp?toolset=coding"\nbearer_token_env_var = "LOOM_API_KEY"\n'
@@ -141,7 +166,7 @@ def test_the_append_adds_the_missing_tables_once_and_keeps_every_byte(tmp_path: 
     assert text.startswith(original), "nothing already there changes, line ends included"
     parsed = tomllib.loads(text)
     assert parsed["model"] == "x"
-    assert parsed["mcp_servers"]["loom"]["tools"] == {tool: LIMIT for tool in LARGE_REPLY_TOOLS}
+    assert parsed["mcp_servers"]["loom"]["tools"] == TABLES
     out, err = _add(path)
     assert (out, err) == ("", "")
     assert path.read_bytes().decode() == text, "a second run changes nothing"
@@ -164,7 +189,7 @@ def test_the_append_writes_under_the_registered_name_only(tmp_path: Path):
     path.write_text(ADDED + "\n[mcp_servers.loom.tools.loom_op]\noutput_token_limit = 1\n")
     _add(path, name="mem")
     parsed = tomllib.loads(path.read_text())
-    assert parsed["mcp_servers"]["mem"]["tools"] == {tool: LIMIT for tool in LARGE_REPLY_TOOLS}
+    assert parsed["mcp_servers"]["mem"]["tools"] == TABLES
     assert parsed["mcp_servers"]["loom"]["tools"] == {"loom_op": {"output_token_limit": 1}}
 
 
@@ -184,7 +209,9 @@ def test_a_file_the_tables_cannot_join_is_left_alone_with_the_tables_printed(
     assert path.read_text() == content
     assert out == ""
     assert "was not changed" in err
-    assert "[mcp_servers.loom.tools.loom_code_read]\noutput_token_limit = 25000" in err
+    assert _toml_under(err, "or Codex cuts a long Loom reply:") == {
+        "mcp_servers": {"loom": {"tools": TABLES}}
+    }
 
 
 def test_a_missing_file_is_reported_not_created(tmp_path: Path):
@@ -219,19 +246,29 @@ def test_a_codex_install_appends_the_tables_after_codex_mcp_add(monkeypatch, tmp
         )
     assert calls and calls[0][:3] == ["codex", "mcp", "add"]
     tools = tomllib.loads((tmp_path / "config.toml").read_text())["mcp_servers"]["loom"]["tools"]
-    assert tools == {tool: LIMIT for tool in LARGE_REPLY_TOOLS}
+    assert tools == TABLES
 
 
 def test_a_dry_run_or_a_failed_codex_mcp_add_edits_nothing(monkeypatch, tmp_path: Path):
+    path = tmp_path / "config.toml"
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
-    (tmp_path / "config.toml").write_text(ADDED)
+    path.write_text(ADDED)
     monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/codex")
     monkeypatch.setattr(subprocess, "run", lambda argv, **_: subprocess.CompletedProcess(argv, 1))
-    with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+    dry, failed = io.StringIO(), io.StringIO()
+    with redirect_stdout(dry), redirect_stderr(io.StringIO()):
         install._install_codex_mcp(
             server_url="https://h/", name="loom", dry_run=True, toolset="coding"
         )
+    with redirect_stdout(io.StringIO()), redirect_stderr(failed):
         assert not install._install_codex_mcp(
             server_url="https://h/", name="loom", dry_run=False, toolset="coding"
         )
-    assert (tmp_path / "config.toml").read_text() == ADDED
+    assert path.read_text() == ADDED
+    # each lists the tables a real run, or the command re-run by hand, would add
+    tables = {"mcp_servers": {"loom": {"tools": TABLES}}}
+    assert (
+        _toml_under(dry.getvalue(), f"would append to {path} each of these tables it lacks:")
+        == tables
+    )
+    assert _toml_under(failed.getvalue(), f"then append to {path} {THEN_APPEND}") == tables
