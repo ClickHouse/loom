@@ -1443,7 +1443,7 @@ Plan the rules from Loom for one instruction file of a repository.
 | `refused_namespace` | `str` | With not_readable: the first named namespace the token cannot read. |
 | `scanned` | `InstructionsScanned` |  |
 | `unavailable` | `list[str]` | A check the plan could not run or ran in part, as "unavailable: …" or "partial: …". |
-| `notes` | `list[Literal['over_200_lines', 'over_32_kib', 'cut_at_32_kib']]` | over_200_lines, over_32_kib (an AGENTS file past what Codex reads), cut_at_32_kib. |
+| `notes` | `list[Literal['over_200_lines', 'over_32_kib', 'cut_at_32_kib', 'out_of_date_unread']]` | over_200_lines, over_32_kib (an AGENTS file past what Codex reads), cut_at_32_kib, out_of_date_unread (a namespace's out-of-date check failed: its rules were left out). |
 | `lines_after` | `int` | The target's line count after the edit. |
 
 ## `memory.instructions_sync`

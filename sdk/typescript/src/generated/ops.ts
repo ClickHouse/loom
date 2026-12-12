@@ -9783,7 +9783,7 @@ export interface InstructionLine {
 
 export interface InstructionRefusal {
   memory_id: string;
-  reason: "not_found" | "not_tagged_for_repo" | "said_by_assistant" | "undecided" | "not_active" | "expired" | "declined" | "sensitive" | "another_user" | "procedural" | "not_text" | "multi_line" | "too_long" | "has_html_comment" | "id_prefix_collision" | "ambiguous_prefix" | "past_32_kib";
+  reason: "not_found" | "not_tagged_for_repo" | "said_by_assistant" | "undecided" | "not_active" | "expired" | "out_of_date" | "declined" | "sensitive" | "another_user" | "procedural" | "not_text" | "multi_line" | "too_long" | "has_html_comment" | "id_prefix_collision" | "ambiguous_prefix" | "past_32_kib";
   detail?: string;
 }
 
@@ -9821,7 +9821,7 @@ export interface MemoryInstructionsPlanOutput {
   refused_namespace?: string;
   scanned?: InstructionsScanned;
   unavailable?: string[];
-  notes?: Array<"over_200_lines" | "over_32_kib" | "cut_at_32_kib">;
+  notes?: Array<"over_200_lines" | "over_32_kib" | "cut_at_32_kib" | "out_of_date_unread">;
   lines_after?: number;
 }
 

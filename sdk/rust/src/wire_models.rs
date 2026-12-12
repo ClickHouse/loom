@@ -50123,6 +50123,8 @@ pub enum InstructionRefusalReason {
     NotActive,
     #[serde(rename = "expired")]
     Expired,
+    #[serde(rename = "out_of_date")]
+    OutOfDate,
     #[serde(rename = "declined")]
     Declined,
     #[serde(rename = "sensitive")]
@@ -50219,6 +50221,8 @@ pub enum InstructionsPlanOutputNotesItem {
     Over32Kib,
     #[serde(rename = "cut_at_32_kib")]
     CutAt32Kib,
+    #[serde(rename = "out_of_date_unread")]
+    OutOfDateUnread,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

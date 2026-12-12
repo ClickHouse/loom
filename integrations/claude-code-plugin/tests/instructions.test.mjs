@@ -885,6 +885,34 @@ test("plan exits 2 on no_namespace, not_readable, an unknown op and a target out
   assert.match(outside.stdout, /README.md is not a file Claude Code or Codex loads; pass --target/);
 });
 
+test("plan --ci exits 1 on out_of_date_unread and writes nothing", async (t) => {
+  const home = tempDir(t, "loom-instr-home-");
+  const dir = checkout(t, { "AGENTS.md": "# Rules\n" });
+  const gap =
+    "unavailable: out-of-date check — the server has not read its repository list since it started; " +
+    "run the plan again in a minute (rules from team were left out)";
+  const edits = [{ op: "insert", line: 2, lines: [`- Run make check ${tag(RULE)}`] }];
+  const answer = planAnswer(edits, {
+    added: [ruleLine(RULE, "Run make check")],
+    unavailable: [gap],
+    notes: ["out_of_date_unread"],
+  });
+  const server = await stub(t, answer);
+  const ci = await run(dir, home, ["plan", "--ci"], { LOOM_BASE_URL: server.url, LOOM_NAMESPACES: "team" });
+  assert.equal(ci.code, 1, ci.stdout);
+  assert.equal(read(dir, "AGENTS.md"), "# Rules\n");
+  assert.equal(
+    ci.stdout,
+    `${gap}\nLoom: the out-of-date check could not be read, so this plan is incomplete; nothing was written. ` +
+      "Run the workflow again in a few minutes.\n",
+  );
+
+  const local = await run(dir, home, ["plan"], { LOOM_BASE_URL: server.url });
+  assert.equal(local.code, 0, local.stdout);
+  assert.equal(read(dir, "AGENTS.md"), `# Rules\n- Run make check ${tag(RULE)}\n`);
+  assert.ok(local.stdout.split("\n").includes(gap), local.stdout);
+});
+
 test("symlinked CLAUDE.md targets AGENTS.md and the link survives the write", { skip: WINDOWS }, async (t) => {
   const home = tempDir(t, "loom-instr-home-");
   const dir = checkout(t, { "AGENTS.md": "# Rules\n" });
