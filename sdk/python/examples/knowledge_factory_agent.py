@@ -427,7 +427,7 @@ async def wrote_nothing(run: Any, role: str, run_id: str, began: str, completed:
     # receipt carries none either: the empty id names no request.
     sent = {found for entry in run.result["stages"] for found in entry.get("request_ids") or []}
     sent.discard("")
-    actors = [run.subjects[role], f"process:{run.subjects[role]}"]
+    actors = run.spellings(run.subjects[role], "process")
     reflection = f"reflection:{run_id}"
     kept: list[dict[str, Any]] = []
     applied = True

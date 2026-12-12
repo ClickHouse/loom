@@ -1038,6 +1038,7 @@ class Factory:
     served_revision = staticmethod(served_revision)
     revision = staticmethod(revision)
     written = staticmethod(written)
+    spellings = staticmethod(spellings)
     revision_of = staticmethod(revision_of)
     listed_run = staticmethod(listed_run)
     listed_outcome = staticmethod(listed_outcome)
@@ -1395,7 +1396,13 @@ class Factory:
     def input_misses(self) -> list[dict[str, str]]:
         args = self.args
         names = ("base_url", "org", "team_namespace", "reporter_namespace")
-        out = unset(args, (*names, *(f"{role}_api_key" for role in ROLES)))
+        keys = tuple(f"{role}_api_key" for role in ROLES)
+        out = unset(args, names if self.agent is not None else (*names, *keys))
+        if self.agent is not None:
+            # The key options are refused beside the flag: the miss names the variable.
+            where = "not set; with an agent command the token comes from the environment"
+            variables = [f"LOOM_{key.upper()}" for key in keys if not getattr(args, key)]
+            out += [miss("input", variable, where) for variable in variables]
         for name in (self.team, self.own):
             if name and (not NAMESPACE_NAME.fullmatch(name) or name.startswith("personal-")):
                 detail = "use lowercase letters, digits and dashes, and not the personal- prefix"

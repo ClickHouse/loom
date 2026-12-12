@@ -501,6 +501,28 @@ async def test_a_program_that_is_not_found_ends_not_ready_before_any_write(
     assert not [call["op"] for call in server.calls if call["op"] not in READS]
 
 
+async def test_a_token_that_is_not_set_ends_not_ready_and_its_miss_names_the_variable(
+    kf: ModuleType,
+    server: ScriptedLoom,
+    no_process: None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("LOOM_REVIEWER_API_KEY")
+    code, result = await run_agent(kf, tmp_path / "result.json", command(tmp_path))
+    assert code == 3 and result["status"] == "not_ready"
+    # The key option is a usage error beside the flag: the miss names what sets the
+    # token in an agent run, and only the token that is not set.
+    assert stage(result, "preflight")["misses"] == [
+        {
+            "kind": "input",
+            "what": "LOOM_REVIEWER_API_KEY",
+            "detail": "not set; with an agent command the token comes from the environment",
+        }
+    ]
+    assert not server.calls
+
+
 async def test_a_default_run_starts_no_process(
     kf: ModuleType,
     server: ScriptedLoom,
@@ -1035,14 +1057,8 @@ async def test_a_body_of_the_commands_own_is_published_inside_the_reviewed_field
             "The weekly numbers source has one row per reporting week with two columns.",
             "quote_lacks_the_corrected_column",
         ),
-        # A command that cites nothing is not given the fixture's sentence.
-        ("", "quote_lacks_the_corrected_column"),
     ],
-    ids=[
-        "a sentence the document lacks",
-        "a quote without the corrected column",
-        "an empty sentence",
-    ],
+    ids=["a sentence the document lacks", "a quote without the corrected column"],
 )
 async def test_a_proposal_whose_citation_is_not_found_is_cancelled_and_nothing_is_published(
     kf: ModuleType, server: ScriptedLoom, tmp_path: Path, sentence: str, reason: str
@@ -1071,6 +1087,26 @@ async def test_a_proposal_the_server_refuses_at_close_fails_the_stage_and_nothin
     assert failed(result) == {RULE}
     assert rule_detail(result) == "refused_at_close: 422 VALIDATION_FAILED"
     assert not server.ops(CANCEL, REVIEWER) and published_nothing(server, result)
+    assert stage(result, "publication")["status"] == "not_run"
+    assert await clean(kf, server, path) == 0 and not server.state["corrections"]
+
+
+async def test_a_proposal_that_cites_no_words_is_refused_at_close_and_nothing_is_published(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path
+) -> None:
+    change = proposing("reply['answer']['supporting_sentence'] = ''")
+    path = tmp_path / "result.json"
+    code, result = await run_agent(kf, path, command(tmp_path, change))
+    entry = stage(result, "review")
+    assert code == 1 and (result["status"], entry["status"]) == ("failed", "failed")
+    # A citation without quoted words is refused before any read: no plan exists, so
+    # the reviewer has none to cancel.
+    assert failed(result) == {RULE}
+    assert rule_detail(result) == "refused_at_close: 422 VALIDATION_FAILED"
+    assert not server.ops(CANCEL, REVIEWER) and published_nothing(server, result)
+    # The close cited the command's sentence as it gave it, not the fixture's.
+    plans = [call["body"].get("plan") for call in staged(server, "review", CLOSE)]
+    assert [plan[0]["citations"][0]["quote"] for plan in plans if plan] == [""]
     assert stage(result, "publication")["status"] == "not_run"
     assert await clean(kf, server, path) == 0 and not server.state["corrections"]
 

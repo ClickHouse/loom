@@ -361,9 +361,10 @@ default run.
 After each turn the check `<stage>_agent_wrote_nothing` reads the audit log: the team
 namespace as the reviewer and the reporter's namespace as the reporter, from the
 instant of the turn's `run.begin` row, with `actor` naming the turn's role by its
-subject and by `process:<subject>`, the form a memory write's receipt carries. A row of a request the example sent, and the receipt of the reflection the
-turn's `run.complete` wrote, are the example's. Any other row fails the check with
-`agent_wrote:` and its event type.
+subject and by `process:<subject>`, the form a memory write's receipt carries. A row of
+a request the example sent, and the receipt of the reflection the turn's `run.complete`
+wrote, are the example's. Any other row fails the check with `agent_wrote:` and its
+event type.
 
 The example sends `run.complete` after the command ended, so a log that shows that row
 is not behind the turn. A log that does not show it within the wait fails the check

@@ -1336,7 +1336,10 @@ class ScriptedLoom:
 
     def plan_items(self, namespace: str, plan: list[dict[str, Any]]) -> Any:
         """The items of a submitted plan as a correction serves them, each quote checked
-        in the revision it cites; a refusal for a target that is not the row as read."""
+        in the revision it cites; a refusal for a citation that quotes no words, which
+        the body alone decides, and for a target that is not the row as read."""
+        if any(not cited["quote"] for asked in plan for cited in asked["citations"]):
+            return 422, refusal("VALIDATION_FAILED")
         items = []
         for asked in plan:
             target, citations = asked["target"], []
