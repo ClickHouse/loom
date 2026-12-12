@@ -150,6 +150,34 @@ test("withoutBlock undoes withBlock", () => {
   assert.equal(withoutBlock("# Rules\n"), "# Rules\n", "no block: unchanged");
 });
 
+/** A block `loom instructions sync` generated: it stays the file's last. */
+const SYNC = [
+  "<!-- loom-sync: generated from AGENTS.md (sha256:3f2a9c1e7b4d); edit AGENTS.md, then run loom instructions sync -->",
+  "# Repository rules",
+  "",
+  "Use tabs here.",
+  "<!-- loom-sync: end -->",
+].join("\n");
+
+test("withBlock puts a missing block above a block loom instructions sync generated, and withoutBlock undoes it", () => {
+  const crlf = (t) => t.replaceAll("\n", "\r\n");
+  const cases = [
+    [`# Rules\n\n${SYNC}\n`, `# Rules\n\n${BLOCK}\n\n${SYNC}\n`],
+    [`${SYNC}\n`, `${BLOCK}\n\n${SYNC}\n`],
+    [crlf(`# Rules\n\n${SYNC}\n`), crlf(`# Rules\n\n${BLOCK}\n\n${SYNC}\n`)],
+  ];
+  for (const [original, written] of cases) {
+    assert.equal(withBlock(original, BLOCK), written);
+    assert.equal(withBlock(written, BLOCK), written, "a second write changes nothing");
+    assert.equal(withoutBlock(written), original);
+  }
+  // A blank line parts the two blocks and the text above them.
+  assert.equal(withBlock(`# Rules\n${SYNC}\n`, BLOCK), `# Rules\n\n${BLOCK}\n\n${SYNC}\n`);
+  // The header's words inside a line are no generated block.
+  const quoted = `Sync writes \`${SYNC.split("\n")[0]}\`.\n`;
+  assert.equal(withBlock(quoted, BLOCK), `${quoted}\n${BLOCK}\n`);
+});
+
 test("blockState tells the current block from an older one and from none", () => {
   assert.equal(blockState(""), "missing");
   assert.equal(blockState("# Rules\n"), "missing");
@@ -381,6 +409,19 @@ test("applyInstructions creates, leaves, updates and removes; a file it emptied 
   assert.equal(fs.readFileSync(file, "utf8"), `# House rules\n\nUse tabs.\n\n${BLOCK}\n`);
   applyInstructions(root, { ...opts, remove: true });
   assert.equal(fs.readFileSync(file, "utf8"), "# House rules\n\nUse tabs.\n");
+});
+
+test("applyInstructions writes the block above the generated block of a CLAUDE.md", () => {
+  const root = scratch();
+  const file = path.join(root, "CLAUDE.md");
+  const opts = { client: "claude-code" };
+  const original = `# House rules\n\nUse tabs.\n\n${SYNC}\n`;
+  fs.writeFileSync(file, original);
+  assert.deepEqual(applyInstructions(root, opts), { file, action: "written" });
+  assert.equal(fs.readFileSync(file, "utf8"), `# House rules\n\nUse tabs.\n\n${BLOCK}\n\n${SYNC}\n`);
+  assert.equal(applyInstructions(root, opts).action, "unchanged");
+  assert.deepEqual(applyInstructions(root, { ...opts, remove: true }), { file, action: "removed" });
+  assert.equal(fs.readFileSync(file, "utf8"), original);
 });
 
 const RULES = "# Repository rules\n\nUse tabs here.\n";

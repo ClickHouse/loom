@@ -43,6 +43,8 @@ const END = "<!-- loom:end -->";
 const BLOCK_RE = /<!-- loom:start[^>\n]*-->(?:(?!<!-- loom:start)[\s\S])*?<!-- loom:end -->/;
 /** A marker's opening, whole or cut short: outside a block it is unpaired. */
 const MARKER_RE = /<!-- loom:(?:start|end)/;
+/** The first line of a block `loom instructions sync` writes. */
+const SYNC_LINE_RE = /^<!-- loom-sync: generated from /m;
 
 // Nothing has searched the index for the agent: the block says when a search
 // of it is worth a request, and asks for none before the agent's own search.
@@ -72,12 +74,19 @@ export function instructionBlock() {
   return [START, "", "## Loom", "", ...LINES, "", END].join("\n");
 }
 
-/** `text` holding `block`: in place of the block it has, else after its last
+/** `text` holding `block`: in place of the block it has, else above a block
+ *  `loom instructions sync` generated, which stays last, else after its last
  *  line. The block takes the line ending the file uses. */
 export function withBlock(text, block) {
   const eol = text.includes("\r\n") ? "\r\n" : "\n";
   const own = block.replaceAll("\n", eol);
   if (BLOCK_RE.test(text)) return text.replace(BLOCK_RE, () => own);
+  const sync = SYNC_LINE_RE.exec(text);
+  if (sync) {
+    const before = text.slice(0, sync.index);
+    const gap = !before || before.endsWith(eol + eol) ? "" : eol;
+    return `${before}${gap}${own}${eol}${eol}${text.slice(sync.index)}`;
+  }
   const gap = !text || text.endsWith(eol + eol) ? "" : text.endsWith(eol) ? eol : eol + eol;
   return `${text}${gap}${own}${eol}`;
 }
