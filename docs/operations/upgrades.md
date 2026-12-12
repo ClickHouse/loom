@@ -739,6 +739,8 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
      # With analyticsExport.enabled:
      kubectl -n loom patch cronjob loom-analytics-export -p '{"spec":{"suspend":true}}'
      kubectl -n loom delete job -l app.kubernetes.io/instance=loom,app.kubernetes.io/component=analytics-export
+
+     # Then:
      kubectl -n loom get pods -l 'app.kubernetes.io/instance=loom,app.kubernetes.io/component in (web,workers,analytics-export)'
      ```
 
@@ -844,6 +846,8 @@ schema do not hold across it. To roll back:
      # With workers.enabled:
      kubectl -n loom delete statefulset loom-workers --cascade=orphan
      kubectl -n loom delete pod -l app.kubernetes.io/instance=loom,app.kubernetes.io/component=workers
+
+     # Then:
      kubectl -n loom get pods -l 'app.kubernetes.io/instance=loom,app.kubernetes.io/component in (web,workers,analytics-export)'
      ```
 

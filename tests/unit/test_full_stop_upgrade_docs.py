@@ -49,6 +49,12 @@ def named(block: str) -> tuple[set[str], set[str]]:
     return found, components
 
 
+def listing_apart(block: str) -> tuple[str, str]:
+    """The commands before the block's `# Then:` pod listing, and that listing."""
+    steps, rest = block.split("# Then:\n")
+    return steps, rest.splitlines()[0]
+
+
 def pod_components(docs: list[dict[str, Any]]) -> dict[str, str]:
     """Each object whose pods carry the release's labels, by their component."""
     out = {}
@@ -62,9 +68,13 @@ def pod_components(docs: list[dict[str, Any]]) -> dict[str, str]:
 
 
 def test_step_3_stops_what_a_1_4_release_runs() -> None:
-    found, components = named(commands("\n3. Stop every process of the old build", "\n4. "))
+    block = commands("\n3. Stop every process of the old build", "\n4. ")
+    steps, listing = listing_apart(block)
+    found, components = named(steps)
     assert found == set(ON_1_4)
-    assert components == set(ON_1_4.values())
+    assert components == {ON_1_4["CronJob/loom-analytics-export"]}
+    # The command under `# Then:` lists what is left of the web, workers and export pods.
+    assert named(listing)[1] == set(ON_1_4.values())
 
 
 @pytest.mark.skipif(not shutil.which("helm"), reason="needs helm (the CI helm job runs it)")
@@ -86,12 +96,15 @@ def test_the_rollback_stops_and_step_6_resumes_what_the_chart_renders() -> None:
     rendered = objects(render(*sets(*EVERYTHING)))
     pods = pod_components(list(rendered.values()))
     block = commands("\n2. Pause the jobs and keep the new image", "\n3. ")
-    found, components = named(block)
+    steps, listing = listing_apart(block)
+    found, components = named(steps)
     assert found == {"Deployment/loom", "StatefulSet/loom-workers"}
-    # Its last command lists what is left of the web, workers and export pods.
+    assert components == {pods["StatefulSet/loom-workers"]}
+    # The command under `# Then:` lists what is left of the web, workers and export pods.
     stopped = ["Deployment/loom", "StatefulSet/loom-workers", "CronJob/loom-analytics-export"]
-    assert components == {pods[name] for name in stopped}
-    # A scale-down would delete the workers' claims, so rollback step 2 orphans the StatefulSet.
+    assert named(listing)[1] == {pods[name] for name in stopped}
+    # A scale-down would delete the workers' claims, so rollback step 2 orphans the
+    # StatefulSet.
     workers = rendered["StatefulSet/loom-workers"]["spec"]
     assert workers["persistentVolumeClaimRetentionPolicy"]["whenScaled"] == "Delete"
     assert "delete statefulset loom-workers --cascade=orphan" in block
