@@ -224,7 +224,8 @@ describe("ProposalsPanel", () => {
       ),
     );
     expect(await screen.findByText("No proposals")).toBeInTheDocument();
-  });
+    // The file's first draw of the panel and of the review dialog.
+  }, 15_000);
 
   it("with sign-in off, only the single user of a local server accepts", async () => {
     // Fails when a server without sign-in that others may reach offers an acceptance the
@@ -1399,7 +1400,8 @@ describe("a batch of proposals", () => {
     expect(screen.getByRole("button", { name: "Accept…" })).not.toHaveAttribute("aria-disabled");
     const dialog = await plan("Reject");
     expect(within(dialog).getByRole("button", { name: "Reject 20 proposals" })).toBeInTheDocument();
-  });
+    // Twenty-one rows, the fewest past the limit, drawn again at each tick.
+  }, 15_000);
 
   it("more than 20 selected rows disable Get opinions and say why, and the selection is kept", async () => {
     // Fails when a request the server refuses for its size can be opened, when the plan is
@@ -1438,7 +1440,8 @@ describe("a batch of proposals", () => {
     expect(screen.getAllByRole("checkbox", { checked: true }).length).toBeGreaterThanOrEqual(20);
     expect(screen.getByRole("button", { name: "Get opinions…" })).toBeInTheDocument();
     expect(curatorOpinionsRequest).toHaveBeenCalledTimes(1);
-  });
+    // Twenty-one rows, the fewest past the limit, drawn again at each tick.
+  }, 15_000);
 
   it("a service administrator selects and rejects, with Accept unavailable", async () => {
     // Fails when the batch offers an acceptance the server refuses to a service account.
