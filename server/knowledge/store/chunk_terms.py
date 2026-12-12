@@ -11,11 +11,19 @@ import logging
 from collections.abc import Sequence
 from typing import Any
 
-from server.core.ch import class_timeout_s, own_write_reads, statement_timeout
+from server.core import rmt_carry
+from server.core.ch import (
+    class_timeout_s,
+    late_send,
+    own_write_reads,
+    start_guard,
+    statement_timeout,
+)
 from server.core.repo_base import _CHClient, _default_client
-from server.core.vectors.index.state import NEXT_VERSION, STATE_WRITE_SETTINGS
+from server.core.vectors.index.state import STATE_WRITE_SETTINGS, age_ms_sql, write_layered_sql
 from server.knowledge.domain.chunk_terms import (
     CHUNK_ROWS,
+    COMPLETE,
     FILL_SECONDS,
     TERM_ROWS,
     TERMS,
@@ -132,22 +140,32 @@ BATCH_END = (
     "ORDER BY org, namespace, embedding_model, source_uri, chunk_idx LIMIT {n:UInt32})"
 )
 # The chunks of a batch that lack postings: those the view would write, retired versions
-# included, whose chunk row is not stored. The chunk rows of a namespace are one range
-# of the postings' key.
+# included, whose chunk row is not stored. The set they are compared with holds the
+# stored chunk rows of the batch's versions alone. The chunks' key reads those versions
+# as one range, and the postings' key reads the granules their ids lie in, so the set
+# does not grow with the namespace, and the read stops growing once the namespace's
+# chunk rows fill more granules than a batch has versions.
 _LACKING = (
     f"{_OF_MODEL} AND {_AFTER} AND {_UPTO} AND ({VERSION_ID_SQL}, chunk_idx) NOT IN ("
-    f"SELECT version_id, chunk_idx FROM loom.chunk_terms WHERE {_NAMESPACE} AND {CHUNK_ROWS})"
+    f"SELECT version_id, chunk_idx FROM loom.chunk_terms WHERE {_NAMESPACE} AND {CHUNK_ROWS} "
+    f"AND version_id IN (SELECT {VERSION_ID_SQL} FROM loom.chunks "
+    f"WHERE {_OF_MODEL} AND {_AFTER} AND {_UPTO}))"
 )
 MISSING = f"SELECT count() AS n FROM loom.chunks WHERE {VIEW_FILTER_SQL} AND {_LACKING}"
 # The fill: the postings of those chunks, by the view's own select, inside ClickHouse.
+# It refuses to start after `start_by` (ClickHouse's clock, epoch milliseconds), so a
+# statement the client sends again after a network error, or one held behind others,
+# reads no chunk later than the wait of an erasure allows for.
 FILL = (
     "INSERT INTO loom.chunk_terms (org, namespace, term, version_id, chunk_idx, term_count, "
-    f"doc_len, shared, source_uri, doc_version, user_id) {view_select_sql(_LACKING)}"
+    "doc_len, shared, source_uri, doc_version, user_id) "
+    + view_select_sql(f"{start_guard('{start_by:Int64}')} AND {_LACKING}")
 )
-# The fill is stopped at its limit, in ClickHouse and in this process. Its blocks are
-# not deduplicated: a namespace filled again after a reset writes the blocks it wrote
-# before, which a table that deduplicates the blocks of an `INSERT … SELECT` would drop.
-FILL_SETTINGS: dict[str, Any] = {"max_execution_time": FILL_SECONDS, "insert_deduplicate": 0}
+# The fill is stopped at its limit, in ClickHouse and in this process. Each call carries
+# its own deduplication token (CHClient.execute), so a statement sent again after a
+# network error lands once and a namespace filled again after a reset is not dropped
+# as a copy of its first fill.
+FILL_SETTINGS: dict[str, Any] = {"max_execution_time": FILL_SECONDS}
 # The version ids of a namespace's chunk rows that no chunk the view would write holds:
 # the first `n` in id order, or those among the ids bound as `ids`.
 ORPHANS = (
@@ -178,19 +196,12 @@ MATERIALIZE_LENGTH = (
 )
 
 
-def _age_ms(key: str) -> str:
-    """Milliseconds since the time a `terms` row's `detail` holds under `key`."""
-    return (
-        "dateDiff('millisecond', parseDateTime64BestEffortOrNull("
-        f"JSONExtractString(detail, '{key}'), 3, 'UTC'), now64(3, 'UTC'))"
-    )
-
-
 # One row per namespace that holds a chunk of the model the view would write, or a row
 # of either slot: its chunks, the newest row of each slot, and every age by ClickHouse's
-# own clock. The namespaces with no `terms` row come first, then the largest: the side
-# of the join a namespace lacks reads as empty, not NULL, whatever the server's profile
-# says, since NULL would sort those namespaces last.
+# own clock. The namespaces with no `terms` row come first, then those still filling,
+# then the complete ones, the largest first in each: the side of the join a namespace
+# lacks reads as empty, not NULL, whatever the server's profile says, since NULL would
+# sort those namespaces last.
 _STATES = (
     "SELECT org, namespace, chunks, terms, terms_detail, terms_age_ms, reset, "
     + ", ".join(f"{key}_age_ms" for key in TERMS_TIMES)
@@ -200,40 +211,34 @@ _STATES = (
     f"anyIf(value, slot = '{TERMS}') AS terms, anyIf(detail, slot = '{TERMS}') AS terms_detail, "
     f"anyIf(age_ms, slot = '{TERMS}') AS terms_age_ms, "
     f"anyIf(toUnixTimestamp64Milli(written_at), slot = '{TERMS_RESET}') AS reset, "
-    + ", ".join(f"anyIf({_age_ms(key)}, slot = '{TERMS}') AS {key}_age_ms" for key in TERMS_TIMES)
+    + ", ".join(
+        f"anyIf({age_ms_sql(key)}, slot = '{TERMS}') AS {key}_age_ms" for key in TERMS_TIMES
+    )
     + " FROM (SELECT org, namespace, slot, value, detail, written_at, "
     "dateDiff('millisecond', written_at, now64(3)) AS age_ms "
     f"FROM loom.chunk_vector_state FINAL WHERE slot IN ('{TERMS}', '{TERMS_RESET}')<of>) "
     "GROUP BY org, namespace) AS state USING (org, namespace) "
-    "ORDER BY terms != '', chunks DESC, org, namespace SETTINGS join_use_nulls = 0"
+    f"ORDER BY terms != '', terms = '{COMPLETE}', chunks DESC, org, namespace "
+    "SETTINGS join_use_nulls = 0"
 )
 STATES = _STATES.replace("<of>", "")
 STATE = _STATES.replace("<of>", f" AND {_NAMESPACE}")
-# The namespace's `terms` row, newer than the one it holds. Its `detail` is three
-# layers, the later over the earlier: the times named in `keep` as the row it replaces
-# holds them, the writer's `detail`, and ClickHouse's own clock under each key of
-# `stamp`. So the start of a fill statement is the time of the replica that runs the
-# insert: the statement reads the held row itself, with sequential consistency.
-WRITE_TERMS = (
-    "INSERT INTO loom.chunk_vector_state (org, namespace, slot, value, detail, actor, written_at) "
-    f"SELECT {{org:String}}, {{ns:String}}, '{TERMS}', {{value:String}}, "
-    "JSONMergePatch(toJSONString(mapFilter((k, v) -> v != '', mapFromArrays("
-    "{keep:Array(String)}, arrayMap(k -> JSONExtractString(held, k), "
-    "{keep:Array(String)})))), "
-    "{detail:String}, toJSONString(mapFromArrays({stamp:Array(String)}, "
-    "arrayMap(k -> toString(now64(3, 'UTC')), {stamp:Array(String)})))), "
-    f"{{actor:String}}, {NEXT_VERSION} "
-    "FROM (SELECT max(written_at) AS newest, argMax(detail, written_at) AS held "
-    "FROM loom.chunk_vector_state FINAL "
-    f"WHERE {_NAMESPACE} AND slot = '{TERMS}')"
-)
+# The namespace's `terms` row, newer than the one it holds, in the layers every state
+# row with times is written in: the start of a fill statement is the clock of the
+# replica that runs the insert.
+WRITE_TERMS = write_layered_sql("loom.chunk_vector_state", TERMS)
 
 
 async def states(*, model: str, ch: _CHClient | None = None) -> list[TermsState]:
     """Every namespace of the deployment that holds a chunk of `model` the view would
-    write or a row of either slot, those with no `terms` row first, then the largest."""
-    with own_write_reads():
-        rows = await (ch or _default_client()).query_all(STATES, params={"model": model})
+    write or a row of either slot: those with no `terms` row first, then those still
+    filling, then the complete ones, the largest first in each. It reads the filter's
+    columns of every chunk row, so it takes the limit of the sweep's reads and not the
+    read deadline."""
+    with own_write_reads(), statement_timeout(FILL_SECONDS):
+        rows = await (ch or _default_client()).query_all(
+            STATES, params={"model": model}, settings=READ_SETTINGS
+        )
     return [terms_state(row) for row in rows]
 
 
@@ -327,6 +332,12 @@ async def missing(
     return int(rows[0]["n"]) if rows else 0
 
 
+async def clock_ms(*, ch: _CHClient | None = None) -> int:
+    """ClickHouse's clock in epoch milliseconds, as it was no later than this answer."""
+    server_s, _measured = await rmt_carry.measure_send_clock(ch or _default_client())
+    return round(server_s * 1000)
+
+
 async def fill(
     org: str,
     namespace: str,
@@ -334,14 +345,22 @@ async def fill(
     model: str,
     after: Cursor,
     upto: Cursor,
+    start_by_ms: int,
     ch: _CHClient | None = None,
 ) -> None:
     """Write the postings of those chunks, inside ClickHouse: no text passes through
-    the process. Run again, it writes nothing."""
-    with statement_timeout(FILL_SECONDS):
-        await (ch or _default_client()).execute(
-            FILL, params=_range(org, namespace, model, after, upto), settings=FILL_SETTINGS
-        )
+    the process. Run again, it writes nothing. A statement that reaches ClickHouse after
+    `start_by_ms` on its clock writes nothing and raises `LateSendError`: every attempt
+    the client makes carries the same deadline."""
+    params = _range(org, namespace, model, after, upto) | {"start_by": int(start_by_ms)}
+    try:
+        with statement_timeout(FILL_SECONDS):
+            await (ch or _default_client()).execute(FILL, params=params, settings=FILL_SETTINGS)
+    except Exception as e:
+        late = late_send(e, "a postings fill")
+        if late is not None:
+            raise late from None  # the next pass records a new start and fills the batch
+        raise
 
 
 async def orphans(

@@ -101,10 +101,11 @@ async def test_the_erase_step_waits_out_a_recent_fill(saga: Any) -> None:
 
 def test_the_fence_outlasts_a_fill_and_fits_the_recovery_pass() -> None:
     """The step's one sleep is the fence at most. Fails when the fence is shorter than
-    a fill statement's limit (a statement stopped at its limit could still write after
-    the delete), or longer than the recovery worker's pass or its stale threshold (a
-    resumed saga would be cut, or run a second time beside itself)."""
-    assert terms.FENCE_SECONDS > terms.FILL_SECONDS
+    a fill statement's limit and the latest start the statement accepts (a statement
+    stopped at its limit could still write after the delete), or longer than the
+    recovery worker's pass or its stale threshold (a resumed saga would be cut, or run a
+    second time beside itself)."""
+    assert terms.FENCE_SECONDS > terms.FILL_SECONDS + terms.START_SLACK_SECONDS
     assert terms.FENCE_SECONDS < registry.pass_deadline_seconds("erasure_recovery")
     assert terms.FENCE_SECONDS < RecoveryConfig().stale_threshold_seconds
 

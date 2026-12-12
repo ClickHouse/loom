@@ -10,22 +10,36 @@ starts over or skips a batch after a stop, a `complete` written while a fill sta
 may still run or after a check that filled something, an orphan deleted on one read,
 chunk rows deleted before their term rows, a retired version's postings removed, a
 reset that deletes before a search has read `filling`, a second writer of the `terms`
-slot, and a length materialized on every pass.
+slot, a length materialized on every pass, a fill statement that starts after the wait
+of an erasure allows for, a `terms` row written for a namespace an erasure emptied, a
+count that reads every chunk row of its namespace, a complete namespace checked before
+a filling one is filled, and a pass that left postings to write waiting a whole
+interval.
 """
 
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from server.core.ch import DEADLINE_MESSAGE, LateSendError, statement_timeout_var
+from server.core.vectors.index import domain as vi
+from server.core.vectors.index import state as index_state
+from server.erasure.app import saga_steps
 from server.knowledge.domain import chunk_terms as terms
 from server.knowledge.domain.chunk_terms import version_id_sql
+from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import chunk_terms as store
 from server.knowledge.workers import chunk_terms as worker
+from server.settings import settings
+from server.workers import pass_context, registry, supervisor
 from tests.unit import clickhouse_local
+from tests.unit.ch_fake import server_error
 from tests.unit.clickhouse_local import ROOT, KeptCH, ddl, migration
 from tests.unit.test_chunk_terms_view import _STORED, _chunk, _chunks_table, _setup, _statements
 from tests.unit.test_chunk_terms_writes import _INSERT_CHUNKS
@@ -40,6 +54,16 @@ _RESET_ROW = (
     "INSERT INTO loom.chunk_vector_state (org, namespace, slot, written_at) "
     "SELECT 'o', 'n', 'terms_reset', now64(3)"
 )
+# What the worker's fills are given here in place of `START_SLACK_SECONDS`.
+SLACK_SECONDS = 600
+
+
+@pytest.fixture(autouse=True)
+def _a_process_a_statement(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """clickhouse-local starts a process for each statement, which a busy machine can
+    take longer over than the fill's slack; the worker's fills here may start later."""
+    monkeypatch.setattr(worker, "START_SLACK_SECONDS", SLACK_SECONDS)
+    yield
 
 
 class _Kept(KeptCH):
@@ -521,22 +545,31 @@ def _sources() -> dict[str, str]:
 
 
 def test_the_worker_writes_only_the_terms_slot() -> None:
-    """One statement outside core's state module writes loom.chunk_vector_state, it
-    writes the `terms` slot, its version is ClickHouse's clock, and the worker alone
+    """The `terms` row is the statement core's state module renders for a row with
+    times, of the `terms` slot, its version is ClickHouse's clock, and the worker alone
     calls it; no statement of the server writes `terms_reset`. Fails on a second writer
     of the slot, on a worker that writes another slot of the table (it would overwrite
-    a method or a build row), and on a row written with the process's clock."""
+    a method or a build row), on a row written with the process's clock, on a copy of
+    the statement outside core's module, and on a fill start recorded under another key
+    than the one an erasure's wait reads."""
     sources = _sources()
     insert = re.compile(r"INSERT\s+INTO\s+loom\.chunk_vector_state\b")
-    assert {p for p, text in sources.items() if insert.search(text)} == {
-        "server/knowledge/store/chunk_terms.py"
+    assert {p for p, text in sources.items() if insert.search(text)} == set()
+    rendered = index_state.write_layered_sql("loom.chunk_vector_state", terms.TERMS)
+    assert store.WRITE_TERMS == rendered
+    assert rendered == index_state.sql(DOCUMENT_INDEX).write_build.replace(
+        f"'{vi.BUILD}'", f"'{terms.TERMS}'"
+    )
+    layered = re.compile(r"(?<![\w.])(?:\w+\.)*write_layered_sql\(")
+    assert {p for p, text in sources.items() if layered.search(text)} == {
+        "server/core/vectors/index/state.py",
+        "server/knowledge/store/chunk_terms.py",
     }
-    assert len(insert.findall(sources["server/knowledge/store/chunk_terms.py"])) == 1
+    assert terms.FILL_STARTED_AT is vi.FILL_STARTED_AT
+    assert f"'{vi.FILL_STARTED_AT}'" in store.STATES
     written = store.WRITE_TERMS.split(" FROM ")[0]
     assert store.WRITE_TERMS.startswith("INSERT INTO loom.chunk_vector_state ")
     assert f", '{terms.TERMS}', " in written and "now64(3)" in store.WRITE_TERMS
-    from server.core.vectors.index import domain as vi
-
     assert not any(f"'{slot}'" in written for slot in (*vi.SLOTS, terms.TERMS_RESET))
     assert not {terms.TERMS, terms.TERMS_RESET} & set(vi.SLOTS)
     call = re.compile(r"(?<![\w.])(?:\w+\.)*write_terms\(")
@@ -601,16 +634,27 @@ async def test_the_order_of_a_pass_holds_on_a_profile_that_joins_with_nulls(
 ) -> None:
     """A server profile with `join_use_nulls = 1` reads the state of a namespace that
     holds no row as NULL, and NULL sorts last. The read names the setting, so the
-    namespaces that wait for their first fill still come first. Fails when the read
-    leaves the setting to the profile: hourly checks of complete namespaces would use
-    a pass's budget before a namespace with no posting is filled."""
-    chunks = (*DOCS, *(_chunk(f"d{i}", "many chunks", namespace="large") for i in range(4)))
+    namespaces that wait for their first fill still come first, and a namespace that
+    is filling comes before a larger one that is complete. Fails when the read leaves
+    the setting to the profile, or orders the namespaces that hold a row by size alone:
+    checks of complete namespaces would use a pass's budget before a namespace that
+    lacks postings is filled."""
+    chunks = (
+        *DOCS,
+        *(_chunk(f"d{i}", "many chunks", namespace="large") for i in range(4)),
+        *(_chunk(f"m{i}", "half filled", namespace="mid") for i in range(2)),
+    )
     ch = _db(tmp_path, after=chunks)
     assert await _step(ch) == "complete"  # o/n holds a row; `large` does not
+    await ch.execute(
+        "INSERT INTO loom.chunk_vector_state (org, namespace, slot, value, written_at) "
+        "SELECT 'o', 'mid', 'terms', 'filling', now64(3)"
+    )
     ch.profile = {"join_use_nulls": 1}
     states = await store.states(model=MODEL, ch=ch)  # type: ignore[arg-type]
     assert [(s.namespace, s.chunks, s.value) for s in states] == [
         ("large", 4, ""),
+        ("mid", 2, terms.FILLING),
         ("n", 3, terms.COMPLETE),
     ]
     held = await store.state("o", "large", model=MODEL, ch=ch)  # type: ignore[arg-type]
@@ -688,3 +732,263 @@ def test_the_step_a_state_asks_for() -> None:
     )
     assert (garbled.detail, garbled.cursor(), garbled.suspects()) == ({}, None, [])
     assert step(garbled) == terms.STEP_SWEEP
+
+
+# --- The fill's start, the pass's bounds and a namespace an erasure emptied ---
+
+
+def _epoch_ms(text: str) -> int:
+    """A time a `terms` row holds, ClickHouse's UTC text, in epoch milliseconds."""
+    return round(datetime.fromisoformat(text).replace(tzinfo=UTC).timestamp() * 1000)
+
+
+@needs_clickhouse
+async def test_a_fill_statement_that_starts_after_its_deadline_writes_nothing(
+    tmp_path: Path,
+) -> None:
+    """The fill refuses to start after the time it is given, on ClickHouse's clock, and
+    the worker gives it the clock it read before the row that records the fill's start,
+    plus the slack: an erasure waits the fence from that row's time. Fails when a fill
+    the client sends again after a network error, or one held behind other statements,
+    still writes (its rows could land after the erasure's delete), or when the deadline
+    is counted from a clock read after the row was written."""
+    ch = _db(tmp_path, before=DOCS)
+    fill = {"model": MODEL, "after": store.START, "upto": ("notes", 0)}
+    now = await store.clock_ms(ch=ch)  # type: ignore[arg-type]
+    with pytest.raises(AssertionError, match=DEADLINE_MESSAGE):
+        await store.fill("o", "n", **fill, start_by_ms=now - 1, ch=ch)  # type: ignore[arg-type]
+    assert await _postings(ch) == []
+    assert store.FILL.count(DEADLINE_MESSAGE) == 1 and "{start_by:Int64}" in store.FILL
+    assert DEADLINE_MESSAGE not in store.MISSING
+
+    ch.sent.clear()
+    assert await _step(ch) == "filled"
+    assert _same(await _postings(ch), _view_writes(*DOCS))
+    order = [
+        "clock" if "now64(3)) AS ms" in sql else "row" if "chunk_vector_state" in sql else "fill"
+        for sql, _ in ch.sent
+        if "now64(3)) AS ms" in sql or sql.startswith("INSERT INTO loom.chunk_")
+    ]
+    assert order == ["clock", "row", "fill", "row"]
+    [(_, sent)] = ch.of("INSERT INTO loom.chunk_terms")
+    started = _epoch_ms((await _state(ch)).detail[terms.FILL_STARTED_AT])
+    assert now < sent["start_by"] - SLACK_SECONDS * 1000 <= started
+    # the slack and the statement's limit end inside the erasure's wait
+    assert 0 < terms.START_SLACK_SECONDS < terms.FENCE_SECONDS - terms.FILL_SECONDS
+
+
+async def test_a_fill_refused_for_its_late_start_is_a_late_send() -> None:
+    """Fails when the refusal reaches the pass as a statement error it cannot tell from
+    a broken statement, or when another server error is reported as a late start."""
+
+    class _Refusing:
+        def __init__(self, error: Exception) -> None:
+            self.error, self.params, self.settings = error, {}, {}
+
+        async def execute(self, sql: str, params: Any = None, *, settings: Any = None) -> None:
+            assert sql == store.FILL
+            self.params, self.settings = params, settings
+            raise self.error
+
+    fill = {"model": MODEL, "after": store.START, "upto": ("notes", 0), "start_by_ms": 17}
+    late = _Refusing(server_error(f"{DEADLINE_MESSAGE}: while executing 'FUNCTION throwIf'"))
+    with pytest.raises(LateSendError, match="a postings fill reached the server too late"):
+        await store.fill("o", "n", **fill, ch=late)  # type: ignore[arg-type]
+    assert late.params["start_by"] == 17
+    # the client gives the insert its own deduplication token: the fill names no switch
+    assert late.settings == {"max_execution_time": terms.FILL_SECONDS}
+    broken = _Refusing(server_error("Memory limit exceeded", 241))
+    with pytest.raises(type(broken.error)) as raised:
+        await store.fill("o", "n", **fill, ch=broken)  # type: ignore[arg-type]
+    assert not isinstance(raised.value, LateSendError)
+
+
+@pytest.mark.parametrize(
+    ("outcome", "wait"),
+    [
+        ({"behind": 1}, 10.0),
+        ({"complete": 2, "waiting": 3}, 10.0),
+        ({"filled": 1, "complete": 2}, 60.0),
+        ({"idle": 3, "held": 1}, 60.0),
+        ({}, 60.0),
+    ],
+    ids=["stopped mid-walk", "namespaces not reached", "walked to the end", "idle", "none"],
+)
+async def test_a_pass_that_left_postings_to_write_is_followed_by_the_next_one_soon(
+    monkeypatch: pytest.MonkeyPatch, outcome: dict[str, int], wait: float
+) -> None:
+    """Fails when a pass that stopped at its budget waits the whole interval, so a fill
+    gets 50 s of work in two minutes, or when a pass that reached every namespace asks
+    for the next one early."""
+
+    async def run_once() -> dict[str, int]:
+        return dict(outcome)
+
+    monkeypatch.setattr(worker, "run_once", run_once)
+    ctx = pass_context.begin(worker.WORKER)
+    try:
+        assert await worker.run_pass() == outcome
+    finally:
+        pass_context.clear()
+    spec = registry.worker_spec(worker.WORKER)
+    assert settings.knowledge_chunk_terms_behind_interval_seconds == 10
+    assert (spec.interval_seconds, spec.behind_interval_seconds) == (60, 10)
+    assert supervisor.next_interval_seconds(spec, ctx) == wait
+
+
+async def test_the_read_of_every_namespace_takes_the_sweep_s_limit() -> None:
+    """The read of every namespace's chunks and state reads the view's filter columns
+    of every chunk row. Fails when it runs under the read deadline (a large deployment
+    would fail every pass before it reached a namespace), or when the pass deadline is
+    shorter than that read, the budget and the last batch's count and fill."""
+
+    class _Reading:
+        seen: tuple[Any, float] = ({}, 0.0)
+
+        async def query_all(self, sql: str, params: Any = None, *, settings: Any = None) -> Any:
+            assert sql == store.STATES
+            self.seen = (settings, statement_timeout_var.get())
+            return []
+
+    ch = _Reading()
+    assert await store.states(model=MODEL, ch=ch) == []  # type: ignore[arg-type]
+    assert ch.seen == ({"max_execution_time": terms.FILL_SECONDS}, float(terms.FILL_SECONDS))
+    deadline = registry.pass_deadline_seconds(worker.WORKER)
+    assert deadline == worker.MAX_PASS_SECONDS
+    assert deadline > 3 * terms.FILL_SECONDS + worker.PASS_BUDGET_SECONDS
+
+
+@needs_clickhouse
+async def test_a_count_reads_the_chunk_rows_of_its_batch_s_versions(tmp_path: Path) -> None:
+    """A batch's count compares its chunks with the stored chunk rows of the versions
+    the batch holds, not with every chunk row of the namespace. Fails when the set is
+    not bound to the batch: a sweep would read the whole namespace's chunk rows once a
+    batch, and its cost would grow with the square of the namespace."""
+    ch = _db(tmp_path, after=DOCS)
+    # The chunk rows of 20,000 other versions of the namespace, in one part.
+    await ch.execute(
+        "INSERT INTO loom.chunk_terms (org, namespace, term, version_id, chunk_idx, "
+        "source_uri, doc_version) SELECT 'o', 'n', '', sipHash64('n', toString(number), "
+        "toUInt64(7)), 0, toString(number), 7 FROM numbers(20000)"
+    )
+    await ch.execute("OPTIMIZE TABLE loom.chunk_terms FINAL")
+    batch = store._range("o", "n", MODEL, store.START, ("notes", 0))
+    assert (
+        await store.missing(  # type: ignore[arg-type]
+            "o", "n", model=MODEL, after=store.START, upto=("notes", 0), ch=ch
+        )
+        == 0
+    )
+    assert ch.rows_read(store.MISSING, batch) < 10_000
+    # a chunk whose chunk row is gone is still counted
+    await ch.execute(
+        "DELETE FROM loom.chunk_terms WHERE chunk_idx = 1 SETTINGS lightweight_deletes_sync = 0"
+    )
+    assert (
+        await store.missing(  # type: ignore[arg-type]
+            "o", "n", model=MODEL, after=store.START, upto=("notes", 0), ch=ch
+        )
+        == 1
+    )
+
+
+class _Emptied:
+    """The store as it answers for a namespace an erasure emptied after the pass read
+    it: no chunk, no orphan, no row of either slot, and every `terms` row it is asked
+    to write."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.written: list[tuple[str, str]] = []
+        self.read = 0
+        for name in ("batch_end", "orphans", "state", "write_terms", "unfinished_mutations"):
+            monkeypatch.setattr(store, name, getattr(self, name))
+
+        async def delete(org: str, namespace: str, *, ch: Any = None) -> bool:
+            return True
+
+        monkeypatch.setattr(saga_steps, "delete_chunk_terms_of_fill", delete)
+
+    async def batch_end(self, org: str, namespace: str, **kw: Any) -> tuple[terms.Cursor, int]:
+        return kw["after"], 0
+
+    async def orphans(self, org: str, namespace: str, **kw: Any) -> list[int]:
+        return []
+
+    async def unfinished_mutations(self, **kw: Any) -> int:
+        return 0
+
+    async def state(self, org: str, namespace: str, **kw: Any) -> terms.TermsState:
+        self.read += 1
+        return terms.terms_state({"org": org, "namespace": namespace})
+
+    async def write_terms(self, org: str, namespace: str, value: str, **kw: Any) -> None:
+        self.written.append((namespace, value))
+
+
+def _read_before_the_erasure(
+    value: str = "", detail: dict[str, Any] | None = None, **row: Any
+) -> terms.TermsState:
+    """Namespace o/n as a pass read it while it held three chunks."""
+    made = terms.terms_state({"org": "o", "namespace": "n", "chunks": 3, "terms": value, **row})
+    return made._replace(detail=detail or {})
+
+
+@pytest.mark.parametrize(
+    ("state", "spent"),
+    [
+        (_read_before_the_erasure(), False),
+        (_read_before_the_erasure(), True),
+        (_read_before_the_erasure(terms.COMPLETE, {"reset": 0}), False),
+        (
+            _read_before_the_erasure(
+                terms.COMPLETE,
+                {"reset": 0, "suspects": ["7"]},
+                checked_at_age_ms=1_000,
+                suspects_at_age_ms=terms.ORPHAN_CONFIRM_SECONDS * 1000,
+            ),
+            False,
+        ),
+        (_read_before_the_erasure(terms.COMPLETE, {"reset": 0}, reset=5), False),
+        (
+            _read_before_the_erasure(
+                terms.FILLING,
+                {"reset": 5, "phase": terms.PHASE_RESET},
+                reset=5,
+                terms_age_ms=terms.RESET_HOLD_SECONDS * 1000,
+            ),
+            False,
+        ),
+    ],
+    ids=["first sweep", "sweep at the budget", "check", "orphans", "reset", "reset's delete"],
+)
+async def test_a_namespace_an_erasure_emptied_gets_no_terms_row(
+    monkeypatch: pytest.MonkeyPatch, state: terms.TermsState, spent: bool
+) -> None:
+    """A namespace erasure deletes the namespace's chunks, postings and state rows. A
+    pass that read the namespace before it reads it again before each row it writes,
+    and writes none for a namespace that holds no chunk and no row. Fails when the row
+    is written from what the pass read first: it would stay after the erasure, name a
+    namespace that holds nothing, and be checked every hour."""
+    emptied = _Emptied(monkeypatch)
+    run = _run()
+    if spent:
+        run.started -= worker.PASS_BUDGET_SECONDS + 1
+    assert await worker.advance(state, run) == "idle"
+    assert emptied.written == [] and emptied.read == 1
+
+
+async def test_a_namespace_that_still_holds_a_row_keeps_its_terms_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A namespace whose chunks are gone and whose `terms` row is stored is still
+    written: its postings are checked, and removed, by the passes that follow. Fails
+    when the read before a write takes a namespace without chunks for an erased one."""
+    emptied = _Emptied(monkeypatch)
+
+    async def state(org: str, namespace: str, **kw: Any) -> terms.TermsState:
+        return terms.terms_state({"org": org, "namespace": namespace, "terms": terms.COMPLETE})
+
+    monkeypatch.setattr(store, "state", state)
+    held = _read_before_the_erasure(terms.COMPLETE, {"reset": 0})
+    assert await worker.advance(held, _run()) == "complete"
+    assert emptied.written == [("n", terms.COMPLETE)]

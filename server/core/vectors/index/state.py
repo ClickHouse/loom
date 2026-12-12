@@ -98,11 +98,34 @@ _DROP_PENDING = f"slot = '{RESET}' AND {_PENDING_DETAIL}"
 NEXT_VERSION = "greatest(now64(3), newest + toIntervalMillisecond(1))"
 
 
-def _age_ms(key: str) -> str:
-    """Milliseconds since the time a `build` row's `detail` holds under `key`."""
+def age_ms_sql(key: str) -> str:
+    """Milliseconds since the time a row's `detail` holds under `key`, on ClickHouse's
+    clock."""
     return (
         "dateDiff('millisecond', parseDateTime64BestEffortOrNull("
         f"JSONExtractString(detail, '{key}'), 3, 'UTC'), now64(3, 'UTC'))"
+    )
+
+
+def write_layered_sql(t: str, slot: str) -> str:
+    """The namespace's `slot` row in the state table `t`, newer than the one it holds.
+    Its `detail` is three layers, the later over the earlier: the times named in `keep`
+    as the row it replaces holds them, the writer's `detail`, and ClickHouse's own clock
+    under each key of `stamp`. So the start of a fill statement is the time of the
+    replica that runs the insert, and no writer loses a time another writer stamped: the
+    statement reads the held row itself, with sequential consistency."""
+    return (
+        f"INSERT INTO {t} {_STATE_COLUMNS} "
+        f"SELECT {{org:String}}, {{ns:String}}, '{slot}', {{value:String}}, "
+        "JSONMergePatch(toJSONString(mapFilter((k, v) -> v != '', mapFromArrays("
+        "{keep:Array(String)}, arrayMap(k -> JSONExtractString(held, k), "
+        "{keep:Array(String)})))), "
+        "{detail:String}, toJSONString(mapFromArrays({stamp:Array(String)}, "
+        "arrayMap(k -> toString(now64(3, 'UTC')), {stamp:Array(String)})))), "
+        f"{{actor:String}}, {NEXT_VERSION} "
+        "FROM (SELECT max(written_at) AS newest, argMax(detail, written_at) AS held "
+        f"FROM {t} FINAL "
+        f"WHERE org = {{org:String}} AND namespace = {{ns:String}} AND slot = '{slot}')"
     )
 
 
@@ -154,12 +177,7 @@ class StateSql(NamedTuple):
     build_states: str
     build_state: str
     org_build_states: str
-    # A `build` row. Its `detail` is three layers, the later over the earlier: the
-    # times named in `keep` as the row it replaces holds them, the writer's `detail`,
-    # and ClickHouse's own clock under each key of `stamp`. So the start of a fill
-    # statement is the time of the replica that runs the insert, and no writer loses a
-    # time another writer stamped: the statement reads the held row itself, with
-    # sequential consistency.
+    # A `build` row, in the layers of `write_layered_sql`.
     write_build: str
     # The graph bytes the builds recorded for every other namespace of the deployment
     # whose method is `hnsw` and whose index is ready, or has been and is catching up:
@@ -193,7 +211,7 @@ def sql(spec: IndexSpec) -> StateSql:
         f"if(countIf(slot = '{PURGE}') > 0, anyIf(age_ms, slot = '{PURGE}'), NULL) "
         "AS purge_age_ms, "
         + ", ".join(
-            f"anyIf({_age_ms(key)}, slot = '{BUILD}') AS {key}_age_ms" for key in BUILD_TIMES
+            f"anyIf({age_ms_sql(key)}, slot = '{BUILD}') AS {key}_age_ms" for key in BUILD_TIMES
         )
         + " FROM (SELECT org, namespace, slot, value, detail, written_at, "
         "dateDiff('millisecond', written_at, now64(3)) AS age_ms "
@@ -248,19 +266,7 @@ def sql(spec: IndexSpec) -> StateSql:
             "<where>", " WHERE org = {org:String} AND namespace = {ns:String}"
         ),
         org_build_states=build_state.replace("<where>", " WHERE org = {org:String}"),
-        write_build=(
-            f"INSERT INTO {t} {_STATE_COLUMNS} "
-            f"SELECT {{org:String}}, {{ns:String}}, '{BUILD}', {{value:String}}, "
-            "JSONMergePatch(toJSONString(mapFilter((k, v) -> v != '', mapFromArrays("
-            "{keep:Array(String)}, arrayMap(k -> JSONExtractString(held, k), "
-            "{keep:Array(String)})))), "
-            "{detail:String}, toJSONString(mapFromArrays({stamp:Array(String)}, "
-            "arrayMap(k -> toString(now64(3, 'UTC')), {stamp:Array(String)})))), "
-            f"{{actor:String}}, {NEXT_VERSION} "
-            "FROM (SELECT max(written_at) AS newest, argMax(detail, written_at) AS held "
-            f"FROM {t} FINAL "
-            f"WHERE org = {{org:String}} AND namespace = {{ns:String}} AND slot = '{BUILD}')"
-        ),
+        write_build=write_layered_sql(t, BUILD),
         other_graph_bytes=(
             "SELECT sum(JSONExtractUInt(detail, 'graph_bytes')) AS bytes "
             f"FROM {t} FINAL "

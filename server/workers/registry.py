@@ -695,12 +695,17 @@ _WORKERS: tuple[_Worker, ...] = (
         max_pass_attr="MAX_PASS_SECONDS",
     ),
     # Completes each namespace's postings, checks them hourly and removes the postings
-    # of chunks that are gone; one read when no namespace holds a document chunk.
+    # of chunks that are gone; one read when no namespace holds a document chunk. A pass
+    # that stopped at its budget with postings left to write is followed by the next one
+    # after the behind interval.
     _Worker(
         "knowledge_chunk_terms",
         "server.knowledge.workers.chunk_terms",
         None,
         60,
+        behind_interval="knowledge_chunk_terms_behind_interval_seconds",
+        # the read of every namespace, the budget, and the last batch's count and fill
+        max_pass_attr="MAX_PASS_SECONDS",
     ),
     # Selects the namespaces whose memory vectors get an HNSW index, then builds,
     # verifies and drops each one's index; one read of the state table when there is

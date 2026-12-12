@@ -31,6 +31,7 @@ from collections.abc import Mapping
 from typing import Any, Final, NamedTuple
 
 from server.core.bm25 import MIN_TERM_LEN
+from server.core.vectors.index.domain import FILL_STARTED_AT
 
 # A term is a word of `MIN_TERM_LEN` to this many bytes: the floor is the one the
 # document-frequency views and the query side share. A shorter or longer word is no
@@ -139,9 +140,9 @@ COMPLETE: Final = "complete"
 PHASE_RESET: Final = "reset"
 PHASE_SWEEP: Final = "sweep"
 # The keys of a `terms` row's `detail` that hold a time, each ClickHouse's clock when the
-# row that set it was written: the start of the last fill statement, the end of the last
-# clean check, and the read that found the version ids kept under `suspects`.
-FILL_STARTED_AT: Final = "fill_started_at"
+# row that set it was written: the start of the last fill statement, under the key an
+# erasure's wait reads (`FILL_STARTED_AT`), the end of the last clean check, and the read
+# that found the version ids kept under `suspects`.
 CHECKED_AT: Final = "checked_at"
 SUSPECTS_AT: Final = "suspects_at"
 TERMS_TIMES: Final = (FILL_STARTED_AT, CHECKED_AT, SUSPECTS_AT)
@@ -161,6 +162,10 @@ FILL_SECONDS: Final = 120
 # the statement, and the time ClickHouse takes to stop it.
 # not a setting: it must outlast FILL_SECONDS.
 FENCE_SECONDS: Final = 130
+# How long after ClickHouse's clock was read, before the row that records a fill's
+# start, the fill statement may still start; the statement refuses a later start.
+# not a setting: the fence outlasts the statement's limit by twice this.
+START_SLACK_SECONDS: Final = (FENCE_SECONDS - FILL_SECONDS) / 2
 # How long after a fill statement started a namespace is first called complete.
 # not a setting: no fill statement of the namespace is running by then.
 COMPLETE_HOLD_SECONDS: Final = 120

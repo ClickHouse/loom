@@ -6,15 +6,17 @@ postings of a chunk stored before it, say that a namespace's postings are comple
 remove the postings of chunks a path deleted without naming the table (the
 retired-version purge, a retention that drops chunks, a build that predates the table).
 One pass takes every namespace that holds a chunk of the serving model the view would
-write, those with no `terms` row first and then the largest, and does for each what
-its row asks (`TermsState.step`):
+write, those with no `terms` row first, then those still filling, then the complete
+ones, the largest first in each, and does for each what its row asks
+(`TermsState.step`):
 
 **Sweep.** One walk of the namespace's chunks along `(source_uri, chunk_idx)`, in
 batches of `FILL_BATCH_ROWS` chunk rows. A batch is counted first: the chunks the view
 would write, retired versions included, that hold no chunk row. Only a batch that lacks
 some is filled, by one `INSERT … SELECT` of the view's own select under a time limit of
 `FILL_SECONDS`. Before that statement the `terms` row is written with the cursor and
-ClickHouse's clock as the fill's start. A sweep that filled nothing is a clean check:
+ClickHouse's clock as the fill's start, and the statement refuses to start more than
+`START_SLACK_SECONDS` after it. A sweep that filled nothing is a clean check:
 the row says `complete`, no sooner than `COMPLETE_HOLD_SECONDS` after the last fill
 started. A sweep that filled something leaves `filling`, and the next pass sweeps
 again. A namespace written after the view is therefore complete after one sweep that
@@ -43,7 +45,12 @@ column, once and without waiting.
 The cursor and the state are rows, so a stopped process resumes. Two processes that
 sweep at once write the same postings twice; the table is a `ReplacingMergeTree`, and
 a duplicate is one row after a merge. A pass starts no batch after
-`PASS_BUDGET_SECONDS`.
+`PASS_BUDGET_SECONDS`, and one that stopped there with postings left to write is
+followed by the next after the behind interval.
+
+A namespace erasure deletes the namespace's chunks, postings and state rows. A pass
+that read the namespace before it writes no row for it: each write that follows the
+pass's own read of the namespaces reads the namespace again first.
 """
 
 from __future__ import annotations
@@ -61,21 +68,21 @@ from server.core.ch import get_client, set_query_tag
 from server.core.error_summary import error_summary
 from server.core.logging_config import log_value
 from server.core.repo_base import _CHClient
+from server.core.vectors.index.domain import FILL_STARTED_AT
 from server.embedding import get_embedder
 from server.erasure.app import saga_steps
 from server.knowledge.domain.chunk_terms import (
     CHECKED_AT,
     COMPLETE,
-    FENCE_SECONDS,
     FILL_BATCH_ROWS,
     FILL_SECONDS,
-    FILL_STARTED_AT,
     FILLING,
     MAX_ORPHAN_DELETES,
     MIGRATION,
     ORPHAN_CONFIRM_SECONDS,
     PHASE_RESET,
     PHASE_SWEEP,
+    START_SLACK_SECONDS,
     STEP_DELETE,
     STEP_HOLD,
     STEP_ORPHANS,
@@ -97,12 +104,13 @@ ACTOR = "process:knowledge-chunk-terms"
 # The work a pass starts: a batch begun inside it ends at its statements' limits, so a
 # pass whose last fill runs to its limit still ends inside the pass deadline. A pass
 # cancelled there resumes from the cursor it wrote before the batch.
-PASS_BUDGET_SECONDS = 50.0  # not a setting: it is the pass interval less the state's writes
+PASS_BUDGET_SECONDS = 50.0  # not a setting: no batch starts later in a pass
+# The pass deadline: the read of every namespace at its limit, the budget, and the
+# count and the fill of the last batch at theirs.
+# not a setting: each term is a bound of this module's own statements.
+MAX_PASS_SECONDS = 3 * FILL_SECONDS + PASS_BUDGET_SECONDS + 10
 # The version ids one read of a namespace's orphans keeps in its `terms` row.
 ORPHANS_PER_READ = 500  # not a setting: bounds the row and one delete's id set
-# How long after it began to record a fill's start the pass may still send the fill: the
-# fence outlasts the statement's limit by twice this.
-_STAMP_SLACK_SECONDS = (FENCE_SECONDS - FILL_SECONDS) / 2
 _STATES = (FILLING, COMPLETE)
 
 
@@ -196,16 +204,29 @@ async def _fill(
     ch: _CHClient | None,
 ) -> None:
     """Record the fill's start in the `terms` row, then fill the batch. An erasure
-    waits `FENCE_SECONDS` from that start, so a pass that took too long to record it
-    records it again before it sends the statement."""
-    for _ in range(3):
-        began = time.monotonic()
-        await _write(state, FILLING, detail, stamp=[FILL_STARTED_AT], ch=ch)
-        if time.monotonic() - began <= _STAMP_SLACK_SECONDS:
-            break
-    else:
-        raise TimeoutError("the start of a postings fill was not recorded in time")
-    await store.fill(state.org, state.namespace, model=run.model, after=after, upto=upto, ch=ch)
+    waits `FENCE_SECONDS` from that start, so the statement refuses to start more than
+    `START_SLACK_SECONDS` after ClickHouse's clock as it was before the row's write: one
+    held behind other statements, or sent again after a network error, writes nothing,
+    and the next pass fills the batch from the cursor."""
+    start_by_ms = await store.clock_ms(ch=ch) + round(START_SLACK_SECONDS * 1000)
+    await _write(state, FILLING, detail, stamp=[FILL_STARTED_AT], ch=ch)
+    await store.fill(
+        state.org,
+        state.namespace,
+        model=run.model,
+        after=after,
+        upto=upto,
+        start_by_ms=start_by_ms,
+        ch=ch,
+    )
+
+
+async def _held(state: TermsState, run: Pass, ch: _CHClient | None) -> TermsState | None:
+    """The namespace as it is now, or None when it holds no chunk of the model and no
+    row of either slot: an erasure removed them since the pass read the namespaces, and
+    a `terms` row written now would stay after it."""
+    held = await store.state(state.org, state.namespace, model=run.model, ch=ch)
+    return held if held.chunks or held.value or held.reset else None
 
 
 async def _orphans(
@@ -262,6 +283,8 @@ async def _sweep(state: TermsState, run: Pass, ch: _CHClient | None) -> str:
     done = False
     while not done:
         if run.spent():
+            if await _held(state, run, ch) is None:
+                return "idle"
             await _write(state, value, walking(), ch=ch)
             return "behind"
         pass_context.check_stop()
@@ -284,11 +307,12 @@ async def _sweep(state: TermsState, run: Pass, ch: _CHClient | None) -> str:
         done = n < FILL_BATCH_ROWS
     stamp = [CHECKED_AT, *await _orphans(state, run, detail, ch)]
     detail["checked"] = {"missing": missing, "suspects": len(detail.get("suspects", ()))}
-    value = FILLING
-    if not missing:
-        # Read again: another process may have started a fill since the pass read the row.
-        held = await store.state(org, namespace, model=run.model, ch=ch)
-        value = COMPLETE if held.may_complete() else FILLING
+    # Read again: an erasure may have removed the namespace, or another process started
+    # a fill, since the pass read the row.
+    held = await _held(state, run, ch)
+    if held is None:
+        return "idle"
+    value = COMPLETE if not missing and held.may_complete() else FILLING
     await _write(state, value, detail, stamp=stamp, ch=ch)
     return "complete" if value == COMPLETE else "filled" if missing else "settling"
 
@@ -297,6 +321,8 @@ async def advance(state: TermsState, run: Pass, *, ch: _CHClient | None = None) 
     """Do what the namespace's state asks next, and say what was done."""
     step = state.step(below_age_ms=run.below_age_ms)
     if step == STEP_RESET:
+        if await _held(state, run, ch) is None:
+            return "idle"
         # Alone in its pass: a search that reads this row stops reading the postings
         # before one of them is deleted.
         await _write(state, FILLING, {"reset": state.reset, "phase": PHASE_RESET}, ch=ch)
@@ -311,6 +337,8 @@ async def advance(state: TermsState, run: Pass, *, ch: _CHClient | None = None) 
             # A chunk written during the delete kept the chunk rows of the others, which a
             # sweep reads as filled. The row still asks for the delete.
             return "held"
+        if await _held(state, run, ch) is None:
+            return "idle"
         detail = {"reset": state.reset, "phase": PHASE_SWEEP}
         await _write(state, FILLING, detail, ch=ch)
         return await _sweep(state._replace(value=FILLING, detail=detail), run, ch)
@@ -319,6 +347,8 @@ async def advance(state: TermsState, run: Pass, *, ch: _CHClient | None = None) 
     if step == STEP_ORPHANS:
         detail = {k: v for k, v in state.detail.items() if k not in TERMS_TIMES}
         stamp = await _orphans(state, run, detail, ch)
+        if await _held(state, run, ch) is None:
+            return "idle"
         await _write(state, state.value, detail, stamp=stamp, ch=ch)
         return "orphans"
     return "idle"
@@ -364,6 +394,8 @@ async def run_pass() -> dict[str, int]:
     with record_pass(WORKER) as rec:
         outcome = await run_once()
         rec.outcome = dict(outcome)
-    if set(outcome) <= {"idle", "held"}:
+    if outcome.get("behind") or outcome.get("waiting"):
+        pass_context.mark_behind()
+    elif set(outcome) <= {"idle", "held"}:
         pass_context.mark_idle()
     return outcome

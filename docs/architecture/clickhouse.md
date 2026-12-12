@@ -1808,15 +1808,23 @@ chunks, so it also removes the term rows of a chunk written after the count
 **The fill.** The view writes the postings of a chunk inserted after it. One worker,
 `knowledge_chunk_terms` (`server/knowledge/workers/chunk_terms.py`), writes the others,
 says when a namespace's postings are complete, and removes the postings of chunks that
-are gone. It runs every 60 s, starts no batch after 50 s of a pass, and keeps its state
+are gone. A pass starts 60 s after the last one ended, 10 s after one that stopped with
+postings left to write (`LOOM_KNOWLEDGE_CHUNK_TERMS_BEHIND_INTERVAL_SECONDS`), and
+starts no batch after its first 50 s. It keeps its state
 in the `terms` row of the namespace ([the state table](#where-there-is-a-vector-index-and-why-not-elsewhere)): a namespace
 with no row is not complete. A pass takes every namespace that holds a chunk of the
-serving model the view would write, those with no row first, then the largest. With no
-such namespace, a pass is one read.
+serving model the view would write, those with no row first, then those still filling,
+then the complete ones, the largest first in each. With no such namespace, a pass is
+one read. That read counts the chunks of every namespace, so it reads the columns the
+view filters on of every chunk row of the deployment, once a pass, under the 120 s limit
+of the sweep's reads; the pass deadline is 420 s, which covers that read, the 50 s, and
+the count and the fill of the last batch at their limits.
 
 A _sweep_ walks the namespace's chunks along `(source_uri, chunk_idx)`, 20,000 chunk
 rows a batch. It counts the chunks of a batch the view would write, retired versions
-included, that hold no chunk row. Only a batch that lacks some is filled, by one
+included, that hold no chunk row. It compares them with the stored chunk rows of the
+batch's versions alone, so the set a count builds does not grow with the namespace.
+Only a batch that lacks some is filled, by one
 `INSERT INTO loom.chunk_terms SELECT` of the view's own select over those chunks, under
 `max_execution_time = 120`. No text passes through the process, and the statement sent
 again writes nothing. Before each fill statement the worker writes the row with the
@@ -1830,7 +1838,10 @@ again every hour, and at once when a process below the table's migration has sen
 heartbeat since its last check
 ([rolling upgrades](rolling-upgrades.md#the-rules)); what such a sweep fills
 is counted as a hole. Two processes that sweep one namespace at once write the same
-rows, which a merge makes one, and a stopped process resumes from the cursor.
+rows, which a merge makes one, and a stopped process resumes from the cursor. A pass
+reads a namespace again before each `terms` row it writes, and writes none for a
+namespace that holds no chunk and no row of either slot: a namespace erasure that ran
+since the pass read its namespaces deleted them, and the row would stay after it.
 
 At the end of a sweep the worker reads the version ids of the namespace's chunk rows
 whose version holds no chunk the view would write, and keeps up to 500 in the row. It
@@ -1857,16 +1868,25 @@ active part stores no `doc_len` and the table has no unfinished mutation, a pass
 erasure deleted them. The `chunk_terms.erase` step therefore reads the newest fill
 start in the `terms` rows of its scope, the named namespaces or every namespace of the
 org for a user, and waits what is left of 130 s since then before it deletes: the
-statement's 120 s limit and 10 s for the time between the row's write and the
-statement's start, which the worker keeps under 5 s by writing the row again. A fill
+statement's 120 s limit, 5 s between the row's write and the statement's start, and 5 s
+for ClickHouse to stop the statement. The statement holds itself to that start: it
+carries ClickHouse's clock as the worker read it before it wrote the row, plus 5 s, and
+refuses to start later. One the client sends again after a network error, or one held
+behind other statements, therefore writes nothing, and the next pass fills the batch
+from the cursor. A fill
 statement that starts after `chunks.supersede` ended reads no erased chunk: its select
 skips a stamped chunk as the view does. `tests/integration/test_chunk_terms_worker_ch.py`
 runs an erasure against a fill whose rows land late.
 
-Filling 300,000 chunks of one namespace, 411 MB of text, took 15 fill statements that
-wrote 64.8 million rows in 226 s and 171 CPU-seconds, the longest 19 s, with a peak of
-432 MiB. The check that follows read the key columns and the chunk rows in 1.8 s with a
-peak of 32 MiB.
+Filling 300,000 chunks of one namespace, 439 MB of text, took 15 fill statements that
+wrote 65.0 million rows in 149 s and 166 CPU-seconds, the longest 11 s, with a peak of
+778 MiB. The check that follows, 15 counts over the columns the view filters on and the
+namespace's chunk rows, 16 reads of a batch's end and one read of the orphans, took
+1.0 s with a peak of 14 MiB. At that size the versions of a batch lie in every granule
+of the namespace's chunk rows, so a count reads all of them; it reads fewer once they
+fill more granules than a batch has versions. The read of every namespace took 41 ms
+on that table: it read 300,000 rows and 5.4 MB, the filter's columns and the size of
+each text, not the text.
 
 ## Deletes and mutations
 

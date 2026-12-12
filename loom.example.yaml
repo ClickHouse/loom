@@ -3144,6 +3144,10 @@ settings:
   # [restart]
   # knowledge_retired_purge_behind_interval_seconds: 300
 
+  # Seconds knowledge_chunk_terms waits, instead of its 60, after a pass that stopped at
+  # its budget with postings left to write (1 to 60). [restart]
+  # knowledge_chunk_terms_behind_interval_seconds: 10
+
   # Namespaces of one org whose memory search vectors get an HNSW index in
   # loom.memory_vectors, the largest first. 0 turns the memory index off: no write
   # copies a vector into it and the index worker drops every partition. Set 0 and wait

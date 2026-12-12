@@ -839,15 +839,15 @@
    }
   },
   {
-   "behind_interval_seconds": null,
-   "deadline_seconds()": 240.0,
+   "behind_interval_seconds": 10,
+   "deadline_seconds()": 420.0,
    "due_scope": null,
    "first_pass_due": null,
    "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 60,
-   "max_pass_seconds": null,
+   "max_pass_seconds": 420.0,
    "name": "knowledge_chunk_terms",
    "owned_tables": [],
    "pass_callable": {
@@ -1788,15 +1788,15 @@
    }
   },
   {
-   "behind_interval_seconds": null,
-   "deadline_seconds()": 240.0,
+   "behind_interval_seconds": 10,
+   "deadline_seconds()": 420.0,
    "due_scope": null,
    "first_pass_due": null,
    "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 60,
-   "max_pass_seconds": null,
+   "max_pass_seconds": 420.0,
    "name": "knowledge_chunk_terms",
    "owned_tables": [],
    "pass_callable": {
@@ -2945,15 +2945,15 @@
    }
   },
   {
-   "behind_interval_seconds": null,
-   "deadline_seconds()": 240.0,
+   "behind_interval_seconds": 10,
+   "deadline_seconds()": 420.0,
    "due_scope": null,
    "first_pass_due": null,
    "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 60,
-   "max_pass_seconds": null,
+   "max_pass_seconds": 420.0,
    "name": "knowledge_chunk_terms",
    "owned_tables": [],
    "pass_callable": {
@@ -3974,15 +3974,15 @@
    }
   },
   {
-   "behind_interval_seconds": null,
-   "deadline_seconds()": 240.0,
+   "behind_interval_seconds": 10,
+   "deadline_seconds()": 420.0,
    "due_scope": null,
    "first_pass_due": null,
    "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 60,
-   "max_pass_seconds": null,
+   "max_pass_seconds": 420.0,
    "name": "knowledge_chunk_terms",
    "owned_tables": [],
    "pass_callable": {
