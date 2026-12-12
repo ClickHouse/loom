@@ -212,11 +212,11 @@ transition until it resumes and drains, or an operator retires it.
 - **Acknowledged writes.** A successful `memory.set` has committed both its rows.
 - **Telemetry and audit rows.** A crash loses the unflushed `agent_events` queue (flushed
   every 100 ms), events-stream queue (every `LOOM_EVENTS_STREAM_FLUSH_INTERVAL_S`, 1 s) and
-  read batch, which holds the exposure and read-receipt rows a read leaves after its answer
-  (every half second; [read receipts](read-receipts.md)). The events stream carries budget
-  violations only. Audit and search-trace rows are inserted directly; a failed audit insert
-  is logged and fails only the two ops that depend on their record, a `memory.restore` that
-  undoes a retirement and `namespace.restore`
+  read batch (sent every half second), which holds the exposure and read-receipt rows a read
+  leaves after its answer ([read receipts](read-receipts.md)). The events stream carries
+  budget violations only. Audit and search-trace rows are inserted directly; a failed audit
+  insert is logged and fails only the two ops that depend on their record, a
+  `memory.restore` that undoes a retirement and `namespace.restore`
   ([audit limits](../features/observability/audit.md#limits-and-failure-modes)). Retrieval
   reads none of them.
 - **After-response projections** lost in a crash are rebuilt by the repair workers.

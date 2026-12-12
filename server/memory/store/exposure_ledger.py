@@ -1,5 +1,6 @@
-"""loom.memory_exposures: one row per read that returned memories, with the token, the
-returned keys and a query digest. Identifiers only: no content and no query text."""
+"""loom.memory_exposures: one row per read that returned memories, with the token's
+subject and id, the returned keys and a query digest. Identifiers only: no content and no
+query text."""
 
 from __future__ import annotations
 
