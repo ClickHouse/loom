@@ -1183,8 +1183,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "session.brief_save": (
         "Save where this line of work stands so a later session (after a "
         "compaction, tomorrow, a teammate, another client) can resume it. Pass "
-        "`sections` you write from your own context: goal, status, decisions "
-        "(what + why), dead_ends (tried + why_not), open_questions, next_steps, "
+        "`sections` you write from your own context: goal, status, "
+        "verification (last check + result), decisions (what + why), dead_ends "
+        "(tried + why_not), done (what + ref), open_questions, next_steps, "
         "files, constraints, pointers. Filled sections replace the stored ones; "
         "constraints and pointers merge, and decisions, dead ends and done "
         "items append. `brief_key` names it (default "

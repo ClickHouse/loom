@@ -58,8 +58,12 @@ ones it leaves empty. It merges `constraints` and `pointers` into the stored lis
   so two worktrees get two briefs. Save the plan under a key you name, such as `plan/ledger-move` (the
   `loom-session` skill takes it as its argument), and every session in the namespace can read and revise the
   same brief. The plugins' automatic saves keep revising the branch's own brief unless
-  `LOOM_SESSION_BRIEF_KEY` names the shared key. Pass `if_revision` with the revision you read, and the save
-  is refused with 409 when another save has landed since ([a brief is not a lock](#limits)).
+  `LOOM_SESSION_BRIEF_KEY` names another key. Leave it unset for a plan kept through `sections`: an automatic
+  save revises `status`, `next_steps` and `open_questions` from one session's events, and with no model to
+  revise the brief (none configured, `LOOM_SESSION_BRIEF_LLM` off, or a failed model call) it empties
+  `next_steps` and keeps only the session's unresolved errors in `open_questions`. A `session.brief_save`
+  call from the SDK or over HTTP that passes `if_revision` with the revision you read is refused with 409
+  when another save has landed since; the skill's saves carry none ([a brief is not a lock](#limits)).
 
 ```python
 from loom import Agent
@@ -96,8 +100,8 @@ task. The task carries its own lifecycle, from `triage` or `todo` through `in_pr
 
 A coding session whose namespace owns an inbox with tasks in triage or to do gets one primer line with the
 counts (`LOOM_TASK_INBOX_LINE=off` drops it), and claims a task with `task.pull` from the `tasks` MCP
-toolset. The inbox and task ops are experimental. [Tasks and decisions](tasks-and-decisions.md#task-inbox)
-covers inbox setup, trust per poster and leases.
+toolset. The inbox and task ops are [experimental](../reference/status.md#operations).
+[Tasks and decisions](tasks-and-decisions.md#task-inbox) covers inbox setup, trust per poster and leases.
 
 ## Pick up where the last session stopped
 
@@ -143,8 +147,8 @@ unavailable ([hand off a revision](conversations-and-sessions.md#hand-off-a-revi
   cap, so the oldest decisions and done items fall off a long-running plan.
 - **A brief is not a lock.** `if_revision` refuses a save when another save has landed since its read, but
   two saves that read the same revision at the same moment both pass, both store the next revision, and one
-  replaces the other. A save that carries `events` revises the brief with a model between the check and the
-  insert, which widens that window to seconds.
+  replaces the other. When a model revises a save's `events`, it runs between the check and the insert,
+  which widens that window to seconds.
 - **Automatic saves follow recording.** With conversation recording off for the namespace, the plugins'
   compaction and session-end saves store nothing. A save the person asks for is stored.
 - **Keys under a bounded token.** Under a token bounded to one user or session, a brief key is that owner's
