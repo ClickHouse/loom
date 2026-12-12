@@ -194,11 +194,9 @@ _LATER_CHECKPOINTS = (
     "FROM loom.erasure_requests WHERE id IN {ids:Array(UUID)} AND actor = {actor:String} "
     "AND status = 'completed') GROUP BY id HAVING max(last_checkpoint_at) > {point:DateTime}"
 )
-# Every erasure the copy holds unfinished, whatever its age, and whether the live ledger
-# holds its request: `_unfinished_erasures` fills `{live}` with `LIVE_LEDGER`.
+# Every erasure the copy holds unfinished, whatever its age.
 _COPY_UNFINISHED = (
-    "SELECT toString(id) AS erasure_id, org, scope_type, status, failure_reason, "
-    "({live}) AS live "
+    "SELECT toString(id) AS erasure_id, org, scope_type, status, failure_reason "
     "FROM loom.erasure_requests FINAL WHERE status != 'completed'"
 )
 # Whether an earlier apply of the record completed an erasure in the copy, its request
@@ -417,12 +415,11 @@ async def _entries(
     async for r in stream_rows(ch, _BLACKLIST, {}):
         if kept(r["org"]):
             yield {"kind": "blacklist", "at": _when(r.pop("created_at")), **r}
-    for r in erasures:
-        if r["status"] == "completed":
-            left = ("status", "completed_at")
-            scope = {c: v for c, v in r.items() if c not in left}
-            scope["requested_at"] = _when(r["requested_at"])
-            yield {"kind": "erasure", "at": _when(r["completed_at"]), **scope}
+    for r in erasures:  # each completed: the export refused an unfinished one
+        left = ("status", "completed_at")
+        scope = {c: v for c, v in r.items() if c not in left}
+        scope["requested_at"] = _when(r["requested_at"])
+        yield {"kind": "erasure", "at": _when(r["completed_at"]), **scope}
     async for r in stream_rows(ch, _REVOKED, {}):
         if kept(r["org"]):
             yield {"kind": "grant_revoke", "at": _when(r.pop("revoked_at")), **r}
@@ -860,11 +857,10 @@ def margin() -> timedelta:
 async def _unfinished_erasures(path: Path, run: _Apply) -> None:
     """Name each erasure the copy holds unfinished, however old, that the record does
     not carry: a carried delete in its scope waits for one that will run, as every memory
-    write there does."""
-    from server.erasure.store.ledger import LIVE_LEDGER
-
+    write there does. The store holds the rows of each erasure of the record's window,
+    and refused the export on any unfinished, so this one was requested before it."""
     carried = {str(e["id"]) for e in _read(path, "erasure")}
-    for row in await run.ch.query_all(_COPY_UNFINISHED.format(live=LIVE_LEDGER)):
+    for row in await run.ch.query_all(_COPY_UNFINISHED):
         if str(row["erasure_id"]) not in carried:
             print(
                 f"  the copy holds erasure {row['erasure_id']} ({row['org']} "
@@ -889,26 +885,16 @@ async def _later_checkpoints(path: Path, run: _Apply) -> list[dict[str, Any]]:
 
 
 def _to_finish(row: dict[str, Any]) -> str:
-    """What an unfinished erasure of the copy that the record does not carry holds up, and
-    what finishes it. An abandoned one fences no write: the refusal check leaves it out."""
+    """What an unfinished erasure of the copy that the record does not carry holds up:
+    requested before the live ledger, no command runs it again. An abandoned one fences
+    no write: the refusal check leaves it out."""
     from server.erasure.domain.failure_reason import ABANDONED_REASON_PREFIX
 
-    resume = f"`loom erasure-re-verify --resume --id {row['erasure_id']}`"
     if row["status"] == "failed" and str(row["failure_reason"]).startswith(ABANDONED_REASON_PREFIX):
-        if not row["live"]:
-            return "abandoned, and no command runs it again"
-        return f"abandoned: {resume} runs it again"
-    fenced = "a carried delete in its scope fails while it runs; "
-    if not row["live"]:
-        return fenced + (
-            "no command runs it again, and the ledger's TTL drops it 90 days after its "
-            "request: run the apply again then"
-        )
-    if row["status"] == "failed":
-        return fenced + f"run it with {resume} until it completes, then run the apply again"
-    return fenced + (
-        "once `--apply` ran, start the deployment on an address no client is configured "
-        "for until the recovery worker completes it, stop it, and run the apply again"
+        return "abandoned, and no command runs it again"
+    return (
+        "a carried delete in its scope fails while it runs, and no command runs it again: "
+        "the ledger's TTL drops it 90 days after its request; run the apply again then"
     )
 
 
@@ -924,9 +910,10 @@ class _Apply:
     # The record's export time, and the time an erasure is run again from (`_since`).
     exported: datetime
     since: datetime
-    # The marks this run's redaction calls returned, to the second as they are stored: a
-    # version holding one was marked by an earlier entry's call in this run.
-    marks: set[datetime] = field(default_factory=set)
+    # The marks this run's redaction calls returned, to the second as they are stored, by
+    # (org, namespace): a call marks copies on its key and profile versions in its
+    # namespace, and a version of the namespace holding one was marked by this run.
+    marks: set[tuple[str, str, datetime]] = field(default_factory=set)
     # The sweeps an audit row was written for: (org, namespace, pattern id).
     sweeps: set[tuple[str, str, str]] = field(default_factory=set)
     # The redactions a dry run would run: (org, memory id, time, the version's hash).
@@ -1081,7 +1068,7 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
         return "skipped: the copy does not hold the version"
     redacted = held["redacted_at"] is not None
     # Marked by an earlier entry's call in this run, read in a later batch.
-    if redacted and _mark(held["redacted_at"]) in run.marks:
+    if redacted and (org, str(e["namespace"]), _mark(held["redacted_at"])) in run.marks:
         return await _scrubbed_with_earlier(e)
     again = _scrub_again(run, e, held)
     if not again and redacted:
@@ -1116,7 +1103,7 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
     if out.refused_head:  # a head the batch's read did not see
         return "failed: the version is the copy's head since it was read; run again"
     if out.redacted_at is not None:
-        run.marks.add(_mark(out.redacted_at))
+        run.marks.add((org, str(e["namespace"]), _mark(out.redacted_at)))
     await _redacted(e)
     return ISSUED
 

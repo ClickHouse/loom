@@ -582,9 +582,9 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   that backup's copy, and a Lite copy of a stopped directory shows none. One an apply of
   the file completed is not counted. The dry run does not run the erasures, so it lists
   an entry a carried erasure removes as it would issue it; the apply runs the erasures
-  first and skips it. The apply refuses a file of another deployment, one cut off or unread, a point later than the
-  export, and a run while a worker reported a pass within two lease terms (a minute by
-  default). A point older than the erasures the file holds is refused too;
+  first and skips it. The apply refuses a file of another deployment, one cut off or
+  unread, a point later than the export, and a run while a worker reported a pass within
+  two lease terms (a minute by default). A point older than the erasures the file holds is refused too;
   `--past-erasure-window` carries every other kind. The apply names each erasure whose
   refusals the file holds from the point on and which it does not carry, one requested
   before the file's window, by the line of the file that holds its user or namespace: its
@@ -609,13 +609,10 @@ pattern the copy does not hold under its own id and author, and revokes a grant 
 holds live. The erasure runs past the steps the copy's ledger shows done before the
 point, and leaves out the external backends and a pre-copy of `loom authority migrate`,
 which the restore did not bring back. An erasure the copy holds unfinished and the file
-does not carry is named with what finishes it. A carried delete in its scope fails until
-it ends, unless it was abandoned, which the refusal check leaves out:
-`loom erasure-re-verify --resume --id <id>` runs a failed or abandoned one again. The
-recovery worker finishes a queued or running one: once `--apply` ran, start the
-deployment on an address no client is configured for until it completes. One requested
-more than 89 days before no command runs again, and the ledger's TTL drops it 90 days
-after its request. Stop the deployment and run the apply again then.
+does not carry is named: one requested before the file's erasures, which no command runs
+again. A carried delete in its scope fails until the ledger's TTL drops it, 90 days after
+its request, unless it was abandoned, which the refusal check leaves out: run the apply
+again then.
 
 A revocation that would leave a namespace no admin is refused when its other admin was
 granted after the backup: start the server with its workers off

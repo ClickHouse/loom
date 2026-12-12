@@ -403,7 +403,7 @@ class _Copy:
             return 0
 
         def unfinished(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-            row = {"status": "in_progress", "failure_reason": "", "live": 1}
+            row = {"status": "in_progress", "failure_reason": ""}
             return [{"erasure_id": r["id"], **row, **r} for r in self.open]
 
         async def find_history_target(org: str, memory_id: str, version: int, **_: Any) -> Any:
@@ -971,15 +971,11 @@ def test_an_erasure_the_copy_holds_unfinished_and_the_record_lacks_is_named(
 @pytest.mark.parametrize(
     ("row", "named"),
     [
-        ({"status": "failed"}, "fails while it runs; run it with `loom erasure-re-verify"),
-        ({"live": 0}, "fails while it runs; no command runs it again, and the ledger's TTL"),
+        ({}, "fails while it runs, and no command runs it again: the ledger's TTL drops it"),
+        ({"status": "failed"}, "fails while it runs, and no command runs it again"),
         # The refusal check leaves an abandoned one out: it fences no write.
         (
             {"status": "failed", "failure_reason": "max_attempts (5): verify.residue"},
-            "does not carry: abandoned: `loom erasure-re-verify --resume --id e-open` runs it",
-        ),
-        (
-            {"status": "failed", "failure_reason": "max_attempts (5)", "live": 0},
             "does not carry: abandoned, and no command runs it again\n",
         ),
     ],
@@ -1661,6 +1657,28 @@ def test_a_version_a_failed_call_marked_is_ended_and_the_call_runs_again(
     out = capsys.readouterr().out
     assert f"v4 at {_iso(AFTER)}: issued\n" in out
     assert f"v5 at {_iso(AFTER)}: skipped: redacted in the copy\n" in out
+
+
+def test_a_mark_this_run_returned_in_another_namespace_ends_no_version(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A call marks copies on its key and profile versions in its namespace: a run's
+    marks are kept by namespace. A first apply's failed calls left W's and X's marks; in a
+    second apply, on a host whose clock is behind, W's call in another namespace lands in
+    the second of X's mark, and X runs again."""
+    w_mid, x_mid = "00000000-0000-0000-0000-0000000000b2", _redaction(AFTER)["memory_id"]
+    marks = _Marks((w_mid, 2), (x_mid, 4))
+    marks.failing = {(w_mid, 2), (x_mid, 4)}
+    ch = marks.copy(monkeypatch)
+    w = _redaction(AFTER) | {"namespace": "m", "memory_id": w_mid, "version": 2}
+    path = _record(tmp_path, w, _redaction(AFTER))
+    assert marks.apply(path, ch) == 1
+    x_mark = marks.marks[(x_mid, 4)]
+    assert x_mark is not None
+    marks.now = x_mark.replace(tzinfo=UTC) - timedelta(minutes=10, seconds=1)
+    assert marks.apply(path, ch) == 0
+    assert marks.marks[(w_mid, 2)] == x_mark
+    assert marks.calls == [(w_mid, 2), (x_mid, 4), (w_mid, 2), (x_mid, 4)]
 
 
 @pytest.mark.parametrize(
