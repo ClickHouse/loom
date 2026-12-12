@@ -208,6 +208,16 @@ def test_a_soft_deleted_namespace_is_never_the_default_nor_read_unasked(
     assert asyncio.run(home.default_and_readable(token, "o")) == ("team-x", [])
     assert asyncio.run(home.default_and_readable(token, "o", assistant=True)) == ("team-x", [])
 
+    # Single-user mode lands where the token's claims say, the deleted one passed over too.
+    from server.settings import settings
+
+    async def _claims(auth: Any, org: str) -> list[str]:
+        return ["alice", "team-x"]
+
+    monkeypatch.setattr(settings, "identity_provider", "single-user")
+    monkeypatch.setattr(home, "readable_named_claims", _claims)
+    assert asyncio.run(home.default_and_readable(token, "o")) == ("team-x", ["team-x"])
+
 
 def test_the_resolver_asks_the_claims_before_it_ranks_grants() -> None:
     src = inspect.getsource(home._pick_default)

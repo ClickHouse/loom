@@ -1,6 +1,6 @@
-"""A sign-in names a soft-deleted restricted namespace only where it can bring it back: a
-live direct admin grant, on a sign-in whose own role reaches admin. No fan-out reads a
-soft-deleted namespace, standard or restricted: a call reaches one only by naming it."""
+"""A sign-in names a soft-deleted restricted namespace only to its admins, who decide
+whether it comes back: a live direct admin grant. No fan-out reads a soft-deleted
+namespace, standard or restricted: a call reaches one only by naming it."""
 
 from __future__ import annotations
 
@@ -78,15 +78,10 @@ async def org(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
         await ch.disconnect()
 
 
-async def test_a_sign_in_that_reaches_admin_names_the_deleted_restricted_names_it_administers(
-    org: str,
-) -> None:
-    revives = await widen_with_restricted_grants("ann", org, ["ann"], revives=True)
-    assert revives == ["ann", "r-gone-admin", "r-live-viewer"]
-
-
-async def test_a_writer_sign_in_names_live_restricted_names_only(org: str) -> None:
-    assert await widen_with_restricted_grants("ann", org, ["ann"]) == ["ann", "r-live-viewer"]
+async def test_a_sign_in_names_the_deleted_restricted_names_it_administers(org: str) -> None:
+    """Not one ann reads or writes, nor one her revoked admin grant or a standard one names."""
+    claimed = await widen_with_restricted_grants("ann", org, ["ann"])
+    assert claimed == ["ann", "r-gone-admin", "r-live-viewer"]
 
 
 @pytest.mark.parametrize("kinds", [None, ""], ids=["memory-kinds", "every-kind"])

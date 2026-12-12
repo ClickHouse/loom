@@ -49,9 +49,11 @@ def reset_cache() -> None:
 
 
 def forget(org: str) -> None:
-    """Drop `org`'s snapshot in this process, after a write that soft-deleted a row: the
-    next read sees it. Other processes see it within `_TTL_S`."""
-    _cache.pop(org, None)
+    """Expire `org`'s snapshot in this process, after a write that soft-deleted a row: the
+    next read sees the row, and a read already under way caches nothing (`_read`). Other
+    processes see it within `_TTL_S`. A failed read still serves the expired snapshot."""
+    hit = _cache.get(org)
+    _cache[org] = (0.0, hit[1] if hit else Directory(configured_kinds(org)))
 
 
 def configured_kinds(org: str) -> dict[str, str]:
@@ -124,7 +126,8 @@ async def _read(org: str, *, fail_closed: bool = False) -> Directory:
     kinds.pop("", None)
     deleted = frozenset(str(r["namespace"]) for r in rows or [] if not r.get("active", True))
     out = Directory(kinds, deleted)
-    _cache[org] = (now + _TTL_S, out)
+    if _cache.get(org) is hit:  # else a write forgot the snapshot while this read ran
+        _cache[org] = (now + _TTL_S, out)
     return out
 
 

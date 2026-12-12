@@ -134,6 +134,30 @@ def test_a_failed_read_with_no_snapshot_narrows_nothing(monkeypatch: pytest.Monk
     assert asyncio.run(nk.kind_map(ORG)) == {}
 
 
+@pytest.mark.parametrize("warm", [False, True], ids=["cold", "after-the-ttl"])
+def test_a_read_under_way_when_a_namespace_is_deleted_caches_nothing(
+    monkeypatch: pytest.MonkeyPatch, warm: bool
+) -> None:
+    """`namespace.delete` forgets the snapshot while a read that started before its write
+    runs: that read's rows may predate the delete, so the next call reads again."""
+    import server.core.ch as ch
+
+    class _Racing(_Directory):
+        async def query_all(self, sql: str, params: dict[str, str]) -> list[dict[str, str]]:
+            rows = await super().query_all(sql, params)
+            nk.forget(ORG)
+            return rows
+
+    directory = _Racing()
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(ch, "get_client", lambda: directory)
+    monkeypatch.setattr(nk, "_cache", {ORG: (999.0, nk.Directory({}))} if warm else {})
+    monkeypatch.setattr(nk.time, "monotonic", clock.monotonic)
+    assert asyncio.run(nk.kind_map(ORG)) == KINDS
+    assert asyncio.run(nk.kind_map(ORG)) == KINDS
+    assert directory.reads == 2
+
+
 def test_every_all_mine_leg_and_the_tool_call_the_fanout_resolver() -> None:
     from server.knowledge.app import conversations
     from server.knowledge.app import knowledge_search as knowledge

@@ -109,7 +109,7 @@ def world(monkeypatch: pytest.MonkeyPatch, auth_attempts: Any, tmp_path: Path) -
         events.append((event_type, kw))
         return ""
 
-    async def no_restricted(subject: str, org: str, names: list[str], **_: bool) -> list[str]:
+    async def no_restricted(subject: str, org: str, names: list[str]) -> list[str]:
         return list(names)
 
     from contextlib import asynccontextmanager

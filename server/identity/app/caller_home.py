@@ -104,16 +104,19 @@ async def _kinds_or_empty(org: str) -> dict[str, str]:
         return {}
 
 
-async def _skipping_deleted(org: str, admits: Admits) -> Admits:
-    """`admits`, answering no on a namespace soft-deleted in `org`
-    (`namespace_kinds.deleted`): a call that names no namespace never lands in one, nor
-    is told to pick one."""
+async def _deleted(org: str) -> frozenset[str]:
+    """The namespaces soft-deleted in `org` (`namespace_kinds.deleted`): a call that names
+    no namespace never lands in one, nor is told to pick one."""
     try:
         from server.identity.app import namespace_kinds
 
-        deleted = await namespace_kinds.deleted(org)
+        return await namespace_kinds.deleted(org)
     except Exception:  # noqa: BLE001 — fail-open, as the kinds: nothing counts as deleted
-        return admits
+        return frozenset()
+
+
+def _skipping(deleted: frozenset[str], admits: Admits) -> Admits:
+    """`admits`, answering no on a namespace in `deleted`."""
     if not deleted:
         return admits
 
@@ -162,11 +165,12 @@ async def default_and_readable(
 
     home = home_subject(auth) or "you"
     try:
+        deleted = await _deleted(org)
         if settings.effective_identity_provider() == "single-user":
-            claimed = await readable_named_claims(auth, org)
+            claimed = [ns for ns in await readable_named_claims(auth, org) if ns not in deleted]
             return (claimed[0] if claimed else settings.default_namespace), claimed
         admits, extra = await _gate_view(auth, org, home)
-        admits = await _skipping_deleted(org, admits)
+        admits = _skipping(deleted, admits)
         named = [] if auth is None else named_claims(auth, org)
 
         async def readable() -> list[str]:  # asked at most once: first on the assistant

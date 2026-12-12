@@ -1172,7 +1172,7 @@ async def test_an_org_admin_row_gives_org_admin_until_it_is_revoked(
     revocations: _Revocations,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def _widen(subject: str, org: str, namespaces: list[str], **_: bool) -> list[str]:
+    async def _widen(subject: str, org: str, namespaces: list[str]) -> list[str]:
         return namespaces
 
     monkeypatch.setattr(login, "widen_with_restricted_grants", _widen)

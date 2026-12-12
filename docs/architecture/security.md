@@ -703,16 +703,22 @@ so can the note above.
 A person's sign-in names, besides their own namespaces, each restricted namespace they hold
 a live direct grant on (`login.widen_with_restricted_grants`), so its maintainers and
 approved readers need no second token. A soft-deleted one is named only where the grant is
-`admin` and the person signs in as an org admin or platform admin, the sign-in whose own
-role reaches admin. Every op that brings a soft-deleted namespace back
-(`namespace.register` with `active: true`, `code.repo.add`, `code.repo.add_branch`,
-`tracker.source.add`) asks this gate at admin, so that sign-in is the one that can, and
-naming it to anyone else would add reach with no use: a `writer` sign-in is refused at
-admin by the third check, and a delegated token never holds a grant above `writer` on a
-restricted namespace (`token_grants.restricted_grant_role`). The name reaches only calls
-that address it: no fan-out reads a soft-deleted namespace and no call that names none
-lands in one (`namespace_kinds.deleted`), so its admin can review it and bring it
-back without its memories reaching an agent's recall.
+`admin`: its admins decide whether it comes back, and its readers and writers lose it with
+the delete. Every op that brings a soft-deleted namespace back (`namespace.register` with
+`active: true`, `code.repo.add`, `code.repo.add_branch`, `tracker.source.add`) asks this
+gate at admin, so of those sign-ins an org admin's or platform admin's can; a `writer`
+sign-in's own role stays below admin there, as on a live restricted namespace, and a
+delegated token never holds a grant above `writer` on one
+(`token_grants.restricted_grant_role`). The name follows the grant alone, never the role:
+an OAuth refresh or a dashboard sign-in re-reads the role after the claim was resolved, and
+names what a fresh sign-in would. The name serves calls that address it: no `all_mine`
+fan-out reads a soft-deleted namespace, and no call that names none lands in one (the
+default namespace, `memory.instructions_sync` without namespaces), so its admin can review
+it and bring it back without its memories reaching an agent's recall. Both read the
+namespace-kind directory (`namespace_kinds.deleted`), which fails open: while it cannot be
+read and no snapshot is cached, nothing counts as deleted, and a delete reaches the other
+replicas within 30 seconds. `code.search`'s tie-break still reads the file paths of the
+caller's recent memories in every namespace they may read.
 
 The org-admin routes that change who administers a namespace (`/v1/admin/namespace.adopt`,
 `/v1/admin/claim_release`) follow the same rule. On a restricted namespace where the
