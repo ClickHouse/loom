@@ -178,6 +178,10 @@ class _RefusesEverything(_RefusesOneText):
     """A provider that refuses every request, except over-long texts, which the embedder
     refuses itself before any request."""
 
+    def __init__(self, error: Exception) -> None:
+        super().__init__(error)
+        self.sent: list[list[str]] = []
+
     async def embed_many(self, texts: list[str]) -> list[list[float]]:
         from server.embedding._provider import EmbedderInputTooLarge
 
@@ -186,10 +190,6 @@ class _RefusesEverything(_RefusesOneText):
         if any(t.startswith("long") for t in texts):
             raise EmbedderInputTooLarge("input is 9000 tokens")
         raise self.error
-
-    def __init__(self, error: Exception) -> None:
-        super().__init__(error)
-        self.sent: list[list[str]] = []
 
 
 @pytest.mark.parametrize("status", [400, 403])
@@ -229,14 +229,16 @@ def test_the_probe_runs_at_the_first_provider_refusal_after_a_refusal_of_its_own
     assert embedder.calls == 3  # the page, the half the provider refused, the probe
 
 
-def test_each_probe_is_a_new_word_no_cache_can_answer(monkeypatch: Any) -> None:
+def test_each_probe_is_a_new_text_no_cache_can_answer(monkeypatch: Any) -> None:
+    import httpx
+
     from tests.unit.test_code_embed_credentials import _status
     from tests.unit.test_memory_reindex_mirror import _run_with
 
     probes = []
     for _ in range(2):
         embedder = _RefusesEverything(_status(400))
-        with pytest.raises(Exception):  # noqa: B017 — the probe is refused too
+        with pytest.raises(httpx.HTTPStatusError):  # the probe is refused too
             _run_with(monkeypatch, _PagingCH(_memories(2)), embedder, force=True)
         [probe] = embedder.sent[-1]
         probes.append(probe)
@@ -264,11 +266,15 @@ def test_a_probe_that_meets_an_outage_fails_the_call(monkeypatch: Any) -> None:
 def test_a_cursor_carries_no_identity_in_clear(monkeypatch: Any) -> None:
     import base64
 
-    rows = [{**r, "agent": "agent-name", "user_id": "user-name"} for r in _memories(3)]
+    # Values long enough that the sealed token's random characters cannot spell one.
+    rows = [
+        {**r, "agent": "agent-name", "user_id": "user-name", "memory_key": f"memory-key-{i}"}
+        for i, r in enumerate(_memories(3))
+    ]
     cursor = _run(monkeypatch, _PagingCH(rows), force=True, limit=2).next_cursor
     assert cursor
     text = base64.urlsafe_b64decode(cursor).decode()
-    assert not any(v in text for v in ("agent-name", "user-name", "k1"))
+    assert not any(v in text for v in ("agent-name", "user-name", "memory-key-1"))
 
 
 @pytest.mark.parametrize(

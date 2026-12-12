@@ -374,9 +374,10 @@ async def _page_vectors(
     in halves until each refused text is alone, so k refused texts cost about 2k·log2(n)
     calls and only their rows are left out (None), all of them if need be: a memory the
     embedding worker marked failed may be refused again, and the walk goes on past it.
-    The first refusal from the provider embeds a random word first, which no cache
-    answers: a provider that refuses it too refuses every request (an unknown model, a
-    parameter it does not take, an account without access), and that fails the call.
+    The first refusal from the provider embeds a short text with a random number first,
+    which no cache answers and no content filter takes for a credential: a provider that
+    refuses it too refuses every request (an unknown model, a parameter it does not take,
+    an account without access), and that fails the call.
     Any other failure fails the call too, so the caller runs the same cursor again
     instead of walking past rows nothing embedded."""
     import secrets
@@ -402,7 +403,7 @@ async def _page_vectors(
             reason = reason or str(status or type(e).__name__)
             if not probed and not isinstance(e, EmbedderInputTooLarge):
                 probed = True
-                await document_vectors(embedder, [secrets.token_hex(8)])
+                await document_vectors(embedder, [f"probe {secrets.randbelow(10**9)}"])
             if len(part) == 1:
                 return [None]
             half = len(part) // 2
