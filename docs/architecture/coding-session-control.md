@@ -267,7 +267,7 @@ reads the successor's head and the replaced text's peers together
 (`memory_repo.heads_by_ids`, `conflicts.peer_rows` in the writer's scope), and keeps the
 decided, unpinned rows of other keys at the conflict threshold that the write's own
 verdict did not flag, that do not restate the new value, and whose pair is not allowed
-against the new text (`candidates`, `conflicts._without_exempt`). The policy, threshold
+against the new text (`candidates`, `conflicts.without_exempt`). The policy, threshold
 and allowlist are the ones the write was judged by (`WriteConfig`); the probe reads only
 a field the write did not. Under `append_only` it reads nothing.
 
@@ -294,17 +294,25 @@ and shows the restatement as a note. `memory.health` reports `conflicted`
 the Review queue badge read, cached per read scope for
 `LOOM_MEMORY_CONFLICTS_COUNT_TTL_S`.
 
+**Lock.** A mark holds the key write lock of each row it flags over its write and its
+audit row, taken in lock-name order as the conflict resolver takes a pair's
+(`restates._key_locks`). A writer that holds a row's lock (the resolver settling it,
+another probe's mark) writes the row wholly before the mark reads it or after the mark
+wrote it, so neither change is lost: two probes that share a restater write it in turn
+and both land, and the marks of other restaters run at once. A conditional write's probe
+already holds its own key's lock; a restater's lock not taken within its wait leaves the
+probe's rows unflagged.
+
 **Cost.** A replacement that probes adds one text to its embed request, then the head
 read (two statements) and the peer read (two or three), run together, and, when a row is
-flagged, the guarded write of the flagged rows (about a dozen statements, one insert)
-and one audit row. `memory.update_by_id` runs the probe beside same-key supersession
+flagged, each flagged row's key write lock (three statements), the guarded write of the
+flagged rows (about a dozen statements, one insert) and one audit row.
+`memory.update_by_id` runs the probe beside same-key supersession
 (`update._supersede_and_probe`), and `memory.set` beside its projections and chunks. A
 batch probes at most its conflict-check cap of revisions and other-session retirements
 together, `LOOM_BULK_CONFLICT_CHECK_CONCURRENCY` at a time, after the settlement of its
-own verdicts, which can write the same rows. A mark holds a lock per restater it writes,
-so two probes that share a restater write it in turn and both land, and the marks of
-other restaters run at once. The retired rows' texts take one more embed request after
-the insert.
+own verdicts, which can write the same rows. The retired rows' texts take one more embed
+request after the insert.
 
 **Failure.** The probe never raises: a failure leaves the rows unflagged and the write's
 answer as it was, and the response's `degraded` names `restates_unflagged`. A

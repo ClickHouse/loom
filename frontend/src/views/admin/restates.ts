@@ -87,22 +87,23 @@ export function restateOf(row: ConflictRow, restates: Restates, rows: ConflictRo
   return namedBack ? null : entry;
 }
 
-/** The namespace's restate flags, read once per visit and reload. A failed read gives
- *  none: the rows keep the generic decisions. */
+/** The namespace's restate flags, read once per visit and reload. A reload keeps the
+ *  flags on screen until it answers, as the queue keeps its rows; another namespace
+ *  starts with none. A failed read gives none: the rows keep the generic decisions. */
 export function useRestates(org: string, namespace: string, reload: number): Restates {
-  const [restates, setRestates] = useState<{ key: string; restates: Restates } | null>(null);
-  const key = `${org}/${namespace}/${reload}`;
+  const [restates, setRestates] = useState<{ scope: string; restates: Restates } | null>(null);
+  const scope = `${org}/${namespace}`;
   useAbortableEffect(
     (signal, live) => {
       listAuditLog({ org, namespace }, { limit: 500, event_type: RESTATES_EVENT, fields: ["ts", "subject"], signal })
         .then((page) => {
-          if (live()) setRestates({ key, restates: restatesFrom(page.rows) });
+          if (live()) setRestates({ scope, restates: restatesFrom(page.rows) });
         })
         .catch(() => {
-          if (live()) setRestates({ key, restates: NO_RESTATES });
+          if (live()) setRestates({ scope, restates: NO_RESTATES });
         });
     },
-    [key],
+    [scope, reload],
   );
-  return restates && restates.key === key ? restates.restates : NO_RESTATES;
+  return restates?.scope === scope ? restates.restates : NO_RESTATES;
 }

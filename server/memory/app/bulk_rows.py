@@ -1091,7 +1091,7 @@ async def _bulk_embed_rows(
             for ent, vec in zip(entity_texts, batch_vectors[_n_vk:_n_vke], strict=False)
         }
         state.retired_vectors = {
-            key: list(vec) for (key, _), vec in zip(retired, batch_vectors[_n_vke:], strict=False)
+            key: list(vec) for (key, _), vec in zip(retired, batch_vectors[_n_vke:], strict=True)
         }
         for (idx, _embed_text, excerpt, key_text), embedding in zip(
             state.pending, batch_vectors[: len(value_texts)], strict=True

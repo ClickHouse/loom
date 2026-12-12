@@ -236,30 +236,10 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
     only.
 
 **Restatements of a replaced value** (`server/memory/app/restates.py`). A write that
-replaces a live value runs a second probe after its verdict: the replaced text's vector,
-from the write's own embed call, is read against the rows of other keys
-(`conflicts.peer_rows`, the writer's scope) at the conflict threshold, with the policy,
-threshold and allowlist the write was judged by (`WriteConfig`; a field the write did
-not read is read here). The probe reads the successor's head beside the peers and stops
-when the successor no longer holds the value it wrote. Each decided, unpinned row at the
-threshold that the write's own verdict did not flag, that does not restate the new value
-and whose pair is not allowed against the new text is flagged by
-`conflicts.mark_restaters`: `status='conflicted'`, the successor's id added to its
-`conflict_with`, version + 1, through `write_versions_by_ids` with the successor's
-content hash as a guard. The successor is never written, and a revision's row names no
-peer (`REVISION_RESETS` clears `conflict_with`), so the flag is one-sided and
-`conflicts.resolve` on the restater writes it alone (`_sides` writes a peer only when it
-names the target). One `memory.restates_flagged` audit row lists the rows flagged, each
-with its content hash, whether it already awaited a decision and the version written,
-which the Review queue reads to tell a restatement from an ordinary conflict. The probe
-never raises: a failure is the `restates_unflagged` degradation. `memory.update_by_id`
-and `memory.update` run it beside same-key supersession (`update._supersede_and_probe`);
-a pipeline's revision runs none. `memory.bulk_set` probes each revised key, whose
-replaced text rode the batch's one embed call (`bulk_retired_texts`), and each row of
-another session its `newest_wins` supersession retired, embedded in one call after the
-insert, at most the conflict-check cap in all, `LOOM_BULK_CONFLICT_CHECK_CONCURRENCY` at
-a time. A mark holds a lock per restater it writes, so two probes that share a restater
-write it in turn and both land, and marks of other restaters run at once. See [coding-session control](coding-session-control.md#restatements-of-a-replaced-value).
+replaces a live value also probes the replaced text against the rows of other keys and
+flags, one-sided, the rows that still state it
+([a replaced value's restatements](../features/memory/conflicts-and-refusal.md#a-replaced-values-restatements);
+modules, reads and writes in [coding-session control](coding-session-control.md#restatements-of-a-replaced-value)).
 
 **Embedding purpose.** Stored values, key axes, conversation excerpts, summaries and
 chunks use document embeddings, including single-item writes and serial recovery after

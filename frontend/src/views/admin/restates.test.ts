@@ -154,6 +154,24 @@ describe("useRestates", () => {
     });
   });
 
+  it("keeps the flags on screen while a reload reads, and drops them for another namespace", async () => {
+    vi.mocked(listAuditLog).mockResolvedValueOnce({ rows: [event(S, "staging_deploy_day", [item()])] });
+    const { result, rerender } = renderHook(({ ns, reload }) => useRestates("acme", ns, reload), {
+      initialProps: { ns: "ops", reload: 0 },
+    });
+    await waitFor(() => expect(result.current.get(R)?.successorId).toBe(S));
+    let answer: (page: { rows: AuditEntry[] }) => void = () => {};
+    vi.mocked(listAuditLog).mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    rerender({ ns: "ops", reload: 1 });
+    await waitFor(() => expect(listAuditLog).toHaveBeenCalledTimes(2));
+    expect(result.current.get(R)?.successorId).toBe(S); // the reload has not answered
+    answer({ rows: [event(T, "release_day", [item()])] });
+    await waitFor(() => expect(result.current.get(R)?.successorId).toBe(T));
+    vi.mocked(listAuditLog).mockReturnValueOnce(new Promise(() => {}));
+    rerender({ ns: "dev", reload: 1 });
+    expect(result.current).toBe(NO_RESTATES);
+  });
+
   it("gives NO_RESTATES when the read fails", async () => {
     vi.mocked(listAuditLog).mockRejectedValue(new Error("403"));
     const { result } = renderHook(() => useRestates("acme", "ops", 0));

@@ -167,7 +167,7 @@ async def _allowlisted_keys(org: str, namespace: str, my_key: str) -> dict[str, 
     return await _conflicts_repo.allowlisted_peers(org, namespace, my_key, ch=get_client())
 
 
-def _without_exempt(
+def without_exempt(
     rows: list[dict[str, Any]], allowlisted: Mapping[str, tuple[str, str]], new_value: str
 ) -> list[dict[str, Any]]:
     """`rows` without the candidates an allowed pair exempts (`pair_exempts`), judged a
@@ -591,7 +591,7 @@ async def check_on_commit(
         rows = [] if scope is None else await nearest_peer_rows(ch, params, scope)
     else:
         rows = await _scoped_and_pinned_peers(ch, params, scope)
-    rows = await _without_erased(org, namespace, rows)
+    rows = await without_erased(org, namespace, rows)
     if not rows:
         return ConflictResult(verdict="clear", peers=[])
 
@@ -603,7 +603,7 @@ async def check_on_commit(
         if allowlisted_keys is not None
         else await _allowlisted_keys(org, namespace, memory_key)
     )
-    rows = _without_exempt(rows, allowlisted, new_value)
+    rows = without_exempt(rows, allowlisted, new_value)
     if not rows:
         return ConflictResult(verdict="clear", peers=[])
 
@@ -1161,8 +1161,10 @@ async def mark_restaters(
     successor, and the successor is never written, so a resolve of the restater decides it
     alone (`conflicts_ops._sides`). A restater that is retired, pinned, holds another value
     by now, or is already flagged against the successor is left as it is; nothing is
-    written once the successor no longer holds `successor_sha`. Each restater lands at its
-    read version + 1. Ids are recorded in dicts: `skip` and `change` may run again."""
+    written once the successor no longer holds `successor_sha`. The caller holds each
+    restater's key write lock (`restates`), so the restater is read and written with no
+    other locking writer between, and lands at its read version + 1. Ids are recorded in
+    dicts: `skip` and `change` may run again."""
     import server.memory.store as memory_repo
 
     flagged: dict[str, FlaggedRestater] = {}
@@ -1233,7 +1235,7 @@ async def peer_rows(
     return await _scoped_and_pinned_peers(ch, params, _writer_scope(user_id))
 
 
-async def _without_erased(
+async def without_erased(
     org: str, namespace: str, rows: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
     """The peers an erasure has not removed from the Postgres authority. ClickHouse still

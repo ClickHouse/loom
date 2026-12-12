@@ -897,6 +897,18 @@ async def test_a_pipelines_revision_probes_nothing(wired, pipeline, probes, monk
 
 
 @pytest.mark.asyncio
+async def test_an_undecided_revision_embeds_no_replaced_value(wired, probes, monkeypatch) -> None:
+    """An undecided revision disputes nothing, so the text it replaces is not embedded."""
+    embedder = _CountingEmbedder()
+    monkeypatch.setattr(update_mod, "get_embedder", lambda: embedder)
+    row = _row(memory_type="preference", status="active", conflict_with=[])
+    wired(ConflictResult(verdict="clear", peers=[]), row=row)
+    await update_mod.handle_memory_update(_input(tags=_IDEA_TAGS))
+    assert probes == [] and embedder.requests
+    assert all("Tuesday" not in text for request in embedder.requests for text in request)
+
+
+@pytest.mark.asyncio
 async def test_an_unchanged_value_probes_nothing(wired, probes, monkeypatch) -> None:
     embedder = _CountingEmbedder()
     monkeypatch.setattr(update_mod, "get_embedder", lambda: embedder)

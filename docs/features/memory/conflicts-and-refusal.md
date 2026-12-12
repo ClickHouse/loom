@@ -159,8 +159,8 @@ A write that replaces a live value also judges the value it replaced. Another me
 that states the old value in other words is out of date once the value changes, and
 nothing about the new value is close to it. So the replaced text is embedded in the
 write's own embed request, and after the write its vector is compared, as a new write's
-is, with the active rows of other keys in the writer's scope, at the conflict threshold,
-policy and allowlist the write was judged by. Each row at or above the threshold that
+is, with the live (active or conflicted) rows of other keys of the same type in the
+writer's scope, at the conflict threshold, policy and allowlist the write was judged by. Each row at or above the threshold that
 does not restate the new value is flagged `conflicted` against the row that holds the new
 value: its `conflict_with` names that row, its version goes up, and nothing else of it
 changes.

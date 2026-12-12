@@ -1,3 +1,4 @@
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -258,10 +259,19 @@ async def test_event_coverage_without_any_repository(monkeypatch) -> None:
     assert out.staleness.event_coverage[0].cause == "repo_not_indexed"
 
 
-@pytest.mark.asyncio
-async def test_health_reports_conflicted_from_the_review_count(monkeypatch) -> None:
-    """The count the Review queue badge reads, from its cache: a second call reads none."""
+@pytest.fixture
+def review_counts() -> Iterator[None]:
+    """The Review queue's cached counts, empty before the test and after it, pass or fail."""
     from server.memory.app import conflicts_ops
+
+    conflicts_ops.reset_conflicts_count_cache()
+    yield
+    conflicts_ops.reset_conflicts_count_cache()
+
+
+@pytest.mark.asyncio
+async def test_health_reports_conflicted_from_the_review_count(monkeypatch, review_counts) -> None:
+    """The count the Review queue badge reads, from its cache: a second call reads none."""
     from server.memory.store import conflicts as conflicts_repo
 
     reads: list[tuple[str, str]] = []
@@ -271,16 +281,15 @@ async def test_health_reports_conflicted_from_the_review_count(monkeypatch) -> N
         return 4, 2
 
     monkeypatch.setattr(conflicts_repo, "count_review", count_review)
-    conflicts_ops.reset_conflicts_count_cache()
     out, _ = await _health(monkeypatch)
     assert out.conflicted == 4
     assert (await _health(monkeypatch))[0].conflicted == 4 and reads == [("o", "personal")]
-    conflicts_ops.reset_conflicts_count_cache()
 
 
 @pytest.mark.asyncio
-async def test_health_answers_without_conflicted_when_the_count_fails(monkeypatch) -> None:
-    from server.memory.app import conflicts_ops
+async def test_health_answers_without_conflicted_when_the_count_fails(
+    monkeypatch, review_counts
+) -> None:
     from server.memory.store import conflicts as conflicts_repo
     from server.observability import degradations
 
@@ -288,7 +297,6 @@ async def test_health_answers_without_conflicted_when_the_count_fails(monkeypatc
         raise ConnectionError("ClickHouse is down")
 
     monkeypatch.setattr(conflicts_repo, "count_review", count_review)
-    conflicts_ops.reset_conflicts_count_cache()
     degradations.begin()
     out, _ = await _health(monkeypatch)
     assert out.conflicted is None

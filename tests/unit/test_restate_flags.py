@@ -7,9 +7,9 @@ that replaced it. The flag is one-sided: the restater names the successor, and t
 successor is never written. Nothing is deleted, and a probe that fails leaves the write
 as it was.
 
-`mark_restaters` and `write_versions_by_ids` are the real ones over a table of heads; the
-peer statements, the namespace row, the floor, the allowlist and the audit row are
-faked.
+`mark_restaters` and `write_versions_by_ids` are the real ones over a table of heads, and
+the key write locks the real ones over a fake lease table; the peer statements, the
+namespace row, the floor, the allowlist and the audit row are faked.
 """
 
 from __future__ import annotations
@@ -31,9 +31,10 @@ from server.memory.app.bulk_rows import _BulkWriteState
 from server.memory.domain.conflicts import ConflictResult, WriteConfig
 from server.memory.domain.embed_text import embedding_texts
 from server.memory.store import conflicts as conflicts_repo
-from server.memory.store import lifecycle, pg_memory
+from server.memory.store import key_write_lock, lifecycle, pg_memory
 from server.observability import audit, degradations
 from server.settings import settings
+from tests.unit.claims_fake import fake_key_locks
 from tests.unit.memory_store import heads_from
 
 S = "aaaaaaaa-0000-0000-0000-000000000001"  # the revised row, which holds the new value
@@ -162,7 +163,7 @@ def table(monkeypatch: pytest.MonkeyPatch) -> _Table:
         t.events.append("peers<")
         return [dict(p) for p in t.peers]
 
-    async def allowlisted(*_: Any) -> dict[str, tuple[str, str]]:
+    async def allowlisted(*_: Any, **__: Any) -> dict[str, tuple[str, str]]:
         t.reads.append("allowlist")
         return t.allowed
 
@@ -178,8 +179,9 @@ def table(monkeypatch: pytest.MonkeyPatch) -> _Table:
     monkeypatch.setattr(conflicts_repo, "namespace_write_row", ns_row)
     monkeypatch.setattr(cf, "resolve_conflict_floor", floor)
     monkeypatch.setattr(cf, "peer_rows", peer_rows)
-    monkeypatch.setattr(cf, "_allowlisted_keys", allowlisted)
+    monkeypatch.setattr(conflicts_repo, "allowlisted_peers", allowlisted)
     monkeypatch.setattr(audit, "emit", emit)
+    fake_key_locks(monkeypatch, wait_s=5.0)
     return t
 
 
@@ -241,11 +243,25 @@ def test_an_allow_with_the_new_text_exempts_and_one_with_the_old_text_does_not()
 
     def kept(pair: tuple[str, str]) -> list[str]:
         allowed = {"deploy_schedule_note": pair}
-        return [r["memory_id"] for r in cf._without_exempt(rows, allowed, _stored(NEW))]
+        return [r["memory_id"] for r in cf.without_exempt(rows, allowed, _stored(NEW))]
 
     assert kept((sha256_value_json(_stored(NEW)), peer_sha)) == []
     assert kept((sha256_value_json(_stored(OLD)), peer_sha)) == [R]  # allowed against OLD
     assert kept(("", "")) == []  # an allow by key exempts any text
+
+
+def test_an_object_in_another_key_order_replaces_nothing_and_restates_the_new_value() -> None:
+    """`{"b": 2, "a": 1}` written over `{"a": 1, "b": 2}` holds the same content: its write
+    embeds no replaced text, and a row of another key holding the object in the first
+    order restates the new value, so it is never flagged against it."""
+    old = _row(S, "deploy_window", {"a": 1, "b": 2})
+    reordered = _stored({"b": 2, "a": 1})
+    assert restates.retired_text(old, reordered) == ""
+    peer = {"memory_id": R, "value": _stored({"a": 1, "b": 2}), "dist": 0.0}
+    kept = restates.candidates(
+        [peer], threshold=0.8, successor_id=S, verdict_peer_ids=(), new_value=reordered
+    )
+    assert kept == []
 
 
 @pytest.mark.parametrize(
@@ -362,6 +378,26 @@ async def test_mark_restaters_records_was_conflicted_and_the_version_it_wrote(
     }
     assert {str(v["memory_id"]): v["version"] for v in table.written} == {R: 4, X: 8}
     assert table.rows[X].conflict_with == ["bbbbbbbb-0000-0000-0000-000000000009", S]
+
+
+async def test_a_mark_waits_for_a_writer_that_holds_the_restaters_key_lock(
+    table: _Table,
+) -> None:
+    """A writer that holds R's key lock (the conflict resolver unlinking a settled peer)
+    writes R before the mark reads it: the mark lands above that write and keeps it."""
+    r = table.rows[R]
+    table.change(R, status="conflicted", conflict_with=[X])
+    lock = key_write_lock.key_write_locks.hold(
+        "acme", "ops", r.agent, r.user_id, r.session_id, r.memory_key
+    )
+    async with lock:
+        flagging = asyncio.create_task(restates.flag_restaters(_probe(table)))
+        await asyncio.sleep(0.05)
+        assert "peers<" in table.events and table.written == []  # read, waiting for the lock
+        table.change(R, status="active", conflict_with=[], version=4)  # the unlink
+    assert await flagging == [R]
+    assert (table.rows[R].status, table.rows[R].conflict_with) == ("conflicted", [S])
+    assert table.rows[R].version == 5
 
 
 # ---- the probe
@@ -484,6 +520,16 @@ async def test_the_audit_row_names_ids_and_hashes_never_a_value(table: _Table) -
     assert RESTATED not in json.dumps(row) and NEW not in json.dumps(row)
 
 
+async def test_a_row_holding_the_new_object_in_another_key_order_is_not_flagged(
+    table: _Table,
+) -> None:
+    table.change(S, value={"b": 2, "a": 1}, value_text=_stored({"b": 2, "a": 1}))
+    table.change(R, value={"a": 1, "b": 2}, value_text=_stored({"a": 1, "b": 2}))
+    table.peers = [_peer(table.rows[R], dist=0.0)]
+    assert await restates.flag_restaters(_probe(table)) == []
+    assert table.written == [] and table.audit == []
+
+
 async def test_nothing_flagged_writes_no_audit_row(table: _Table) -> None:
     table.peers = [_peer(table.rows[R], dist=0.3)]  # below the threshold
     assert await restates.flag_restaters(_probe(table)) == []
@@ -569,19 +615,19 @@ class _Embedder:
 class _Probes:
     """The `flag_restaters` calls a batch made."""
 
-    calls: list[tuple[restates.RestateProbe, set[str], Any]] = field(default_factory=list)
+    calls: list[tuple[restates.RestateProbe, set[str]]] = field(default_factory=list)
 
     @property
     def successors(self) -> list[str]:
-        return [p.successor_id for p, _, _ in self.calls]
+        return [p.successor_id for p, _ in self.calls]
 
 
 @pytest.fixture
 def probes(monkeypatch: pytest.MonkeyPatch) -> _Probes:
     seen = _Probes()
 
-    async def flag(probe: Any, *, verdict_peer_ids: Any = (), mark_locks: Any = None) -> list[str]:
-        seen.calls.append((probe, set(verdict_peer_ids), mark_locks))
+    async def flag(probe: Any, *, verdict_peer_ids: Any = ()) -> list[str]:
+        seen.calls.append((probe, set(verdict_peer_ids)))
         return []
 
     monkeypatch.setattr(restates, "flag_restaters", flag)
@@ -635,11 +681,11 @@ async def test_flag_bulk_probes_revised_rows_only(table: _Table, probes: _Probes
     state.existing_rows["release_branch_rule"] = table.rows[X]
     state.memory_rows.append(_revision(table, table.rows[X], X))
     _, work = await _flag_bulk(state, marks=[(S, [X])], embedder=embedder)
-    ((probe, verdict_peers, locks),) = probes.calls
+    ((probe, verdict_peers),) = probes.calls
     assert (probe.successor_id, probe.retired_sha, probe.op) == (S, "sha-old-1", "memory.bulk_set")
     assert probe.retired_embedding == [0.0, 0.5, 0.5] and probe.new_value == _stored(NEW)
     assert (probe.cfg.threshold, probe.cfg.policy) == (0.8, "auto_reinforce")
-    assert verdict_peers == {X} and isinstance(locks[R], asyncio.Lock)
+    assert verdict_peers == {X}
     assert embedder.requests == []  # the replaced text rode the batch's request
     assert "restates" in work["stage_ms"]
 
@@ -668,7 +714,7 @@ async def test_flag_bulk_probes_rows_the_batch_retires_by_key(
     # One request after the insert, holding only the loser's text.
     text = embedding_texts("semantic", OLD, _stored(OLD), "staging_deploy_day")[1]
     assert embedder.requests == [[text]]
-    ((probe, _, _),) = probes.calls
+    ((probe, _),) = probes.calls
     assert (probe.successor_id, probe.retired_sha) == (WINNER, "sha-5")
     assert probe.retired_embedding == [0.0, 1.0, 0.0] and probe.user_id == "-"
 

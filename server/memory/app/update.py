@@ -192,9 +192,7 @@ async def _supersede_and_probe(
                 person_attested=person_attested,
             )
         )
-    for result in await asyncio.gather(*jobs, return_exceptions=True):
-        if isinstance(result, BaseException):
-            raise result
+    await after_write.await_followups(jobs)
 
 
 async def handle_memory_update_by_id(input: MemoryUpdateByIdInput) -> MemoryUpdateByIdOutput:
@@ -1159,11 +1157,16 @@ async def _embed_and_check(
     *,
     op: str,
     probe: bool,
+    tags: list[str],
+    attested: bool,
 ) -> tuple[list[float], list[float], str, Any, list[float]]:
     """(the revised value's vector, its key's vector, the key text embedded, the conflict
     verdict, the replaced value's vector) for a searchable row; empty ones and None for a
-    row with no `embedder`. `probe`: the replaced value, when live and searchable, is
-    embedded in the same request, for the restate probe (`restates`)."""
+    row with no `embedder`. An undecided revision (by its new `tags`, and `attested`: a
+    person's attestation binds its new text) disputes nothing: its conflict lands clear,
+    owing no judgement, and it probes no restatement. `probe`: the replaced value of a
+    decided revision, when live and searchable, is embedded in the same request, for the
+    restate probe (`restates`)."""
     if embedder is None:
         return [], [], "", None, []
     # Same embed text as memory.set (topic-keying aside). Recompute the
@@ -1172,7 +1175,10 @@ async def _embed_and_check(
     # zeroed columns. Humanized key form must match memory.set's input or
     # the same key embeds two different ways.
     key_text = key_axis_text(existing.memory_key or "")
-    live = probe and existing.status in SERVED_STATUSES
+    stage = memory_stage.stage_of(
+        existing.memory_type, tags, person_attested=attested, pinned=existing.pinned
+    )
+    live = probe and stage != "undecided" and existing.status in SERVED_STATUSES
     embedding, key_embedding, retired_vec = await _embed_value_and_key(
         embedder,
         _build_embed_text(serialized_value, memory_key=existing.memory_key),
@@ -1186,6 +1192,13 @@ async def _embed_and_check(
         embedding=embedding,
         cfg_task=cfg_task,
         op=op,
+    )
+    conflict_result = memory_stage.undisputed(
+        conflict_result,
+        existing.memory_type,
+        tags,
+        pinned=existing.pinned,
+        person_attested=attested,
     )
     return embedding, key_embedding, key_text, conflict_result, retired_vec
 
@@ -1243,18 +1256,18 @@ async def _write_revision(
     # The namespace's write config in one round trip beside the embedding call, as memory.set
     # does — not six reads in a row.
     cfg_task = _cf_start_write_config(input.org, existing, embedder is not None)
-    embedding, key_embedding, key_text, conflict_result, retired_vec = await _embed_and_check(
-        input, existing, embedder, serialized_value, cfg_task, op=op, probe=not pipeline
-    )
-    # An undecided revision disputes nothing: its conflict lands clear, owing no judgement.
     # The version carries the row's attestation, which still binds a value it keeps.
     attested = memory_stage.person_attested(existing.verified_by, existing.verified_sha256, new_sha)
-    conflict_result = memory_stage.undisputed(
-        conflict_result,
-        existing.memory_type,
-        new_tags,
-        pinned=existing.pinned,
-        person_attested=attested,
+    embedding, key_embedding, key_text, conflict_result, retired_vec = await _embed_and_check(
+        input,
+        existing,
+        embedder,
+        serialized_value,
+        cfg_task,
+        op=op,
+        probe=not pipeline,
+        tags=new_tags,
+        attested=attested,
     )
     duplicate_of_id, status_cols = _status_columns(conflict_result)
     revision_run_id = _revision_run_id(input, existing)

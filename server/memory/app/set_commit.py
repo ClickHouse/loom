@@ -498,19 +498,6 @@ async def _audit_set_receipt(
         ) from e
 
 
-async def _await_point_followups(followups: list[Awaitable[Any]]) -> list[Any]:
-    """Run a committed row's follow-ups together and return their results.
-
-    The first failure is raised once all have ended, so one failed step does not abandon
-    the others.
-    """
-    results = await asyncio.gather(*followups, return_exceptions=True)
-    for result in results:
-        if isinstance(result, BaseException):
-            raise result
-    return results
-
-
 async def _land_plain_row(w: _SetWrite, ch: Any, *, high: bool) -> int:
     """Write the plain row and announce it, and fence a 'high' one whenever it may be in:
     under Postgres committed and handed to the publication batch, on ClickHouse inserted
@@ -590,7 +577,7 @@ async def _land_plain_clickhouse(w: _SetWrite, ch: Any, *, high: bool) -> int:
         finally:
             if w.inserted:
                 await finish_followups(
-                    _await_point_followups([_receipt_for_set(w, ch), safety()]),
+                    after_write.await_followups([_receipt_for_set(w, ch), safety()]),
                     name="memory.set.followups",
                 )
         return version
@@ -1208,7 +1195,7 @@ async def _set_after_write(
         return await _set_chunks.write_set_chunks_fail_open(input, ch=ch, embedder=embedder)
 
     # The restate probe runs beside them: it writes rows of other keys only.
-    _, chunks_written, _ = await _await_point_followups(
+    _, chunks_written, _ = await after_write.await_followups(
         [_projections(), _chunks(), restates.after_set(w, conflict_result, _cfg)]
     )
     # The insert happened either way; the verdict says what kind of row it is.
@@ -1308,7 +1295,7 @@ async def _set_post_insert(
         ),
     ]
     with traced("memory.set.post_insert", concurrent=len(tail)):
-        await finish_followups(_await_point_followups(tail), name="memory.set.post_insert")
+        await finish_followups(after_write.await_followups(tail), name="memory.set.post_insert")
 
 
 def _note_revised_value(w: _SetWrite) -> None:
