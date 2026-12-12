@@ -318,6 +318,23 @@ describe("syncCounts", () => {
       "file type not readable: 2; http_404: 1; over the size limit: 1",
     );
   });
+
+  it("the counts name the files a suite holds", () => {
+    const turn = { status: "ok", documents_seen: 40, changed: 3, unconverted: 2 };
+    expect(syncCounts(sync({ ...turn, checks_held_total: 2 }))).toBe(
+      "40 documents listed · 3 written · 2 not converted · 2 held by a suite",
+    );
+    // None held, and a server that sends no such field: the counts as they were.
+    const plain = "40 documents listed · 3 written · 2 not converted";
+    expect(syncCounts(sync({ ...turn, checks_held: [], checks_held_total: 0 }))).toBe(plain);
+    expect(syncCounts(sync(turn))).toBe(plain);
+  });
+
+  it("a suite's refusal has words in the not-converted detail", () => {
+    expect(unconvertedDetail({ "write_refused:CHECKS_REQUIRED": 2, "write_refused:LOCKED": 1 })).toBe(
+      "held by a required suite: 2; write_refused:LOCKED: 1",
+    );
+  });
 });
 
 describe("the add form", () => {
@@ -894,11 +911,16 @@ describe("sourceActions", () => {
     // refuses its pause and its refresh, and removes it.
     expect(names({ ...registered, worker: null }, admin)).toEqual(["retire"]);
     // An assigned source: the subject that assigned it retires it, pauses it with the
-    // writer role and resumes it with the admin role; any writer asks for a sync, and a
-    // platform admin retires only.
+    // writer role, and edits and resumes it with the admin role; any writer asks for a
+    // sync, and a platform admin retires only.
     expect(names(assigned, registrant)).toEqual(["pause", "sync", "retire"]);
     expect(names({ ...assigned, paused: true }, registrant)).toEqual(["sync", "retire"]);
-    expect(names({ ...assigned, paused: true }, { ...registrant, admin: true })).toEqual(["resume", "sync", "retire"]);
+    expect(names({ ...assigned, paused: true }, { ...registrant, admin: true })).toEqual([
+      "edit-assignment",
+      "resume",
+      "sync",
+      "retire",
+    ]);
     expect(names(assigned, { ...registrant, writer: false })).toEqual(["retire"]);
     expect(names(assigned, admin)).toEqual(["sync"]);
     expect(names(assigned, writer)).toEqual(["sync"]);
@@ -956,12 +978,36 @@ describe("sourceActions", () => {
       "retire",
     ]);
     expect(names(owned, { ...writer, closed: true })).toEqual(["retire"]);
-    // An assigned source is changed where it was assigned, whatever its entry carries.
+    // An assigned source has no selection to replace, whatever its entry carries.
     expect(names({ ...assigned, owned_by_caller: true, worker: held.worker }, registrant)).toEqual([
       "pause",
       "sync",
       "retire",
     ]);
+  });
+
+  // Fails when a caller the server refuses (anyone but the subject that assigned the source,
+  // or that subject without the admin role the assignment asks) is offered the edit, when a
+  // closed place offers it, or when it is not the menu's first item.
+  it("edit is offered to the registrant only", () => {
+    const assigner = { ...admin, subject: "sa:host-control" };
+    expect(names(assigned, assigner)).toEqual(["edit-assignment", "pause", "sync", "retire"]);
+    expect(names({ ...assigned, paused: true }, assigner)).toEqual(["edit-assignment", "resume", "sync", "retire"]);
+    // An entry of a server that pauses no source still names who manages it.
+    const { paused: _paused, ...older } = assigned;
+    expect(names(older, assigner)).toEqual(["edit-assignment", "sync", "retire"]);
+    // A writer, the place's administrator and a platform admin who did not assign it.
+    expect(names(assigned, writer)).toEqual(["sync"]);
+    expect(names(assigned, admin)).toEqual(["sync"]);
+    expect(names(assigned, { ...admin, platformAdmin: true })).toEqual(["sync", "retire"]);
+    // The assignment asks the admin role of the subject that assigned it too.
+    expect(names(assigned, registrant)).not.toContain("edit-assignment");
+    // A caller with no subject matches no entry.
+    expect(names(assigned, { ...admin, subject: undefined })).toEqual(["sync"]);
+    // A closed place takes no assignment.
+    expect(names(assigned, { ...assigner, closed: true })).toEqual(["retire"]);
+    // A registration is not assigned: its owner edits its selection.
+    expect(names({ ...registered, owned_by_caller: true }, assigner)).not.toContain("edit-assignment");
   });
 
   // Fails when a paused source's Sync now is offered with no reason, when the reason of a

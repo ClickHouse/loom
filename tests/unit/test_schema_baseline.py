@@ -240,6 +240,13 @@ def test_the_journal_files() -> None:
         "191_graph_link_row_key.sql",
         "192_knowledge_report_search.sql",
         "193_memory_instruction_refs.sql",
+        "194_session_writers.sql",
+        "195_entity_type_rows.sql",
+        "196_memory_event_refs.sql",
+        "197_org_directory_state.sql",
+        "198_search_miss_rule.sql",
+        "199_session_lexical.sql",
+        "200_session_term_backfill.sql",
     ]
 
 

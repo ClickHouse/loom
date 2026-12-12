@@ -100,7 +100,7 @@ def _health_provider_fields(
     from server.insights.app import provider_runtime
     from server.insights.app.analysis import analysis_state
     from server.llm.client import llm_is_fake
-    from server.memory.app import code_link_lag
+    from server.memory.app import code_link_lag, event_coverage_gaps
     from server.observability import instance as _instance
     from server.observability import provider_health
     from server.observability.problems import HealthState, collect_problems, derive_status
@@ -153,6 +153,7 @@ def _health_provider_fields(
             code_repos=known_repo_count(),
             code_repos_untriggered=ingest_trigger.untriggered(),
             memory_links_behind=code_link_lag.behind(),
+            out_of_date_gaps=event_coverage_gaps.gaps(),
         ),
     )
     return {
@@ -244,7 +245,7 @@ def _calibration_block(fake_embedding: bool) -> dict[str, object]:
 
 def _ratelimit_block() -> dict[str, Any]:
     """Which backend holds the rate buckets: "shared" means the web workers of
-    this server draw from one table; "per-process" means the cap is divided by
+    this server draw from one table; "per-process" means the rate is divided by
     replicas × workers and a keep-alive client sees 1/N."""
     try:
         from server.core.ratelimit import get_limiter

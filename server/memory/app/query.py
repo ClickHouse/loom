@@ -7,7 +7,7 @@ import logging
 import re
 import uuid
 from datetime import datetime
-from typing import Any, Literal
+from typing import Any, Literal, TypedDict
 
 from fastapi import HTTPException
 
@@ -32,6 +32,7 @@ from server.memory.api.models_crud import (
     MemoryStatusesOutput,
     _MemoryListEntry,
 )
+from server.memory.api.models_instructions import InstructionRef
 from server.memory.api.models_search import (
     MemoryAggregateInput,
     MemoryAggregateOutput,
@@ -40,9 +41,11 @@ from server.memory.api.models_search import (
 from server.memory.app.get_output import duplicate_of_shown, reads_usage_totals, row_output
 from server.memory.app.provenance import writer_actor
 from server.memory.app.served_superseded import ServedFlags, shown_successors
+from server.memory.domain import memory_stage
 from server.memory.domain import trust as _trust
 from server.memory.domain.entity_sentinels import public_entities
 from server.memory.domain.identity_columns import IdentityColumn
+from server.memory.domain.instruction_lines import parse_marker, uuid_prefix
 from server.memory.store.rows import MemoryRow
 from server.observability import audit as _audit
 from server.observability import degradations
@@ -209,12 +212,60 @@ _STATUS_FLAGS: tuple[
 )
 
 
+class MemoryIdFilter(TypedDict):
+    """The id filters of a list, as the store's list and count reads take them: the ref
+    states an `instruction_state` matches (None = no such filter) and the id prefix a
+    `marker` names ('' = none)."""
+
+    ref_states: list[str] | None
+    id_prefix: str
+
+
+# The ref states each `instruction_state` lists: a line a reviewer kept is still in the file.
+_INSTRUCTION_STATES: dict[str, tuple[str, ...]] = {
+    "present": ("present", "kept"),
+    "declined": ("declined",),
+}
+
+
+async def _memory_id_filter(input: MemoryListInput) -> MemoryIdFilter | None:
+    """The id filters `instruction_state` and `marker` ask for, or None when no memory is in
+    the asked state, so the list reads nothing in loom.memory. The state is gated by the
+    per-replica cache the entries' refs read behind, so the two agree, and an org that never
+    synced pays no refs read. The marker needs no read: a marker in an open rules PR has no
+    ref yet, so the list matches it against loom.memory itself."""
+    from server.memory.app import instruction_hide
+    from server.memory.store import instructions as refs_store
+
+    ref_states = None
+    if input.instruction_state:
+        ref_states = list(_INSTRUCTION_STATES[input.instruction_state])
+        if not (
+            await instruction_hide.org_has_refs_cached(input.org)
+            and await refs_store.any_memory_in_state(input.org, input.namespace, ref_states)
+        ):
+            return None
+    id_prefix = uuid_prefix(parse_marker(input.marker)[0]) if input.marker else ""
+    return {"ref_states": ref_states, "id_prefix": id_prefix}
+
+
+async def _instruction_refs(
+    input: MemoryListInput, sha256_by_id: dict[str, str]
+) -> dict[str, list[InstructionRef]]:
+    """The listed memories' instruction-file refs, keyed by memory id: one read per page,
+    and none in an org that never synced an instruction file."""
+    from server.memory.app.instructions import instruction_refs_by_id
+
+    return await instruction_refs_by_id(input.org, input.namespace, sha256_by_id, op="memory.list")
+
+
 async def _hidden_under_prefix(
     input: MemoryListInput,
     identity: Any,
     tag_filter: TagFilter | None,
     served: ServedFlags,
     total: int,
+    ids: MemoryIdFilter,
 ) -> dict[str, Any]:
     """How many rows under the asked prefix the status filter hid, when the answer is otherwise
     empty — a prefix listing is a lookup by name, and "0 keys" while the keys exist misleads a
@@ -235,11 +286,13 @@ async def _hidden_under_prefix(
         contains=input.contains or None,
         pinned_only=input.pinned_only,
         conflicted_only=input.conflicted_only,
+        undecided_only=input.undecided_only,
         include_tombstoned=input.include_tombstoned,
         include_duplicates=True,
         include_superseded=True,
         include_proposed=True,
         scope=request_scope(),
+        **ids,
     )
     if every <= total:
         return {}
@@ -285,7 +338,10 @@ async def _handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
     _served = served_flags(input)  # duplicates and superseded rows
 
     if input.sort_by == "score":
-        return _project_entries(await _list_by_score(input, tag_filter, _served), keep)
+        ids = await _memory_id_filter(input)
+        if ids is None:
+            return _project_entries(MemoryListOutput(entries=[], truncated=False), keep)
+        return _project_entries(await _list_by_score(input, tag_filter, _served, ids), keep)
 
     # The namespace's newest version is the change watermark. A poller that sends the one it
     # has learns "nothing moved" from this one small read instead of the page, the total and the
@@ -300,6 +356,13 @@ async def _handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
             truncated=False,
             namespace_version=namespace_version,
             unchanged=True,
+        )
+    # After the watermark, so a poll that learns "nothing moved" reads no ref.
+    ids = await _memory_id_filter(input)
+    if ids is None:
+        return _project_entries(
+            MemoryListOutput(entries=[], truncated=False, namespace_version=namespace_version),
+            keep,
         )
 
     # A caller that wants the number and not the page gets the two counts and no rows (asking
@@ -317,12 +380,14 @@ async def _handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
             contains=input.contains or None,
             pinned_only=input.pinned_only,
             conflicted_only=input.conflicted_only,
+            undecided_only=input.undecided_only,
             order_by="created_at_desc",
             limit=input.limit + 1,
             offset=input.offset,
             include_tombstoned=input.include_tombstoned,
             preview=True,  # The stored 2 KB preview, not the value
             **_served,
+            **ids,
             scope=scope,
         )
     # Sampled before the rows so a poller never misses a write, and again after: a write in
@@ -337,8 +402,11 @@ async def _handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
     rows = await _served_by_authority(input, rows, _served)
     if _wants_usage(keep):
         rows = await memory_repo.overlay_usage_totals_many(rows)
+    refs = await _instruction_refs(
+        input, {str(r.memory_id): _trust.row_content_sha256(r) for r in rows}
+    )
     total, today = await _list_counts(
-        input, identity, tag_filter, _served, scope, namespace_version
+        input, identity, tag_filter, _served, scope, namespace_version, ids
     )
     preview_chars = _preview_chars(input)
     return _project_entries(
@@ -346,7 +414,7 @@ async def _handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
             total=total,
             today=today,
             namespace_version=namespace_version,
-            **await _hidden_under_prefix(input, identity, tag_filter, _served, total),
+            **await _hidden_under_prefix(input, identity, tag_filter, _served, total, ids),
             entries=[
                 _MemoryListEntry(
                     memory_key=r.memory_key,
@@ -383,6 +451,7 @@ async def _handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
                     # A short secret's hash can be guessed; a high row's comes with the value.
                     content_sha256="" if r.sensitivity == "high" else _trust.row_content_sha256(r),
                     char_limit=r.char_limit,
+                    instruction_refs=refs.get(str(r.memory_id), []),
                 )
                 for r, (pv, pcut) in ((r, _preview_for_list(r, preview_chars)) for r in rows)
             ],
@@ -400,8 +469,11 @@ async def _list_counts(
     _served: ServedFlags,
     scope: Any,
     namespace_version: str,
+    ids: MemoryIdFilter,
 ) -> tuple[int, int]:
-    """The total and today counts, remembered per (scope, namespace version, UTC day)."""
+    """The total and today counts, remembered per (scope, namespace version, UTC day). Not
+    remembered under an `instruction_state` filter: a sync changes the ids it matches and
+    leaves the namespace version as it was."""
     # The two counts under FINAL are remembered per (scope, namespace version, UTC day) — a
     # changed page recomputes them once, not on every poll that saw a change.
     from datetime import UTC, datetime
@@ -423,12 +495,15 @@ async def _list_counts(
         input.contains or "",
         bool(input.pinned_only),
         bool(input.conflicted_only),
+        bool(input.undecided_only),
         bool(input.include_tombstoned),
         tuple(sorted(_served.items())),
+        ids["id_prefix"],
         namespace_version,
         _today_start.date().isoformat(),
     )
-    cached = _list_counts_cache.get(count_key)
+    remembered = bool(namespace_version) and ids["ref_states"] is None
+    cached = _list_counts_cache.get(count_key) if remembered else None
     if cached is not None:
         total, today = cached
     else:
@@ -441,8 +516,10 @@ async def _list_counts(
             contains=input.contains or None,
             pinned_only=input.pinned_only,
             conflicted_only=input.conflicted_only,
+            undecided_only=input.undecided_only,
             include_tombstoned=input.include_tombstoned,
             **_served,
+            **ids,
             scope=scope,
         )
         # "Today" = created since UTC midnight. CH stores naive-UTC DateTimes, so
@@ -456,12 +533,14 @@ async def _list_counts(
             contains=input.contains or None,
             pinned_only=input.pinned_only,
             conflicted_only=input.conflicted_only,
+            undecided_only=input.undecided_only,
             include_tombstoned=input.include_tombstoned,
             created_since=_today_start,
             **_served,
+            **ids,
             scope=scope,
         )
-        if namespace_version:
+        if remembered:
             if len(_list_counts_cache) > 2048:
                 _list_counts_cache.clear()
             _list_counts_cache[count_key] = (total, today)
@@ -486,7 +565,10 @@ async def _served_by_authority(
 
 
 async def _list_by_score(
-    input: MemoryListInput, tag_filter: TagFilter | None, served: ServedFlags
+    input: MemoryListInput,
+    tag_filter: TagFilter | None,
+    served: ServedFlags,
+    ids: MemoryIdFilter,
 ) -> MemoryListOutput:
     """sort_by="score": `evidence_count + recall_count*0.5` DESC with the optional
     per-memory_type `quotas` cap; tags match in any case."""
@@ -544,6 +626,10 @@ async def _list_by_score(
         where.append("pinned = 1")
     if input.conflicted_only:
         where.append("status = 'conflicted'")
+    if input.undecided_only:
+        # Unaliased: the usage fold's join adds only `usage_*` columns.
+        where.append(memory_stage.UNDECIDED_SQL)
+    memory_repo.memory_id_where(where, params, **ids)
     # Wider pool so per-type quota trimming has rows to choose from.
     if input.quotas:
         params["lim"] = sum(input.quotas.values()) * 4 + 1
@@ -594,9 +680,12 @@ async def _list_by_score(
         params=params,
     )
     score_total = int(_total_row["n"]) if _total_row else 0
+    refs = await _instruction_refs(
+        input, {str(r["memory_id"]): _trust.selected_row_sha256(r) for r in rows_dict}
+    )
     return MemoryListOutput(
         total=score_total,
-        entries=[_score_entry(r) for r in rows_dict],
+        entries=[_score_entry(r, refs.get(str(r["memory_id"]), [])) for r in rows_dict],
         truncated=truncated,
         rows_read=rows_read,
     )
@@ -622,9 +711,9 @@ def _within_quotas(
     return kept
 
 
-def _score_entry(r: dict[str, Any]) -> _MemoryListEntry:
-    """One score-ordered list row. A 'high' row's value, hash and entities are readable by
-    key only, through an audited read."""
+def _score_entry(r: dict[str, Any], refs: list[InstructionRef]) -> _MemoryListEntry:
+    """One score-ordered list row and its instruction-file refs. A 'high' row's value, hash
+    and entities are readable by key only, through an audited read."""
     high = r.get("sensitivity") == "high"
     return _MemoryListEntry(
         memory_key=r["memory_key"],
@@ -651,12 +740,13 @@ def _score_entry(r: dict[str, Any]) -> _MemoryListEntry:
         verified_by=r.get("verified_by") or "",
         verification=_trust.row_verification(r),
         sensitivity=r.get("sensitivity") or "",
+        instruction_refs=refs,
     )
 
 
 def _project_entries(out: MemoryListOutput, keep: frozenset[str] | None) -> MemoryListOutput:
     """Stamp the resolved field whitelist on every entry so
-    the wire carries only those keys (plus `memory_key` and `sensitivity`). None = untouched."""
+    the wire carries only those keys (plus `LIST_ENTRY_ALWAYS`). None = untouched."""
     if keep is not None:
         for e in out.entries:
             e._projection = keep

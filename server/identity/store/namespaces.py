@@ -183,3 +183,24 @@ async def labels(
         str(r["namespace"]): {"title": str(r["title"]), "description": str(r["description"])}
         for r in rows
     }
+
+
+async def logging_ever_set(org: str, namespace: str, *, ch: _CHClient | None = None) -> bool:
+    """Whether anybody ever set the namespace's Record conversations switch, by its audit
+    rows: a `conversation.set_logging`, or a `namespace.register` that sent
+    `conversation_logging_enabled` as true or false (a settings save that left it alone
+    sends null). Every build audits both ops, so a turn-off made before the switch's
+    change time was stored, or served by the previous build, still counts."""
+    row = await (ch or _default_client()).query_one(
+        """
+        SELECT 1 AS set FROM loom.audit_log
+        WHERE org = {org:String} AND namespace = {ns:String}
+          AND (event_type = 'conversation.set_logging'
+               OR (event_type = 'namespace.register'
+                   AND JSONExtractRaw(subject, 'conversation_logging_enabled')
+                       IN ('true', 'false')))
+        LIMIT 1
+        """,
+        params={"org": org, "ns": namespace},
+    )
+    return row is not None

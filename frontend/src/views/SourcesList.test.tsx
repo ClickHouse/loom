@@ -22,6 +22,8 @@ const sources = vi.hoisted(() => ({
   pauseSource: vi.fn(),
   previewWorkerSource: vi.fn(),
   registerWorkerSource: vi.fn(),
+  previewAssignment: vi.fn(),
+  assignSource: vi.fn(),
   removeKnowledgeSource: vi.fn(),
   // Unanswered, as on a deployment with no source worker: the Worker accounts entry is hidden.
   listWorkerAccounts: vi.fn(),
@@ -115,6 +117,31 @@ const ASSIGNED_NOTES: KnowledgeSource = {
   worker_subject: "sa:fleet:scout",
   managed_by: "sa:host-control",
   paused: false,
+};
+
+/** A source the caller assigned, as the list answers it and as inspect answers that caller. */
+const MY_NOTES: KnowledgeSource = { ...ASSIGNED_NOTES, managed_by: "alice", reader: "wiki_pages", max_documents: 500 };
+const ASSIGNED_HANDBOOK: KnowledgeSource = { ...ASSIGNED_NOTES, name: "handbook" };
+const MY_NOTES_DETAIL = {
+  ...MY_NOTES,
+  assignment: {
+    ref: "conn-7",
+    generation: 3,
+    profile_digest: "ab".repeat(32),
+    selection: "selected",
+    changed_since: false,
+  },
+  documents: [],
+};
+const NOTES_PREVIEW = {
+  name: "notes",
+  source_id: "0b9d7c1e-5a55-4a0e-9a53-6f0f4d1f3c11",
+  created: false,
+  changed: true,
+  access_rule: { reader_policy: "collection_wide", stores_copy: true, later_matches: false },
+  stores_copy: true,
+  includes_later_matches: false,
+  item_count: 2,
 };
 
 describe("SourcesList", () => {
@@ -469,6 +496,99 @@ describe("SourcesList", () => {
     await waitFor(() => expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(2));
   });
 
+  // Fails when the subject that assigned a source is offered no way to its assignment, when
+  // the item is not the menu's first, when another subject is offered it, or when a saved
+  // assignment leaves the list unread.
+  it("the registrant's row offers Edit assignment first", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
+    sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [MY_NOTES, ASSIGNED_HANDBOOK] });
+    sources.inspectKnowledgeSource.mockResolvedValue(MY_NOTES_DETAIL);
+    sources.previewAssignment.mockResolvedValue(NOTES_PREVIEW);
+    sources.assignSource.mockResolvedValue({ name: "notes", source_id: "s", created: false, changed: true });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable connectedManageable />);
+    // An administrator who did not assign a source is not offered its assignment.
+    await userEvent.click(await screen.findByRole("button", { name: "Actions for handbook" }));
+    const theirs = await screen.findByRole("menu", { name: "Actions for handbook" });
+    expect(
+      within(theirs)
+        .getAllByRole("menuitem")
+        .map((item) => item.textContent),
+    ).toEqual(["Sync now"]);
+    await userEvent.keyboard("{Escape}");
+    await userEvent.click(screen.getByRole("button", { name: "Actions for notes" }));
+    const menu = await screen.findByRole("menu", { name: "Actions for notes" });
+    expect(
+      within(menu)
+        .getAllByRole("menuitem")
+        .map((item) => item.textContent),
+    ).toEqual(["Edit assignment", "Pause", "Sync now", "Retire"]);
+    await userEvent.click(within(menu).getByRole("menuitem", { name: "Edit assignment" }));
+    const dialog = await screen.findByRole("dialog", { name: "Edit the assignment of notes" });
+    const field = await within(dialog).findByRole<HTMLTextAreaElement>("textbox", { name: "Documents" });
+    expect(field.value).toBe("page-1");
+    expect(sources.inspectKnowledgeSource).toHaveBeenCalledWith(
+      { org: "acme", namespace: "docs" },
+      "notes",
+      expect.anything(),
+    );
+    await userEvent.type(field, "{Enter}page-2");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Review" }));
+    // The rule is worded for the place the section is mounted on.
+    expect(
+      await within(dialog).findByText(
+        "Everyone who can see this repository can read the copies. The provider's permissions are not checked.",
+      ),
+    ).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith("Saved notes. Its worker lists everything again on its next turn.", "ok"),
+    );
+    const body = expect.objectContaining({ name: "notes", ref: "conn-7", items: [{ id: "page-1" }, { id: "page-2" }] });
+    expect(sources.previewAssignment).toHaveBeenCalledWith({ org: "acme", namespace: "docs" }, body, expect.anything());
+    expect(sources.assignSource).toHaveBeenCalledWith({ org: "acme", namespace: "docs" }, body);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(2));
+  });
+
+  // Fails when a server that knows no preview keeps offering an edit it cannot review, or
+  // when a section mounted again never offers it again.
+  it("an unknown preview operation hides the item until the section is mounted again", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
+    sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [MY_NOTES] });
+    sources.inspectKnowledgeSource.mockResolvedValue(MY_NOTES_DETAIL);
+    sources.previewAssignment.mockRejectedValue(new ApiError({ status: 404, message: "Not Found" }));
+    const view = render(<SourcesList org="acme" namespace="docs" place={place} manageable connectedManageable />);
+    const offered = async () => {
+      await userEvent.click(await screen.findByRole("button", { name: "Actions for notes" }));
+      const menu = await screen.findByRole("menu", { name: "Actions for notes" });
+      return {
+        menu,
+        labels: within(menu)
+          .getAllByRole("menuitem")
+          .map((item) => item.textContent),
+      };
+    };
+    const first = await offered();
+    expect(first.labels).toEqual(["Edit assignment", "Pause", "Sync now", "Retire"]);
+    await userEvent.click(within(first.menu).getByRole("menuitem", { name: "Edit assignment" }));
+    const dialog = await screen.findByRole("dialog", { name: "Edit the assignment of notes" });
+    await userEvent.type(await within(dialog).findByRole("textbox", { name: "Documents" }), "{Enter}page-2");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Review" }));
+    expect(
+      await within(dialog).findByText("This server cannot preview an assignment. Nothing was written."),
+    ).toBeInTheDocument();
+    expect(within(dialog).queryByRole("button", { name: "Save" })).toBeNull();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect((await offered()).labels).toEqual(["Pause", "Sync now", "Retire"]);
+    await userEvent.keyboard("{Escape}");
+    expect(sources.assignSource).not.toHaveBeenCalled();
+    // The browser learns it only from a review: a section mounted again offers the item again.
+    view.unmount();
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable connectedManageable />);
+    expect((await offered()).labels).toEqual(["Edit assignment", "Pause", "Sync now", "Retire"]);
+  });
+
   // Fails when a paused source's Sync now can be chosen, or says nothing of why it cannot.
   it("sync now on a paused source is disabled with its reason", async () => {
     useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
@@ -678,7 +798,8 @@ describe("SourcesList", () => {
     // Its sync state is every reader's to see.
     expect(within(row).getByText("Synced")).toBeInTheDocument();
     expect(screen.queryByText("Sync state is not shown for worker sources")).not.toBeInTheDocument();
-    // The row is changed where it was assigned: no Edit, Check, credential, Retire or Push item.
+    // Only the subject that assigned it changes the row: no Edit, Check, credential, Retire
+    // or Push item for anyone else.
     await userEvent.click(screen.getByRole("button", { name: "Actions for design-docs" }));
     const menu = await screen.findByRole("menu", { name: "Actions for design-docs" });
     const items = within(menu).getAllByRole("menuitem");
@@ -721,7 +842,7 @@ describe("SourcesList", () => {
       within(mine)
         .getAllByRole("menuitem")
         .map((item) => item.textContent),
-    ).toEqual(["Sync now", "Retire"]);
+    ).toEqual(["Edit assignment", "Sync now", "Retire"]);
     // Its copies always go with it: the dialog says so and offers no choice.
     await userEvent.click(within(mine).getByRole("menuitem", { name: "Retire" }));
     expect(await screen.findByText(/removes the copies it wrote/)).toBeInTheDocument();
@@ -1730,6 +1851,24 @@ describe("SourcesList", () => {
     expect(screen.queryByText("Incomplete")).not.toBeInTheDocument();
     expect(screen.queryByText(/sync requested/)).not.toBeInTheDocument();
     expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(2);
+  });
+
+  it("the source row shows how many files a suite holds", async () => {
+    const base = LISTED.sources[0]!;
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [
+        { ...base, sync: { ...base.sync, checks_held: [], checks_held_total: 3 } },
+        // A source that holds none, as a mirrored source and an older server answer it.
+        { ...base, name: "handbook" },
+      ],
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    const row = (await screen.findByRole("button", { name: "design-docs" })).closest("li")!;
+    expect(within(row).getByText("4 documents listed · 4 written · 3 held by a suite")).toBeInTheDocument();
+    const other = screen.getByRole("button", { name: "handbook" }).closest("li")!;
+    expect(within(other).getByText("4 documents listed · 4 written")).toBeInTheDocument();
+    expect(other).not.toHaveTextContent("held by a suite");
   });
 
   it("keeps Edit items off after an unconfirmed save whose re-read answers 401", async () => {

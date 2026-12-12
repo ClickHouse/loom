@@ -474,7 +474,7 @@ def _install_fakes() -> None:
     async def _fetch(state: Any, requests: list[dict[str, Any]], *, limit: int = 10) -> list:
         return []  # the case's existing rows are already the candidates
 
-    async def _bulk(inp: Any) -> Any:
+    async def _bulk(inp: Any, **_kw: Any) -> Any:
         for e in inp.entries:
             _SINK.get()["written"].append({"memory_key": e.memory_key, "value": e.value})
         return type("O", (), {"written": [], "stage_ms": {}})()

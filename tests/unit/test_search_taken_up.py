@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import time
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 
@@ -15,6 +16,7 @@ import pytest
 
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app.search import taken_up
+from server.memory.domain import served_label
 from server.memory.domain.search_types import SearchHit
 from server.memory.store.rows import IdentityKey
 from server.observability import degradations
@@ -403,6 +405,41 @@ async def test_a_stale_hit_is_dropped_under_the_postgres_authority(
     out = await _search()
     assert judged == [("t1", ["current", "replaced"])]
     assert _keys(out) == [("t1", "current")]
+
+
+async def test_a_hit_the_repository_instruction_file_carries_gives_its_place(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a taken-up memory that an instruction file of the request's repository
+    already carries is answered, takes one of the three places, or goes uncounted."""
+    from server.memory.app import instruction_hide
+    from server.memory.domain.request_repo import set_request_client, set_request_repo
+    from server.memory.store.instructions import RefRow
+
+    world.namespace("t1", ("stated", 0.9), ("b", 0.8), ("c", 0.7), ("d", 0.6))
+    ref = RefRow(
+        namespace="t1",
+        memory_id="00000000-0000-4000-8000-000000000001",
+        agent="a",
+        memory_key="stated",
+        content_sha8=_sha("t1/stated")[:8],
+        loaded_by=("claude-code", "codex"),
+    )
+
+    async def _has_refs(org: str, **_: Any) -> bool:
+        return True
+
+    async def _refs(org: str, repo_id: str, **_: Any) -> dict[Any, RefRow]:
+        return {ref.key: ref}
+
+    monkeypatch.setattr(instruction_hide.store, "org_has_refs", _has_refs)
+    monkeypatch.setattr(instruction_hide.store, "refs_for_repo", _refs)
+    assert [key for _, key in _keys(await _search())] == ["stated", "b", "c"]
+    set_request_repo("repo:0123456789")
+    set_request_client("claude-code")
+    out = await _search()
+    assert _keys(out) == [("t1", "b"), ("t1", "c"), ("t1", "d")]
+    assert out.retrieval_work["in_instruction_file_dropped"] == 1
 
 
 async def test_search_items_and_search_keys_include_the_taken_up_hits(world: _World) -> None:
@@ -919,6 +956,157 @@ async def test_an_adopted_reread_carries_the_hits_of_the_one_taken_up_read(
     assert world.take_up_reads == 1 and len(world.queries("t1")) == 1
 
 
+# --- the deployment's default scope changes while a request runs --------------------
+
+
+def _fan_out(monkeypatch: pytest.MonkeyPatch, *namespaces: str) -> list[str]:
+    """The caller's fan-out is `namespaces`. Returns the orgs it was resolved for, one
+    for each pass that read as `all_mine`."""
+    from server.auth.fanout import Fanout
+
+    resolved: list[str] = []
+
+    async def _fanout(org: str, cap: int | None = None, kinds: str | None = None) -> Fanout:
+        resolved.append(org)
+        return Fanout(org=org, namespaces=namespaces, cap=32)
+
+    monkeypatch.setattr("server.memory.app.search.scope.resolve_fanout", _fanout)
+    return resolved
+
+
+def _default_turns(monkeypatch: pytest.MonkeyPatch, later: str) -> None:
+    """The deployment's default scope becomes `later` at the first read of a namespace:
+    after the request settled its scope, and before a pass re-enters."""
+    import server.memory.app.retrieval as retrieval
+    from server.settings import settings
+
+    faked = retrieval.vector_search
+
+    async def _leg(q: Any, **kw: Any) -> list[SearchHit]:
+        monkeypatch.setattr(settings, "memory_search_default_namespace_scope", later)
+        return await faked(q)
+
+    monkeypatch.setattr(retrieval, "vector_search", _leg)
+
+
+@pytest.mark.parametrize(
+    ("asked", "first", "later", "settled_as"),
+    [
+        ("taken_up", "this", "all_mine", "taken_up"),
+        ("taken_up", "all_mine", "this", "all_mine"),
+        (None, "this", "all_mine", "this"),
+        (None, "all_mine", "this", "all_mine"),
+    ],
+)
+async def test_a_pass_that_re_enters_keeps_the_scope_the_request_settled(
+    world: _World,
+    monkeypatch: pytest.MonkeyPatch,
+    asked: str | None,
+    first: str,
+    later: str,
+    settled_as: str,
+) -> None:
+    """Fails when a pass that re-enters with the settled request (the re-read of a
+    namespace written a moment ago, the re-read of the home pool, the iterative retry)
+    reads the deployment default a second time and settles another scope than the first
+    pass did."""
+    from server.memory.app.search.request import _resolve_search_input
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "memory_search_default_namespace_scope", first)
+    sent = MemorySearchInput(org="o", namespace=HOME, query="q", namespace_scope=asked)
+    settled, *_ = await _resolve_search_input(sent)
+    assert settled.namespace_scope == settled_as
+    monkeypatch.setattr(settings, "memory_search_default_namespace_scope", later)
+    for re_entered in (
+        settled,
+        settled.model_copy(update={"_pass_depth": 1}),
+        settled.model_copy(update={"_pass_depth": 1, "_merged_into_parent": True}),
+    ):
+        again, *_ = await _resolve_search_input(re_entered)
+        assert again.namespace_scope == settled_as
+    # A request sent after the change settles on the new default.
+    fresh, *_ = await _resolve_search_input(sent)
+    assert fresh.namespace_scope == ("all_mine" if later == "all_mine" else asked or "this")
+
+
+async def test_a_default_that_turns_all_mine_mid_request_answers_one_taken_up_search(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the re-read of an empty home pool reads the deployment default again:
+    it then reads every namespace of the caller, as `all_mine` does, beside the taken-up
+    read of the first pass, and the answer names the taken-up namespace twice."""
+    from server.memory.app.search import guidance
+
+    world.env.hits_by_ns[HOME] = []
+    world.namespace("t1", ("a", 0.9))
+    # A home pass that read `t1` would serve its row: it reads the heads `world` holds.
+    monkeypatch.setattr(guidance, "guidance_heads", taken_up.guidance_heads)
+    fanned = _fan_out(monkeypatch, HOME, "t1")
+    _default_turns(monkeypatch, "all_mine")
+    out = await _search()
+    assert len(world.queries(HOME)) == 2  # the home pool was read again
+    assert out.namespaces_searched == [HOME, "t1"]
+    assert out.results == [] and _keys(out) == [("t1", "a")]
+    assert out.retrieval_work["taken_up_namespaces"] == 1
+    # the home legs read the home namespace alone: the one read of `t1` is the taken-up one
+    assert fanned == [] and len(world.queries("t1")) == 1
+
+
+async def test_a_default_that_turns_this_mid_request_answers_one_all_mine_search(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the re-read of a request settled as `all_mine` reads the home
+    namespace alone once the default is `this`: with no taken-up read either, that is
+    less than each of the two scopes answers."""
+    import server.memory.app.retrieval as retrieval
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "memory_search_default_namespace_scope", "all_mine")
+    world.taken.append("t1")
+    world.env.hits_by_ns["t1"] = [_leg_hit("t1-key", 0.85, agent=None, text="t1")]
+    fanned = _fan_out(monkeypatch, HOME, "t1")
+    faked = retrieval.vector_search
+    reads: dict[str, int] = {}
+
+    async def _leg(q: Any, **kw: Any) -> list[SearchHit]:
+        reads[q.namespace] = reads.get(q.namespace, 0) + 1
+        hits = await faked(q)
+        return [] if reads[q.namespace] == 1 else hits  # the first pass: a lagging replica
+
+    monkeypatch.setattr(retrieval, "vector_search", _leg)
+    _default_turns(monkeypatch, "this")
+    out = await _search()
+    assert out.retrieval_work["read_your_writes_retry"] is True
+    assert reads == {HOME: 2, "t1": 2} and len(fanned) == 2  # each pass read both namespaces
+    assert sorted(r.memory_key for r in out.results) == ["home-1", "home-2", "t1-key"]
+    assert out.namespaces_searched == [HOME, "t1"]
+    assert out.taken_up_results == [] and world.take_up_reads == 0
+    assert "taken_up_namespaces" not in out.retrieval_work
+
+
+async def test_a_joined_answer_names_a_namespace_once(world: _World) -> None:
+    """Fails when `namespaces_searched` repeats a namespace that the home read and the
+    taken-up read both searched, or moves a namespace from the place it was read in."""
+
+    async def _ended() -> None:
+        return None
+
+    read = taken_up._Read(
+        work={"vector_queries": 2}, read=["t1", "t2"], answers={"t1": [], "t2": []}
+    )
+    read.task = asyncio.ensure_future(_ended())
+    await read.task
+    asked = MemorySearchInput(org="o", namespace=HOME, query="q", namespace_scope="taken_up")
+    out = SimpleNamespace(
+        results=[], namespaces_searched=[HOME, "t2"], namespaces_skipped=[], retrieval_work={}
+    )
+    degradations.begin()
+    await taken_up.finish(SimpleNamespace(taken_up=read, input=asked), out)
+    assert out.namespaces_searched == [HOME, "t2", "t1"]
+    assert out.retrieval_work["taken_up_namespaces"] == 2
+
+
 # --- chaos: each fails when the search raises or `results` change -------------------
 
 
@@ -1159,3 +1347,73 @@ async def test_the_dense_read_of_a_taken_up_namespace_is_sent_so_that_a_cut_stop
     out = await _search()
     assert _keys(out) == [("t1", "a")]
     assert sent == {HOME: None, "t1": 2}
+
+
+# --- the speaker and stage of a taken-up hit ------------------------------------------
+
+_ASSISTANT = ["source:claude-code", "source_role:assistant"]
+_IDEA = "Run the unit suite with pytest -x -q before each commit"
+
+
+def _assistant_preference(world: _World, ns: str, *keys: tuple[str, float]) -> None:
+    """A taken-up namespace whose hits are coding preferences only the assistant said."""
+    world.namespace(ns, *keys)
+    world.env.hits_by_ns[ns] = [
+        replace(h, memory_type="preference", content_excerpt=_IDEA)
+        for h in world.env.hits_by_ns[ns]
+    ]
+    for key, _ in keys:
+        world.heads[_id(ns, key)]["tags"] = _ASSISTANT
+
+
+async def test_a_taken_up_hit_carries_the_speaker_and_stage_of_its_row(world: _World) -> None:
+    """Fails when a taken-up hit's `said_by` and `stage` are not read from its current row
+    as a home hit's are: an assistant-only coding preference reads undecided, and the
+    same row pinned reads decided."""
+    _assistant_preference(world, "t1", ("idea", 0.9))
+    _assistant_preference(world, "t2", ("pinned", 0.8))
+    world.heads[_id("t2", "pinned")]["pinned"] = 1
+    wire = (await _search()).model_dump()["taken_up_results"]
+    assert [(h["memory_key"], h["said_by"], h["stage"]) for h in wire] == [
+        ("idea", "assistant", "undecided"),
+        ("pinned", "assistant", "decided"),
+    ]
+
+
+async def _taken_up_pack(world: _World, monkeypatch: pytest.MonkeyPatch, mode: str) -> Any:
+    """context.pack's memories over the real search, whose home namespace has no hit."""
+    from server.memory.api.models_context import ContextPackInput
+    from server.memory.app.context_pack import handle_context_pack
+
+    async def _no_writers(*a: Any, **k: Any) -> dict[Any, Any]:
+        return {}
+
+    monkeypatch.setattr("server.memory.store.actors_by_key", _no_writers)
+    world.env.hits_by_ns[HOME] = []
+    return await handle_context_pack(
+        ContextPackInput(
+            org="o",
+            namespace=HOME,
+            agent="a",
+            query="how do I commit",
+            mode=mode,
+            namespace_scope="taken_up",
+            only_sections=["memories"],
+        )
+    )
+
+
+async def test_an_undecided_taken_up_memory_is_labelled_in_a_task_pack_and_left_out_at_startup(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the startup primer prints a taken-up memory nobody decided, or a task
+    pack prints it without its label and the legend that explains it."""
+    _assistant_preference(world, "t1", ("test_run_before_commit", 0.9))
+    startup = await _taken_up_pack(world, monkeypatch, "startup")
+    assert _IDEA not in startup.rendered and "taken_up_memories" not in startup.sections
+
+    task = await _taken_up_pack(world, monkeypatch, "task")
+    legend, line = task.sections["taken_up_memories"].splitlines()
+    assert legend == served_label.legend(["(undecided, said=assistant)"], writer_shown=True)
+    assert line.endswith(f"] (undecided, said=assistant) {_IDEA}")
+    assert line.startswith("- [memory:t1/test_run_before_commit by=")

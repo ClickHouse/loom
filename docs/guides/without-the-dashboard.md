@@ -83,6 +83,7 @@ are on `agent.account` and `agent.deployment`.
 | Approve join requests             | `grants.pending_for_me`, then `grants.approve namespace=… subject=… decision=approve` (or `reject`)                                                                                                                              | `agent.client.grants.pending_for_me()`, `agent.client.grants.approve(...)`                                                                               |
 | Members and grants                | `grants.list`, `grants.invite` (a person), `grants.create` (anyone else), `grants.revoke`                                                                                                                                        | `agent.grants.*`, `agent.client.grants.invite(...)`                                                                                                      |
 | Invitations                       | `grants.list_invites`, `grants.cancel_invite`; the person opens the link and `grants.accept_invite` runs signed in                                                                                                               | `agent.client.grants.list_invites(...)`, `.cancel_invite(...)`                                                                                           |
+| SQL read access of a namespace    | `loom call insights.sql_access org=<org> namespace=<ns>` ([who can see a grant](../reference/sql-surface.md#who-can-see-a-grant)); an operator grants and revokes with `loom sql-access`                                         | `agent.client.insights.sql_access()`                                                                                                                     |
 | Who maintains what                | `stewardship.list namespace=<ns>`, `stewardship.assign`, `stewardship.get` ([stewardship](../features/memory/history-and-provenance.md#stewardship))                                                                             | `agent.client.stewardship.list(...)`, `.assign(...)`, `.get(...)`                                                                                        |
 | Review what you answer for        | `stewardship.list mine:=true`, `memory.get`, `stewardship.review` ([a review](../features/memory/history-and-provenance.md#recording-a-review))                                                                                  | `agent.client.stewardship.review(...)`, as a signed-in person                                                                                            |
 | Review a document you answer for  | `stewardship.list mine:=true`, `knowledge.get`, `stewardship.review` ([a review](../features/memory/history-and-provenance.md#recording-a-review))                                                                               | `agent.client.stewardship.review(...)`, as a signed-in person                                                                                            |
@@ -411,6 +412,17 @@ questions: 1 draftable (A shared document could answer it), 2 no_evidence (No sh
 budget: the curator spent $0.0000 of its $1.2500 share in 24 hours; the namespace $0.4000 of its $5.0000 daily cost cap
 ```
 
+In a namespace with a mirrored document source, a line after the questions line says
+which searches the curator counts there. When the newest pass counted questions that
+wait for searches recorded without that rule to leave the count, a second line says
+how many
+([questions in a mirrored namespace](../architecture/curator.md#questions-in-a-mirrored-namespace)):
+
+```console
+Questions asked through the MCP search tool, a document search or the assistant read the mirrored source and are not counted. Drafts come from memory searches made over HTTP, an SDK or the CLI.
+Waiting for 2 questions recorded before this rule to expire.
+```
+
 `--json` prints every entry, met or not, under `setup`.
 
 Then it prints one line per section and one per finding: why the fact is listed, its key and
@@ -570,8 +582,8 @@ stale_verification: 0 waiting, settled by writer (memory.verify)
   The row's verification went stale: its content changed after someone verified it, or its stored content hash cannot confirm the verification. Verifying it again stands behind the content as it is, and revoking withdraws the verification.
 review: 2 waiting, settled by writer (stewardship.review)
   The item is under stewardship and its review needs a person: no review is recorded, the content changed since the last one, the last one asked for a correction or for evidence, the review ran out, or the item is unavailable. A signed-in person who can write the namespace records a review; an agent's token cannot. An unavailable item leaves the list when it is live again or an admin ends its stewardship.
-proposal: 3 waiting, settled by admin (memory.proposal_decide)
-  The row was written as a proposal and waits for a person to accept or reject it. Its served count holds the reads of every live copy of its key; 0 means no read returned the key, and a read returns a proposal only when it asks for proposals.
+proposal: 3 waiting, settled by writer (memory.proposal_decide)
+  The row was written as a proposal and waits for a person to accept or reject it. An admin of the namespace decides it; in a namespace that is its writer's own, the writer keeps or drops a session memory it wrote. Its served count holds the reads of every live copy of its key; 0 means no read returned the key, and a read returns a proposal only when it asks for proposals.
 curator_draft: 2 waiting, settled by admin (learnings.review)
   The curator drafted an answer to a repeated question from a shared document. It is a candidate, not a fact, and no reader is served it until an admin accepts or rejects it.
 skill_draft: 1 waiting, settled by admin (skill.decide)

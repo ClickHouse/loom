@@ -1,5 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { getMemoryById, type MemoryDetail, pinMemory, rowIdentity, unpinMemory, verifyMemory } from "./api";
+import {
+  getMemoryById,
+  listMemories,
+  type MemoryDetail,
+  pinMemory,
+  rowIdentity,
+  unpinMemory,
+  verifyMemory,
+} from "./api";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -126,6 +134,40 @@ describe("pinMemory", () => {
   it("declares the row's source_class only when a caller may declare it", async () => {
     expect((await pinBody({ ...row, source_class: "imported" })).source_class).toBe("imported");
     expect(await pinBody({ ...row, source_class: "asserted" })).not.toHaveProperty("source_class");
+  });
+
+  // A row that reads undecided by its tags is pinned with the tags that decide it, so it
+  // stays decided after a later unpin.
+  it("writes the row's kept_tags in place of its tags when it has them", async () => {
+    const kept = ["infra", "source_role:assistant", "source_role:user"];
+    expect((await pinBody({ ...row, kept_tags: kept })).tags).toEqual(kept);
+    expect((await pinBody({ ...row, kept_tags: [] })).tags).toEqual(["infra", "prod"]);
+  });
+});
+
+describe("listMemories", () => {
+  async function listBody(opts: Parameters<typeof listMemories>[2]): Promise<Record<string, unknown>> {
+    vi.stubGlobal("localStorage", {
+      getItem: vi.fn(() => null),
+      setItem: vi.fn(),
+      removeItem: vi.fn(),
+      clear: vi.fn(),
+      key: vi.fn(() => null),
+      length: 0,
+    });
+    const fetchMock = vi.fn(
+      async (..._args: Parameters<typeof fetch>): Promise<Response> =>
+        new Response(JSON.stringify({ entries: [], total: 0, today: 0, truncated: false }), { status: 200 }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    await listMemories({ org: "dev", namespace: "local", agent: "loom-ui" }, 50, opts);
+    return JSON.parse(String(fetchMock.mock.calls[0]![1]?.body));
+  }
+
+  it("asks for undecided rows only when the Undecided status is on", async () => {
+    expect((await listBody({ undecidedOnly: true })).undecided_only).toBe(true);
+    expect(await listBody({})).not.toHaveProperty("undecided_only");
+    expect(await listBody({ undecidedOnly: false })).not.toHaveProperty("undecided_only");
   });
 });
 

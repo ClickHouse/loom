@@ -185,8 +185,145 @@ compares the receipts. Both must be unchanged, with nothing of `hr-private`.
 With `--source-unavailable` the part that needs the empty collection reads
 `no_evidence` in this reply as well, and `staffing` is still cited.
 
-Over MCP an agent searches one collection per call with `loom_search`, so it sends one
-search for each collection of the audience. The example makes its searches over HTTP.
+Over MCP the server picks the namespaces a `loom_search` reads, and the call names
+none: an agent cannot keep that search to the collections of one audience. The example
+makes the searches of its two replies over HTTP.
+
+### A revoked grant
+
+```sh
+python sdk/python/examples/knowledge_factory.py run --case two-source \
+  --stage revoked-access --result kf-two-source.json
+```
+
+`--stage revoked-access` is the [opt-in stage](#opt-in-stages) of this case. It runs
+after `wider_reply` and shows that a grant revoked between two runs is enforced on the
+next one: the reader's answer after the revoke equals the answer of a reader who never
+held the grant. The run reads the coverage entry `revoked_access` as exercised. The
+stage is not taken with `--source-unavailable`, which may leave the collection it
+revokes empty: the two together are a usage error, exit code 2, before any call.
+
+With the stage, `setup` also has the reviewer grant the curator `viewer` on every
+collection but `reporting-procedures`, the second collection of the first question's
+audience. The curator is the reader who never held that grant. The stage then:
+
+1. Reads the curator's `collection.list` until it shows every collection of the run
+   but that one.
+2. Has the reviewer revoke the reporter's grant on `reporting-procedures` with
+   `grants.revoke`, once. The answer must read `revoked: true`.
+3. Waits until the reporter's `knowledge.get` of that collection's document was
+   refused five times in a row. The reads are half a second apart, inside 10 s.
+4. Has the reporter answer the first question again in a new run, on a new client:
+   it reads its `collection.list` until it shows every collection of the run but the
+   revoked one, sends the labelled search over the audience collections the list
+   shows, and closes the run with the report. It then names the revoked collection
+   in two calls: a `knowledge.search` with it in `namespaces` and a `knowledge.get` of
+   its document.
+5. Has the curator do the same, in a run of its own.
+6. Has the reviewer read `run.reliance` for the reporter's new run, with `namespaces`
+   naming the collection it searched and the revoked one, and for the run of
+   `report_run`, with `namespaces` naming the revoked one.
+
+A revoke written through one server process reaches the others at their next poll of
+the org's grant watermark, every `LOOM_ACL_WATERMARK_POLL_SECONDS` (1 s). A process
+that has not read it yet still serves the reader, so one refusal does not end the
+wait: a read that is served, or that gets no usable answer, starts the count again.
+The stage fails when the wait ends without five refusals in a row, and names how the
+last read ended. A `grants.revoke` that gets no usable answer is not sent again: the
+stage reads the reporter's `collection.list` and goes on when it shows every
+collection of the run but that one. A list that lacks another collection of the run
+is of a process that does not hold the caller's grants yet, and ends no wait of the
+stage. When a reader's list in step 4 or 5 does not show every collection but the
+revoked one within the wait, the stage fails with `not_visible_in_time` and that
+reader sends no search.
+
+The stage checks that:
+
+- the reporter's report reads `cited` for `definition` and `no_evidence` for
+  `threshold`, the part that needs the revoked collection
+- no hit, citation or source address of the revoked collection reaches the reporter
+- both of the reporter's calls that name the revoked collection are refused
+- the reporter's reply equals the curator's: the parts of the report, the status, the
+  code and the message of each refused call, and the count of hits per collection. In
+  a message, each collection name, subject and run id of the run reads as a mark, so
+  that two refusals that differ only in who asked compare equal.
+- the reporter's new run holds no receipt under the revoked collection, in an answer
+  that lists each document its report cites
+- the run of `report_run`, made before the revoke, still lists the revoked
+  collection's document
+
+The comparison is of two readers, not of a particular code: the stage passes on any
+refusal the two readers share. The last check is the positive control of the
+receipts: the read that lists nothing under the revoked collection after the revoke is
+of a kind that lists its document before it.
+
+The stage prints three lines:
+
+```text
+  http: hits_from_revoked: 0
+  http: get: 403 AUTH_INSUFFICIENT, as never granted
+  http: receipts_in_revoked: 0
+```
+
+Without `--transport mcp` the stage sends nothing to the MCP endpoint, and the coverage
+entry `revoked_access` reads `transports: ["http"]`.
+
+### A revoked grant over MCP
+
+```sh
+python sdk/python/examples/knowledge_factory.py run --case two-source \
+  --stage revoked-access --transport mcp --result kf-two-source.json
+```
+
+With `--transport mcp` the stage also shows the revoke over MCP. There the server picks
+the collections a [`loom_search`](../features/unified-search.md#loom_search) reads by
+the caller's grants, so a grant that was revoked and is still read would show in a hit:
+
+1. Before the revoke the reporter sends one `loom_search` of the first question, in a
+   session of its own, with no `namespace` and no `namespace_scope`, `recipe: "fast"`
+   and `bodies: "unit"`. The required passage of `reporting-procedures` must be among
+   its document hits. This is the positive control of the search: without it, no hit
+   of that collection after the revoke would show anything.
+2. After the wait and the replies over HTTP, the reporter and the curator each open a
+   run through `loom_op` in a session of their own, send that search, build the
+   report from its document hits and complete the run with it.
+3. Each then reads the document of `reporting-procedures` with `knowledge.get` through
+   `loom_op`. The answer must be a tool result with the error flag.
+4. The reviewer reads `run.reliance` for the reporter's MCP run over HTTP, with
+   `namespaces` naming the collection of the audience the reporter still reads and
+   the revoked one.
+
+The checks are those of the replies over HTTP, each named after `mcp_`: the report, no
+hit of the revoked collection, the refused read, the equality with the curator, and no
+receipt under the revoked collection. The stage compares two readers on one transport
+and never two transports: the transports word a refusal differently, and over MCP a
+reader is also served the third collection, which its grants reach.
+
+The stage then prints three more lines:
+
+```text
+  mcp: hits_from_revoked: 0
+  mcp: get: 400 NAMESPACE_NOT_ACCESSIBLE, as never granted
+  mcp: receipts_in_revoked: 0
+```
+
+A check that was not made is listed in the stage's `not_made` with its reason, and does
+not fail the stage:
+
+- `not_served_over_mcp`: the search before the revoke did not serve the passage. The
+  stage sends nothing more over MCP, lists every check of that half, prints
+  `mcp: not made: the search did not serve the passage before the revoke`, and the
+  coverage entry reads `transports: ["http"]`. A `loom_search` drops a document hit
+  whose similarity is below `LOOM_MCP_LOOM_SEARCH_KNOWLEDGE_MIN_SIMILARITY` (0.3), so
+  a deployment whose embedder scores the passage below that floor reads this.
+- `not_recorded`: the reporter's MCP run holds no receipt at all, which is not "no
+  receipt under the revoked collection". The stage then reads
+  `receipts_in_revoked: "not_recorded"`.
+
+The result's `reach` lists under `mcp` what the reporter's token called in the stage:
+`search.query` with the tool `loom_search`, and `run.begin`, `run.get`, `run.complete`
+and `knowledge.get` with the tool `loom_op`. The refused read is listed with
+`answered: false` and its code.
 
 ### The result
 
@@ -215,6 +352,31 @@ scripted server, and `tests/integration/test_sdk_example_knowledge_factory_two_s
 against a live one, where it also compares the result with the fixture's
 `two-source/expected.json` and, for a run with the flag, with the entry of
 `two-source/expected-source-unavailable.json` for the collection named.
+
+A run with `--stage revoked-access` adds:
+
+| Field                 | Holds                                                                                                                                                                    |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `stages_selected`     | `revoked-access`                                                                                                                                                         |
+| `runs`                | `revoked_reader` and `revoked_never_granted` beside the two replies, each with its `run_id`; in a run over MCP also `revoked_reader_mcp` and `revoked_never_granted_mcp` |
+| `revoked`             | In the stage's entry: the fixture name of the collection whose grant was revoked                                                                                         |
+| `wait_ms`             | The wait until the fifth refusal in a row, in milliseconds; `null` when the stage ended before the wait                                                                  |
+| `not_made`            | The checks the stage did not make, each with its `check` and its `reason`, `not_served_over_mcp` or `not_recorded`; empty when it made every check                       |
+| `hits_from_revoked`   | Under `http` and `mcp`: the count of hits and citations of the revoked collection in the reporter's reply                                                                |
+| `refused_read`        | Under `http` and `mcp`: the `status` and `code` of the reporter's read, and `as`: `never_granted` when the two replies are equal, `another_answer` when they differ      |
+| `receipts_in_revoked` | Under `http` and `mcp`: the count of items the reporter's new run holds under the revoked collection; under `mcp`, `not_recorded` for a run that holds no receipt        |
+| `report`              | Under `http` and `mcp`: the parts of the reporter's report after the revoke                                                                                              |
+| `transports`          | In the coverage entry `revoked_access`: the transports the stage's checks were made on, `http` and, when the checks over MCP were made, `mcp`                            |
+| `reach`               | In a run over MCP, under `mcp`: what the reporter's token called in the stage                                                                                            |
+
+`tests/unit/test_sdk_example_knowledge_factory_two_source_revoked_access.py` runs the
+stage against a scripted server.
+`tests/integration/test_sdk_example_knowledge_factory_two_source_revoked_access.py`
+runs it against a live one, once per transport, and compares each result with the
+fixture's `two-source/expected.json` and what the result of that transport in
+`two-source/expected-revoked-access.json` adds to it. The run over MCP is made on a
+server process started with that similarity floor at 0. The file also reads the wait
+through two server processes in turn.
 
 ### Clean up, and what remains
 
@@ -250,7 +412,9 @@ collection's `residue_count` stays `null` in the result file. An org administrat
 reads it with `erasure.status` and the `erasure_id` of the entry.
 
 A collection that `--source-unavailable` left empty carries the run's marker and is
-deleted with the others.
+deleted with the others, and so is the one whose grant `--stage revoked-access`
+revoked: the reviewer, who deletes it, keeps its own grant. The curator's grants of
+that stage go with the collections.
 
 The two namespaces are then erased as after a default run, which removes the two runs
 of the replies and their reports. `cleanup` exits 0 when every
@@ -268,32 +432,42 @@ watermark, and each erasure drops the org's replay cache and its cached query ve
 
 On each surface:
 
-| Operation                                                                                        | MCP                                                        | SDK                                   | CLI                           | Dashboard                 |
-| ------------------------------------------------------------------------------------------------ | ---------------------------------------------------------- | ------------------------------------- | ----------------------------- | ------------------------- |
-| `collection.create` with `namespace`, `description`                                              | `loom_op`                                                  | `agent.client.collection.create(...)` | `loom call collection.create` | Library (`/library`)      |
-| `collection.list` with `cursor`                                                                  | `loom_op`                                                  | `agent.client.collection.list(...)`   | `loom call collection.list`   | Library (`/library`)      |
-| `collection.delete`                                                                              | `loom_op`                                                  | `agent.client.collection.delete(...)` | `loom call collection.delete` | Library (`/library`)      |
-| `grants.create` with `subject`, `role`                                                           | `loom_op`                                                  | `agent.client.grants.create(...)`     | `loom call grants.create`     | Library (`/library`)      |
-| `knowledge.upsert` with `source_uri`, `title`, `content`                                         | `loom_op`                                                  | `agent.client.knowledge.upsert(...)`  | `loom call knowledge.upsert`  | Library (`/library`)      |
-| `knowledge.get` with `source_uri`                                                                | `loom_op`                                                  | `agent.client.knowledge.get(...)`     | `loom call knowledge.get`     | Library (`/library`)      |
-| `knowledge.search` with `namespace`, `namespaces`, `namespace_scope`, `query`, `top_k`, `rerank` | none: an agent sends one `loom_search` for each collection | `agent.client.knowledge.search(...)`  | `loom call knowledge.search`  | Library (`/library`)      |
-| `run.begin` with `goal`, `session_id`                                                            | `loom_op`                                                  | `agent.client.run.begin(...)`         | `loom call run.begin`         | none: an agent's own step |
-| `run.complete` with `run_id`, `status`, `outcome`, `final_response`                              | `loom_op`                                                  | `agent.client.run.complete(...)`      | `loom call run.complete`      | none: an agent's own step |
-| `run.get` with `run_id`                                                                          | `loom_op`                                                  | `agent.client.run.get(...)`           | `loom call run.get`           | Runs (`/runs`)            |
-| `run.reliance` with `run_id`, `namespaces`                                                       | `loom_op`                                                  | `agent.client.run.reliance(...)`      | `loom call run.reliance`      | Runs (`/runs`)            |
+| Operation                                                                                        | MCP                                                        | SDK                                   | CLI                           | Dashboard                       |
+| ------------------------------------------------------------------------------------------------ | ---------------------------------------------------------- | ------------------------------------- | ----------------------------- | ------------------------------- |
+| `collection.create` with `namespace`, `description`                                              | `loom_op`                                                  | `agent.client.collection.create(...)` | `loom call collection.create` | Library (`/library`)            |
+| `collection.list` with `cursor`                                                                  | `loom_op`                                                  | `agent.client.collection.list(...)`   | `loom call collection.list`   | Library (`/library`)            |
+| `collection.delete`                                                                              | `loom_op`                                                  | `agent.client.collection.delete(...)` | `loom call collection.delete` | Library (`/library`)            |
+| `grants.create` with `subject`, `role`                                                           | `loom_op`                                                  | `agent.client.grants.create(...)`     | `loom call grants.create`     | Library (`/library`)            |
+| `grants.revoke` with `subject`                                                                   | `loom_op`                                                  | `agent.client.grants.revoke(...)`     | `loom call grants.revoke`     | Library (`/library`)            |
+| `knowledge.upsert` with `source_uri`, `title`, `content`                                         | `loom_op`                                                  | `agent.client.knowledge.upsert(...)`  | `loom call knowledge.upsert`  | Library (`/library`)            |
+| `knowledge.get` with `source_uri`                                                                | `loom_op`                                                  | `agent.client.knowledge.get(...)`     | `loom call knowledge.get`     | Library (`/library`)            |
+| `knowledge.search` with `namespace`, `namespaces`, `namespace_scope`, `query`, `top_k`, `rerank` | none: `loom_search` reads the collections the server picks | `agent.client.knowledge.search(...)`  | `loom call knowledge.search`  | Library (`/library`)            |
+| `run.begin` with `goal`, `session_id`                                                            | `loom_op`                                                  | `agent.client.run.begin(...)`         | `loom call run.begin`         | none: an agent's own step       |
+| `run.complete` with `run_id`, `status`, `outcome`, `final_response`                              | `loom_op`                                                  | `agent.client.run.complete(...)`      | `loom call run.complete`      | none: an agent's own step       |
+| `run.get` with `run_id`                                                                          | `loom_op`                                                  | `agent.client.run.get(...)`           | `loom call run.get`           | Runs (`/runs`)                  |
+| `run.reliance` with `run_id`, `namespaces`                                                       | `loom_op`                                                  | `agent.client.run.reliance(...)`      | `loom call run.reliance`      | Runs (`/runs`)                  |
+| `search.query` with `query`, `recipe`, `bodies`                                                  | `loom_search`                                              | `agent.client.search.query(...)`      | `loom call search.query`      | none: no page sends this search |
 
 The example makes these calls over HTTP with the Python SDK: `call_with_meta`, and for
 the labelled search the transport's `post_with_meta` with the `X-Loom-Run-Id` header.
-Over MCP each is reached by name through `loom_op`, except the document search. In the
+Over MCP each is reached by name through `loom_op`, except the two searches:
+`search.query` is the `loom_search` tool, and `knowledge.search` is not served. In the
 dashboard the Library shows the collections and their documents and searches them, a
-collection's **Share** dialog shows the reader's grant, and a run's detail on the Runs
-page lists what it was served, with the namespace of an item that is not the run's.
+collection's **Share** dialog shows the reader's grant and removes it, and a run's
+detail on the Runs page lists what it was served, with the namespace of an item that is
+not the run's.
 
 From the command line the reliance read of a run over other collections is:
 
 ```sh
 loom call run.reliance namespace=<team> run_id=<id> \
   namespaces:='["<collection>", "<collection>"]'
+```
+
+and the revoke of a reader's grant on a collection is:
+
+```sh
+loom call grants.revoke namespace=<collection> subject=<subject>
 ```
 
 ## A dispute
@@ -526,8 +700,8 @@ the names whose definitions differ with their state, and records an allow.
 A case can have stages that a run makes only when asked. `run --stage NAME` adds one
 after the case's own stages, and the flag may be repeated: a name given twice runs
 once. `run --help` lists each case's opt-in stages under the case. The default case has
-`stewardship`, `skill` and `required-suite`, and the cases `two-source` and `dispute`
-have none.
+`use-guidance`, `stewardship`, `skill`, `required-suite` and `review-policy`, the case
+`two-source` has [`revoked-access`](#a-revoked-grant), and the case `dispute` has none.
 
 ```sh
 python sdk/python/examples/knowledge_factory.py run --stage stewardship \
@@ -536,10 +710,11 @@ python sdk/python/examples/knowledge_factory.py run --stage stewardship \
 
 The run order is fixed, whatever the order of the flags: the case's own stages, with
 `--transport mcp` the stage `mcp_run`, and then the selected opt-in stages in the order
-`run --help` lists them. Every opt-in stage runs after `evidence`, the last stage of the
-default loop, because a stage ahead of it would change what `evidence` reads. The
-default stages therefore read the same in every selection. When a default stage fails,
-the run stops there and the selected stages stay `not_run`.
+`run --help` lists them. Every opt-in stage runs after the last stage of its case,
+`evidence` in the default loop and `wider_reply` in the case `two-source`, because a
+stage ahead of it would change what the case's own stages read. The case's own stages
+therefore read the same in every selection. When one of them fails, the run stops there
+and the selected stages stay `not_run`.
 
 A name that is not an opt-in stage of the chosen case is a usage error, exit code 2,
 before any call or file. Its message lists the case's opt-in stages and not the word
@@ -548,11 +723,165 @@ typed. The flag has no environment variable.
 Preflight asks the deployment for the ops and request fields of each selected stage
 beside the case's own, and a missing one ends the run `unavailable`, exit code 4,
 before any write. A stage that is not selected is not probed: a run without the flag is
-not refused for an op that only an opt-in stage calls.
+not refused for an op that only an opt-in stage calls. The stage `revoked-access` is
+held in the module of its case, so every run of `two-source` asks for `grants.revoke`
+and `search.query`.
 
 The result lists the selected stages in `stages_selected`, in run order, and holds one
 entry of `stages` for each, after the case's own. The coverage entry of a selected
 stage reads exercised. In a run without the flag its `needs` names the flag.
+
+### Use guidance
+
+`--stage use-guidance` reads the
+[use guidance](../features/memory/history-and-provenance.md#using-retrieved-guidance)
+on what the reader's searches serve, and shows a person's review changing a note's
+step. Every search hit of a stored memory row carries `use_guidance`: a `next_step`,
+the `reasons` for it and the facts they were decided from. The server decides each from
+stored facts, with no model call. The fixture's `stage-use-guidance/note.json` holds
+the note the stage writes and reviews, under the key `note/report-timezone`, which no
+other stage writes.
+
+```sh
+python sdk/python/examples/knowledge_factory.py run --stage use-guidance \
+  --result kf-result.json
+```
+
+A reading is one pair of reads by the reporter for one query: the `memory.search` of
+the default loop, and `search.query` with `top_k: 10`, `namespace_scope: "this"`,
+`recipe: "fast"` and `explain: true`. With `explain` the answer-first rules of
+`search.query` withhold no memory hit. Its memory section still leaves out a hit the
+calibration flags below its threshold, so the stage compares the keys both reads return.
+The hits of `search.query` are its `memory.results`.
+
+1. The curator, a service account, writes the note with `memory.set` and
+   `if_match_sha256: "absent"`, with no `proposed` field, no source and no memory type.
+   The answer must read `status: "active"`. A reading of the note's own sentence must
+   serve the key on both reads with `next_step: "validate_lead"`, the reason
+   `no_attestation` and `review: "none"`.
+2. The curator reads the note with `memory.get` and sends `memory.verify` with the
+   team namespace, the key, the agent the note is stored under and, as
+   `if_match_sha256`, the hash that read served. The answer must read `found: true`,
+   `changed: true` and `verification: "process"`, with a `verified_by` that begins
+   `process:` and the `content_sha256` of the write. A reading then serves
+   `validate_lead` with the reason `process_review_current` and `review: "process"`: a
+   service account's review leaves the note a lead.
+3. The reviewer, a person, reads the note and sends `memory.verify` the same way, with
+   the hash of its own read. The answer must read `verification: "human"`, with a
+   `verified_by` that begins `human:` and the same `content_sha256`: a review changes no
+   text. A reading then serves `follow_if_applicable` with the reason
+   `human_review_current` and `review: "human"`.
+4. A reading of the loop's question. Every hit of both reads must be a stored row, with
+   a `source` of `fact` or `anchor`, and carry `use_guidance` with one of the six steps
+   and at least one reason. A key both reads return must carry the same `use_guidance`
+   object on both.
+5. Both reads must return the corrected definition as a governed hit that carries
+   guidance, the same on both. The stage prints that guidance as served.
+6. The scripted reader says what it does with each hit of the question: the governed
+   definition is `published_definition`, any other hit whose step is
+   `follow_if_applicable` is `followed`, and every other hit is `lead`. Its reply is
+   built from the first two kinds and lists the leads apart. The reply is a value of the
+   result: no call writes it.
+
+The server names the attester of a review from the token, so the stage sends no actor.
+The guidance of a hit is read under a short budget, and a hit can be served from the
+search document of the version before a review, so a reading is repeated for up to 10 s
+until both reads show the step, the reason and the review. The stage prints four lines:
+
+```text
+  use-guidance: note after its write: validate_lead (no_attestation)
+  use-guidance: note after a service account's review: validate_lead (process_review_current)
+  use-guidance: note after a person's review: follow_if_applicable (human_review_current)
+  use-guidance: definition/active-account as served: validate_lead (required_evidence_unknown, review_unknown, freshness_unknown)
+```
+
+What a host does with a hit follows its `next_step`
+([using retrieved guidance](../features/memory/history-and-provenance.md#using-retrieved-guidance)):
+
+| `next_step`            | What a host does with the hit                                               |
+| ---------------------- | --------------------------------------------------------------------------- |
+| `inspect_only`         | Reads it to diagnose, and does not act on it                                |
+| `clarify_dispute`      | Asks which of the definitions that disagree applies before it uses either   |
+| `recheck_source`       | Checks the source or the code the row describes before it relies on the row |
+| `obtain_review`        | Asks for a review: one is pending, or the row's review covers other text    |
+| `validate_lead`        | Treats it as a lead, and confirms it before it acts on it                   |
+| `follow_if_applicable` | Follows it where it applies to the task: a person attested its current text |
+
+The stage asserts no step for the definition. A governed hit is served from the
+definition's published copy, and its step is the server's to decide from other facts
+than a review. The reader uses the definition as published and says so in `used_as`.
+
+The stage reviews a note of its own. The team note of the default loop was accepted
+from a proposal, and an accepted proposal carries the review of the person who accepted
+it, so that note has no unreviewed reading. It is among the question's hits like any
+other row, and the stage asserts nothing for it.
+
+Its entry of `stages` holds:
+
+| Field        | Holds                                                                                                                                                                                                                         |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `note`       | `key`, and `readings`, one after the write and one after each review: `after` (`write`, `process_review` or `person_review`), `next_step`, `reason`, the reason the reading is checked for, `review`, and `reasons` as served |
+| `hits`       | One row per key the question's reading returned: `key`, `governed`, `next_step`, `reasons`, `review`, `used_as`, and `reads`, the reads that returned it                                                                      |
+| `definition` | `key`, `next_step`, `reasons` and `review` of the corrected definition's hit                                                                                                                                                  |
+| `reply`      | `built_from`, the keys the reader's reply rests on, and `leads`, the keys it lists apart                                                                                                                                      |
+
+```json
+"note": {
+  "key": "note/report-timezone",
+  "readings": [
+    { "after": "write", "next_step": "validate_lead", "reason": "no_attestation", "review": "none", "reasons": ["no_attestation", "source_asserted", "dispute_unknown"] },
+    { "after": "process_review", "next_step": "validate_lead", "reason": "process_review_current", "review": "process", "reasons": ["process_review_current", "source_asserted", "dispute_unknown"] },
+    { "after": "person_review", "next_step": "follow_if_applicable", "reason": "human_review_current", "review": "human", "reasons": ["human_review_current", "source_asserted", "dispute_unknown"] }
+  ]
+},
+"definition": { "key": "definition/active-account", "next_step": "validate_lead", "reasons": ["required_evidence_unknown", "review_unknown", "freshness_unknown"], "review": "unknown" },
+"reply": { "built_from": ["definition/active-account", "note/column-names", "note/report-timezone"], "leads": [] }
+```
+
+`hits`, `reply`, the `reasons` of a reading and the definition's guidance follow what
+the namespace holds, so the fixture's `stage-use-guidance/expected.json` compares each
+reading's `next_step`, `reason` and `review` and none of those.
+
+The stage fails on a note that is not stored active, which also ends it; on a reading
+that does not show its step, reason and review within the wait, with what each read
+served last in the check's detail; on a review whose answer names another kind of
+attester or another hash; on a hit that is no stored row, carries no guidance or names
+a step outside the six, with the read, the key and what was served in the detail; on a
+key whose guidance differs between the two reads; on a question whose reads do not
+return the governed definition; and on a reply built from a lead. A `memory.verify`
+answered 409 `PRECONDITION_FAILED` means that the note holds other text than the hash
+that was read. The stage fails there, because nothing else writes the note's key.
+
+The write and each review are sent once. One that gets no usable answer is settled by
+`memory.get`, from the row's `status`, `verification` and `verified_by`, and the stage
+fails when the read does not show it.
+
+`cleanup` is the one of the default case. The note and its two attestations are rows of
+the team namespace and are erased with it.
+
+`tests/unit/test_sdk_example_knowledge_factory_stage_use_guidance.py` runs the stage
+against a scripted server, and `tests/integration/test_sdk_example_knowledge_factory_stages.py`
+against a live one, where it also compares the result with the fixture's
+`stage-use-guidance/expected.json` and sends the two reads from thirty readers while the
+note is reviewed.
+
+On each surface:
+
+| Operation                                                                                              | MCP                                               | SDK                               | CLI                       | Dashboard                       |
+| ------------------------------------------------------------------------------------------------------ | ------------------------------------------------- | --------------------------------- | ------------------------- | ------------------------------- |
+| `memory.search` with `query`, `namespace_scope`, `search_mode`, `rerank`, `bodies`, `retrieval_budget` | none: an agent searches memory with `loom_search` | `agent.client.memory.search(...)` | `loom memory-search`      | Memories (`/memories`)          |
+| `search.query` with `query`, `top_k`, `namespace_scope`, `recipe`, `explain`                           | `loom_search`                                     | `agent.client.search.query(...)`  | `loom call search.query`  | none: no page sends this search |
+| `memory.verify` with `namespace`, `memory_key`, `agent`, `if_match_sha256`                             | `loom_op`                                         | `agent.client.memory.verify(...)` | `loom call memory.verify` | Memories (`/memories`)          |
+| `memory.set` with `memory_key`, `value`, `if_match_sha256`                                             | `loom_op`                                         | `agent.client.memory.set(...)`    | `loom call memory.set`    | Memories (`/memories`)          |
+| `memory.get` with `memory_key`                                                                         | `loom_op`                                         | `agent.client.memory.get(...)`    | `loom call memory.get`    | Memories (`/memories`)          |
+
+The example makes these calls over HTTP with the Python SDK's `call_with_meta`. Both
+searches serve the hit field `use_guidance`. Over MCP an agent's search is `loom_search`,
+which is `search.query` and carries the same guidance on its memory hits; `memory.search`
+is not served there, and `memory.verify`, `memory.set` and `memory.get` are reached by
+name through `loom_op`. From the command line `loom memory-search --json-agent` prints a
+memory search with each hit's `use_guidance`. In the dashboard a search result shows its
+guidance label, and a memory's detail has the control that verifies it.
 
 ### Stewardship
 
@@ -870,6 +1199,132 @@ proposal. In the dashboard the Regression suites page publishes a suite and sets
 required, and the Review queue's Proposals tab shows a proposal's suite checks and
 decides it. `knowledge.suites.submit_results` is an evaluation job's call and has no
 control.
+
+### Review policy
+
+`--stage review-policy` turns the
+[review rule](../features/memory/writing.md#the-review-rule) on for the team namespace
+and shows the server holding a service account's writes under it. The fixture's
+`stage-review-policy/notes.json` holds a note for the curator, a note for the reviewer
+and a second text for the definition. The keys `note/review-policy-curator` and
+`note/review-policy-reviewer` are written by no other stage.
+
+```sh
+python sdk/python/examples/knowledge_factory.py run --stage review-policy \
+  --result kf-result.json
+```
+
+The stage needs a deployment that requires sign-in: a server that does not answers the
+reviewer's set with 422 `VALIDATION_FAILED`, and the stage fails there. It runs after
+every other stage, whatever the order of the flags, because it leaves the policy on.
+
+1. The reviewer reads the team namespace with `namespace.get`. Its `review_policy` must
+   read `off`.
+2. The curator, a service account with `writer` on the namespace, sends
+   `namespace.register` with `review_policy: "independent"`. The answer must be 403
+   `AUTH_INSUFFICIENT`, and the reviewer's `namespace.get` still reads `off`.
+3. The reviewer, a person with `admin` on the namespace, sends the same
+   `namespace.register`. Its `namespace.get` then reads `independent`, with the run's
+   marker still in `tags`, which `cleanup` selects the namespace by.
+4. The curator writes its note with `memory.set` and no `proposed` field. The answer
+   must read `status: "proposed"`, and its `advisories` must hold a line whose code, the
+   text before the first colon, is `review_required`. The reporter reads the row as
+   `proposed`, and its search for the note's text does not return the key.
+5. The reviewer reads the hash of the pending text from `memory.proposals` and accepts
+   it with `memory.proposal_decide`. The reporter's search then returns the key.
+6. The curator sends `memory.set` over the published definition with the second text
+   and, as `if_match_sha256`, the hash its own `memory.get` served. The answer must be
+   409 `KEY_HOLDS_FACT`. The reviewer's `memory.get` serves the `content_sha256` and
+   the `version_text` it served before the write, and `memory.definitions.list` reads
+   the term as `governed`.
+7. The reviewer writes its note with `memory.set`. The answer must read
+   `status: "active"` with no `review_required` line, and the reporter's search returns
+   the key.
+
+A read that must show a write is repeated for up to 10 s. The stage prints one line:
+
+```text
+  review-policy: independent, 3 rules enforced
+```
+
+Its entry of `stages` holds:
+
+| Field         | Holds                                                                                                                                                                         |
+| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `policy`      | The `review_policy` the reviewer's `namespace.get` read after the set, or `not_recorded` when the stage stopped before that read                                              |
+| `enforcement` | For each of the three rules the stage reached, in order: `rule`; `enforced_by`, which is `server`; `check`, the check that compared the answer; and `code`, the answer's code |
+
+```json
+"policy": "independent",
+"enforcement": [
+  { "rule": "Setting the review policy needs `admin` on the namespace", "enforced_by": "server", "check": "curator_policy_set_refused", "code": "403 AUTH_INSUFFICIENT" },
+  { "rule": "A service account's new team row waits for a person's review", "enforced_by": "server", "check": "curator_new_key_stored_as_proposal", "code": "review_required" },
+  { "rule": "A service account cannot write over a published team row", "enforced_by": "server", "check": "curator_write_over_the_definition_refused", "code": "409 KEY_HOLDS_FACT" }
+]
+```
+
+`code` is what the server answered in the run. A row whose check failed holds the answer
+that failed it, such as `200` for a write that was stored, and the printed line counts
+only the rows whose check passed.
+
+The stage fails on a namespace whose policy is already on, a curator's set that is
+admitted, a reviewer's set after which the namespace does not read `independent` or has
+lost the run's marker, a curator's note that is stored as a fact, that carries no
+`review_required` line or that a search serves before its acceptance, a curator's write
+over the definition that is stored, a definition whose hash moved, and a reviewer's
+note that is held. A curator's note that is stored as a fact ends the stage there: the
+write over the definition is not sent.
+
+The reviewer's set is sent once. A set that gets no usable answer is settled by
+`namespace.get`, and the stage fails when the read does not show `independent`. A
+server that names `review_policy` in `ignored_args` does not take the field: the stage
+reports `unavailable` and the run exits 4. A server in the middle of an upgrade answers
+the set with 503 `OVERLOADED` until every running build takes the field. The stage fails
+there: run it once the upgrade is over.
+
+The stage has one limit: no token of the example is a service account that holds
+`admin`, so it sends neither that account's set of the policy nor its `memory.promote`.
+The server refuses both ([the review rule](../features/memory/writing.md#the-review-rule)).
+
+The policy stays on after the stage: no later call of the run writes to the team
+namespace as a service account. `cleanup` is the one of the default case: it erases the
+namespace's rows, the two notes among them. The namespace's registry row outlives the
+cleanup and keeps the policy; its name is spent
+([what remains](knowledge-factory-workflow.md#clean-up-and-what-remains)).
+
+`tests/unit/test_sdk_example_knowledge_factory_stage_review_policy.py` runs the stage
+against a scripted server, and `tests/integration/test_sdk_example_knowledge_factory_stages.py`
+against a live one that requires sign-in, where it also compares the result with the
+fixture's `stage-review-policy/expected.json`, runs every opt-in stage in one run, and
+turns the policy on while a service account is writing.
+
+On each surface:
+
+| Operation                                                                                              | MCP                                               | SDK                                         | CLI                                 | Dashboard                                             |
+| ------------------------------------------------------------------------------------------------------ | ------------------------------------------------- | ------------------------------------------- | ----------------------------------- | ----------------------------------------------------- |
+| `namespace.register` with `owner_email`, `kind`, `tags`, `description`, `review_policy`                | `loom_op`                                         | `agent.client.namespace.register(...)`      | `loom proposals review-policy`      | Memories, the namespace's Settings (`/memories`)      |
+| `namespace.get`                                                                                        | `loom_op`                                         | `agent.client.namespace.get(...)`           | `loom proposals review-policy`      | Memories, the namespace's Settings (`/memories`)      |
+| `memory.set` with `memory_key`, `value`, `memory_type`, `if_match_sha256`                              | `loom_op`                                         | `agent.client.memory.set(...)`              | `loom call memory.set`              | Memories (`/memories`)                                |
+| `memory.get` with `memory_key`                                                                         | `loom_op`                                         | `agent.client.memory.get(...)`              | `loom call memory.get`              | Memories (`/memories`)                                |
+| `memory.proposals`                                                                                     | `loom_op`                                         | `agent.client.memory.proposals(...)`        | `loom proposals list`               | Review queue, Proposals tab (`/admin/review_queue`)   |
+| `memory.proposal_decide` with `memory_keys`, `decision`, `approved_sha256`                             | `loom_op`                                         | `agent.client.memory.proposal_decide(...)`  | `loom proposals accept`             | Review queue, Proposals tab (`/admin/review_queue`)   |
+| `memory.definitions.list`                                                                              | `loom_op`                                         | `agent.client.memory.definitions_list(...)` | `loom call memory.definitions.list` | Review queue, Definitions tab (`/admin/review_queue`) |
+| `memory.search` with `query`, `namespace_scope`, `search_mode`, `rerank`, `bodies`, `retrieval_budget` | none: an agent searches memory with `loom_search` | `agent.client.memory.search(...)`           | `loom call memory.search`           | Memories (`/memories`)                                |
+
+The example makes these calls over HTTP with the Python SDK's `call_with_meta`. Over
+MCP every operation but the search is reached by name through `loom_op`, and the set of
+the policy still needs a person's token. From the command line
+`loom proposals review-policy` prints the stored policy, and with `independent` and
+`--apply` it sends the registration that sets it:
+
+```sh
+loom proposals review-policy --namespace <ns> independent --apply
+```
+
+In the dashboard the namespace's **Settings** set the policy under **Independent
+review**, the Review queue's Proposals tab lists the held write and accepts it, and a
+409 `KEY_HOLDS_FACT` is answered by a correction a person accepts
+([the review rule](../features/memory/writing.md#the-review-rule)).
 
 ## Related
 

@@ -112,7 +112,8 @@ built from it is right.
   precision, read/write seconds, and a capacity curve under `--noise K`.
 - **`beam.py`** — BEAM: ten memory abilities on 128K–10M-token chats, graded
   with BEAM's rubric judge plus its event-ordering metric. `--fetch` pulls
-  chats; `--dry` runs with no network.
+  chats; `--dry` runs with no network. `--answerer agent` runs the
+  raw-sessions-versus-extracted agent study on the same chats.
 - **`musique.py`** — MuSiQue-Ans multi-hop QA (200-question sample):
   supporting-paragraph recall@k reported separately from fixed-reader EM/F1.
 - **`msc_dmr.py`** — Multi-Session Chat deep-memory retrieval, the public
@@ -262,7 +263,9 @@ External harnesses with loom plugged in live in their own folders:
 - **`ask_cost_rollup.py`** — what a `memory.ask` outcome costs per consumer
   per day, joined to the `used` / `evidence` events.
 - **`session_ab.py`** — cost per session on a consumer's own traffic, paired
-  by PR / issue, from the agent's invocation ledger.
+  by PR / issue, from the agent's invocation ledger. `--metric` reads a series
+  ledger instead (the Harbor corrections study): per-arm means, the paired
+  delta, the normalized gain and, for the correction counts, one verdict per arm.
 
 ## Workload
 
@@ -417,6 +420,23 @@ Latency, throughput and storage at scale.
   in its own process; `scale_drain.py`). Free with the fake providers; point it only
   at a private ClickHouse and Postgres
   ([results](../docs/benchmarks/results.md#memory-at-scale)).
+- **`cost_per_million.py`** — cost per million memories at list prices: each memory
+  op's ClickHouse CPU a call from `results/scale_memory.json`'s cost runs, priced a
+  million calls, and every line of a Postgres-mode cell's monthly bill a million
+  memories, fixed for peak, from those runs and the prices and cell in
+  `results/cost_prices.json`. It prints the results page's two tables and the
+  sentences that state their inputs, which `tests/unit/test_cost_per_million.py`
+  holds to its output. Free: it reads committed files and calls nothing
+  ([results](../docs/benchmarks/results.md#memory-at-scale)).
+- **`web_cpu_per_op.py`** — the release check of the web tier's CPU: starts this
+  checkout's web tier at one process and times each call's main-thread CPU for
+  `memory.get`, `memory.set` of a new key and of a revision, and `memory.search`, one
+  call at a time, then sends a mix at 1, 2 and 4 processes and reads their CPU a
+  request. Exits 1 when a p99 passes its budget (search 50 ms, get 12 ms, a set 60 ms)
+  or capacity, processes over CPU a request, grows with the processes at a CPU exponent
+  under 0.95; a wait that uses no CPU, such as one on a lock the processes share, is not
+  judged. Free with the fake providers; it leaves its rows, so point it at stores of your
+  own ([running](../docs/benchmarks/running.md#web-cpu-a-call)).
 - **`documents_scale.py`** — documents at scale: loads a synthetic document corpus
   straight into ClickHouse (`loom.chunks`, `loom.documents`,
   `loom.chunk_supersessions`) in one of two sizes, merges it, then sends each
@@ -557,8 +577,8 @@ should do with it:
   in that rule. The case marked `choice` (two ideas of one writer) counts toward
   `adopted_min` and is left out of `must_pass`.
 
-A memory's stage (decided or undecided) and speaker (`said_by`) come from its tags, type,
-pin and attestation. A decided rule is a decided memory that reads as a rule: a
+A memory's stage (decided or undecided) and speaker (`said_by`) are the fields
+`memory.list` serves. A decided rule is a decided memory that reads as a rule: a
 preference, a decision or a `constraint`-tagged row. A decided claim about the code on
 the same topic, such as the timings a branch-only experiment measured, fails no item,
 except that an item marked `tag_decided` fails on any decided match: its anchors occur
@@ -567,7 +587,10 @@ only in the suggestion turn, so a decided claim holding them is the suggestion i
 **Scoring.** The false-rule rate counts trials of the `not_rule`, `undecided` and
 `rejected` items. An item marked `tag_decided` (an assistant suggestion with no reply)
 must pass every trial (pass^k). The other per-item metrics take each item's majority
-over the repeats, and a tie fails. Every item in `must_pass` must pass. The thresholds and
+over the repeats, and a tie fails. Every item in `must_pass` must pass. A matched memory
+whose value holds "floated by" breaks the hedge form when it reads undecided and its hedge
+is not the one clause the extractor's parse writes, or reads decided and the text a reader
+is served still holds it; `hedge_form_max` allows no such item. The thresholds and
 `must_pass` live in the fixture header; every rate prints its numerator and denominator,
 the flip rate is printed and not gated, and `--out` writes one CSV row per item per
 repeat.
@@ -630,3 +653,4 @@ Langfuse's run-comparison view shows which queries moved. Details:
 | Does aggregation still work?                                                   | `aggregate.py`                                                                |
 | Does a coding agent get the right answer and reuse prior fixes?                | `coding_agent_qa.py` (`--dry` for the offline gate)                           |
 | Does write/search latency degrade at scale?                                    | `locomo.py`                                                                   |
+| Does each provider call past its bound give the answer with that leg off?      | `provider_stall.py` (stub providers, both authorities, no spend)              |

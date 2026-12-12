@@ -610,7 +610,7 @@ async def test_a_search_with_a_time_field_scans_its_vectors_on_the_requests_slot
         held.append(dict(tenant_slots._VECTOR_SCANS))
         return []
 
-    async def no_settings() -> str:
+    async def no_settings(_limit: int) -> str:
         return ""
 
     store = past_time.store
@@ -638,7 +638,7 @@ async def test_a_search_with_a_time_field_scans_the_shared_vectors_on_the_reques
         held.append(dict(tenant_slots._VECTOR_SCANS))
         return []
 
-    async def no_settings() -> str:
+    async def no_settings(_limit: int) -> str:
         return ""
 
     store = past_time.store
@@ -697,7 +697,7 @@ async def test_a_refused_time_field_vector_leg_stops_its_words_leg(
                 raise
         return []
 
-    async def no_settings() -> str:
+    async def no_settings(_limit: int) -> str:
         return ""
 
     store = past_time.store
@@ -733,7 +733,7 @@ async def test_a_refused_time_field_shared_vector_leg_stops_its_words_leg(
                 raise
         return []
 
-    async def no_settings() -> str:
+    async def no_settings(_limit: int) -> str:
         return ""
 
     store = past_time.store
@@ -1507,12 +1507,14 @@ async def test_bulk_set_flags_its_namespace_when_it_stores_a_row(
         conflict_check_cap=3,
         reinforce=False,
         strict_append=True,
+        entity_types={"k": {"billing api": "service"}},
     )
     assert passed[-1] == {
         "dry_run": True,
         "conflict_check_cap": 3,
         "reinforce": False,
         "strict_append": True,
+        "entity_types": {"k": {"billing api": "service"}},
     }
 
 

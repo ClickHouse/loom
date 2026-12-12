@@ -275,6 +275,8 @@ async def _prs(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.items_by_number(ORG, NS, [1, 2])
     # The memory gate dates a number from the whole items sync
     await repo.items_by_number(ORG, NS, [1, 2], within_head=False)
+    # The out-of-date check's item states, whatever the indexed head
+    await repo.item_states(ORG, NS, [1, 2])
     # The ledger row behind a bisect candidate's marks
     await repo.pr_records_by_number(ORG, NS, [1, 2])
     await repo.gh_item_titles(ORG, NS, [1, 2])

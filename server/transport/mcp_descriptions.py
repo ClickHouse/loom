@@ -805,7 +805,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "default) weighs co-mentions against the neighbour's own degree so "
         "a hop keeps what is about the parent, `co_occur` keeps the most "
         "co-mentioned (the biggest) nodes, `specificity` the rarest. Every "
-        "node carries `path` — the chain from the seed to it — so you can "
+        "node carries `path` — the stored chain to it, from the seed or "
+        "another spelling of it the graph holds — so you can "
         "cite the route, not just the endpoint."
     ),
     "facts.path": (
@@ -1053,15 +1054,17 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "proposals written alone."
     ),
     "memory.proposal_decide": (
-        "Accept (→ active, served by default) or reject one pending proposal "
-        "per key. `approved_sha256` maps each key to the `content_sha256` of "
-        "the text that was read (memory.get_by_id to accept; that or "
-        "memory.proposals to reject); a key without it stays undecided. Only "
-        "a human administrator who did not propose a row accepts it, and a "
-        "required regression suite refuses an accept whose checks are not "
-        "satisfied for that content. Each "
-        "result has a `code` and the `memory_id` judged; each decision is a "
-        "new version with an audit row."
+        "Accept, reject or reopen pending proposals by key, only with a decision the "
+        "user gave in this conversation, never on your own judgement. "
+        "`approved_sha256` maps each key to the `content_sha256` of the text that "
+        "was read (memory.get_by_id to accept; that or memory.proposals to reject; "
+        "the rejected text's to reopen); a key without it stays undecided. In the "
+        "user's own namespace (namespace.get `own`) the user may keep or drop the "
+        "memories captured from their sessions; elsewhere only a human administrator "
+        "who did not propose a row accepts it, and an administrator rejects. A "
+        "required regression suite refuses an accept whose checks are not satisfied "
+        "for that content. Each result has a `code` and the `memory_id` judged; each "
+        "decision is a new version with an audit row."
     ),
     "run.get": (
         "Replay one run: goal, status, final response, the memories it relied "
@@ -1375,9 +1378,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "conversation.list": ("Enumerate stored conversation threads for an agent / namespace."),
     "conversation.search": (
-        "Semantic search across stored conversations. Use when the user "
-        'asks "have we talked about X before" and wants the original '
-        "thread, not extracted facts."
+        "Find past-session turns by words, an exact `phrase` or meaning, within a "
+        "`since`/`until` window. Use when the user asks what was said before and wants "
+        "the original turns, not extracted facts."
     ),
     "conversation.update": (
         "Edit a conversation's metadata (title, tags). Not for editing "
@@ -2118,12 +2121,13 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "its documents, read-only: extraction rules for the shapes the audit found, "
         "categories for much-used tags, a guide naming the key layout, the chunk size and "
         "stride (a sample of the documents cut again at the current and proposed values, "
-        "in `chunking` and each draft's `preview`) and an extractor route per format that "
-        "failed or lost structure. Each proposal has its real target, current and "
-        "proposed value, supporting rows (key, version, content_sha256) and a count of the "
-        "rows it must keep working for, the agents it affects and the write that would "
-        "apply it with its guard. Nothing is applied; show a proposal to the person to "
-        "approve, never apply it yourself."
+        "in `chunking` and each draft's `preview`), an extractor route per format that "
+        "failed or lost structure, relation verbs for the ontology and, with "
+        "`draft_entity_types` (one model call, admin only), entity types. Each proposal "
+        "has its real target, current and proposed value, supporting rows (key, version, "
+        "content_sha256) and a count of the rows it must keep working for, the agents it "
+        "affects and the write that would apply it with its guard. Nothing is applied; "
+        "show a proposal to the person to approve, never apply it yourself."
     ),
     "namespace.tune_apply": (
         "Apply drafts of the guide and the categories from namespace.tune that a person "
@@ -2717,6 +2721,13 @@ TOOL_DESCRIPTIONS["insights.catalog"] = (
     "meaning, how to read the table correctly (one live row per key, or one row "
     "per event), and the caps a statement runs under. Call it before writing "
     "SQL for `insights.query`."
+)
+TOOL_DESCRIPTIONS["insights.sql_access"] = (
+    "List the SQL users whose `loom sql-access` grant covers this namespace: "
+    "the views each holds, whether the grant names the namespace, its "
+    "organization or the whole deployment, and the answer in one sentence. "
+    "A caller who administers the namespace also gets each user's name. It "
+    "never lists a SQL user's other namespaces, and grants nothing."
 )
 TOOL_DESCRIPTIONS["insights.query"] = (
     "Run one read-only SQL SELECT (or WITH) over the tables `insights.catalog` "

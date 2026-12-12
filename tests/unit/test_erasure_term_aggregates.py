@@ -46,6 +46,7 @@ def test_every_aggregate_table_is_deleted_by_namespace_and_empty_ones_are_skippe
         "loom.memory_term_freq",
         "loom.memory_doc_stats",
         "loom.chunk_term_freq",
+        "loom.session_term_freq",
     }
     ch = _FakeCH(
         {"loom.memory_term_freq": 120, "loom.memory_doc_stats": 0, "loom.chunk_term_freq": 7}

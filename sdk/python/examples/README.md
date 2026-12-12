@@ -76,7 +76,10 @@ The folder `knowledge_factory_fixture/two-source/` holds a two-source reporting 
 another harness can read `case.json` as it stands. `run --case two-source` creates the
 case's three collections, loads them and grants the reader, answers one question from
 the two collections of its audience and a second from all three, and checks each run's
-receipts; `cleanup` deletes the collections. The
+receipts; `cleanup` deletes the collections. With `--stage revoked-access` the run then
+revokes the reader's grant on one collection and checks that its next answer equals the
+answer of a reader who never held the grant, and with `--transport mcp` checks the same
+over MCP. The
 [cases page](../../../docs/guides/knowledge-factory-cases.md) has the commands and what
 the result holds.
 
@@ -89,8 +92,13 @@ the published definition before and after the allow. In each state the reader's 
 hit of the published definition says the same: disputed with the other definition, no
 dispute, and disputed again.
 
-`run --stage NAME` adds an opt-in stage after the stages of the default loop, each in a
-module of its own. `run --stage stewardship` runs `knowledge_factory_stage_stewardship.py`:
+`run --stage NAME` adds an opt-in stage after the stages of its case. Those of the
+default loop are each in a module of its own, and `revoked-access` is in the module of
+the case `two-source`. `run --stage use-guidance` runs
+`knowledge_factory_stage_use_guidance.py` with the note of
+`knowledge_factory_fixture/stage-use-guidance/`: every hit of the reader's two searches
+carries use guidance, and the note reads as a lead until a person has reviewed it.
+`run --stage stewardship` runs `knowledge_factory_stage_stewardship.py`:
 the corrected definition gets a steward and a dated review that names the hash of the
 text that was read. `run --stage skill` runs `knowledge_factory_stage_skill.py` with the
 skill of `knowledge_factory_fixture/stage-skill/`: a draft is served to no fetch, a run
@@ -100,6 +108,11 @@ revision is served only after its own publication. `run --stage required-suite` 
 `knowledge_factory_fixture/stage-required-suite/`: a required regression suite holds the
 acceptance of a proposal while its text has no results, a failed result or a passing
 result for other text, and admits it once the exact text has a passing result.
+`run --stage review-policy` runs `knowledge_factory_stage_review_policy.py` with the two
+notes and the text of `knowledge_factory_fixture/stage-review-policy/`: the reviewer
+turns the team namespace's review policy on, and the server then stores the curator's
+new note as a proposal, refuses its write over the published definition and stores the
+reviewer's note as before. The stage needs a deployment that requires sign-in.
 
 ## software_factory_memory.py
 

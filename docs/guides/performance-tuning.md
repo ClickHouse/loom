@@ -66,11 +66,11 @@ deployment and overridden per request, so a change can be A/B-tested on one call
 Vector columns are `Array(BFloat16)`; where `enable_quantized_codec` can be on the migrator
 creates them coded ([ClickHouse](../architecture/clickhouse.md#gated-clickhouse-settings)).
 
-| Lever                      | Setting                                                                                           | Trade                                                                                                                                                          |
-| -------------------------- | ------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Codes-first scan           | `LOOM_VECTOR_SEARCH_QUANTIZED_CODES` (default on), `LOOM_MEMORY_SEARCH_FACT_CODES_FIRST` (`auto`) | Reads the quantized codes, then rescores at full precision. `auto` turns it off while `memory_embeddings` has patch parts, where the rescore would be skipped. |
-| Codes over-fetch           | `LOOM_VECTOR_SEARCH_QUANTIZED_FETCH_MULTIPLIER`, `LOOM_MEMORY_SEARCH_FACT_CODES_FETCH_MULTIPLIER` | Rows kept by code distance before the rescore. Lower is cheaper and changes the top hits more often.                                                           |
-| Threads per fact statement | `LOOM_MEMORY_SEARCH_FACT_LEG_MAX_THREADS` (0 = unpinned)                                          | Pinning bounds CPU and peak memory per statement at some latency.                                                                                              |
+| Lever                      | Setting                                                                                                                                                   | Trade                                                                                                                                                          |
+| -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Codes-first scan           | `LOOM_VECTOR_SEARCH_QUANTIZED_CODES` (default on), `LOOM_MEMORY_SEARCH_FACT_CODES_FIRST` (`auto`)                                                         | Reads the quantized codes, then rescores at full precision. `auto` turns it off while `memory_embeddings` has patch parts, where the rescore would be skipped. |
+| Codes over-fetch           | `LOOM_VECTOR_SEARCH_QUANTIZED_FETCH_MULTIPLIER`, `LOOM_MEMORY_SEARCH_FACT_CODES_FETCH_MULTIPLIER`, `LOOM_VECTOR_SEARCH_QUANTIZED_MIN_SHORTLIST` (90 rows) | Rows kept by code distance before the rescore: `LIMIT` × the multiplier, at least the floor. Lower is cheaper and changes the top hits more often.             |
+| Threads per fact statement | `LOOM_MEMORY_SEARCH_FACT_LEG_MAX_THREADS` (0 = unpinned)                                                                                                  | Pinning bounds CPU and peak memory per statement at some latency.                                                                                              |
 
 To move an existing table onto a codec or layout, use `scripts/ops/vector_codec_rebuild.py`
 (twin table, consistency and recall gates, `EXCHANGE`;
@@ -96,7 +96,7 @@ codes keep on the deployment's own data
 | Code result enrichment    | `LOOM_CODE_ENRICH_TIMEOUT_S` (0.5 s, live)                                                                                                                                          | Bound of each read behind a code answer's enrichments, and of its lesson reads together; a cut leaves the block out. A `code.grep` that reads lessons holds it back from its `lead` budget, so keep it well under that budget (1 s, scaled by `LOOM_LATENCY_BUDGET_MULTIPLIER` and overrides) ([across a WAN](#tracker-and-enrichment-reads-across-a-wan)).                                                                                |
 
 Web capacity is `LOOM_WEB_WORKERS` per container times containers; the rate limiter divides
-its caps by the live replicas it counts in `loom.instances`, never fewer than
+its rates by the live replicas it counts in `loom.instances`, never fewer than
 `LOOM_REPLICA_COUNT` ([replicas](../operations/replicas.md#rate-limits)).
 
 ### Tracker and enrichment reads across a WAN

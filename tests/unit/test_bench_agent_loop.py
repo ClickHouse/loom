@@ -527,6 +527,7 @@ def test_replay_counts_open_reservations(tmp_path: Path) -> None:
     path = tmp_path / "spend.jsonl"
     with path.open("a", encoding="utf-8") as journal:
         ledger = SpendLedger(100.0, 0.0, journal)
+        ledger.note_namespace("lme-probe")
         ledger.reserve("A", 7.0, "lme-a")
         ledger.reserve("B", 5.0, "lme-b")
         ledger.settle("A", 6.5)
@@ -536,7 +537,7 @@ def test_replay_counts_open_reservations(tmp_path: Path) -> None:
     assert replay.settled_usd == pytest.approx(8.5)
     assert replay.interrupted_usd == pytest.approx(2.0)
     assert replay.open == {"B": (5.0, "lme-b")}
-    assert replay.namespaces == ["lme-a", "lme-b"]
+    assert replay.namespaces == ["lme-probe", "lme-a", "lme-b"]
 
 
 def test_replay_drops_unterminated_last_line(tmp_path: Path) -> None:

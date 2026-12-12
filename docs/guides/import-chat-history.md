@@ -129,12 +129,13 @@ $ loom call conversation.threads org=dev namespace=local agent='*' window_days=3
 The thread you imported is in `threads`, with `agent` `ingest-cli` unless you passed
 another `--agent`. Read it back with `conversation.get` (`include_messages` true) or
 `conversation.list`. Search it with `conversation.search`, or from a coding agent with
-`loom_search`, whose conversations section is that search. A hit carries `thread_id`,
-`msg_id`, `role`, `content_excerpt`, `ts` and `namespace`. Pass `agent` `*` when the
-turns were written as `ingest-cli` and the caller is another agent.
+`loom_search`, whose conversations section is that search. A hit carries `ref`,
+`thread_id`, `msg_id`, `said`, `content_excerpt`, `ts` and `title`, and `namespace` when it
+is not the one searched. Pass `agent` `*` when the turns were written as `ingest-cli` and
+the caller is another agent.
 
 Ranking and the excerpt length are in
-[reading and searching](../features/conversations-and-sessions.md#reading-and-searching).
+[searching past sessions](../features/conversations-and-sessions.md#searching-past-sessions).
 `conversation.get` is not on the default MCP tool list; call it by name through `loom_op`
 (`{"op": "conversation.get", "arguments": {...}}`). See
 [`conversation.get`](../reference/operations/conversation.md#conversationget).

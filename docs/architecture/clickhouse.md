@@ -36,7 +36,7 @@ Retention is in [Partitioning and TTL](#partitioning-and-ttl).
 | Write-path state             | `memory_extraction_queue`, `memory_projection_failures`, `memory_drops`, `blacklist`, `blacklist_version`, `conflict_allowlist`, `learnings_queue`, `consolidation_runs`, `memory_ask_precedents`                                                                                                      | Deferred extraction, fail-open projections, `blacklist.*`, `conflicts.resolve`, `memory.consolidate`, `memory.ask`     |
 | Knowledge                    | `documents`, `document_blobs` (uploaded originals), `chunks`, `chunk_supersessions`, `chunk_term_freq`, `chunk_vectors` (the index table)                                                                                                                                                              | `knowledge.add`; `chunk_term_freq_mv`, `chunk_context_term_freq_mv`                                                    |
 | Conversations                | `conversations`, `conversation_threads`, `conversation_embeddings`                                                                                                                                                                                                                                     | `conversation.*`; `conversation_titler`                                                                                |
-| Entity graph                 | `entity_edges`, `entity_degree`, `entity_triples`, `entity_edge_memories`, `entity_edge_rows`, `entity_triple_memories`, `entity_triple_rows`, `entity_vectors`, `entity_summaries`, `entity_canonical_map`, `entity_communities`, `operator_edges`                                                    | The `memory.set` after-write projection, `entity_extractor`, `entity_communities`; `entity_degree_mv`                  |
+| Entity graph                 | `entity_edges`, `entity_degree`, `entity_triples`, `entity_edge_memories`, `entity_edge_rows`, `entity_triple_memories`, `entity_triple_rows`, `entity_type_rows`, `entity_vectors`, `entity_summaries`, `entity_canonical_map`, `entity_communities`, `operator_edges`                                | The `memory.set` after-write projection, `entity_extractor`, `entity_communities`; `entity_degree_mv`                  |
 | Code index                   | `code_files`, `code_chunks`, `code_symbols`, `code_edges`, `code_pr_history` and the other `code_*` tables                                                                                                                                                                                             | `code_ingest`, the `code_scip_*` workers, `code_pr_history`, `code_embed_recovery`, `code_summary`, `code_graph_stats` |
 | Tracker                      | `qa_sources`, `qa_item_embeddings`, `qa_link_candidates`, `qa_test_daily`, `qa_rollup_days`, `qa_fail_hours`                                                                                                                                                                                           | `tracker.source.add`, `tracker_embed`, `tracker_links`, `tracker_test_daily`                                           |
 | Runs, tasks, briefs          | `agent_runs`, `agent_turn_usage`, `session_outcomes_by_user`, `procedure_runs`, `tasks`, `task_events`, `task_leases`, `agent_run_claims`, `task_inboxes`, `session_briefs`, `context_blobs` and neighbours                                                                                            | `run.*`, `task.*` / `inbox.*`, `session.brief_*`, `context.offload`, `reflection_distill`                              |
@@ -146,10 +146,12 @@ two groups:
   carry-acknowledgement publish and withdraw, every waited entity-graph insert
   (`memory.set`, `memory.bulk_set`; `graph_insert_settings` with `wait=True`) and the
   `entity_edge_rows` and `entity_triple_rows` row links those writes send before their edges
-  and triples, a follow plan's successor inserts (`entity_triple_memories`,
-  `entity_triple_rows`, `entity_triples`), the `memory_served_daily` rows of an agent read,
-  and the `read_receipts` sender, which sends one insert each half second per process and so
-  holds one connection whatever the read rate ([read receipts](read-receipts.md#cost)).
+  and triples, `memory.bulk_set`'s `entity_type_rows`, a follow plan's successor inserts
+  (`entity_triple_memories`, `entity_triple_rows`, `entity_triples`), the
+  `memory_served_daily` rows of an agent read, and the read batch's sender, which sends the
+  `read_receipts` and `memory_exposures` rows of each half second per process in one insert
+  a table and so holds one connection whatever the read rate
+  ([read receipts](read-receipts.md#cost)).
 
 ClickHouse collects the concurrent inserts into one table in one part per partition and
 answers each once those parts are written. On return the row is as durable and as visible as
@@ -169,7 +171,7 @@ also sends `async_insert_max_query_number = 10000`, so at high rates the window,
 ClickHouse's default of 450 statements, decides the flush.
 
 Two windows: the usage-event flusher and shutdown drain, the write-mark flush, the
-`memory_served_daily` rows and the `read_receipts` sender wait up to
+`memory_served_daily` rows and the read batch's sender wait up to
 `ch_batched_insert_background_wait_max_ms` (200 ms, ClickHouse's own default), so they
 collect more rows per part. Every other batched or waited async insert waits at most
 `ch_batched_insert_wait_max_ms` (50 ms), the `agent_events` timer flush included
@@ -214,12 +216,17 @@ above and whose pool cannot grow, or on a deployment with little traffic where l
 matters more than parts: with writes too sparse to share a part, each insert still waits
 `ch_batched_insert_wait_min_ms`.
 
-The `memory_exposures` row a read writes after its answer stays fire-and-forget
-(`wait_for_async_insert = 0`, `server/memory/app/exposure_ledger.py` (`record_exposure`)).
-Its insert starts after the answer, so waiting for it cannot order the row before an erasure
-the caller asks for next: waited or not, a row that lands between the erasure's delete and
-its residue census fails the erasure. Waiting would hold a pooled connection for the batch
-wait of every read that returns memories.
+The `memory_exposures` row a read writes after its answer joins the read batch
+(`server/memory/app/read_batch.py`): the process's sender sends the rows of each half second
+in one insert, so no read waits for its row or holds a connection for it. A row lands about
+half a second after its answer, later when the process stalls or the store is slow, so
+nothing orders it before an erasure the caller asks for next: a row that lands between the
+erasure's delete and its residue census fails the erasure, which completes when run again,
+and one that lands after the census stays until the next erasure of its scope or the table's
+TTL. The hourly roll-up that `memory.exposure_summary` reads
+(`memory_exposure_breadth_hourly_refresh`) takes only rows at least ten seconds old, so a
+row that lands within ten seconds of its read reaches it. A read that a `breadth_within`
+rule counts writes its row before its answer instead (the policy witness above).
 
 ClickHouse keys the async buffer by table, statement shape, settings and user, so one
 flush can hold rows from several orgs, and one row that fails (a vector of the wrong
@@ -260,15 +267,15 @@ These tables stay committed:
 
 ## Engines and why
 
-| Engine                                             | Used for                                                                                                                                                                                                                             | Why                                                                                   |
-| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------- |
-| `ReplacingMergeTree(version)`                      | Mutable rows: `memory`, `memory_embeddings`, `shared`, `working_memory`, the `code_*` index, tasks, config                                                                                                                           | An update is an INSERT of a whole row; `FINAL` keeps the newest per key. No locks.    |
-| `ReplacingMergeTree(created_at)` or `(updated_at)` | Rows written once per key: `memory_evidence`, `memory_chunks`, caches, `idempotency`, `namespaces`                                                                                                                                   | The same collapse, versioned by the row's own timestamp.                              |
-| `ReplacingMergeTree` with no version               | `memory_versions`, `code_symbol_ids`, `code_symbol_names`                                                                                                                                                                            | `version` or the full identity is in the sort key, so only exact re-inserts collapse. |
-| `MergeTree`                                        | Append-only logs: `events`, `agent_events`, `audit_log`, `conversations`, `task_events`, `entity_edges`, traces                                                                                                                      | Rows are facts about a moment.                                                        |
-| `SummingMergeTree`                                 | Counters: `entity_degree`, `memory_usage_totals`, `memory_served_daily`, `code_unit_signal`                                                                                                                                          | A counter is an INSERT of a delta, never a read-modify-write.                         |
-| `AggregatingMergeTree`                             | Non-additive rollups: `memory_term_freq`, `chunk_term_freq`, `code_term_freq`, `agent_cost_rollup_daily`, `memory_exposure_breadth_hourly`, `query_nodes`, `namespace_write_marks`, `subject_last_seen`, `loom_telemetry.sli_minute` | Partial aggregate states (a distinct count cannot be summed), finished with `-Merge`. |
-| `KeeperMap`                                        | `task_leases`, `agent_run_claims`, `oauth_signin_state` and the migration lock `loom._migration_lock` (also the `workers_supervisor` lease, the claims and the compiler-tier `scip_entry:*` keys)                                    | Linearizable compare-and-swap across processes.                                       |
+| Engine                                             | Used for                                                                                                                                                                                                                                                  | Why                                                                                   |
+| -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| `ReplacingMergeTree(version)`                      | Mutable rows: `memory`, `memory_embeddings`, `shared`, `working_memory`, the `code_*` index, tasks, config                                                                                                                                                | An update is an INSERT of a whole row; `FINAL` keeps the newest per key. No locks.    |
+| `ReplacingMergeTree(created_at)` or `(updated_at)` | Rows written once per key: `memory_evidence`, `memory_chunks`, caches, `idempotency`, `namespaces`                                                                                                                                                        | The same collapse, versioned by the row's own timestamp.                              |
+| `ReplacingMergeTree` with no version               | `memory_versions`, `code_symbol_ids`, `code_symbol_names`                                                                                                                                                                                                 | `version` or the full identity is in the sort key, so only exact re-inserts collapse. |
+| `MergeTree`                                        | Append-only logs: `events`, `agent_events`, `audit_log`, `conversations`, `task_events`, `entity_edges`, traces                                                                                                                                           | Rows are facts about a moment.                                                        |
+| `SummingMergeTree`                                 | Counters: `entity_degree`, `memory_usage_totals`, `memory_served_daily`, `code_unit_signal`                                                                                                                                                               | A counter is an INSERT of a delta, never a read-modify-write.                         |
+| `AggregatingMergeTree`                             | Non-additive rollups: `memory_term_freq`, `chunk_term_freq`, `code_term_freq`, `session_term_freq`, `agent_cost_rollup_daily`, `memory_exposure_breadth_hourly`, `query_nodes`, `namespace_write_marks`, `subject_last_seen`, `loom_telemetry.sli_minute` | Partial aggregate states (a distinct count cannot be summed), finished with `-Merge`. |
+| `KeeperMap`                                        | `task_leases`, `agent_run_claims`, `oauth_signin_state` and the migration lock `loom._migration_lock` (also the `workers_supervisor` lease, the claims and the compiler-tier `scip_entry:*` keys)                                                         | Linearizable compare-and-swap across processes.                                       |
 
 **One `keeper_map_path_prefix` per deployment.** The KeeperMap paths are fixed in the
 migrations (`/loom/migration_lock`, `/loom/instances`, `/loom/task_leases`,
@@ -685,6 +692,7 @@ column lists.
 | `memory_usage_totals_mv`                                                                                                                   | insert-time                     | `memory_usage_events` → `memory_usage_totals`         |
 | `entity_degree_mv`                                                                                                                         | insert-time                     | `entity_edges` → `entity_degree`                      |
 | `session_brief_revisions_mv`                                                                                                               | insert-time                     | `session_briefs` → `session_brief_revisions`          |
+| `conversation_term_freq_mv`, `evidence_term_freq_mv`                                                                                       | insert-time                     | Session search statistics                             |
 | `chunk_term_freq_mv`, `chunk_context_term_freq_mv`, `code_term_freq_mv`, `code_doc_stats_mv`, `code_symbol_ids_mv`, `code_symbol_names_mv` | insert-time                     | Chunk and code-index statistics and lookups           |
 | `memory_term_freq_refresh`, `memory_doc_stats_refresh`                                                                                     | `REFRESH EVERY 1 MINUTE APPEND` | `memory_embeddings` → BM25 statistics                 |
 | `agent_cost_rollup_refresh`                                                                                                                | `REFRESH EVERY 1 MINUTE APPEND` | `agent_events` → `agent_cost_rollup_daily`            |
@@ -732,7 +740,11 @@ flush never fails a request; a crash loses the queue.
   service by default, the column is stored without it. How to add the chain back is in
   [recommended settings](../operations/deployment.md#recommended-clickhouse-settings).
   Query vectors bind as `Array(Float32)`. A memory carries up to two vectors (value and
-  key), so at 3072 dimensions up to 12 KiB of vectors.
+  key), so at 3072 dimensions up to 12 KiB of vectors. clickhouse-connect formats a bound
+  list element by element in Python, 3.5 ms for 3,072 floats, on every statement that binds
+  it. Each embed a `memory.search` makes is therefore a `QueryVector` (`server/core/ch.py`):
+  the client builds its parameter text once, on the first statement that binds it, byte for
+  byte what the driver would build, and sends that text with every statement.
 - **One search reads a vector-similarity (HNSW) index.** Search is a `cosineDistance` scan
   over the rows the identity predicates leave: exact, or codes first and rescored where
   codes-first reads (below) apply. The bytes a read scans therefore grow with namespace
@@ -753,20 +765,22 @@ flush never fails a request; a crash loses the queue.
   and coded tables work. An existing table moves with the same tool. With
   `LOOM_VECTOR_CODEC_REQUIRED` on, a migration run refuses before any statement while new
   vector tables would be created plain.
-- **Codes-first reads.** When a column is coded and its table has no patch parts, reads
-  send `vector_search_use_quantized_codes = 1` (`LOOM_VECTOR_SEARCH_QUANTIZED_CODES`): a
-  pass over the codes keeps `LIMIT × LOOM_VECTOR_SEARCH_QUANTIZED_FETCH_MULTIPLIER`
-  candidates and rescores them at full precision. Coding and patch parts are re-probed
-  every `LOOM_VECTOR_CODES_STATE_PROBE_SECONDS`; a failed probe reads as "not patch-free".
-  A replica that rejects the setting has it dropped and the read retried. The memory fact
-  leg has its own switch, `LOOM_MEMORY_SEARCH_FACT_CODES_FIRST`. Its `auto` follows its
-  own patch-parts probe (every `LOOM_MEMORY_EMBEDDINGS_PATCH_PARTS_PROBE_SECONDS`). Both
-  `on` and `auto` read as off while `LOOM_VECTOR_SEARCH_QUANTIZED_CODES` is false or the
-  replica does not know the setting. Its over-fetch is
+- **Codes-first reads.** When a column is coded and its table has no patch parts, reads send
+  `vector_search_use_quantized_codes = 1` (`LOOM_VECTOR_SEARCH_QUANTIZED_CODES`): a pass
+  over the codes keeps `LIMIT × LOOM_VECTOR_SEARCH_QUANTIZED_FETCH_MULTIPLIER` candidates,
+  at least `LOOM_VECTOR_SEARCH_QUANTIZED_MIN_SHORTLIST` (90), and rescores them at full
+  precision: a read with a short `LIMIT` sends a larger multiplier, since a few rescored
+  rows lose exact top hits. Coding and patch parts are re-probed every
+  `LOOM_VECTOR_CODES_STATE_PROBE_SECONDS`; a failed probe reads as "not patch-free". A
+  replica that rejects the setting has it dropped and the read retried. The memory fact leg
+  has its own switch, `LOOM_MEMORY_SEARCH_FACT_CODES_FIRST`. Its `auto` follows its own
+  patch-parts probe (every `LOOM_MEMORY_EMBEDDINGS_PATCH_PARTS_PROBE_SECONDS`). Both `on`
+  and `auto` read as off while `LOOM_VECTOR_SEARCH_QUANTIZED_CODES` is false or the replica
+  does not know the setting. Its over-fetch is
   `LOOM_MEMORY_SEARCH_FACT_CODES_FETCH_MULTIPLIER`. `scripts/ops/vector_codes_recall.py`
-  measures each codes-first read on a live install: it reads the cell's largest
-  namespaces exact and codes-first and passes a read when each of at least 20 probes
-  keeps at least 0.95 of the exact top hits and their mean is at least 0.99
+  measures each codes-first read on a live install: it reads the cell's largest namespaces
+  exact and codes-first and passes a read when each of at least 20 probes keeps at least
+  0.95 of the exact top hits and their mean is at least 0.99
   ([running it](../operations/deployment.md#measure-codes-first-recall)).
 - **Fixed-length placeholders.** Rows awaiting an embedding store zero vectors with
   `embedding_dim = 0` (`server/core/vectors/placeholders.py`). Every vector leg filters
@@ -786,10 +800,14 @@ that is a bare distance call. `ORDER BY 1 - cosineDistance(…) DESC`, a second 
 `LIMIT n BY`, a window function or a `JOIN` fall back to a full scan silently. Vector
 queries order by a bare distance alias and compute similarity in Python. The chunk leg
 reads candidates with no `FINAL` or `JOIN`, then looks them up by primary key under
-`FINAL`. `tests/unit/test_vector_search_query_shape.py` guards the shape. A
-`knowledge.search` ordered by date (`order: "recent"`) therefore runs no vector leg: its
-one statement sorts the lexical matches by `dated_at` with `LIMIT 1 BY` the document
-version, over the two lower-case text columns, the chunk keys and `dated_at`.
+`FINAL`. ClickHouse copies the vector literal for every `{q:Array(Float32)}` placeholder,
+so the fact leg binds it once, as `query_vector` in its `value_distance` column.
+`distance` and the key distance read those aliases. On 21k rows of 3,072-dim vectors in
+one part, one placeholder cost 44.9 ms of CPU and two cost 48.4 ms.
+`tests/unit/test_vector_search_query_shape.py` guards the shape. A `knowledge.search`
+ordered by date (`order: "recent"`) therefore runs no vector leg: its one statement sorts
+the lexical matches by `dated_at` with `LIMIT 1 BY` the document version, over the two
+lower-case text columns, the chunk keys and `dated_at`.
 
 ### Where there is a vector index, and why not elsewhere
 
@@ -1541,10 +1559,35 @@ both index tables, which share ClickHouse's index cache.
 | `chunks`            | `context_text`               | `context_lc`            | `splitByNonAlpha` |
 | `code_chunks`       | `idx_code_chunks_content_ng` | `lower(content)`        | `ngrams(3)`       |
 | `code_chunks`       | `idx_code_chunks_lexemes`    | `lexemes`               | `splitByNonAlpha` |
+| `conversations`     | `content_text`               | `lowerUTF8(content)`    | `splitByNonAlpha` |
 | `memory_embeddings` | `content_excerpt_cased_text` | `content_excerpt_cased` | `splitByNonAlpha` |
 | `memory_embeddings` | `content_excerpt_plain_text` | `content_excerpt_plain` | `splitByNonAlpha` |
+| `memory_evidence`   | `content_lc_text`            | `content_lc`            | `splitByNonAlpha` |
 
-All six use `GRANULARITY 100000000`: one granule per part, a per-part posting list.
+All eight use `GRANULARITY 100000000`: one granule per part, a per-part posting list.
+
+The `conversations` index serves `conversation.search`'s words ranking
+(`server/knowledge/store/session_lexical.py`). It is on the expression `lowerUTF8(content)`,
+so every predicate spells that expression: `hasAnyTokens(lowerUTF8(content), …)` keeps
+the turns holding any of the query's rare words, `hasAllTokens` those holding all of its
+words or a phrase's words, and `match(lowerUTF8(content), …)` then checks the phrase. The
+ranking reads with `query_plan_direct_read_from_text_index = 0`, since it also reads the
+text it scores; the per-partition count of the candidate cap reads with it on, from the
+index alone. `memory_evidence.content_lc_text` indexes the kept evidence turns the same way.
+Parts written before an index existed are read by scan until
+`scripts/ops/materialize_partitions.py` builds it
+([upgrades](../operations/upgrades.md#session-searchs-word-indexes-and-statistics)).
+
+The words ranking scores with `loom.session_term_freq`, an `AggregatingMergeTree` keyed
+`(org, namespace, corpus, term_hash, month)` that two views fill on insert: per namespace,
+corpus (recorded conversations, kept evidence) and month, a `uniqCombined64(12)` state of
+the distinct turns holding each term, and on term 0 the turn count and summed length. A
+term is keyed by its `cityHash64`, so the table holds no words. `uniqCombined64(12)` is
+exact while small and then a fixed 3 KiB sketch with about 1.6% relative error, which
+moves an IDF by about 0.016; `uniqExact` would hold every turn key of a namespace of
+billions of turns. A search sums only the months inside the namespace's retention window
+and caches each answer for `LOOM_KNOWLEDGE_BM25_CORPUS_TTL_S` seconds, as the chunk
+statistics below are.
 
 The two `memory_embeddings` indexes serve `memory.search`'s spelling lookup
 (`server/memory/store/query_spellings.py`). Each indexes a `MATERIALIZED` column of the
@@ -1565,7 +1608,7 @@ the only `PREWHERE` condition, so a part written before the columns existed comp
 only for rows that hold the word.
 
 `content_excerpt_lc`, `content_excerpt_stem` and `content_excerpt_lemma` keep no text
-index, and `memory_evidence` none: the lexical legs OR these columns together, with a
+index: the lexical legs OR these columns together, with a
 `memory_key` or cosine disjunct, so an index on one of them would keep every granule.
 `hasAnyTokens` and `hasAllTokens` run on the lowercase columns after the key prefix
 narrows the read.
@@ -2238,7 +2281,9 @@ carries it (`server/core/schema/migrate.py`, `_stmt_experimental_settings`):
 
 A `vector_similarity` index is declared with no setting:
 `allow_experimental_vector_similarity_index` is obsolete and does nothing on ClickHouse
-26.4, the oldest release Loom runs on, and on the release CI tests.
+26.4, the oldest release Loom runs on, and on the release `latest` names. CI runs the
+integration cases marked `oldest_clickhouse` on both
+([the oldest release](../development/testing.md#integration-tests)).
 
 The two codec settings decide the vector layout, so the runner reads their `value`,
 `readonly`, `min`, `max` and `disallowed_values` from `system.settings` before it sends
