@@ -232,11 +232,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         enabled=bool(settings.boot_migrate),
         pending=_migrate_mod.pending_names,
     )
-    if rc != 0:
-        raise RuntimeError(
-            f"schema migrations failed on boot (exit code {rc}); "
-            f"refusing to start workers against an inconsistent schema"
-        )
+    boot.require_migrated(rc, _migrate_mod.FAILED_MIGRATION)
     await boot.require_keeper(ch)
     await boot.require_storage_authority(ch)
     await boot.require_session_protection(ch)

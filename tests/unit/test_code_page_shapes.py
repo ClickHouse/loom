@@ -35,6 +35,7 @@ class _FakeRepo:
         _FakeRepo.calls["coverage"] += 1
         return {
             "files": [{"lang": "py", "files": 3, "errored": 0, "first_at": None, "last_at": None}],
+            "text_exts": [],
             "chunks": [],
             "symbols": [],
             "edges": [],

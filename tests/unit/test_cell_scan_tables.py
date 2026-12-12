@@ -36,6 +36,7 @@ _DATA_TABLES = frozenset(
         "loom.code_chunks",
         "loom.code_chunks_prefix",
         "loom.code_context_packs",
+        "loom.code_contract_facets",
         "loom.code_coverage_files",
         "loom.code_coverage_watches",
         "loom.code_doc_stats",

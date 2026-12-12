@@ -21,6 +21,10 @@ GAPS = "loom.knowledge_gaps"
 # knowledge_gaps). Misses live 16 days, so a miss outlives every build that counted it.
 MISS_DAYS = 7  # not a setting: tied to the tables' TTLs
 BUILD_DAYS = 7  # not a setting: knowledge_gaps' TTL
+# The `gap_id` of a row that records a turn a model-call hold kept from building. A real
+# gap id is 32 hex characters, and the row's build is its own, so no reader of a build's
+# rows takes it.
+HELD = "held"
 
 
 async def insert_miss(row: dict[str, Any], *, ch: _CHClient | None = None) -> None:
@@ -49,42 +53,55 @@ async def namespaces_to_build(
     limit: int,
     *,
     refused: Sequence[str],
+    min_askers: int,
     last: Sequence[str] = (),
     ch: _CHClient | None = None,
 ) -> tuple[list[tuple[str, str]], int]:
     """The (org, namespace) pairs with a miss in the last `days` days or whose latest
-    finished build still holds a gap, at most `limit`, and how many qualify in all. The ones
-    never built come first, the most asked of them first, then the ones whose latest build
-    is oldest, so when more than `limit` qualify, each still gets a turn. A namespace whose
-    misses left the window gets passes until an empty build replaces its gaps, and then
-    drops out. The `refused` orgs' namespaces wait and take no slot; the `last` orgs' come
-    after every other namespace."""
-    params: dict[str, Any] = {"days": days, "lim": limit}
+    finished build still holds a gap, at most `limit`, and how many in all have something
+    to build: at least `min_askers` distinct askers in the window, or a live gap.
+
+    The ones with something to build come first; the others can only build empty. Within
+    each of the two, the namespaces of orgs not in `last` come before those of the `last`
+    orgs, and within each of those the ones that never had a turn come first, the most
+    asked of them first, then the ones whose latest turn (a build, or a model-call hold)
+    is oldest, so when more than `limit` have something to build, each still gets a turn.
+    A namespace whose misses left the window gets passes until an empty build replaces its
+    gaps, and then drops out. The `refused` orgs' namespaces wait and take no slot."""
+    params: dict[str, Any] = {"days": days, "lim": limit, "k": min_askers, "held": HELD}
     left_out = org_registry.ch_refused_sql("org", refused, params)
-    # ifNull: with join_use_nulls a namespace never built reads NULL, which sorts last.
+    # ifNull: with join_use_nulls a namespace that never had a turn reads NULL, which sorts
+    # last.
     order = (
-        "ifNull(latest.last_build, 0), candidates.misses DESC, candidates.org, candidates.namespace"
+        "ifNull(latest.last_turn, 0), candidates.misses DESC, candidates.org, candidates.namespace"
     )
     if last:
         # True for an org not in `last`, so DESC puts those first.
         not_last = org_registry.ch_refused_sql("candidates.org", last, params, "last")
         order = f"({not_last.removeprefix(' AND ')}) DESC, {order}"
+    # A live gap counts as work: its build replaces a gap whose misses left the window or
+    # fell under the threshold. The misses arm holds at most k askers per namespace: that
+    # answers ">= k" exactly, and the scan's memory does not grow with askers.
     rows = await (ch or _default_client()).query_all(
         f"""
         WITH latest AS (
-            SELECT org, namespace, max(build) AS last_build FROM {GAPS} WHERE gap_id = ''
+            SELECT org, namespace, maxIf(build, gap_id = '') AS last_build,
+                   max(build) AS last_turn
+            FROM {GAPS} WHERE gap_id IN ('', {{held:String}})
             GROUP BY org, namespace
         )
         SELECT candidates.org AS org, candidates.namespace AS namespace,
-               count() OVER () AS total
+               countIf(candidates.work) OVER () AS total
         FROM (
-            SELECT org, namespace, sum(n) AS misses
+            SELECT org, namespace, sum(n) AS misses, max(work) AS work
             FROM (
-                SELECT org, namespace, count() AS n FROM {MISSES}
+                SELECT org, namespace, count() AS n,
+                       length(groupUniqArray({{k:UInt32}})(asker)) >= {{k:UInt32}} AS work
+                FROM {MISSES}
                 WHERE ts > now() - toIntervalDay({{days:UInt32}}){left_out}
                 GROUP BY org, namespace
                 UNION ALL
-                SELECT DISTINCT org, namespace, toUInt64(0) AS n FROM {GAPS}
+                SELECT DISTINCT org, namespace, toUInt64(0) AS n, toUInt8(1) AS work FROM {GAPS}
                 WHERE gap_id != ''{left_out}
                   AND (org, namespace, build) IN (SELECT org, namespace, last_build FROM latest)
             )
@@ -92,7 +109,7 @@ async def namespaces_to_build(
         ) AS candidates
         LEFT JOIN latest
             ON candidates.org = latest.org AND candidates.namespace = latest.namespace
-        ORDER BY {order}
+        ORDER BY candidates.work DESC, {order}
         LIMIT {{lim:UInt32}}
         """,
         params,
@@ -154,6 +171,15 @@ async def insert_build(rows: list[dict[str, Any]], *, ch: _CHClient | None = Non
     """One build of a namespace's gaps."""
     if rows:
         await (ch or _default_client()).insert(GAPS, rows)
+
+
+async def insert_hold(org: str, namespace: str, build: int, *, ch: _CHClient | None = None) -> None:
+    """Record a turn a model-call hold kept the namespace from building, so the next pass
+    takes it behind the namespaces built before it. The row holds no query, asker or
+    count; the other columns take their defaults, and the table's TTL drops it."""
+    await (ch or _default_client()).insert(
+        GAPS, [{"org": org, "namespace": namespace, "build": build, "gap_id": HELD}]
+    )
 
 
 async def latest_gaps(

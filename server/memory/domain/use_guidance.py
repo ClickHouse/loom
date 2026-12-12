@@ -10,6 +10,7 @@ from pydantic import BaseModel, SerializerFunctionWrapHandler, model_serializer
 from server.core.hashing import hash_text
 from server.memory.domain import proposal_review, trust
 from server.memory.domain.definition_disputes import State
+from server.memory.domain.event_refs import EventFreshness
 from server.memory.domain.provenance import SOURCE_CLASSES
 from server.memory.domain.redaction_lineage import is_content_hash
 
@@ -26,6 +27,8 @@ Reason = Literal[
     "dispute_unresolved",
     "source_recheck_needed",
     "code_recheck_needed",
+    # A PR or issue the text calls unfinished merged or closed after it was written.
+    "event_recheck_needed",
     "review_pending",
     "review_hash_mismatch",
     "required_evidence_unknown",
@@ -65,6 +68,16 @@ class GuidanceLifecycle(BaseModel):
 class GuidanceFreshness(BaseModel):
     source: SourceState
     code: CodeState
+    # `closed` when a PR or issue the text calls unfinished merged or closed after it was
+    # written; left off the wire otherwise.
+    event: EventFreshness = "not_applicable"
+
+    @model_serializer(mode="wrap")
+    def _omit_no_event(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data: dict[str, Any] = handler(self)
+        if self.event == "not_applicable":
+            data.pop("event", None)
+        return data
 
 
 class OtherClaim(BaseModel):
@@ -148,9 +161,12 @@ def guidance_for_row(
     procedure_status: str = "not_applicable",
     dispute: str = "unknown",
     stage: str = "",
+    event_state: str = "not_applicable",
 ) -> UseGuidance:
     """Project facts selected for the served revision. A missing column has unknown coverage.
-    `stage` is the row's `memory_stage` value: an undecided row's reasons say so."""
+    `stage` is the row's `memory_stage` value: an undecided row's reasons say so.
+    `event_state` is `closed` when an event makes the revision out of date; an event that
+    could not be read is `not_applicable`, so it never makes the guidance uncertain."""
     status = str(row.get("status") or row.get("status_text") or "unknown")
     origin = row.get("source_class")
     source = cast(Source, origin if origin in SOURCE_CLASSES else "unknown")
@@ -181,6 +197,10 @@ def guidance_for_row(
             SourceState, source_state if source_state in get_args(SourceState) else "unknown"
         ),
         code=cast(CodeState, code_state if code_state in get_args(CodeState) else "unknown"),
+        event=cast(
+            EventFreshness,
+            event_state if event_state in get_args(EventFreshness) else "not_applicable",
+        ),
     )
     dispute_state = cast(Dispute, dispute if dispute in get_args(Dispute) else "unknown")
     if status == "conflicted":
@@ -203,7 +223,9 @@ def document_guidance(source_class: str, source_state: str = "") -> UseGuidance:
 def at_code_state(guidance: UseGuidance, code_state: CodeState) -> UseGuidance:
     """`guidance` as its other facts decide it with the code at `code_state`: what a reader
     serves for a revision whose links were checked against another branch than its answer's."""
-    freshness = GuidanceFreshness(source=guidance.freshness.source, code=code_state)
+    freshness = GuidanceFreshness(
+        source=guidance.freshness.source, code=code_state, event=guidance.freshness.event
+    )
     return _decided(
         guidance.source_class,
         guidance.lifecycle,
@@ -262,6 +284,9 @@ def _decided(
             "recheck_source",
             "code_recheck_needed",
         ),
+        # Never in the unknown rules below: a repository with no out-of-date checks keeps
+        # the guidance it had.
+        (freshness.event == "closed", "recheck_source", "event_recheck_needed"),
         (lifecycle.review_requirement == "pending", "obtain_review", "review_pending"),
         (review == "stale", "obtain_review", "review_hash_mismatch"),
         (

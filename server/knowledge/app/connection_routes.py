@@ -16,7 +16,7 @@ from server.auth.context import set_current_auth
 from server.auth.oauth_store import PENDING_TTL, token_id
 from server.auth.public_url import public_base_url
 from server.clients.connected_oauth import OAuthError
-from server.core import request_work
+from server.core import request_work, write_deadline
 from server.core.diagnostics import private_work
 from server.knowledge.app import connected_accounts as accounts
 from server.knowledge.app import mcp_worker_authorize as worker_accounts
@@ -105,6 +105,7 @@ async def _callback(kind: str, request: Request) -> Response:
     _key, pending = await accounts.verified_callback_pending(kind, state, binding)
     if not await tenancy.is_held(pending["org"]):
         raise accounts.unavailable()
+    write_deadline.start()  # before the check that admits the org
     await tenancy.check_registry(pending["org"])  # no tokens stored for a refused org
     await accounts.callback(
         kind,

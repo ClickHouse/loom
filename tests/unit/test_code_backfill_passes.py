@@ -79,16 +79,28 @@ async def test_reconcile_keeps_a_folder_inherited_dialect_until_the_parse_decide
     # row (0.9) that the parse no longer produces is tombstoned like any facet
     repo = _Repo([_live_dialect(ld.CONF_FOLDER)])
     wrote = await _reconcile_facets(
-        repo, "o", "n", "q.sql", [Facet("statement_kind", "SELECT", 1, 1, 1.0)], "b" * 40
+        repo,
+        "o",
+        "n",
+        "q.sql",
+        [Facet("statement_kind", "SELECT", 1, 1, 1.0)],
+        "b" * 40,
+        table="code_test_facets",
     )
     assert wrote and [r["facet_kind"] for r in repo.inserted[0][1]] == ["statement_kind"]
     repo = _Repo([_live_dialect(ld.CONF_CLEAR)])
-    await _reconcile_facets(repo, "o", "n", "q.sql", [], "b" * 40)
+    await _reconcile_facets(repo, "o", "n", "q.sql", [], "b" * 40, table="code_test_facets")
     assert repo.inserted[0][1][0]["tombstoned_at"] is not None
     # the parse now decides the dialect itself: the folder's row is replaced
     repo = _Repo([_live_dialect(ld.CONF_FOLDER)])
     await _reconcile_facets(
-        repo, "o", "n", "q.sql", [Facet("dialect", "mysql", 0, 1, 0.9)], "b" * 40
+        repo,
+        "o",
+        "n",
+        "q.sql",
+        [Facet("dialect", "mysql", 0, 1, 0.9)],
+        "b" * 40,
+        table="code_test_facets",
     )
     kinds = sorted((r["name"], r["tombstoned_at"] is not None) for r in repo.inserted[0][1])
     assert kinds == [("mysql", False), ("postgres", True)]
@@ -151,14 +163,15 @@ async def test_a_full_run_is_handed_the_commit_s_whole_listing(
     cfg = SimpleNamespace(git_dir="/g", path_prefixes=("src/",))
     full = argparse.Namespace(limit=0)
     # the indexed paths are under the prefixes, headers first; the listing is whole
-    assert await _backfill_paths(cfg, full, "c" * 40, "") == (["src/a.h", "src/a.py"], tree)
+    assert await _backfill_paths(cfg, full, "c" * 40) == (["src/a.h", "src/a.py"], tree)
     assert "prefixes leave 1 of 3 files outside the index: docs/ 1" in capsys.readouterr().out
     # a sample and a repair say nothing about the files they leave out
     sample = argparse.Namespace(limit=1)
-    assert await _backfill_paths(cfg, sample, "c" * 40, "") == (["src/a.py"], None)
+    assert await _backfill_paths(cfg, sample, "c" * 40) == (["src/a.py"], None)
     listed = tmp_path / "repair.txt"
     listed.write_text("src/a.py\ndocs/guide.md\n")
-    assert await _backfill_paths(cfg, full, "c" * 40, str(listed)) == (["src/a.py"], None)
+    repair = argparse.Namespace(limit=0, paths_file=str(listed))
+    assert await _backfill_paths(cfg, repair, "c" * 40) == (["src/a.py"], None)
 
 
 @pytest.mark.asyncio

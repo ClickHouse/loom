@@ -201,5 +201,7 @@ class CollectionDeleteOutput(BaseModel):
     erasure_status: str = Field(
         default="",
         description="That erasure's outcome: `completed`, `failed` while the recovery "
-        "worker retries it, or `in_progress` while another run of it is still at work.",
+        "worker retries it, or `in_progress` while another run of it is still at work or "
+        "when the call stopped it a minute before its write deadline, for the recovery "
+        "worker to resume once its row is stale.",
     )
