@@ -1,4 +1,4 @@
-"""Session reach stand-ins for tests that are not about reach."""
+"""Session reach stand-ins for tests: every session, or only the caller's own turns."""
 
 from __future__ import annotations
 

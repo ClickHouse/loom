@@ -151,18 +151,27 @@ async def test_a_thread_outside_the_callers_session_reach_is_not_live(provenance
     ]
 
 
-async def test_a_failed_thread_read_is_noted_and_not_live(provenance: Any) -> None:
-    """Fails when a thread read that runs past its deadline fails `memory.provenance`,
-    makes the link live or goes unnoted in `degraded`: the rest of the answer is served."""
+class _SlowTurns(_CH):
+    async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
+        if "FROM loom.conversations" in sql:
+            raise BackendTimeoutError("read timed out", statement_class="read", timeout_s=30)
+        return await super().query_all(sql, params)
 
-    class _Slow(_CH):
-        async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
-            if "FROM loom.conversations" in sql:
-                raise BackendTimeoutError("read timed out", statement_class="read", timeout_s=30)
-            return await super().query_all(sql, params)
 
+class _SlowTitle(_CH):
+    async def query_one(self, sql: str, params: Any = None, **_: Any) -> Any:
+        if "FROM loom.conversation_threads" in sql:
+            raise BackendTimeoutError("read timed out", statement_class="read", timeout_s=30)
+        return await super().query_one(sql, params)
+
+
+@pytest.mark.parametrize("slow", [_SlowTurns, _SlowTitle])
+async def test_a_failed_thread_read_is_noted_and_not_live(provenance: Any, slow: type[_CH]) -> None:
+    """Fails when a read of the thread's turns or of its title that runs past its
+    deadline fails `memory.provenance`, makes the link live or goes unnoted in
+    `degraded`: the rest of the answer is served."""
     degradations.begin()
-    out = await provenance(_Slow(live=("t-1",)), "conversation:t-1")
+    out = await provenance(slow(live=("t-1",)), "conversation:t-1")
     assert out.found and out.source_kind == "conversation" and out.thread_id == "t-1"
     assert out.thread_exists is False and out.thread_title == ""
     assert [n.split(" (")[0] for n in degradations.current()] == [

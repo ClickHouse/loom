@@ -512,11 +512,12 @@ class MemoryProvenanceOutput(BaseModel):
     source_label: str = ""  # human-readable origin
     # The conversation thread id, set only when `source_trace` is `conversation:<id>`.
     thread_id: str = ""
-    # Whether the source conversation transcript is still retained (recording
-    # may be off per-namespace, or the 180-day conversation TTL may have lapsed) where
-    # the caller's read scope reads it.
+    # Whether the source conversation is live for the caller: one of its turns is still
+    # retained, in the caller's read scope and session reach; false when the thread read
+    # failed, which `degraded` names as `thread_unread`.
     thread_exists: bool = False
-    # The retained thread's title; empty when the thread is gone or untitled.
+    # The live thread's title; empty when the thread is not live for the caller or is
+    # untitled.
     thread_title: str = ""
     agent: str = ""
     session_id: str = ""

@@ -12,7 +12,7 @@ from server.core import ch_params
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.knowledge.app import conversations as conversations_app
 from server.knowledge.domain import assigned_source
-from server.knowledge.domain.session_reach import NamespaceReach, Reach
+from server.knowledge.domain.session_reach import Reach
 from server.knowledge.store import conversations as conversations_store
 from server.memory.api.models_proposals import MemoryProposalsInput
 from server.memory.app import proposal_sources, proposals, proposals_ops
@@ -23,7 +23,7 @@ from server.tasks.store import runs as runs_store
 from tests.unit.ch_fake import Answer, RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 from tests.unit.proposal_history import no_text_history
-from tests.unit.session_reach_fakes import everyone
+from tests.unit.session_reach_fakes import everyone, mine_only
 
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -98,18 +98,16 @@ def _installed(monkeypatch: pytest.MonkeyPatch, ch: RecordingCH) -> RecordingCH:
 
 
 @pytest.fixture(autouse=True)
-def _reach_every_session(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Session reach over every session, read once a page (counted in `reach_reads`)."""
-    reach_reads.clear()
+def reach_reads(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    """Session reach over every session; the namespaces of each read of it."""
+    reads: list[list[str]] = []
 
     async def read(org: str, namespaces: list[str]) -> Reach:
-        reach_reads.append(namespaces)
+        reads.append(namespaces)
         return everyone(*namespaces)
 
     monkeypatch.setattr(conversations_app, "session_reach", read)
-
-
-reach_reads: list[list[str]] = []
+    return reads
 
 
 @pytest.fixture
@@ -269,7 +267,9 @@ async def test_a_copy_address_is_not_looked_up(ch: RecordingCH) -> None:
     assert ch.calls == []
 
 
-async def test_long_references_are_bound_in_slices(ch: RecordingCH) -> None:
+async def test_long_references_are_bound_in_slices(
+    ch: RecordingCH, reach_reads: list[list[str]]
+) -> None:
     """Fails when a page of the longest references is bound in one parameter, which
     ClickHouse refuses past its field limit, or when a slice's answer is lost."""
     long = [f"{i:03d}" + "t" * 509 for i in range(500)]
@@ -414,10 +414,7 @@ async def test_the_three_statements_find_only_what_the_namespace_holds() -> None
     live = await conversations_store.live_threads("o", "n", threads, reach=everyone("n"), ch=ch)
     assert live == {_LIVE, _THEIRS_ONLY}
     # A namespace that is not the caller's and records nothing: only its own turns' threads.
-    ns = NamespaceReach(
-        "n", everyone=False, own=False, recording=False, not_before_s=0, owner_email=""
-    )
-    mine = Reach(me="w-me", mine=("w-me",), by_ns={"n": ns})
+    mine = mine_only("n")
     assert await conversations_store.live_threads("o", "n", threads, reach=mine, ch=ch) == {_LIVE}
     # The newest version of a candidate's row names its kind.
     candidates = [_ORDINARY, _DRAFT, _ELSEWHERE, _candidate(9)]

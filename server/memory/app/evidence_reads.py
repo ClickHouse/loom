@@ -262,19 +262,18 @@ async def _live_thread(
     if not thread_id:
         return False, ""
     try:
-        live = await readable_threads(input.org, input.namespace, [thread_id], scope)
+        if not await readable_threads(input.org, input.namespace, [thread_id], scope):
+            return False, ""
+        tt = await _get_client().query_one(
+            "SELECT title FROM loom.conversation_threads FINAL "
+            "WHERE org = {o:String} AND namespace = {n:String} "
+            "AND thread_id = {t:String} AND tombstoned_at IS NULL LIMIT 1",
+            {"o": input.org, "n": input.namespace, "t": thread_id},
+        )
     except Exception as e:  # noqa: BLE001 — a thread link is a hint; the rest of the answer is served
-        log.info("memory.provenance: thread unread: %s: %s", type(e).__name__, e)
+        log.warning("memory.provenance: thread unread: %s: %s", type(e).__name__, e)
         degradations.partial("memory.provenance", "thread_unread", e)
         return False, ""
-    if not live:
-        return False, ""
-    tt = await _get_client().query_one(
-        "SELECT title FROM loom.conversation_threads FINAL "
-        "WHERE org = {o:String} AND namespace = {n:String} "
-        "AND thread_id = {t:String} AND tombstoned_at IS NULL LIMIT 1",
-        {"o": input.org, "n": input.namespace, "t": thread_id},
-    )
     return True, (tt or {}).get("title", "") or ""
 
 
