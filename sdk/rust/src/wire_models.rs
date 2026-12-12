@@ -50295,6 +50295,12 @@ pub struct MemoryListEntry {
         deserialize_with = "present_nullable"
     )]
     pub valid_to: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub instruction_refs: Option<Vec<InstructionRef>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -50329,6 +50335,17 @@ pub enum MemoryListInputSortBy {
     Recency,
     #[serde(rename = "score")]
     Score,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemoryListInputInstructionState {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "present")]
+    Present,
+    #[serde(rename = "declined")]
+    Declined,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -50516,6 +50533,18 @@ pub struct MemoryListInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub marker: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub instruction_state: Option<MemoryListInputInstructionState>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub pinned_only: Option<bool>,
     #[serde(
         default,
@@ -50576,6 +50605,8 @@ impl MemoryListInput {
             tags: None,
             tags_every: None,
             contains: None,
+            marker: None,
+            instruction_state: None,
             pinned_only: None,
             conflicted_only: None,
             undecided_only: None,
@@ -50717,6 +50748,14 @@ impl MemoryListInput {
     }
     pub fn contains_null(mut self) -> Self {
         self.contains = Some(None);
+        self
+    }
+    pub fn marker(mut self, marker: impl Into<String>) -> Self {
+        self.marker = Some(marker.into());
+        self
+    }
+    pub fn instruction_state(mut self, instruction_state: MemoryListInputInstructionState) -> Self {
+        self.instruction_state = Some(instruction_state);
         self
     }
     pub fn pinned_only(mut self, pinned_only: bool) -> Self {

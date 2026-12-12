@@ -255,6 +255,35 @@ async def refs_for_memories(
     return out
 
 
+# memory.list's `instruction_state` filter. `argMax`, not `FINAL`, and the state is tested
+# after the merge (`HAVING`), so an older row never stands in for a newer one. A `declined`
+# row with no hash is an undone decline and never matches; a watermark row's `synced` state
+# is never asked for.
+_MEMORY_IDS_IN_STATE_SQL = """
+SELECT memory_id,
+       argMax(state, version)        AS last_state,
+       argMax(content_sha8, version) AS last_sha8
+FROM loom.memory_instruction_refs
+WHERE org = {org:String} AND namespace = {ns:String}
+GROUP BY repo_id, memory_id
+HAVING toString(last_state) IN {states:Array(String)}
+   AND (last_state != 'declined' OR last_sha8 != '')
+LIMIT 10000
+"""
+
+
+async def memory_ids_in_state(
+    org: str, namespace: str, states: Sequence[str], *, ch: _CHClient | None = None
+) -> list[str]:
+    """The ids of the namespace's memories whose newest ref in some repository is in one of
+    `states`, at most 10,000 refs read. A memory with refs in several repositories is listed
+    once."""
+    rows = await (ch or _default_client()).query_all(
+        _MEMORY_IDS_IN_STATE_SQL, {"org": org, "ns": namespace, "states": list(states)}
+    )
+    return sorted({str(r["memory_id"]) for r in rows})
+
+
 async def org_has_refs(org: str, *, ch: _CHClient | None = None) -> bool:
     """Whether the org holds any ref: an org that never synced reads no ref anywhere."""
     rows = await (ch or _default_client()).query_all(

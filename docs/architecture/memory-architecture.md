@@ -2277,8 +2277,8 @@ ends in its marker, `loom:<first 12 hex of the memory id>.<first 8 hex of the co
 (`server/memory/domain/instruction_lines.py`). `loom.memory_instruction_refs` records,
 per repository and namespace, which memories those files carry, which lines a reviewer
 declined or kept, and which clients load each file. `memory.instructions_sync`
-(`server/memory/app/instructions.py`) writes it; `memory.get` and `memory.get_by_id`
-show a memory's refs as `instruction_refs`.
+(`server/memory/app/instructions.py`) writes it; `memory.get`, `memory.get_by_id` and
+`memory.list` show a memory's refs as `instruction_refs`.
 
 The refs are a fact about a repository's tree, not about a memory, so they live in their
 own table and a sync writes no memory version, no revision and no webhook event: under
@@ -2322,7 +2322,17 @@ through `guidance_heads`, which reads Postgres heads there.
   Python. `memory.get` reads the newest row per repository with `argMax` by memory id,
   `namespace` in the predicate (a restored namespace keeps its memory ids); an org that
   holds no ref pays no read, from a per-process cache of whether the org has any. A
-  failed read serves the memory without refs and notes a partial answer.
+  failed read serves the memory without refs and notes a partial answer. `memory.list`
+  reads the refs of a page's entries in one statement, and every entry carries them
+  (`LIST_ENTRY_ALWAYS`), so the dashboard gets them without naming the field.
+- **List filters.** `memory.list` `instruction_state` lists the memories whose newest
+  ref is `present` or `kept` (`present`) or `declined` (`declined`, an undone decline
+  left out): one `argMax` read of the namespace's refs, at most 10,000 ids, then
+  `memory_id IN` on the list, its counts and the score path; an empty id set answers an
+  empty page without reading `loom.memory`. `marker` lists the memory whose id starts
+  with the marker's 12 hex digits and reads `loom.memory` only, since a marker in an open
+  rules pull request has no ref yet. Both are refused beside a time field: they read
+  today's state.
 - **Authorization.** The op names a list of namespaces, so the transport only checks that
   the token reads somewhere in the org (`row_scoped`, role viewer); the handler records
   only in the namespaces where `row_reach` admits the caller at writer, failing closed,
