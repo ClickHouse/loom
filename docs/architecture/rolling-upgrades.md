@@ -2625,7 +2625,6 @@ full stop covers it.
      `tests/unit/test_conflict_allow_hashes.py` checks the pair an older build writes
      and the pair without hashes, `tests/unit/test_conflicts_resolve_scope.py` the pair
      of two `definition/` keys, and the mixed-version gate does not check this rule.
-
 138. **A copy rule's schedule** (`schedule_hours` and `schedule_revision` on
      `memory.copy_rule.set`, `schedule` and `executed_as` on a listed rule, and
      `schedule_hours`, `schedule_revision` and `schedule_consented_at` on
@@ -4202,6 +4201,21 @@ full stop covers it.
      `tests/unit/test_audit_repo.py` checks the filter and
      `tests/unit/test_sdk_example_knowledge_factory.py` the example's failed check; the
      mixed-version gate does not check this rule.
+214. **The compiler tiers a head's tree calls for** (`tree_producers` in
+     `code_index_state`; no migration): N's ingest pass publishes the row right after
+     `git_head` names a commit, from that commit's tree in the mirror, with a digest of
+     the entry's prefixes and denylist settings. N's status, `commit_coverage`, coverage
+     watches and crossref read it when both match, never the live file rows. N's
+     compiler-tier workers run each tier it calls for, and also each tier the branch tip
+     in the mirror calls for while the parser is behind it. N-1 writes file rows before
+     it marks a commit as landing and does not write this row. While N-1 ingests the
+     next commit, N still answers from the row published with the head. A head N-1 moves
+     leaves the row naming an older commit, which N reads as unknown: coverage waits on
+     every tier the entry may run, and each tier's worker runs the entry, until N's next
+     pass publishes it. N-1 ignores the row. An entry another Loom instance indexes gets
+     no row here, and its answers judge the tiers its index carries a watermark for, the
+     tier the entry names included only when its index carries it.
+     `tests/unit/test_code_coverage_watch.py` checks the ordering N-1 writes in.
 
 214. **Contract facets** (`loom.code_contract_facets`, migration
      `202_code_contract_facets.sql`): N-1 neither reads nor writes the table (rule 1),

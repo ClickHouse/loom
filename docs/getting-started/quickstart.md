@@ -573,7 +573,8 @@ LOOM_CODE_REPOS_JSON=[{"org":"dev","namespace":"code-myrepo","repo":"acme/myrepo
 
 - Loom picks the compiler-tier indexers from the repository's build files (`go.mod`,
   `package.json`, `pyproject.toml`, a root `CMakeLists.txt`, …); `scip_producer` names
-  one instead ([Compiler tier](../operations/code-index-operations.md#compiler-tier)).
+  the primary one and `scip_excluded_producers` drops one
+  ([Compiler tier](../operations/code-index-operations.md#compiler-tier)).
   C/C++ also needs a configured build tree, so without one a C/C++ repository gets only
   the parser tier.
 - For a private repository, add a GitHub token (`LOOM_CODE_GITHUB_TOKEN` in `.env`, or

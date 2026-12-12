@@ -822,7 +822,7 @@ async def test_the_pass_gives_the_leg_the_entries_that_hold_the_option(
     never set it is, when the leg runs before the walk, or when a pass its budget cut
     before the leg names an entry that holds no option."""
     import server.code.store.index as store
-    from server.code.app.index import bootstrap, registry, tier_lags
+    from server.code.app.index import bootstrap, producer_inference, registry, tier_lags
     from server.code.app.index import ingest_pass as w
     from server.code.app.index.pass_budget import RepoPass
     from tests.unit.test_code_ingest_pass_budget import _cfg, _Clock, _wire_run
@@ -843,6 +843,8 @@ async def test_the_pass_gives_the_leg_the_entries_that_hold_the_option(
     monkeypatch.setattr(w, "fetch_entry", fetched)
     monkeypatch.setattr(w, "_publish_clone_head", nothing)
     monkeypatch.setattr(tier_lags, "publish", nothing)
+    monkeypatch.setattr(w, "clear_slice", nothing)
+    monkeypatch.setattr(producer_inference, "publish_tree", nothing)
     monkeypatch.setattr(store, "CodeRepo", _Repo)
     world.commit({"README.md": "# Handbook\n\nText.\n"})
     world.state["git_head"] = {"value": world.head, "detail": ""}

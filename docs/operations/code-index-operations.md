@@ -138,8 +138,9 @@ LOOM_CODE_REPOS_JSON='[
 | `embed_reuse_from`                   | a namespace whose embeddings are reused when the chunk text is identical (a release branch of the same repository)            |
 | `public`                             | the repository is public on its host: anyone in the org can join its index as a reader at once                                |
 | `classification`                     | `restricted` for a private repository: a maintainer approves each reader, and it is never org-readable                        |
-| `scip_producer`, `scip_checkout_dir` | the compiler-tier indexer (`clang`, `typescript`, `python`, `go`; unset, the tree's build files pick) and its working tree    |
+| `scip_producer`, `scip_checkout_dir` | the primary compiler tier (`clang`, `typescript`, `python`, `go`; unset, the tree's build files pick) and its working tree    |
 | `scip_extra_producers`               | further compiler-tier producers over the same tree (a Python repository with a TypeScript frontend), each in its own checkout |
+| `scip_excluded_producers`            | compiler-tier producers never run although the tree has their build file (a `pyproject.toml` that only serves test tooling)   |
 | `git_extra_branches`                 | globs of other remote branches the shared mirror should carry                                                                 |
 | `github_token`                       | per-entry override of `LOOM_CODE_GITHUB_TOKEN`                                                                                |
 | `forge`                              | `forgejo` for a Forgejo host: its pull requests are read from the host's API                                                  |
@@ -538,24 +539,73 @@ index does.
 | Python     | `python`        | `LOOM_CODE_SCIP_PY_DELTA_ENABLED`                             | scip-python (in the image)                                                                                          |
 | Go         | `go`            | `LOOM_CODE_SCIP_GO_DELTA_ENABLED`                             | Go and scip-go (in the image)                                                                                       |
 
-An entry that names no `scip_producer` gets every tier whose build file its tree carries:
-`go.mod` (at any depth) for Go; `tsconfig.json`, `jsconfig.json` or `package.json` at the
-root for TypeScript; a root `CMakeLists.txt` for C/C++; `pyproject.toml`, `setup.py` or
-`requirements.txt` at the root for Python. `code.index_status` lists them as
-`compiler_candidates`. Name the producer where a build file is incidental, such as a C++
-repository whose `pyproject.toml` only serves its test tooling. Add tiers beside a named
-producer with `scip_extra_producers`. A tier the tree's build files identify, that the entry
-does not select and that has no watermark, is noted in `quality_warnings` with how to select
-it, and keeps that note when it is left out on purpose. A repository added from the
-dashboard keeps the producer it was added with and has no `scip_extra_producers`, so its
-note says that selecting the tiers means removing the repository, which purges its index,
-and adding it again with no producer. Each tier works in its own tree: the named producer
-(C/C++ when the entry names none) in `scip_checkout_dir`, every other one in
-`<scip_checkout_dir>.<producer>`. On Loom Lite with `code_scip_apply` off, a tier that is
-switched off is noted with the variable that turns it on, with or without a watermark. While
-`code_scip_apply` runs, each upload it applies moves the watermark of the tier it names: a
-switched-off tier with a watermark gets no note, and one without is noted as having no
-applied upload, with `code.scip_status` named for a batch already sent.
+An entry runs the tiers it names and every tier whose build file its tree carries:
+`go.mod` (at any depth) for Go; `tsconfig.json`, `jsconfig.json` or `package.json` at
+the root for TypeScript; a root `CMakeLists.txt` for C/C++; `pyproject.toml`,
+`setup.py` or `requirements.txt` at the root for Python. `scip_producer` names the
+primary tier and its checkout, and `scip_extra_producers` adds a tier the tree has no
+build file for, such as TypeScript with no root `package.json`. Where a build file is
+incidental, such as a C++ repository whose `pyproject.toml` only serves its test
+tooling, list that tier in `scip_excluded_producers`. A tier the entry names runs even
+when it is also excluded. A `scip_producer` that names no tier, such as `none`, runs no
+tier the tree calls for, as before: only the tiers `scip_extra_producers` names run. An
+entry added through `code.repo.add` takes `scip_producer` only, so it runs every tier its
+tree has a build file for.
+
+`code.index_status` lists the tiers the tree calls for as `compiler_candidates` and
+names the rule behind each tier in `compiler_tier_rules`: `scip_producer`,
+`scip_extra_producers`, `tree` (the build file is in the tree and the entry does not
+exclude it), `scip_excluded_producers` (the tier does not run) or `scip_producer_none`
+(the tree calls for the tier and `scip_producer` names no tier, so it does not run). An
+excluded tier with no watermark is noted in `quality_warnings` with how to select it. A
+tier `scip_producer_none` turns off is not noted. An entry another Loom
+instance indexes runs no tier here, so it has no rules and no such notes. A tier that stops
+running, because the entry excludes it or the tree loses its last build file for it,
+keeps its watermark. `compiler_tiers` shows no card for it, and neither
+`commit_coverage` nor a coverage watch waits for it. `run_python_delta.sh` runs a
+Python tier only when the entry runs it. For an entry whose `scip_producer` is `go` or
+`typescript`, that tier's worker moves the entry's checkout, so the script indexes Python's
+own checkout beside it (`<checkout>.python`), the one the Python worker uses. A first run
+starts it empty and fetches from the mirror, or from the entry's checkout's origin when
+the mirror cannot be read. The script stops before it fetches when the folder it would
+check out is not a standalone Git checkout with a `.git` directory of its own, as the
+compiler worker requires. A folder that already holds files inside another checkout, a
+`.git` file or symlink and a linked worktree all stop it. Empty that folder or clone the
+repository into it.
+
+The ingest pass publishes the tiers a head's tree calls for with that head, in the
+`tree_producers` row of `code_index_state`, right after `git_head` names the commit. It
+reads them from the commit's own tree in the mirror, under the entry's prefixes and less
+what its denylist refuses, so a build file the index has not reached yet counts too. A
+failed read of the ignore file or `.gitattributes` publishes no row, and the next pass
+reads them again. So does a file the tree lists whose blob the mirror cannot read.
+`code.index_status`, `commit_coverage`, coverage watches and the crossref pass read that
+row, never the live file rows, which the next commit's ingest may already have changed.
+A compiler tier's worker runs every tier that row calls for, so a watch never waits on a
+tier no worker runs. While the parser is behind the branch, the worker also runs a tier
+the branch tip calls for, read from that commit's own tree in the mirror, because the
+tier indexes the tip. The row also records a digest of the entry's prefixes, ignore file
+name and denylist settings (`exclude`, the contrib options, the built-in rules). While
+it names another commit or another digest they wait on every tier the entry may run, and
+each of those tiers' workers runs the entry. That lasts until the next pass after a
+bootstrap, a backfill, a watermark reset, a head an older build moved or a change to
+those settings. An entry another Loom instance indexes has no row here, so its answers
+wait on the tiers its index carries a watermark for. When its index carries none for the
+tier the entry names, the first tier it does carry leads the status.
+
+When a tree gains a build file, the tier starts on the next pass, even while the parser
+is still behind the commit that added it. A tier that never ran indexes its modules in
+full, as a first run does. That costs build time and memory, about 4 GB for each Go
+module job (`LOOM_CODE_SCIP_GO_JOBS`). A tier that ran before resumes from its old
+watermark, or indexes in full when that commit has left the history, and a commit waits
+on it until it catches up. Each tier works in its own tree: the named producer (C/C++
+when the entry names none) in `scip_checkout_dir`, every other one in
+`<scip_checkout_dir>.<producer>`. On Loom Lite with `code_scip_apply` off, a tier that
+is switched off is noted with the variable that turns it on, with or without a
+watermark. While `code_scip_apply` runs, each upload it applies moves the watermark of
+the tier it names: a switched-off tier with a watermark gets no note, and one without is
+noted as having no applied upload, with `code.scip_status` named for a batch already
+sent.
 
 All the workers are enabled by default (Loom Lite starts with them off: its
 [defaults](../architecture/loom-lite.md#defaults)), and the Docker image carries every

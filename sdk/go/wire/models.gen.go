@@ -1754,6 +1754,7 @@ type CodeIndexStatusOutput struct {
 	Profile            *string                       `json:"profile,omitempty"`
 	Indexer            *string                       `json:"indexer,omitempty"`
 	CompilerCandidates *[]string                     `json:"compiler_candidates,omitempty"`
+	CompilerTierRules  *map[string]string            `json:"compiler_tier_rules,omitempty"`
 	QualityWarnings    *[]string                     `json:"quality_warnings,omitempty"`
 	GitHead            *string                       `json:"git_head,omitempty"`
 	ScipCommit         *string                       `json:"scip_commit,omitempty"`

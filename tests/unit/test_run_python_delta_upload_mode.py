@@ -2,8 +2,8 @@
 wherever its checkout was left: it brings the checkout to git_head (from the
 bare clone when readable, else the checkout's origin), stays quiet when the
 watermark is already there, and leaves alone an entry the in-process python
-worker owns and a checkout a go/typescript worker moves, and it stops at an entry
-another Loom instance indexes. The server-side reads are a stub `python` that answers the identity
+worker owns, indexes Python's own checkout when a go/typescript worker moves the entry's,
+and stops at an entry another Loom instance indexes. The server-side reads are a stub `python` that answers the identity
 line; git runs for real."""
 
 from __future__ import annotations
@@ -100,9 +100,9 @@ def _script(r: dict[str, object], **extra: str) -> subprocess.CompletedProcess[s
 
 
 def _run(
-    r: dict[str, object], *, wm: str, head: str, bare: str, owner: str = "manual"
+    r: dict[str, object], *, wm: str, head: str, bare: str, owner: str = "manual", own: str = "-"
 ) -> tuple[str, str]:
-    done = _script(r, FAKE_IDENT=f"org code-x {wm} {head} {bare} {owner}")
+    done = _script(r, FAKE_IDENT=f"org code-x {wm} {head} {bare} {owner} {own}")
     done.check_returncode()
     out = done.stdout
     calls = Path(str(r["calls"]))
@@ -134,14 +134,77 @@ def test_an_entry_the_worker_owns_is_left_to_the_worker(repos) -> None:
     assert _git(Path(str(repos["checkout"])), "rev-parse", "HEAD") == repos["c1"]
 
 
-@pytest.mark.parametrize("producer", ["go", "typescript"])
-def test_a_checkout_another_worker_moves_is_never_touched(repos, producer: str) -> None:
-    out, calls = _run(
-        repos, wm=str(repos["c1"]), head=str(repos["c2"]), bare=str(repos["bare"]), owner=producer
-    )
-    assert f"belongs to the {producer} worker" in out
-    assert calls == ""
+@pytest.mark.parametrize(("made", "readable"), [(True, True), (False, True), (False, False)])
+def test_a_python_tier_beside_a_go_or_typescript_one_indexes_its_own_checkout(
+    repos, made: bool, readable: bool
+) -> None:
+    """A Go or TypeScript worker moves the entry's checkout, so the pass indexes Python's
+    own checkout at git_head, as the Python worker would, and leaves the entry's where it
+    was. A first pass starts that checkout empty and fetches from the bare clone, or from
+    the entry's checkout's origin when the bare clone cannot be read."""
+    own = Path(str(repos["checkout"]) + ".python")
+    if made:
+        subprocess.run(["git", "clone", "-q", str(repos["bare"]), str(own)], check=True)
+        _git(own, "checkout", "-q", str(repos["c1"]))
+    bare = str(repos["bare"]) if readable else str(repos["bare"]) + "-unreadable"
+    out, calls = _run(repos, wm=str(repos["c1"]), head=str(repos["c2"]), bare=bare, own=str(own))
+    assert "belongs to" not in out
+    assert _git(own, "rev-parse", "HEAD") == repos["c2"]
     assert _git(Path(str(repos["checkout"])), "rev-parse", "HEAD") == repos["c1"]
+    assert f"--source-root {own.resolve()}" in calls
+    assert f"--commit {repos['c2']} --base {repos['c1']}" in calls
+    assert "changed a.py" in calls
+
+
+@pytest.mark.parametrize("folder", ["own", "entry"])
+def test_a_folder_inside_another_checkout_is_left_alone(repos, folder: str) -> None:
+    """Git run in a folder that is no checkout of its own reaches the repository around it,
+    and the forced checkout would switch that one and drop its edits. The pass stops first,
+    whether the folder is Python's own checkout or the entry's."""
+    outer = Path(str(repos["checkout"]))
+    inner = outer / "python"
+    inner.mkdir()
+    (inner / "notes.txt").write_text("not a checkout\n")
+    (outer / "a.py").write_text("edited\n")
+    r = repos if folder == "own" else {**repos, "checkout": inner}
+    own = str(inner) if folder == "own" else "-"
+    done = _script(
+        r, FAKE_IDENT=f"org code-x {repos['c1']} {repos['c2']} {repos['bare']} manual {own}"
+    )
+    assert done.returncode != 0
+    assert "is not a standalone git checkout" in done.stderr
+    assert _git(outer, "rev-parse", "HEAD") == repos["c1"]
+    assert (outer / "a.py").read_text() == "edited\n"
+    assert not Path(str(repos["calls"])).exists()
+
+
+@pytest.mark.parametrize("layout", ["git file", "symlink", "worktree"])
+def test_a_checkout_that_shares_another_repositorys_git_metadata_is_left_alone(
+    repos, layout: str
+) -> None:
+    """A `.git` file, a `.git` symlink or a linked worktree is the top of its own folder but
+    keeps its HEAD, index or objects in another repository, which a forced checkout there
+    would rewrite. As the compiler worker does, the pass takes only a standalone `.git`."""
+    outer = Path(str(repos["checkout"]))
+    (outer / "a.py").write_text("edited\n")
+    own = Path(str(repos["checkout"]) + ".python")
+    if layout == "worktree":
+        _git(outer, "worktree", "add", "-q", "--detach", str(own), str(repos["c1"]))
+    else:
+        own.mkdir()
+        if layout == "git file":
+            (own / ".git").write_text(f"gitdir: {outer / '.git'}\n")
+        else:
+            (own / ".git").symlink_to(outer / ".git")
+    done = _script(
+        repos, FAKE_IDENT=f"org code-x {repos['c1']} {repos['c2']} {repos['bare']} manual {own}"
+    )
+    assert done.returncode != 0
+    assert "is not a standalone git checkout" in done.stderr
+    assert _git(outer, "rev-parse", "HEAD") == repos["c1"]
+    assert _git(outer, "diff", "--cached", "--name-only") == ""
+    assert (outer / "a.py").read_text() == "edited\n"
+    assert not Path(str(repos["calls"])).exists()
 
 
 def test_a_tree_without_a_python_build_file_gets_no_python_pass(repos) -> None:
@@ -149,6 +212,15 @@ def test_a_tree_without_a_python_build_file_gets_no_python_pass(repos) -> None:
         repos, wm=str(repos["c1"]), head=str(repos["c2"]), bare=str(repos["bare"]), owner="none"
     )
     assert "no python tier" in out
+    assert calls == ""
+    assert _git(Path(str(repos["checkout"])), "rev-parse", "HEAD") == repos["c1"]
+
+
+def test_a_python_tier_the_entry_excludes_gets_no_pass(repos) -> None:
+    out, calls = _run(
+        repos, wm=str(repos["c1"]), head=str(repos["c2"]), bare=str(repos["bare"]), owner="excluded"
+    )
+    assert "scip_excluded_producers drops the python tier" in out
     assert calls == ""
     assert _git(Path(str(repos["checkout"])), "rev-parse", "HEAD") == repos["c1"]
 
@@ -183,44 +255,67 @@ def _ident_snippet() -> str:
 
 
 @pytest.mark.parametrize(
-    ("tree", "producer", "extras", "py_worker", "owner"),
+    ("tree", "producer", "extras", "excluded", "py_worker", "owner"),
     [
-        (["go.mod"], "", (), False, "none"),
-        (["go.mod", "pyproject.toml"], "", (), False, "manual"),
-        (["pyproject.toml"], "", (), False, "manual"),
-        (["CMakeLists.txt"], "", (), False, "none"),
-        (["go.mod", "pyproject.toml"], "go", (), False, "go"),
-        (["go.mod", "pyproject.toml"], "go", ("python",), False, "go"),
-        (["CMakeLists.txt"], "clang", (), False, "manual"),
-        (["go.mod"], "", (), True, "none"),
-        (["go.mod", "pyproject.toml"], "", (), True, "worker"),
-        (["go.mod", "pyproject.toml"], "go", ("python",), True, "worker"),
+        (["go.mod"], "", (), (), False, "none"),
+        (["go.mod", "pyproject.toml"], "", (), (), False, "manual"),
+        (["pyproject.toml"], "", (), (), False, "manual"),
+        (["CMakeLists.txt"], "", (), (), False, "none"),
+        # a Go or TypeScript entry's Python tier gets the pass, in its own checkout
+        (["go.mod", "pyproject.toml"], "go", (), (), False, "manual"),
+        (["go.mod", "pyproject.toml"], "go", ("python",), (), False, "manual"),
+        (["package.json", "pyproject.toml"], "typescript", (), (), False, "manual"),
+        (["go.mod"], "go", (), (), False, "none"),
+        # a named entry runs a Python tier only when it names one or its tree calls for it
+        (["CMakeLists.txt"], "clang", (), (), False, "none"),
+        (["CMakeLists.txt"], "clang", (), (), True, "none"),
+        (["CMakeLists.txt"], "clang", ("python",), (), False, "manual"),
+        (["CMakeLists.txt", "pyproject.toml"], "clang", (), (), False, "manual"),
+        (["go.mod"], "", (), (), True, "none"),
+        (["go.mod", "pyproject.toml"], "", (), (), True, "worker"),
+        (["go.mod", "pyproject.toml"], "go", ("python",), (), True, "worker"),
+        # a tier the tree calls for runs beside the named one, unless the entry drops it
+        (["go.mod", "pyproject.toml"], "go", (), (), True, "worker"),
+        (["go.mod", "pyproject.toml"], "go", (), ("python",), True, "excluded"),
+        (["go.mod", "pyproject.toml"], "", (), ("python",), True, "excluded"),
+        (["CMakeLists.txt", "pyproject.toml"], "clang", (), ("python",), True, "excluded"),
+        (["CMakeLists.txt", "pyproject.toml"], "clang", (), ("python",), False, "excluded"),
+        # naming the tier beats excluding it
+        (["CMakeLists.txt"], "clang", ("python",), ("python",), False, "manual"),
     ],
 )
 def test_the_manual_python_pass_goes_where_the_entry_and_its_tree_say(
-    monkeypatch, capsys, tree, producer, extras, py_worker, owner
+    monkeypatch, capsys, tree, producer, extras, excluded, py_worker, owner
 ) -> None:
-    """The Python worker takes what it owns; a Go or TypeScript entry's worker moves its
-    checkout; an entry naming no producer gets the manual pass only where its tree has a
-    Python build file (its Go and TypeScript tiers work in their own trees)."""
+    """The Python worker takes what it owns; any other entry gets the manual pass only for
+    a Python tier it runs, one it names or its tree has a build file for (its other tiers
+    work in their own trees), and no entry gets it for a Python tier it excludes. Python's
+    own checkout is named only where a Go or TypeScript worker moves the entry's."""
     from unittest.mock import AsyncMock
 
     from server.code.app.index import repo_registry
+    from server.code.app.index.producer_inference import TREE_KEY, infer_producers, tree_scope
     from server.code.domain.index import repos
     from server.code.store import index as store_index
     from server.core import ch
     from server.settings import settings
     from tests.unit.code_fixtures import repo_config
 
+    cfg = repo_config(
+        org="org",
+        namespace="code-x",
+        scip_producer=producer,
+        scip_extra_producers=extras,
+        scip_excluded_producers=excluded,
+    )
+    head = "a" * 40
+    row = f"{head}:{tree_scope(cfg)}:{','.join(infer_producers(tree))}"
     repo = AsyncMock()
     repo.get_state.return_value = ""
-    repo.live_paths_present.return_value = tree
+    repo.get_states.return_value = {"git_head": head, TREE_KEY: row}
     monkeypatch.setattr(store_index, "CodeRepo", lambda: repo)
     monkeypatch.setattr(ch, "get_client", lambda: AsyncMock())
     monkeypatch.setattr(settings, "code_scip_py_delta_enabled", py_worker)
-    cfg = repo_config(
-        org="org", namespace="code-x", scip_producer=producer, scip_extra_producers=extras
-    )
     monkeypatch.setattr(repos, "configured_repos", lambda: [cfg])
     monkeypatch.setattr(repo_registry, "read_registry", AsyncMock(return_value=True))
     monkeypatch.setenv("ORG_ARG", "org")
@@ -228,7 +323,11 @@ def test_the_manual_python_pass_goes_where_the_entry_and_its_tree_say(
 
     exec(_ident_snippet(), {})
 
-    assert capsys.readouterr().out.split()[-1] == owner
+    fields = capsys.readouterr().out.split()
+    assert fields[5] == owner
+    own = repos.checkout_for(cfg, "python")
+    moved = owner == "manual" and producer in ("go", "typescript")
+    assert fields[6] == (os.path.abspath(own) if moved else "-")
 
 
 def test_the_identity_read_loads_the_repository_registry_before_listing_entries(
@@ -239,13 +338,15 @@ def test_the_identity_read_loads_the_repository_registry_before_listing_entries(
     registry and `configured_repos` are the real ones; only the store is a stub."""
     from unittest.mock import AsyncMock
 
-    from server.code.app.index import repo_registry
+    from server.code.app.index import producer_inference, repo_registry
     from server.code.store import index as store_index
     from server.core import ch
     from server.settings import settings
 
     repo = AsyncMock()
     repo.get_state.return_value = ""
+    repo.get_states.return_value = {"git_head": "a" * 40, "tree_producers": f"{'a' * 40}:s:"}
+    monkeypatch.setattr(producer_inference, "tree_scope", lambda cfg: "s")
     repo.registry_rows.return_value = [
         {
             "org": "org",
@@ -269,7 +370,8 @@ def test_the_identity_read_loads_the_repository_registry_before_listing_entries(
     finally:
         repo_registry.reset_for_tests()
 
-    assert capsys.readouterr().out.split()[-1] == "go"
+    # "none" is the answer for a found entry with no Python tier; a missing one reads "manual"
+    assert capsys.readouterr().out.split()[5] == "none"
 
 
 def test_a_failed_identity_read_stops_the_script_before_indexing(repos) -> None:

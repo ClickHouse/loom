@@ -138,8 +138,7 @@ async def run_tier[R: TierResult](
         for cfg in org_registry.taken(
             configured_repos(), await org_registry.work_refused(), lambda c: c.org
         ):
-            if externally_indexed(cfg) or not await worker_owns(repo, cfg, producer):
-                await tier_health.forget(repo, cfg.org, cfg.namespace, not_run)
+            if not await _owned(repo, cfg, producer, not_run, worker, result):
                 continue
             erased = await erasing.being_erased(cfg.org, cfg.namespace)
             if (
@@ -171,6 +170,29 @@ async def run_tier[R: TierResult](
         log_pass_errors(logger, worker, result.errors)
         rec.outcome = tier_outcome(result, **(extras(result) if extras else {}))
     return result
+
+
+async def _owned(
+    repo: CodeRepo,
+    cfg: RepoConfig,
+    producer: str,
+    not_run: tuple[str, ...],
+    worker: str,
+    result: TierResult,
+) -> bool:
+    """Whether the tier runs the entry, which another Loom instance does not index. One it
+    does not own drops the `not_run` health records. A failed read of its tree is the
+    entry's error and leaves them as they are."""
+    try:
+        owns = not externally_indexed(cfg) and await worker_owns(repo, cfg, producer)
+    except Exception as e:  # one entry's tree read must not stop the pass
+        logger.exception("%s: %s ownership read failed", worker, cfg.namespace)
+        result.errors.append(f"{cfg.namespace}: tree read failed: {type(e).__name__}")
+        pass_context.note_failure(e, cfg.namespace)
+        return False
+    if not owns:
+        await tier_health.forget(repo, cfg.org, cfg.namespace, not_run)
+    return owns
 
 
 async def _record_success(

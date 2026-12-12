@@ -36,12 +36,13 @@ async def run_pass() -> CodeCrossrefResult:
         repo = CodeRepo()
         refused = await org_registry.work_refused()
         for cfg in org_registry.taken(configured_repos(), refused, lambda c: c.org):
-            if not await worker_owns(repo, cfg, "clang"):
-                continue
-            result.repos_checked += 1
-            pass_context.set_namespace(cfg.namespace)
-            pass_context.check_stop()
             try:
+                # in the try: a failed read of one entry's tree fails that entry only
+                if not await worker_owns(repo, cfg, "clang", at_head=True):
+                    continue
+                result.repos_checked += 1
+                pass_context.set_namespace(cfg.namespace)
+                pass_context.check_stop()
                 head = await repo.get_state(cfg.org, cfg.namespace, "git_head")
                 if not head or head == await repo.get_state(cfg.org, cfg.namespace, WATERMARK):
                     continue

@@ -9,7 +9,7 @@ import json
 import logging
 import math
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -37,7 +37,7 @@ from server.code.app.index.ingest_stats import shown_index_error
 from server.code.app.spans import set_code_span_attributes
 from server.code.domain.event_coverage import coverage_cause, coverage_for
 from server.code.domain.index import repo_documents
-from server.code.domain.index.compiler_tiers import state_value
+from server.code.domain.index.compiler_tiers import compiler_tiers, state_value
 from server.code.domain.index.state import IndexState, shown_detail
 from server.code.store.index import CodeRepo, counts_kept_s
 from server.core.background import create_deferred_task
@@ -338,7 +338,12 @@ async def _repo_status(cfg: Any, *, state: IndexState | None = None) -> CodeInde
     code.index_status (one repo, full detail) and code.repos (every readable repo, summary).
     `state`: the namespace's state when the caller read every namespace's in one statement; the
     shared counts row rides in it."""
-    from server.code.domain.index.compiler_tiers import WATERMARK_KEYS, compiler_tiers
+    from server.code.app.index.producer_inference import (
+        judged_primary,
+        judged_producers,
+        published_tree,
+    )
+    from server.code.domain.index.compiler_tiers import WATERMARK_KEYS
 
     org, ns = cfg.org, cfg.namespace
     repo = CodeRepo()
@@ -382,9 +387,10 @@ async def _repo_status(cfg: Any, *, state: IndexState | None = None) -> CodeInde
         lags.update(published_lags(state, {k: val(k) for k in lags}, clone_head))
     else:
         clone_head, lags = await _clone_lags(cfg, state, lags, val)
-    # The entry's own tier is the headline; every tier with a watermark is
-    # listed. An entry naming no producer defers to whichever watermark is set.
-    tiers = compiler_tiers(cfg.scip_producer, state, lags)
+    # The entry's own tier is the headline, then each other tier it runs over its tree
+    # now. An entry naming no producer defers to whichever of those is set.
+    tree = published_tree(state, cfg)
+    tiers = compiler_tiers(judged_primary(cfg, state), state, lags, judged_producers(cfg, state))
     primary = next((t for t in tiers if t["primary"]), None)
     scip_commit = str(primary["commit"]) if primary else ""
     scip_lag = int(primary["lag"]) if primary else -1
@@ -422,8 +428,8 @@ async def _repo_status(cfg: Any, *, state: IndexState | None = None) -> CodeInde
         logger.debug("code status: worker snapshot unavailable: %s", e)
 
     coverage = coverage_fields(counts)
-    candidates, warnings = await _index_quality(
-        repo, cfg, state, git_head=git_head, fetch_overdue=fetch_overdue
+    candidates, rules, warnings = _index_quality(
+        cfg, state, tree or [], git_head=git_head, fetch_overdue=fetch_overdue
     )
 
     return CodeIndexStatusOutput(
@@ -435,6 +441,7 @@ async def _repo_status(cfg: Any, *, state: IndexState | None = None) -> CodeInde
         profile=cfg.profile,
         indexer=cfg.indexer,
         compiler_candidates=candidates,
+        compiler_tier_rules=rules,
         quality_warnings=warnings + await _calibration_warnings(org, ns),
         git_head=git_head,
         scip_commit=scip_commit,
@@ -487,74 +494,80 @@ async def _calibration_warnings(org: str, namespace: str) -> list[str]:
     ]
 
 
-def _unselected_tier_note(tool: str, producer: str, cfg: RepoConfig) -> str:
-    """A detected tier the entry's named producer leaves out, and how to select it: a
-    repository added from the dashboard has no `scip_extra_producers` to set."""
-    note = f"{tool} is detected for this tree but not selected"
-    if cfg.source == "config":
-        return f"{note}; adding {producer} to scip_extra_producers selects it."
+_UNSELECTED_TIER = "is detected for this tree but not selected"
+
+
+def _unselected_tier_note(tool: str, producer: str) -> str:
+    """A detected tier the entry excludes, and how to select it. Only an entry from
+    LOOM_CODE_REPOS_JSON can exclude one: a dashboard repository runs every tier its tree
+    calls for."""
     return (
-        f"{note}; a repository added from the dashboard keeps the compiler producer it was "
-        f"added with ({cfg.scip_producer}). Selecting the tree's tiers means removing the "
-        "repository, which purges its index, and adding it again with no producer."
+        f"{tool} {_UNSELECTED_TIER}; removing {producer} from scip_excluded_producers selects it."
     )
 
 
-async def _index_quality(
-    repo: CodeRepo,
+def _index_quality(
     cfg: RepoConfig,
     state: IndexState,
+    candidates: list[str],
     *,
     git_head: str,
     fetch_overdue: bool,
-) -> tuple[list[str], list[str]]:
-    from server.code.app.index.producer_inference import tree_producers, worker_owns
-    from server.code.domain.index.compiler_tiers import TIERS
+) -> tuple[list[str], dict[str, str], list[str]]:
+    from server.code.app.index.producer_inference import tier_rules
     from server.code.domain.index.repos import externally_indexed
-    from server.workers.registry import enabled_worker_names
 
-    try:
-        candidates = await tree_producers(repo, cfg.org, cfg.namespace)
-    except Exception as e:  # noqa: BLE001 — diagnostics must not break status
-        degradations.partial("code_index", "compiler_inference_unread", e)
-        logger.debug("code status: compiler inference unavailable for %s: %s", cfg.namespace, e)
-        candidates = []
     if externally_indexed(cfg):
-        # No fetch, pass or compiler tier of this deployment is owed to the entry: the
-        # one gap to name is an index that has not arrived.
+        # No fetch, pass or compiler tier of this deployment is owed to the entry, so no
+        # rule runs a tier: the one gap to name is an index that has not arrived.
         if git_head:
-            return candidates, []
-        return candidates, ["No index of this entry has been received from its indexer yet."]
+            return candidates, {}, []
+        missing = "No index of this entry has been received from its indexer yet."
+        return candidates, {}, [missing]
 
-    def value(key: str) -> str:
-        return _s((state.get(key) or {}).get("value"))
-
+    rules = tier_rules(cfg, candidates)
     warnings: list[str] = []
     if not git_head:
         warnings.append("Fast index has not completed its first pass.")
     if fetch_overdue:
         warnings.append("The repository mirror is overdue for a fetch.")
+    return candidates, rules, warnings + _unrun_tier_warnings(state, candidates, rules)
+
+
+_UNRUN_TIER = "is available for this tree but has not run"
+_SWITCHED_OFF_TIER = "is switched off here"
+
+
+def _unrun_tier_warnings(
+    state: IndexState, candidates: list[str], rules: dict[str, str]
+) -> list[str]:
+    """One warning for each tier the tree calls for that has no watermark: the workers to
+    enable for one the entry runs, how to select one it excludes, the switch of one this
+    Loom Lite turned off. A tier its `scip_producer` turns off is no gap and gets none."""
+    from server.code.app.index.producer_inference import EXCLUDED, OPTED_OUT
+    from server.code.domain.index.compiler_tiers import TIERS
+    from server.workers.registry import enabled_worker_names
+
     # code_scip_apply moves a tier's watermark when it applies an upload for it
     applies_uploads = "code_scip_apply" in enabled_worker_names()
     switched_off = _switched_off_notes(applies_uploads=applies_uploads)
+    out: list[str] = []
     for producer in candidates:
         spec = next((tier for tier in TIERS if tier.producer == producer), None)
-        if spec is None:
+        if spec is None or rules[producer] == OPTED_OUT:
             continue
-        if value(spec.watermark_key):
+        if state_value(state, spec.watermark_key):
             # while uploads are applied, a watermark counts as fed
             if producer in switched_off and not applies_uploads:
-                warnings.append(switched_off[producer])
-            continue
-        if cfg.scip_producer and not await worker_owns(repo, cfg, producer):
-            warnings.append(_unselected_tier_note(spec.tool, producer, cfg))
+                out.append(switched_off[producer])
+        elif rules[producer] == EXCLUDED:
+            out.append(_unselected_tier_note(spec.tool, producer))
         elif producer in switched_off:
             # with uploads applied, no watermark means no upload has been applied yet
-            warnings.append(switched_off[producer])
+            out.append(switched_off[producer])
         else:
-            names = ", ".join(spec.workers)
-            warnings.append(f"{spec.tool} is available for this tree but has not run ({names}).")
-    return candidates, warnings
+            out.append(f"{spec.tool} {_UNRUN_TIER} ({', '.join(spec.workers)}).")
+    return out
 
 
 def _switched_off_notes(*, applies_uploads: bool) -> dict[str, str]:
@@ -576,14 +589,14 @@ def _switched_off_notes(*, applies_uploads: bool) -> dict[str, str]:
             if applies_uploads:
                 switch = "the switches" if len(tiers) > 1 else "the switch"
                 notes[spec.producer] = (
-                    f"{spec.tool} is switched off here ({names}) and no {spec.tool} index "
+                    f"{spec.tool} {_SWITCHED_OFF_TIER} ({names}) and no {spec.tool} index "
                     "uploaded through code.scip_ingest has been applied yet; upload one "
                     "(code.scip_status shows a batch already sent) "
                     f"or set {switch} to true where {spec.tool} is installed."
                 )
             else:
                 notes[spec.producer] = (
-                    f"{spec.tool} is switched off here ({names}); "
+                    f"{spec.tool} {_SWITCHED_OFF_TIER} ({names}); "
                     f"set {them} to true where {spec.tool} is installed."
                 )
     return notes
@@ -757,9 +770,18 @@ async def handle_code_index_status(input: CodeIndexStatusInput) -> CodeIndexStat
     if input.commit:
         # Per-commit coverage, after the cached status (it is
         # this call's question, not the repository's).
-        _fresh_heads(st, state)  # Never a cached head
         from server.code.app.index.commit_coverage import commit_coverage
         from server.code.app.index.mirrors import history_dir
+        from server.code.app.index.producer_inference import (
+            judged_primary,
+            judged_producers,
+            published_tree,
+        )
+
+        tree = published_tree(state, cfg)
+        runs = judged_producers(cfg, state)
+        _fresh_heads(st, state, judged_primary(cfg, state), runs)  # Never a cached head or tier
+        _fresh_selection(st, cfg, state, tree)
 
         git_dir, gap = await history_dir(entry)  # the stand-in has no mirror to name
         cov = await commit_coverage(
@@ -800,19 +822,60 @@ _UNIT_RISK_CACHE: TtlCache[tuple[str, str], _Summary] = TtlCache(
 _NOT_LOOKED_UP: Any = object()
 
 
-def _fresh_heads(st: CodeIndexStatusOutput, state: IndexState) -> None:
-    """The heads a coverage answer is judged against, from this call's state read. The cached
-    status is stale-while-revalidate: a web process not asked for an hour would answer its
-    hour-old `git_head`, so one call could say a commit was covered and the next that it was
-    not."""
+def _fresh_heads(
+    st: CodeIndexStatusOutput, state: IndexState, entry_producer: str, runs: Collection[str]
+) -> None:
+    """The heads and compiler tiers a coverage answer is judged against, the primary tier's
+    fields and `scip_commit_py`: this call's state read and the tiers the entry `runs` over
+    its tree now. A lag stays only while its watermark is the one that lag counts from.
+    The cached status is stale-while-revalidate: a web process not asked for an hour would
+    answer its hour-old `git_head` and tiers, so one call could say a commit was covered and
+    the next that it was not. An empty state (a failed read) keeps the cached ones."""
     for key in ("git_head", "clone_head"):
         if value := state_value(state, key):
             setattr(st, key, value)
-    st.compiler_tiers = [t.model_copy() for t in st.compiler_tiers]  # not the cached row's
-    for tier in st.compiler_tiers:
-        if (value := state_value(state, tier.watermark_key)) and value != tier.commit:
-            tier.commit = value
-            tier.updated_at = str((state.get(tier.watermark_key) or {}).get("updated_at") or "")
+    if not state:
+        return
+    if (py := state_value(state, "scip_commit_py")) != st.scip_commit_py:
+        st.scip_commit_py, st.scip_py_lag = py, -1
+    lags = {
+        t.watermark_key: t.lag
+        for t in st.compiler_tiers
+        if t.commit == state_value(state, t.watermark_key)
+    }
+    tiers = [CodeCompilerTier(**t) for t in compiler_tiers(entry_producer, state, lags, runs)]
+    primary = next((t for t in tiers if t.primary), None)
+    st.compiler_tiers = tiers
+    st.scip_producer = primary.producer if primary else ""
+    st.scip_commit = primary.commit if primary else ""
+    st.scip_lag = primary.lag if primary else -1
+
+
+def _fresh_selection(
+    st: CodeIndexStatusOutput, cfg: Any, state: IndexState, tree: list[str] | None
+) -> None:
+    """The tiers the tree calls for, the rule behind each and the warnings about the ones
+    with no watermark, from the tree `_fresh_heads` judged the tiers on (none when it is
+    unread, as in a computed status), so a cached status never names a tier the answer's
+    cards and coverage have dropped. An empty state keeps the cached ones."""
+    from server.code.app.index.producer_inference import tier_rules
+    from server.code.domain.index.repos import externally_indexed
+
+    if not state:
+        return
+    candidates = tree or []
+    # No tier of this deployment runs for an entry another Loom instance indexes
+    local = not externally_indexed(cfg)
+    rules = tier_rules(cfg, candidates) if local else {}
+    st.compiler_candidates, st.compiler_tier_rules = candidates, rules
+    st.quality_warnings = [
+        *(
+            w
+            for w in st.quality_warnings
+            if not any(s in w for s in (_UNRUN_TIER, _UNSELECTED_TIER, _SWITCHED_OFF_TIER))
+        ),
+        *(_unrun_tier_warnings(state, candidates, rules) if local else []),
+    ]
 
 
 async def _state_for_status(org: str, ns: str) -> dict[str, Any]:

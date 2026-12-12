@@ -1,16 +1,23 @@
 """A repository entry can run more than one compiler tier: `scip_extra_producers`
-names the tiers beside its primary `scip_producer`, each in its own checkout, and
-`scip_ts_projects` names the TypeScript projects of a tree whose root is not one."""
+names the tiers beside its primary `scip_producer`, each in its own checkout, a tier its
+tree calls for runs too unless `scip_excluded_producers` drops it, and `scip_ts_projects`
+names the TypeScript projects of a tree whose root is not one."""
 
 from __future__ import annotations
 
 import asyncio
 import json
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 
-from server.code.app.index.producer_inference import worker_owns
+from server.code.app.index.producer_inference import (
+    TREE_KEY,
+    infer_producers,
+    tree_scope,
+    worker_owns,
+)
 from server.code.domain.index.compiler_tiers import owns_path
 from server.code.domain.index.repos import RepoConfig, checkout_for
 
@@ -32,11 +39,37 @@ def _cfg(**kw) -> RepoConfig:
     return RepoConfig(**base)
 
 
+def _tree(*manifests: str) -> AsyncMock:
+    """A repository whose head's published tree holds these build files."""
+    head = "b" * 40
+    row = f"{head}:{tree_scope(_cfg())}:{','.join(infer_producers(manifests))}"
+    repo = AsyncMock()
+    repo.get_states.return_value = {"git_head": head, TREE_KEY: row}
+    return repo
+
+
 def test_extra_producers_are_owned_beside_the_primary_one() -> None:
     cfg = _cfg(scip_extra_producers=("typescript",))
-    owned = {p: asyncio.run(worker_owns(None, cfg, p)) for p in ("python", "typescript", "go")}
+    bare = _tree()
+    owned = {p: asyncio.run(worker_owns(bare, cfg, p)) for p in ("python", "typescript", "go")}
     assert owned == {"python": True, "typescript": True, "go": False}
-    assert not asyncio.run(worker_owns(None, _cfg(), "typescript"))
+    assert not asyncio.run(worker_owns(bare, _cfg(), "typescript"))
+
+
+def test_a_tier_the_tree_calls_for_runs_beside_the_named_ones() -> None:
+    cfg = _cfg(scip_extra_producers=("typescript",))
+    tree = _tree("pyproject.toml", "go.mod", "CMakeLists.txt")
+    owned = {
+        p: asyncio.run(worker_owns(tree, cfg, p)) for p in ("python", "typescript", "go", "clang")
+    }
+    assert owned == {"python": True, "typescript": True, "go": True, "clang": True}
+
+
+def test_an_excluded_tier_stays_off_though_the_tree_calls_for_it() -> None:
+    cfg = _cfg(scip_producer="clang", scip_excluded_producers=("python",))
+    tree = _tree("CMakeLists.txt", "pyproject.toml", "go.mod")
+    owned = {p: asyncio.run(worker_owns(tree, cfg, p)) for p in ("clang", "python", "go")}
+    assert owned == {"clang": True, "python": False, "go": True}
 
 
 def test_each_extra_producer_indexes_its_own_checkout() -> None:
@@ -65,11 +98,13 @@ def test_the_entry_json_carries_the_extra_producers_and_the_projects(monkeypatch
         "repo": "o/x",
         "scip_producer": "python",
         "scip_extra_producers": ["typescript"],
+        "scip_excluded_producers": ["clang", "go"],
         "scip_ts_projects": "frontend, sdk/typescript",
     }
     monkeypatch.setattr(settings, "code_repos_json", json.dumps([entry]))
     (cfg,) = repos._configured_from_env(settings, {})
     assert cfg.scip_extra_producers == ("typescript",)
+    assert cfg.scip_excluded_producers == ("clang", "go")
     assert cfg.scip_ts_projects == ("frontend", "sdk/typescript")
 
 

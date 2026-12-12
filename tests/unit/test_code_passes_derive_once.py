@@ -476,7 +476,10 @@ async def _notified(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, list[tuple[st
     async def states(self: Any, pairs: list[tuple[str, str]]) -> dict[Any, Any]:
         return {}
 
-    async def coverage_for(cfg: Any, commit: str, state: Any) -> dict[str, Any]:
+    async def running_tiers(cfg: Any, state: Any) -> tuple[str, ...]:
+        return ()
+
+    async def coverage_for(cfg: Any, commit: str, state: Any, runs: Any) -> dict[str, Any]:
         return {"ready": commit != "c4", "repo": cfg.repo}
 
     async def deliver(watch: Any, coverage: dict[str, Any]) -> tuple[bool, Any]:
@@ -485,6 +488,7 @@ async def _notified(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, list[tuple[st
 
     monkeypatch.setattr(watches.repo, "pending_watches", pending_watches)
     monkeypatch.setattr("server.code.store.index.CodeRepo.all_state_many", states)
+    monkeypatch.setattr(watches, "running_tiers", running_tiers)
     monkeypatch.setattr(watches, "coverage_for", coverage_for)
     monkeypatch.setattr(watches, "deliver", deliver)
     return await watches.notify_once(), delivered
