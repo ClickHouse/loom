@@ -13,12 +13,16 @@ from typing import Any, TypedDict, cast, get_origin, get_type_hints
 from server.core.ch_params import chunks, fitting
 from server.core.datetimes import naive_utc_now
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
-from server.memory.domain.code_link_keys import IDENTITY, LINK_KEY, QueuePosition
+from server.memory.domain.code_link_keys import IDENTITY, LINK_KEY, REF_KEY, QueuePosition
 from server.memory.domain.temporal_sql import served_status_sql
 from server.memory.store.sql import FILE_LISTING_VISIBLE
 from server.settings import settings
 
 TABLE = "loom.memory_code_links"
+# The PR and issue refs (`server.memory.store.event_refs`), which the sweep, the drop of
+# erased memories' rows and the queue's heads read too; named here so the two stores stay
+# apart.
+REFS_TABLE = "loom.memory_event_refs"
 
 
 class Former(TypedDict):
@@ -176,6 +180,8 @@ def _past_params(after: Sequence[Any]) -> dict[str, Any]:
 
 # rows a sweep page reads per memory write a pass links: a key-only read
 SWEEP_ROWS_PER_WRITE = 10
+# the sort key of each table the sweep pages through
+_SORT_KEY = {TABLE: LINK_KEY, REFS_TABLE: REF_KEY}
 
 
 async def sweep_page(
@@ -183,15 +189,15 @@ async def sweep_page(
     limit: int,
     *,
     table: str = TABLE,
-    key: Sequence[str] = LINK_KEY,
     ch: _CHClient | None = None,
 ) -> tuple[tuple[str, ...] | None, int]:
     """Drop unlinkable memories' rows and old tombstones among the next `limit` ×
-    `SWEEP_ROWS_PER_WRITE` rows of `table` (the links, or another table of a memory's rows
-    in the order of its sort key `key`) after `after`; returns the next page's start
-    (None at the table's end) and the memories."""
+    `SWEEP_ROWS_PER_WRITE` rows of `table` (the links, or the PR and issue refs) after
+    `after`, in the order of its sort key; returns the next page's start (None at the
+    table's end) and the memories."""
     ch = ch or _default_client()
     rows_per_page = int(limit) * SWEEP_ROWS_PER_WRITE
+    key = _SORT_KEY[table]
     columns = ", ".join(key)
     since = f"WHERE {_past(key, _key_types(key))}" if after else ""
     rows = await ch.query_all(
@@ -205,7 +211,7 @@ async def sweep_page(
         by_org[str(r["org"])].add(str(r["memory_id"]))
     dropped = await _drop_unlinkable(ch, by_org, table=table)
     keys = [tuple(r[c] for c in key) for r in rows]
-    await _purge_tombstones(ch, keys, table=table, key=key)
+    await _purge_tombstones(ch, keys, table=table)
     full = len(rows) == rows_per_page
     last = tuple(str(rows[-1][c]) for c in key) if full else None
     return last, dropped
@@ -215,15 +221,14 @@ async def sweep_page(
 TOMBSTONE_DAYS = 7
 
 
-async def _purge_tombstones(
-    ch: _CHClient, keys: list[tuple[Any, ...]], *, table: str, key: Sequence[str]
-) -> None:
-    """Delete every version of those of `keys` (rows of `table` by its sort key `key`)
-    whose newest row is a tombstone older than `TOMBSTONE_DAYS`, up to that tombstone:
-    the tombstone alone would bring the versions under it back, and a row written since
-    the read stays."""
+async def _purge_tombstones(ch: _CHClient, keys: list[tuple[Any, ...]], *, table: str) -> None:
+    """Delete every version of those of `keys` (rows of `table` by its sort key) whose
+    newest row is a tombstone older than `TOMBSTONE_DAYS`, up to that tombstone: the
+    tombstone alone would bring the versions under it back, and a row written since the
+    read stays."""
     if not keys:
         return
+    key = _SORT_KEY[table]
     columns = ", ".join(key)
     types = _key_types(key)
     key_tuples = f"Array(Tuple({', '.join(types)}))"
@@ -789,17 +794,23 @@ async def _heads(
     ch: _CHClient, idents: list[tuple[str, ...]], code_namespaces: Sequence[str] | None = None
 ) -> list[dict[str, Any]]:
     """The head rows of `idents`; with `code_namespaces`, only of those that may name code:
-    tagged `repo:`, written in one of them, or linked (an untagged one loses its links)."""
+    tagged `repo:`, written in one of them, linked (an untagged one loses its links) or
+    holding PR and issue refs (one of no repository any more loses them). The refs are
+    read without FINAL: an extra head costs one extract."""
     if not idents:
         return []
     may_name_code = ""
     params: dict[str, Any] = {"ident": idents}
     if code_namespaces is not None:
+        identity = ", ".join(IDENTITY)
         may_name_code = (
             " AND (arrayExists(t -> startsWith(t, 'repo:'), tags) "
             "OR namespace IN {cns:Array(String)} "
             f"OR memory_id IN (SELECT memory_id FROM {TABLE} WHERE org IN {{orgs:Array(String)}} "
-            f"AND ({', '.join(IDENTITY)}) IN {{ident:{_IDENTS}}}))"
+            f"AND ({identity}) IN {{ident:{_IDENTS}}}) "
+            f"OR memory_id IN (SELECT memory_id FROM {REFS_TABLE} "
+            "WHERE org IN {orgs:Array(String)} AND tombstoned_at IS NULL "
+            f"AND ({identity}) IN {{ident:{_IDENTS}}}))"
         )
         params |= {"cns": list(code_namespaces), "orgs": sorted({i[0] for i in idents})}
     return await query_all_sliced(

@@ -121,9 +121,10 @@ async def cued_in_namespace(
     limit: int = 10_000,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """Up to `limit` of the namespace's live refs that can mark, in key order: of the
-    code namespace `cns` and the memories under `keys`, when given. A full read means
-    there may be more."""
+    """Up to `limit` of the namespace's live refs that can mark: of the code namespace
+    `cns` and the memories under `keys`, when given. In key order; with `keys`, in key
+    order within each slice of them, the first slices first. A full read means there may
+    be more."""
     sql = f"{_LIVE} AND namespace = {{ns:String}} AND tombstoned_at IS NULL AND {_CUED}"
     if cns:
         sql += " AND code_namespace = {cns:String}"

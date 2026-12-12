@@ -968,7 +968,6 @@ _REF_ROWS = rows_by_substring(
 
 
 async def _event_refs(ch: RecordingCH, c: dict[str, Any]) -> None:
-    from server.memory.domain.code_link_keys import REF_KEY
     from server.memory.store import code_links, event_refs
 
     keys = [(NS, _REF_MID)]
@@ -987,7 +986,7 @@ async def _event_refs(ch: RecordingCH, c: dict[str, Any]) -> None:
     head = {"namespace": NS, "agent": AGENT, "user_id": "-", "session_id": "-", "memory_key": "k"}
     await event_refs.first_written(ORG, [head | {"mid": _REF_MID, "sha": "a" * 64}], ch=ch)
     after = (ORG, NS, _REF_MID, "code-a", "12") if c["scoped"] else None
-    await code_links.sweep_page(after, 5, table=event_refs.TABLE, key=REF_KEY, ch=ch)
+    await code_links.sweep_page(after, 5, table=event_refs.TABLE, ch=ch)
     row = event_refs.ref_row(_REF, written_at=datetime(2026, 1, 1))
     await event_refs.insert([row], ch=ch)
 

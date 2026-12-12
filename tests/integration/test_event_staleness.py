@@ -1,7 +1,7 @@
 """The refs leg of the code-link worker against a live ClickHouse: a memory written
 through memory.set that names a PR in in-flight wording gets a ref in its repository's
 trunk, a memory of a repository not indexed here keeps its numbers under its `repo:`
-tag, and a procedure gets none.
+tag, one of no repository any more loses its refs, and a procedure gets none.
 
 Handlers run in-process; skips without LOOM_CH_HOST (house rule).
 """
@@ -57,7 +57,7 @@ async def env(ch_client, tmp_path, monkeypatch):
     set_registry_repos([], frozenset())
 
 
-async def _remember(namespace: str, key: str, value: str, remote: str = REMOTE) -> str:
+async def _remember(namespace: str, key: str, value: str, remote: str | None = REMOTE) -> str:
     from server.code.domain.index.remote import repo_tag
     from server.memory.api.models_crud import MemorySetInput
     from server.memory.app.write import handle_memory_set
@@ -69,7 +69,7 @@ async def _remember(namespace: str, key: str, value: str, remote: str = REMOTE) 
             agent="claude-code",
             memory_key=key,
             value=value,
-            tags=[repo_tag(remote)],
+            tags=[repo_tag(remote)] if remote else [],
         )
     )
     return str(out.memory_id)
@@ -110,6 +110,26 @@ async def test_a_repository_not_indexed_here_gets_tag_rows(env) -> None:
     mid = await _remember(env["mem"], "vendor-status", text, remote=ELSEWHERE)
     await _pass(env["start"])
     assert await _refs(env["mem"], mid) == [(repo_tag(ELSEWHERE), "12", "until")]
+
+
+async def test_a_memory_of_no_repository_any_more_loses_its_refs(env) -> None:
+    """A rewrite drops the memory's `repo:` tag; it is in no code namespace and has no
+    links, so only its refs bring its head to the leg, which tombstones them."""
+    from server.core.ch import get_client
+
+    text = "The migration waits on #12."
+    mid = await _remember(env["mem"], "migration-status", text)
+    await _pass(env["start"])
+    assert await _refs(env["mem"], mid) == [(env["trunk"], "12", "waiting")]
+    assert await _remember(env["mem"], "migration-status", text, remote=None) == mid
+    await _pass(env["start"])
+    assert await _refs(env["mem"], mid) == []
+    rows = await get_client().query_all(
+        "SELECT ref, tombstoned_at FROM loom.memory_event_refs FINAL "
+        "WHERE org = {org:String} AND memory_id = {mid:UUID}",
+        params={"org": ORG, "mid": mid},
+    )
+    assert [(r["ref"], r["tombstoned_at"] is not None) for r in rows] == [("12", True)]
 
 
 async def test_a_procedure_has_no_refs(env) -> None:

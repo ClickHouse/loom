@@ -53,6 +53,10 @@ POSITIVES = [
     ("Gate is off; once #12 has merged, re-enable it.", [("12", "")]),
     ("A work in progress: once #12 has merged, re-enable it.", [("12", "in_progress")]),
     ("Waiting on #0012.", [("12", "waiting")]),
+    (  # a near cue counts from each of its matches, not only the first
+        "The deploy waits for approval from the infra team today and the migration waits on #12.",
+        [("12", "waiting")],
+    ),
 ]
 NEGATIVES = [
     ("Fixed in #12.", [("12", "")]),
@@ -85,6 +89,14 @@ URLS = [
     (
         "Waiting on https://git.example.com:8443/acme/widgets/pull/5.",
         [Found("5", "waiting", "https://git.example.com:8443/acme/widgets")],
+    ),
+    (  # a URL cited as done takes no sentence-wide cue
+        f"Fixed in {URL}/pull/12, the draft docs follow.",
+        [Found("12", "", URL)],
+    ),
+    (  # a number cited as done leaves another repository's item of that number cued
+        "#12 was merged, but https://github.com/acme/gears/pull/12 is still a draft.",
+        [Found("12", "", ""), Found("12", "draft", "https://github.com/acme/gears")],
     ),
 ]
 # (text, its ref's cue): each class near its number, then far from it
@@ -143,6 +155,7 @@ def test_extraction_keeps_at_most_max_refs() -> None:
         json.dumps({"status": "waiting on #12", "items": [{"pr": "#13"}]}),
         bytes(range(256)).decode("latin-1") * 4,
         "#" * 50_000,
+        "waiting a b c d e f g h #1 a b c d e f g h " * 2_000,  # every cue far from its ref
     ],
 )
 def test_extraction_is_total(text: str) -> None:

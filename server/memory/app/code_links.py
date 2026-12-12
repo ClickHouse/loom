@@ -45,7 +45,7 @@ from server.memory.app.code_link_reads import (
     memory_inputs,
 )
 from server.memory.domain import fix_record, session_change
-from server.memory.domain.code_link_keys import IDENTITY, LINK_KEY, QueuePosition
+from server.memory.domain.code_link_keys import IDENTITY, QueuePosition
 from server.memory.store import code_links as store
 from server.memory.store.code_links import LinkRow
 from server.memory.store.key_write_lock import LeaseBusy
@@ -606,30 +606,21 @@ def _link_row(
 
 
 async def sweep_unlinkable(
-    cursor: dict[str, Any],
-    limit: int,
-    result: link_pass.PassResult,
-    *,
-    table: str = store.TABLE,
-    key: Sequence[str] = LINK_KEY,
-) -> dict[str, Any]:
+    cursor: dict[str, Any], limit: int, result: link_pass.PassResult, *, table: str = store.TABLE
+) -> tuple[dict[str, Any], int]:
     """Drop the rows of unlinkable memories (`store.sweep_page`) in the next page of
-    `table`, by its sort key `key`: the link table unless given, or the PR and issue
-    refs. A page a pass, a new cycle `memory_code_links_sweep_interval_s` after the last;
-    the cursor to store."""
+    `table`: the link table unless given, or the PR and issue refs. A page a pass, a new
+    cycle `memory_code_links_sweep_interval_s` after the last; returns the cursor to store
+    and the memories whose rows it dropped."""
     if time.time() - float(cursor.get("done_at", 0)) < settings.memory_code_links_sweep_interval_s:
-        return cursor
+        return cursor, 0
     after = tuple(cursor.get("after") or ()) or None
     try:
-        nxt, dropped = await store.sweep_page(after, limit, table=table, key=key)
+        nxt, dropped = await store.sweep_page(after, limit, table=table)
     except Exception as e:  # noqa: BLE001 — the same page is swept next pass
         result.errors.append(f"sweep {table}: {e}")
-        return cursor
-    if table == store.TABLE:
-        result.unlinked += dropped
-    else:
-        result.event_refs_dropped += dropped
-    return {"after": list(nxt)} if nxt else {"done_at": time.time()}
+        return cursor, 0
+    return ({"after": list(nxt)} if nxt else {"done_at": time.time()}), dropped
 
 
 def queue_lease(*, wait_s: float | None = None) -> AbstractAsyncContextManager[None]:

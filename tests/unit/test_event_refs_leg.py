@@ -138,7 +138,7 @@ async def test_unchanged_inputs_are_left_alone(monkeypatch: pytest.MonkeyPatch) 
     """A status, pin or usage write keeps the text: the refs still hold."""
     head = _head()
     fake = FakeStore(
-        monkeypatch, [_old(head, "code-widgets", "12"), _old(head, "code-widgets", "13")]
+        monkeypatch, [_old(head, "code-widgets", "12"), _old(head, "code-widgets", "13", cue="")]
     )
     await _extract(head | {"status": "conflicted"})
     assert fake.inserted == [] and fake.asked == []
@@ -200,6 +200,21 @@ async def test_a_full_url_resolves_to_the_repository_it_names(
         ("code-widgets", "7", "blocked"),
         ("code-widgets", "8", "blocked"),
     ]
+
+
+async def test_a_urls_repository_indexed_since_gets_its_ref(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The registry is no input of the refs: a memory read again unchanged after the org
+    indexed the repository a URL names gets that ref."""
+    head = _head(f"Waiting on #3 and {GEARS}/pull/5.")
+    fake = FakeStore(monkeypatch, [_old(head, "code-widgets", "3")])
+    with monkeypatch.context() as unindexed:
+        unindexed.delitem(TRUNKS, GEARS_TAG)
+        await _extract(head)
+    assert fake.inserted == []
+    await _extract(head)
+    assert fake.live() == [("code-widgets", "3", "waiting"), ("code-gears", "5", "waiting")]
 
 
 async def test_unindexed_repo_writes_tag_rows(monkeypatch: pytest.MonkeyPatch) -> None:

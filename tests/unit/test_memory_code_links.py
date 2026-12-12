@@ -1939,14 +1939,14 @@ async def test_a_finished_sweep_waits_before_its_next_cycle(monkeypatch) -> None
 
     pages: list[Any] = []
 
-    async def sweep_page(after, limit, *, table, key):
+    async def sweep_page(after, limit, *, table):
         pages.append(after)
         return None, 0
 
     monkeypatch.setattr(code_links.store, "sweep_page", sweep_page)
-    done = await code_links.sweep_unlinkable({}, 10, code_link_pass.PassResult())
+    done, _ = await code_links.sweep_unlinkable({}, 10, code_link_pass.PassResult())
     assert pages == [None] and "done_at" in done
-    assert await code_links.sweep_unlinkable(done, 10, code_link_pass.PassResult()) == done
+    assert await code_links.sweep_unlinkable(done, 10, code_link_pass.PassResult()) == (done, 0)
     stale = {"done_at": time.time() - settings.memory_code_links_sweep_interval_s - 1}
     await code_links.sweep_unlinkable(stale, 10, code_link_pass.PassResult())
     assert pages == [None, None]
@@ -5148,7 +5148,7 @@ async def test_a_stalled_queue_is_backfilled_once_while_it_catches_up(monkeypatc
         return None  # one page: done
 
     async def sweep_unlinkable(cursor, limit, result, **_):
-        return cursor
+        return cursor, 0
 
     monkeypatch.setattr(code_links.code, "link_cursor", link_cursor)
     monkeypatch.setattr(code_links.code, "set_link_cursor", set_link_cursor)
@@ -5191,9 +5191,9 @@ async def test_an_unread_registry_links_nothing_but_still_sweeps(
         calls.append("link")
         return position
 
-    async def sweep_unlinkable(cursor, limit, result, *, table=code_links.store.TABLE, key=()):
+    async def sweep_unlinkable(cursor, limit, result, *, table=code_links.store.TABLE):
         calls.append(f"sweep {table}")
-        return cursor
+        return cursor, 0
 
     def unread() -> list[list[str]]:
         raise repos.RegistryUnread("not read")
@@ -5214,7 +5214,6 @@ async def test_an_unread_registry_links_nothing_but_still_sweeps(
 async def test_a_pass_runs_the_event_backfill_and_sweeps_refs_on_their_own_cursor(
     monkeypatch,
 ) -> None:
-    from server.memory.domain.code_link_keys import LINK_KEY, REF_KEY
     from server.memory.workers import code_links as worker
 
     cursors = {
@@ -5225,7 +5224,7 @@ async def test_a_pass_runs_the_event_backfill_and_sweeps_refs_on_their_own_curso
         "event_sweep": '{"after": ["refs"]}',
     }
     refused_seen: list[Any] = []
-    sweeps: list[tuple[Any, str, Any]] = []
+    sweeps: list[tuple[Any, str]] = []
 
     async def link_cursor(name):
         return cursors.get(name, "")
@@ -5242,11 +5241,9 @@ async def test_a_pass_runs_the_event_backfill_and_sweeps_refs_on_their_own_curso
     async def event_backfill(batch, result, *, refused):
         refused_seen.append(refused)
 
-    async def sweep_unlinkable(
-        cursor, limit, result, *, table=code_links.store.TABLE, key=LINK_KEY
-    ):
-        sweeps.append((cursor["after"], table, key))
-        return {"after": [table]}
+    async def sweep_unlinkable(cursor, limit, result, *, table=code_links.store.TABLE):
+        sweeps.append((cursor["after"], table))
+        return {"after": [table]}, {code_links.store.TABLE: 2}.get(table, 3)
 
     monkeypatch.setattr(code_links.code, "link_cursor", link_cursor)
     monkeypatch.setattr(code_links.code, "set_link_cursor", set_link_cursor)
@@ -5255,12 +5252,12 @@ async def test_a_pass_runs_the_event_backfill_and_sweeps_refs_on_their_own_curso
     monkeypatch.setattr(code_links.event_refs, "event_backfill", event_backfill)
     monkeypatch.setattr(code_links, "link_queued", link_queued)
     monkeypatch.setattr(code_links, "sweep_unlinkable", sweep_unlinkable)
-    await worker._link_writes(10, code_link_pass.PassResult())
+    result = code_link_pass.PassResult()
+    await worker._link_writes(10, result)
     assert len(refused_seen) == 1
-    assert sweeps == [
-        (["links"], "loom.memory_code_links", LINK_KEY),
-        (["refs"], "loom.memory_event_refs", REF_KEY),
-    ]
+    assert sweeps == [(["links"], "loom.memory_code_links"), (["refs"], "loom.memory_event_refs")]
+    # each sweep's count lands in its own field
+    assert (result.unlinked, result.event_refs_dropped) == (2, 3)
     assert json.loads(cursors["sweep"]) == {"after": ["loom.memory_code_links"]}
     assert json.loads(cursors["event_sweep"]) == {"after": ["loom.memory_event_refs"]}
 
@@ -5353,7 +5350,7 @@ async def test_an_empty_registry_snapshot_neither_links_nor_restarts_the_backfil
         return None
 
     async def sweep_unlinkable(cursor, limit, result, **_):
-        return cursor
+        return cursor, 0
 
     monkeypatch.setattr(code_links.code, "link_cursor", link_cursor)
     monkeypatch.setattr(code_links.code, "set_link_cursor", set_link_cursor)

@@ -1600,28 +1600,32 @@ A memory such as "auth refactor in progress, waiting on PR #4127" stops being tr
 that PR merges, and nothing writes the memory then. The `memory_code_links` worker keeps
 the PRs and issues each memory's text names in `loom.memory_event_refs`, one row per
 (memory, code namespace, ref), and a read joins the cued refs to the PR-history mirror
-(`loom.code_gh_items`, `loom.code_pr_history`) when it serves them. This build writes the
-refs and serves none of them.
+(`loom.code_gh_items`, `loom.code_pr_history`) when it serves them. No read serves the
+refs.
 
 The refs leg (`server/memory/app/event_refs.py`) runs on every memory `link_memories`
 hands the linker, so it rides the link queue and its backfill. For each head it reads the
-text (`extract` in `server/memory/domain/event_refs.py`): `#4127`, `PR 4127`,
-`issue#12`, and a full PR or issue URL. A ref is cued when the wording around it says the
-item was open when the text was written ("waiting on", "until ... lands", "blocked by",
-"in progress", "draft", "not merged"); "waiting", "blocked" and "until" count only within
-six words of the number with no clause break between, and a number cited as done ("fixed
-in #12", "#12 was merged") is not cued. Refs are stored in the repository the memory is
-linked in, or the one a URL names when the org indexes it; a memory of a repository not
-indexed here keeps its plain numbers under its `repo:` tag, which never mark and only
-tell coverage that its memories name a PR or issue. Each row carries the memory's
-identity and key, the cue class, the cue rules' version (`CUE_VERSION`), the hash of the
-inputs the links carry (`memory_inputs`), and `written_at`: when the text was first
+text (`extract` in `server/memory/domain/event_refs.py`): `#4127`, `PR 4127`, `issue#12`,
+and a full PR or issue URL. A ref is cued when the wording around it says the item was
+open when the text was written ("waiting on", "until ... lands", "blocked by", "in
+progress", "draft", "not merged"); "waiting", "blocked" and "until" count only within six
+words of the number with no clause break between, and a ref cited as done ("fixed in #12",
+"#12 was merged", a URL the same way) is not cued. Refs are stored in the repository the
+memory is linked in, or the one a URL names when the org indexes it; a memory of a
+repository not indexed here keeps its plain numbers under its `repo:` tag, which never
+mark and only tell coverage that its memories name a PR or issue. Each row carries the
+memory's identity and key, the cue class, the cue rules' version (`CUE_VERSION`), the hash
+of the inputs the links carry (`memory_inputs`), and `written_at`: when the text was first
 written, from the old refs of the same inputs, else the earliest `loom.memory_versions`
 row with the text's hash, else the head's `updated_at`, a later time that can only miss a
-mark. Refs made from the same inputs under the same rules are left alone, so a pin, a
-status change or a usage write costs no write. A memory that is deleted, not served, a
-raw tool observation or a procedure (`memory_type` `procedural`, a how-to its runs revise)
-loses its refs. Refs a newer build wrote under higher cue rules are left alone.
+mark. Refs that are what the text names now, made from the same inputs under the same
+rules, are left alone, so a pin, a usage write or a change between served statuses costs
+no write; the registry is no input, so a URL's repository the org indexed since gets its
+ref the next time the leg reads the memory. A memory that is deleted, not served, a raw
+tool observation, a procedure (`memory_type` `procedural`, a how-to its runs revise) or of
+no repository any more loses its refs: the queue hands the leg every memory that holds
+refs, as it hands the linker every memory that holds links. Refs a newer build wrote under
+higher cue rules are left alone.
 
 The event backfill (cursor `event_backfill`) reads every memory that may name code once
 per `CUE_VERSION`, ten pages a pass, and an hour after it finishes reads the queue once

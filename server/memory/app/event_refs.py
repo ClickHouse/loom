@@ -120,9 +120,9 @@ class _Plan:
 async def extract_org(org: str, heads: list[dict[str, Any]], result: link_pass.PassResult) -> None:
     """Keep the refs of one org's memory `heads` current with their text: new text gets
     the refs it names, a ref it no longer names is tombstoned, and a memory that is
-    deleted, not served, a raw tool observation or a procedure loses its refs. Refs made
-    from the same inputs under the same cue rules are left alone, and so are refs a newer
-    build wrote."""
+    deleted, not served, a raw tool observation or a procedure loses its refs. Refs that
+    are what the text names now, made from the same inputs under the same cue rules, are
+    left alone, and so are refs a newer build wrote."""
     with query_tag(_QUERY_TAG):
         keys = [(str(h["namespace"]), str(h["mid"])) for h in heads]
         existing: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -146,10 +146,9 @@ async def extract_org(org: str, heads: list[dict[str, Any]], result: link_pass.P
                 if any(int(o["cue_version"]) > CUE_VERSION for o in old):
                     continue  # a newer build's refs, under its own rules
                 inputs = memory_inputs(h, cns or tag)
-                if old and all(_made_from(o, inputs) for o in old):
-                    continue  # a status, pin or usage write: the refs still hold
-                found = extract(link_pass.text_of(h["value"]))
-                refs = _resolve(org, cns, tag, found)
+                refs = _resolve(org, cns, tag, extract(link_pass.text_of(h["value"])))
+                if _still_hold(old, inputs, refs):
+                    continue  # a pin, a usage write or a served status: the refs hold
                 written = next((o["written_at"] for o in old if o["inputs_hash"] == inputs), None)
                 plans.append(_Plan(h, inputs, written, refs, old))
                 if written is None and cns and refs:
@@ -175,9 +174,13 @@ def _reads_text(head: Mapping[str, Any]) -> bool:
     )
 
 
-def _made_from(ref: Mapping[str, Any], inputs: str) -> bool:
-    """A ref made from these inputs under this build's cue rules."""
-    return ref["inputs_hash"] == inputs and int(ref["cue_version"]) == CUE_VERSION
+def _still_hold(old: list[dict[str, Any]], inputs: str, refs: dict[tuple[str, str], Found]) -> bool:
+    """Whether the memory's live refs are the ones this pass would write: made from these
+    inputs under this build's cue rules, with the same refs and cues. The registry is no
+    input: a full URL's repository the org indexed since resolves now."""
+    made = all(o["inputs_hash"] == inputs and int(o["cue_version"]) == CUE_VERSION for o in old)
+    held = {(str(o["code_namespace"]), str(o["ref"]), str(o["cue"])) for o in old}
+    return made and held == {(cns, ref, f.cue) for (cns, ref), f in refs.items()}
 
 
 def _resolve(org: str, cns: str, tag: str, found: list[Found]) -> dict[tuple[str, str], Found]:

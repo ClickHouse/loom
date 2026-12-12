@@ -11,7 +11,6 @@ from typing import Any
 
 import pytest
 
-from server.memory.domain.code_link_keys import REF_KEY
 from server.memory.store import event_refs as store
 from server.memory.store.code_links import sweep_page
 from tests.unit import clickhouse_local
@@ -251,7 +250,7 @@ async def test_the_ref_sweep_drops_gone_memories_and_old_tombstones(tmp_path: An
         _ref("c", "12", 1),  # an erased memory's
     ):
         await ch.execute(statement)
-    nxt, dropped = await sweep_page(None, 10, table=store.TABLE, key=REF_KEY, ch=ch)
+    nxt, dropped = await sweep_page(None, 10, table=store.TABLE, ch=ch)
     assert (nxt, dropped) == (None, 2)
     # the tombstone of today stays, and so would the versions under it
     assert await _left(ch) == [("k-a", "12", 1), ("k-a", "14", 2)]
@@ -261,5 +260,5 @@ async def test_sweep_drops_refs_of_a_retained_out_memory(tmp_path: Any) -> None:
     """A memory that left by retention or a mutation has no row: its refs go."""
     ch = _kept(tmp_path)
     await ch.execute(_ref("e", "12", 1))
-    assert await sweep_page(None, 10, table=store.TABLE, key=REF_KEY, ch=ch) == (None, 1)
+    assert await sweep_page(None, 10, table=store.TABLE, ch=ch) == (None, 1)
     assert await _left(ch) == []

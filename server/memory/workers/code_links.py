@@ -86,9 +86,7 @@ async def _link_writes(batch: int, result: PassResult) -> None:
     pages, and sweep unlinkable memories' links and refs."""
     from server.code.app import memory_links as code
     from server.memory.app import code_link_pass, code_links, event_refs
-    from server.memory.domain.code_link_keys import REF_KEY
     from server.memory.store import code_links as store
-    from server.memory.store import event_refs as event_store
 
     # One read for the whole pass; a shut gate takes nothing and keeps every cursor.
     refused = await org_registry.work_refused()
@@ -139,12 +137,14 @@ async def _link_writes(batch: int, result: PassResult) -> None:
             backfill = backfill.read_to(page)
         await backfill_cursor.write(backfill.to_json())
         await event_refs.event_backfill(batch, result, refused=refused)
-    swept = await code_links.sweep_unlinkable(await sweep_cursor.read(), batch, result)
+    swept, dropped = await code_links.sweep_unlinkable(await sweep_cursor.read(), batch, result)
+    result.unlinked += dropped
     await sweep_cursor.write(swept)
     event_sweep = code_link_pass.Cursor[dict[str, Any]]("event_sweep", {})
-    swept = await code_links.sweep_unlinkable(
-        await event_sweep.read(), batch, result, table=event_store.TABLE, key=REF_KEY
+    swept, dropped = await code_links.sweep_unlinkable(
+        await event_sweep.read(), batch, result, table=store.REFS_TABLE
     )
+    result.event_refs_dropped += dropped
     await event_sweep.write(swept)
 
 

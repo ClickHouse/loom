@@ -3895,7 +3895,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
 202. **The PRs and issues a memory names** (migration `193_memory_event_refs.sql`, the
      table `loom.memory_event_refs`): nothing is gated. N's link worker writes the
      refs of every memory it links, and reads the refs table only to keep them current;
-     no read path serves them yet. N-1 does not know the table. Its link passes consume
+     no read path serves them. N-1 does not know the table. Its link passes consume
      writes from the shared queue and make no refs, so N's event backfill reads every
      memory that may name code once, and an hour after that scan finishes reads the
      queue again once, from just before the scan started to an hour past its end

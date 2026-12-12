@@ -11,6 +11,7 @@ memory was written while the item was open. Pure: no I/O.
 from __future__ import annotations
 
 import re
+from bisect import bisect_left
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -138,14 +139,17 @@ _CUES = tuple(
     )
 )
 _DONE = r"(?:merged|landed|fixed|closed|resolved|shipped|done|completed|reverted)"
-_REF = r"(?:#|\b(?:PR|pull request|issue)\s*#?)(\d{1,7})\b"
-# A number cited as done: "fixed in #12", then "#12 was merged".
+# A full URL (groups 1-4, as `_URL`) or a number (group 5).
+_REF = rf"(?:{_URL.pattern}|(?:#|\b(?:PR|pull request|issue)\s*#?)(\d{{1,7}})\b)"
+# A ref cited as done: "fixed in #12", then "#12 was merged".
 _CITED = (
     re.compile(rf"(?<!not )(?<!n't ){_DONE}\s+(?:in|by|via|with)\s+{_REF}", re.I),
     re.compile(rf"{_REF}\s+(?:was |has been |has |got )?{_DONE}\b", re.I),
 )
 _CONDITION = re.compile(r"\b(?:until|till|once|after|when|unless|before|if)\b", re.I)
-_CLAUSE = re.compile(r"[,;:(—]")
+# Where `_cited` splits a sentence into clauses; a URL's colon ("https://", ":8443") splits
+# none.
+_CLAUSE = re.compile(r"[,;(—]|:(?!//|\d)")
 # A clause break; a comma before another ref keeps a list together ("blocked by #12, #13"),
 # and a URL's colon ("https://", ":8443") is none.
 _BREAK = re.compile(r"[;(—]|:(?!//|\d)|,(?!\s*(?:and\b|or\b|#|PR\b|pull request\b|issue\b))", re.I)
@@ -163,14 +167,18 @@ def extract(text: str, *, near_cues: frozenset[str] = NEAR_CUES) -> list[Found]:
         refs = _refs_in(sentence)
         if not refs:
             continue
-        cues = [(cue, m) for cue, pattern in _CUES if (m := pattern.search(sentence))]
+        cues = [(cue, ms) for cue, pattern in _CUES if (ms := list(pattern.finditer(sentence)))]
         cited = _cited(sentence) if cues else set()
         for m, digits, url_repo in refs:
             number = digits.lstrip("0")
-            earlier = found.get((url_repo, number))
-            if not number or (earlier.cue if earlier else len(found) >= MAX_REFS):
+            if not number:
                 continue
-            cue = "" if number in cited else _cue_of(sentence, m, cues, near_cues)
+            earlier = found.get((url_repo, number))
+            if earlier is not None and earlier.cue:
+                continue  # a cued occurrence already won
+            if earlier is None and len(found) >= MAX_REFS:
+                continue
+            cue = "" if (url_repo, number) in cited else _cue_of(sentence, m, cues, near_cues)
             found[(url_repo, number)] = Found(number, cue, url_repo)
     return list(found.values())
 
@@ -179,7 +187,7 @@ def _refs_in(sentence: str) -> list[tuple[re.Match[str], str, str]]:
     """Each ref of `sentence` in order: its match, its digits and, for a full URL, the
     repository it names. A number inside a URL is the URL's."""
     urls = list(_URL.finditer(sentence))
-    refs = [(m, m[4], f"https://{m[1]}/{m[2]}/{m[3]}") for m in urls]
+    refs = [(m, m[4], _repo_of(m)) for m in urls]
     refs += [
         (m, m[1], "")
         for m in _NUMBER.finditer(sentence)
@@ -188,29 +196,50 @@ def _refs_in(sentence: str) -> list[tuple[re.Match[str], str, str]]:
     return sorted(refs, key=lambda r: r[0].start())
 
 
+def _repo_of(url: re.Match[str]) -> str:
+    """The repository a full URL's match (`_URL`, or `_REF`'s URL groups) names."""
+    return f"https://{url[1]}/{url[2]}/{url[3]}"
+
+
 def _cue_of(
     sentence: str,
     ref: re.Match[str],
-    cues: list[tuple[str, re.Match[str]]],
+    cues: list[tuple[str, list[re.Match[str]]]],
     near_cues: frozenset[str],
 ) -> str:
     """The first of the sentence's cue classes that applies to `ref`: one of `near_cues`
-    only near it."""
-    return next((cue for cue, m in cues if cue not in near_cues or _near(sentence, m, ref)), "")
+    only when one of its matches is near it."""
+    return next(
+        (
+            cue
+            for cue, ms in cues
+            if cue not in near_cues or any(_near(sentence, m, ref) for m in _beside(ms, ref))
+        ),
+        "",
+    )
 
 
-def _cited(sentence: str) -> set[str]:
-    """The numbers `sentence` cites as already done: "fixed in #12", "#12 was merged",
-    "#12 has been merged". Never with "is" or "to be" ("blocked until #12 is fixed",
-    "waiting for #12 to be merged"), and never after a condition opened in the same
-    clause ("once #12 has merged, re-enable the gate")."""
-    cited: set[str] = set()
+def _beside(ms: list[re.Match[str]], ref: re.Match[str]) -> list[re.Match[str]]:
+    """The matches of `ms` (in order, not overlapping) nearest `ref` on each side: when
+    any of `ms` is near `ref`, one of these is, so the work stays linear."""
+    i = bisect_left(ms, ref.start(), key=lambda m: m.start())
+    return ms[max(i - 1, 0) : i + 1]
+
+
+def _cited(sentence: str) -> set[tuple[str, str]]:
+    """The refs `sentence` cites as already done, as (repository of a full URL or "",
+    number): "fixed in #12", "#12 was merged", "#12 has been merged". Never with "is" or
+    "to be" ("blocked until #12 is fixed", "waiting for #12 to be merged"), and never
+    after a condition opened in the same clause ("once #12 has merged, re-enable the
+    gate")."""
+    cited: set[tuple[str, str]] = set()
     for clause in _CLAUSE.split(sentence):
         condition = _CONDITION.search(clause)
         for pattern in _CITED:
             for m in pattern.finditer(clause):
                 if condition is None or condition.start() > m.start():
-                    cited.add(m[1].lstrip("0"))
+                    url_repo = _repo_of(m) if m[1] else ""
+                    cited.add((url_repo, (m[4] or m[5]).lstrip("0")))
     return cited
 
 
