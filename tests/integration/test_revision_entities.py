@@ -431,6 +431,54 @@ async def test_an_empty_declaration_is_not_left_for_the_worker_to_tag(ch, org) -
     assert got.entities == []
 
 
+async def _mirror_entities(ch: Any, org: str) -> list[list[str]]:
+    """The entities of each live search document of the key."""
+    rows = await ch.query_all(
+        "SELECT entities FROM loom.memory_embeddings FINAL"
+        " WHERE org = {org:String} AND namespace = {ns:String} AND memory_key = {key:String}"
+        " AND tombstoned_at IS NULL SETTINGS select_sequential_consistency = 1",
+        params={"org": org, "ns": NS, "key": KEY},
+    )
+    return [list(r["entities"]) for r in rows]
+
+
+async def test_a_set_of_the_same_value_keeps_the_heads_entities(ch, org) -> None:
+    """A set that repeats the value with no entities and drops them leaves the row for
+    the `entity_extractor` worker, which sends the same text to its model again."""
+    from server.memory.store.entities import find_unentitied_keys
+
+    def unentitied() -> Any:
+        return find_unentitied_keys(batch_size=10, org_filter=org, ch=ch, exclude_orgs=frozenset())
+
+    memory_id = await _written(ch, org, "Alice moved to Berlin", [])
+    await _tagged(ch, org, memory_id, ["alice", "berlin"])
+    tagged = await _head(ch, org, memory_id)
+
+    await _written(ch, org, "Alice moved to Berlin", [], tags=["relocation"])
+
+    head = await _head(ch, org, memory_id)
+    assert head["sha"] == tagged["sha"] and head["version"] > tagged["version"]
+    assert head["entities"] == ["alice", "berlin"]
+    assert await _mirror_entities(ch, org) == [["alice", "berlin"]]
+    assert await unentitied() == []
+
+    # New text is the worker's to read.
+    await _written(ch, org, "Alice moved to Lisbon", [])
+
+    head = await _head(ch, org, memory_id)
+    assert head["sha"] != tagged["sha"] and head["entities"] == []
+    assert await _mirror_entities(ch, org) == [[]]
+    assert [k["memory_key"] for k in await unentitied()] == [KEY]
+
+
+async def test_a_set_of_the_same_value_keeps_the_entities_it_sends(ch, org) -> None:
+    memory_id = await _written(ch, org, "Orion ships with Vega", ["Orion", "Vega"])
+
+    await _written(ch, org, "Orion ships with Vega", ["Vega"])
+
+    assert (await _head(ch, org, memory_id))["entities"] == ["vega"]
+
+
 async def test_concurrent_revisions_leave_the_links_of_the_heads_entities(ch, org) -> None:
     """Eight writes at once declare one of two lists for the value the row holds. A drop
     that reads the row before a later write lands, or that deletes that write's links,

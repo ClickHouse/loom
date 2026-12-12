@@ -525,6 +525,19 @@ async def _set_check_if_match(w: _SetWrite) -> None:
     w.existing = existing
 
 
+def _head_entities(w: _SetWrite) -> list[str]:
+    """The entities a write that sends none takes from the head it replaces: all of them,
+    sentinels included, when it keeps the head's text, since the entity worker would only
+    read the same text again. Not for a 'high' row: the worker never reads one, and its
+    graph keeps only the entities its writer declares."""
+    existing = w.existing
+    if existing is None or w.effective_sensitivity == "high":
+        return []
+    if existing.content_sha256 != w.new_sha:
+        return []
+    return list(existing.entities or [])
+
+
 def _set_build_memory_row(w: _SetWrite) -> None:
     """Phase 6 of memory.set: the loom.memory version row, every column filled.
 
@@ -620,8 +633,8 @@ def _set_build_memory_row(w: _SetWrite) -> None:
         # `empty(loom.memory.entities)`, so a row without the caller's entities looks
         # unentitied to the entity_extractor worker, which re-extracts, finds nothing for a
         # short value, and writes its `["_none_"]` sentinel to BOTH tables — destroying the
-        # caller's entities.
-        "entities": canonical_entities(input.entities or []),
+        # caller's entities. The caller's, else the head's when the text is unchanged.
+        "entities": canonical_entities(input.entities or []) or _head_entities(w),
         # The caller's files, else those the value names, else the row's.
         "files": files_for_set(input.files, input.value, serialized_value, existing),
         "concepts": [],

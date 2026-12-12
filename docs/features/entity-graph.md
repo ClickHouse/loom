@@ -127,6 +127,8 @@ the list, and its pairs are linked to the new value.
   mines its new text beside the list it keeps. Only a revision that sends `entities` stops the mining.
 - A list sent as `[]` stays empty: the `entity_extractor` worker does not tag that row. A list no stored name is
   left of is empty as on a row written without entities, and the worker tags it.
+- A `memory.set` that sends no `entities` and repeats the value its row holds keeps the stored entities, as a revision
+  with no new value does, unless it labels the row `high`. The `entity_extractor` worker does not read that text again.
 - Fewer than two entities make no pair.
 - A revision that sends `entities` for the value the row already holds removes, after it answers, the row's links
   at that value to every pair the list does not make. An edge that no other row names ends with its link.
