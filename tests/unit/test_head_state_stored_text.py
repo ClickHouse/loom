@@ -29,9 +29,9 @@ _READINGS = [
 ]
 
 
-def _projected(text: str, rendered: str, **over: object) -> MemoryRow:
+def _projected(text: str, rendered: str) -> MemoryRow:
     """The head as the full projection reads it: the rendering, the text beside it."""
-    return rows._hydrate(_ch_row(value=rendered, value_text=text, value_json=rendered, **over))
+    return rows._hydrate(_ch_row(value=rendered, value_text=text, value_json=rendered))
 
 
 def _selected(text: str, **over: object) -> MemoryRow:
@@ -74,3 +74,10 @@ def test_a_row_without_its_text_is_compared_by_its_value() -> None:
     preview = rows._hydrate(_ch_row(value='{"a": 1', value_truncated=1))
     assert preview.value_text == ""
     assert rows.compared_value(preview) == json.dumps('{"a": 1')
+
+
+def test_a_text_nested_past_the_parser_is_compared_as_its_text() -> None:
+    """Fails when a stored text the parser refuses for its depth, which a restore keeps
+    beside its JSON column, raises through the comparison."""
+    deep = "[" * 100_000 + "]" * 100_000
+    assert rows.compared_value(_projected(deep, '{"a":1}')) == json.dumps(deep)
