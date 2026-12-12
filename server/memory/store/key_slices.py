@@ -1,7 +1,7 @@
 """The reads a repair walk takes its steps with (the next org that holds memories, the end
 of a slice of one org's keys, the count of an agent's keys a step passed and the key a
 resumed walk goes on from) and the range predicate every slice statement carries
-(`repair_walk.key_range_where`).
+(`key_range.key_range_where`).
 """
 
 from __future__ import annotations
@@ -9,13 +9,8 @@ from __future__ import annotations
 from typing import Any
 
 from server.core.repo_base import _CHClient, _default_client
-from server.memory.domain.repair_walk import (
-    SLICE_COLUMNS,
-    Key,
-    KeySlice,
-    key_of,
-    key_range_where,
-)
+from server.memory.domain.key_range import key_range_where
+from server.memory.domain.repair_walk import SLICE_COLUMNS, Key, KeySlice, key_of
 
 
 def slice_where(key_slice: KeySlice, params: dict[str, Any], *, alias: str = "") -> str:

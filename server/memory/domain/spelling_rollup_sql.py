@@ -13,9 +13,9 @@ import itertools
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from server.memory.domain.key_range import key_range_where
 from server.memory.domain.memory_types import excluded_from_unfiltered_search
 from server.memory.domain.query_spelling import ROLLUP_WORD_PATTERN
-from server.memory.domain.repair_walk import key_range_where
 from server.memory.domain.temporal_sql import served_status_sql
 
 TABLE = "loom.memory_spelling_freq"
@@ -91,9 +91,9 @@ def fold_sql(where: str) -> str:
 # holds every version of its rows, which FINAL needs.
 SLICE_KEY = ("agent", "user_id", "session_id", "memory_key")
 # The keys a rebuild cuts its ranges at: one row in SAMPLE_EVERY of the namespaces', picked
-# by a hash of its key, so every version of a picked row, of any status, as a fold reads
-# them. A range spans about 200 picked rows, so its rows seldom stray a fifth from
-# SLICE_ROWS.
+# by a hash of its key, so the sample holds every version of a picked key, of any status, as
+# the fold reads them. A range spans about 200 picked rows, so its rows seldom stray a fifth
+# from SLICE_ROWS.
 SAMPLE_EVERY = 1024  # not a setting: chosen against SLICE_ROWS
 SAMPLE_SQL = (
     f"SELECT namespace, {', '.join(SLICE_KEY)} FROM loom.memory_embeddings"

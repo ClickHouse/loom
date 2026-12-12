@@ -338,8 +338,6 @@ _HOLDERS = [
 
 def _judged(busy: Any, by_erasure: bool, same_saga: bool) -> None:
     """The saga judges the busy claim by its holder, as for a credit-retraction claim."""
-    from datetime import datetime
-
     from server.core.errors import BackendUnavailableError
     from server.erasure.app import saga
     from server.erasure.app.saga_steps import ErasureStepError
@@ -348,8 +346,7 @@ def _judged(busy: Any, by_erasure: bool, same_saga: bool) -> None:
     assert (busy.by_erasure, busy.same_saga) == (by_erasure, same_saga)
     failed = ErasureStepError("memory.retire", busy)
     assert saga._gives_back_attempt(failed) is by_erasure
-    left = saga._left_to_another_run(failed, "e1", datetime(2026, 1, 1), False, set())
-    assert (left is not None) is same_saga
+    assert saga._held_by_another_run(failed) is same_saga
 
 
 @pytest.mark.parametrize(("holder", "by_erasure", "same_saga"), _HOLDERS)

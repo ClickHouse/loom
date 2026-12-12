@@ -767,8 +767,8 @@ def test_a_failing_whole_namespace_lookup_never_backs_off(monkeypatch):
     monkeypatch.setattr(app, "namespace_spelling_rows", rollup)
     monkeypatch.setattr(app, "get_client", lambda: None)
     # A narrowed caller's slow scans have the namespace backing off.
-    app._failed[("o", "ns")] = (app._BACKOFF_AFTER, time.monotonic() + 3600)
+    app._failed.put(("o", "ns"), (app._BACKOFF_AFTER, time.monotonic() + 3600))
     for _ in range(app._BACKOFF_AFTER + 2):
         assert asyncio.run(_spellings(_input(read_scope="namespace"))) is None
     assert len(calls) == app._BACKOFF_AFTER + 2  # each one read
-    assert app._failed[("o", "ns")][0] == app._BACKOFF_AFTER  # and none counted
+    assert app._failed.get(("o", "ns"), (0, 0.0))[0] == app._BACKOFF_AFTER  # and none counted
