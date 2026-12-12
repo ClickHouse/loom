@@ -32,12 +32,15 @@ def test_liveness_is_decided_in_one_place() -> None:
     names it. One more statement does: a restore's fill of the index table copies
     retired ingestions that no erasure stamped, which the liveness predicate cannot
     select. So do the reads of a document's revisions, for the same reason: a retired
-    ingestion is one of them unless an erasure stamped it."""
+    ingestion is one of them unless an erasure stamped it. So does the select of the
+    postings view: it leaves out only a chunk an erasure stamped, so an ingestion
+    retired later keeps its postings and a restore writes none."""
     allowed = {
         "server/knowledge/domain/live_chunks.py",
         "server/erasure/store/steps_memory.py",
         "server/knowledge/store/vector_index.py",
         "server/knowledge/store/past_time.py",
+        "server/knowledge/domain/chunk_terms.py",
     }
     hits = []
     for p in _server_py():

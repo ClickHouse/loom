@@ -34,7 +34,7 @@ Retention is in [Partitioning and TTL](#partitioning-and-ttl).
 | Evidence and chunks          | `memory_evidence`, `memory_chunks`, `memory_chunk_sources`, `memory_belief_sources`, `session_summaries`, `derived_facts`                                                                                                                                                                              | `set_from_messages` projections, consolidation                                                                         |
 | Records and taxonomy         | `memory_records`, `memory_record_versions`, `memory_record_fields`, `memory_record_conflicts`, `memory_schemas`, `memory_schema_fields`, `categories`, `memory_categories`                                                                                                                             | `memory.record.*`, `namespace.*`, category assignment                                                                  |
 | Write-path state             | `memory_extraction_queue`, `memory_projection_failures`, `memory_drops`, `blacklist`, `blacklist_version`, `conflict_allowlist`, `learnings_queue`, `consolidation_runs`, `memory_ask_precedents`                                                                                                      | Deferred extraction, fail-open projections, `blacklist.*`, `conflicts.resolve`, `memory.consolidate`, `memory.ask`     |
-| Knowledge                    | `documents`, `document_blobs` (uploaded originals), `chunks`, `chunk_supersessions`, `chunk_term_freq`, `chunk_vectors` (the index table)                                                                                                                                                              | `knowledge.add`; `chunk_term_freq_mv`, `chunk_context_term_freq_mv`                                                    |
+| Knowledge                    | `documents`, `document_blobs` (uploaded originals), `chunks`, `chunk_supersessions`, `chunk_term_freq`, `chunk_terms` (the postings), `chunk_vectors` (the index table)                                                                                                                                | `knowledge.add`; `chunk_term_freq_mv`, `chunk_context_term_freq_mv`, `chunk_terms_mv`                                  |
 | Conversations                | `conversations`, `conversation_threads`, `conversation_embeddings`                                                                                                                                                                                                                                     | `conversation.*`; `conversation_titler`                                                                                |
 | Entity graph                 | `entity_edges`, `entity_degree`, `entity_triples`, `entity_edge_memories`, `entity_edge_rows`, `entity_triple_memories`, `entity_triple_rows`, `entity_type_rows`, `entity_vectors`, `entity_summaries`, `entity_canonical_map`, `entity_communities`, `operator_edges`                                | The `memory.set` after-write projection, `entity_extractor`, `entity_communities`; `entity_degree_mv`                  |
 | Code index                   | `code_files`, `code_chunks`, `code_symbols`, `code_edges`, `code_pr_history` and the other `code_*` tables                                                                                                                                                                                             | `code_ingest`, the `code_scip_*` workers, `code_pr_history`, `code_embed_recovery`, `code_summary`, `code_graph_stats` |
@@ -692,6 +692,7 @@ column lists.
 | `memory_usage_totals_mv`                                                                                                                   | insert-time                     | `memory_usage_events` → `memory_usage_totals`         |
 | `entity_degree_mv`                                                                                                                         | insert-time                     | `entity_edges` → `entity_degree`                      |
 | `session_brief_revisions_mv`                                                                                                               | insert-time                     | `session_briefs` → `session_brief_revisions`          |
+| `chunk_terms_mv`                                                                                                                           | insert-time                     | `chunks` → `chunk_terms` ([postings](#postings))      |
 | `conversation_term_freq_mv`, `evidence_term_freq_mv`                                                                                       | insert-time                     | Session search statistics                             |
 | `chunk_term_freq_mv`, `chunk_context_term_freq_mv`, `code_term_freq_mv`, `code_doc_stats_mv`, `code_symbol_ids_mv`, `code_symbol_names_mv` | insert-time                     | Chunk and code-index statistics and lookups           |
 | `memory_term_freq_refresh`, `memory_doc_stats_refresh`                                                                                     | `REFRESH EVERY 1 MINUTE APPEND` | `memory_embeddings` → BM25 statistics                 |
@@ -1708,6 +1709,81 @@ The hits return sorted by score descending, then distance, then key. Each ranked
 adds one to `loom.knowledge.lexical_tie_group` under `resolution`: `none` (case 1),
 `rows` (case 2) or `shortlist` (case 3).
 
+### Postings
+
+`chunk_terms` holds each chunk's term counts, one row a term, written by the
+materialized view `chunk_terms_mv` inside the chunk's insert. No search statement reads
+it: the ranked lexical leg reads `chunks` ([above](#rank-then-read-rows)).
+
+**The rows.** A chunk with text and a vector, in a namespace that is not an access
+list's, writes one _term row_ for each distinct word of 3 to 128 bytes of its context
+and text, split and lower-cased as the ranking splits them
+(`splitByNonAlpha(lowerUTF8(…))`), and one _chunk row_ whose `term` is `''`. A term row
+carries the word's count in the chunk (`term_count`), the chunk's length in words of
+any length (`doc_len`) and `shared`, 1 when the chunk's `user_id` is `-`. The chunk row
+carries the chunk's `source_uri`, `doc_version` and `user_id`, which are empty on a
+term row. It maps a posting's id back to the chunk's key, lets a user erasure find a
+user's postings without `chunks`, and says that the chunk's postings exist. The columns
+are not named `tf` and `dl`: the BM25 expression binds those names in its lambdas.
+
+**The key** is `(org, namespace, term, version_id, chunk_idx)`: the rows of one term in
+one namespace are one range, in the order of the chunks they belong to. `version_id` is
+`sipHash64(namespace, source_uri, doc_version)`, 8 bytes in place of the address, and
+`chunk_supersessions` materializes the same expression as `version_id`, so a retired
+version is named by the id its postings carry. The expression is one SQL constant
+(`server/knowledge/domain/chunk_terms.py`) beside the view's select, and
+`tests/unit/test_chunk_terms_view.py` holds the migration to both. Two versions of one
+namespace share an id with a probability of about `V² / 2⁶⁵` for `V` versions:
+`3 × 10⁻⁸` at one million versions and `3 × 10⁻⁴` at one hundred million. Two versions
+that share an id share their rows: for a chunk index both hold, the table keeps one
+row a term and one chunk row. The key holds no embedding model: the table is a
+`ReplacingMergeTree`, and a chunk written again under another model replaces its rows.
+It has no TTL. A posting leaves when its chunk does.
+
+**Partitions and granularity.** The table is partitioned by
+`cityHash64(org, namespace) % 16`: sixteen partitions whatever the number of tenants, so
+a mutation walks sixteen. A read that names `org` and `namespace IN (…)` is not pruned
+by the hash (the partition condition of its plan is `true`); it skips the parts whose
+minimum and maximum of `org` and `namespace` exclude it, and the primary key does the
+rest. `index_granularity` is 1,024 and cannot be altered after the table is created. It
+was chosen on 52.8 million posting rows of 300,000 synthetic chunks in one namespace,
+with a BM25 aggregate over the rows of a six-word query's terms, grouped by
+`(version_id, chunk_idx)`, for a query at the mean of the matched rows (600,815) and one
+at the 95th percentile (1,123,272). CPU is the median of 15 interleaved runs, in
+nanoseconds a matched row:
+
+| `index_granularity` | One part, mean query | One part, p95 query | 47 parts, mean query | 47 parts, p95 query | Rows read by 1,000 keys of one term (one part, 47 parts) | Primary key and marks (one part) |
+| ------------------- | -------------------- | ------------------- | -------------------- | ------------------- | -------------------------------------------------------- | -------------------------------- |
+| 256                 | 608.9                | 352.3               | 910.7                | 584.9               | 176,128 and 187,904                                      | 2.2 MiB and 2.2 MiB              |
+| 1,024               | 477.5                | 327.0               | 859.0                | 577.5               | 295,936 and 335,872                                      | 581 KiB and 580 KiB              |
+| 8,192               | 429.2                | 315.3               | 858.0                | 537.4               | 303,104 and 770,048                                      | 74 KiB and 114 KiB               |
+
+Averaged over the four cases, 8,192 is the cheapest, 1,024 costs 4.7% more and 256
+costs 14.8% more; 1,024 is the smallest within a tenth of the cheapest. On one merged
+part alone it costs 11.3% more than 8,192 for the mean query. On 47 unmerged parts,
+8,192 reads 3,072,000 rows for the mean query's 600,815 matched rows, where 1,024 reads
+883,712.
+
+**The insert.** Both statements that insert into `chunks`, the typed insert and a
+move's `INSERT … SELECT`, send `deduplicate_blocks_in_dependent_materialized_views = 1`
+with their deduplication token (`mirrored_insert_settings`, `server/core/ch_writes.py`).
+A retried block that `chunks` drops as a duplicate still reaches the view, and
+`chunk_terms` deduplicates it within its own window: a retry completes a view write
+that failed and stores no posting twice. A view write that ClickHouse refuses fails
+the insert, after the chunk's part is committed, and the caller sees the error. The
+view counts a word by its ordinal at its last occurrence, so every array it builds is
+as long as the chunk's words. One insert of 20,000 synthetic chunks of about 175
+terms each wrote 3.5 million posting rows; the view peaked at 611 MiB and added 10.5
+CPU-seconds to the insert's 9.2. A chunk stored before the table existed has no
+postings. No statement updates the text of a stored chunk, so a posting never
+describes a text its chunk no longer holds (`tests/unit/test_chunk_terms_writes.py`).
+
+**Deletes** remove term rows first and chunk rows last, in two statements, and send the
+second only once a count finds no term row left by the first, so a chunk row stays for
+as long as a term row of its chunk is stored. The second names every row of the same
+chunks, so it also removes the term rows of a chunk written after the count
+([deletes and mutations](#deletes-and-mutations)).
+
 ## Deletes and mutations
 
 Loom deletes memory by writing a tombstone version (`tombstoned_at` set, every other column
@@ -1778,6 +1854,49 @@ instance transfer's stored bundle and older versions.
   costs a spare key or a fallback to the scan until the index's audit, which counts
   them as dead rows, builds the index again
   ([a search through the index](#a-search-through-the-index)).
+
+- **Postings** (`chunk_terms`) are removed by lightweight deletes, term rows before
+  chunk rows. A term row carries no writer, so the chunk row is what a user erasure and
+  its census find a chunk's words by. Every delete therefore reads its term rows back:
+  after the delete of term rows it counts the term rows of the same predicate, and it
+  deletes the chunk rows only when the count is zero. The count reads the namespace's
+  term ranges once, as the delete does, so it runs under the delete's deadline,
+  `LOOM_CH_TIMEOUT_DDL_S`, and under the read deadline when that is 0. The second
+  delete names every row of the predicate, not the chunk rows alone. A mutation
+  reaches the parts stored when it is
+  created, so a chunk written after the first delete has its term rows in a part that
+  delete never reaches: written before the count, the count finds them and the chunk
+  rows stay; written after it, the second delete removes them with their chunk row;
+  written after the second delete, both kinds stay and the census counts the chunk row.
+  One case leaves term rows with no chunk row: a second delete removed after it reached
+  the part that holds the chunk row of a chunk written after the count, and before a
+  part that holds term rows of that chunk. An erasure of their namespace deletes those
+  term rows, and an erasure of their writer does not find them.
+  The second delete reads the namespace's term ranges as the first does. A delete of
+  term rows that did not apply leaves
+  the chunk rows in place: the wait on `system.mutations` returns for a mutation that
+  was removed before it ran as it does for one that finished, and the count tells the
+  two apart. `chunks.delete_versions`, which removes a write's own chunks when an
+  erasure removed their document meanwhile, and a move's copy that did not land, deletes
+  the versions' postings after their chunks, by `(org, namespace, version_id)`
+  (`server/knowledge/store/chunk_terms.py`). It waits for the delete of term rows on
+  every replica (`lightweight_deletes_sync = 2`), counts, and sends the second delete
+  with `lightweight_deletes_sync = 0`, which no caller reads back. A read that
+  names no table computes the versions' ids, and the statements bind them as a literal
+  set: the oldest release Loom runs on takes no array computed inside a delete as the
+  set of an `IN`. The `chunk_terms.erase` step of an erasure follows `chunks.supersede`,
+  in purge mode and outside it (`server/erasure/store/steps_memory.py`). For a namespace
+  it deletes by `(org, namespace)`. For a user it reads the user's chunk rows, a page of
+  at most 10,000 at a time, and deletes each namespace's postings by literal sets of
+  `(version_id, chunk_idx)`, as many as one bound parameter carries: a mutation on a
+  replicated table takes no subquery. It reads no row of `chunks`, whose rows a purge
+  has deleted by then. The residue census counts chunk rows, so chunk rows the step
+  kept, or a run that stopped between the two deletes, fail the saga with the table in
+  its residue and run the step again, and the table is in `LIGHTWEIGHT_PURGE_TABLES`, so
+  `erasure_reclaim` applies its deleted mask. `knowledge.delete` retires a version
+  without removing its chunk rows, and the version's postings stay with them. The
+  retired-version purge and a retention that drops chunks delete no posting: the
+  postings of such a chunk stay until an erasure of their namespace or their writer.
 
 - **Erasure of `chunk_vectors`** drops partitions and deletes no row one by one. The
   `chunk_vectors.drop` step reads the `_partition_id` of the rows in scope and issues one

@@ -41,9 +41,16 @@ _ROWS = rows_by_substring(
         "system.mutations": [
             {"mutation_id": "m1", "is_done": 1, "parts_to_do": 0, "latest_fail_reason": ""}
         ],
+        # The postings step's count after its delete of term rows finds none left, so its
+        # delete of chunk rows renders. Before "count()", which it also holds.
+        "count() AS term_rows": [{"term_rows": 0}],
         "count()": [{"n": 1}],
         # A user-scope step's scope reads find one row each, so its bound mutation renders.
         " AS keys": [{"keys": ["k"]}],
+        # One chunk row of the user, so the postings step's deletes by chunk render.
+        "SELECT namespace, version_id, chunk_idx FROM loom.chunk_terms": [
+            {"namespace": "n", "version_id": 1, "chunk_idx": 0}
+        ],
         "SELECT DISTINCT namespace, memory_key FROM (": [{"namespace": "n", "memory_key": "k"}],
         # graph keys and document uris are read as hashes of their key columns
         ") AS h FROM ": [{"h": 1}],

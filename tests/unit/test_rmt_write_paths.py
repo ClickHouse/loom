@@ -99,6 +99,7 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     ),
     "categories": ("gap", "platform"),
     "chunk_supersessions": ("gap", "platform"),
+    "chunk_terms": ("view", "chunk_terms_mv"),
     "chunk_vector_state": ("builder", "test_vector_index_state.py"),
     "code_answers": ("gap", "code"),
     "code_backport_gaps": ("builder", "test_repository_column_sets_match_schema.py"),

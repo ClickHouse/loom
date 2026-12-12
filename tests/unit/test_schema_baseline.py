@@ -249,6 +249,7 @@ def test_the_journal_files() -> None:
         "200_session_term_backfill.sql",
         "201_drop_dead_claim_tables.sql",
         "202_code_contract_facets.sql",
+        "203_chunk_terms.sql",
     ]
 
 
@@ -340,13 +341,22 @@ TENANT_PARTITIONED = {
 }
 
 
+# Tables partitioned by a hash of the tenant modulo a constant: that many partitions
+# whatever the number of tenants, so a namespace's rows share parts with other tenants'
+# and a mutation walks a fixed number of partitions.
+TENANT_BUCKETED = {"chunk_terms": "cityHash64(org, namespace) % 16"}
+
+
 def test_no_table_gains_a_partition_per_tenant() -> None:
     partitioned = {}
     for name in tables():
         m = re.search(r"^PARTITION BY (.+)$", ddl(name), re.M)
         if m and re.search(r"\b(org|namespace)\b", m.group(1)):
             partitioned[name] = m.group(1)
-    assert partitioned == TENANT_PARTITIONED
+    assert partitioned == TENANT_PARTITIONED | TENANT_BUCKETED
+    for name, by in TENANT_BUCKETED.items():
+        buckets = re.fullmatch(r"cityHash64\([\w, ]+\) % (\d+)", by)
+        assert buckets and int(buckets.group(1)) <= 100, (name, by)
 
 
 def test_vector_indexes_are_declared_only_on_index_tables() -> None:
