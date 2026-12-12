@@ -8,6 +8,7 @@ import hashlib
 import json
 import time
 from datetime import datetime
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -226,6 +227,22 @@ async def test_unindexed_repo_writes_tag_rows(monkeypatch: pytest.MonkeyPatch) -
     assert fake.live() == [(UNINDEXED_TAG, "12", "waiting")]
     assert fake.asked == [] and result.event_written_fallback == 0
     assert {r["written_at"] for r in fake.inserted} == {UPDATED}
+
+
+async def test_branches_are_stored_in_the_trunk_except_its_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A branch is stored under the memory's trunk and never under a `repo:` tag; the
+    trunk's own branch, where work lands, is left out."""
+    fake = FakeStore(monkeypatch)
+    monkeypatch.setattr(
+        event_refs, "repo_for_namespace", lambda org, ns: SimpleNamespace(git_branch="dev-main")
+    )
+    await _extract(_head("Auth refactor in progress on branch feat/x, rebased on dev-main."))
+    assert fake.live() == [("code-widgets", "feat/x", "in_progress")]
+    fake.inserted.clear()
+    await _extract(_head("Auth refactor in progress on branch feat/x.", tags=[UNINDEXED_TAG]))
+    assert fake.inserted == []
 
 
 async def test_indexed_later_replaces_tag_rows(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -4226,6 +4226,20 @@ full stop covers it.
      `tests/unit/test_code_status_ops.py` checks the recompute, and the mixed-version gate
      does not check this rule.
 
+216. **The branch a merged PR came from, and branch refs** (migration
+     `203_code_pr_history_head_ref.sql`, the column `loom.code_pr_history.head_ref`, and
+     `CUE_VERSION` 2): nothing is gated. N-1 does not know the column, so a PR row it
+     writes or rewrites holds `''`, and that PR marks no memory that names its branch
+     until N writes the row again. N extracts branch refs and raises `CUE_VERSION`, so its
+     event backfill reads every memory that may name code once more (rule 208). N-1 leaves
+     the refs and the backfill cursor N wrote alone, since their cue version is higher
+     than its own, and its reads never mark by a branch ref: it reads only the numbers'
+     items, so a branch ref reads unknown there. After a rollback the column stays, and
+     the branch refs stay unmarked until N serves again.
+     `tests/unit/test_event_refs_leg.py` checks that a newer build's refs are left alone,
+     `tests/unit/test_code_branch_states.py` the branch read, and the mixed-version gate
+     that both builds serve on the new schema.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

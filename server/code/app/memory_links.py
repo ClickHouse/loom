@@ -561,6 +561,13 @@ async def item_states(org: str, ns: str, numbers: list[int]) -> dict[int, list[d
     return await CodeRepo().item_states(org, ns, numbers)
 
 
+async def branch_states(org: str, ns: str, names: list[str]) -> dict[str, dict[str, Any]]:
+    """branch name -> the newest merged PR opened from it in the trunk `ns` (`pr`,
+    `last_merged_at`), as the PR-history mirror holds it now (`CodeRepo.branch_states`);
+    a branch no merged PR came from is absent."""
+    return await CodeRepo().branch_states(org, ns, names)
+
+
 _CURSOR_NS = "memory_code_links"
 
 

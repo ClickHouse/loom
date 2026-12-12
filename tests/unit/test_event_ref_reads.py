@@ -29,6 +29,7 @@ from server.memory.app import event_ref_reads as reads
 from server.memory.app.code_link_reads import head_of, memory_inputs
 from server.memory.app.health import handle_memory_health
 from server.memory.domain import request_repo
+from server.memory.domain.event_refs import phrase
 from server.memory.store import code_links as link_store
 from server.memory.store import event_refs as store
 from server.memory.store.rows import MemoryRow
@@ -88,21 +89,31 @@ def _grants(monkeypatch: pytest.MonkeyPatch, reach: dict[str, bool | None]) -> N
 
 
 class Mirror:
-    """The PR-history mirror: trunk -> number -> its rows; every read is recorded."""
+    """The PR-history mirror: trunk -> number -> its rows, and trunk -> branch -> its
+    newest merged PR; every read is recorded."""
 
     def __init__(
         self,
         monkeypatch: pytest.MonkeyPatch,
         by_trunk: dict[str, dict[int, list[dict]]] | None = None,
+        branches: dict[str, dict[str, dict]] | None = None,
     ) -> None:
         self.by_trunk = by_trunk or {}
+        self.branches = branches or {}
         self.reads: list[tuple[str, list[int]]] = []
+        self.branch_reads: list[tuple[str, list[str]]] = []
         monkeypatch.setattr(memory_links, "item_states", self.item_states)
+        monkeypatch.setattr(memory_links, "branch_states", self.branch_states)
 
     async def item_states(self, org: str, ns: str, numbers: list[int]) -> dict[int, list[dict]]:
         self.reads.append((ns, numbers))
         held = self.by_trunk.get(ns, {})
         return {n: held[n] for n in numbers if n in held}
+
+    async def branch_states(self, org: str, ns: str, names: list[str]) -> dict[str, dict]:
+        self.branch_reads.append((ns, names))
+        held = self.branches.get(ns, {})
+        return {n: held[n] for n in names if n in held}
 
 
 def _merged(at: datetime = MERGED, opened: datetime = OPENED) -> list[dict[str, Any]]:
@@ -456,6 +467,76 @@ async def test_flag_writer_names_others_with_sign_in_only(
     monkeypatch.setattr(settings, "auth_required", False)
     monkeypatch.setattr(settings, "identity_provider", "single-user")
     assert [f.writer for f in await reads.guidance_event_flags("o", rows) if f] == ["", "", ""]
+
+
+# --- branch refs -------------------------------------------------------------------------
+
+
+def _branch_head(n: int, branch: str = "feat/x") -> dict[str, Any]:
+    """Memory `n`, tagged with the widgets repository, naming `branch` and no number."""
+    return marked_head(
+        f"Auth refactor in progress on branch {branch}.",
+        mid=f"00000000-0000-0000-0000-00000000000{n}",
+        memory_key=f"project/status/{n}",
+        tags=[WIDGETS_TAG],
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_memory_naming_a_branch_is_marked_once_its_pr_merges(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ "in progress on branch feat/x", no number in the text: out of date once the PR
+    from `feat/x` merges after the text was written, in every read."""
+    head = _branch_head(1)
+    Refs(monkeypatch, [_ref(head, "feat/x", cue="in_progress")], [head])
+    mirror = Mirror(monkeypatch)
+
+    assert await reads.guidance_event_flags("o", [_served(head)]) == [None]  # not merged yet
+
+    mirror.branches = {"code-widgets": {"feat/x": {"pr": 41, "last_merged_at": MERGED}}}
+    (flag,) = await reads.guidance_event_flags("o", [_served(head)])
+    assert flag is not None
+    assert (flag.ref, flag.kind, flag.state, flag.pr, flag.at) == (
+        "feat/x",
+        "branch",
+        "merged",
+        41,
+        MERGED,
+    )
+    assert phrase(flag) == "branch feat/x merged in PR #41 2026-12-05"
+    (marked,), _ = await reads.marked_memories("o", "personal")
+    assert (marked.head["mid"], marked.flag.ref, marked.flag.pr) == (head["mid"], "feat/x", 41)
+    assert mirror.reads == [] and mirror.branch_reads[-1] == ("code-widgets", ["feat/x"])
+
+    # a PR from the branch that merged before the text was written does not mark
+    mirror.branches["code-widgets"]["feat/x"]["last_merged_at"] = datetime(2026, 11, 30, tzinfo=UTC)
+    assert await reads.guidance_event_flags("o", [_served(head)]) == [None]
+
+
+@pytest.mark.asyncio
+async def test_branch_read_failure_keeps_number_flags(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failed branch read leaves only branch refs unknown: a served row whose number ref
+    merged keeps its flag, a row whose only ref is a branch gets none, and the read says
+    so."""
+    by_number, by_branch = _head(1), _branch_head(2)
+    refs = [_ref(by_number, "1"), _ref(by_branch, "feat/x", cue="in_progress")]
+    Refs(monkeypatch, refs, [by_number, by_branch])
+    Mirror(monkeypatch, {"code-widgets": {1: _merged()}})
+
+    async def broken(org: str, ns: str, names: list[str]) -> dict[str, dict]:
+        raise RuntimeError("branch read failed")
+
+    monkeypatch.setattr(memory_links, "branch_states", broken)
+    degradations.begin()
+
+    flags = await reads.guidance_event_flags("o", [_served(by_number), _served(by_branch)])
+
+    assert [f and (f.ref, f.state) for f in flags] == [("#1", "merged"), None]
+    assert any(n.startswith("event_refs: branch_state_unknown") for n in degradations.current())
+    assert not any(n.startswith("use_guidance:") for n in degradations.current())
+    marked, _ = await reads.marked_memories("o", "personal")
+    assert [m.flag.ref for m in marked] == ["#1"]
 
 
 # --- the head the marks are published with --------------------------------------------
