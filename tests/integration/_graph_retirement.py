@@ -5,7 +5,6 @@ tell that the relink pass has gone past every namespace."""
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -82,13 +81,3 @@ async def stored_graph_rows(ch: Any, org: str, namespace: str) -> dict[str, int]
         )
         counts[table] = int(row["n"])
     return counts
-
-
-async def until(read: Callable[[], Awaitable[Any]], accept: Callable[[Any], bool]) -> Any:
-    """The first answer of `read()` that `accept` takes, or the last one after `WAIT_S`."""
-    deadline = asyncio.get_running_loop().time() + WAIT_S
-    while True:
-        got = await read()
-        if accept(got) or asyncio.get_running_loop().time() >= deadline:
-            return got
-        await asyncio.sleep(0.2)

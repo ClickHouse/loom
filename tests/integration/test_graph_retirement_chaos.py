@@ -24,6 +24,7 @@ import httpx
 import pytest
 
 from server.memory.domain.graph_relink import Cursor
+from tests.integration._eventually import eventually
 from tests.integration._fault_proxy import FaultProxy
 from tests.integration._graph_retirement import (
     WAIT_S,
@@ -32,7 +33,6 @@ from tests.integration._graph_retirement import (
     here,
     listed,
     there,
-    until,
     walked,
 )
 from tests.integration._resources import ch_target, unique_org
@@ -112,7 +112,9 @@ class Fragile:
         self.proxy.match, self.proxy.hold_s, self.proxy.mode = MEMORY_INSERT, HOLD_S, "hold"
         sent = asyncio.create_task(http.post("/v1/memory.delete", json=body))
         await asyncio.wait_for(self.proxy.held.wait(), WAIT_S)
-        assert await until(lambda: _tombstoned(ch, body), bool)
+        await eventually(
+            lambda: _tombstoned(ch, body), max_wait=WAIT_S, description="the tombstone is stored"
+        )
         return sent
 
 
@@ -408,6 +410,34 @@ async def test_a_delete_during_a_backfill_pass_is_not_undone_by_the_pass(
     assert await listed(org, LEGACY_NS) == {knows_bob}
     await relink_namespace(ch, Cursor(0, org, LEGACY_NS))
     assert await listed(org, LEGACY_NS) == {knows_bob}
+
+
+async def test_an_older_build_beside_the_new_one_writes_rows_the_new_one_reads(
+    org: str, ch: Any, server: Send
+) -> None:
+    # Fails when a relation the build before wrote during a rollout, linked to its
+    # row's key only, is served before a relink pass links it to the row, is not served
+    # after that pass, or stays served once the row is deleted.
+    from server.core.datetimes import naive_utc_now
+    from server.memory.app.graph_relink import relink_namespace
+    from tests.integration.same_key._rows import NS as LEGACY_NS
+    from tests.integration.same_key._rows import USER, _legacy_stated
+
+    knows = ("alice", "know", "bob")
+    await _legacy_stated(ch, org, "Alice knows Bob", knows, "older", written=naive_utc_now())
+    assert await listed(org, LEGACY_NS) == set()
+
+    await relink_namespace(ch, Cursor(0, org, LEGACY_NS))
+    assert await listed(org, LEGACY_NS) == {knows}
+
+    # No pass follows the delete: the read tests the row the pass linked.
+    out = await server(
+        "memory.delete",
+        {"org": org, "namespace": LEGACY_NS, "agent": AGENT, "user_id": USER}
+        | {"session_id": "s0", "memory_key": "older"},
+    )
+    assert out["tombstoned"]
+    assert await listed(org, LEGACY_NS) == set()
 
 
 async def _taken(call: Callable[[], Awaitable[Any]]) -> tuple[Any, int]:
