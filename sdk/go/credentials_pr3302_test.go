@@ -132,7 +132,7 @@ func TestCredentialRenewalIgnoresAPITimeout(t *testing.T) {
 				started, release := make(chan struct{}), make(chan struct{})
 				defer close(release)
 				var exchanges, operations atomic.Int32
-				var slowAPI atomic.Bool
+				var slowAPI, followup atomic.Bool
 				server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					if (phase == "discovery" && strings.HasPrefix(r.URL.Path, "/.well-known/")) ||
 						(phase != "discovery" && r.URL.Path == "/token") {
@@ -164,6 +164,13 @@ func TestCredentialRenewalIgnoresAPITimeout(t *testing.T) {
 							}
 							return
 						}
+						if followup.Load() {
+							select {
+							case <-r.Context().Done():
+								return
+							case <-time.After(100 * time.Millisecond):
+							}
+						}
 						if route == "upload" {
 							w.WriteHeader(201)
 							_ = json.NewEncoder(w).Encode(fileReceipt([]byte("document")))
@@ -182,6 +189,11 @@ func TestCredentialRenewalIgnoresAPITimeout(t *testing.T) {
 				retry.MaxAttempts = 1
 				client := New(Config{Profile: "work", Org: "org", Namespace: "docs",
 					HTTPClient: httpClient, Retry: &retry})
+				if client.http.Timeout != httpClient.Timeout {
+					t.Fatal("API timeout was not retained at construction")
+				}
+				// Successful API calls have a separate budget from renewal.
+				client.http.Timeout = 3 * time.Second
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
 				done := make(chan error, 1)
@@ -204,6 +216,7 @@ func TestCredentialRenewalIgnoresAPITimeout(t *testing.T) {
 				}
 				// A later request waits for any cancelled caller's exchange and
 				// uses the persisted pair without another token submission.
+				followup.Store(true)
 				if err := callCredentialRoute(context.Background(), client, route); err != nil {
 					t.Fatal(err)
 				}
@@ -217,6 +230,7 @@ func TestCredentialRenewalIgnoresAPITimeout(t *testing.T) {
 					t.Fatalf("persisted entry=%+v exchanges=%d error=%v", entry, exchanges.Load(), err)
 				}
 				slowAPI.Store(true)
+				client.http.Timeout = httpClient.Timeout
 				if err := callCredentialRoute(context.Background(), client, route); !errors.Is(err, context.DeadlineExceeded) {
 					t.Fatalf("API timeout was not retained: %v", err)
 				}
