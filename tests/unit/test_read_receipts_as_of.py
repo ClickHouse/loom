@@ -24,7 +24,7 @@ from server.core.past_time import (
     kind_coverage,
     record_bound_ns,
 )
-from server.memory.app import after_write
+from server.memory.app import after_write, read_batch
 from server.memory.app import read_receipts as rr
 from server.memory.store import read_receipts as store
 from server.settings import settings
@@ -82,13 +82,15 @@ def sender(monkeypatch: pytest.MonkeyPatch) -> Any:
         await state.release.wait()
         state.batches.append(rows)
 
-    monkeypatch.setattr(store, "insert", _insert)
+    monkeypatch.setattr(rr.RECEIPTS, "insert", _insert)
     monkeypatch.setattr(instances, "live_rows", lambda: [{"schema_version": store.MIGRATION}])
     monkeypatch.setattr(settings, "read_receipts_enabled", True)
-    monkeypatch.setattr(rr, "_SEND_INTERVAL_S", 0)  # the sender sends at its next turn
+    monkeypatch.setattr(read_batch, "_SEND_INTERVAL_S", 0)  # the sender sends at its next turn
     rr._reset_for_tests()
+    read_batch._reset_for_tests()
     yield state
     rr._reset_for_tests()
+    read_batch._reset_for_tests()
 
 
 def test_every_row_of_a_marked_answer_carries_its_record_time(sender: Any) -> None:
@@ -148,7 +150,7 @@ def test_burst_never_waits_on_the_sender(sender: Any) -> None:
             # The sender takes what has queued and waits in the store.
             await asyncio.sleep(0)
             await asyncio.sleep(0)
-        queued = [dict(row) for row in rr._queued]
+        queued = [dict(row) for row in rr.RECEIPTS.queued]
         in_flight = _ANSWERS_A_SECOND * _ROWS_AN_ANSWER
         # No insert has finished, and the burst is over: no call waited for one.
         assert sender.batches == []
@@ -158,10 +160,10 @@ def test_burst_never_waits_on_the_sender(sender: Any) -> None:
 
     in_flight, queued = asyncio.run(go())
     total = _SECONDS * _ANSWERS_A_SECOND * _ROWS_AN_ANSWER
-    assert 0 < len(queued) <= rr._MAX_QUEUED_ROWS
+    assert 0 < len(queued) <= read_batch._MAX_QUEUED_ROWS
     # What the bound refused is counted, a whole answer at a time.
-    assert rr._dropped == total - in_flight - len(queued) > 0
-    assert rr._dropped % _ROWS_AN_ANSWER == 0
+    assert rr.RECEIPTS.dropped == total - in_flight - len(queued) > 0
+    assert rr.RECEIPTS.dropped % _ROWS_AN_ANSWER == 0
     marked = [row for row in queued if row["as_of_ns"]]
     assert marked and len(marked) < len(queued)
     stamps = {record_bound_ns(ASKED + timedelta(seconds=s)) for s in range(_SECONDS)}

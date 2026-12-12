@@ -684,8 +684,48 @@ def _held_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:
     return lines
 
 
+RECORD_RESULTS = (
+    "record passing results for a hash with: loom call knowledge.suites.submit_results "
+    "--data @results.json (source_uri, content_sha256); the next sync writes the file"
+)
+
+
+def _suite_held_lines(out: dict[str, Any]) -> list[str]:
+    """The files a required regression suite holds, as the answer serves them: a line
+    for each source that holds any, with their count; a line for each listed file, with
+    its address, the hash results are recorded under, the suite and the state (left out
+    when the server served none, as to a token narrowed below the namespace); how many
+    more the answer does not list; and once, last, the command that records results.
+    An answer without the fields, an older server's, names none. A name, an address and
+    a suite are a writer's text: each is printed on one line (`_one_line`)."""
+    lines = []
+    for source in out.get("sources") or []:
+        sync = source.get("sync") if isinstance(source, dict) else None
+        if not isinstance(sync, dict):
+            continue
+        total = sync.get("checks_held_total")
+        if type(total) is not int or total <= 0:
+            continue
+        name = _one_line(str(source.get("name") or ""))
+        lines.append(f"{name}: {total} file(s) held by a required regression suite")
+        listed = [f for f in sync.get("checks_held") or [] if isinstance(f, dict)]
+        for f in listed:
+            uri, sha, suite, state = (
+                _one_line(str(f.get(key) or ""))
+                for key in ("source_uri", "content_sha256", "suite", "state")
+            )
+            line = f"  {uri}  {sha}  suite {suite} revision {f.get('revision') or 0}"
+            lines.append(f"{line}  {state}" if state else line)
+        if total > len(listed):
+            lines.append(f"  and {total - len(listed)} more")
+    return [*lines, RECORD_RESULTS] if lines else []
+
+
 def _cmd_list(args: argparse.Namespace) -> int:
-    return _call(args, "knowledge.source.list", {}, notes=lambda out: _held_lines(args, out))
+    def notes(out: dict[str, Any]) -> list[str]:
+        return _held_lines(args, out) + _suite_held_lines(out)
+
+    return _call(args, "knowledge.source.list", {}, notes=notes)
 
 
 def _cmd_add(args: argparse.Namespace) -> int:

@@ -3154,9 +3154,10 @@ settings:
   # capture level is not `off`. [restart]
   # knowledge_gaps_enabled: false
 
-  # Seconds between knowledge_gaps passes (each groups every namespace with misses). At
-  # most 3 days, with the pass deadline at most 6 hours, so two of each (a restart can
-  # add an interval) fit in a build's 7-day life. [restart]
+  # Seconds between knowledge_gaps passes (each groups up to
+  # knowledge_gaps_max_namespaces namespaces). At most 3 days, with the pass deadline at
+  # most 6 hours, so two of each (a restart can add an interval) fit in a build's 7-day
+  # life. [restart]
   # knowledge_gaps_interval_seconds: 86400
 
   # One pass's deadline, at most 6 hours: up to knowledge_gaps_max_namespaces
@@ -3182,7 +3183,11 @@ settings:
   # counted, so a burst of abstentions cannot pile up background reads. [live]
   # knowledge_gaps_max_in_flight: 256
 
-  # Namespaces one pass groups, at most; the ones with the most misses first. [live]
+  # Namespaces one pass groups, at most: the ones never built first, then the ones whose
+  # latest build is oldest, so when more than this qualify, each still gets a turn. Each
+  # is rebuilt once every ceil(qualifying / this) passes: keep that many intervals and
+  # pass deadlines, plus one of each (a restart can add an interval), within a build's
+  # 7-day life (a pass's `waiting` counts the ones it left for later). [live]
   # knowledge_gaps_max_namespaces: 500
 
   # --- query-history definitions ---
@@ -5443,6 +5448,11 @@ settings:
   # Most live documents namespace.tune re-chunks in process to judge the chunk size and
   # stride, picked by a hash of their source_uri; the report states the cap. [live]
   # namespace_tune_document_sample: 50
+
+  # Seconds namespace.tune waits for the model that drafts entity types
+  # (`draft_entity_types`); past it namespace.tune drafts no entity type and lists the
+  # timeout in `skipped`. [live]
+  # namespace_tune_types_timeout_s: 20.0
 
   # Seconds a namespace's accepted ontology (entity types, verbs and their cardinality)
   # is cached for the extractor, the triple writer and the facts reads' entity types.

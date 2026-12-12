@@ -99,6 +99,8 @@ _KNOWN_STAGES: frozenset[str] = frozenset(
     {
         "provider_validation",
         "definition_draft",
+        # namespace.tune's entity types, drafted on an admin's request.
+        "namespace_tune_types",
         "dupcheck_rerank",
         "hyde",
         "iterative_judge",
