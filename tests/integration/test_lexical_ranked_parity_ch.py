@@ -21,6 +21,8 @@ import pytest
 from tests.integration import lexical_reference
 from tests.integration._resources import past_rate_limit, unique_org
 
+pytestmark = pytest.mark.oldest_clickhouse
+
 ROOT = Path(__file__).resolve().parents[2]
 NS = "docs"
 DIM = 3072

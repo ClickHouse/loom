@@ -9659,19 +9659,20 @@ type MemoryForFileInput struct {
 
 // MemoryForFileOutput is the response from memory.for_file.
 type MemoryForFileOutput struct {
-	IgnoredArgs       *[]string                  `json:"ignored_args,omitempty"`
-	DidYouMean        *map[string]string         `json:"did_you_mean,omitempty"`
-	Mirrored          *bool                      `json:"mirrored,omitempty"`
-	Degraded          *[]string                  `json:"degraded,omitempty"`
-	Path              string                     `json:"path"`
-	Total             int64                      `json:"total"`
-	Hits              []MemoryForFileHit         `json:"hits"`
-	Rendered          *string                    `json:"rendered,omitempty"`
-	TokensEstimate    *int64                     `json:"tokens_estimate,omitempty"`
-	Truncated         *bool                      `json:"truncated,omitempty"`
-	Printed           *[]MemoryForFilePrintedRow `json:"printed,omitempty"`
-	StaleDropped      *int64                     `json:"stale_dropped,omitempty"`
-	NamespacesSkipped *[]string                  `json:"namespaces_skipped,omitempty"`
+	IgnoredArgs              *[]string                  `json:"ignored_args,omitempty"`
+	DidYouMean               *map[string]string         `json:"did_you_mean,omitempty"`
+	Mirrored                 *bool                      `json:"mirrored,omitempty"`
+	Degraded                 *[]string                  `json:"degraded,omitempty"`
+	Path                     string                     `json:"path"`
+	Total                    int64                      `json:"total"`
+	Hits                     []MemoryForFileHit         `json:"hits"`
+	Rendered                 *string                    `json:"rendered,omitempty"`
+	TokensEstimate           *int64                     `json:"tokens_estimate,omitempty"`
+	Truncated                *bool                      `json:"truncated,omitempty"`
+	Printed                  *[]MemoryForFilePrintedRow `json:"printed,omitempty"`
+	StaleDropped             *int64                     `json:"stale_dropped,omitempty"`
+	InInstructionFileDropped *int64                     `json:"in_instruction_file_dropped,omitempty"`
+	NamespacesSkipped        *[]string                  `json:"namespaces_skipped,omitempty"`
 }
 
 // MemoryForFilePrintedRow is a model used by Loom operations.
@@ -12733,6 +12734,8 @@ type NamespaceTuneInput struct {
 	SampleLimit          *int64 `json:"sample_limit,omitempty"`
 	MinRows              *int64 `json:"min_rows,omitempty"`
 	MaxCategoryProposals *int64 `json:"max_category_proposals,omitempty"`
+	MaxOntologyProposals *int64 `json:"max_ontology_proposals,omitempty"`
+	DraftEntityTypes     *bool  `json:"draft_entity_types,omitempty"`
 }
 
 // NamespaceTuneOutput is the response from namespace.tune.
@@ -17203,6 +17206,7 @@ type TuneProposal struct {
 	Historical          string                    `json:"historical"`
 	Apply               TuneApply                 `json:"apply"`
 	ApplyAlso           *[]TuneApply              `json:"apply_also,omitempty"`
+	Reject              Optional[TuneApply]       `json:"reject,omitempty"`
 	Preview             Optional[ChunkingPreview] `json:"preview,omitempty"`
 	Limits              *string                   `json:"limits,omitempty"`
 	Refs                *[]string                 `json:"refs,omitempty"`

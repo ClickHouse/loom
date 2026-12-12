@@ -1089,6 +1089,7 @@ What Loom knows about ONE file, shaped for the moment before an edit: memories w
 | `truncated` | `bool` | True when `token_budget` or the decision ceiling left rows out of `rendered`; `hits` still lists them. |
 | `printed` | `list[_MemoryForFilePrintedRow]` | The rows `rendered` prints, in its order, each with its line there: a reader that was already given that line removes it, unless the row is `binding`. |
 | `stale_dropped` | `int` | Rows the read selected that the memory authority no longer serves at the revision read (rewritten, retired, deleted, redacted or expired since): dropped with no refill, so a short answer says why. 0 with ClickHouse as the only authority. |
+| `in_instruction_file_dropped` | `int` | Rows left out because an instruction file of the request's repository (the `X-Loom-Repo` header) already carries them, at their current text, in a file the request's client loads. |
 | `namespaces_skipped` | `list[str]` | The memory namespaces the caller took up that `include_taken_up` left unread: the read stops at three. |
 
 ## `memory.get`
@@ -2644,7 +2645,7 @@ Return memories about an entity (or matching a tag filter) in strict temporal or
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
-| `entity` | `str` | `''` | Only memories tagged with this entity (matched lowercased); empty = no filter. |
+| `entity` | `str` | `''` | Only memories tagged with this entity, in any spelling a stored node can have for it (`repo` for `repos`); empty = no filter. |
 | `tags` | `list[str]` | *(computed)* | Only memories carrying at least one of these tags; empty = no filter. |
 | `memory_key_prefix` | `str` | `''` | Only memories whose key starts with this; empty = no filter. |
 | `since` | `datetime \| None` | `None` | Inclusive lower bound on `coalesce(valid_at, created_at)`; `None` = unbounded. |

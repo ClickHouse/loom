@@ -1052,7 +1052,7 @@ class _Session:
 
         monkeypatch.setattr(mcp_call, "_caller_defaults", _defaults)
         self.receipts: list[dict[str, Any]] = []
-        monkeypatch.setattr(read_receipts, "_enqueue", self.receipts.extend)
+        monkeypatch.setattr(read_receipts.RECEIPTS, "enqueue", self.receipts.extend)
         monkeypatch.setattr(settings, "read_receipts_enabled", True)
         live = [{"schema_version": receipts_store.MIGRATION}]
         monkeypatch.setattr(instances, "live_rows", lambda: live)

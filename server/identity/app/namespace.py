@@ -51,7 +51,7 @@ from server.identity.api.models import (
     _BrowseEntry,
     _NamespaceEntry,
 )
-from server.identity.app import registration, retention_stamp
+from server.identity.app import namespace_kinds, registration, retention_stamp
 from server.identity.domain import join_policy as _jp
 from server.identity.domain.account_ties import owner_moved
 from server.identity.store import grants as grants_repo
@@ -1106,6 +1106,7 @@ async def delete_namespace(org: str, namespace: str) -> NamespaceDeleteOutput:
             row["updated_at"] = max(now, existing["updated_at"])
             with identity_write(org):
                 await ch.insert("loom.namespaces", [row])
+            namespace_kinds.forget(org, namespace)  # its fan-outs here stop reading it at once
         if existing.get("kind") == "collection":
             # The tree last, and on every delete: only it decides access, so a
             # delete cut short before it is retried (the gate still admits it)

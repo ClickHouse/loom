@@ -162,6 +162,7 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "memory_chunks": ("gap", "memory"),
     "memory_doc_stats": ("view", "memory_doc_stats_refresh"),
     "memory_embeddings": ("builder", "test_rmt_write_is_typed.py"),
+    "memory_event_refs": ("builder", "test_repository_column_sets_match_schema.py"),
     "memory_evidence": ("gap", "memory"),
     "memory_extraction_queue": ("gap", "memory"),
     "memory_record_conflicts": ("gap", "memory"),

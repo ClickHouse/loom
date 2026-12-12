@@ -767,6 +767,30 @@ A token whose claim covers every name (`*`), or names the namespace, is admitted
 that does not exist, so for it the refusal itself sets a restricted namespace apart, and
 so can the note above.
 
+A person's sign-in names, besides their own namespaces, each restricted namespace they hold
+a live direct grant on (`login.widen_with_restricted_grants`), so its maintainers and
+approved readers need no second token. A soft-deleted one is named only where the grant is
+`admin`: its admins decide whether it comes back, and a sign-in after the delete names it
+to none of its readers and writers. Every op that brings a soft-deleted namespace back (`namespace.register` with
+`active: true`, `code.repo.add`, `code.repo.add_branch`, `tracker.source.add`) asks this
+gate at admin, so of those sign-ins an org admin's or platform admin's can; a `writer`
+sign-in's own role stays below admin there, as on a live restricted namespace, and a
+delegated token never holds a grant above `writer` on one
+(`token_grants.restricted_grant_role`). The name follows the grant alone, never the role:
+an OAuth refresh or a dashboard sign-in re-reads the role after the claim was resolved, and
+a role change alone never changes the names. The name serves calls that address it: no `all_mine`
+fan-out or `tracker.duplicate_check` sweep reads a soft-deleted namespace, no call that
+names none lands in one (the default namespace, `memory.instructions_sync` without
+namespaces), and `namespace.list_mine` does not list one, so once that list answers the
+dashboard neither offers it nor lands on it unless a link names it. Its admin can review it and bring it back
+without its memories reaching an agent's recall. These read the namespace-kind directory
+(`namespace_kinds.deleted`), which fails open: while it cannot be read and no snapshot is
+cached, nothing counts as deleted. A delete or a claim release reaches the server process
+that served it at once and every other process within 30 seconds, as a namespace brought
+back does.
+`code.search`'s tie-break still reads the file paths of the caller's recent memories in
+every namespace they may read.
+
 The org-admin routes that change who administers a namespace (`/v1/admin/namespace.adopt`,
 `/v1/admin/claim_release`) follow the same rule. On a restricted namespace where the
 restricted gate refuses the caller at admin (it needs a token naming the namespace and a
@@ -1677,8 +1701,21 @@ applies the drafts a person selected. What the apply can reach is fixed:
   caller on the one namespace the call is authorized on, at the writer role both need,
   each with its own guard (the guide's expected revision, the category's `absent`
   precondition). No stored memory or document changes.
-- **No deployment setting.** Extraction instructions, the chunking settings and the
-  extractor routes keep their own route and are answered `not_applicable` without a read.
+- **No deployment setting.** Extraction instructions, the chunking settings, the
+  extractor routes and ontology entries (`namespace.ontology`) keep their own route and
+  are answered `not_applicable` without a read.
+
+Its ontology drafts (relation verbs, and entity types for an admin who asks with
+`draft_entity_types`) are applied by an admin's `namespace.register_ontology`, which the
+tune card calls on Accept or Reject. The entity types are the one draft a model writes:
+the server sends the namespace's untyped entity names and their relation profiles,
+framed as untrusted data, under the spend cap and the org's customer policy. It keeps a
+type only when its name is a plain name the server checks and no other entry holds it,
+blanks a definition that is not printable ASCII or that names a sampled entity (compared
+as entity names are folded, without the accents Unicode decomposition separates), and
+cuts a definition to 160 characters. An accepted definition goes into extraction
+prompts as written while its type is among the namespace's first 20 accepted types, so
+reading the definition before Accept is the control for what the model wrote.
 
 It fails closed: an id that is no longer proposed, a guide at another revision, a section
 that could not be read and, under the Postgres memory authority, a projection that is
