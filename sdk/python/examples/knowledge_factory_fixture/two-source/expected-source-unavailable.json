@@ -247,6 +247,12 @@
         "exercised": true,
         "gates_qualified": false
       },
+      "review_policy": {
+        "kind": "criterion",
+        "exercised": false,
+        "gates_qualified": false,
+        "needs": "--case correction"
+      },
       "skills": {
         "kind": "extension",
         "exercised": false,
@@ -800,6 +806,12 @@
         "kind": "criterion",
         "exercised": true,
         "gates_qualified": false
+      },
+      "review_policy": {
+        "kind": "criterion",
+        "exercised": false,
+        "gates_qualified": false,
+        "needs": "--case correction"
       },
       "skills": {
         "kind": "extension",

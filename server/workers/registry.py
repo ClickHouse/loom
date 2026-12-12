@@ -1054,6 +1054,7 @@ ORG_PICKS: dict[str, OrgPicks] = {
     "memory_code_links": _picks(
         (
             "server.memory.app.code_links.link_memories",
+            "server.memory.app.event_refs.extract_memories",
             "server.memory.app.code_link_recheck.recheck_all",
         )
     ),

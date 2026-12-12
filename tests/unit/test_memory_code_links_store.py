@@ -189,11 +189,13 @@ async def test_the_queue_is_read_after_the_cursor_up_to_the_cutoff() -> None:
     assert (positions, cutoff[0], heads[0]["pos"]) == ([pos], 100, pos)
     sql, params = ch.sql[1]
     assert "> {after:" in sql and params["cut"] == 100
-    # only the heads of memories that may name code: a repo: tag, a code namespace, a link
+    # only the heads of memories that may name code: a repo: tag, a code namespace, a link,
+    # or a PR or issue ref, which a memory of no repository any more must lose
     read, params = ch.sql[2]
     assert "startsWith(t, 'repo:')" in read and params["cns"] == ["code-a"]
-    # a link is looked for only under the page's identities, not the org's every link
-    assert read.count("memory_key) IN {ident:") == 2
+    assert "FROM loom.memory_event_refs WHERE" in read
+    # a link or a ref is looked for only under the page's identities, not the org's every one
+    assert read.count("memory_key) IN {ident:") == 3
 
 
 @pytest.mark.asyncio

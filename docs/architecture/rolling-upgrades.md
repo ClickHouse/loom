@@ -4010,7 +4010,32 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      scrub and the repeat, and the mixed-version gate does not check this rule
      ([scrubbing history](../features/memory/history-and-provenance.md#scrubbing-history-memoryredact)).
 
-208. **An undecided write disputes nothing, and a decision disputes no idea** (no
+208. **The PRs and issues a memory names** (migration `196_memory_event_refs.sql`, the
+     table `loom.memory_event_refs`): nothing is gated. N's link worker writes the
+     refs of every memory it links, and reads the refs table only to keep them current;
+     no read path serves them. N-1 does not know the table. Its link passes consume
+     writes from the shared queue and make no refs, so N's event backfill reads every
+     memory that may name code once, and an hour after that scan finishes reads the
+     queue again once, from just before the scan started to an hour past its end
+     (`server/memory/app/event_refs.py`). A rollout that lasts more than an hour past
+     the scan's end leaves the writes N-1 consumed after it without refs until the
+     memory is written again. N-1 ignores the link worker's two new cursors,
+     `event_backfill` and `event_sweep`. N-1's erasure saga and its census do not know
+     the table either, so an erasure it runs during the rollout leaves the refs of the
+     memories in its scope and records the saga `completed`, as in rule 14. Once N-1
+     stops serving, run
+     `loom erasure-re-verify --completed-since <rollout start> --resume`: it deletes, in
+     each saga's scope, the refs whose memory has no live row and no row written since
+     the census, as it does the orphan row links. A later build that changes the cue
+     rules raises `CUE_VERSION`: N leaves the refs and the backfill cursor that build
+     wrote alone, and a read never marks by a cue class it does not know. After a
+     rollback the table stays and nothing reads or writes it; an erasure N-1 runs leaves
+     its refs again, so run the re-verify from the rollback's start after the next
+     upgrade. `tests/integration/test_erasure_re_verify_completed_ch.py` checks the
+     re-verify, `tests/unit/test_event_refs_leg.py` the backfill's restart and catch-up,
+     and the mixed-version gate does not check this rule.
+
+209. **An undecided write disputes nothing, and a decision disputes no idea** (no
      migration): N leaves an undecided row out of every dispute. Its own `conflict` or
      `refines` lands `clear`, it retires no row under `newest_wins` and owes no conflict
      resolver judgement, and a decided write's conflict and owed mark skip every undecided
