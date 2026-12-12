@@ -1003,9 +1003,7 @@ document id, revision and link in its metadata, and the worker subject that uplo
 as `source_worker_subject`. An imported document is never mined into memories. `put`
 answers `stored`, `unchanged`, `too_large` (a text over 4,000,000 bytes), `over_cap`
 or `over_budget`, and 409 `SOURCE_ADDRESS_TAKEN` when a document the source does not
-own is at the document's address. Every upload names the host's revision of the
-document: an empty `revision` is refused with 422 `VALIDATION_FAILED`, since a later
-turn could tell such a copy only by its hash.
+own is at the document's address.
 
 A commit's `observations` report documents the host no longer serves: `gone`, `denied`
 or `absent`. Loom retires those copies before it records the commit, and the answer's
