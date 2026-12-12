@@ -253,6 +253,7 @@ def test_the_journal_files() -> None:
         "204_chunk_terms.sql",
         "205_session_erasure.sql",
         "206_code_pr_history_head_ref.sql",
+        "207_code_commit_cache.sql",
     ]
 
 

@@ -16,6 +16,7 @@ from contextlib import contextmanager
 from typing import Any, get_args
 
 from server.code.domain.scope import current_code_scope
+from server.code.domain.units import LARGE_REPLY_TOOLS, RESULT_SIZE_HINT_CHARS
 from server.core.datetimes import utc_now as _now
 from server.core.ttl_cache import RECENT_USE_S, TtlCache
 from server.knowledge.domain.session_refs import (
@@ -625,6 +626,20 @@ def _with_loading_hints(descriptors: list[dict[str, Any]], requested: set[str]) 
             descriptor.setdefault("_meta", {})["anthropic/alwaysLoad"] = True
 
 
+def _with_result_size_hints(descriptors: list[dict[str, Any]]) -> None:
+    """Let a large reply reach the model inline instead of as a saved file.
+
+    Claude Code saves an MCP text result over 50,000 characters to a file unless
+    the tool's entry raises that limit; a capped reply plus its transport note
+    can pass 50,000.
+    """
+    for descriptor in descriptors:
+        if descriptor["name"] in LARGE_REPLY_TOOLS:
+            descriptor.setdefault("_meta", {})["anthropic/maxResultSizeChars"] = (
+                RESULT_SIZE_HINT_CHARS
+            )
+
+
 _COMPACT_CODING_GREP_OMITTED_ARGS = {
     "prioritize_patterns",
     "related_on_miss",
@@ -804,6 +819,7 @@ async def _tools_descriptor(
     _with_loading_hints(
         descriptors, _upfront_tools(settings.mcp_always_load_tools, toolset, profile)
     )
+    _with_result_size_hints(descriptors)
     # only the full profile sends output schemas
     schemas = ("inputSchema", "outputSchema") if profile == "full" else ("inputSchema",)
     for d in descriptors:
