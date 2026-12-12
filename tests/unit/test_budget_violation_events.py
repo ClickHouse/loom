@@ -64,6 +64,7 @@ async def test_budget_violation_is_an_event_on_the_stream_not_an_audit_row(
             namespace="n",
             agent="a",
             elapsed_ms=900,
+            loom_ms=900,
             budget_ms=600,
             transport="http",
         )
@@ -77,6 +78,7 @@ async def test_budget_violation_is_an_event_on_the_stream_not_an_audit_row(
         namespace="n",
         agent="a",
         elapsed_ms=1200,
+        loom_ms=1200,
         budget_ms=600,
     )
     n = await es.flush_now()

@@ -15,6 +15,7 @@ import contextvars
 import hashlib
 from collections.abc import Awaitable, Callable
 
+from server.core import request_work
 from server.core.background import TaskSet
 from server.core.errors import ModelCallRefused
 from server.core.ttl_cache import TtlCache
@@ -124,7 +125,9 @@ async def cached_embed(
     pending = _INFLIGHT.get(k)
     if pending is not None and pending.get_loop() is loop and not pending.done():
         try:
-            vec = await asyncio.shield(pending)
+            # The owner's provider call, which this request waits on as on its own.
+            with request_work.provider_wait():
+                vec = await asyncio.shield(pending)
         except (_OwnerGone, ModelCallRefused):
             return await _embed_uncached(model, k, text, fetch, dim, org)
         _last_tier.set("inflight")

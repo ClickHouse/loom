@@ -166,12 +166,15 @@ naming its path), so a misspelt predicate cannot widen a filter.
 call. Latency runs from the outermost ASGI layer (`HTTPApplication`, whose entry stamps the
 request in `request_work.http_owner`) to the handler's return, so the middleware and the
 gates above count against the budget; `Server-Timing` carries it as `app` and the handler's
-part as `handler`. A gate's wait that depends on the caller or the namespace rather than on
-the op ([the ledger](../features/observability/telemetry.md#the-ledger) lists them) is added
-to the budget (`budgets.judged_budget_ms`). The budget-violation row (over `budget_p99_ms` ×
-`LOOM_LATENCY_BUDGET_MULTIPLIER`), the audit row (when `op.audit`) and the idempotency row
-go in one round trip (`gather_best_effort`). Each is best effort. Every ClickHouse statement
-of the request carries `log_comment = "<op> <request_id>"` ([query
+part as `handler`. The budget judges Loom time (`budgets.loom_ms`): latency less the waits
+on model providers, which the provider clients note on the request
+(`request_work.provider_wait`) and `Server-Timing` carries as `provider`. A gate's wait that
+depends on the caller or the namespace rather than on the op ([the
+ledger](../features/observability/telemetry.md#the-ledger) lists them) is added to the
+budget (`budgets.judged_budget_ms`). The budget-violation row (Loom time over
+`budget_p99_ms` × `LOOM_LATENCY_BUDGET_MULTIPLIER`), the audit row (when `op.audit`) and the
+idempotency row go in one round trip (`gather_best_effort`). Each is best effort. Every
+ClickHouse statement of the request carries `log_comment = "<op> <request_id>"` ([query
 attribution](clickhouse.md#query-attribution)).
 
 ### MCP

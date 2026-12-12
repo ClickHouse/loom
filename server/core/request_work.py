@@ -3,18 +3,19 @@ wall went, and which legs it could not run.
 
 `agent_events` says how long a request took and what its LLM calls cost.
 This bag adds what the request read from ClickHouse, the statements it ran on pooled
-Postgres connections and its wait for them, the stages measured by code spans and
-`memory.ask`, and which legs were skipped because the service lacks a table this build
-reads — facts that otherwise sit in `system.query_log` on whichever replica ran the
-statement and in log lines, one of them not readable by the loom login.
+Postgres connections and its wait for them, its waits on model providers, the stages
+measured by code spans and `memory.ask`, and which legs were skipped because the service
+lacks a table this build reads — facts that otherwise sit in `system.query_log` on
+whichever replica ran the statement and in log lines, one of them not readable by the loom
+login.
 
 This module is the request-scoped place those facts accumulate. The
 transport binds a fresh bag at op start (next to the cost accumulator and the
 degradation notes); the ClickHouse client, the Postgres pool, code spans, the ask
-service and the schema guard write into it. `event_args` flattens it onto the
-ledger row. It also carries one authorization outcome the row's `status_class` reads:
-`answered_unverified`, which `server.auth.fail_closed` sets when the request hid a
-row because a read the check needed failed.
+service, the provider clients and the schema guard write into it. `event_args` flattens
+it onto the ledger row. It also carries one authorization outcome the row's
+`status_class` reads: `answered_unverified`, which `server.auth.fail_closed` sets when the
+request hid a row because a read the check needed failed.
 Like the cost accumulator, nothing is recorded when no bag is bound (the
 publication flush, a test) — a long-lived task never accumulates across requests. A
 worker pass binds a fresh bag of its own (`server.workers.supervisor`).
@@ -94,6 +95,12 @@ class RequestWork:
     # above `OP_BUDGETS_P99_MS` lists them). The budget the request is judged by gains them
     # (`budgets.judged_budget_ms`).
     gate_wait_ms: float = 0.0
+    # Waits on model providers (embedders, LLMs, rerankers): the calls in flight, since when
+    # one was, and the time at least one was, so overlapping calls count once. The request's
+    # Loom time, which its budget judges, is its time less this (`budgets.loom_ms`).
+    provider_calls: int = 0
+    provider_since: float = 0.0
+    provider_wait_ms: float = 0.0
     # Mutable with the bag: a child leg marks its parent request even when it admits
     # nothing. Diagnostic suppression must not hide this authorization state.
     mirror_marked: bool = False
@@ -219,6 +226,31 @@ def gate_wait_ms() -> int:
     request."""
     bag = _current.get()
     return int(bag.gate_wait_ms) if bag is not None else 0
+
+
+@contextmanager
+def provider_wait() -> Iterator[None]:
+    """Count the time inside as a wait on a model provider (an embedder, an LLM, a
+    reranker), also when the call raises. Waits that overlap count once."""
+    bag = _current.get()
+    if bag is None:
+        yield
+        return
+    if bag.provider_calls == 0:
+        bag.provider_since = time.perf_counter()
+    bag.provider_calls += 1
+    try:
+        yield
+    finally:
+        bag.provider_calls -= 1
+        if bag.provider_calls == 0:
+            bag.provider_wait_ms += (time.perf_counter() - bag.provider_since) * 1000.0
+
+
+def provider_wait_ms() -> int:
+    """The time this request has waited on model providers; 0 outside a request."""
+    bag = _current.get()
+    return int(bag.provider_wait_ms) if bag is not None else 0
 
 
 def admitted_scope() -> tuple[str, str] | None:
