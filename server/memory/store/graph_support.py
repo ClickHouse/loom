@@ -17,7 +17,14 @@ and `dst`), each gathered once in a statement (`support_sql`):
 
 A link with no key names no row and supports nothing: the relink worker keys the links
 written without one (`store.graph_relink.key_links`). All reads are scoped by the
-`{org:String}` and `{ns:String}` of the statement they are placed in."""
+`{org:String}` and `{ns:String}` of the statement they are placed in.
+
+A read that keeps `top_k_per_hop` pairs of each `src` tests only the pairs it can keep:
+`reached` is then each `src`'s first `top_k_per_hop * WINDOW` candidates in the read's
+rank order (`window_sql`), and the read keeps each `src`'s first supported pairs among
+them (`kept_sql`). That is the answer of the test before the rank unless a `src` is
+`short`: it has candidates past its window and too few supported pairs inside it. The
+caller then reads again with every candidate tested (`support_sql`)."""
 
 from __future__ import annotations
 
@@ -102,6 +109,57 @@ def support_sql(reached: str, columns: Sequence[str]) -> str:
         ("links", _LINKS_SQL, _LINK_COLUMNS),
         ("backed", _BACKED_SQL, ("entity_a", "entity_b", "held")),
     )
+
+
+# The candidates a read tests of each `src`, in multiples of the pairs it keeps.
+WINDOW = 4  # not a setting: a read is exact at any value; it sets how often one is made twice
+
+
+def window_sql(candidates: str, columns: Sequence[str], *, rank: str) -> str:
+    """`support_sql` over the pairs a read can keep: `reached` is the first
+    `top_k_per_hop * WINDOW` rows of each `src` of the SELECT `candidates` in the order
+    `rank`. Beside `columns` each row of `reached` has `rn`, its place in that order,
+    and `more`, whether its `src` has candidates past the window."""
+    window = f"{{top_k_per_hop:UInt32}} * {WINDOW}"
+    return support_sql(
+        f"""
+        SELECT {", ".join(columns)}, rn, more
+        FROM (
+            SELECT *,
+                   row_number() OVER (PARTITION BY src ORDER BY {rank}) AS rn,
+                   count() OVER (PARTITION BY src) > {window} AS more
+            FROM ({candidates}
+            )
+        )
+        WHERE rn <= {window}""",
+        [*columns, "rn", "more"],
+    )
+
+
+def kept_sql(columns: Sequence[str], *, past: bool, spare: int = 0) -> str:
+    """The SELECT of a read under `window_sql`: `columns` and `short` of each `src`'s
+    first `top_k_per_hop` supported pairs, in rank order. `columns` may name
+    `held_pairs`, the supported pairs of the row's `src` inside its window.
+
+    A `src` is `short` when it has candidates past its window and fewer than
+    `top_k_per_hop + spare` supported pairs inside it, counted over the window and not
+    over the rows kept: a supported pair past the window could then be one of its first
+    `top_k_per_hop + spare`. A short `src` returns its first candidate with `short` set,
+    supported or not, so a result with a short row is no answer."""
+    keeps = "{top_k_per_hop:UInt32}"
+    needs = f"{keeps} + {spare}" if spare else keeps
+    return f"""
+    SELECT {", ".join(columns)}, short
+    FROM (
+        SELECT *,
+               countIf(ok) OVER (PARTITION BY src) AS held_pairs,
+               more AND held_pairs < {needs} AS short
+        FROM (SELECT *, {followed_sql(past=past)} AS ok FROM reached)
+    )
+    WHERE ok OR (short AND rn = 1)
+    ORDER BY src, rn
+    LIMIT {keeps} BY src
+    """
 
 
 def followed_sql(*, past: bool) -> str:

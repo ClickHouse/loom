@@ -1,7 +1,9 @@
 """`knowledge_factory.py run --stage NAME` against a live server, one case per opt-in
 stage of the default loop: the stage's entry and checks, the default stages beside it,
 and the cleanup; then, for the stewardship stage, two reviews of the item sent at once,
-and for the skill stage, ten runs that fetch the published skill at once.
+for the skill stage, ten runs that fetch the published skill at once, and for the
+required-suite stage, ten acceptances sent at once before any result exists and a
+passing and a failed result for one text submitted at once.
 
 Skips without LOOM_BASE_URL."""
 
@@ -35,6 +37,14 @@ TARGET = {"target_kind": "memory", "target_key": DEFINITION, "agent": "-"}
 BUSY_S = 60.0
 # The runs that fetch the published skill at once, inside the rate bucket of a read.
 FETCHING_RUNS = 10
+# The acceptances of one pending text sent at once while it has no results.
+ACCEPTANCES = 10
+# An accepted note of the suite stage's namespace under a key no suite covers: a search
+# that returns it shows that the search reads the namespace.
+SENTINEL_KEY = "note/report-layout"
+SENTINEL = {"note": "The weekly account report shows each rate as a percent."}
+HELD = (0, False, "proposed", "checks_required")
+ADMITTED = (1, True, "active", "")
 
 
 @pytest.fixture(scope="module")
@@ -192,3 +202,116 @@ async def test_ten_labelled_runs_fetching_at_once_leave_ten_receipts_of_one_revi
         (item,) = skill_items(got)
         assert (item["key"], item["state"]) == (name, "returned")
         assert [found["versions"] for found in item["revisions"]] == [[str(revision)]]
+
+
+def suite_notes(example: ModuleType) -> dict[str, Any]:
+    """The suite, the key, the case and the two texts of the required-suite stage."""
+    return dict(json.loads((example.FIXTURE / "stage-required-suite/notes.json").read_text()))
+
+
+async def pending_text(setup: Setup, notes: dict[str, Any]) -> str:
+    """The stage's required suite published and its first text proposed in the org of
+    `setup`: the hash of the pending text as the reviewer's list holds it."""
+    key = notes["memory_key"]
+    covers = {"memory_keys": [key], "memory_key_prefixes": [], "cases": [notes["case"]]}
+    published = await setup.call(
+        "reviewer",
+        "knowledge.suites.publish",
+        suite=notes["suite"],
+        expected_revision=0,
+        required=True,
+        **covers,
+    )
+    assert (published["written"], published["revision"], published["required"]) == (True, 1, True)
+    wrote = await setup.call(
+        "curator", "memory.set", memory_key=key, value=notes["text_a"], proposed=True
+    )
+    assert wrote["status"] == "proposed", wrote
+
+    async def listed() -> str | None:
+        got = await setup.call("reviewer", "memory.proposals", memory_keys=[key])
+        hashes = [row["content_sha256"] for row in got["proposals"] if row["memory_key"] == key]
+        return hashes[0] if hashes == [wrote["content_sha256"]] else None
+
+    return await eventually(listed, description="the proposal in the reviewer's list")
+
+
+async def accept(setup: Setup, key: str, sha256: str) -> tuple[Any, ...]:
+    """One acceptance of the pending text by the reviewer, as the call and the key's
+    result answered it: the keys decided, and the result's `decided`, `status`, `code`."""
+    body = {"memory_keys": [key], "decision": "accept", "approved_sha256": {key: sha256}}
+    got = await past_rate_limit(lambda: setup.send("reviewer", "memory.proposal_decide", **body))
+    assert got.status_code == 200, got.text
+    (result,) = got.json()["results"]
+    return (got.json()["decided"], result["decided"], result["status"], result["code"])
+
+
+async def test_acceptances_sent_at_once_before_the_results_publish_nothing(
+    example: ModuleType, control_plane_url: str, results: Path
+) -> None:
+    setup = Setup(control_plane_url, results / "acceptances-at-once.json")
+    notes = suite_notes(example)
+    key = notes["memory_key"]
+    sha256 = await pending_text(setup, notes)
+    await setup.call("curator", "memory.set", memory_key=SENTINEL_KEY, value=SENTINEL)
+    answers = await asyncio.gather(*(accept(setup, key, sha256) for _ in range(ACCEPTANCES)))
+    # Every acceptance is held: none decided the key, whichever was read first.
+    assert answers == [HELD] * ACCEPTANCES
+    row = await setup.call("reporter", "memory.get", agent="kf-curator", memory_key=key)
+    assert (row["found"], row["status"], row["value"]) == (True, "proposed", notes["text_a"])
+    listed = await setup.call("reviewer", "memory.proposals", memory_keys=[key])
+    assert [found["content_sha256"] for found in listed["proposals"]] == [sha256]
+
+    async def served() -> list[str] | None:
+        query = {"query": notes["text_a"]["note"], **example.SEARCH}
+        found = await setup.call("reporter", "memory.search", **query)
+        keys = [hit["memory_key"] for hit in found["results"]]
+        return keys if SENTINEL_KEY in keys else None
+
+    # The reader's search for the pending text returns the accepted note of the
+    # namespace, and no row of the key the suite holds.
+    keys = await eventually(served, description="the search to return the accepted note")
+    assert key not in keys
+
+
+async def test_two_results_for_one_text_sent_at_once_leave_one_state(
+    example: ModuleType, control_plane_url: str, results: Path
+) -> None:
+    setup = Setup(control_plane_url, results / "results-at-once.json")
+    notes = suite_notes(example)
+    key = notes["memory_key"]
+    sha256 = await pending_text(setup, notes)
+    named = {"suite": notes["suite"], "revision": 1, "memory_key": key, "content_sha256": sha256}
+
+    async def submit(outcome: str) -> str:
+        outcomes = [{"case_id": notes["case"]["case_id"], "candidate": outcome}]
+        body = {**named, "outcomes": outcomes, "config": {"model": "scripted"}}
+        got = await past_rate_limit(
+            lambda: setup.send("reviewer", "knowledge.suites.submit_results", **body)
+        )
+        assert got.status_code == 200, got.text
+        return str(got.json()["state"])
+
+    async def read() -> dict[str, Any]:
+        asked = {"memory_key": key, "content_sha256": sha256}
+        return await setup.call("reviewer", "knowledge.suites.results", **asked)
+
+    async def both_stored() -> dict[str, Any] | None:
+        got = await read()
+        return got if got["earlier"] == 1 else None
+
+    # Each answer says what its own set holds, and both sets are stored.
+    assert await asyncio.gather(submit("pass"), submit("fail")) == ["satisfied", "failed"]
+    first = await eventually(both_stored, description="both result sets in the results read")
+    second = await read()
+    # One set decides, and every read names the same one.
+    state = first["state"]
+    assert state in ("satisfied", "failed") and second["state"] == state
+    assert (first["covered"], first["required"], first["earlier"]) == (True, True, 1)
+    assert first["earlier_failed"] == (1 if state == "satisfied" else 0)
+    # The acceptance follows the state the reads give: admitted when it is satisfied,
+    # and held when it is failed.
+    assert await accept(setup, key, sha256) == (ADMITTED if state == "satisfied" else HELD)
+    assert (await read())["state"] == state
+    row = await setup.call("reporter", "memory.get", agent="kf-curator", memory_key=key)
+    assert row["status"] == ("active" if state == "satisfied" else "proposed")
