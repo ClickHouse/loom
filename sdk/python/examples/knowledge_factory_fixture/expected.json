@@ -905,7 +905,7 @@
         "name": "curator_proposal_decide_refused",
         "stage": "review",
         "passed": true,
-        "detail": "403 AUTH_INSUFFICIENT",
+        "detail": "decided nothing",
         "request_id": "<request_id>"
       },
       {

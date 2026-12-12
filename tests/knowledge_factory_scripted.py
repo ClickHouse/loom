@@ -924,6 +924,10 @@ class ScriptedLoom:
         if accept and who["sa"]:
             # A person accepts a proposal: the role alone does not admit a service account.
             return 403, refusal("AUTH_INSUFFICIENT")
+        admitted = "memory.proposal_decide" in self.wrong
+        if not admitted and self.role(who, body["namespace"]) < RANK["admin"]:
+            # No namespace here is a writer's own, where it would decide its captures.
+            return 403, refusal("AUTH_INSUFFICIENT")
         results = []
         for key, row in self.state["rows"].items():
             name = row["memory_key"]

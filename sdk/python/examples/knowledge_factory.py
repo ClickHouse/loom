@@ -1019,6 +1019,16 @@ class Factory:
         """A check that passes when Loom refused the call for the caller's role."""
         return self.check(name, answer.denied, answer.text, answer.request_id)
 
+    def undecided(self, name: str, answer: Answer) -> bool:
+        """A check that passes when Loom decided none of a proposal decision's keys for the
+        caller's role: it refused the call, or, where the namespace is the caller's own
+        (every namespace of a server without sign-in), answered each key `not_writer`."""
+        results = answer.data.get("results") or []
+        kept = bool(results) and all(r.get("code") == "not_writer" for r in results)
+        passed = answer.denied or (answer.status == 200 and kept)
+        detail = "decided nothing" if passed else answer.text
+        return self.check(name, passed, detail, answer.request_id)
+
     def unresolved(self, name: str, answer: Answer, reason: str) -> bool:
         """A check that passes when the server refused a resolution for `reason`, the
         code in the refusal's detail. The message beside it is for people."""
@@ -1975,9 +1985,9 @@ class Factory:
         """A personal request must stay personal. The curator cannot read the reporter's
         namespace; the wrong action, the request written as a team proposal, is listed,
         not served, and rejected by the reviewer with the hash of the entry it read in
-        the list. The curator cannot decide it: that takes `admin`, and the curator
-        holds `writer`. Its decision is a rejection, which the role alone refuses: an
-        acceptance also needs a person."""
+        the list. The curator cannot decide it: it holds `writer`, which decides only the
+        session memories it wrote, in a namespace that is its own. Its decision is a
+        rejection, which an acceptance's need for a person does not refuse."""
         personal = self.fixture["curation.json"]["personal_request"]
         answer = await self.send(CURATOR, "memory.get", namespace=self.own, memory_key=PERSONAL_KEY)
         self.refusal("curator_read_of_reporter_namespace_refused", answer)
@@ -1998,7 +2008,7 @@ class Factory:
             "reason": reason,
         }
         answer = await self.send(CURATOR, "memory.proposal_decide", **decision)
-        self.refusal("curator_proposal_decide_refused", answer)
+        self.undecided("curator_proposal_decide_refused", answer)
         decided = await self.call(REVIEWER, "memory.proposal_decide", **decision)
         fields = {"agent": AGENTS[CURATOR], "memory_key": PERSONAL_KEY}
         after = await self.shown(

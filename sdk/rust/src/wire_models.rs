@@ -53010,6 +53010,8 @@ pub enum MemoryProposalDecideInputDecision {
     Accept,
     #[serde(rename = "reject")]
     Reject,
+    #[serde(rename = "reopen")]
+    Reopen,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -53222,6 +53224,8 @@ pub struct MemoryProposal {
     pub same_text_keys: Vec<String>,
     #[serde(default = "default_memory_proposal_same_text_total")]
     pub same_text_total: Integer,
+    #[serde(default = "default_memory_proposal_kept_tags")]
+    pub kept_tags: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -53340,6 +53344,12 @@ pub struct MemoryProposalsInput {
         deserialize_with = "present_value"
     )]
     pub count_only: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub mine: Option<bool>,
 }
 impl Default for MemoryProposalsInput {
     fn default() -> Self {
@@ -53359,6 +53369,7 @@ impl MemoryProposalsInput {
             order: None,
             cursor: None,
             count_only: None,
+            mine: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -53399,6 +53410,10 @@ impl MemoryProposalsInput {
     }
     pub fn count_only(mut self, count_only: bool) -> Self {
         self.count_only = Some(count_only);
+        self
+    }
+    pub fn mine(mut self, mine: bool) -> Self {
+        self.mine = Some(mine);
         self
     }
     pub async fn send(
@@ -87761,6 +87776,9 @@ fn default_memory_proposal_same_text_keys() -> Vec<String> {
 }
 fn default_memory_proposal_same_text_total() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_memory_proposal_kept_tags() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_memory_proposals_output_proposals() -> Vec<MemoryProposal> {
     serde_json::from_str("[]").expect("schema default")
