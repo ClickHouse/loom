@@ -424,6 +424,21 @@ describe("accessToken", () => {
     expect(profiles()).toEqual({});
   });
 
+  it("says why a refresh was refused for a suspended org, keeps the profile and sends nobody to sign in", async () => {
+    const srv = fakeServer();
+    store("default", { expires_at: now() - 1 });
+    const refused = { status: 403, body: { error: "access_denied", error_description: "org 'acme' is suspended" } };
+    srv.queue("/oauth/token", refused);
+    const err = (await accessToken(undefined, { fetch: srv.fetch }).catch((e: unknown) => e)) as Error;
+    expect(err).toBeInstanceOf(AuthError);
+    expect(err.message).toMatch(/access_denied \(org 'acme' is suspended\)$/);
+    expect(profiles().default.access_token).toBe("a0");
+    // Signing in again is refused for the same reason, not as a declined sign-in.
+    srv.queue("/oauth/token", refused);
+    const done = login(SERVER, { fetch: srv.fetch, profile: "other", echo: () => undefined, sleep: noSleep });
+    await expect(done).rejects.toThrow("the sign-in was refused: org 'acme' is suspended");
+  });
+
   it("takes a marked session's 4xx without the marker as a previous build's, and keeps the profile", async () => {
     const srv = fakeServer();
     store("default", { expires_at: now() - 1 });

@@ -48,7 +48,12 @@ from server.auth.oauth_store import (
 )
 from server.auth.public_url import on_own_host
 from server.core import admission, shielded
-from server.core.errors import BackendUnavailableError, GrantBusyError
+from server.core.errors import (
+    BackendUnavailableError,
+    GrantBusyError,
+    OrgNotFoundError,
+    OrgSuspendedError,
+)
 from server.core.secrets_at_rest import open_sealed, seal, unseal
 from server.observability import audit
 from server.settings import Settings, settings
@@ -1341,6 +1346,14 @@ def _ended_session_error() -> OAuthError:
     return _invalid_grant("this session has ended; sign in again")
 
 
+class OrgSuspendedGrantError(OAuthError):
+    """A grant of a suspended org mints nothing. Not invalid_grant: a refresh puts its token
+    back, so the session refreshes again once the org is active."""
+
+    def __init__(self, org: str) -> None:
+        super().__init__("access_denied", 403, description=f"org {org!r} is suspended")
+
+
 async def issue_tokens(
     grant: Grant | Device, client_id: str, since: int, generation: int = 0
 ) -> dict[str, Any]:
@@ -1350,11 +1363,20 @@ async def issue_tokens(
     its access token. A subject revoked since `since` (when the grant was
     issued) gets nothing; that is read from ClickHouse, not this process's
     snapshot, and a failed read raises so the caller puts the credential back.
-    `generation` is the refresh token's place in its session's rotations."""
+    `generation` is the refresh token's place in its session's rotations. An org the
+    registry does not admit gets nothing (`OrgSuspendedGrantError`, or invalid_grant for
+    one missing where it is required): these grants mint with no call the gate checks."""
+    from server.auth import tenancy
     from server.auth.device import DEVICE_CLIENT_ID
     from server.auth.login import roles_at_issue
     from server.auth.revocation import subjects_revoked
 
+    try:
+        await tenancy.check_registry(grant["org"])
+    except OrgSuspendedError:
+        raise OrgSuspendedGrantError(grant["org"]) from None
+    except OrgNotFoundError:
+        raise _invalid_grant(f"org {grant['org']!r} is not registered here") from None
     if await scim.refuses_subject(
         grant["subject"], org=grant["org"], verified_email=grant.get("verified_email", "")
     ):
@@ -1765,6 +1787,9 @@ async def _refresh_token_grant(f: dict[str, str]) -> dict[str, Any]:
     try:
         async with asyncio.timeout_at(deadline):
             return await _refresh_session(grant, refresh_token)
+    except OrgSuspendedGrantError:  # kept, with the IdP token it rotated, for reactivation
+        await put_back(store.save_refresh(refresh_token, grant))
+        raise
     except OAuthError as e:
         if e.status_code != 503:  # refused for good: no token replaces this one
             await store.retire_refresh(grant)

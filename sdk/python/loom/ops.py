@@ -24526,6 +24526,7 @@ class OrgClaimed(TypedDict, total=False):
     owner_claim_version: Required[int]
     owner_claim_expires_at: Required[Optional[str]]
     claimed_at: Required[Optional[str]]
+    suspended_at: NotRequired[Optional[str]]
     owner_claim: Required[str]
     claim_url: Required[str]
 
@@ -24551,6 +24552,7 @@ class OrgGetOutput(TypedDict, total=False):
     owner_claim_version: Required[int]
     owner_claim_expires_at: Required[Optional[str]]
     claimed_at: Required[Optional[str]]
+    suspended_at: NotRequired[Optional[str]]
 
 
 class OrgListInput(TypedDict, total=False):
@@ -24639,6 +24641,7 @@ class OrgUpdateInput(TypedDict, total=False):
     version: Required[int]
     display_name: NotRequired[Optional[str]]
     reissue_owner_claim: NotRequired[bool]
+    state: NotRequired[Optional[Literal["active", "suspended"]]]
     remove_org_admin: NotRequired[str]
 
 
@@ -24647,6 +24650,7 @@ class OrgUpdateBody(TypedDict, total=False):
     version: Required[int]
     display_name: NotRequired[Optional[str]]
     reissue_owner_claim: NotRequired[bool]
+    state: NotRequired[Optional[Literal["active", "suspended"]]]
     remove_org_admin: NotRequired[str]
 
 
