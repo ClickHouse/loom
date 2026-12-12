@@ -214,10 +214,11 @@ audience. The curator is the reader who never held that grant. The stage then:
 3. Waits until the reporter's `knowledge.get` of that collection's document was
    refused five times in a row. The reads are half a second apart, inside 10 s.
 4. Has the reporter answer the first question again in a new run, on a new client:
-   it lists its collections, sends the labelled search over the audience collections
-   the list still shows, and closes the run with the report. It then names the
-   revoked collection in two calls: a `knowledge.search` with it in `namespaces` and a
-   `knowledge.get` of its document.
+   it reads its `collection.list` until it shows every collection of the run but the
+   revoked one, sends the labelled search over the audience collections the list
+   shows, and closes the run with the report. It then names the revoked collection
+   in two calls: a `knowledge.search` with it in `namespaces` and a `knowledge.get` of
+   its document.
 5. Has the curator do the same, in a run of its own.
 6. Has the reviewer read `run.reliance` for the reporter's new run, with `namespaces`
    naming the collection it searched and the revoked one, and for the run of
@@ -229,8 +230,10 @@ that has not read it yet still serves the reader, so one refusal does not end th
 wait: a read that is served, or that gets no usable answer, starts the count again.
 The stage fails when the wait ends without five refusals in a row, and names how the
 last read ended. A `grants.revoke` that gets no usable answer is not sent again: the
-stage reads the reporter's `collection.list` and goes on when the collection is gone
-from it.
+stage reads the reporter's `collection.list` and goes on when it shows every
+collection of the run but that one. A list that lacks another collection of the run
+is of a process that does not hold the caller's grants yet, and ends no wait of the
+stage.
 
 The stage checks that:
 

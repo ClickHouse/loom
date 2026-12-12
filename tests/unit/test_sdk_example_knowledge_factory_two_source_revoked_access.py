@@ -1047,6 +1047,63 @@ async def test_the_stage_passes_when_the_first_read_after_each_write_lags(
     assert len(staged(server, REVOKE)) == 1
 
 
+def without_the_grants_of_setup(loom: TwoSourceLoom, subject: str) -> None:
+    """The next `collection.list` of `subject` reaches a process that does not hold the
+    grants of `setup` yet: it shows no collection of the run, the revoked one included."""
+    creators = {name: {REVIEWER: "admin"} for name in loom.state["collections"]}
+    loom.lagging[(subject, LIST)] = [{**loom.state, "grants": creators}, 1]
+
+
+# Each reader's lists in a stage without a lag: the reader's before its reply, and the
+# curator's at the start of the stage and before its reply.
+LISTS = [(1, REPORTER, 1), (2, CURATOR, 2)]
+
+
+@pytest.mark.parametrize("number,subject,lists", LISTS, ids=RUNS)
+async def test_a_reply_waits_for_a_list_that_shows_what_its_reader_still_reads(
+    kf: ModuleType,
+    server: TwoSourceLoom,
+    tmp_path: Path,
+    number: int,
+    subject: str,
+    lists: int,
+) -> None:
+    # The list after the reader's `run.begin` is the one its reply searches from.
+    server.script[(REVOKED, BEGIN, number)] = lambda loom: without_the_grants_of_setup(
+        loom, subject
+    )
+    code, result = await run_stage(kf, tmp_path / "result.json")
+    # A list without the revoked collection that lacks the others shows no revoke: the
+    # reply is made from the next one, and is the reply of a run without the lag.
+    assert code == 0 and comparable(result, CASE) == expected(kf)
+    assert all(reads == 0 for _, reads in server.lagging.values())
+    listed = [call for call in staged(server, LIST) if call["subject"] == subject]
+    assert len(listed) == lists + 1
+    first = named(result)[0]
+    labelled = [call for call in staged(server, SEARCH) if call["run"]]
+    assert [(c["subject"], c["body"]["namespace"]) for c in labelled] == [
+        (REPORTER, first),
+        (CURATOR, first),
+    ]
+
+
+async def test_a_list_that_lags_does_not_settle_a_revoke_that_got_no_usable_answer(
+    kf: ModuleType, server: TwoSourceLoom, tmp_path: Path
+) -> None:
+    # The revoke did not run, and the reader's first list after it lacks every collection.
+    server.script[(REVOKED, LIST, 1)] = lambda loom: without_the_grants_of_setup(loom, REPORTER)
+    server.script[(REVOKED, REVOKE, 1)] = httpx.ReadError("the connection closed")
+    code, result = await run_stage(kf, tmp_path / "result.json")
+    entry = stage(result, REVOKED)
+    assert (code, entry["status"]) == (1, "failed")
+    assert entry["detail"] == "grants.revoke: the reader's grant was not revoked"
+    assert failed(result) == {"reader_grant_revoked"}
+    # The list was read to the end of the wait, and no read of the document followed.
+    lists = [call for call in staged(server, LIST) if call["subject"] == REPORTER]
+    assert len(lists) == kf.VISIBILITY_READS and not staged(server, GET)
+    assert len(staged(server, REVOKE)) == 1
+
+
 @pytest.mark.parametrize("number", [1, 2], ids=RUNS)
 async def test_a_run_begin_of_the_stage_that_got_no_usable_answer_fails_it_and_is_never_resent(
     kf: ModuleType, server: TwoSourceLoom, tmp_path: Path, number: int

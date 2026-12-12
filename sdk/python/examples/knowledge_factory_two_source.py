@@ -722,12 +722,23 @@ async def outcome(run: Any, role: str, op: str, /, **fields: Any) -> Any:
     return routed(run, answer, lambda answer: run.accepted(answer, f"{op} as {role}"))
 
 
+def all_but_one(run: Any, source: dict[str, Any]) -> Any:
+    """The test a list of collections passes when it shows every collection of the run
+    but the one of `source`: what each reader of the stage lists once the revoke is
+    read. A list that lacks another collection is of a server process that does not
+    hold the caller's grants yet: it may lack the revoked one too, and shows no revoke."""
+    every = [found["namespace"] for found in held(run).values()]
+    others = [name for name in every if name != source["namespace"]]
+    return lambda listed: [name for name in every if name in listed] == others
+
+
 async def revoke(run: Any, source: dict[str, Any]) -> None:
     """The reviewer revokes the reader's grant on the collection of `source`, once, and
     the stage waits until the reader's read of its document was refused five times in
     a row. A revoke that got no usable answer is not sent again: the reader's list
-    says whether the grant went. The stage fails when the wait ends without the five
-    refusals, and names how the last read ended."""
+    says whether the grant went, once it shows every other collection of the run. The
+    stage fails when the wait ends without the five refusals, and names how the last
+    read ended."""
     namespace, uri = address(source)
     answer = await run.send(
         REVIEWER, "grants.revoke", namespace=namespace, subject=run.subjects[READER]
@@ -735,9 +746,7 @@ async def revoke(run: Any, source: dict[str, Any]) -> None:
     if answer.status == 200 or answer.refused:
         gone = run.accepted(answer, f"grants.revoke as {REVIEWER}").get("revoked") is True
     else:
-        _, _, gone = await run.until(
-            lambda: run.collection_list(READER), lambda listed: namespace not in listed
-        )
+        _, _, gone = await run.until(lambda: run.collection_list(READER), all_but_one(run, source))
         run.say("grants.revoke got no usable answer; the reader's list says whether it went")
     lost = "" if answer.status == 200 else answer.text
     if not run.check("reader_grant_revoked", gone, lost, answer.request_id):
@@ -791,17 +800,16 @@ async def reply_after(
     run: Any, role: str, name: str, question: dict[str, Any], source: dict[str, Any]
 ) -> dict[str, Any]:
     """The reply of `role` to `question` over HTTP after the revoke, in a new run with
-    a new client: the labelled search of the audience collections its own list still
-    shows, the report as the run's final response, and then two calls that name the
-    revoked collection: a search with it in `namespaces` and a read of its document."""
+    a new client: the labelled search of the audience collections its own list shows
+    once it shows every collection of the run but the revoked one, the report as the
+    run's final response, and then two calls that name the revoked collection: a
+    search with it in `namespaces` and a read of its document."""
     sources = held(run)
     session = f"kf-{run.run_id}-two-source-{name.replace('_', '-')}"
     run_id = await begin(run, question, f"{name}_", session, role)
     run.result["runs"][name] = {"run_id": run_id}
     namespace, uri = address(source)
-    listed = await run.shown(
-        lambda: run.collection_list(role), lambda listed: namespace not in listed
-    )
+    listed = await run.shown(lambda: run.collection_list(role), all_but_one(run, source))
     names = [sources[found]["namespace"] for found in question["audience"]]
     names = [found for found in names if found in listed]
     if not names:
@@ -970,15 +978,10 @@ async def revoked_access(run: Any) -> None:
     source = sources[question["audience"][1]]
     run.entry().update(revoked=source["name"], wait_ms=None, not_made=[])
     transports = run.result["coverage"][COVERAGE]["transports"] = [HTTP]
-    every = [found["namespace"] for found in sources.values()]
-    others = [name for name in every if name != source["namespace"]]
-
-    def all_but_one(listed: dict[str, Any]) -> bool:
-        return [name for name in every if name in listed] == others
-
-    listed = await run.shown(lambda: run.collection_list(NEVER), all_but_one)
+    but_one = all_but_one(run, source)
+    listed = await run.shown(lambda: run.collection_list(NEVER), but_one)
     name = "never_granted_reader_lists_every_collection_but_the_one_revoked"
-    if not run.check(name, all_but_one(listed)):
+    if not run.check(name, but_one(listed)):
         raise run.Stop("failed", "not_visible_in_time: the collections as the curator lists them")
     over_mcp = run.mcp_session is not None and await control_passage(run, question, source)
     await revoke(run, source)
