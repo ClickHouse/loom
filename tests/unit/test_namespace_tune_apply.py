@@ -260,13 +260,16 @@ async def test_a_setting_proposal_is_not_applicable_and_computes_nothing(
     """A read made for a target this op never applies would be the start of applying it."""
     targets = [
         "extraction_instructions.request",
+        "namespace.ontology",
         "settings.knowledge_chunking",
         "settings.document_extractors_json",
     ]
     out = await _send([{"target": t, "id": f"{n:016x}"} for n, t in enumerate(targets)])
-    assert _statuses(out) == ["not_applicable"] * 3 and out.not_applicable == 3
+    assert _statuses(out) == ["not_applicable"] * 4 and out.not_applicable == 4
     assert [r.detail for r in out.results] == [
         "Not applied here: each writer sends these instructions with its own extraction requests.",
+        "Not applied here: an admin of the namespace accepts or rejects it with "
+        "namespace.register_ontology, the draft's own write.",
         "Not applied here: a platform admin changes this deployment setting on the settings route.",
         "Not applied here: this deployment setting is read at startup and is changed in the "
         "deployment's environment.",

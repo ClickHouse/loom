@@ -1006,14 +1006,14 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
 | `LOOM_KNOWLEDGE_GAPS_ENABLED` | `bool` | `False` |  | Record searches that found nothing and group them daily into knowledge.gaps.list (docs/architecture/knowledge-gaps.md). Off by default: a miss stores the query text, so it is an operator opt-in, and a miss is recorded only where the namespace's capture level is not `off`. |
-| `LOOM_KNOWLEDGE_GAPS_INTERVAL_SECONDS` | `int` | `86400` |  | Seconds between knowledge_gaps passes (each groups every namespace with misses). At most 3 days, with the pass deadline at most 6 hours, so two of each (a restart can add an interval) fit in a build's 7-day life. |
+| `LOOM_KNOWLEDGE_GAPS_INTERVAL_SECONDS` | `int` | `86400` |  | Seconds between knowledge_gaps passes (each groups up to knowledge_gaps_max_namespaces namespaces). At most 3 days, with the pass deadline at most 6 hours, so two of each (a restart can add an interval) fit in a build's 7-day life. |
 | `LOOM_KNOWLEDGE_GAPS_MAX_PASS_SECONDS` | `int` | `3600` |  | One pass's deadline, at most 6 hours: up to knowledge_gaps_max_namespaces namespaces, each one embed. |
 | `LOOM_KNOWLEDGE_GAPS_MIN_ASKERS` | `int` | `3` | live | Distinct users a query needs, in that form, before a gap shows it: one person's question is never shown as a gap. |
 | `LOOM_KNOWLEDGE_GAPS_MAX_GROUPS` | `int` | `200` | live | Most asked query groups a pass embeds and merges per namespace. |
 | `LOOM_KNOWLEDGE_GAPS_MERGE_SIMILARITY` | `float` | `0.85` | live | Cosine similarity at which two query groups are one gap. |
 | `LOOM_KNOWLEDGE_GAPS_MAX_ASKERS_PER_GROUP` | `int` | `10000` | live | Distinct askers a pass holds per query group, at most, never below knowledge_gaps_min_askers; past it a gap's count reads as the cap. Askers are held in memory for the pass and never stored. |
 | `LOOM_KNOWLEDGE_GAPS_MAX_IN_FLIGHT` | `int` | `256` | live | Miss recordings in flight in one process, at most; past it a miss is dropped and counted, so a burst of abstentions cannot pile up background reads. |
-| `LOOM_KNOWLEDGE_GAPS_MAX_NAMESPACES` | `int` | `500` | live | Namespaces one pass groups, at most; the ones with the most misses first. |
+| `LOOM_KNOWLEDGE_GAPS_MAX_NAMESPACES` | `int` | `500` | live | Namespaces one pass groups, at most: the ones never built first, then the ones whose latest build is oldest, so when more than this qualify, each still gets a turn. Each is rebuilt once every ceil(qualifying / this) passes: keep that many intervals and pass deadlines, plus one of each (a restart can add an interval), within a build's 7-day life (a pass's `waiting` counts the ones it left for later). |
 
 ### Query-history definitions
 
@@ -1799,6 +1799,7 @@ Namespace registration, write marks, bench-namespace GC and instance transfers.
 | `LOOM_NAMESPACE_AUDIT_INDEX_ROW_SCAN_CAP` | `int` | `20000` | live | Most live rows the namespace audit's value scan reads (it is O(total value bytes)); above it that check is skipped and says so. |
 | `LOOM_NAMESPACE_REPORT_HASH_MAX_BYTES` | `int` | `65536` | live | Largest value (bytes) namespace.audit, namespace.validate, memory.inspect and curator.status read to cite a row's content hash; a larger row gets none. 0 = no hash. |
 | `LOOM_NAMESPACE_TUNE_DOCUMENT_SAMPLE` | `int` | `50` | live | Most live documents namespace.tune re-chunks in process to judge the chunk size and stride, picked by a hash of their source_uri; the report states the cap. |
+| `LOOM_NAMESPACE_TUNE_TYPES_TIMEOUT_S` | `float` | `20.0` | live | Seconds namespace.tune waits for the model that drafts entity types (`draft_entity_types`); past it namespace.tune drafts no entity type and lists the timeout in `skipped`. |
 | `LOOM_NAMESPACE_ONTOLOGY_CARDINALITY_TTL_S` | `float` | `60.0` | live | Seconds a namespace's accepted ontology (entity types, verbs and their cardinality) is cached for the extractor, the triple writer and the facts reads' entity types. |
 | `LOOM_NAMESPACE_TAXONOMY_TTL_S` | `float` | `300.0` | live | Seconds a namespace's taxonomy is reused: one is four FINAL scans of the namespace (about 20 MB per open on a large namespace) and changes only when the namespace does. |
 

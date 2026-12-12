@@ -3595,7 +3595,7 @@
           "maximum": 259200,
           "minimum": 3600,
           "type": "integer",
-          "description": "Seconds between knowledge_gaps passes (each groups every namespace with misses). At most 3 days, with the pass deadline at most 6 hours, so two of each (a restart can add an interval) fit in a build's 7-day life."
+          "description": "Seconds between knowledge_gaps passes (each groups up to knowledge_gaps_max_namespaces namespaces). At most 3 days, with the pass deadline at most 6 hours, so two of each (a restart can add an interval) fit in a build's 7-day life."
         },
         "knowledge_gaps_max_askers_per_group": {
           "default": 10000,
@@ -3620,7 +3620,7 @@
           "default": 500,
           "minimum": 1,
           "type": "integer",
-          "description": "Namespaces one pass groups, at most; the ones with the most misses first."
+          "description": "Namespaces one pass groups, at most: the ones never built first, then the ones whose latest build is oldest, so when more than this qualify, each still gets a turn. Each is rebuilt once every ceil(qualifying / this) passes: keep that many intervals and pass deadlines, plus one of each (a restart can add an interval), within a build's 7-day life (a pass's `waiting` counts the ones it left for later)."
         },
         "knowledge_gaps_max_pass_seconds": {
           "default": 3600,
@@ -6258,6 +6258,13 @@
           "minimum": 1,
           "type": "integer",
           "description": "Most live documents namespace.tune re-chunks in process to judge the chunk size and stride, picked by a hash of their source_uri; the report states the cap."
+        },
+        "namespace_tune_types_timeout_s": {
+          "default": 20.0,
+          "exclusiveMinimum": 0,
+          "maximum": 120,
+          "type": "number",
+          "description": "Seconds namespace.tune waits for the model that drafts entity types (`draft_entity_types`); past it namespace.tune drafts no entity type and lists the timeout in `skipped`."
         },
         "namespace_write_marks_flush_interval_s": {
           "default": 5.0,
