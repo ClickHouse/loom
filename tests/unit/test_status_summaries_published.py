@@ -201,15 +201,20 @@ async def test_a_failed_count_is_kept_briefly_and_named_on_each_answer(
     assert await index_status.symbol_stats_summary_cached("o", "n") == (0, "")
     assert counts == 2
     # past PROBE_ERROR_TTL_S the count runs again, though the ten-minute memo has not run out
-    at, rows, stamp, kind = index_status._SYMBOL_STATS_CACHE[("o", "n")]
-    index_status._SYMBOL_STATS_CACHE[("o", "n")] = (at - PROBE_ERROR_TTL_S - 1, rows, stamp, kind)
+    memo = index_status._SYMBOL_STATS_CACHE
+    kept = memo.get(("o", "n"))
+    assert kept is not None
+    at, rows, stamp, kind = kept
+    memo.put(("o", "n"), (at - PROBE_ERROR_TTL_S - 1, rows, stamp, kind))
     await index_status.symbol_stats_summary_cached("o", "n")
     assert counts == 3
-    # a full memo keeps the failure: eviction runs only before a write
-    for i in range(300):
-        index_status._SYMBOL_STATS_CACHE[("o", f"other-{i}")] = (at, 1, "", "")
+    # a full memo evicts the least recently read entry, not the failure a poll just read
+    for i in range(memo.maxsize - 1):
+        memo.put(("o", f"other-{i}"), (at, 1, "", ""))
     degradations.begin()
     assert await index_status.symbol_stats_summary_cached("o", "n") == (0, "")
     assert counts == 3 and degradations.current() == note
+    memo.put(("o", "one-more"), (at, 1, "", ""))
+    assert ("o", "other-0") not in memo
     assert await index_status.symbol_stats_summary_cached("o", "n") == (0, "")
     assert counts == 3, "the next poll still finds the failure"

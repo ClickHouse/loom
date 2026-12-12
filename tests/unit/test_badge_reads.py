@@ -204,6 +204,65 @@ def test_the_drop_marks_stay_bounded() -> None:
 
 
 @pytest.mark.asyncio
+async def test_decisions_in_many_namespaces_keep_every_other_cached_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.memory.api.models_conflicts import ConflictsListInput
+    from server.memory.store import conflicts as conflicts_repo
+
+    fake = _FakeConflictsRepo()
+    monkeypatch.setattr(conflicts_repo, "count_review", fake.count_review)
+    monkeypatch.setattr(conflicts_repo, "count_conflict_backlog", fake.count_conflict_backlog)
+    badge = ConflictsListInput(org="acme", namespace="team", count_only=True)
+    await conflicts_mod.handle_conflicts_list(badge)
+    for n in range(1100):
+        conflicts_mod.forget_review_counts("acme", f"ns-{n}")
+    await conflicts_mod.handle_conflicts_list(badge)
+    assert fake.counts == 1, "the team's count is still served from the cache"
+
+
+@pytest.mark.asyncio
+async def test_a_read_before_a_decision_caches_nothing_after_the_cap_drops_its_ticket(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.memory.api.models_conflicts import ConflictsListInput
+    from server.memory.store import conflicts as conflicts_repo
+
+    pending = 5
+    reads = 0
+    held_read, release = asyncio.Event(), asyncio.Event()
+
+    async def count_review(org: str, namespace: str, scope: Any = None) -> tuple[int, int]:
+        nonlocal reads
+        reads += 1
+        seen = pending
+        if reads == 1:  # the badge's tick reads five pending proposals, then stalls
+            held_read.set()
+            await release.wait()
+        return 0, seen
+
+    async def count_conflict_backlog(
+        org: str, namespace: str, scope: Any = None
+    ) -> dict[str, dict[str, int]]:
+        return {}
+
+    monkeypatch.setattr(conflicts_repo, "count_review", count_review)
+    monkeypatch.setattr(conflicts_repo, "count_conflict_backlog", count_conflict_backlog)
+    badge = ConflictsListInput(org="acme", namespace="team", count_only=True)
+    held = asyncio.create_task(conflicts_mod.handle_conflicts_list(badge))
+    await held_read.wait()
+    pending = 0  # every proposal is rejected
+    conflicts_mod.forget_review_counts("acme", "team")
+    for n in range(1100):  # decisions elsewhere push the team's ticket past the cap
+        conflicts_mod.forget_review_counts("acme", f"ns-{n}")
+    assert ("acme", "team") not in conflicts_mod._counts_dropped_at
+    release.set()
+    assert (await held).proposals == 5, "the stalled read still answers its own caller"
+    assert (await conflicts_mod.handle_conflicts_list(badge)).proposals == 0
+    assert reads == 2, "the stalled read cached nothing"
+
+
+@pytest.mark.asyncio
 async def test_a_fresh_count_reads_with_sequential_consistency(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
