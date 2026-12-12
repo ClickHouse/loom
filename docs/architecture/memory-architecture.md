@@ -2188,6 +2188,68 @@ credential probes run outside this lease. Successful inserts finish before erasu
 delete their rows; an insert with an unknown outcome retains its lease until its server
 deadline has passed.
 
+## Instruction-file refs
+
+A repository's instruction files (`AGENTS.md`, `AGENTS.override.md` and `CLAUDE.md` in
+any directory, and the files under `.claude/rules/`) can carry a memory as a line that
+ends in its marker, `loom:<first 12 hex of the memory id>.<first 8 hex of the content hash>`
+(`server/memory/domain/instruction_lines.py`). `loom.memory_instruction_refs` records,
+per repository and namespace, which memories those files carry, which lines a reviewer
+declined or kept, and which clients load each file. `memory.instructions_sync`
+(`server/memory/app/instructions.py`) writes it; `memory.get` and `memory.get_by_id`
+show a memory's refs as `instruction_refs`.
+
+The refs are a fact about a repository's tree, not about a memory, so they live in their
+own table and a sync writes no memory version, no revision and no webhook event: under
+belief revision a sync changes no belief. Under the Postgres memory authority the table
+stays in ClickHouse, like `loom.memory_code_links`, and the sync reads memory heads
+through `memory_rows_by_identity_keys`, which reads Postgres heads there.
+
+- **One row per key.** `ReplacingMergeTree(version)` keyed by
+  `(org, repo_id, namespace, memory_id)`. `state` is `present` (a loaded file holds the
+  marker at the default-branch commit), `declined` (a reviewer refused the line) or
+  `kept` (a reviewer kept a line Loom proposed to remove).
+  `content_sha8` comes from the marker, not the memory, so a later edit of the memory
+  shows as a ref that is no longer current. `declined_sha8` holds a refused rewrite of a
+  line the file still holds at another hash, so the next sync that finds the old line
+  does not bring the rewrite back. An undone decline is a row, not a delete: a `declined`
+  row with an empty `content_sha8`, which no reader shows.
+- **Versions.** `version = max(now_ms, stored + 1)` from the server's clock, never the
+  commit time, so the later write wins. Every write carries `declined_sha8`, `loaded_by`,
+  the path and the repository name of the row it replaces; an unchanged row is not
+  written again, and an insert holds at most one row per key.
+- **Watermark per namespace.** One `synced` row per namespace and repository (memory id
+  all zeros, `user_id` `-`) holds the newest commit time a sync applied there. Markers
+  apply only in a namespace whose watermark is older than the call's `committed_at`; a
+  commit time more than a day ahead of the server's clock is refused. A marker missing
+  from a commit a namespace applies turns its `present` row into `declined`. Declines,
+  keeps and undone declines need no commit.
+- **Resolution.** A marker resolves against the stored refs of every namespace of the
+  repository first; only markers no ref knows are looked up in `loom.memory`, in one
+  statement for the call under a ceiling of 10,000,000 rows read. A lookup past the
+  ceiling leaves those markers unmatched and notes a partial answer. A located key is
+  recorded only when its head still has the same memory id, is active and carries the
+  repository's tag.
+- **Reads.** The sync reads the repository's refs under `FINAL` by key prefix, at most
+  5,000. No read filters `state` under `FINAL`: ClickHouse may move that predicate to
+  `PREWHERE` and resurrect an older row; every read selects `state` and filters in
+  Python. `memory.get` reads the newest row per repository with `argMax` by memory id,
+  `namespace` in the predicate (a restored namespace keeps its memory ids); an org that
+  holds no ref pays no read, from a per-process cache of whether the org has any. A
+  failed read serves the memory without refs and notes a partial answer.
+- **Authorization.** The op names a list of namespaces, so the transport only checks that
+  the token writes somewhere in the org (`row_scoped`); the handler records only in the
+  namespaces where `row_reach` admits the caller at writer, failing closed. A token
+  narrowed to one user or session is refused (`NARROW_REFUSED_OPS`): a sync writes refs
+  for every user's memories in the namespace and moves the namespace's watermark.
+- **Erasure.** The rows carry `memory_key` and `user_id`, so the table is a census
+  substrate deleted by `code_links.delete` in namespace and user scope. A user erasure
+  leaves the watermark rows, which hold no memory. The lines stay in the repository:
+  Loom deletes only what its writer asked, and the repository is not Loom's.
+- **Rolling upgrade.** The migration is additive. N-1 answers the op with the unknown-op
+  error and serves `memory.get` without `instruction_refs`. An erasure N-1 runs misses
+  the table ([rule 201](rolling-upgrades.md#the-rules)).
+
 ## Audit rows
 
 Every write that creates or changes memory leaves one hash-only row in `loom.audit_log`

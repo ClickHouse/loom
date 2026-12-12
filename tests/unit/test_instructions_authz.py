@@ -1,0 +1,105 @@
+"""memory.instructions_sync through the transport's gates, with minted tokens.
+
+The op names no single namespace, so the transport only asks that the token write
+somewhere in the org (`row_scoped`); the handler checks each namespace it records in. A
+token narrowed to one user is refused: a sync writes refs for every user's memories in the
+namespace and moves the namespace's watermark.
+"""
+
+from __future__ import annotations
+
+import time
+from typing import Any
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from server.auth.jwt import mint_token
+from server.memory.app import instructions
+from server.settings import settings
+from tests.unit.test_instructions_sync import ORG, TAG, World
+
+_BODY = {
+    "org": ORG,
+    "repo": TAG,
+    "commit": "1" * 40,
+    "committed_at": int(time.time()) - 100,
+    "namespaces": ["team", "app"],
+}
+
+
+@pytest.fixture
+def world(monkeypatch: pytest.MonkeyPatch) -> World:
+    """The refs table in memory; the namespace checks stay the real ones."""
+    w = World()
+    monkeypatch.setattr(instructions, "store", w)
+    monkeypatch.setattr(instructions, "memory_rows_by_identity_keys", w.read_heads)
+    return w
+
+
+@pytest.fixture
+def http(monkeypatch: pytest.MonkeyPatch, world: World) -> TestClient:
+    from server.transport import http as http_mod
+    from server.transport.http import build_router
+
+    monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    monkeypatch.setattr(http_mod, "_emit_event", lambda *a, **k: None)
+    app = FastAPI()
+    app.include_router(build_router())
+    return TestClient(app)
+
+
+def _post(c: TestClient, token: str, body: dict[str, Any] = _BODY) -> Any:
+    return c.post(
+        "/v1/memory.instructions_sync", json=body, headers={"Authorization": f"Bearer {token}"}
+    )
+
+
+def test_scoped_token_sync(http: TestClient, world: World) -> None:
+    """A token with per-namespace roles reaches the handler, which records only where the
+    token writes and names the namespace it only reads."""
+    token = mint_token(
+        subject="sa:ci",
+        org=ORG,
+        namespaces=["team", "app"],
+        roles=[],
+        ns_roles={"team": "viewer", "app": "writer"},
+        ttl_seconds=300,
+        is_service_account=True,
+    )
+    r = _post(http, token)
+    assert r.status_code == 200, r.text
+    assert (r.json()["applied"], r.json()["reason"]) == (True, "")
+    assert {row.namespace for row in world.table} == {"app"}
+
+    viewer = mint_token(
+        subject="sa:ci",
+        org=ORG,
+        namespaces=["team"],
+        roles=[],
+        ns_roles={"team": "viewer"},
+        ttl_seconds=300,
+        is_service_account=True,
+    )
+    r = _post(http, viewer, _BODY | {"namespaces": ["team"]})
+    # A viewer everywhere is refused at the gate: the op needs writer somewhere.
+    assert r.status_code == 403, r.text
+
+
+def test_user_pinned_sync_refused(http: TestClient, world: World) -> None:
+    token = mint_token(
+        subject="sa:dev",
+        org=ORG,
+        namespaces=["app"],
+        roles=["writer"],
+        ttl_seconds=300,
+        is_service_account=True,
+        read_scope="own_user",
+        read_user_id="u1",
+    )
+    r = _post(http, token, _BODY | {"namespaces": ["app"]})
+    assert r.status_code == 403, r.text
+    assert "read scope" in r.text
+    assert world.table == []

@@ -167,6 +167,7 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &["agent", "run_id", "session_id", "user_id"],
     ),
     ("memory.for_file", true, true, &["namespace", "org"], &[]),
+    ("memory.instructions_sync", true, false, &["org"], &[]),
     ("memory.search", true, true, &["namespace", "org"], &[]),
     (
         "memory.search_trace",
@@ -4524,6 +4525,33 @@ pub struct CodeLink {
     pub was_symbol: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum InstructionRefState {
+    #[serde(rename = "present")]
+    Present,
+    #[serde(rename = "kept")]
+    Kept,
+    #[serde(rename = "declined")]
+    Declined,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct InstructionRef {
+    pub repo: String,
+    #[serde(default = "default_instruction_ref_repo_name")]
+    pub repo_name: String,
+    #[serde(default = "default_instruction_ref_path")]
+    pub path: String,
+    #[serde(default = "default_instruction_ref_commit")]
+    pub commit: String,
+    pub state: InstructionRefState,
+    pub current: bool,
+    #[serde(default = "default_instruction_ref_rewrite_declined")]
+    pub rewrite_declined: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct RecallByAgent {
@@ -4764,6 +4792,12 @@ pub struct MemoryGetOutput {
         deserialize_with = "present_value"
     )]
     pub code: Option<Vec<CodeLink>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub instruction_refs: Option<Vec<InstructionRef>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -43356,6 +43390,12 @@ pub struct MemoryBulkGetOutputMemoryGetOutput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub instruction_refs: Option<Vec<InstructionRef>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub superseded_by: Option<String>,
     #[serde(
         default,
@@ -47636,6 +47676,8 @@ pub struct MemoryGetByIdOutput {
     pub on_expire: String,
     #[serde(default = "default_memory_get_by_id_output_expire_reason")]
     pub expire_reason: String,
+    #[serde(default = "default_memory_get_by_id_output_instruction_refs")]
+    pub instruction_refs: Vec<InstructionRef>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -49077,6 +49119,232 @@ impl MemoryInspectInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<MemoryInspectOutput>, crate::CallFailure> {
         client.call("memory.inspect", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum InstructionsSyncOutputReason {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "no_namespace")]
+    NoNamespace,
+    #[serde(rename = "not_writable")]
+    NotWritable,
+    #[serde(rename = "too_many_namespaces")]
+    TooManyNamespaces,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct InstructionsSyncOutput {
+    #[serde(default = "default_instructions_sync_output_applied")]
+    pub applied: bool,
+    #[serde(default = "default_instructions_sync_output_present")]
+    pub present: Integer,
+    #[serde(default = "default_instructions_sync_output_declined")]
+    pub declined: Integer,
+    #[serde(default = "default_instructions_sync_output_kept")]
+    pub kept: Integer,
+    #[serde(default = "default_instructions_sync_output_undeclined")]
+    pub undeclined: Integer,
+    #[serde(default = "default_instructions_sync_output_unmatched")]
+    pub unmatched: Integer,
+    #[serde(default = "default_instructions_sync_output_reason")]
+    pub reason: InstructionsSyncOutputReason,
+    #[serde(default = "default_instructions_sync_output_refused_namespace")]
+    pub refused_namespace: String,
+    #[serde(default = "default_instructions_sync_output_unwritable_namespaces")]
+    pub unwritable_namespaces: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum InstructionMarkerLoadedByItem {
+    #[serde(rename = "claude-code")]
+    ClaudeCode,
+    #[serde(rename = "codex")]
+    Codex,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct InstructionMarker {
+    pub marker: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub path: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub loaded_by: Option<Vec<InstructionMarkerLoadedByItem>>,
+}
+impl InstructionMarker {
+    pub fn new(marker: impl Into<String>) -> Self {
+        Self {
+            marker: marker.into(),
+            path: None,
+            loaded_by: None,
+        }
+    }
+    pub fn path(mut self, path: impl Into<String>) -> Self {
+        self.path = Some(path.into());
+        self
+    }
+    pub fn loaded_by(mut self, loaded_by: Vec<InstructionMarkerLoadedByItem>) -> Self {
+        self.loaded_by = Some(loaded_by);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct InstructionsSyncInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    pub repo: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub repo_name: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub commit: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub committed_at: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub markers: Option<Vec<InstructionMarker>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub declined: Option<Vec<InstructionMarker>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub kept: Option<Vec<InstructionMarker>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub undeclined: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespaces: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub optional_namespaces: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub include_taken_up: Option<bool>,
+}
+impl InstructionsSyncInput {
+    pub fn new(repo: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            repo: repo.into(),
+            repo_name: None,
+            commit: None,
+            committed_at: None,
+            markers: None,
+            declined: None,
+            kept: None,
+            undeclined: None,
+            namespaces: None,
+            optional_namespaces: None,
+            include_taken_up: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn repo_name(mut self, repo_name: impl Into<String>) -> Self {
+        self.repo_name = Some(repo_name.into());
+        self
+    }
+    pub fn commit(mut self, commit: impl Into<String>) -> Self {
+        self.commit = Some(commit.into());
+        self
+    }
+    pub fn committed_at(mut self, committed_at: impl Into<Integer>) -> Self {
+        self.committed_at = Some(committed_at.into());
+        self
+    }
+    pub fn markers(mut self, markers: Vec<InstructionMarker>) -> Self {
+        self.markers = Some(markers);
+        self
+    }
+    pub fn declined(mut self, declined: Vec<InstructionMarker>) -> Self {
+        self.declined = Some(declined);
+        self
+    }
+    pub fn kept(mut self, kept: Vec<InstructionMarker>) -> Self {
+        self.kept = Some(kept);
+        self
+    }
+    pub fn undeclined(mut self, undeclined: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.undeclined = Some(undeclined.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn namespaces(mut self, namespaces: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.namespaces = Some(namespaces.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn optional_namespaces(
+        mut self,
+        optional_namespaces: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.optional_namespaces = Some(optional_namespaces.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn include_taken_up(mut self, include_taken_up: bool) -> Self {
+        self.include_taken_up = Some(include_taken_up);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<InstructionsSyncOutput>, crate::CallFailure> {
+        client
+            .call("memory.instructions_sync", &self, options)
+            .await
     }
 }
 
@@ -78995,6 +79263,18 @@ fn default_code_link_was_path() -> String {
 fn default_code_link_was_symbol() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_instruction_ref_repo_name() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_instruction_ref_path() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_instruction_ref_commit() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_instruction_ref_rewrite_declined() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_recall_by_agent_last_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -85641,6 +85921,9 @@ fn default_memory_get_by_id_output_on_expire() -> String {
 fn default_memory_get_by_id_output_expire_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_memory_get_by_id_output_instruction_refs() -> Vec<InstructionRef> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_memory_health_output_harmed_ever() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -85926,6 +86209,33 @@ fn default_inspect_settings_extraction_instructions_refs() -> Vec<String> {
         .expect("schema default")
 }
 fn default_memory_inspect_output_skipped() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_instructions_sync_output_applied() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_instructions_sync_output_present() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_instructions_sync_output_declined() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_instructions_sync_output_kept() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_instructions_sync_output_undeclined() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_instructions_sync_output_unmatched() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_instructions_sync_output_reason() -> InstructionsSyncOutputReason {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_instructions_sync_output_refused_namespace() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_instructions_sync_output_unwritable_namespaces() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_memory_keys_output_truncated() -> bool {

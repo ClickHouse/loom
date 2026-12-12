@@ -6164,6 +6164,57 @@ type InstanceTransferListInput = TransferListInput
 // InstanceTransferListOutput is the response from instance.transfer.list.
 type InstanceTransferListOutput = TransferListOutput
 
+// InstructionMarker is a model used by Loom operations.
+type InstructionMarker struct {
+	Marker   string    `json:"marker"`
+	Path     *string   `json:"path,omitempty"`
+	LoadedBy *[]string `json:"loaded_by,omitempty"`
+}
+
+// InstructionRef is a model used by Loom operations.
+type InstructionRef struct {
+	Repo            string  `json:"repo"`
+	RepoName        *string `json:"repo_name,omitempty"`
+	Path            *string `json:"path,omitempty"`
+	Commit          *string `json:"commit,omitempty"`
+	State           string  `json:"state"`
+	Current         bool    `json:"current"`
+	RewriteDeclined *bool   `json:"rewrite_declined,omitempty"`
+}
+
+// InstructionsSyncInput is a model used by Loom operations.
+type InstructionsSyncInput struct {
+	Org                string               `json:"org"`
+	Repo               string               `json:"repo"`
+	RepoName           *string              `json:"repo_name,omitempty"`
+	Commit             *string              `json:"commit,omitempty"`
+	CommittedAt        *int64               `json:"committed_at,omitempty"`
+	Markers            *[]InstructionMarker `json:"markers,omitempty"`
+	Declined           *[]InstructionMarker `json:"declined,omitempty"`
+	Kept               *[]InstructionMarker `json:"kept,omitempty"`
+	Undeclined         *[]string            `json:"undeclined,omitempty"`
+	Namespaces         *[]string            `json:"namespaces,omitempty"`
+	OptionalNamespaces *[]string            `json:"optional_namespaces,omitempty"`
+	IncludeTakenUp     *bool                `json:"include_taken_up,omitempty"`
+}
+
+// InstructionsSyncOutput is a model used by Loom operations.
+type InstructionsSyncOutput struct {
+	IgnoredArgs          *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean           *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored             *bool              `json:"mirrored,omitempty"`
+	Degraded             *[]string          `json:"degraded,omitempty"`
+	Applied              *bool              `json:"applied,omitempty"`
+	Present              *int64             `json:"present,omitempty"`
+	Declined             *int64             `json:"declined,omitempty"`
+	Kept                 *int64             `json:"kept,omitempty"`
+	Undeclined           *int64             `json:"undeclined,omitempty"`
+	Unmatched            *int64             `json:"unmatched,omitempty"`
+	Reason               *string            `json:"reason,omitempty"`
+	RefusedNamespace     *string            `json:"refused_namespace,omitempty"`
+	UnwritableNamespaces *[]string          `json:"unwritable_namespaces,omitempty"`
+}
+
 // InventoryCapability is a model used by Loom operations.
 type InventoryCapability struct {
 	Name    string `json:"name"`
@@ -9665,6 +9716,7 @@ type MemoryGetByIDOutput struct {
 	LockedBy        *string            `json:"locked_by,omitempty"`
 	OnExpire        *string            `json:"on_expire,omitempty"`
 	ExpireReason    *string            `json:"expire_reason,omitempty"`
+	InstructionRefs *[]InstructionRef  `json:"instruction_refs,omitempty"`
 }
 
 // MemoryGetInput is the request to memory.get.
@@ -9730,6 +9782,7 @@ type MemoryGetOutput struct {
 	SessionID          *string            `json:"session_id,omitempty"`
 	Status             Optional[string]   `json:"status,omitempty"`
 	Code               *[]CodeLink        `json:"code,omitempty"`
+	InstructionRefs    *[]InstructionRef  `json:"instruction_refs,omitempty"`
 	SupersededBy       *string            `json:"superseded_by,omitempty"`
 	DuplicateOf        *string            `json:"duplicate_of,omitempty"`
 	ConflictVerdict    *string            `json:"conflict_verdict,omitempty"`
@@ -10024,6 +10077,12 @@ type MemoryInspectOutput struct {
 	Settings    InspectSettings    `json:"settings"`
 	Skipped     *[]string          `json:"skipped,omitempty"`
 }
+
+// MemoryInstructionsSyncInput is the request to memory.instructions_sync.
+type MemoryInstructionsSyncInput = InstructionsSyncInput
+
+// MemoryInstructionsSyncOutput is the response from memory.instructions_sync.
+type MemoryInstructionsSyncOutput = InstructionsSyncOutput
 
 // MemoryKeyRef is a model used by Loom operations.
 type MemoryKeyRef struct {
@@ -11831,6 +11890,7 @@ type ModelMemoryGetOutput struct {
 	SessionID          *string            `json:"session_id,omitempty"`
 	Status             Optional[string]   `json:"status,omitempty"`
 	Code               *[]CodeLink        `json:"code,omitempty"`
+	InstructionRefs    *[]InstructionRef  `json:"instruction_refs,omitempty"`
 	SupersededBy       *string            `json:"superseded_by,omitempty"`
 	DuplicateOf        *string            `json:"duplicate_of,omitempty"`
 	ConflictVerdict    *string            `json:"conflict_verdict,omitempty"`

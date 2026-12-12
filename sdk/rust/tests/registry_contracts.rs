@@ -616,6 +616,61 @@ fn memory_for_file() {
     );
 }
 #[test]
+fn memory_instructions_sync() {
+    let value: clickhouse_loom::InstructionsSyncInput =
+        serde_json::from_str("{\"org\":\"sample\",\"repo\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::InstructionsSyncOutput = serde_json::from_str("{}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "memory.instructions_sync:applied"
+    );
+    assert_eq!(
+        encoded["present"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.instructions_sync:present"
+    );
+    assert_eq!(
+        encoded["declined"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.instructions_sync:declined"
+    );
+    assert_eq!(
+        encoded["kept"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.instructions_sync:kept"
+    );
+    assert_eq!(
+        encoded["undeclined"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.instructions_sync:undeclined"
+    );
+    assert_eq!(
+        encoded["unmatched"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.instructions_sync:unmatched"
+    );
+    assert_eq!(
+        encoded["reason"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.instructions_sync:reason"
+    );
+    assert_eq!(
+        encoded["refused_namespace"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.instructions_sync:refused_namespace"
+    );
+    assert_eq!(
+        encoded["unwritable_namespaces"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.instructions_sync:unwritable_namespaces"
+    );
+}
+#[test]
 fn memory_search() {
     let value: clickhouse_loom::MemorySearchInput =
         serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"query\":\"sample\"}")
@@ -2262,6 +2317,11 @@ fn memory_get_by_id() {
         encoded["expire_reason"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "memory.get_by_id:expire_reason"
+    );
+    assert_eq!(
+        encoded["instruction_refs"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.get_by_id:instruction_refs"
     );
 }
 #[test]

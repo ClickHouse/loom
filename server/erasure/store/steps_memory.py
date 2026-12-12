@@ -818,8 +818,13 @@ async def delete_memory_versions_by_user(
     return total
 
 
-# A memory's links to code, and the queue of memory writes the link worker reads.
-_CODE_LINK_TABLES = ("loom.memory_code_links", "loom.memory_code_link_queue")
+# A memory's links to code and to instruction files, and the queue of memory writes the
+# link worker reads.
+_CODE_LINK_TABLES = (
+    "loom.memory_code_links",
+    "loom.memory_code_link_queue",
+    "loom.memory_instruction_refs",
+)
 
 
 _CURSORS = "loom.code_index_state"
