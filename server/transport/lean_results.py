@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Callable
+from datetime import datetime
 from functools import lru_cache
 from typing import Any, get_args
 
@@ -469,8 +470,8 @@ def lean_conversation_hits(section: Any, bodies: Any, home_ns: str = "") -> None
         h.pop("source", None)
         h.pop("match", None)
         ts = h.get("ts")
-        if isinstance(ts, str) and len(ts) > 16:
-            h["ts"] = ts[:16]
+        if isinstance(ts, datetime):  # the payload's timestamps are unconverted
+            h["ts"] = ts.strftime("%Y-%m-%d %H:%M")
         if home_ns and str(h.get("namespace") or "") == home_ns:
             h.pop("namespace", None)
 

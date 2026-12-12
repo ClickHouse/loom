@@ -1,8 +1,8 @@
-"""loom_search's past-session turns: `phrase` reaches the conversation leg, a search for
-exact text (a phrase or the `verbatim` recipe) ranks turns by words alone and keeps every
-turn beside a leading home fact, which otherwise keeps two, and the text prints the turns
-under the one past-session header, closed by the call that reads more, or says why a
-search the agent cannot judge from an empty answer found none."""
+"""loom_search's past-session turns: a `phrase` reaches the conversation leg alone and
+finds every turn holding it, the `verbatim` recipe ranks turns by words alone, a search
+for exact text keeps every turn beside a leading home fact, which otherwise keeps two, and
+the text prints the turns under the one past-session header, closed by the call that reads
+more, or says why a search the agent cannot judge from an empty answer found none."""
 
 from __future__ import annotations
 
@@ -21,6 +21,7 @@ from server.knowledge.api.models_conversations import (
     _ConversationHit,
 )
 from server.knowledge.api.models_knowledge import KnowledgeSearchOutput
+from server.knowledge.app import conversations as conversation_app
 from server.knowledge.app import knowledge_search, source_access
 from server.knowledge.app.session_search import NO_MATCH_NOTE
 from server.knowledge.domain.session_refs import (
@@ -31,8 +32,11 @@ from server.knowledge.domain.session_refs import (
 )
 from server.memory.api.models_search import MemorySearchOutput, _MemorySearchHit
 from server.transport.mcp_tools import search_answer
+from tests.unit.test_session_search import World, _stats, world  # noqa: F401 — fixture reuse
 
 HOME = "alice"
+# The conversation search the `legs` fixture replaces.
+_SEARCH = conversation_app.handle_conversation_search
 
 
 def _turn(n: int, text: str = "the deploy failed with ECONNRESET") -> _ConversationHit:
@@ -131,16 +135,40 @@ def _sections(**kw: Any) -> dict[str, Any]:
     )
 
 
-def test_phrase_passes_to_the_leg(legs: dict[str, Any]) -> None:
-    # Fails when the phrase stays with the other sections, or the leg ranks by meaning.
+def test_phrase_passes_to_the_leg_alone(legs: dict[str, Any]) -> None:
+    # Fails when the phrase stays with the other sections, the leg ranks by meaning, or
+    # the question's words go with the phrase and narrow the turns holding it.
     _sections(phrase="ECONNRESET")
     (asked,) = legs["asked"]
-    assert (asked.query, asked.phrase, asked.search_mode) == (
-        "deploy failure",
-        "ECONNRESET",
-        "lexical",
-    )
+    assert (asked.query, asked.phrase, asked.search_mode) == ("", "ECONNRESET", "lexical")
     assert (asked.namespace, asked.agent) == (HOME, "*")
+
+
+def test_a_phrase_finds_a_turn_holding_none_of_the_questions_words(
+    legs: dict[str, Any],
+    world: World,  # noqa: F811 — the fixture imported from test_session_search
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Session search itself, over fake stores: the turn that holds the phrase and no word
+    of the question is served, newest first beside the other turn holding the phrase.
+    Fails when the question's rare words narrow the turns as well."""
+
+    async def namespaces(org: str, namespace: str, *_args: Any) -> tuple[list[str], list[str]]:
+        return [namespace], []
+
+    monkeypatch.setattr(conversation_app, "handle_conversation_search", _SEARCH)
+    monkeypatch.setattr(conversation_app, "namespaces_to_search", namespaces)
+    world.turns = [
+        (HOME, "t1", "m1", "user", 1, "Error: read ECONNRESET at TLSWrap"),
+        (HOME, "t2", "m1", "user", 2, "the deploy is failing again"),
+        (HOME, "t3", "m1", "assistant", 3, "the deploy failed: ECONNRESET, connection reset"),
+    ]
+    # "deploy", "keep" and "failing" are rare: a turn holding any would pass the words
+    world.stats = _stats(
+        100, why=90, does=90, the=90, deploy=3, keep=5, failing=2, econnreset=2, read=9
+    )
+    payload = _sections(query="why does the deploy keep failing", phrase="ECONNRESET")
+    assert [h["thread_id"] for h in payload["conversations"]["results"]] == ["t3", "t1"]
 
 
 @pytest.mark.parametrize(
@@ -265,6 +293,8 @@ def test_loom_search_with_a_phrase_answers_with_the_turns(
     (hit,) = result["structuredContent"]["conversations"]["results"]
     assert hit["ref"] == "session:s-1#4"
     assert not {"source", "match", "msg_id"} & set(hit)
-    # a blank phrase is no phrase, not a refusal
-    call("s1", {"query": "deploy failure", "phrase": " "}, "unused")
-    assert asked[1]["phrase"] is None
+    # A blank phrase is no phrase, not a refusal: a model that fills every listed
+    # property sends "".
+    for blank in ("", " "):
+        result = call("s1", {"query": "deploy failure", "phrase": blank}, "unused")
+        assert not result.get("isError") and asked[-1]["phrase"] is None

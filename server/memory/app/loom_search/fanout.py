@@ -443,9 +443,10 @@ async def search_sections(
     caller has already authorized `namespace`; `repo_namespace` passed the
     repository gate (`repo_namespace_in_scope`; "" for none).
 
-    The conversation leg ranks past-session turns by words and meaning. Asked for exact
-    text (a `phrase`, which every turn must hold, or the `verbatim` recipe) it ranks them
-    by words alone, and a leading home fact withholds none of the turns it found.
+    The conversation leg ranks past-session turns by words and meaning. Given a `phrase`
+    it lists the turns that hold it, newest first, whatever words the question holds;
+    under the `verbatim` recipe it ranks them by the question's words alone. Either way a
+    leading home fact withholds none of the turns it found.
 
     Under `reviewed_only` the memory leg alone runs, with the field, so its check
     filters the rows before the cut. The knowledge, profile, conversations and tracker
@@ -498,7 +499,9 @@ async def search_sections(
             org=org,
             namespace=namespace,
             agent="*",
-            query=query,
+            # A phrase alone: with the question's words, session search would also want one
+            # of them in each turn, and a turn holding only the phrase would be lost.
+            query="" if phrase is not None else query,
             phrase=phrase,
             search_mode="lexical" if exact_text else "hybrid",
             top_k=top_k,

@@ -32,7 +32,7 @@ flowchart LR
 | Memory        | `memory.search` over every author with `render="reader"`, `paging=true`, `quality_filter=true`, `short_summaries=true`; under a code scope also the `decision` memories in the scoped repository's trunk code namespace, when the caller may read it (1.5 s bound).                                                                  | The hit clears the precision floor (below).                                              |
 | Knowledge     | `knowledge.search`; under a code scope also the scoped repository's docs (1.5 s bound). Leaves out rules promoted for another agent (tagged `agent:<other>`); see [extraction](./memory/extraction.md#rules-the-assistant-states-about-itself). A [noise section](./knowledge.md#searching) ranks below the hits close to the query. | Similarity ≥ `LOOM_MCP_LOOM_SEARCH_KNOWLEDGE_MIN_SIMILARITY` (0.30).                     |
 | Profile       | Profile sections in scope, matched by words, then by cosine against `label` + value.                                                                                                                                                                                                                                                 | A word match, or cosine ≥ `LOOM_MCP_LOOM_SEARCH_PROFILE_MIN_SIMILARITY` (0.38).          |
-| Conversations | `conversation.search` over every author, words and meaning fused; words alone with `phrase` or `recipe` `verbatim`.                                                                                                                                                                                                                  | A word match (BM25) or cosine ≥ `LOOM_CONVERSATION_SEARCH_MIN_SIMILARITY` (0.30).        |
+| Conversations | `conversation.search` over every author, words and meaning fused; with `phrase` the turns holding it, newest first; words alone with `recipe` `verbatim`.                                                                                                                                                                            | A word match (BM25) or cosine ≥ `LOOM_CONVERSATION_SEARCH_MIN_SIMILARITY` (0.30).        |
 | Tracker       | `tracker.similar` over readable tracker namespaces. A defect-shaped query under `X-Loom-Code-Scope` uses the duplicate check. One shared 3 s budget includes namespace discovery.                                                                                                                                                    | General matches cite their issue or PR and tracker namespace; a duplicate verdict leads. |
 
 A leg that fails returns `{"error": ...}` under its own key; the other sections still answer.
@@ -40,7 +40,7 @@ A leg that fails returns `{"error": ...}` under its own key; the other sections 
 | Argument        | Meaning                                                                                                                                                                     |
 | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `query`         | Required.                                                                                                                                                                   |
-| `phrase`        | An exact phrase every past-session turn must hold (an error string, a flag): the conversation section ranks by words alone and keeps every turn. Other sections ignore it.  |
+| `phrase`        | Exact text every past-session turn must hold (an error string, a flag), listed newest first; a leading home fact withholds none. Other sections ignore it.                  |
 | `top_k`         | Default 5, 1–100.                                                                                                                                                           |
 | `tags`          | Filter memory and knowledge rows carrying any of them; profile, conversations and tracker search ignore tags. Coding-session rows carry `project:<folder>` and `repo:<id>`. |
 | `recipe`        | `fast`, `balanced`, `quality`, `verbatim`, `code`, `temporal`, `graph`.                                                                                                     |
@@ -232,8 +232,9 @@ names the `conversation.get` call that reads around one. Each turn is one line, 
 addressed namespace. A section with no turn prints nothing, except `Past-session turns: <note>` with the search's
 `empty_note` when the call named a `phrase` or `recipe` `verbatim`, or when the note says only the caller's own
 sessions were searched ([searching past sessions](./conversations-and-sessions.md#searching-past-sessions)). The
-structured hit keeps `ref`, `thread_id`, `said`, `ts`, `title`, `by`, `content_excerpt` and a non-home `namespace`,
-each only when set, and `msg_id` only under `bodies` `full` or `unit`.
+structured hit keeps `ref`, `thread_id`, `said`, `ts` to the minute, `title`, `by`, `content_excerpt` and a non-home
+`namespace`, each only when set, and `msg_id` only under `bodies` `full` or `unit`. Unlike `context.pack`, the section
+can hold a turn of the current session: an MCP call carries no client session id.
 
 ### `search.query` over HTTP and the SDKs
 

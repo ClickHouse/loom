@@ -63,7 +63,7 @@
         "ref": "session:4ab6#3",
         "thread_id": "4ab6",
         "said": "user",
-        "ts": "2026-07-14 11:07:12+00:00",
+        "ts": "2026-07-14 11:07",
         "title": "Where to go",
         "content_excerpt": "which location are you on?"
        },
@@ -71,7 +71,7 @@
         "ref": "session:9c01#1",
         "thread_id": "9c01",
         "said": "assistant",
-        "ts": "2026-07-15 08:00:00+00:00",
+        "ts": "2026-07-15 08:00",
         "by": "bob",
         "content_excerpt": "the other thread",
         "namespace": "team"
@@ -162,7 +162,7 @@
         "ref": "session:4ab6#3",
         "thread_id": "4ab6",
         "said": "user",
-        "ts": "2026-07-14 11:07:12+00:00",
+        "ts": "2026-07-14 11:07",
         "title": "Where to go",
         "content_excerpt": "which location are you on?"
        },
@@ -170,7 +170,7 @@
         "ref": "session:9c01#1",
         "thread_id": "9c01",
         "said": "assistant",
-        "ts": "2026-07-15 08:00:00+00:00",
+        "ts": "2026-07-15 08:00",
         "by": "bob",
         "content_excerpt": "the other thread",
         "namespace": "team"
@@ -263,7 +263,7 @@
         "ref": "session:4ab6#3",
         "thread_id": "4ab6",
         "said": "user",
-        "ts": "2026-07-14 11:07:12+00:00",
+        "ts": "2026-07-14 11:07",
         "title": "Where to go",
         "content_excerpt": "which location are you on?"
        },
@@ -271,7 +271,7 @@
         "ref": "session:9c01#1",
         "thread_id": "9c01",
         "said": "assistant",
-        "ts": "2026-07-15 08:00:00+00:00",
+        "ts": "2026-07-15 08:00",
         "by": "bob",
         "content_excerpt": "the other thread",
         "namespace": "team"
@@ -366,7 +366,7 @@
         "ref": "session:4ab6#3",
         "thread_id": "4ab6",
         "said": "user",
-        "ts": "2026-07-14 11:07:12+00:00",
+        "ts": "2026-07-14 11:07",
         "title": "Where to go",
         "content_excerpt": "which location are you on?"
        },
@@ -374,7 +374,7 @@
         "ref": "session:9c01#1",
         "thread_id": "9c01",
         "said": "assistant",
-        "ts": "2026-07-15 08:00:00+00:00",
+        "ts": "2026-07-15 08:00",
         "by": "bob",
         "content_excerpt": "the other thread",
         "namespace": "team"
@@ -467,7 +467,7 @@
         "ref": "session:4ab6#3",
         "thread_id": "4ab6",
         "said": "user",
-        "ts": "2026-07-14 11:07:12+00:00",
+        "ts": "2026-07-14 11:07",
         "title": "Where to go",
         "content_excerpt": "which location are you on?"
        },
@@ -475,7 +475,7 @@
         "ref": "session:9c01#1",
         "thread_id": "9c01",
         "said": "assistant",
-        "ts": "2026-07-15 08:00:00+00:00",
+        "ts": "2026-07-15 08:00",
         "by": "bob",
         "content_excerpt": "the other thread"
        }
@@ -567,7 +567,7 @@
         "ref": "session:4ab6#3",
         "thread_id": "4ab6",
         "said": "user",
-        "ts": "2026-07-14 11:07:12+00:00",
+        "ts": "2026-07-14 11:07",
         "title": "Where to go",
         "content_excerpt": "which location are you on?"
        },
@@ -575,7 +575,7 @@
         "ref": "session:9c01#1",
         "thread_id": "9c01",
         "said": "assistant",
-        "ts": "2026-07-15 08:00:00+00:00",
+        "ts": "2026-07-15 08:00",
         "by": "bob",
         "content_excerpt": "the other thread",
         "namespace": "team"
@@ -668,7 +668,7 @@
         "ref": "session:4ab6#3",
         "thread_id": "4ab6",
         "said": "user",
-        "ts": "2026-07-14 11:07:12+00:00",
+        "ts": "2026-07-14 11:07",
         "title": "Where to go",
         "content_excerpt": "which location are you on?"
        },
@@ -676,7 +676,7 @@
         "ref": "session:9c01#1",
         "thread_id": "9c01",
         "said": "assistant",
-        "ts": "2026-07-15 08:00:00+00:00",
+        "ts": "2026-07-15 08:00",
         "by": "bob",
         "content_excerpt": "the other thread",
         "namespace": "team"
@@ -785,7 +785,7 @@
         "ref": "session:4ab6#3",
         "thread_id": "4ab6",
         "said": "user",
-        "ts": "2026-07-14 11:07:12+00:00",
+        "ts": "2026-07-14 11:07",
         "title": "Where to go",
         "content_excerpt": "which location are you on?"
        },
@@ -793,7 +793,7 @@
         "ref": "session:9c01#1",
         "thread_id": "9c01",
         "said": "assistant",
-        "ts": "2026-07-15 08:00:00+00:00",
+        "ts": "2026-07-15 08:00",
         "by": "bob",
         "content_excerpt": "the other thread",
         "namespace": "team"
@@ -1014,7 +1014,7 @@
         "ref": "session:4ab6#3",
         "thread_id": "4ab6",
         "said": "user",
-        "ts": "2026-07-14 11:07:12+00:00",
+        "ts": "2026-07-14 11:07",
         "title": "Where to go",
         "content_excerpt": "which location are you on?"
        },
@@ -1022,7 +1022,7 @@
         "ref": "session:9c01#1",
         "thread_id": "9c01",
         "said": "assistant",
-        "ts": "2026-07-15 08:00:00+00:00",
+        "ts": "2026-07-15 08:00",
         "by": "bob",
         "content_excerpt": "the other thread",
         "namespace": "team"
@@ -1128,7 +1128,7 @@
         "thread_id": "4ab6",
         "msg_id": "8a46",
         "said": "user",
-        "ts": "2026-07-14 11:07:12+00:00",
+        "ts": "2026-07-14 11:07",
         "title": "Where to go",
         "content_excerpt": "which location are you on?"
        },
@@ -1136,7 +1136,7 @@
         "ref": "session:9c01#1",
         "thread_id": "9c01",
         "said": "assistant",
-        "ts": "2026-07-15 08:00:00+00:00",
+        "ts": "2026-07-15 08:00",
         "by": "bob",
         "content_excerpt": "the other thread",
         "namespace": "team"
@@ -1242,7 +1242,7 @@
         "thread_id": "4ab6",
         "msg_id": "8a46",
         "said": "user",
-        "ts": "2026-07-14 11:07:12+00:00",
+        "ts": "2026-07-14 11:07",
         "title": "Where to go",
         "content_excerpt": "which location are you on?"
        },
@@ -1250,7 +1250,7 @@
         "ref": "session:9c01#1",
         "thread_id": "9c01",
         "said": "assistant",
-        "ts": "2026-07-15 08:00:00+00:00",
+        "ts": "2026-07-15 08:00",
         "by": "bob",
         "content_excerpt": "the other thread",
         "namespace": "team"

@@ -46,8 +46,8 @@ class SearchInput(BaseModel):
     # The question, searched in every plane at once.
     query: str = Field(min_length=1)
     # An exact phrase every conversation hit must hold, such as an error string; the
-    # conversation section then answers by words alone and keeps every hit it found. The
-    # other sections ignore it.
+    # conversation section then lists the turns holding it, newest first, and a leading
+    # home fact withholds none of them. The other sections ignore it.
     phrase: str | None = Field(default=None, min_length=1, max_length=200)
     # At most this many hits per section (1-100); tracker search caps it at 50,
     # duplicate checks at 10.

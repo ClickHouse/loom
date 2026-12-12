@@ -342,6 +342,10 @@ def test_loom_search_hits_drop_the_metadata_the_model_never_acts_on() -> None:
         assert gone not in hit, gone
     for k in ("bodies_returned", "bodies_elided", "tokens_returned"):
         assert k not in out["memory"], k
+    # A past-session turn keeps its ref, drops the ranking's fields and keeps its minute.
+    (turn,) = out["conversations"]["results"]
+    assert turn["ref"] == "session:4ab6#3" and turn["ts"] == "2026-07-14 11:07"
+    assert not {"source", "match", "msg_id"} & set(turn)
     # A foreign row keeps its namespace; a dated row drops created_at.
     p = copy.deepcopy(PAYLOAD)
     p["memory"]["results"][0]["namespace"] = "core-tracker"
