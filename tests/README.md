@@ -8,6 +8,7 @@
 | `tests/analyzer/`                                                         | every statement builder's shapes through the ClickHouse analyzer                             | a migrated ClickHouse                                                                        | `integration`         |
 | `tests/snapshots/`                                                        | the ClickHouse statements of each write and present-time read, a file an op and authority    | a control plane (`LOOM_BASE_URL`) and its ClickHouse; `make write-shapes` rewrites the files | `integration`         |
 | `tests/code_lanes/`, `tests/fixtures/code_lanes/`                         | the multilingual extraction corpus and its expected rows                                     | nothing                                                                                      | `unit`                |
+| `tests/fixtures/code_diagram/`, `tests/fixtures/code_diagram_graphs.py`   | Mermaid goldens: `test_code_mermaid.py` renders and checks them, vitest parses them          | nothing                                                                                      | `unit`, vitest        |
 | `tests/inventory/`                                                        | the inventory and feature ledger ([README](inventory/README.md))                             | git                                                                                          | `unit`                |
 
 ## Tiers and markers

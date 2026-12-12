@@ -329,6 +329,8 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
         limit=0,
     )
     await repo.facets_present(ORG, NS)
+    # A file's live contract facts: the key-diff's read and a deleted file's tombstones
+    await repo.live_contracts_for_path(ORG, NS, "src/orders.ts")
     # The closest-test candidate read (union + whole facet sets)
     await repo.facet_sets_sharing(
         ORG, NS, [("setting", "dialect"), ("engine", "Memory")], limit=400

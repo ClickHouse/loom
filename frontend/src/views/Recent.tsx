@@ -976,12 +976,8 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
             ref={searchInputRef}
             value={query}
             onChange={(value) => setQuery(value)}
-            // A phone's field holds the short form only.
-            placeholder={
-              phone
-                ? "Search, or tag:work"
-                : "Search memories by keyword, tag:work, agent:name, or a rule's loom: marker"
-            }
+            // A phone's field holds the short form only; the desktop one fits a 1400 px window.
+            placeholder={phone ? "Search, or tag:work" : "Search by keyword, tag:work, agent:name, or a loom: marker"}
             aria-label="Search memories"
           />
         </ListToolbarSearch>

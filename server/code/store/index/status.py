@@ -12,6 +12,7 @@ import time
 from typing import Any
 
 from server.code.domain.extract.lang_reference import UNEMBEDDED_BY_DESIGN
+from server.code.domain.extract.lang_text import LANE_EXTENSIONS, TEXT_LANG, TEXT_SOURCE_LANGUAGES
 from server.code.domain.index.state import IndexState, StateEntry
 from server.code.store.index.base import CodeRepoBase
 from server.core.ttl_cache import TtlCache
@@ -51,12 +52,18 @@ _FINGERPRINT_KEYS = (
 # would make every code.repos poll rescan the tables.
 _COUNTS_KEYS = ("git_head", "scip_commit", "scip_commit_py", "scip_commit_ts", "scip_commit_go")
 
+# The extensions whose text rows `coverage` counts: the source languages read as text, and
+# the lanes' own, whose rows from before their lane stay text until re-read.
+_TEXT_SOURCE_EXTS = sorted(set(TEXT_SOURCE_LANGUAGES) | set(LANE_EXTENSIONS))
+_MAX_TEXT_EXTS = 100  # not a setting: more distinct text-language extensions than the table names
+
 
 def parse_shared_coverage(
     row: StateEntry | None, fingerprint: str
 ) -> tuple[dict[str, Any], dict[str, int]] | None:
     """The published coverage and gap counts when the row's fingerprint is the
-    caller's; None otherwise (missing, stale, unparsable, or without its gap counts)."""
+    caller's; None otherwise (missing, stale, unparsable, or without its gap counts or its
+    text extensions, which a build before them did not publish)."""
     if not row or str(row.get("detail") or "") != fingerprint:
         return None
     try:
@@ -64,6 +71,8 @@ def parse_shared_coverage(
     except (TypeError, ValueError):
         return None
     if not isinstance(parsed, dict) or not isinstance(parsed.get("cov"), dict):
+        return None
+    if "text_exts" not in parsed["cov"]:
         return None
     gaps = parsed.get("gaps")
     if not isinstance(gaps, dict):
@@ -241,6 +250,25 @@ class StatusMixin(CodeRepoBase):
             """,
             p,
         )
+        # The source languages read as text, by extension (`lang_text._ext` lower-cases)
+        text_exts = await self._ch.query_all(
+            """
+            SELECT lower(extract(path, {ext_re:String})) AS ext, count() AS files
+            FROM loom.code_files FINAL
+            WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL
+              AND lang = {text_lang:String} AND ext IN {exts:Array(String)}
+            GROUP BY ext
+            ORDER BY files DESC, ext
+            LIMIT {max_exts:UInt32}
+            """,
+            {
+                **p,
+                "ext_re": r"\.[^./]+$",
+                "text_lang": TEXT_LANG,
+                "exts": _TEXT_SOURCE_EXTS,
+                "max_exts": _MAX_TEXT_EXTS,
+            },
+        )
         edges = await self._ch.query_all(
             """
             SELECT toString(tier) AS tier, count() AS edges, max(created_at) AS last_at
@@ -271,6 +299,7 @@ class StatusMixin(CodeRepoBase):
         )
         return {
             "files": files,
+            "text_exts": text_exts,
             "chunks": chunks,
             "symbols": symbols,
             "edges": edges,

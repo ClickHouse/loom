@@ -14,7 +14,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from server.auth import login
-from server.core import leases
+from server.core import leases, write_deadline
 from server.core.ch import get_client
 from server.core.naming import SSO_NAMESPACE_PREFIX
 
@@ -193,6 +193,7 @@ async def _provision_jit(org: str, ident: str, base: str) -> login.Identity | No
     # configured org not placed yet).
     from server.auth import tenancy
 
+    write_deadline.start()  # before the check that admits the org
     await tenancy.ensure_held(org, None)
     await provision_account(
         org=org,

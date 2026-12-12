@@ -283,9 +283,10 @@ def compared_value(row: MemoryRow) -> str:
     try:
         return _dumped(parse_memory_value(row.value_text))
     except RecursionError:
-        # A restore keeps any text beside its JSON column: one nested past the parser's
-        # depth is compared as the text itself. So is one nested to that depth: sorting
-        # an object's members compares its keys one call deeper than the parser went.
+        # The depth the parser accepts is what the stack leaves at this call: a text
+        # nested past it is compared as the text itself. So is one nested to that depth:
+        # sorting an object's members compares its keys one call deeper than the parser
+        # went.
         return _dumped(row.value_text)
 
 

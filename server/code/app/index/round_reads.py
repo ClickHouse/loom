@@ -19,12 +19,12 @@ from the cache, so a later file in the round re-reads a name this round redefine
 (headers before sources); a `code_edges` insert drops its paths. Prefetch failures fail
 open to the per-file reads.
 
-With `embedding_model` the prefetch also reads the round's chunk index, the chunk index
-and file rows of the paths it did not parse (`parse_for_round` gives none for a file
-the ingest stops at before parsing; `ingest_file` reads those rows for the ones it
-tombstones), and with `reuse_from` the vectors that namespace holds for the round's
-paths with no live chunk yet, up to `code_ingest_round_write_rows` of them; a larger
-round reads them per file.
+With `embedding_model` the prefetch also reads the round's chunk index, the chunk index,
+contract rows and file rows of the paths it did not parse (`parse_for_round` gives none
+for a file the ingest stops at before parsing; `ingest_file` reads those rows for the
+ones it tombstones), and with `reuse_from` the vectors that namespace holds for the
+round's paths with no live chunk yet, up to `code_ingest_round_write_rows` of them; a
+larger round reads them per file.
 
 The round's writes are buffered. A read keyed by name, qualified name, symbol or
 callee edge writes the buffer first only when an unwritten row carries one of its keys
@@ -115,6 +115,7 @@ class RoundReads:
         self._misses: dict[str, list[dict[str, Any]]] = {}
         self._guards: dict[str, list[dict[str, Any]]] = {}
         self._facets: dict[str, list[dict[str, Any]]] = {}
+        self._contracts: dict[str, list[dict[str, Any]]] = {}
         self._files: dict[str, list[dict[str, Any]]] = {}
         # The reuse namespace's vectors per path, and the (namespace, model) they are of.
         self._reuse: dict[str, list[dict[str, Any]]] = {}
@@ -382,11 +383,12 @@ class RoundReads:
     async def _prefetch_chunk_rows(
         self, paths: list[str], model: str, *, edges_only: bool, reuse_from: str
     ) -> None:
-        """The chunk index each file's content-addressed reconcile compares on, the file
-        rows of the paths the round did not parse (`parse_for_round` gave none), and
-        the vectors `reuse_from` holds for the paths with no live chunk yet (every
-        chunk of those is new, so each would ask). An edges-only round reads no chunk
-        index but an unparsed path's, which `ingest_file` reads for one it tombstones."""
+        """The chunk index each file's content-addressed reconcile compares on, the
+        contract and file rows of the paths the round did not parse (`parse_for_round`
+        gave none), and the vectors `reuse_from` holds for the paths with no live chunk
+        yet (every chunk of those is new, so each would ask). An edges-only round reads
+        no chunk index but an unparsed path's, which `ingest_file` reads for one it
+        tombstones."""
         unparsed = [p for p in paths if p not in self.parsed]
         indexed = unparsed if edges_only else paths
         if indexed:
@@ -394,6 +396,7 @@ class RoundReads:
             for path, rows in index.items():
                 self._chunk_index.setdefault((path, model), rows)
         if unparsed:
+            self._contracts.update(await self._round_read("live_contracts_for_paths", unparsed))
             self._files = await self._round_read("live_files_for_paths", unparsed)
         fresh = [p for p in self.parsed if self._chunk_index.get((p, model), None) == []]
         if edges_only or not fresh or not reuse_from or reuse_from == self._ns:
@@ -465,6 +468,9 @@ class RoundReads:
 
     async def live_facets_for_path(self, org: str, ns: str, path: str) -> list[dict[str, Any]]:
         return await self._per_path(self._facets, "live_facets_for_path", org, ns, path)
+
+    async def live_contracts_for_path(self, org: str, ns: str, path: str) -> list[dict[str, Any]]:
+        return await self._per_path(self._contracts, "live_contracts_for_path", org, ns, path)
 
     async def live_files_for_path(self, org: str, ns: str, path: str) -> list[dict[str, Any]]:
         return await self._per_path(self._files, "live_files_for_path", org, ns, path)
