@@ -211,3 +211,43 @@ async def test_the_answers_that_quoted_a_consolidated_row_leave_with_its_source(
     assert _column(ch_client, org, cache) == ["quoted-bob", "quoted-carol"]
     prec = "SELECT question FROM loom.memory_ask_precedents WHERE org = {org:String}"
     assert _column(ch_client, org, prec) == ["bob?", "carol?"]
+
+
+async def test_a_user_erasure_deletes_the_event_refs_of_her_memories_and_their_summaries(
+    ch_client, ch
+) -> None:
+    """Her memory's refs go with the user scope, and a summary's of her memory with the
+    summaries; another user's and a summary not built from her memories stay."""
+    org = unique_org("erconsol")
+    _seed(ch_client, org)
+    heads = ch_client.query(
+        "SELECT memory_key, toString(memory_id), user_id FROM loom.memory FINAL "
+        "WHERE org = {org:String} AND namespace = 'ns'",
+        parameters={"org": org},
+    ).result_rows
+    named = ("user_diet", "topic-diets", "bob-diet", "topic-bob")
+    ch_client.insert(
+        "loom.memory_event_refs",
+        [
+            [org, "ns", mid, "code-widgets", "12", user, key, "waiting", 1, "h", 1]
+            for key, mid, user in heads
+            if key in named
+        ],
+        column_names=["org", "namespace", "memory_id", "code_namespace", "ref", "user_id"]
+        + ["memory_key", "cue", "cue_version", "inputs_hash", "version"],
+    )
+    refs = "SELECT memory_key FROM loom.memory_event_refs WHERE org = {org:String}"
+    assert _column(ch_client, org, refs) == sorted(named)
+    steps = (
+        ("memory.tombstone", memory_steps.tombstone_memory_by_user),
+        ("consolidated.tombstone", graph_steps.tombstone_consolidated_dependents_by_user),
+        ("code_links.delete", memory_steps.delete_code_links_by_user),
+    )
+    with erasure_mutations.saga_scope(f"erasure-{org}"):
+        for name, step in steps:
+            await _run(name, step, org, ch)
+        after = await erasure_census.residue_census(
+            org, "user_id", "alice", ch=ch, spellings=["alice"]
+        )
+    assert after["loom.memory_event_refs"] == 0
+    assert _column(ch_client, org, refs) == ["bob-diet", "topic-bob"]

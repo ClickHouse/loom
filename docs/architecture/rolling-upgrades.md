@@ -3085,10 +3085,14 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      searched target and of each transaction that holds a direct ClickHouse write, and
      after any other direct write. N-1 raises none, so while N-1 serves, a write it
      cleared or wrote directly leaves no stamp. N's search reads the stamps of every
-     namespace it reads in its barrier's statement, and N keeps setting and reading the
-     KeeperMap write key, and keeps the re-reads that catch such a write, until N-1 no
-     longer serves: N+1 stops reading the key, and N+2 drops it under rule 8. A rollback
-     needs no step: N-1 ignores the table and reads its own key.
+     namespace it reads in its barrier's statement. Under the Postgres authority N keeps
+     setting and reading the KeeperMap write key and keeps the fresh-hit re-read, which
+     catch such a write, until N-1 no longer serves: N+1 stops setting and reading the
+     key and drops that re-read; it keeps the empty-pool retry, which also catches
+     replica lag past the window. A ClickHouse-only deployment raises no stamp and keeps
+     the key, its table (`loom.namespace_write_keys`), the fresh-hit re-read and the
+     empty-pool retry: they are a search's only read-your-writes check across replicas. A
+     rollback needs no step: N-1 ignores the stamp table and reads its own key.
      `tests/unit/test_write_stamps.py` checks when N raises it and
      `tests/unit/test_search_barrier.py` how a search reads it; the mixed-version gate
      does not check this rule.
@@ -3991,6 +3995,47 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `loom erasure-re-verify --completed-since <rollback start> --resume`.
      `tests/unit/test_entity_type_rows_sql.py` checks the read, and the mixed-version
      gate does not check this rule.
+
+207. **A redaction clears the rejection reason** (no migration): N's `memory.redact`
+     sets `rejection_reason` to empty on every version row it scrubs, in `loom.memory`
+     and `loom.memory_versions` and, under the Postgres memory authority, in the heads
+     and the revision journal. N-1 scrubs the same rows and leaves the reason, which can
+     quote the redacted value. So a redaction an N-1 replica serves during the rollout,
+     and every redaction made before the upgrade, keeps the stored reason until the
+     redaction is made again on N: a repeat of `memory.redact` on the same
+     `(memory_id, version)` scrubs the named version again, and each later copy or
+     profile version it reaches that is redacted and still stores a reason; that version
+     takes the repeat's time and reason. `memory.history` returns no reason for a
+     redacted version on either build. N-1 needs nothing for a reason N cleared: empty
+     is the column's default. After a rollback N-1 leaves the reasons of the redactions
+     it serves. `tests/integration/test_redact_clears_rejection_reason.py` checks the
+     scrub and the repeat, and the mixed-version gate does not check this rule
+     ([scrubbing history](../features/memory/history-and-provenance.md#scrubbing-history-memoryredact)).
+
+208. **The PRs and issues a memory names** (migration `196_memory_event_refs.sql`, the
+     table `loom.memory_event_refs`): nothing is gated. N's link worker writes the
+     refs of every memory it links, and reads the refs table only to keep them current;
+     no read path serves them. N-1 does not know the table. Its link passes consume
+     writes from the shared queue and make no refs, so N's event backfill reads every
+     memory that may name code once, and an hour after that scan finishes reads the
+     queue again once, from just before the scan started to an hour past its end
+     (`server/memory/app/event_refs.py`). A rollout that lasts more than an hour past
+     the scan's end leaves the writes N-1 consumed after it without refs until the
+     memory is written again. N-1 ignores the link worker's two new cursors,
+     `event_backfill` and `event_sweep`. N-1's erasure saga and its census do not know
+     the table either, so an erasure it runs during the rollout leaves the refs of the
+     memories in its scope and records the saga `completed`, as in rule 14. Once N-1
+     stops serving, run
+     `loom erasure-re-verify --completed-since <rollout start> --resume`: it deletes, in
+     each saga's scope, the refs whose memory has no live row and no row written since
+     the census, as it does the orphan row links. A later build that changes the cue
+     rules raises `CUE_VERSION`: N leaves the refs and the backfill cursor that build
+     wrote alone, and a read never marks by a cue class it does not know. After a
+     rollback the table stays and nothing reads or writes it; an erasure N-1 runs leaves
+     its refs again, so run the re-verify from the rollback's start after the next
+     upgrade. `tests/integration/test_erasure_re_verify_completed_ch.py` checks the
+     re-verify, `tests/unit/test_event_refs_leg.py` the backfill's restart and catch-up,
+     and the mixed-version gate does not check this rule.
 
 ## What checks them
 
