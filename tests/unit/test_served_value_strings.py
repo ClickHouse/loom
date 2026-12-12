@@ -39,7 +39,8 @@ ROWS: dict[str, tuple[str, str]] = {
 }
 
 
-def _read() -> dict[str, dict[str, Any]]:
+def _run(select: str) -> dict[str, dict[str, Any]]:
+    """The rows `select` returns over `ROWS`, by key."""
     inserts = [
         "INSERT INTO loom.memory (org, namespace, agent, memory_key, value, value_json) "
         f"VALUES ('o', 'n', 'a', {{k{i}:String}}, {{v{i}:String}}, {{j{i}:String}})"
@@ -49,13 +50,15 @@ def _read() -> dict[str, dict[str, Any]]:
     for i, (key, (value, column)) in enumerate(ROWS.items()):
         params |= {f"k{i}": key, f"v{i}": value, f"j{i}": column}
     as_written = ", ".join(f"{name} = {on}" for name, on in JSON_STRINGS_AS_WRITTEN.items())
-    rows = local.run(
-        [local.ddl("memory"), *inserts, f"SET {as_written}"],
-        f"SELECT memory_key, {SERVED_VALUE} AS served, toString(value_json) AS column, "
-        "value AS text FROM loom.memory ORDER BY memory_key",
-        params,
-    )
+    rows = local.run([local.ddl("memory"), *inserts, f"SET {as_written}"], select, params)
     return {r["memory_key"]: r for r in rows}
+
+
+def _read() -> dict[str, dict[str, Any]]:
+    return _run(
+        f"SELECT memory_key, {SERVED_VALUE} AS served, toString(value_json) AS column, "
+        "value AS text FROM loom.memory ORDER BY memory_key"
+    )
 
 
 @needs_clickhouse
@@ -89,11 +92,21 @@ def test_a_row_whose_text_is_no_object_is_served_as_before() -> None:
         assert rows[key]["served"] == rows[key]["text"], key
 
 
-def test_the_procedure_body_reads_the_stored_value_column_wherever_it_reads_one() -> None:
-    """Fails when the file projection's body reads its display column `value` in either
-    place the served value reads the stored text: the parse and the fallback."""
-    assert sql.SERVED_VALUE.count("value,") == sql.SERVED_VALUE.count(", value)") == 1
-    assert sql._PROCEDURE_BODY == sql.SERVED_VALUE.replace("(value,", "(memory.value,").replace(
-        ", value)", ", memory.value)"
-    )
+@needs_clickhouse
+def test_the_text_a_carried_version_copies_keeps_the_strings_as_written() -> None:
+    """Fails when the text the FINAL projection hands a version written without a new
+    value (`value_text`) holds a string of a row stored with date inference on in
+    ClickHouse's spelling: a lock or a delete would then store that spelling as the
+    row's text."""
+    row = _run(
+        "SELECT memory_key, value, value_text, value_json "
+        f"FROM ({sql._MEMORY_FINAL_PROJECTION}) ORDER BY memory_key"
+    )["dates"]
+    assert json.loads(row["value_json"]) != DATES, "the row is not stored with inference on"
+    assert json.loads(row["value"]) == DATES
+    assert json.loads(row["value_text"]) == DATES
+
+
+def test_the_final_projection_serves_the_value_these_cases_read() -> None:
+    """Fails when the FINAL projection serves another expression than the one above."""
     assert sql.SERVED_VALUE in sql._MEMORY_FINAL_PROJECTION

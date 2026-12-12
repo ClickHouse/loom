@@ -50,7 +50,8 @@ listed with its value until the expiry sweep acts on it, as `memory.list` lists 
 other. The column of a row stored with ClickHouse's date inference on holds a string that
 reads as a date or a time as a `Date` or a `DateTime`, so the view renders such a string
 in ClickHouse's spelling (`2024-1-1` as `2024-01-01`), where `memory.get` serves it as
-written. Loom stores a row with the inference off.
+written. Loom parses a value it stores with the inference off; a version written without a
+new value keeps the column's rendering of the row it copies.
 
 For a report that selects counts by agent and provenance, see
 [Count active memories by agent and source](../use-cases/self-hosted-clickhouse.md#count-active-memories-by-agent-and-source).

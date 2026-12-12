@@ -4,8 +4,10 @@ The JSON column that holds the object beside its text types every path, and with
 inference on it keeps a string that reads as a date or a time as a Date or a DateTime and
 renders it in another spelling. Each case here fails when a read serves that rendering:
 when the client sends its statements with date inference on, when a read takes the object
-from the column of a row stored that way, or when `memory.aggregate` reads a string field
-from the column's path.
+from the column of a row stored that way, when a version written without a new value takes
+its text from the column, or when `memory.aggregate` reads a string field from the column's
+path. One row is served in that spelling: the one whose text a build that serves the column
+wrote from it, until `memory.set` stores its value again.
 """
 
 from __future__ import annotations
@@ -19,6 +21,7 @@ from typing import Any
 import httpx
 import pytest
 
+from tests.integration._eventually import eventually
 from tests.integration._resources import minted_identity, past_rate_limit
 
 AGENT = "writer"
@@ -183,6 +186,14 @@ async def test_a_value_field_is_grouped_and_filtered_by_its_text_as_written(
     renders a date in rather than the string the row holds."""
     await _ok(client, me, "memory.set", memory_key="jan", value={"day": "2024-1-1", "n": 2})
     await _ok(client, me, "memory.set", memory_key="jan-padded", value={"day": "2024-01-01"})
+
+    # memory.aggregate reads ClickHouse alone: under the Postgres authority it counts a
+    # write once that write is published there.
+    async def both_counted() -> bool:
+        total = await _ok(client, me, "memory.aggregate", agg_func="count")
+        return [r["metric"] for r in total["rows"]] == [2.0]
+
+    await eventually(both_counted, description="memory.aggregate to count both keys")
     grouped = await _ok(client, me, "memory.aggregate", agg_func="count", group_by=["day"])
     assert sorted((r["group"]["day"], r["metric"]) for r in grouped["rows"]) == [
         ("2024-01-01", 1.0),
@@ -250,6 +261,91 @@ async def test_a_row_stored_with_date_inference_on_is_served_as_written(
     assert [r["metric"] for r in one["rows"]] == [1.0]
 
 
+def _stored_text(ch: Any, me: dict[str, str], key: str) -> str:
+    """The text the newest stored row of `key` holds."""
+    rows = ch.query(
+        "SELECT value FROM loom.memory WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND memory_key = {key:String} ORDER BY version DESC LIMIT 1",
+        parameters={"org": me["org"], "ns": me["namespace"], "key": key},
+    ).result_rows
+    return str(rows[0][0])
+
+
+def _carry_the_rendering(ch: Any, me: dict[str, str], key: str, rendered: str) -> None:
+    """Write the head of `key` again as its next version with `rendered`, its JSON
+    column's rendering, as its text: the version a build that serves an object from the
+    column writes without a new value."""
+    ch.command(
+        "INSERT INTO loom.memory SELECT * REPLACE ({text:String} AS value, "
+        "CAST({text:String} AS JSON) AS value_json, version + 1 AS version) "
+        "FROM loom.memory FINAL WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND memory_key = {key:String}",
+        parameters={"org": me["org"], "ns": me["namespace"], "key": key, "text": rendered},
+        settings={"input_format_try_infer_dates": 1, "input_format_try_infer_datetimes": 1},
+    )
+
+
+async def test_a_version_written_without_a_new_value_keeps_the_strings_as_written(
+    client: httpx.AsyncClient, me: dict[str, str], ch_client: Any, control_plane_url: str
+) -> None:
+    """Fails when a version written without a new value (a lock) over a row stored with
+    date inference on takes its text from the row's JSON column: the read, the history
+    and the hash would then serve ClickHouse's spelling."""
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=30) as c:
+        authority = str((await c.get("/v1/health")).json().get("storage_authority"))
+    if authority == "postgres":
+        pytest.skip("the JSON column serves no read under the Postgres authority")
+    written = await _ok(client, me, "memory.set", memory_key="period", value=WRITTEN)
+    await asyncio.to_thread(_store_with_inference, ch_client, me, "period")
+    locked = await _ok(
+        client, me, "memory.lock", memory_key="period", mode="no_delete", reason="kept"
+    )
+    assert locked["locked"], locked
+
+    got = await _ok(client, me, "memory.get", memory_key="period")
+    assert (got["value"], got["content_sha256"]) == (WRITTEN, written["content_sha256"])
+    history = _objects(await _ok(client, me, "memory.history", memory_key="period"))
+    assert history and all(version == WRITTEN for version in history), history
+    # The lock's own row: its text holds the strings as written, and its column the
+    # rendering of the row it copies.
+    assert json.loads(await asyncio.to_thread(_stored_text, ch_client, me, "period")) == WRITTEN
+    types, rendered = await asyncio.to_thread(_stored_types, ch_client, me, "period")
+    assert "Date" not in types and json.loads(rendered) != WRITTEN, (types, rendered)
+
+
+async def test_a_row_whose_text_holds_the_other_spelling_is_served_so_until_it_is_set_again(
+    client: httpx.AsyncClient, me: dict[str, str], ch_client: Any, control_plane_url: str
+) -> None:
+    """Fails when `memory.set` over a row whose text holds ClickHouse's spelling (a build
+    that serves an object from the column copied it there) does not store the value as
+    written again, or when the read of such a row fails."""
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=30) as c:
+        authority = str((await c.get("/v1/health")).json().get("storage_authority"))
+    if authority == "postgres":
+        pytest.skip("the JSON column serves no read under the Postgres authority")
+    written = await _ok(client, me, "memory.set", memory_key="period", value=WRITTEN)
+    await asyncio.to_thread(_store_with_inference, ch_client, me, "period")
+    _, rendered = await asyncio.to_thread(_stored_types, ch_client, me, "period")
+    await asyncio.to_thread(_carry_the_rendering, ch_client, me, "period", rendered)
+
+    # The written text is in no column of the row: the read serves the text it holds.
+    got = await _ok(client, me, "memory.get", memory_key="period")
+    assert got["value"] == json.loads(rendered) != WRITTEN
+    again = await _ok(
+        client,
+        me,
+        "memory.set",
+        memory_key="period",
+        value=WRITTEN,
+        if_match_sha256=got["content_sha256"],
+    )
+    assert again["content_sha256"] == written["content_sha256"]
+    got = await _ok(client, me, "memory.get", memory_key="period")
+    assert (got["value"], got["content_sha256"]) == (WRITTEN, written["content_sha256"])
+    types, rendered = await asyncio.to_thread(_stored_types, ch_client, me, "period")
+    assert "Date" not in types and json.loads(rendered) == WRITTEN, (types, rendered)
+
+
 async def test_what_the_json_column_drops_is_served_as_before(
     client: httpx.AsyncClient, me: dict[str, str], ch_client: Any, control_plane_url: str
 ) -> None:
@@ -264,4 +360,6 @@ async def test_what_the_json_column_drops_is_served_as_before(
     await _ok(client, me, "memory.set", memory_key="shape", value=value)
     _, rendered = await asyncio.to_thread(_stored_types, ch_client, me, "shape")
     got = await _ok(client, me, "memory.get", memory_key="shape")
-    assert got["value"] == json.loads(rendered)
+    assert json.dumps(got["value"], sort_keys=True) == json.dumps(
+        json.loads(rendered), sort_keys=True
+    )
